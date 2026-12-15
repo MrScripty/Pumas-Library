@@ -51,7 +51,9 @@ and `mtp` slots below. The prepared files are planned for one GPU: the one
 the serve request names, else the profile's own device. A model served on
 another GPU is prepared again in a folder of its own, so it takes the disk
 space twice. Later serves reuse the prepared files while the model's GGUF
-files, the version and the GPU are unchanged. When a model is
+files, the version, the GPU and the context asked for are unchanged; a new
+context or version re-runs setup, and changed model files are prepared from
+scratch. When a model is
 removed from the library, its prepared files are removed at the next Strata
 launch. The model's prepared folder also holds Strata's install folder,
 the scan's and setup's output (`strata-scan.json`, `strata-setup.jsonl`)

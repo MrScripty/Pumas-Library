@@ -299,23 +299,15 @@ fn the_served_config_names_the_model_and_never_blocks_sleep() {
         written.clone(),
         "llm/qwen/qwen4",
         Path::new("/run/strata-engine.log"),
-        Some(16384),
     )
     .unwrap();
     assert_eq!(served["model_name"], "llm/qwen/qwen4");
     assert_eq!(served["prevent_sleep"], false);
     assert_eq!(served["log"], "/run/strata-engine.log");
     assert_eq!(served["exe"], "component:strata-q4-lite");
-    assert_eq!(
-        served["args"],
-        serde_json::json!(["--max-context", "16384", "--native", "/m/a.gguf"])
-    );
-    let unchanged = serving_config(written, "m", Path::new("/l"), None).unwrap();
-    assert_eq!(unchanged["args"][1], "32768");
-    let mut args = vec![serde_json::Value::from("--native")];
-    set_engine_option(&mut args, "--max-context", "8192");
-    assert_eq!(args, ["--native", "--max-context", "8192"]);
-    assert!(serving_config(serde_json::json!([]), "m", Path::new("/l"), None).is_err());
+    // The engine's arguments are setup's, context included.
+    assert_eq!(served["args"], written["args"]);
+    assert!(serving_config(serde_json::json!([]), "m", Path::new("/l")).is_err());
 }
 
 #[test]
@@ -337,12 +329,13 @@ fn declared_files_take_their_roles_over_the_scans_choice() {
         gguf_dir: "/m".into(),
         files: scanned,
     };
-    let args = setup_args(&chosen, &files, Path::new("/data"));
+    let args = setup_args(&chosen, &files, Path::new("/data"), Some(65536));
     assert_eq!(&args[..2], ["--family", "qwen4-35b-a3b"]);
     assert!(args
         .windows(2)
         .any(|pair| pair == ["--gguf-file", "mmproj=/p/mmproj.gguf"]));
     assert!(args.windows(2).any(|pair| pair == ["--vision", "yes"]));
+    assert!(args.windows(2).any(|pair| pair == ["--context", "65536"]));
     assert!(args.windows(2).any(|pair| pair == ["--mtp", "off"]));
     assert!(args.windows(2).any(|pair| pair == ["--data-dir", "/data"]));
     assert!(args.contains(&"--no-start".to_string()));
@@ -422,12 +415,12 @@ fn prepared_folders_of_models_that_are_gone_are_removed() {
     let kept_package = root.path().join("lib/llm/kept");
     std::fs::create_dir_all(&kept_package).unwrap();
     let kept = home.model_data_dir(&kept_package, None);
-    record_model_source(&kept, &kept_package, None, None).unwrap();
+    record_model_source(&kept, &kept_package, None, None, None).unwrap();
     let kept_on_gpu1 = home.model_data_dir(&kept_package, Some("1"));
-    record_model_source(&kept_on_gpu1, &kept_package, Some("1"), None).unwrap();
+    record_model_source(&kept_on_gpu1, &kept_package, Some("1"), None, None).unwrap();
     let gone_package = root.path().join("lib/llm/gone");
     let gone = home.model_data_dir(&gone_package, None);
-    record_model_source(&gone, &gone_package, None, None).unwrap();
+    record_model_source(&gone, &gone_package, None, None, None).unwrap();
     let unrecorded = home.root().join("models/unrecorded");
     std::fs::create_dir_all(&unrecorded).unwrap();
     let busy_package = root.path().join("lib/llm/busy");
@@ -470,18 +463,26 @@ fn a_preparation_is_reused_only_while_its_inputs_are_unchanged() {
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join("q-00001-of-00002.gguf"), b"one").unwrap();
     let version = Path::new("/versions/v0.2.31");
-    let inputs = |device| preparation_inputs(version, device, &folder, &[]).unwrap();
-    let first = inputs(None);
-    assert_eq!(first, inputs(None));
-    assert_ne!(first, inputs(Some("1")), "another GPU is another plan");
-    assert_ne!(
-        first,
-        preparation_inputs(Path::new("/versions/v0.2.32"), None, &folder, &[]).unwrap()
-    );
+    let inputs = || source_inputs(&folder, &[]).unwrap();
+    let first = inputs();
+    assert_eq!(first, inputs());
     std::fs::write(folder.join("metadata.json"), b"{}").unwrap();
-    assert_eq!(first, inputs(None), "the library's own files do not count");
+    assert_eq!(first, inputs(), "the library's own files do not count");
     std::fs::write(folder.join("mmproj-BF16.gguf"), b"pictures").unwrap();
-    assert_ne!(first, inputs(None), "a model file added to the folder");
+    assert_ne!(first, inputs(), "a model file added to the folder");
+    let second = inputs();
+    std::fs::create_dir_all(folder.join("Q8_0")).unwrap();
+    std::fs::write(folder.join("Q8_0/q.strata"), b"build").unwrap();
+    assert_ne!(
+        second,
+        inputs(),
+        "a model file in a subfolder the scan reads"
+    );
+    // The plan: the version and the context asked for.
+    let plan = plan_inputs(version, None);
+    assert_eq!(plan, plan_inputs(version, None));
+    assert_ne!(plan, plan_inputs(Path::new("/versions/v0.2.32"), None));
+    assert_ne!(plan, plan_inputs(version, Some(32768)));
 }
 
 #[cfg(unix)]
@@ -496,7 +497,7 @@ fn a_file_name_that_is_not_utf8_does_not_stop_the_input_check() {
         b"two",
     )
     .unwrap();
-    assert!(preparation_inputs(Path::new("/v"), None, root.path(), &[]).is_ok());
+    assert!(source_inputs(root.path(), &[]).is_ok());
 }
 
 #[test]
@@ -585,10 +586,12 @@ fn a_declared_first_shard_must_be_the_one_the_scan_chose() {
     assert!(check_declared_build(&chosen, &[]).is_ok());
 }
 
-/// A stand-in for an installed Strata: its launcher's `scan` reports the
-/// folder's `m.gguf`, and its Python running `setup.py --setup` prepares one
-/// file and writes the run configuration where Strata would, in
-/// `STRATA_INSTALL_DIR`. Each step is counted in `calls`.
+/// A stand-in for an installed Strata. Its launcher's `scan` reports the
+/// folder's `m.gguf`. Its Python running `setup.py --setup` prepares a pack
+/// from the model file, keeping a pack that exists as Strata's setup does,
+/// and writes the run configuration where Strata would, in
+/// `STRATA_INSTALL_DIR`. Each step is counted in `calls`, with its GPU and
+/// context; the settings file each setup used is appended to `settings`.
 #[cfg(unix)]
 fn fake_strata(version: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -602,17 +605,24 @@ if [ "$1" = "scan" ]; then
   printf '{"use": {"family": "f", "model": "Q4", "gguf_dir": "%s", "files": {"shard1": "%s/m.gguf"}}}' "$2" "$2"
   exit 0
 fi
-echo "install ${CUDA_VISIBLE_DEVICES:-none}" >> "$here/calls"
-if [ "$1" != "$here/setup.py" ] || [ "$2" != "--setup" ] || [ "$STRATA_CONTROL_INSTALL" != "1" ]; then
-  echo "not run as Control's installer: $*" >&2; exit 2
+if [ "$1" != "$here/setup.py" ] || [ "$2" != "--setup" ] || [ "$STRATA_CONTROL_INSTALL" != "1" ] \
+   || [ "$STRATA_NEED_ENGINE" != "1" ] || [ "$PYTHONPATH" != "$here" ]; then
+  echo "not run as Strata's runner runs setup: $*" >&2; exit 2
 fi
-if [ -f "$here/fail" ]; then echo "starting setup" >&2; echo "boom: no engine for this model" >&2; exit 3; fi
+ctx=none
 while [ "$#" -gt 0 ]; do
-  if [ "$1" = "--data-dir" ]; then data="$2"; fi
+  case "$1" in
+    --data-dir) data="$2" ;;
+    --gguf-dir) gguf="$2" ;;
+    --context) ctx="$2" ;;
+  esac
   shift
 done
+echo "install ${CUDA_VISIBLE_DEVICES:-none} $ctx" >> "$here/calls"
+echo "$STRATA_SETTINGS_FILE" >> "$here/settings"
+if [ -f "$here/fail" ]; then echo "starting setup" >&2; echo "boom: no engine for this model" >&2; exit 3; fi
 mkdir -p "$data/packs/f"
-printf 'dense' > "$data/packs/f/dense.bin"
+[ -f "$data/packs/f/dense.bin" ] || cp "$gguf/m.gguf" "$data/packs/f/dense.bin"
 printf '{"args": ["--model", "%s/packs/f"]}' "$data" > "$STRATA_INSTALL_DIR/strata-f-q4.json"
 printf '{"event": "step", "n": 1}\n{"event": "done", "exit_code": 0, "run_config": "%s/strata-f-q4.json"}\n' "$STRATA_INSTALL_DIR"
 "#;
@@ -643,65 +653,87 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
         components: None,
         payload_roots: Vec::new(),
     };
-    let calls = || {
-        std::fs::read_to_string(version.join("calls"))
+    let lines = |name: &str| {
+        std::fs::read_to_string(version.join(name))
             .unwrap_or_default()
             .lines()
             .map(str::to_owned)
             .collect::<Vec<_>>()
     };
+    let calls = || lines("calls");
+    let plan = |device, context| Plan { device, context };
+    let prepare = |plan, mode| prepare_model(&version, source(), &home, plan, mode);
+    let gpu1 = plan(Some("1"), None);
 
-    let prepared = prepare_model(&version, source(), &home, Some("1"))
-        .await
-        .unwrap();
+    let prepared = prepare(gpu1, Preparation::Prepare).await.unwrap();
     assert_eq!(prepared.shard1, package.join("m.gguf"));
     let data = home.model_data_dir(&package, Some("1"));
+    assert_eq!(prepared.data_dir, data);
+    let pack = data.join("packs/f/dense.bin");
     assert_eq!(
         prepared.run_config["args"][1],
         data.join("packs/f").to_string_lossy().as_ref()
     );
     assert_eq!(
         calls(),
-        ["scan 1", "install 1"],
+        ["scan 1", "install 1 none"],
         "every step on the chosen GPU"
     );
-    // Nothing of the preparation is written into the version's folder.
+    // Nothing of the preparation is written into the version's folder, and
+    // Strata's settings are the model's own.
     let mut written: Vec<_> = std::fs::read_dir(&version)
         .unwrap()
         .map(|entry| entry.unwrap().file_name())
         .collect();
     written.sort();
-    assert_eq!(written, ["bin", "calls", "python", "setup.py"]);
+    assert_eq!(written, ["bin", "calls", "python", "settings", "setup.py"]);
     assert!(data.join(INSTALL_DIR).join("strata-f-q4.json").is_file());
+    assert!(Path::new(&lines("settings")[0]).starts_with(&data));
 
-    // Unchanged: reused, without running Strata.
-    prepare_model(&version, source(), &home, Some("1"))
-        .await
-        .unwrap();
+    // Unchanged: reused, without running Strata, also under the lease.
+    prepare(gpu1, Preparation::Prepare).await.unwrap();
+    prepare(gpu1, Preparation::ReuseOnly).await.unwrap();
     assert_eq!(calls().len(), 2);
     // A file of the library's own does not count.
     std::fs::write(package.join("metadata.json"), b"{}").unwrap();
-    prepare_model(&version, source(), &home, Some("1"))
-        .await
-        .unwrap();
+    prepare(gpu1, Preparation::Prepare).await.unwrap();
     assert_eq!(calls().len(), 2);
-    // A prepared file gone: prepared again.
-    std::fs::remove_file(data.join("packs/f/dense.bin")).unwrap();
-    prepare_model(&version, source(), &home, Some("1"))
-        .await
-        .unwrap();
-    assert_eq!(calls().len(), 4);
-    // Another GPU has a folder and a plan of its own.
-    prepare_model(&version, source(), &home, None)
-        .await
-        .unwrap();
-    assert_eq!(calls()[4..], ["scan none", "install none"]);
 
-    // A failed setup is refused with the last line Strata logged, and its
-    // folder is not reused afterwards.
-    std::fs::write(package.join("m-extra.gguf"), b"more").unwrap();
+    // Another context: setup plans again in place, keeping its pack.
+    let longer = plan(Some("1"), Some(32768));
+    prepare(longer, Preparation::Prepare).await.unwrap();
+    assert_eq!(calls()[2..], ["scan 1", "install 1 32768"]);
+    assert_eq!(std::fs::read(&pack).unwrap(), b"weights");
+    // Under the lease, a plan that was not prepared is refused, not prepared.
+    let refusal = prepare(gpu1, Preparation::ReuseOnly)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refusal.contains("serve it to prepare it"), "{refusal}");
+    assert_eq!(calls().len(), 4);
+
+    // Changed model files: what was derived from the old ones is removed.
+    std::fs::write(package.join("m.gguf"), b"new weights").unwrap();
+    prepare(longer, Preparation::Prepare).await.unwrap();
+    assert_eq!(calls().len(), 6);
+    assert_eq!(std::fs::read(&pack).unwrap(), b"new weights");
+    // A prepared file gone: prepared again.
+    std::fs::remove_file(&pack).unwrap();
+    prepare(longer, Preparation::Prepare).await.unwrap();
+    assert_eq!(calls().len(), 8);
+    // Another GPU has a folder, a plan and Strata settings of its own.
+    let other = prepare(plan(None, None), Preparation::Prepare)
+        .await
+        .unwrap();
+    assert_eq!(calls()[8..], ["scan none", "install none none"]);
+    assert_ne!(other.data_dir, data);
+    assert!(Path::new(&lines("settings")[4]).starts_with(&other.data_dir));
+
+    // A failed setup is refused with the last line Strata logged, and is
+    // not reused afterwards, with the model files unchanged.
+    std::fs::remove_file(&pack).unwrap();
     std::fs::write(version.join("fail"), b"").unwrap();
-    let refusal = prepare_model(&version, source(), &home, Some("1"))
+    let refusal = prepare(longer, Preparation::Prepare)
         .await
         .unwrap_err()
         .to_string();
@@ -710,10 +742,9 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
         "{refusal}"
     );
     std::fs::remove_file(version.join("fail")).unwrap();
-    prepare_model(&version, source(), &home, Some("1"))
-        .await
-        .unwrap();
-    assert_eq!(calls().len(), 10);
+    assert!(prepare(longer, Preparation::ReuseOnly).await.is_err());
+    prepare(longer, Preparation::Prepare).await.unwrap();
+    assert_eq!(calls().len(), 14);
 }
 
 #[cfg(unix)]

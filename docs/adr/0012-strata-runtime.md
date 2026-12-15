@@ -162,15 +162,20 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
      the declared `shard1`, else of the library's primary file of the model,
      else the model's package. A folder with nothing Strata can start is
      refused with what the scan reported.
-  2. `strata install -- --family F --model M --gguf-dir D --gguf-file ROLE=PATH
-     ... --data-dir <folder> --yes --no-start --output jsonl` prepares the
-     files the engine reads (for a Qwen4 GGUF build, a model view and an
-     expert table) and writes a run configuration. Setup writes that file in
-     Strata's install folder under the build's name. Pumas points that folder
-     (`STRATA_INSTALL_DIR`) into the model's prepared folder, so preparation
-     writes nothing into the version's folder, and keeps its own copy of the
-     run configuration, which the server may rewrite. Its output is read a
-     line at a time, however long it grows. A refusal quotes the last line of
+  2. Control's setup, `python/bin/python3 setup.py --setup --family F
+     --model M --gguf-dir D --gguf-file ROLE=PATH ... [--context N]
+     --data-dir <folder> --yes --no-start --output jsonl`, prepares the files
+     the engine reads (for a Qwen4 GGUF build, a model view and an expert
+     table) and writes a run configuration. Pumas runs it as Strata's own app
+     runner does, and as `strata install` hands over to it: with Control's
+     private Python, in the version's folder, in Control mode
+     (`STRATA_CONTROL_INSTALL=1`, `STRATA_NEED_ENGINE=1`), with its install
+     folder (`STRATA_INSTALL_DIR`) inside the model's prepared folder. So
+     preparation writes nothing into the version's folder. (`strata install`
+     cannot be given that folder: it reads the same variable as where to find
+     setup.py.) Pumas keeps its own copy of the run configuration, which the
+     server may rewrite. Setup's output is read a line at a time, however
+     long it grows. A refusal quotes the last line of
      the preparation's log. A declared `shard1` must be the file the scan
      chose, because setup prepares the build the scan names. Declared slots replace
      the scan's file for their role. Strata fetches two optional pieces
@@ -187,20 +192,27 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   and the server all see only that card (`CUDA_VISIBLE_DEVICES`, numbered in
   PCI bus order as Pumas's GPU readings are), so setup plans memory for the
   card that serves.
-- **Strata's state is Pumas's.** Strata runs as an embedded host, as its
-  desktop app does. Its settings file, profiles, XDG folders and prepared
-  files are under `launcher-data/cache/strata/`. Each model is prepared in
-  its own folder there for each GPU, because Strata names prepared files
-  after the build (two models of one build would otherwise share them) and
-  setup plans for one card. The folder also keeps the scan's and setup's
-  output and their log, the run configuration, and a record of the package
-  it serves, the GPU, what it was prepared from and the files setup
-  prepared. A launch whose inputs are unchanged (the version, the GPU, and
-  the size and modification time of each GGUF file in the scanned folder and
-  each declared file; the library's own metadata does not count) reuses the
-  preparation while every prepared file is still there at its size, as
-  Strata's own start script does, without the scan and setup re-reading the
-  whole model. A folder whose model is gone is removed at the next Strata
+- **Strata's state is Pumas's, and each model's is its own.** Strata runs as
+  an embedded host, as its desktop app does, under
+  `launcher-data/cache/strata/`. Each model is prepared in its own folder
+  there for each GPU, because Strata names prepared files after the build
+  (two models of one build would otherwise share them) and setup plans for
+  one card. Strata's settings file, profiles and XDG folders for that model
+  are in the same folder: setup remembers the folders it prepared in its
+  settings and looks for a build's prepared files in each, so shared
+  settings would let one model's preparation take another model's files.
+  The folder also keeps the scan's and setup's output and their log, the run
+  configuration, and a record of the package it serves, the GPU, the model
+  files it was derived from, the plan (version and context) and the files
+  setup prepared.
+- **Reuse.** A launch whose model files (the size and modification time of
+  each GGUF or `.strata` file in the scanned folder and its subfolders, and
+  of each declared file; the library's own metadata does not count) and plan
+  are unchanged reuses the preparation while every prepared file is still
+  there at its size, without the scan and setup re-reading the whole model.
+  A changed plan runs setup again in place, which keeps what it can. Changed
+  model files empty the folder first: setup keeps a build's prepared files
+  while they exist without checking the model files they came from. A folder whose model is gone is removed at the next Strata
   launch. Two profiles serving one model on one GPU share its folder: when
   the model's files or the version change, the next launch prepares again
   there, under the files the other server reads, which then needs a
@@ -210,18 +222,22 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   under it. Preparation can take minutes, so a serve prepares the model
   first, without the lease; preparation writes only in the model's own
   folder, never the version's. The launch under the lease checks the version
-  again and reuses the preparation; a version changed meanwhile is refused
-  with the reason, rather than prepared under the lease. A profile that
+  again and only reuses the preparation: one that is missing or out of date
+  (a version changed meanwhile, or another serve preparing it) is refused
+  with the reason, never prepared under the lease. A Strata launch therefore
+  goes through a serve, which prepares first. A profile that
   still runs a process is refused before preparing. One lock per model
   folder keeps two launches of one model from preparing it at once, and is
   held until a cancelled step's process has stopped. Saved tuning from
   another Strata install is ignored (`STRATA_NO_PRESET`), and keep-awake is
   off (`prevent_sleep: false` in the run configuration). The server's
   "telemetry" is a local `/metrics` sampler and sends nothing.
-- **Memory follows Strata's own plan.** The run configuration is setup's. Pumas
-  changes only the served name, the engine log, keep-awake, and the context
-  when the request names one (`--max-context`). The served model reports the
-  engine's context.
+- **Memory follows Strata's own plan.** The run configuration is setup's. A
+  context the request names goes to setup (`--context`), which plans memory
+  for it, fits it to the build's maximum and writes it in the engine's own
+  spelling, as Strata's runner does. Pumas changes only the served name, the
+  engine log and keep-awake. The served model reports the engine's
+  context.
 - **Readiness** is the owned process listening and `/health` reporting this
   model loaded. Loading streams the model from disk, so readiness is waited
   for while the owned process runs, with no fixed deadline. A process that

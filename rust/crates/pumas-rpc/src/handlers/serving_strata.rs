@@ -121,6 +121,7 @@ async fn serve_strata_model(
             profile.clone(),
             &request.model_id,
             request.config.device_id.as_deref(),
+            request.config.context_size,
         )
         .await
     {

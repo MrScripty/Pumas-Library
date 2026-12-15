@@ -330,13 +330,15 @@ impl PumasApi {
     /// can take minutes, so they run without the runtime's lifecycle lease,
     /// and the launch reuses what they prepared. `device_id` is the GPU the
     /// serve request names; without one, the profile's own device is used,
-    /// as the launch does.
+    /// as the launch does. `context_size` is the context the request asks
+    /// for, which setup plans memory for.
     pub async fn prepare_strata_model(
         &self,
         version_dir: &Path,
         profile_id: RuntimeProfileId,
         model_id: &str,
         device_id: Option<&str>,
+        context_size: Option<u32>,
     ) -> Result<()> {
         self.try_primary()?;
         let primary = self.primary();
@@ -353,9 +355,19 @@ impl PumasApi {
         let device = crate::strata_distribution::launch_device(&spec.device, device_id);
         let (source, home) =
             super::state_runtime_profiles::strata_model_source(primary, model_id).await?;
-        crate::strata_distribution::prepare_model(version_dir, source, &home, device.as_deref())
-            .await
-            .map(|_| ())
+        let plan = crate::strata_distribution::Plan {
+            device: device.as_deref(),
+            context: context_size,
+        };
+        crate::strata_distribution::prepare_model(
+            version_dir,
+            source,
+            &home,
+            plan,
+            crate::strata_distribution::Preparation::Prepare,
+        )
+        .await
+        .map(|_| ())
     }
 
     /// Launch and return the immutable identity admitted by this exact call.

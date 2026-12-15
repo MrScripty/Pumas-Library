@@ -20,7 +20,8 @@
 //!
 //! A model is served in three steps, all run by the installed Control:
 //! `strata scan` identifies the model's family and build from its files,
-//! `strata install --no-start` prepares Strata's files for it (offline), and
+//! Control's setup (`setup.py --setup --no-start`, run as Strata's own app
+//! runner runs it) prepares Strata's files for it offline, and
 //! `strata serve` runs the API server and engine.
 //! Strata picks the engine from the model's geometry; Pumas holds no
 //! per-model rule.

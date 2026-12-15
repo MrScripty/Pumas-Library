@@ -161,11 +161,13 @@ impl PumasApi {
         // When the keychain cannot be read now, the token loaded earlier is
         // still the one requests use; report it rather than "anonymous".
         let in_use = crate::network::github::saved_api_token_in_use();
-        // A keychain that refused the read (rather than one that is absent)
-        // may hold a saved token: say so, so removing it stays on offer.
+        // A keychain that is there but refused the read (for example locked)
+        // may hold a saved token: say so, so removing it stays on offer. One
+        // that cannot be reached at all this session (on Linux, no Secret
+        // Service) cannot remove it either; `token_store` gives the reason.
         let saved_token = match &saved {
             Ok(token) => token.is_some(),
-            Err(refusal) => in_use || !refusal.no_keychain(),
+            Err(refusal) => in_use || !(refusal.no_keychain() || refusal.unreachable()),
         };
         let token_source = if env_token_set() {
             Some(env_source())
@@ -298,6 +300,25 @@ mod tests {
         assert!(message.contains("restart Pumas"), "{message}");
         assert_eq!(memory.get(KIND, ACCOUNT).as_deref(), Some("ghp_saved"));
         set_saved_api_token(None);
+    }
+
+    #[tokio::test]
+    async fn removal_is_offered_only_where_the_keychain_could_remove_it() {
+        let _serial = SAVED_TOKEN_TESTS.lock().await;
+        let root = TempDir::new().unwrap();
+        let (store, memory) = SecretStore::in_memory();
+        let api = api(&root, store).await;
+        set_saved_api_token(None);
+
+        // A keychain that is there but refused the read may hold one.
+        memory.fail_next(MemoryOperation::Load);
+        assert!(api.get_github_token_status().await.unwrap().saved_token);
+        // One that cannot be reached this session cannot remove it either.
+        memory.set_unreachable(true);
+        let status = api.get_github_token_status().await.unwrap();
+        assert!(!status.saved_token);
+        assert_eq!(status.token_source, expected_source(false));
+        memory.set_unreachable(false);
     }
 
     #[tokio::test]

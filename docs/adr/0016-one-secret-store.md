@@ -57,7 +57,9 @@ the reason) so the GUI can say why before the user tries.
 **Hugging Face token resolution:** the token in the Pumas keychain entry,
 then `HF_TOKEN`, then the Hugging Face CLI login (where `huggingface_hub`
 keeps it: `HF_TOKEN_PATH`, else `$HF_HOME/token`, else
-`$XDG_CACHE_HOME/huggingface/token`, else `~/.cache/huggingface/token`). The last two are read only; Pumas never
+`$XDG_CACHE_HOME/huggingface/token`, else `~/.cache/huggingface/token`; a
+leading `~` is expanded, `$VAR` references are not, and an empty variable
+counts as unset). The last two are read only; Pumas never
 writes or deletes them. `token_source` gains the value `pumas_keychain`.
 `pumas_config` is kept, for compatibility, with a narrower meaning: the token
 comes from the plain-text file of an earlier Pumas that could not be

@@ -437,7 +437,10 @@ Field rules:
     down to the `compatibleVersions` floor. The failed requirement names the
     release it was judged on. A variant's evidence covers the newest
     release for each lower manylinux tag it offers, so that fallback rests
-    on evidence too. Until it does, such a host is refused with the newest
+    on evidence too; this applies to variants added from this ADR on, and
+    existing providers keep today's per-release manylinux filtering
+    (`python_index.rs`) with no evidence gate. Until a new variant's
+    evidence covers that release, such a host is refused with the newest
     release's glibc need and, worded as a plan, that releases for its
     glibc come with a later Pumas release.
   - NVIDIA driver facts come from the one shared probe,
@@ -1326,7 +1329,8 @@ moves respecting served models.
     `privacy.reviewedThrough` is listed as **not yet reviewed for
     telemetry**, with that reason, and installs only after the user confirms
     (open question 14). That is a review fact shown to the user, not a pin,
-    and is distinct from the qualification label dropped in section 1.
+    and a provisional exception to the label decision in section 1,
+    pending open question 14.
   - A scheduled CI job re-checks the documented opt-outs against each
     manifest's newest upstream release, and opens an issue when they change.
     The same job checks CPU variants' `cpuFeatures` floors (section 1).

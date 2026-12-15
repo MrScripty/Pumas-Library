@@ -303,22 +303,21 @@ pub(super) async fn dispatch_video(
         return unavailable("the served video model has no Torch endpoint");
     };
     // Recheck process identity, capability and the ready slot right before
-    // admission; the same URL may belong to a replacement process.
-    let client: TorchClient =
-        match openai_gateway::check_live_torch_runtime(&state, served, endpoint, TorchWork::Video)
-            .await
-        {
-            Ok(client) => client,
+    // admission; the same URL may belong to a replacement process. While the
+    // sidecar is busy, the slot is this session's last answer.
+    let (client, slot): (TorchClient, _) =
+        match openai_gateway::live_torch_slot(&state, served, endpoint, TorchWork::Video).await {
+            Ok(found) => found,
+            Err(openai_gateway::TorchLiveCheckError::Unanswered) => {
+                return unavailable(
+                    "the Torch runtime did not answer its status check in time; it may be busy, \
+                     so retry shortly",
+                )
+            }
             Err(_) => return unavailable("the video model is not loaded in its Torch runtime"),
         };
-    let facts = match client.list_slots().await.ok().and_then(|slots| {
-        slots
-            .into_iter()
-            .find(|slot| slot.model_name == served.model_id)
-            .and_then(|slot| slot.generation)
-    }) {
-        Some(facts) => facts,
-        None => return unavailable("the video model's slot declares no generation facts"),
+    let Some(facts) = slot.generation else {
+        return unavailable("the video model's slot declares no generation facts");
     };
     let saved = match state
         .api

@@ -35,7 +35,13 @@ pub(crate) enum HttpRejection {
     HandlerLost,
     RouteNotFound,
     MethodNotAllowed,
-    ConnectionCapacity { limit: usize },
+    ConnectionCapacity {
+        limit: usize,
+    },
+    #[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
+    GatewayCapacity {
+        limit: usize,
+    },
 }
 
 impl HttpRejection {
@@ -48,7 +54,8 @@ impl HttpRejection {
             | Self::ServiceNotAdvertised
             | Self::ListenerSuperseded
             | Self::RetentionUnavailable
-            | Self::ConnectionCapacity { .. } => StatusCode::SERVICE_UNAVAILABLE,
+            | Self::ConnectionCapacity { .. }
+            | Self::GatewayCapacity { .. } => StatusCode::SERVICE_UNAVAILABLE,
             Self::RetentionUnsupported => StatusCode::NOT_IMPLEMENTED,
             Self::RetentionCapacity => StatusCode::TOO_MANY_REQUESTS,
             Self::HandlerLost => StatusCode::INTERNAL_SERVER_ERROR,
@@ -72,6 +79,7 @@ impl HttpRejection {
             Self::RouteNotFound => "route_not_found",
             Self::MethodNotAllowed => "method_not_allowed",
             Self::ConnectionCapacity { .. } => "connection_capacity",
+            Self::GatewayCapacity { .. } => "gateway_capacity",
         }
     }
 
@@ -121,6 +129,9 @@ impl HttpRejection {
             Self::MethodNotAllowed => "This route does not accept this HTTP method.".into(),
             Self::ConnectionCapacity { limit } => format!(
                 "This listener already has {limit} open connections; close one and try again."
+            ),
+            Self::GatewayCapacity { limit } => format!(
+                "The model gateway is already serving {limit} requests; retry when one completes."
             ),
         }
     }
@@ -176,6 +187,7 @@ mod tests {
             HttpRejection::RouteNotFound,
             HttpRejection::MethodNotAllowed,
             HttpRejection::ConnectionCapacity { limit: 7 },
+            HttpRejection::GatewayCapacity { limit: 7 },
         ];
         for rejection in all {
             let response = rejection.into_response();

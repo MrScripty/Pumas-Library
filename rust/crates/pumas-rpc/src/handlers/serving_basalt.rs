@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use pumas_library::{
     models::{
-        ModelServeErrorCode, RuntimeDeviceSettings, RuntimeLifecycleState, RuntimeProviderId,
-        ServeModelRequest, ServeModelResponse, ServedModelLoadState, ServedModelStatus,
+        ModelServeErrorCode, RuntimeDeviceSettings, RuntimeLifecycleState, RuntimeProfileId,
+        RuntimeProviderId, ServeModelRequest, ServeModelResponse, ServedModelLoadState,
+        ServedModelStatus,
     },
     runtime_profiles::{OwnedRuntimeProfileObservation, RuntimeProfileLaunchOverrides},
     serving::ServingLoadOperation,
@@ -19,8 +20,11 @@ use super::serving::{
 };
 use crate::{provider_clients::read_bounded, server::AppState};
 
-#[derive(Deserialize)]
-pub(super) struct BasaltHealth {
+/// Basalt answers `/health` from its HTTP thread; this bounds one read of it.
+const HEALTH_BUDGET: Duration = Duration::from_secs(2);
+
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct BasaltHealth {
     service: String,
     status: String,
     model: String,
@@ -39,18 +43,32 @@ pub(super) async fn read_health(
     state: &AppState,
     owned: &OwnedRuntimeProfileObservation,
 ) -> Option<BasaltHealth> {
+    probe_health(state, owned).await.flatten()
+}
+
+/// `None`: Basalt did not answer within the budget. `Some(None)`: it answered,
+/// but not with a health document.
+async fn probe_health(
+    state: &AppState,
+    owned: &OwnedRuntimeProfileObservation,
+) -> Option<Option<BasaltHealth>> {
     let url = format!(
         "{}/health",
         owned.endpoint_url.as_str().trim_end_matches('/')
     );
-    let response = state
+    let response = match state
         .gateway_http_client
         .for_url(&url)
         .get(&url)
-        .timeout(Duration::from_secs(2))
+        .timeout(HEALTH_BUDGET)
         .send()
         .await
-        .ok()?;
+    {
+        Ok(response) => response,
+        // Nothing listens there: an answer, not a busy runtime.
+        Err(error) if error.is_connect() && !error.is_timeout() => return Some(None),
+        Err(_) => return None,
+    };
     if response.status() != reqwest::StatusCode::OK
         || !response
             .headers()
@@ -59,10 +77,16 @@ pub(super) async fn read_health(
             .and_then(|mime| mime.split(';').next())
             .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"))
     {
-        return None;
+        return Some(None);
     }
-    let bytes = read_bounded(response, 16 * 1024).await.ok()?;
-    serde_json::from_slice(&bytes).ok()
+    // An oversized body is an unusable answer; a body cut off in transport is
+    // no answer.
+    let bytes = match read_bounded(response, 16 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(crate::provider_clients::BodyReadError::Interrupted) => return None,
+        Err(crate::provider_clients::BodyReadError::TooLarge { .. }) => return Some(None),
+    };
+    Some(serde_json::from_slice(&bytes).ok())
 }
 
 pub(super) async fn serve_basalt_model(
@@ -250,6 +274,24 @@ pub(super) async fn serve_basalt_model(
     })?)
 }
 
+/// The owned session's `/health` answer. A busy Basalt may answer late or not
+/// at all; that is not a lost model. The process and listener checks around
+/// this call decide whether the session is gone, so an unanswered probe keeps
+/// this session's last answer. A refusal or unreadable answer is not replaced.
+async fn session_health(
+    state: &AppState,
+    profile: &RuntimeProfileId,
+    owned: &OwnedRuntimeProfileObservation,
+) -> Option<BasaltHealth> {
+    let key = super::runtime_probes::ProbeKey::new(profile, owned, "health");
+    let (health, _) = state
+        .runtime_probes
+        .basalt_health
+        .answer(key, HEALTH_BUDGET, probe_health(state, owned))
+        .await?;
+    health
+}
+
 pub(super) async fn model_health(
     state: &AppState,
     status: &ServedModelStatus,
@@ -266,7 +308,7 @@ pub(super) async fn model_health(
     {
         return None;
     }
-    let health = read_health(state, &owned).await?;
+    let health = session_health(state, &status.profile_id, &owned).await?;
     if !health.matches_model(&status.model_id)
         || !health.loaded
         || health.max_context == 0
@@ -278,4 +320,82 @@ pub(super) async fn model_health(
         return None;
     }
     Some(health)
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+    use pumas_library::models::{RuntimeEndpointUrl, RuntimeLifecycleState};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    /// A Basalt `/health` that stops answering while `busy` is set, as a
+    /// single-threaded runtime can while it generates.
+    async fn fake_basalt(busy: Arc<AtomicBool>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().route(
+            "/health",
+            axum::routing::get(move || {
+                let busy = busy.clone();
+                async move {
+                    while busy.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                    (
+                        [(axum::http::header::CONTENT_TYPE, "application/json")],
+                        r#"{"service":"basalt","status":"ok","model":"llm/test/basalt","loaded":true,"max_context":8192,"images":true}"#,
+                    )
+                }
+            }),
+        );
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        endpoint
+    }
+
+    #[tokio::test]
+    async fn a_busy_basalt_keeps_its_loaded_model_and_capabilities() {
+        let root = tempfile::tempdir().unwrap();
+        let state = crate::handlers::test_support::build_test_app_state(root.path()).await;
+        let busy = Arc::new(AtomicBool::new(false));
+        let endpoint = fake_basalt(busy.clone()).await;
+        let profile = RuntimeProfileId::parse("basalt-profile").unwrap();
+        let owned = OwnedRuntimeProfileObservation {
+            generation: 1,
+            pid: Some(std::process::id()),
+            state: RuntimeLifecycleState::Running,
+            endpoint_url: RuntimeEndpointUrl::parse(&endpoint).unwrap(),
+            model_path: None,
+            context_size: None,
+        };
+        let idle = session_health(&state, &profile, &owned).await.unwrap();
+        assert!(idle.loaded && idle.images && idle.max_context == 8192);
+        // Generating: /health no longer answers within its budget.
+        busy.store(true, Ordering::SeqCst);
+        tokio::time::sleep(HEALTH_BUDGET).await;
+        let started = tokio::time::Instant::now();
+        let answers =
+            futures::future::join_all((0..8).map(|_| session_health(&state, &profile, &owned)))
+                .await;
+        // Concurrent callers share one bounded probe, and each keeps the
+        // session's last answer instead of losing the model.
+        assert!(
+            started.elapsed() < HEALTH_BUDGET * 2,
+            "{:?}",
+            started.elapsed()
+        );
+        for answer in answers {
+            let answer = answer.expect("a busy Basalt keeps its last health answer");
+            assert!(answer.loaded && answer.images && answer.max_context == 8192);
+        }
+        busy.store(false, Ordering::SeqCst);
+        // A new session is never described by the old session's answer.
+        let replaced = OwnedRuntimeProfileObservation {
+            generation: 2,
+            ..owned
+        };
+        busy.store(true, Ordering::SeqCst);
+        assert!(session_health(&state, &profile, &replaced).await.is_none());
+        busy.store(false, Ordering::SeqCst);
+    }
 }

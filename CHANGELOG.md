@@ -330,6 +330,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   keychain could not complete the request" instead of "no OS keychain is
   available", and a platform without keychain support is refused as having
   no OS keychain.
+- The OpenAI-compatible `/v1/*` routes bound their in-flight requests apart
+  from the desktop's. Up to 123 gateway requests run at once (the 256 open
+  connections less the desktop's own request, retention and event-stream
+  bounds); a streamed response counts until it ends. Beyond that a request gets 503
+  `gateway_capacity` with `Retry-After` at once. Before, each `/v1` route
+  queued its 65th concurrent request without saying so.
 - A partial download in the model library now shows the same stopped
   progress bar as a paused download, in place of the "Partial download, 42%"
   warning: the percentage when the total is known, otherwise the bytes on
@@ -461,6 +467,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The model gateway no longer drops a loaded model for a moment every 30
+  seconds. A managed llama.cpp router sends nothing on its model event stream
+  while no model changes state, and Pumas took that silence for a lost router:
+  `/v1/models` and requests for the router's models were refused with 503
+  until it reconnected, so agents such as OpenCode failed mid-task. Pumas now
+  asks a quiet router whether it still answers and drops it only when it has
+  not answered for about 30 seconds, when it refuses or answers with an
+  unusable model list, or when its process or listener is gone. While a
+  runtime is busy generating, an unanswered status probe (Basalt `/health`,
+  llama.cpp model properties, Torch slots, trellis.cpp `/health`) keeps that
+  runtime session's last answer instead of removing the model's capabilities.
+  Refusals while a router reconnects now carry `Retry-After`.
 - Download speed shows again while a model downloads. A Library row with a
   known total reads "42% · 18.3 MB/s" (its progress bar says the same to
   assistive technology); paused, failed and queued rows keep their wording

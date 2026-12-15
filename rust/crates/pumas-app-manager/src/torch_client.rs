@@ -42,7 +42,7 @@ fn default_base_url() -> &'static str {
 }
 
 /// Timeout for short API calls (list, status, devices).
-const API_TIMEOUT: Duration = Duration::from_secs(10);
+pub const API_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Timeout for model loading (can take minutes for large models).
 const LOAD_TIMEOUT: Duration = Duration::from_secs(600);
@@ -1239,14 +1239,63 @@ impl TorchClient {
     /// malformed, or incompatible. Ready-slot state stays separate.
     async fn fetch_handshake(&self) -> std::result::Result<TorchHandshake, TorchHandshakeFailure> {
         let url = format!("{}/health", self.base_url);
-        debug!("Torch handshake: {}", url);
-
-        let response = self.client.get(&url).send().await.map_err(|e| {
-            TorchHandshakeFailure::Unavailable(format!(
+        match self.client.get(&url).send().await {
+            Ok(response) => Self::read_handshake(response).await,
+            Err(e) => Err(TorchHandshakeFailure::Unavailable(format!(
                 "Failed to connect to Torch server at {url}: {e}"
-            ))
-        })?;
+            ))),
+        }
+    }
 
+    /// [`Self::check_runtime`], telling a sidecar that gave no answer from one
+    /// that answered: `None` when the request timed out or failed in transport
+    /// other than a refused connection (a busy sidecar may do this), otherwise
+    /// the check's outcome.
+    pub async fn answer_runtime_check(
+        &self,
+        capability: &'static str,
+    ) -> Option<std::result::Result<TorchHandshake, TorchHandshakeFailure>> {
+        let url = format!("{}/health", self.base_url);
+        let response = match self.client.get(&url).send().await {
+            Ok(response) => response,
+            // Nothing listens there: an answer, not a busy sidecar.
+            Err(e) if e.is_connect() && !e.is_timeout() => {
+                return Some(Err(TorchHandshakeFailure::Unavailable(format!(
+                    "Failed to connect to Torch server at {url}: {e}"
+                ))))
+            }
+            Err(_) => return None,
+        };
+        Some(Self::read_handshake(response).await.and_then(|handshake| {
+            handshake
+                .check_compatible(capability)
+                .map(|()| handshake)
+                .map_err(TorchHandshakeFailure::Incompatible)
+        }))
+    }
+
+    /// [`Self::list_slots`], with `None` when the request timed out or failed
+    /// in transport other than a refused connection, rather than being
+    /// answered.
+    pub async fn answer_slots(&self) -> Option<Result<Vec<ModelSlot>>> {
+        let url = format!("{}/api/slots", self.base_url);
+        let response = match self.client.get(&url).send().await {
+            Ok(response) => response,
+            // Nothing listens there: an answer, not a busy sidecar.
+            Err(e) if e.is_connect() && !e.is_timeout() => {
+                return Some(Err(net_err(format!(
+                    "Failed to connect to Torch server at {url}: {e}"
+                ))))
+            }
+            Err(_) => return None,
+        };
+        Some(Self::read_slots(&url, response).await)
+    }
+
+    async fn read_handshake(
+        response: reqwest::Response,
+    ) -> std::result::Result<TorchHandshake, TorchHandshakeFailure> {
+        debug!("Torch handshake: {}", response.url());
         if !response.status().is_success() {
             let status = response.status();
             let body: String = response.text().await.unwrap_or_default();
@@ -1622,7 +1671,10 @@ impl TorchClient {
                 url, e
             ))
         })?;
+        Self::read_slots(&url, response).await
+    }
 
+    async fn read_slots(url: &str, response: reqwest::Response) -> Result<Vec<ModelSlot>> {
         if !response.status().is_success() {
             let status = response.status();
             let body: String = response.text().await.unwrap_or_default();
@@ -1633,10 +1685,11 @@ impl TorchClient {
             )));
         }
 
-        let slots_response: SlotsResponse = response
-            .json()
-            .await
-            .map_err(|e| net_err(format!("Failed to parse Torch slots response: {}", e)))?;
+        let slots_response: SlotsResponse = response.json().await.map_err(|e| {
+            net_err(format!(
+                "Failed to parse Torch slots response from {url}: {e}"
+            ))
+        })?;
 
         info!(
             "Torch server has {} model slots",

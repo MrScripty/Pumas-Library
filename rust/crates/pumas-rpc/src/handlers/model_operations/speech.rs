@@ -432,6 +432,11 @@ async fn torch_client(
         Err(openai_gateway::TorchLiveCheckError::Handshake(failure)) => Err(unavailable(format!(
             "the Torch runtime cannot serve speech: {failure}; reinstall or repair the runtime"
         ))),
+        Err(openai_gateway::TorchLiveCheckError::Unanswered) => Err(unavailable(
+            "the Torch runtime did not answer its status check in time; it may be busy, so \
+             retry shortly"
+                .into(),
+        )),
         Err(_) => Err(unavailable(
             "the speech model is not loaded for this operation in its Torch runtime".into(),
         )),

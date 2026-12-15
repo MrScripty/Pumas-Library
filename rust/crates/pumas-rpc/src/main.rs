@@ -8,6 +8,8 @@ mod artifacts;
 mod catalog_projection;
 mod contract;
 mod discovery;
+#[cfg(feature = "inference-plugins")]
+mod gateway_admission;
 mod handlers;
 mod http_admission;
 mod http_rejection;

@@ -15,7 +15,9 @@ use pumas_library::models::{ModelServeErrorCode, ServedModelStatus};
 use pumas_library::OpenAiGatewayEndpoint;
 use serde_json::Value;
 
-use super::openai_gateway::{check_live_torch_runtime, openai_error_response_with_code, TorchWork};
+use super::openai_gateway::{
+    check_live_torch_runtime, openai_error_response_with_code, TorchLiveCheckError, TorchWork,
+};
 use super::openai_gateway_onnx::{
     parse_openai_embedding_dimensions, parse_openai_embedding_input, parse_rerank_fields,
     sorted_rerank_response, validate_openai_embedding_encoding, GatewayRequestError,
@@ -45,6 +47,11 @@ pub(super) async fn handle_torch_text(
     };
     let client = match check_live_torch_runtime(state, served, endpoint_url, work).await {
         Ok(client) => client,
+        Err(TorchLiveCheckError::Unanswered) => {
+            return unavailable(
+                "the Torch runtime did not answer its status check in time; it may be busy, so retry shortly",
+            )
+        }
         Err(_) => {
             return unavailable(
                 "the Torch runtime for this model is not ready for this operation; serve the model again",

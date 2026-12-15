@@ -195,14 +195,14 @@ async fn llama_cpp(state: &AppState, served: &ServedModelStatus, hints: Hints<'_
     let (models, props) = tokio::join!(
         async {
             if read_models {
-                bounded_json(&models_url, &[], MAX_MODELS_BYTES).await
+                bounded_json(state, served, &models_url, &[], MAX_MODELS_BYTES).await
             } else {
                 None
             }
         },
         async {
             if read_props {
-                bounded_json(&props_url, &props_query, MAX_PROPS_BYTES).await
+                bounded_json(state, served, &props_url, &props_query, MAX_PROPS_BYTES).await
             } else {
                 None
             }
@@ -378,7 +378,64 @@ fn endpoint_base(served: &ServedModelStatus) -> Option<String> {
     Some(endpoint.as_str().trim_end_matches('/').to_owned())
 }
 
-async fn bounded_json(url: &str, query: &[(&str, &str)], max_bytes: usize) -> Option<Value> {
+/// How long one declaration read may take.
+const PROBE_BUDGET: Duration = Duration::from_secs(5);
+
+/// A declaration document from the served model's runtime. For an owned
+/// session, a read that goes unanswered (the runtime is busy or slow) yields
+/// the session's last answer rather than an unknown declaration; a refusal or
+/// unreadable document is an answer and is not replaced.
+async fn bounded_json(
+    state: &AppState,
+    served: &ServedModelStatus,
+    url: &str,
+    query: &[(&str, &str)],
+    max_bytes: usize,
+) -> Option<Value> {
+    let read = read_json(url, query, max_bytes);
+    let session = state
+        .api
+        .observe_owned_runtime_profile(&served.profile_id)
+        .ok()
+        .flatten()
+        .filter(|session| served.endpoint_url.as_ref() == Some(&session.endpoint_url));
+    let Some(session) = session else {
+        return tokio::time::timeout(PROBE_BUDGET, read)
+            .await
+            .ok()
+            .flatten()
+            .flatten();
+    };
+    // A cache key only: the exact URL and query pairs this read sends.
+    // An answer describes the model as served with these settings; a reload
+    // with other settings is asked again.
+    let question = format!(
+        "{url}?{query:?}@{}",
+        crate::handlers::runtime_probes::served_settings(served)
+    );
+    let key =
+        crate::handlers::runtime_probes::ProbeKey::new(&served.profile_id, &session, question);
+    let (document, provenance) = state
+        .runtime_probes
+        .llama_cpp
+        .answer(key, PROBE_BUDGET, read)
+        .await?;
+    // An answer this call did not get stands only while the session still
+    // owns its listener.
+    if provenance != crate::handlers::runtime_probes::Provenance::Answered
+        && !state
+            .api
+            .owned_runtime_profile_has_listener(&served.profile_id, &session)
+            .unwrap_or(false)
+    {
+        return None;
+    }
+    document
+}
+
+/// `None`: no answer arrived. `Some(None)`: the runtime answered with a
+/// refusal or a document that is not a bounded JSON value.
+async fn read_json(url: &str, query: &[(&str, &str)], max_bytes: usize) -> Option<Option<Value>> {
     static CLIENT: OnceLock<crate::provider_clients::ProviderHttp> = OnceLock::new();
     let client = CLIENT
         .get_or_init(|| {
@@ -390,28 +447,27 @@ async fn bounded_json(url: &str, query: &[(&str, &str)], max_bytes: usize) -> Op
             .expect("modality declaration client")
         })
         .for_url(url);
-    let read = async {
-        let mut response = client.get(url).query(query).send().await.ok()?;
-        if !response.status().is_success()
-            || response
-                .content_length()
-                .is_some_and(|n| n > max_bytes as u64)
-        {
-            return None;
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.ok()? {
-            if bytes.len().checked_add(chunk.len())? > max_bytes {
-                return None;
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        serde_json::from_slice::<Value>(&bytes).ok()
+    let mut response = match client.get(url).query(query).send().await {
+        Ok(response) => response,
+        // Nothing listens there: an answer, not a busy runtime.
+        Err(error) if error.is_connect() && !error.is_timeout() => return Some(None),
+        Err(_) => return None,
     };
-    tokio::time::timeout(Duration::from_secs(5), read)
-        .await
-        .ok()
-        .flatten()
+    if !response.status().is_success()
+        || response
+            .content_length()
+            .is_some_and(|n| n > max_bytes as u64)
+    {
+        return Some(None);
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Some(None);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Some(serde_json::from_slice::<Value>(&bytes).ok())
 }
 
 #[cfg(test)]

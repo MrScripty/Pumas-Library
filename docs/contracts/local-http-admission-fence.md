@@ -57,6 +57,7 @@ Codes can be added. Current codes:
 | 503 | `service_not_advertised` | The registry does not advertise this service (unavailable or corrupt row) |
 | 503 | `listener_superseded` | The registry advertises a different service than this listener |
 | 503 | `connection_capacity` | The listener's open-connection bound is reached |
+| 503 | `gateway_capacity` | The `/v1/*` gateway's in-flight bound is reached; carries `Retry-After` |
 | 500 | `handler_lost` | The handler ended without a response; the outcome is unknown |
 
 Owner retention adds its own codes; see

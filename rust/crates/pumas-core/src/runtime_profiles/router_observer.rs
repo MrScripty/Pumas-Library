@@ -293,8 +293,9 @@ impl Observer {
         let mut heard = tokio::time::Instant::now();
         // A model-list change the router has not yet answered for.
         let mut sample_due = false;
-        // An unanswered read is retried no sooner than `probe_after` later,
-        // and the last retry lands on the lease end, which decides loss.
+        // Without a change to read, an unanswered read is retried no sooner
+        // than `probe_after` later, and the last retry lands on the lease end,
+        // which decides loss. A change announced meanwhile is read at once.
         let mut next_probe = heard + liveness.probe_after;
         loop {
             let answered = tokio::select! {

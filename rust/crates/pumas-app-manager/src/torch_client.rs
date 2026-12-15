@@ -1248,14 +1248,24 @@ impl TorchClient {
     }
 
     /// [`Self::check_runtime`], telling a sidecar that gave no answer from one
-    /// that answered: `None` when the request failed in transport or timed out
-    /// (a busy sidecar may do this), otherwise the check's outcome.
+    /// that answered: `None` when the request timed out or failed in transport
+    /// other than a refused connection (a busy sidecar may do this), otherwise
+    /// the check's outcome.
     pub async fn answer_runtime_check(
         &self,
         capability: &'static str,
     ) -> Option<std::result::Result<TorchHandshake, TorchHandshakeFailure>> {
         let url = format!("{}/health", self.base_url);
-        let response = self.client.get(&url).send().await.ok()?;
+        let response = match self.client.get(&url).send().await {
+            Ok(response) => response,
+            // Nothing listens there: an answer, not a busy sidecar.
+            Err(e) if e.is_connect() && !e.is_timeout() => {
+                return Some(Err(TorchHandshakeFailure::Unavailable(format!(
+                    "Failed to connect to Torch server at {url}: {e}"
+                ))))
+            }
+            Err(_) => return None,
+        };
         Some(Self::read_handshake(response).await.and_then(|handshake| {
             handshake
                 .check_compatible(capability)
@@ -1264,11 +1274,21 @@ impl TorchClient {
         }))
     }
 
-    /// [`Self::list_slots`], with `None` when the request failed in transport
-    /// or timed out rather than being answered.
+    /// [`Self::list_slots`], with `None` when the request timed out or failed
+    /// in transport other than a refused connection, rather than being
+    /// answered.
     pub async fn answer_slots(&self) -> Option<Result<Vec<ModelSlot>>> {
         let url = format!("{}/api/slots", self.base_url);
-        let response = self.client.get(&url).send().await.ok()?;
+        let response = match self.client.get(&url).send().await {
+            Ok(response) => response,
+            // Nothing listens there: an answer, not a busy sidecar.
+            Err(e) if e.is_connect() && !e.is_timeout() => {
+                return Some(Err(net_err(format!(
+                    "Failed to connect to Torch server at {url}: {e}"
+                ))))
+            }
+            Err(_) => return None,
+        };
         Some(Self::read_slots(&url, response).await)
     }
 

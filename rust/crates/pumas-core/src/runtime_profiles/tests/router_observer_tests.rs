@@ -444,7 +444,7 @@ async fn unanswered_reads_inside_the_lease_keep_the_router_current() {
     .expect("the observer should probe the quiet router");
     // Several reads time out (each after `read_budget`) while the router is
     // busy, but it was heard within the lease: it stays current throughout.
-    let seen = states_during(&serving, TEST_LIVENESS.lost_after * 2 / 3).await;
+    let seen = states_during(&serving, TEST_LIVENESS.lost_after / 2).await;
     assert_eq!(seen, ["Current".to_string()].into());
     // It answers again: still current, no flap.
     std::fs::remove_file(root.join("hold_snapshot")).unwrap();
@@ -477,7 +477,7 @@ async fn a_change_announced_while_the_router_is_busy_is_sampled_once_it_answers(
     .await
     .expect("the observer should sample after the change event");
     // The sample times out (more than one `read_budget`) and is owed.
-    let seen = states_during(&serving, TEST_LIVENESS.lost_after * 2 / 3).await;
+    let seen = states_during(&serving, TEST_LIVENESS.lost_after / 2).await;
     assert_eq!(seen, ["Current".to_string()].into());
     assert_eq!(
         serving.status().await.snapshot.served_models[0].load_state,

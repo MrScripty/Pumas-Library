@@ -213,19 +213,19 @@ impl<T: Clone> ProbeCache<T> {
         // Held across the probe on purpose: one probe per session and
         // question at a time, bounded by its budget. Nothing else waits on it
         // while the session has an answer to stand in.
-        let _probing = loop {
-            if let Some(settled) = record().settled(arrived, again) {
-                return settled;
-            }
-            match slot.probing.try_lock() {
-                Ok(probing) => break probing,
-                Err(_) => {
-                    if let Some(retained) = record().retained() {
-                        return Some(retained);
-                    }
-                    // No answer yet: wait for the probe in flight.
-                    drop(slot.probing.lock().await);
+        if let Some(settled) = record().settled(arrived, again) {
+            return settled;
+        }
+        let _probing = match slot.probing.try_lock() {
+            Ok(probing) => probing,
+            Err(_) => {
+                if let Some(retained) = record().retained() {
+                    return Some(retained);
                 }
+                // No answer yet: wait for the probe in flight, and keep the
+                // lock it hands over. If that probe was abandoned (its caller
+                // went away), this caller probes instead.
+                slot.probing.lock().await
             }
         };
         // A probe may have ended between the check and taking the lock.
@@ -343,6 +343,7 @@ mod tests {
     #[tokio::test]
     async fn callers_do_not_wait_for_a_busy_probe_when_an_answer_stands_in() {
         let cache = Arc::new(ProbeCache::<u32>::default());
+        const BUDGET: Duration = Duration::from_millis(400);
         cache.answer(key(1), BUDGET, async { Some(7) }).await;
         tokio::time::sleep(BUDGET * 2).await;
         // One caller probes a busy runtime and waits its budget...
@@ -365,6 +366,42 @@ mod tests {
         );
         assert!(started.elapsed() < BUDGET / 2, "{:?}", started.elapsed());
         assert_eq!(prober.await.unwrap(), Some((7, Provenance::Retained)));
+    }
+
+    #[tokio::test]
+    async fn waiters_probe_themselves_when_the_first_probe_is_abandoned() {
+        let cache = Arc::new(ProbeCache::<u32>::default());
+        let budget = Duration::from_secs(5);
+        let abandoned = tokio::spawn({
+            let cache = cache.clone();
+            async move {
+                cache
+                    .answer(key(1), budget, std::future::pending::<Option<u32>>())
+                    .await
+            }
+        });
+        tokio::time::sleep(BUDGET).await;
+        let waiters: Vec<_> = (0..3)
+            .map(|value| {
+                let cache = cache.clone();
+                tokio::spawn(async move {
+                    cache
+                        .answer(key(1), budget, async move { Some(value) })
+                        .await
+                })
+            })
+            .collect();
+        tokio::time::sleep(BUDGET).await;
+        // The first caller goes away mid-probe.
+        abandoned.abort();
+        let answers = tokio::time::timeout(Duration::from_secs(2), async {
+            futures::future::join_all(waiters).await
+        })
+        .await
+        .expect("waiters must not wedge on an abandoned probe");
+        assert!(answers.into_iter().all(|answer| answer
+            .unwrap()
+            .is_some_and(|(_, p)| p == Provenance::Answered)));
     }
 
     #[tokio::test]

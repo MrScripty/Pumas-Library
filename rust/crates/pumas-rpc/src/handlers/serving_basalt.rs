@@ -79,7 +79,13 @@ async fn probe_health(
     {
         return Some(None);
     }
-    let bytes = read_bounded(response, 16 * 1024).await.ok()?;
+    // An oversized body is an unusable answer; a body cut off in transport is
+    // no answer.
+    let bytes = match read_bounded(response, 16 * 1024).await {
+        Ok(bytes) => bytes,
+        Err(crate::provider_clients::BodyReadError::Interrupted) => return None,
+        Err(crate::provider_clients::BodyReadError::TooLarge { .. }) => return Some(None),
+    };
     Some(serde_json::from_slice(&bytes).ok())
 }
 

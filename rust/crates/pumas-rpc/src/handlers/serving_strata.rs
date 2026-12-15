@@ -23,23 +23,20 @@ use super::serving::{
 };
 use crate::{provider_clients::read_bounded, server::AppState};
 
-/// What Strata's server reports on `/health`.
+/// What Strata's server reports on `/health`. Its `model` is the build's
+/// own name, which Strata reads to tell which build it runs; the library's
+/// model id is one of its aliases ([`answers_to`]).
 #[derive(Deserialize)]
 pub(super) struct StrataHealth {
     service: String,
     status: String,
-    model: String,
     loaded: bool,
     pub(super) max_context: u32,
 }
 
 impl StrataHealth {
-    fn serves(&self, model: &str) -> bool {
-        self.service == "strata"
-            && self.status == "ok"
-            && self.model == model
-            && self.loaded
-            && self.max_context > 0
+    fn serves(&self) -> bool {
+        self.service == "strata" && self.status == "ok" && self.loaded && self.max_context > 0
     }
 }
 
@@ -64,6 +61,28 @@ async fn read_health(
     }
     let bytes = read_bounded(response, 16 * 1024).await.ok()?;
     serde_json::from_slice(&bytes).ok()
+}
+
+/// Whether the server answers to `model_id`: Strata's `/props` names a
+/// model by its own name or one of its aliases, and refuses any other.
+async fn answers_to(
+    state: &AppState,
+    owned: &OwnedRuntimeProfileObservation,
+    model_id: &str,
+) -> bool {
+    let url = format!(
+        "{}/props",
+        owned.endpoint_url.as_str().trim_end_matches('/')
+    );
+    state
+        .gateway_http_client
+        .for_url(&url)
+        .get(&url)
+        .query(&[("model", model_id)])
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .is_ok_and(|response| response.status() == reqwest::StatusCode::OK)
 }
 
 /// [`serve_strata_model`]'s future, boxed in this function's own frame so
@@ -265,9 +284,11 @@ async fn serve_strata_model(
             {
                 if let Some(health) = read_health(state, &owned)
                     .await
-                    .filter(|health| health.serves(&request.model_id))
+                    .filter(StrataHealth::serves)
                 {
-                    return Ok(Some(health));
+                    if answers_to(state, &owned, &request.model_id).await {
+                        return Ok(Some(health));
+                    }
                 }
             }
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -364,24 +385,22 @@ mod tests {
 
     #[test]
     fn readiness_needs_the_strata_service_with_this_model_loaded() {
-        let health = |service: &str, model: &str, loaded: bool, max_context: u32| StrataHealth {
+        let health = |service: &str, loaded: bool, max_context: u32| StrataHealth {
             service: service.into(),
             status: "ok".into(),
-            model: model.into(),
             loaded,
             max_context,
         };
-        assert!(health("strata", "llm/q/base", true, 32768).serves("llm/q/base"));
-        assert!(!health("strata", "llm/q/base", false, 32768).serves("llm/q/base"));
-        assert!(!health("strata", "llm/q/other", true, 32768).serves("llm/q/base"));
-        assert!(!health("basalt", "llm/q/base", true, 32768).serves("llm/q/base"));
-        assert!(!health("strata", "llm/q/base", true, 0).serves("llm/q/base"));
+        assert!(health("strata", true, 32768).serves());
+        assert!(!health("strata", false, 32768).serves());
+        assert!(!health("basalt", true, 32768).serves());
+        assert!(!health("strata", true, 0).serves());
         let parsed: StrataHealth = serde_json::from_value(serde_json::json!({
             "status": "ok", "max_context": 32768, "model": "llm/q/base", "family": "qwen",
             "images": false, "api_key": false, "image_generation": false, "loaded": true,
             "service": "strata"
         }))
         .unwrap();
-        assert!(parsed.serves("llm/q/base"));
+        assert!(parsed.serves());
     }
 }

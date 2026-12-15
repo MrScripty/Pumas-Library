@@ -328,9 +328,8 @@ impl PumasApi {
     /// Prepare `model_id` for Strata with the installed version at
     /// `version_dir`, ahead of its launch on `profile_id`: the scan and setup
     /// can take minutes, so they run without the runtime's lifecycle lease,
-    /// and the launch reuses what they prepared. `device_id` is the GPU the
-    /// serve request names; without one, the profile's own device is used,
-    /// as the launch does. `context_size` is the context the request asks
+    /// and the launch reuses what they prepared, on the profile's own
+    /// device, as the launch does. `context_size` is the context the request asks
     /// for, which setup plans memory for. `record` keeps the version from
     /// being removed meanwhile: take it under the lifecycle lease. Keep the
     /// returned hold until the launch has returned: no other serve prepares

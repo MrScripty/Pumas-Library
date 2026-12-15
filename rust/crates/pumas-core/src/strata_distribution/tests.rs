@@ -311,7 +311,10 @@ fn the_served_config_names_the_model_and_never_blocks_sleep() {
         Path::new("/run/strata-engine.log"),
     )
     .unwrap();
-    assert_eq!(served["model_name"], "llm/qwen/qwen4");
+    // Strata reads its own name to tell the build; the library's id is an
+    // alias it answers to.
+    assert_eq!(served["model_name"], "qwen4-35b-a3b");
+    assert_eq!(served["aliases"], serde_json::json!(["llm/qwen/qwen4"]));
     assert_eq!(served["prevent_sleep"], false);
     assert_eq!(served["log"], "/run/strata-engine.log");
     assert_eq!(served["exe"], "component:strata-q4-lite");

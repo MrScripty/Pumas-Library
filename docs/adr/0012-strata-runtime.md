@@ -148,9 +148,8 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   launch option of their own: Strata takes them as `--gguf-file ROLE=PATH`.
   A Strata model needs no declaration when its package holds its shards. The
   vision projector is used only when declared: one the scan finds in the
-  package is not passed on, because Strata would otherwise fetch one when it
-  is missing; a declaration also names files kept elsewhere, such as a vision
-  projector another library model holds. The draft layer (MTP) has no slot:
+  package is not passed on (`--vision no`); a declaration also names files
+  kept elsewhere, such as a vision projector another library model holds. The draft layer (MTP) has no slot:
   setup never reads it from a file of its own; it builds it, and Pumas
   turns it off (below). Setup takes files by
   role only for Qwen4's split GGUF builds. Every other build names its model
@@ -208,9 +207,12 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
      long it grows. A refusal quotes the last line of
      the preparation's log. A declared `shard1` must be the file the scan
      chose, because setup prepares the build the scan names. Declared slots replace
-     the scan's file for their role. Strata would fetch the vision
-     projector itself, which Pumas turns off unless the model declares one
-     (`--vision no` without an `mmproj` file). The draft layer (MTP, which
+     the scan's file for their role. The vision projector is off unless the
+     model declares one (`--vision no` without an `mmproj` file). Setup's
+     Qwen4 GGUF path still looks for one whatever `--vision` says; given
+     the model's own folder (`--gguf-dir`), it reports a missing file as an
+     error and carries on without pictures instead of downloading it, which
+     Pumas reads as recovered because setup's later events follow. The draft layer (MTP, which
      speeds up decoding) is off (`--mtp off`): setup builds it from tensors
      it fetches from Hugging Face for most builds, and with `--mtp auto` it
      tried that fetch on the reference machine even with the model's files
@@ -240,7 +242,9 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
 - **Strata's state is Pumas's, and each model's is its own.** Strata runs as
   an embedded host, as its desktop app does, under
   `launcher-data/cache/strata/`. Each model is prepared in its own folder
-  there for each GPU, because Strata names prepared files after the build
+  there for each GPU (a profile that pins no device has a folder of its
+  own, apart from one pinned to the same card, since setup then picks the
+  card), because Strata names prepared files after the build
   (two models of one build would otherwise share them) and setup plans for
   one card. Strata's settings file, profiles and XDG folders for that model
   are in the same folder: setup remembers the folders it prepared in its
@@ -308,11 +312,15 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
 - **Memory follows Strata's own plan.** The run configuration is setup's. A
   context the request names goes to setup (`--context`), which plans memory
   for it, fits it to the build's maximum and writes it in the engine's own
-  spelling, as Strata's runner does. Pumas changes only the served name, the
-  engine log and keep-awake. The served model reports the engine's
+  spelling, as Strata's runner does. Pumas changes only the engine log and
+  keep-awake, and adds the library's model id to the configuration's
+  `aliases`. The configuration's `model_name` stays setup's: Strata's
+  server reads it to tell which build it runs (whether it keeps pictures,
+  its drafting), and answers requests for an alias as for that name. The served model reports the engine's
   context.
-- **Readiness** is the owned process listening and `/health` reporting this
-  model loaded. Loading streams the model from disk, so readiness is waited
+- **Readiness** is the owned process listening, `/health` reporting a
+  loaded model, and `/props?model=<model id>` answering (Strata refuses a
+  name that is neither the model's nor an alias). Loading streams the model from disk, so readiness is waited
   for while the owned process runs, with no fixed deadline. A process that
   stops ends the wait with the last line of the engine's (or else the
   server's) log and where the logs are. Each launch first clears the previous

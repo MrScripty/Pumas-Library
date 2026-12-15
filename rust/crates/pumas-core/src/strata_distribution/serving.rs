@@ -525,8 +525,11 @@ pub fn setup_outcome(output: impl std::io::BufRead) -> Result<PathBuf, String> {
     }
 }
 
-/// The run configuration Pumas serves from: setup's own, with the served
-/// name and the engine log, and with sleep never blocked. The context is
+/// The run configuration Pumas serves from: setup's own, with the library's
+/// model id added to its aliases, the engine log, and sleep never blocked.
+/// Its `model_name` stays setup's: Strata's server reads it to tell which
+/// build it runs (whether it keeps pictures, its drafting), and answers to an
+/// alias as to that name. The context is
 /// setup's to plan (`--context`), never edited here: setup fits it to the
 /// build and the GPU and writes it in the engine's own spelling.
 pub fn serving_config(
@@ -537,7 +540,18 @@ pub fn serving_config(
     let object = config
         .as_object_mut()
         .ok_or("the run configuration Strata wrote is not a JSON object")?;
-    object.insert("model_name".into(), model_name.into());
+    let mut aliases: Vec<serde_json::Value> = match object.remove("aliases") {
+        Some(serde_json::Value::Array(aliases)) => aliases,
+        Some(serde_json::Value::String(aliases)) => aliases
+            .split(',')
+            .map(|alias| alias.trim().into())
+            .collect(),
+        _ => Vec::new(),
+    };
+    if !aliases.iter().any(|alias| alias == model_name) {
+        aliases.push(model_name.into());
+    }
+    object.insert("aliases".into(), aliases.into());
     object.insert(
         "log".into(),
         engine_log.to_string_lossy().into_owned().into(),
@@ -933,8 +947,8 @@ impl Identity {
         let length = file.metadata()?.len();
         let mut ends = Vec::new();
         file.by_ref().take(END).read_to_end(&mut ends)?;
-        if length > END {
-            file.seek(SeekFrom::Start(length.saturating_sub(END).max(END)))?;
+        if length > 2 * END {
+            file.seek(SeekFrom::Start(length - END))?;
             file.take(END).read_to_end(&mut ends)?;
         }
         self.field(path.as_os_str().as_encoded_bytes());

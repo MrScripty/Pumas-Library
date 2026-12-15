@@ -173,7 +173,16 @@ GROUPS = (
                 "owned_sse_observes_external_load_unload_reconnect_and_drains_before_replacement",
                 LINUX,
             ),
-            f("silent_sse_expires_its_lease_and_retains_rows_without_gateway_authority", LINUX),
+            # A quiet or busy router stays current; one unheard for its lease
+            # is lost (formerly silent_sse_expires_its_lease_...).
+            f("router_unheard_for_the_lease_retains_rows_without_gateway_authority", LINUX),
+            f("silent_sse_of_an_answering_router_keeps_the_observation_current", LINUX),
+            f("unanswered_reads_inside_the_lease_keep_the_router_current", LINUX),
+            f("a_change_announced_while_the_router_is_busy_is_sampled_once_it_answers", LINUX),
+            f(
+                "a_change_the_router_does_not_announce_is_observed_after_the_quiet_interval",
+                LINUX,
+            ),
             # Unix process groups and Windows Jobs share one test module; on
             # macOS a bound group ends with its supervisor, and its watcher
             # ends it once reparented even if the pipe is held open.

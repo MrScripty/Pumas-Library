@@ -34,6 +34,10 @@ with tempfile.TemporaryDirectory(prefix="pumas-release-smoke-") as temporary:
         **os.environ,
         "HOME": str(root / "home"),
         "XDG_CONFIG_HOME": str(root / "config"),
+        "XDG_CACHE_HOME": str(root / "cache"),
+        # The Hugging Face CLI login is looked up through these first.
+        "HF_HOME": str(root / "hf"),
+        "HF_TOKEN_PATH": str(root / "hf" / "token"),
         "PUMAS_REGISTRY_DB_PATH": str(root / "registry.db"),
         "APPDATA": str(root / "config"),
     }

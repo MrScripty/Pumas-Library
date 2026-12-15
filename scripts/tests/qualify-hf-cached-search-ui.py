@@ -142,7 +142,9 @@ def main():
     proxy_url = f"http://127.0.0.1:{proxy.server_port}"
     environment = dict(os.environ, XDG_CONFIG_HOME=str(config), HTTP_PROXY=proxy_url,
                        HTTPS_PROXY=proxy_url, ALL_PROXY=proxy_url, NO_PROXY="127.0.0.1,localhost",
-                       ORT_SKIP_DOWNLOAD="1")
+                       ORT_SKIP_DOWNLOAD="1",
+                       # The Hugging Face CLI login is looked up here first.
+                       HF_HOME=str(output / "hf"), HF_TOKEN_PATH=str(output / "hf" / "token"))
     environment.pop("HF_TOKEN", None)
     environment.pop("PUMAS_GITHUB_TOKEN", None)
     if os.name == "posix" and os.uname().sysname == "Linux":

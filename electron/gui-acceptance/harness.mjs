@@ -113,6 +113,9 @@ function isolatedEnvironment(directory, extra) {
   }
   const home = path.join(directory, 'home');
   fs.mkdirSync(home, { recursive: true });
+  // The Hugging Face CLI login is looked up through these first.
+  env.HF_HOME = path.join(home, 'huggingface');
+  env.HF_TOKEN_PATH = path.join(home, 'huggingface', 'token');
   if (process.platform === 'win32') {
     env.APPDATA = path.join(home, 'AppData', 'Roaming');
     env.LOCALAPPDATA = path.join(home, 'AppData', 'Local');

@@ -901,9 +901,13 @@ pub(crate) fn clear(c: &HfCredentials) -> Result<ResolvedHfToken, ClearFailure> 
             without_file: None,
         })?,
     }
-    let remaining = resolved(external_token(c), cli_link);
+    let mut remaining = resolved(external_token(c), cli_link);
     match c.store.delete(KIND, ACCOUNT) {
-        Ok(()) => Ok(remaining),
+        Ok(()) => {
+            // The keychain was reached: a token can be saved here.
+            remaining.provenance.token_store = Some(SecretStoreStatus::Available);
+            Ok(remaining)
+        }
         // Without a keychain nothing can have been saved in it: signing out
         // is done once the file is gone.
         Err(refusal) if refusal.no_keychain() => Ok(remaining),

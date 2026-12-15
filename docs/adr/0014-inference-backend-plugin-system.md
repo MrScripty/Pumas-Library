@@ -278,7 +278,7 @@ The manifest's sections are listed below. Appendix A has a complete
 | `release` | `sources[]`, each with an `id`, a `kind` (`python_index`, `github_release`, `oci_layer`, `git_source`), its `installer` strategy and its location. The location is `project`, `indexes`, `preferIndexFor` (packages that must come from a given index), `directUrlOrigins` (origins a direct-URL dependency may come from, for any source the `python_index` installer installs), `venv` and a per-source `python`; or `repo`, an optional `tagPrefix` (a tag namespace such as `worker-torch-v`) and `assets` keyed by `<os>-<arch>+<build>` (such as `linux-x86_64+cuda12`, below), each a glob, or an ordered list of globs where the first match wins (ONNX Runtime's `osx-arm64`, then `osx-universal2`), that may name `companions` installed with it (llama.cpp's Windows `cudart-*` archive); a `github_release` source whose installer is `python_index` also takes `venv`, `python`, `indexes`, `preferIndexFor` and `directUrlOrigins`; or `image` and `path`; or `repo` and `ref`. Also `acquisitionConsumer`, `includePrereleases`, `compatibleVersions` (for the release, or on one variant) with `ceilingReason` when it has an upper bound, `versionTag` (`{upstream_tag}+{variant}`, where `{variant}` is the variant id, and, for a `github_release` source installed by `python_index`, the version is the PEP 440 public version from the wheel file name, with any local label such as `+cpu` dropped, known before download, and the tag only locates the asset; vLLM's 0.33.0 release, for example, is tagged `v0.33.0rc3` but its wheels are `0.33.0` and `0.33.0+cpu`, both version `0.33.0`. Other tags are kept as they are, except that a leading `v` is removed, so a PyPI version and a GitHub tag give the same `{upstream_tag}`; ONNX Runtime's `v{upstream_tag}+{variant}` stays `v1.24.2+cpu` from either source), `entry` per OS, `python`, `cudaLibraries` (`from`, plus `packages` or `metadata`), and `buildTools` (`name`, `minVersion`: tools a `source_build` needs). | Below; sections 7 and 9 |
 | `storage` | `versionsDir`, `activeVersionMarker`, `runtimeDirSegment`, `appIdAliases` | Below |
 | `variants[]` | `id`, `os`, `arch`, `accelerator` (a closed set, below), `source`, `asset`, `deviceModes`, `deviceSelection` (overrides the placement one; its value is device indices for a GPU and NUMA node ids for `cpu`), `requires` (`cudaDriverMajor`, `computeCapability`, `cpuFeatures`, `glibc`, `hostLibraries` of `soname` and `packages`, `hostTools` of `name`, `probe`, `packages` and an optional `envOverride`, ...), `preload` (library file names found in the install and prepended to `LD_PRELOAD` on Linux), `evidence` (the id of the variant's evidence record: a hand-curated, committed file like today's `verified-runtimes.json`, citing CI run or artifact ids; raw harness output is never committed), `compatibleVersions` (a variant floor, or a range), `ceilingReason` (required when that range has an upper bound), `transport` (overrides `worker.transport` for that variant, as Torch's Windows variants keep `loopback_http` while the named-pipe risk is open), `qualification` (`qualified`, `planned`, `out_of_scope`), `reason` | Below |
-| `worker` | `program` (`upstream`, `pumas`); `pumasProgram` (`artifact`, `source`: the id of its `pumas_release` source, `protocols`); `modes[]` (`id`, `label`, `processPerModel`, `launchOnServe`, and an optional `launch` that replaces `worker.launch` for that mode, as llama.cpp's router and dedicated modes need); `basePort` (phases 1 and 2 only, today's `managed_runtime_base_port`; removed in phase 3 when ports become random); `messages` (`uninitialized`, `noActiveVersion`: today's two managed-runtime messages); `transport` (`private_socket`, `stdio`, `loopback_http`); `listen` (listen arguments per transport, appended to `launch.args`); `container`; `protocolEnv` (role to variable name, for Pumas-maintained workers); `launch` (`args`; `env`; `passEnv`; `librarySearchPath`; `auth` with `kind` `env`, `file` or `loopback_only`, `var`, `guards`, and `unguarded`); `serveOptions[]` (`key`, `type`, `min`, `max`, `requiresComponentRole`, `args`); `readiness` (`health` with `path`, `expect` and a `report` that maps status keys such as `model`, `loaded`, `contextSize` and `imageInput` to body pointers such as `/max_context`; `modelListed` with `path` and `field`; `logLine`; `readyFile`; `failureLog` with `files` and `lastLines`); `prepare`; `admission` (`serial`, `runtime`); `unload` (`stop_process`, `protocol_unload`, `router_unload`, `http_request`); `unloadRequest`; `cancellation` (`close_connection`, `protocol_checkpoint`, `job_cancel`, `restart_process`); `privacy` (`env`, `reviewedThrough`, `reviewed`); `offline` (`env`) | Below; sections 2, 5, 8 |
+| `worker` | `program` (`upstream`, `pumas`); `pumasProgram` (`artifact`, `source`: the id of its `pumas_release` source, `protocols`); `modes[]` (`id`, `label`, `processPerModel`, `launchOnServe`, and an optional `launch` that replaces `worker.launch` for that mode, as llama.cpp's router and dedicated modes need); `basePort` (phases 1 and 2 only, today's `managed_runtime_base_port`; removed in phase 3 when ports become random); `messages` (`uninitialized`, `noActiveVersion`: today's two managed-runtime messages); `transport` (`private_socket`, `stdio`, `loopback_http`); `listen` (listen arguments per transport, appended to `launch.args`); `container`; `protocolEnv` (role to variable name, for Pumas-maintained workers); `launch` (`args`; `env`; `passEnv`; `librarySearchPath`; `auth` with `kind` `env`, `file` or `loopback_only`, `var`, `guards`, and `unguarded`); `serveOptions[]` (`key`, `type`, `min`, `max`, `requiresComponentRole`, `args`); `readiness` (`timeout`, today's per-provider budget: 30 s Ollama, 60 s Torch, llama.cpp, ONNX Runtime and trellis.cpp, 120 s Basalt; `loadTimeout` for a mode that loads on serve, such as llama.cpp router's 180 s; `health` with `path`, `expect` and a `report` that maps status keys such as `model`, `loaded`, `contextSize` and `imageInput` to body pointers such as `/max_context`; `modelListed` with `path` and `field`; `logLine`; `readyFile`; `failureLog` with `files` and `lastLines`); `prepare`; `admission` (`serial`, `runtime`); `unload` (`stop_process`, `protocol_unload`, `router_unload`, `http_request`); `unloadRequest`; `cancellation` (`close_connection`, `protocol_checkpoint`, `job_cancel`, `restart_process`); `privacy` (`env`, `reviewedThrough`, `reviewed`); `offline` (`env`) | Below; sections 2, 5, 8 |
 | `access` | `managed`; `modelCatalog`; `defaultProfileFallback`; `external` (`supported`, `health`); `nativeApi` (`public`, `docs`, `passthrough[]` of `method`, `path` and `generation`, and `directAccess`) | Section 3 |
 | `adapter` | `tier` (`openai_compatible`, `pumas_protocol`, `custom`); `tasks` (closed `ServingTask` values, including those with no endpoint of their own: `image_to_text`, `mesh_generation`); `custom` (`id`, and `parts` such as `placement`, `model_registration` and `variant_selection`); `endpoints` (`chat`, `completion`, `embedding`, `rerank`, ...); `modelIdPolicy` (`library_model_id`, `gateway_alias`); `gatewayAliasPolicy` (`library_model_id`, `ollama_model_name`); `modalities` (`runtime`, with a `path` and an `input` JSONPath or `from`, such as `load_result`; and `byModelType`) | Section 4 |
 | `models` | `formats`; `layout` (`package_directory`, `primary_file`); `paths` (`resolved_files`, `resolved_directory_view`); `components` (`recipe` `none`, `optional` or `required`; `slots[]` of `id`, `required`, `role` such as `weights`, and `arg`; `alternatives[]` such as `{"requiredAny": ["tae", "vae"]}`) | Sections 8 and 11 |
@@ -333,7 +333,8 @@ Field rules:
     then the inherited value on Linux and macOS, and nothing on Windows;
     the ONNX host puts only its CUDA directory on Linux, deliberately
     without the inherited `LD_LIBRARY_PATH`, and nothing on macOS; the
-    others declare none.
+    others declare none (Basalt's user-supplied CUDA directory is its
+    Tier 3 `prepare_launch`, section 8).
   - The process owner sets `PUMAS_RUNTIME_PROFILE_ID` on every managed
     launch, and a Pumas-maintained worker's protocol variables (parent
     process id, model roots, output root) under the names
@@ -342,9 +343,12 @@ Field rules:
     `PUMAS_TORCH_OUTPUT_ROOT`, and the ONNX host's
     `PUMAS_ONNX_HOST_PARENT_PID`. These are protocol machinery, not
     template variables.
-  - `launch.passEnv` lists user environment variables that review allows
-    through to the worker on top of the child-environment allowlist, such
-    as the ONNX host's `ORT_DYLIB_PATH`.
+  - `launch.passEnv` lists user environment variables, or review-approved
+    prefixes, that pass through to the worker on top of the
+    child-environment allowlist, such as the ONNX host's `ORT_DYLIB_PATH`
+    and Ollama's `OLLAMA_` prefix, which moves out of
+    `child_environment.rs`'s shared `INHERITED_PREFIXES` into Ollama's
+    manifest.
   - The executable is the release's `entry` for the OS (Torch's venv
     `python`), or a `pumasProgram` artifact's own entry when the artifact
     is the executable (the ONNX host from phase 4). Until phase 4 the ONNX
@@ -352,7 +356,10 @@ Field rules:
     (`"artifact": "pumas-host"`, the binary `register_onnx_host_executable`
     records), launched with `--onnx-host`. `pumas-host` is a reserved
     artifact with no `source` and no `protocols`, which the registry
-    accepts only until phase 4. `{program_entry}` is the entry path
+    accepts only until phase 4. Torch likewise names the reserved
+    `torch-sidecar` artifact until phase 4, whose `{program_entry}` is
+    today's `torch_sidecar_entry` under `launcher-data/torch-sidecar/`.
+    `{program_entry}` is the entry path
     of the `pumasProgram` artifact version this instance starts, for a
     program the runtime's interpreter runs: Torch's launch is
     `["-B", "{program_entry}", ...]`, with several worker versions
@@ -1134,11 +1141,20 @@ trait through the registry.
 
 The mixed cases:
 
-- **llama.cpp.** Chat, completions and embeddings use Tier 1. Three parts
+- **Phase 1 parity rule.** Anything an existing provider's launch,
+  readiness or serving does today that the declared fields cannot express
+  stays Tier 3 code keyed by manifest id, with unchanged behavior, and is
+  listed in Appendix B's custom column; a later phase may turn it into
+  data. The cases known so far follow.
+- **llama.cpp.** Chat, completions and embeddings use Tier 1. Four parts
   stay custom: the router (presets and router unload) in
   `serving_llama_cpp_router.rs`; the layer and MoE placement planner in
   `runtime_profiles/llama_cpp_placement.rs`, which no other runtime shares;
-  and the audio paths (`/props`, `/tts`). So section 8's planners are not
+  the audio paths (`/props`, `/tts`); and the per-model serving-mode
+  arguments (`LlamaCppServingMode::for_model`: `--embedding`,
+  `--reranking`, batch sizes from the GGUF's trained context for pooled
+  models, and the non-causal check for decision models), a
+  `prepare_launch` part. So section 8's planners are not
   generic. Placement controls are data, but a planner that turns free memory
   into layer or expert counts is Tier 3 code named in
   `adapter.custom.parts`.
@@ -1335,8 +1351,10 @@ host-owned. They are detected and explained, never installed.
     command template, a cache key from the model file identity, an owned
     child process, and a disposable cache at #236's `strata-packs` path,
     pruned by #236's rules;
-  - a launch argument that Pumas computes, such as Basalt's `--gpu-plan` from
-    observed free memory. The computation is Tier 3 code.
+  - a pre-launch step that is Tier 3 code, such as Basalt's: a separate
+    `--gpu-plan --gpu auto` run whose JSON gates the launch with a
+    refusal, the `--engine-bin <path>` argument, and `LD_LIBRARY_PATH`
+    from the user's checked `PUMAS_BASALT_CUDA_LIB_DIR`.
 - **Readiness reports.** `readiness.health.report` maps health-body fields
   into the profile status, such as Basalt's `max_context` and `images`.
   `readiness.readyFile` covers runtimes that signal readiness with a file
@@ -1390,7 +1408,12 @@ dangling links. So plugins never receive a path that depends on a symlink.
     Windows and macOS). There Pumas checks each directory first, and refuses
     with the directory named and the setting to change.
   - The port is published on `127.0.0.1` only, at the random port of section
-    2, and the privacy and offline variables are passed in. Inside the
+    2, and the privacy and offline variables are passed in. Container
+    engines record a container's environment in their own store (Docker's
+    `config.v2.json`, visible through `docker inspect`), so a containerized
+    worker gets only the per-launch key, which dies with the container,
+    and keyed direct access is refused for it with that reason; the
+    persistent key never enters a container (open question 16). Inside the
     container, `{host}` is the container-side bind address (all interfaces
     of the container's own network namespace), so the published port
     reaches the engine; only the host side is limited to `127.0.0.1`.
@@ -2256,10 +2279,12 @@ Questions 1, 2, 4, 5 and 6 were answered (see above).
     one (GH200, DGX Spark, Ampere hosts), or does the variant wait?
 16. **Per-launch key files.** An engine that takes its key only from a
     file (sd-server) needs the per-launch key in a mode-0600 scratch file
-    for the worker's lifetime. Is that short-lived file an accepted
-    exception to the no-plain-text secrets decision, or should such
-    engines run `loopback_only` until upstream offers an environment
-    channel?
+    for the worker's lifetime, and a containerized worker's per-launch
+    key sits in the container engine's store for the container's
+    lifetime. Are these short-lived copies accepted exceptions to the
+    no-plain-text secrets decision, or should such workers run
+    `loopback_only` (and containers stay keyless) until a better channel
+    exists?
 
 ## Appendix A: Worked manifests
 
@@ -2583,9 +2608,9 @@ Notes:
 
 | Backend | Tier | What moves into the manifest | What stays custom |
 | --- | --- | --- | --- |
-| Basalt | 1 + 3 | The settings and Thinking tables, with the `xhigh` alias, out of `inference_defaults.rs` and `serving_basalt.rs`. Launch, the version floor (`compatibleVersions`) and readiness, including the `/health` report of `max_context` and `images`. The `reasoning_content` and vision special cases go into `pipeline` and modalities. The `serving_basalt.rs` merge code is deleted. The `basalt` feature selects whether `basalt.json` is embedded. | The `--gpu-plan` computation (`prepare_launch`) |
+| Basalt | 1 + 3 | The settings and Thinking tables, with the `xhigh` alias, out of `inference_defaults.rs` and `serving_basalt.rs`. Launch, the version floor (`compatibleVersions`) and readiness, including the `/health` report of `max_context` and `images`. The `reasoning_content` and vision special cases go into `pipeline` and modalities. The `serving_basalt.rs` merge code is deleted. The `basalt` feature selects whether `basalt.json` is embedded. | `prepare_launch`: the `--gpu-plan --gpu auto` pre-run that gates launch, `--engine-bin <path>`, and `LD_LIBRARY_PATH` from the checked `PUMAS_BASALT_CUDA_LIB_DIR` |
 | Ollama | 1 + 3 | Chat on Tier 1. Launch, health (`/api/version`), the `keep_alive` unload (`worker.unloadRequest`), its native API as passthrough routes, and external profiles. A managed Ollama moves to a random port, and the persisted `11434` profile is honored as direct access. `ollama.json`'s `api` templates stay in `legacy.api` for `call_plugin_endpoint`. | Model registration (`/api/create`, `importCommand`), the `keep_alive` load (`ollama_client.rs` today) and the Ollama-name alias policy |
-| llama.cpp | 1 + 3 | Dedicated-mode launch, chat, completions, embeddings, rerank, `systemone`, and modalities from `/v1/models` | Router mode and presets (`serving_llama_cpp_router.rs`), the MoE and layer placement planner (`llama_cpp_placement.rs`), the audio paths (`/props`, `/tts`), `mmproj` pairing, and `variant_selection` (build order and stable-release build pointers) |
+| llama.cpp | 1 + 3 | Dedicated-mode launch, chat, completions, embeddings, rerank, `systemone`, and modalities from `/v1/models` | Router mode and presets (`serving_llama_cpp_router.rs`), the MoE and layer placement planner (`llama_cpp_placement.rs`), the audio paths (`/props`, `/tts`), the per-model serving-mode arguments (`prepare_launch`), `mmproj` pairing, and `variant_selection` (build order and stable-release build pointers) |
 | ONNX Runtime | 2 | The host becomes `pumas-onnx-host`, speaking protocol 4. The installer becomes per-source strategies: `python_index` for wheels, and `native_archive` for GitHub releases, used only when the indexes cannot list. The embedding client API stays in `pumas-core`. | `variant_selection` (build order and the whole-listing fallback from the indexes to GitHub); otherwise nothing in shared code, and the host program is Pumas's |
 | Torch | 2 | The worker becomes a `worker-torch-v*` `pumas_release` artifact. Torch protocol 3 becomes Pumas provider protocol 4, over a private socket instead of a hash-derived TCP port (Windows variants keep `loopback_http` through their `transport` override while the named-pipe risk is open). `torch_works_for` and the `served.provider == Torch` checks become capability queries. The `torch_*` RPCs become shims. | Modality-set resolution (`resolve_runtime.py`), shipped in the worker archive and run by the Torch install strategy, and the host checks in `torch_alternatives.rs`, which become its `variant_selection` hook in phase 3 |
 | trellis.cpp | 3 | Launch, variants, the driver check, readiness (log line, health and weight files), and `restart_process` cancellation | The log-line progress parser, the GLB check (`model_operations/mesh/`), and `variant_selection` (ROCm on AMD, Vulkan otherwise, CUDA 13 or 12 by compute capability) |

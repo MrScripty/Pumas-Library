@@ -549,6 +549,25 @@ impl RuntimeProfileProcessOwner {
             .transpose()
     }
 
+    /// The slots the profile's current process was launched with per model,
+    /// and the endpoint it listens on; `None` when Pumas runs no process for
+    /// the profile.
+    pub(crate) fn launched_slots(
+        &self,
+        id: &RuntimeProfileId,
+    ) -> Result<Option<(Option<u32>, RuntimeEndpointUrl)>> {
+        let registry = self
+            .registry
+            .lock()
+            .map_err(|_| failure("Runtime process registry poisoned"))?;
+        Ok(registry.sessions.get(id).map(|session| {
+            (
+                session.spec.parallel_requests,
+                session.spec.endpoint_url.clone(),
+            )
+        }))
+    }
+
     pub(crate) fn owns_current_listener(
         &self,
         id: &RuntimeProfileId,
@@ -1344,6 +1363,7 @@ mod tests {
                 port: RuntimePort::parse(39123).unwrap(),
                 extra_args: vec![],
                 env_vars: HashMap::new(),
+                parallel_requests: None,
                 runtime_dir: root.to_path_buf(),
                 pid_file: root.join("runtime.pid"),
                 log_file: root.join("runtime.log"),
@@ -2600,6 +2620,7 @@ mod tests {
                 tensor_split: None,
                 cpu_moe_layers: None,
                 context_size: Some(8192),
+                parallel_requests: None,
                 keep_loaded: true,
                 model_alias: Some("pending".into()),
             },

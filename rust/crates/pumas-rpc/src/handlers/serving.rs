@@ -22,7 +22,19 @@ struct ListServingStatusUpdatesSinceParams {
 }
 
 pub async fn get_serving_status(state: &AppState, _params: &Value) -> pumas_library::Result<Value> {
-    let response = decorate_serving_status_response(state, state.api.get_serving_status().await?);
+    let mut response =
+        decorate_serving_status_response(state, state.api.get_serving_status().await?);
+    // Read on request only: update events and the gateway's own snapshot
+    // reads skip the runtimes' `/slots`. Capacity is extra detail: a status
+    // read never fails on it.
+    response.request_capacity = state
+        .api
+        .served_request_capacity(&response.snapshot.served_models)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "Served request capacity is unreadable");
+            Vec::new()
+        });
     Ok(serde_json::to_value(response)?)
 }
 

@@ -56,6 +56,17 @@ therefore `binary`. The original text follows for history.
 The ONNX manifest uses `installationType = "in-process"`; it must not enter
 binary, Python, Docker, or version-manager installation flows.
 
+Run options (`get_model_run_options`, the provider descriptor's
+`request_controls`) follow the same split. Parallel requests are a run option
+owned by `pumas-core/src/serving/parallel_requests.rs`. Each runtime's slots
+are set where that runtime takes them:
+
+- per run for a dedicated llama.cpp process;
+- per preset for the llama.cpp router, Ollama and Basalt.
+
+The backend chooses and explains the default, and counts the slots' context in
+the memory fit. See [parallel requests](../runtimes/parallel-requests.md).
+
 ## Consequences
 
 - Route and served-instance identity can distinguish the same model used by

@@ -209,6 +209,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             tensor_split: Some(vec![0.5, 0.5]),
             cpu_moe_layers: Some(12),
             context_size: Some(8192),
+            parallel_requests: None,
             keep_loaded: true,
             model_alias: Some("example".into()),
         },

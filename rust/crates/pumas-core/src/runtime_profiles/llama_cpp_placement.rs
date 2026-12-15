@@ -383,6 +383,7 @@ mod tests {
             ],
             outside_bytes: 300 * MIB,
             kv_elements_per_token: 4 * 2 * 256,
+            sliding_window: None,
         }
     }
 

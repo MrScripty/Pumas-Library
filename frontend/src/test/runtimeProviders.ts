@@ -22,6 +22,15 @@ export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
     serving_tasks: ['chat', 'completion', 'embedding'],
     launch_on_serve_modes: [],
     request_controls: [{ provider_mode: 'ollama_serve', controls: [] }],
+    preset_parallel_requests: [
+      {
+        provider_mode: 'ollama_serve',
+        scope: 'preset',
+        default_slots: 1,
+        maximum: null,
+        description: 'Requests Ollama serves at once for each model it loads (OLLAMA_NUM_PARALLEL).',
+      },
+    ],
   },
   {
     provider: 'llama_cpp',
@@ -38,7 +47,31 @@ export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
       { provider_mode: 'llama_cpp_router', controls: ['context_size'] },
       {
         provider_mode: 'llama_cpp_dedicated',
-        controls: ['device_mode', 'device_id', 'gpu_layers', 'tensor_split', 'context_size', 'cpu_moe_layers'],
+        controls: [
+          'device_mode',
+          'device_id',
+          'gpu_layers',
+          'tensor_split',
+          'context_size',
+          'cpu_moe_layers',
+          'parallel_requests',
+        ],
+      },
+    ],
+    preset_parallel_requests: [
+      {
+        provider_mode: 'llama_cpp_router',
+        scope: 'preset',
+        default_slots: 4,
+        maximum: null,
+        description: 'Requests the router serves at once for each model.',
+      },
+      {
+        provider_mode: 'llama_cpp_dedicated',
+        scope: 'per_run',
+        default_slots: null,
+        maximum: null,
+        description: 'Requests this preset’s llama.cpp serves at once when a run does not choose.',
       },
     ],
   },
@@ -54,6 +87,7 @@ export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
     serving_tasks: ['embedding', 'reranking'],
     launch_on_serve_modes: [],
     request_controls: [{ provider_mode: 'onnx_serve', controls: [] }],
+    preset_parallel_requests: [],
   },
   {
     provider: 'torch',
@@ -67,6 +101,7 @@ export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
     serving_tasks: ['image_generation', 'embedding', 'reranking'],
     launch_on_serve_modes: ['torch_serve'],
     request_controls: [{ provider_mode: 'torch_serve', controls: [] }],
+    preset_parallel_requests: [],
   },
 ];
 

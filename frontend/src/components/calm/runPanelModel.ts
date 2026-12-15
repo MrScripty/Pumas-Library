@@ -23,6 +23,8 @@ export interface RunControls {
   gpuLayers: boolean;
   tensorSplit: boolean;
   contextSize: boolean;
+  /** The request may set how many requests the runtime serves at once. */
+  parallelRequests: boolean;
 }
 
 export interface RunDraft {
@@ -31,6 +33,8 @@ export interface RunDraft {
   gpuLayers: string;
   tensorSplit: string;
   contextSize: string;
+  /** Requests served at once; empty lets the backend choose. */
+  parallelRequests: string;
   keepLoaded: boolean;
   modelAlias: string;
 }
@@ -62,6 +66,7 @@ export function runControls(
       allowed.has('tensor_split') &&
       (deviceMode === 'gpu' || deviceMode === 'hybrid' || deviceMode === 'specific_device'),
     contextSize: allowed.has('context_size'),
+    parallelRequests: allowed.has('parallel_requests'),
   };
 }
 
@@ -157,8 +162,11 @@ export function buildServingConfig(
     return null;
   }
   const context = controls.contextSize ? parseContextEntry(draft.contextSize) : ({ kind: 'default' } as const);
-  // A refused context is no request at all, never the engine default.
-  if (context.kind === 'invalid') {
+  const parallel = controls.parallelRequests
+    ? parseParallelEntry(draft.parallelRequests)
+    : ({ kind: 'default' } as const);
+  // A refused entry is no request at all, never the default.
+  if (context.kind === 'invalid' || parallel.kind === 'invalid') {
     return null;
   }
   return {
@@ -172,6 +180,7 @@ export function buildServingConfig(
         ? draft.tensorSplit.split(',').map((value) => Number(value.trim()))
         : null,
     context_size: requestedContextTokens(context),
+    parallel_requests: parallel.kind === 'count' ? parallel.count : null,
     keep_loaded: draft.keepLoaded,
     model_alias: draft.modelAlias.trim() ? draft.modelAlias.trim() : null,
   };
@@ -389,6 +398,31 @@ export function requestedContextTokens(entry: ContextEntry): number | null {
  */
 export function exceedsTrainedContext(tokens: number | null, trained: number | null | undefined): boolean {
   return tokens !== null && Boolean(trained && trained > 0 && tokens > trained);
+}
+
+export type ParallelEntry =
+  | { kind: 'default' }
+  | { kind: 'count'; count: number }
+  | { kind: 'invalid'; reason: string };
+
+/**
+ * Reads the typed number of requests served at once. Empty lets the backend
+ * choose; anything but a whole number from one to the backend's `maximum`
+ * for the runtime is refused with the reason. Whether the count fits in
+ * memory is the backend's answer.
+ */
+export function parseParallelEntry(text: string, maximum?: number | null): ParallelEntry {
+  const trimmed = text.trim();
+  if (!trimmed) {
+    return { kind: 'default' };
+  }
+  if (!/^\d+$/.test(trimmed) || Number(trimmed) < 1 || Number(trimmed) > REQUEST_CONTEXT_MAX) {
+    return { kind: 'invalid', reason: 'Enter a whole number of requests, at least 1, or leave it empty.' };
+  }
+  if (maximum != null && Number(trimmed) > maximum) {
+    return { kind: 'invalid', reason: `This engine serves at most ${maximum} requests at once.` };
+  }
+  return { kind: 'count', count: Number(trimmed) };
 }
 
 export function formatServeError(error: ModelServeError | null): string | null {

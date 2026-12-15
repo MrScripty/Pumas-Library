@@ -9,6 +9,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Parallel requests: Pumas now sets how many requests a runtime serves at once
+  for a model, its slots, and reports them, so agent clients such as OpenCode
+  can send several requests at once
+  ([Parallel requests](docs/runtimes/parallel-requests.md)).
+  - **Requests at once** appears in the run panel for a dedicated llama.cpp
+    run. It appears on presets for the llama.cpp router, managed Ollama
+    (`OLLAMA_NUM_PARALLEL`) and Basalt (`--parallel`, 1 to 8).
+  - The text, default and context per request come from the backend.
+  - A context length set for a dedicated llama.cpp run is now each request's
+    own: `--ctx-size context × N --no-kv-unified`. Before, llama.cpp's 4
+    automatic slots shared it, and concurrent requests that outgrew it all
+    failed.
+  - The default is up to 4 slots (llama.cpp's own automatic choice), as many
+    as fit beside the model in free memory. The memory estimate counts their
+    KV cache, except for sliding-window models, whose full-context figure is
+    only an upper bound.
+  - A count, the run's or its preset's, that does not fit is refused before
+    launch with the memory it needs and how many fit. So are counts above
+    llama.cpp's 256 slots.
+  - Ollama and Basalt keep their own default of 1 (for Ollama, unless Pumas
+    was started with `OLLAMA_NUM_PARALLEL`). The router keeps 4 shared slots.
+  - `get_serving_status` reports each served model's `request_capacity`: the
+    slots, the busy count, the context per request and the source. These are
+    read from llama.cpp's and Basalt's `/slots` where they answer.
+  - Additive API fields: `ModelServingConfig.parallel_requests`,
+    `RuntimeSchedulerSettings.parallel_requests`, an optional draft on
+    `get_model_run_options` with a `parallel_requests` plan and
+    `context_bytes` per placement, and `preset_parallel_requests` on provider
+    descriptors.
+
 - Library volumes: the library can keep model files on more than one drive
   (ADR 0013). Register a folder on another filesystem under **Library
   maintenance → Library volumes**, then use **Move to …** in a model's details

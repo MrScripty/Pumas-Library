@@ -358,7 +358,7 @@ pub(crate) async fn health_answer(state: &AppState, endpoint: &str) -> Option<bo
     {
         Ok(response) => response,
         // Nothing listens there: an answer, not a busy server.
-        Err(error) if error.is_connect() => return Some(false),
+        Err(error) if error.is_connect() && !error.is_timeout() => return Some(false),
         Err(_) => return None,
     };
     if !response.status().is_success() {

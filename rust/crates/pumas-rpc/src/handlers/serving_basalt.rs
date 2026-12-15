@@ -66,7 +66,7 @@ async fn probe_health(
     {
         Ok(response) => response,
         // Nothing listens there: an answer, not a busy runtime.
-        Err(error) if error.is_connect() => return Some(None),
+        Err(error) if error.is_connect() && !error.is_timeout() => return Some(None),
         Err(_) => return None,
     };
     if response.status() != reqwest::StatusCode::OK

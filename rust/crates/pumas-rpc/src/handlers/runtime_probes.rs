@@ -10,10 +10,11 @@
 //! one owned session (profile, launch generation and PID); a new session is
 //! never described by an old session's answer.
 //!
-//! Probes of one session and question are coalesced: callers that arrive
-//! while a probe is in flight take its outcome, and no new probe starts within
-//! one budget of the last one, answered or not, so a busy runtime costs at
-//! most one caller one budget per window rather than every request one.
+//! Probes of one session and question are coalesced. No new probe starts
+//! within one budget of the last one, answered or not. A caller that arrives
+//! while a probe is in flight takes the session's last answer at once; only
+//! when there is none yet does it wait for that probe's outcome. So while a
+//! runtime is busy, only the caller that probes waits, at most one budget.
 use pumas_library::models::RuntimeProfileId;
 use pumas_library::runtime_profiles::OwnedRuntimeProfileObservation;
 use std::collections::HashMap;
@@ -81,7 +82,54 @@ impl<T: Clone> Record<T> {
     }
 }
 
-type Slot<T> = Arc<tokio::sync::Mutex<Record<T>>>;
+impl<T: Clone> Record<T> {
+    /// The outcome when this record already decides the caller's answer: a
+    /// probe ended after the caller arrived, or one ended less than `again`
+    /// ago.
+    fn settled(&self, arrived: Instant, again: Duration) -> Option<Option<(T, Provenance)>> {
+        let probed = self.probed?;
+        if probed >= arrived {
+            return Some(self.outcome(Provenance::Answered));
+        }
+        (probed.elapsed() < again).then(|| self.outcome(Provenance::Recent))
+    }
+
+    fn retained(&self) -> Option<(T, Provenance)> {
+        let answer = self.answer.as_ref()?;
+        Some((answer.value.clone(), Provenance::Retained))
+    }
+}
+
+/// One session's question: its record, and the lock one probe holds.
+struct SlotState<T> {
+    record: Mutex<Record<T>>,
+    probing: tokio::sync::Mutex<()>,
+}
+
+impl<T> Default for SlotState<T> {
+    fn default() -> Self {
+        Self {
+            record: Mutex::new(Record::default()),
+            probing: tokio::sync::Mutex::new(()),
+        }
+    }
+}
+
+type Slot<T> = Arc<SlotState<T>>;
+
+/// The serving settings an answer describes. A reload of the same model with
+/// other settings is asked again; one with the same settings is described by
+/// the same answer.
+pub(crate) fn served_settings(served: &pumas_library::models::ServedModelStatus) -> String {
+    format!(
+        "{:?}|{:?}|{:?}|{:?}|{:?}",
+        served.context_size,
+        served.gpu_layers,
+        served.device_mode,
+        served.device_id,
+        served.tensor_split
+    )
+}
 
 /// The probe caches of the owned runtime sessions this server describes.
 #[derive(Default)]
@@ -161,26 +209,37 @@ impl<T: Clone> ProbeCache<T> {
         let ProbeBudget { first, again } = budget.into();
         let arrived = Instant::now();
         let slot = self.slot(&key);
-        // Held across the probe on purpose: it serializes only probes of this
-        // session and question, each bounded by `budget`, so concurrent
-        // callers share one answer instead of each asking a busy runtime.
-        let mut record = slot.lock().await;
-        if let Some(probed) = record.probed {
-            if probed >= arrived {
-                // A probe ended while this caller waited: take its outcome.
-                return record.outcome(Provenance::Answered);
+        let record = || slot.record.lock().expect("runtime probe record poisoned");
+        // Held across the probe on purpose: one probe per session and
+        // question at a time, bounded by its budget. Nothing else waits on it
+        // while the session has an answer to stand in.
+        let _probing = loop {
+            if let Some(settled) = record().settled(arrived, again) {
+                return settled;
             }
-            if probed.elapsed() < again {
-                return record.outcome(Provenance::Recent);
+            match slot.probing.try_lock() {
+                Ok(probing) => break probing,
+                Err(_) => {
+                    if let Some(retained) = record().retained() {
+                        return Some(retained);
+                    }
+                    // No answer yet: wait for the probe in flight.
+                    drop(slot.probing.lock().await);
+                }
             }
+        };
+        // A probe may have ended between the check and taking the lock.
+        if let Some(settled) = record().settled(arrived, again) {
+            return settled;
         }
-        let budget = if record.answer.is_some() {
+        let budget = if record().answer.is_some() {
             again
         } else {
             first
         };
         let answer = tokio::time::timeout(budget, probe).await.ok().flatten();
         let now = Instant::now();
+        let mut record = record();
         record.probed = Some(now);
         if let Some(value) = answer {
             record.answer = Some(Answer { value, at: now });
@@ -193,11 +252,9 @@ impl<T: Clone> ProbeCache<T> {
         if let Some(slot) = slots.get(key) {
             return slot.clone();
         }
-        // A profile's earlier sessions can never be asked again.
-        slots.retain(|other, _| {
-            other.profile != key.profile
-                || (other.generation == key.generation && other.pid == key.pid)
-        });
+        // A profile's earlier launches can never be asked again. A caller
+        // still holding an older observation never evicts a newer launch.
+        slots.retain(|other, _| other.profile != key.profile || other.generation >= key.generation);
         slots.entry(key.clone()).or_default().clone()
     }
 }
@@ -280,6 +337,45 @@ mod tests {
         assert_eq!(
             cache.answer(key(1), budget, slow(2)).await,
             Some((1, Provenance::Retained))
+        );
+    }
+
+    #[tokio::test]
+    async fn callers_do_not_wait_for_a_busy_probe_when_an_answer_stands_in() {
+        let cache = Arc::new(ProbeCache::<u32>::default());
+        cache.answer(key(1), BUDGET, async { Some(7) }).await;
+        tokio::time::sleep(BUDGET * 2).await;
+        // One caller probes a busy runtime and waits its budget...
+        let prober = tokio::spawn({
+            let cache = cache.clone();
+            async move {
+                cache
+                    .answer(key(1), BUDGET, std::future::pending::<Option<u32>>())
+                    .await
+            }
+        });
+        tokio::time::sleep(BUDGET / 4).await;
+        // ...the others take the last answer at once.
+        let started = Instant::now();
+        assert_eq!(
+            cache
+                .answer(key(1), BUDGET, std::future::pending::<Option<u32>>())
+                .await,
+            Some((7, Provenance::Retained))
+        );
+        assert!(started.elapsed() < BUDGET / 2, "{:?}", started.elapsed());
+        assert_eq!(prober.await.unwrap(), Some((7, Provenance::Retained)));
+    }
+
+    #[tokio::test]
+    async fn an_older_observation_does_not_evict_a_newer_launch() {
+        let cache = ProbeCache::<u32>::default();
+        cache.answer(key(2), BUDGET, async { Some(2) }).await;
+        cache.answer(key(1), BUDGET, async { Some(1) }).await;
+        tokio::time::sleep(BUDGET * 2).await;
+        assert_eq!(
+            cache.answer(key(2), BUDGET, async { None }).await,
+            Some((2, Provenance::Retained))
         );
     }
 

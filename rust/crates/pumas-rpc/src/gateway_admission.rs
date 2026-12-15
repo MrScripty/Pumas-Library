@@ -4,12 +4,13 @@
 //! Every HTTP/1.1 request in flight occupies one of the listener's open
 //! connections, which the desktop and gateway clients share. The gateway holds
 //! an admission permit from the moment a request is routed until its response
-//! body is fully delivered (a streamed generation included), so gateway work
-//! in flight can never occupy more connections than its bound, and the
-//! desktop's own bounded work (its `/rpc` requests, event streams and
-//! owner-retention bodies) always fits in what remains. Idle keep-alive
-//! connections are bounded separately by the transport's header timeout. A
-//! request beyond the bound is refused at once with a reason and
+//! body is fully delivered (a streamed generation included), so gateway
+//! requests in flight never occupy more connections than its bound. The bound
+//! leaves room for the desktop's main bounded work: its `/rpc` requests,
+//! owner-retention bodies and one stream per event route. It does not reserve
+//! connections: idle keep-alive connections of either kind count against the
+//! transport's connection bound until its header timeout closes them. A
+//! request beyond the gateway's bound is refused at once with a reason and
 //! `Retry-After`; it is never queued silently.
 
 use crate::http_rejection::HttpRejection;

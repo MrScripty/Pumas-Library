@@ -90,7 +90,7 @@ pub(super) async fn runtime_ready(state: &AppState, served: &ServedModelStatus) 
     else {
         return false;
     };
-    ok && (provenance != crate::handlers::runtime_probes::Provenance::Retained
+    ok && (provenance == crate::handlers::runtime_probes::Provenance::Answered
         || state
             .api
             .owned_runtime_profile_has_listener(&served.profile_id, &owned)

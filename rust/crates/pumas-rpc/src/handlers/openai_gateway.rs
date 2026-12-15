@@ -68,6 +68,9 @@ pub(crate) enum TorchLiveCheckError {
     Handshake(TorchHandshakeFailure),
     Slots,
     ModelNotReady,
+    /// The sidecar gave no answer in time and there is no earlier answer of
+    /// this session to stand in: it may be busy or unreachable.
+    Unanswered,
 }
 
 fn torch_process_is_current(
@@ -175,7 +178,7 @@ pub(super) async fn check_live_torch_runtime(
 }
 
 /// [`check_live_torch_runtime`], with the ready slot it found.
-async fn live_torch_slot(
+pub(super) async fn live_torch_slot(
     state: &AppState,
     model: &ServedModelStatus,
     endpoint: &RuntimeEndpointUrl,
@@ -191,17 +194,16 @@ async fn live_torch_slot(
 
     let client = TorchClient::for_owned_sidecar(endpoint.as_str());
     // A sidecar busy generating may answer its status reads late or not at
-    // all; that is not a lost model. The process observations around this
-    // read decide whether the session is gone, so an unanswered read keeps
-    // this session's last answer. Answers (an incompatible handshake, a slot
-    // that is not ready) are never replaced.
+    // all; that is not a lost model. The process and listener observations
+    // around this read decide whether the session is gone, so a read that gets
+    // no answer keeps this session's last answer. Answers (an incompatible or
+    // failing handshake, a refused or unreadable slot list, a slot that is not
+    // ready) are never replaced.
     let probe = async {
-        match client.check_runtime(work.capability()).await {
-            Ok(_) => {}
-            Err(TorchHandshakeFailure::Unavailable(_)) => return None,
-            Err(failure) => return Some(Err(TorchLiveCheckError::Handshake(failure))),
+        if let Err(failure) = client.answer_runtime_check(work.capability()).await? {
+            return Some(Err(TorchLiveCheckError::Handshake(failure)));
         }
-        let Ok(slots) = client.list_slots().await else {
+        let Ok(slots) = client.answer_slots().await? else {
             return Some(Err(TorchLiveCheckError::Slots));
         };
         Some(
@@ -215,26 +217,26 @@ async fn live_torch_slot(
                 .ok_or(TorchLiveCheckError::ModelNotReady),
         )
     };
-    let unanswered = || {
-        TorchLiveCheckError::Handshake(TorchHandshakeFailure::Unavailable(
-            "the Torch runtime did not answer its status check in time".into(),
-        ))
-    };
     let (observed, provenance) = match before.as_ref() {
         Some(session) => {
-            // The load is part of the question: a model unloaded and loaded
-            // again in the same sidecar is described by its new slot only.
+            // An answer describes the model as served with these settings; a
+            // reload with other settings is asked again.
             let key = super::runtime_probes::ProbeKey::new(
                 &model.profile_id,
                 session,
-                format!("{}:{}@{:?}", model.model_id, work.label(), model.loaded_at),
+                format!(
+                    "{}:{}@{}",
+                    model.model_id,
+                    work.label(),
+                    super::runtime_probes::served_settings(model)
+                ),
             );
             state
                 .runtime_probes
                 .torch
                 .answer(key, TORCH_PROBE_BUDGET, probe)
                 .await
-                .ok_or_else(unanswered)?
+                .ok_or(TorchLiveCheckError::Unanswered)?
         }
         // No owned session to remember answers for (only unit fixtures get
         // here; see `torch_process_is_current`): ask directly.
@@ -243,7 +245,7 @@ async fn live_torch_slot(
                 .await
                 .ok()
                 .flatten()
-                .ok_or_else(unanswered)?,
+                .ok_or(TorchLiveCheckError::Unanswered)?,
             super::runtime_probes::Provenance::Answered,
         ),
     };
@@ -256,8 +258,9 @@ async fn live_torch_slot(
     if !torch_process_is_stable(before.as_ref(), after.as_ref(), endpoint) {
         return Err(TorchLiveCheckError::ProcessIdentity);
     }
-    // A retained answer stands only while the session still owns its listener.
-    if provenance == super::runtime_probes::Provenance::Retained
+    // An answer this call did not get stands only while the session still
+    // owns its listener.
+    if provenance != super::runtime_probes::Provenance::Answered
         && !before.as_ref().is_some_and(|session| {
             state
                 .api
@@ -935,7 +938,8 @@ async fn handle_image_generation(
                 "Torch process ownership changed before admission; retry the request",
             );
         }
-        Err(TorchLiveCheckError::Handshake(TorchHandshakeFailure::Unavailable(_))) => {
+        Err(TorchLiveCheckError::Handshake(TorchHandshakeFailure::Unavailable(_)))
+        | Err(TorchLiveCheckError::Unanswered) => {
             return super::openai_gateway_images::provider_error(&TorchImageError::Transport);
         }
         Err(TorchLiveCheckError::Handshake(TorchHandshakeFailure::Malformed(_)))

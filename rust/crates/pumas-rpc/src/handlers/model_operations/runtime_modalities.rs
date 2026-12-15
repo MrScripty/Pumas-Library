@@ -407,9 +407,12 @@ async fn bounded_json(
             .flatten();
     };
     // A cache key only: the exact URL and query pairs this read sends.
-    // The load is part of the question: a model unloaded and loaded again in
-    // the same router is described by its new load only.
-    let question = format!("{url}?{query:?}@{:?}", served.loaded_at);
+    // An answer describes the model as served with these settings; a reload
+    // with other settings is asked again.
+    let question = format!(
+        "{url}?{query:?}@{}",
+        crate::handlers::runtime_probes::served_settings(served)
+    );
     let key =
         crate::handlers::runtime_probes::ProbeKey::new(&served.profile_id, &session, question);
     let (document, provenance) = state
@@ -417,8 +420,9 @@ async fn bounded_json(
         .llama_cpp
         .answer(key, PROBE_BUDGET, read)
         .await?;
-    // A retained answer stands only while the session still owns its listener.
-    if provenance == crate::handlers::runtime_probes::Provenance::Retained
+    // An answer this call did not get stands only while the session still
+    // owns its listener.
+    if provenance != crate::handlers::runtime_probes::Provenance::Answered
         && !state
             .api
             .owned_runtime_profile_has_listener(&served.profile_id, &session)
@@ -446,7 +450,7 @@ async fn read_json(url: &str, query: &[(&str, &str)], max_bytes: usize) -> Optio
     let mut response = match client.get(url).query(query).send().await {
         Ok(response) => response,
         // Nothing listens there: an answer, not a busy runtime.
-        Err(error) if error.is_connect() => return Some(None),
+        Err(error) if error.is_connect() && !error.is_timeout() => return Some(None),
         Err(_) => return None,
     };
     if !response.status().is_success()

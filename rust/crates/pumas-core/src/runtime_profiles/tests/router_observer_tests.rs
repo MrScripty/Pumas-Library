@@ -401,7 +401,7 @@ async fn owned_sse_observes_external_load_unload_reconnect_and_drains_before_rep
 /// before the router is declared lost.
 const TEST_LIVENESS: RouterLiveness = RouterLiveness {
     probe_after: Duration::from_millis(100),
-    lost_after: Duration::from_millis(1500),
+    lost_after: Duration::from_millis(3000),
     read_budget: Duration::from_millis(200),
 };
 

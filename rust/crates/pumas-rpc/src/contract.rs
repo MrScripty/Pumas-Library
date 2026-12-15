@@ -1311,7 +1311,7 @@ pub(crate) struct HfAuthOutcome {
     /// `pumas_keychain`, `env_var`, `hf_cache`, or `pumas_config` (a
     /// plain-text file of an earlier Pumas that could not be migrated).
     token_source: Option<String>,
-    /// Whether a token can be saved on this host; absent without an HF client.
+    /// Whether a token can be saved on this host; null without an HF client.
     token_store: Option<SecretStoreStatusWire>,
     /// A plain-text token file of an earlier Pumas still on disk, and why.
     legacy_token_file: Option<LegacyTokenFileWire>,

@@ -226,11 +226,11 @@ impl AuthHandles {
         token: Option<crate::secret_store::Secret>,
         provenance: auth::HfTokenProvenance,
     ) {
-        {
-            let mut in_use = self.token.write().await;
-            self.generation.fetch_add(1, Ordering::SeqCst);
-            *in_use = token;
-        }
+        // Both under the token lock, so a status never pairs the new token
+        // with the old provenance.
+        let mut in_use = self.token.write().await;
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        *in_use = token;
         *self.provenance.write().await = provenance;
     }
 
@@ -642,6 +642,14 @@ impl HuggingFaceClient {
                 "The saved Hugging Face token could not be resolved in the background ({})",
                 error.kind()
             );
+            // The next status resolves it instead.
+            if let Ok(mut provenance) = self.auth_provenance.try_write() {
+                if provenance.token_store.is_none() {
+                    provenance.token_store = Some(SecretStoreStatus::Unavailable {
+                        reason: "the saved token could not be read at startup; it is read again on the next status".into(),
+                    });
+                }
+            }
         }
     }
 

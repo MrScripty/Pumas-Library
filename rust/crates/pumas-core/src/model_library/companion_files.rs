@@ -13,7 +13,6 @@
 use crate::models::{MetadataArtifactRef, ModelMetadata};
 use crate::{PumasError, Result};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::Path;
@@ -241,11 +240,7 @@ pub(crate) fn git_blob_oid(mut file: std::fs::File) -> Result<String> {
 }
 
 pub(crate) fn sha256_of_file(path: &Path) -> Result<String> {
-    let mut file =
-        std::fs::File::open(path).map_err(|error| PumasError::io_with_path(error, path))?;
-    let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).map_err(|error| PumasError::io_with_path(error, path))?;
-    Ok(hex::encode(hasher.finalize()))
+    Ok(crate::sha256::digest_file(path)?.to_string())
 }
 
 /// One companion file stored in a model directory.
@@ -878,7 +873,11 @@ mod tests {
         );
         assert_eq!(
             card.sha256.as_deref(),
-            Some(hex::encode(Sha256::digest(b"# Card\n")).as_str())
+            Some(
+                crate::sha256::Sha256Digest::of(b"# Card\n")
+                    .to_string()
+                    .as_str()
+            )
         );
         assert_eq!(
             metadata.license_artifact.unwrap().path.as_deref(),

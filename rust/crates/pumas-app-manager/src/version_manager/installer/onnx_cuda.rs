@@ -39,6 +39,7 @@ use pumas_library::acquisition::{
 };
 use pumas_library::config::InstallationConfig;
 use pumas_library::onnx_runtime_distribution as distribution;
+use pumas_library::sha256::{self, Sha256Digest};
 use pumas_library::{PumasError, Result};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -774,7 +775,7 @@ pub(super) fn install_set_manifest(
         first.source().source_id(),
         ArtifactRevisionEvidence::new(
             install.authority,
-            format!("{:x}", set.finalize()),
+            Sha256Digest::from_bytes(set.finalize().into()).to_string(),
             RevisionStrength::Weak,
         )
         .map_err(invalid)?,
@@ -825,10 +826,7 @@ struct CudaLibrariesRecord<'a> {
 }
 
 pub(super) fn hash_file(path: &Path) -> Result<String> {
-    let mut file = File::open(path).map_err(|error| PumasError::io_with_path(error, path))?;
-    let mut digest = Sha256::new();
-    std::io::copy(&mut file, &mut digest).map_err(|error| PumasError::io_with_path(error, path))?;
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(sha256::digest_file(path)?.to_string())
 }
 
 /// Copy one zip entry to `destination`, held to its declared size.

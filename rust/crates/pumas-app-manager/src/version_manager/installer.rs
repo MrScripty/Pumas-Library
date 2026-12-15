@@ -42,6 +42,7 @@ use pumas_library::config::{AppId, InstallationConfig, PathsConfig};
 use pumas_library::metadata::{InstalledVersionMetadata, MetadataManager};
 use pumas_library::models::{InstallationProgress, InstallationStage};
 use pumas_library::network::{GitHubAsset, GitHubClient, GitHubRelease, RetryConfig};
+use pumas_library::sha256::{self, Sha256Digest};
 use pumas_library::{PumasError, Result};
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -165,12 +166,12 @@ struct NativeAttemptIdentity {
 }
 
 fn native_attempt_path(versions: &Path, tag: &str) -> PathBuf {
-    let digest = format!("{:x}", Sha256::digest(tag.as_bytes()));
+    let digest = Sha256Digest::of(tag.as_bytes()).to_string();
     versions.join(format!(".llama-attempt-{}.json", &digest[..24]))
 }
 
 fn native_workspace_path(versions: &Path, tag: &str, attempt: &str) -> PathBuf {
-    let digest = format!("{:x}", Sha256::digest(tag.as_bytes()));
+    let digest = Sha256Digest::of(tag.as_bytes()).to_string();
     versions.join(format!(".llama-install-{}-{attempt}", &digest[..24]))
 }
 
@@ -196,7 +197,7 @@ const NATIVE_CARRY_PREFIX: &str = ".native-carry-";
 
 /// Where finished downloads of a superseded attempt wait for the next one.
 fn native_carry_path(versions: &Path, tag: &str) -> PathBuf {
-    let digest = format!("{:x}", Sha256::digest(tag.as_bytes()));
+    let digest = Sha256Digest::of(tag.as_bytes()).to_string();
     versions.join(format!("{NATIVE_CARRY_PREFIX}{}", &digest[..24]))
 }
 
@@ -612,10 +613,7 @@ fn path_exists_sync(path: &Path) -> Result<bool> {
 }
 
 fn hash_metadata(metadata: &InstalledVersionMetadata) -> Result<String> {
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(metadata)?)
-    ))
+    Ok(Sha256Digest::of(serde_json::to_vec(metadata)?).to_string())
 }
 
 fn metadata_matches(left: &InstalledVersionMetadata, right: &InstalledVersionMetadata) -> bool {
@@ -630,10 +628,7 @@ fn hash_regular_file(path: &Path) -> Result<String> {
             message: format!("Native receipt requires a regular file: {}", path.display()),
         });
     }
-    let mut file = File::open(path).map_err(|error| PumasError::io_with_path(error, path))?;
-    let mut digest = Sha256::new();
-    std::io::copy(&mut file, &mut digest).map_err(|error| PumasError::io_with_path(error, path))?;
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(sha256::digest_file(path)?.to_string())
 }
 
 fn hash_native_tree(root: &Path) -> Result<String> {
@@ -694,7 +689,7 @@ fn hash_native_tree(root: &Path) -> Result<String> {
             });
         }
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(Sha256Digest::from_bytes(digest.finalize().into()).to_string())
 }
 
 /// The runtimes installed from publisher-verified native release archives.
@@ -1281,10 +1276,9 @@ impl ExpectedArchive {
                 message: format!("Archive is not a regular file: {}", path.display()),
             });
         }
-        let mut digest = Sha256::new();
-        let size = std::io::copy(file, &mut digest)
-            .map_err(|error| PumasError::io_with_path(error, path))?;
-        self.verify(&format!("{:x}", digest.finalize()), size)?;
+        let (size, digest) =
+            sha256::digest_reader(file).map_err(|error| PumasError::io_with_path(error, path))?;
+        self.verify(&digest.to_string(), size)?;
         file.seek(SeekFrom::Start(0))
             .map_err(|error| PumasError::io_with_path(error, path))?;
         Ok(())
@@ -5478,7 +5472,10 @@ impl VersionInstaller {
             }
 
             self.check_cancelled()?;
-            Ok((downloaded, format!("{:x}", digest.finalize())))
+            Ok((
+                downloaded,
+                Sha256Digest::from_bytes(digest.finalize().into()).to_string(),
+            ))
         }
         .await;
 
@@ -5758,6 +5755,26 @@ fn shell_single_quote(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Native attempt, workspace and carry names are on disk across restarts;
+    /// their SHA-256 prefix must keep its exact text (`sha256sum` of `fixture`).
+    #[test]
+    fn native_install_paths_keep_their_persisted_digest_names() {
+        let versions = Path::new("versions");
+        let prefix = "f16d05ec6b29248d2c61adb1";
+        assert_eq!(
+            native_attempt_path(versions, "fixture"),
+            versions.join(format!(".llama-attempt-{prefix}.json"))
+        );
+        assert_eq!(
+            native_workspace_path(versions, "fixture", "a1"),
+            versions.join(format!(".llama-install-{prefix}-a1"))
+        );
+        assert_eq!(
+            native_carry_path(versions, "fixture"),
+            versions.join(format!(".native-carry-{prefix}"))
+        );
+    }
 
     #[tokio::test]
     async fn unconfigured_direct_llama_cpp_installer_rejects_before_native_mutation() {

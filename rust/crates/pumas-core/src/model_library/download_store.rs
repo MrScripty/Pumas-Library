@@ -19,8 +19,8 @@ use crate::model_library::artifact_identity::DownloadRevision;
 use crate::model_library::types::DownloadRequest;
 use crate::models::DownloadStatus;
 use crate::models::HuggingFaceEvidence;
+use crate::sha256::Sha256Digest;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -360,7 +360,7 @@ pub(crate) fn canonical_json_sha256(value: &serde_json::Value) -> Result<String>
     }
 
     let canonical = serde_json::to_vec(&normalize(value)?)?;
-    Ok(format!("{:x}", Sha256::digest(canonical)))
+    Ok(Sha256Digest::of(canonical).to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -3189,6 +3189,16 @@ impl DownloadStorePublisher for RetainedResolutionFaultPublisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Receipt projections persist this digest; keys are sorted before
+    /// hashing (`sha256sum` of `{"a":"x","b":1}`).
+    #[test]
+    fn canonical_json_digest_keeps_its_persisted_text() {
+        assert_eq!(
+            canonical_json_sha256(&serde_json::json!({"b": 1, "a": "x"})).unwrap(),
+            "cdab067e9f3beb32d1252cfd63e492592fecbf591b0d08cadb24bb17f3864246"
+        );
+    }
     use crate::acquisition::{
         ArtifactFile, ArtifactRevisionEvidence, ArtifactSourceIdentity,
         FileVerificationRequirement, RevisionStrength,

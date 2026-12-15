@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sha2::{Digest, Sha256};
+use crate::sha256::Sha256Digest;
 use tokio::io::AsyncWriteExt;
 
 use super::HuggingFaceClient;
@@ -308,8 +308,9 @@ impl HuggingFaceClient {
         }
         if let Some((size, digest)) = lfs {
             let length = u64::try_from(bytes.len()).ok();
-            let actual = format!("{:x}", Sha256::digest(&bytes));
-            if length != Some(size) || !actual.eq_ignore_ascii_case(digest) {
+            if length != Some(size)
+                || digest.parse::<Sha256Digest>() != Ok(Sha256Digest::of(&bytes))
+            {
                 return Err(PumasError::InvalidParams {
                     message: format!("{repo_id}/{path} does not match its listed size and digest"),
                 });
@@ -359,7 +360,7 @@ mod tests {
         for (path, body) in lfs {
             entries.push(serde_json::json!({
                 "type": "file", "path": path, "size": body.len(),
-                "lfs": {"oid": format!("{:x}", Sha256::digest(body.as_bytes())), "size": body.len()}
+                "lfs": {"oid": Sha256Digest::of(body.as_bytes()).to_string(), "size": body.len()}
             }));
         }
         serde_json::Value::Array(entries).to_string()

@@ -8,7 +8,7 @@
 use super::*;
 use pumas_library::network::{GitHubAsset, GitHubRelease, ReleasesCache};
 use pumas_library::onnx_runtime_distribution as distribution;
-use sha2::Digest;
+use pumas_library::sha256::Sha256Digest;
 use std::sync::atomic::AtomicUsize;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -92,7 +92,7 @@ async fn release_server(root: &Path, archive: Vec<u8>) -> ReleaseServer {
     let archive_url = format!("{base_url}/archive");
     let asset_name = host_archive_name();
     let size = archive.len() as u64;
-    let digest = format!("{:x}", sha2::Sha256::digest(&archive));
+    let digest = Sha256Digest::of(&archive).to_string();
     let listed_asset = |name: &str, size: u64| GitHubAsset {
         name: name.into(),
         size,

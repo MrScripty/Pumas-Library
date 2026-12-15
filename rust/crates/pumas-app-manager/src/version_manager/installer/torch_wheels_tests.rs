@@ -13,7 +13,26 @@ fn wheel_bytes() -> Vec<u8> {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256Digest::of(bytes).to_string()
+}
+
+/// The wheel-set key, its revision evidence and the selection scope are
+/// persisted in acquisition records; each keeps its exact hex (`sha256sum`).
+#[test]
+fn wheel_set_and_selection_digests_keep_their_persisted_text() {
+    let wheel = LockedWheel::new(
+        "torch",
+        "https://download.pytorch.org/whl/cpu/torch-2.9.0-cp312-cp312-linux_x86_64.whl",
+        "BA7816BF8F01CFEA414140DE5DAE2223B00361A396177A9CB410FF61F20015AD",
+    )
+    .unwrap();
+    let (key, manifest) = wheel_set(std::slice::from_ref(&wheel)).unwrap();
+    assert_eq!(key, "set-6bf4cf2b837497a25c6a11d828bbc9ea");
+    assert_eq!(
+        manifest.source().revision().value(),
+        "6bf4cf2b837497a25c6a11d828bbc9ea5e2ee37bd22dd8b42802c956bdaca040"
+    );
+    assert_eq!(selection_scope("cu128|torch-2.9"), "5cac7e2045ec2a5f");
 }
 
 /// How the origin answers one request, in order.

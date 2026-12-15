@@ -39,6 +39,22 @@ pub(super) enum ResumeProtection {
     NotResumable,
 }
 
+/// Noted by a user's resume try that found the download running, finished,
+/// cancelled or gone: a retry would not change that answer, and a pause sent
+/// since must not be undone by this request.
+#[derive(Clone, Default)]
+pub(super) struct RefusalStands(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl RefusalStands {
+    pub(super) fn note(&self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(super) fn stands(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
 /// Whether a user's resume that found nothing to resume is tried again.
 pub(super) enum ResumeRetry {
     /// A pause was settling and has settled resumable.
@@ -147,6 +163,17 @@ impl HuggingFaceClient {
                 Ok(false)
             }
             answer => answer,
+        }
+    }
+
+    /// Note when the download, read once a user's resume holds the root, is
+    /// neither paused, failed nor pausing.
+    pub(super) async fn note_if_refusal_stands(&self, download_id: &str, stands: &RefusalStands) {
+        if matches!(
+            self.resumability(download_id).await,
+            Resumability::NotResumable | Resumability::Absent
+        ) {
+            stands.note();
         }
     }
 

@@ -7144,18 +7144,30 @@ impl HuggingFaceClient {
     pub async fn resume_download(&self, download_id: &str) -> Result<bool> {
         // One wait budget for the whole request, retry included.
         let deadline = self.user_resume_deadline();
+        let stands = super::user_resume::RefusalStands::default();
         let resume = |deadline: std::time::Instant| {
             let client = self.clone_for_invocation();
             let download_id = download_id.to_string();
+            let stands = stands.clone();
             self.run_download_invocation(move |context| async move {
                 client
-                    .resume_download_admitted(&context, &download_id, None, Some(deadline))
+                    .resume_download_admitted(
+                        &context,
+                        &download_id,
+                        None,
+                        Some((deadline, &stands)),
+                    )
                     .await
             })
         };
         let worker_before = self.has_worker(download_id);
         if resume(deadline).await? {
             return Ok(true);
+        }
+        // The first try found the download running, finished or cancelled:
+        // a pause sent since does not make this request resume it.
+        if stands.stands() {
+            return Ok(false);
         }
         // A resume sent while the pause was still settling follows it: once
         // the download settles resumable, it is tried once more.
@@ -7275,8 +7287,9 @@ impl HuggingFaceClient {
         context: &TaskContext,
         download_id: &str,
         interrupted_ref: Option<&crate::models::PumasModelRef>,
-        // When a user asked, when the wait for a busy root ends.
-        user_deadline: Option<std::time::Instant>,
+        // When a user asked, when the wait for a busy root ends, and where
+        // to note a refusal that a retry would not change.
+        user_deadline: Option<(std::time::Instant, &super::user_resume::RefusalStands)>,
     ) -> Result<bool> {
         // Other library work, or the download's own transfer, import or
         // completion settlement, can hold the library root. A user's resume
@@ -7284,13 +7297,26 @@ impl HuggingFaceClient {
         // for any other state a busy root answers "not resumable", the same
         // answer the unprotected path gives, instead of failing as busy.
         let mut protected_context = match self
-            .protect_resume(context, download_id, user_deadline)
+            .protect_resume(
+                context,
+                download_id,
+                user_deadline.map(|(deadline, _)| deadline),
+            )
             .await?
         {
             super::user_resume::ResumeProtection::Protected(protected) => protected,
-            super::user_resume::ResumeProtection::NotResumable => return Ok(false),
+            super::user_resume::ResumeProtection::NotResumable => {
+                if let Some((_, stands)) = user_deadline {
+                    stands.note();
+                }
+                return Ok(false);
+            }
         };
         self.observe_finished_download_tasks().await;
+        if let Some((_, stands)) = user_deadline {
+            // Read once the root is held, as the checks below read it.
+            self.note_if_refusal_stands(download_id, stands).await;
+        }
         if self
             .download_tasks
             .snapshot(download_id)

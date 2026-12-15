@@ -619,9 +619,10 @@ async fn execute_reconciliation(
     // A background full scan gives way to a user action waiting for the
     // library root, before it starts and again before its intent phase: it
     // ends as a busy root ends it, and runs again after the root's release.
-    // A pass that yields before its intent phase is repeated whole by then;
-    // the repeat comes after the resumed download releases the root, so it
-    // costs a rescan, not a race with the resume.
+    // A pass that yields before its intent phase is repeated whole once the
+    // root is released (a desired-state retry before then finds the root
+    // busy and defers again), so it costs a rescan, not a race with the
+    // resume.
     let background_full_scan =
         run.intent == ReconcileIntent::Opportunistic && matches!(scope, ReconcileScope::AllModels);
     let yield_to_user = || {

@@ -50,7 +50,7 @@ fn tarball(files: &[(&str, &[u8], u32)], links: &[(&str, &str)]) -> Vec<u8> {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256Digest::of(bytes).to_string()
 }
 
 /// A loopback GitHub API and artifact origin for one Ollama release.

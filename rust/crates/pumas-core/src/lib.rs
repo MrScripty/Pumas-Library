@@ -60,6 +60,7 @@ pub mod registry;
 pub mod runtime_profiles;
 pub mod secret_store;
 pub mod serving;
+pub mod sha256;
 pub mod system;
 pub mod trellis_cpp_distribution;
 

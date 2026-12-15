@@ -20,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt as _};
 const RELEASE: &str = "1.24.2";
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    Sha256Digest::of(bytes).to_string()
 }
 
 /// Bytes that do not compress, so a wheel is as large as its payload.

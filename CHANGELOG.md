@@ -451,6 +451,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the contract once and the packaging jobs on Linux, Windows and macOS reuse
   those files. `check:desktop-contract` now checks that generation is
   deterministic and free of host paths instead of comparing a committed copy.
+- Updated `sha2` to 0.11. SHA-256 values in library metadata, install
+  records, cache and workspace names and API fields keep their exact
+  lowercase hex text, so existing data reads the same.
 
 ### Removed
 

@@ -2000,6 +2000,8 @@ pub struct LaunchResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    use pumas_library::sha256::Sha256Digest;
     use tempfile::TempDir;
 
     // Fixture startup includes real filesystem and HTTP work under parallel load.
@@ -2218,7 +2220,6 @@ mod tests {
         tokio::sync::oneshot::Sender<()>,
         String,
     ) {
-        use sha2::Digest;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let compressed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         let mut archive = tar::Builder::new(compressed);
@@ -2246,7 +2247,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let url = format!("{base_url}/archive");
-        let digest = format!("{:x}", sha2::Sha256::digest(&bytes));
+        let digest = Sha256Digest::of(&bytes).to_string();
         let publisher_digest = digest.clone();
         let releases = pumas_library::network::ReleasesCache::new(
             root.join("launcher-data/cache"),
@@ -3356,7 +3357,6 @@ mod tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[tokio::test]
     async fn native_receiptless_using_cold_reopen_preserves_custody_without_replay() {
-        use sha2::Digest;
         use std::os::unix::fs::MetadataExt;
 
         // Include identity and write/change times: replacing or rewriting an
@@ -3482,10 +3482,7 @@ mod tests {
         let archive = workspace.join(record["files"][0]["path"].as_str().unwrap());
         assert_eq!(
             record["files"][0]["sha256"],
-            format!(
-                "{:x}",
-                sha2::Sha256::digest(std::fs::read(&archive).unwrap())
-            )
+            Sha256Digest::of(std::fs::read(&archive).unwrap()).to_string()
         );
         // The installer wraps the extracted binary in a launcher. The exact
         // archive payload is checked above; later snapshots preserve the full
@@ -3759,7 +3756,6 @@ mod tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[tokio::test]
     async fn native_verified_archive_without_server_retains_custody_and_cold_reopen_refuses() {
-        use sha2::Digest;
         use std::os::unix::fs::MetadataExt;
 
         type SnapshotEntry = (PathBuf, u64, u64, u32, i64, i64, i64, i64, Vec<u8>);
@@ -4118,7 +4114,7 @@ mod tests {
             std::fs::read(&archive).expect("publisher-verified archive must remain in custody");
         assert_eq!(archive_bytes.len() as u64, record.files[0].bytes);
         assert_eq!(
-            format!("{:x}", sha2::Sha256::digest(&archive_bytes)),
+            Sha256Digest::of(&archive_bytes).to_string(),
             publisher_sha256
         );
         assert_eq!(archive_before.as_deref(), Some(archive_bytes.as_slice()));
@@ -4173,7 +4169,7 @@ mod tests {
                 let bytes = if metadata.is_file() {
                     let bytes = std::fs::read(entry.path()).unwrap();
                     digest.update(b"file");
-                    digest.update(format!("{:x}", sha2::Sha256::digest(&bytes)).as_bytes());
+                    digest.update(Sha256Digest::of(&bytes).to_string().as_bytes());
                     bytes
                 } else {
                     assert!(metadata.is_dir());
@@ -4192,7 +4188,10 @@ mod tests {
                     bytes,
                 ));
             }
-            (tree, format!("{:x}", digest.finalize()))
+            (
+                tree,
+                Sha256Digest::from_bytes(digest.finalize().into()).to_string(),
+            )
         }
 
         fn file_snapshot(path: &Path) -> Option<FileSnapshot> {
@@ -4337,7 +4336,7 @@ mod tests {
         assert_eq!(verified["bytes"], archive_bytes.len() as u64);
         assert_eq!(
             verified["sha256"],
-            format!("{:x}", sha2::Sha256::digest(&archive_bytes))
+            Sha256Digest::of(&archive_bytes).to_string()
         );
         let retained_workspace = snapshot(&workspace);
         drop(updates);
@@ -4538,7 +4537,6 @@ mod tests {
     #[tokio::test]
     async fn native_receipt_post_rename_sigkill_retains_owner_and_refuses_reopen_without_source_replay(
     ) {
-        use sha2::Digest;
         use std::os::unix::fs::PermissionsExt;
         use std::os::unix::process::ExitStatusExt;
         use std::process::Stdio;
@@ -4562,13 +4560,13 @@ mod tests {
                 if metadata.is_file() {
                     digest.update(b"file");
                     let bytes = std::fs::read(entry.path()).unwrap();
-                    digest.update(format!("{:x}", sha2::Sha256::digest(&bytes)).as_bytes());
+                    digest.update(Sha256Digest::of(&bytes).to_string().as_bytes());
                 } else {
                     assert!(metadata.is_dir());
                     digest.update(b"directory");
                 }
             }
-            format!("{:x}", digest.finalize())
+            Sha256Digest::from_bytes(digest.finalize().into()).to_string()
         }
 
         const CHILD_TEST: &str = "version_manager::tests::native_receipt_post_rename_sigkill_child";
@@ -4707,10 +4705,7 @@ mod tests {
         );
         assert_eq!(
             receipt["payload"]["launcher_sha256"],
-            format!(
-                "{:x}",
-                sha2::Sha256::digest(std::fs::read(&receipt_launcher).unwrap())
-            )
+            Sha256Digest::of(std::fs::read(&receipt_launcher).unwrap()).to_string()
         );
         assert!(MetadataManager::new(root.path())
             .get_installed_version("b1234+cpu", Some(AppId::LlamaCpp))
@@ -4806,7 +4801,7 @@ mod tests {
                 let bytes = if metadata.is_file() {
                     let bytes = std::fs::read(entry.path()).unwrap();
                     digest.update(b"file");
-                    digest.update(format!("{:x}", sha2::Sha256::digest(&bytes)).as_bytes());
+                    digest.update(Sha256Digest::of(&bytes).to_string().as_bytes());
                     bytes
                 } else {
                     assert!(metadata.is_dir());
@@ -4821,7 +4816,10 @@ mod tests {
                     bytes,
                 ));
             }
-            (tree, format!("{:x}", digest.finalize()))
+            (
+                tree,
+                Sha256Digest::from_bytes(digest.finalize().into()).to_string(),
+            )
         }
 
         let root = TempDir::new().unwrap();
@@ -4936,7 +4934,7 @@ mod tests {
         assert_eq!(verified["bytes"], archive_bytes.len() as u64);
         assert_eq!(
             verified["sha256"],
-            format!("{:x}", sha2::Sha256::digest(&archive_bytes))
+            Sha256Digest::of(&archive_bytes).to_string()
         );
         let retained_workspace = snapshot(&workspace);
         drop(updates);
@@ -5029,9 +5027,8 @@ mod tests {
         contents: &[u8],
     ) -> (PathBuf, PathBuf) {
         use pumas_library::acquisition::{ReservedDirectory, ReservedDirectoryBinding};
-        use sha2::Digest;
         let _lock = installer::NativeVersionsLock::try_acquire(versions).unwrap();
-        let digest = format!("{:x}", sha2::Sha256::digest(tag.as_bytes()));
+        let digest = Sha256Digest::of(tag.as_bytes()).to_string();
         let attempt_path = versions.join(format!(".llama-attempt-{}.json", &digest[..24]));
         let attempt_bytes = std::fs::read(&attempt_path).unwrap();
         let attempt: serde_json::Value = serde_json::from_slice(&attempt_bytes).unwrap();
@@ -5438,7 +5435,6 @@ mod tests {
     #[tokio::test]
     async fn native_independent_acquisition_installs_and_repeated_shutdown_preserves_receipt() {
         use futures::FutureExt;
-        use sha2::Digest;
         use std::os::unix::fs::MetadataExt;
 
         type SnapshotEntry = (PathBuf, u64, u64, u32, i64, i64, i64, i64, Vec<u8>);
@@ -5597,10 +5593,7 @@ mod tests {
             );
             assert_eq!(
                 receipt.payload["launcher_sha256"],
-                format!(
-                    "{:x}",
-                    sha2::Sha256::digest(std::fs::read(&launcher).unwrap())
-                )
+                Sha256Digest::of(std::fs::read(&launcher).unwrap()).to_string()
             );
             assert!(!manager.is_installing().await);
 

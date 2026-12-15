@@ -9022,7 +9022,7 @@ mod tests {
     /// above zero that is the rate bytes arrive at, never one inflated by
     /// resumed bytes or files already on disk.
     async fn assert_speed_reported_while_transferring(transfer: SpeedTransfer) {
-        use sha2::Digest;
+        use crate::sha256::Sha256Digest;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let streamed = SPEED_CHUNK * (SPEED_TICKS + 2);
@@ -9054,7 +9054,7 @@ mod tests {
                 .map(|(name, bytes)| LfsFileInfo {
                     filename: name.clone(),
                     size: bytes.len() as u64,
-                    sha256: format!("{:x}", sha2::Sha256::digest(bytes)),
+                    sha256: Sha256Digest::of(bytes).to_string(),
                 })
                 .collect(),
             Vec::new(),

@@ -2245,12 +2245,12 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn public_hf_download_pins_default_main_before_metadata_tree_and_payload() {
-        use sha2::Digest;
+        use crate::sha256::Sha256Digest;
         use tokio::sync::oneshot;
 
         const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
         let payload = b"pinned fixture payload";
-        let payload_sha256 = format!("{:x}", sha2::Sha256::digest(payload));
+        let payload_sha256 = Sha256Digest::of(payload).to_string();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (payload_started, payload_request) = oneshot::channel();

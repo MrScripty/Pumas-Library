@@ -11,6 +11,7 @@
 
 use futures::stream;
 use pumas_library::config::AppId;
+use pumas_library::sha256::Sha256Digest;
 use pumas_library::{PumasError, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -625,7 +626,7 @@ async fn compute_sha256_async(path: &Path) -> Result<String> {
             }
             hasher.update(&buffer[..n]);
         }
-        let hash = format!("{:x}", hasher.finalize());
+        let hash = Sha256Digest::from_bytes(hasher.finalize().into()).to_string();
         Ok(hash)
     })
     .await

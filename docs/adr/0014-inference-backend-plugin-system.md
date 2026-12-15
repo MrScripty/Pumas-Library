@@ -313,7 +313,14 @@ Field rules:
   one argv element. `{name}` substitutes one typed value from a closed set:
   `host`, `port`, `model_path`, `model_dir`, `alias`, `context_size`,
   `device_mode`, `runtime_dir`, `scratch_dir`, `api_key_file`,
-  `socket_path`, `file`, `value`.
+  `socket_path`, `program_entry`, `file`, `value`.
+  - The executable is the release's `entry` for the OS (Torch's venv
+    `python`), or a `pumasProgram` artifact's own entry when the artifact
+    is the executable (the ONNX host). `{program_entry}` is the entry path
+    of the `pumasProgram` artifact version this instance starts, for a
+    program the runtime's interpreter runs: Torch's launch is
+    `["-B", "{program_entry}", ...]`, with several worker versions
+    installed side by side.
   - A `{"when": var, "args": [...]}` element appears only when the variable
     has a value.
   - Path variables come from the model path resolver (section 8). They are
@@ -678,7 +685,14 @@ Field rules:
   - `storage`: names derived from `id`;
   - `access`: managed only, with no native API;
   - `pipeline`: no saved settings applied, and no Thinking or error mapping;
-  - `presentation`: last in the list, disabled.
+  - `presentation`: last in the list, disabled;
+  - `models`: no library formats, so the plugin serves no library model;
+  - `placement`: the `auto` device mode only, with no controls;
+  - `legacy`: absent for new plugins. `get_plugin` then returns a
+    `PluginConfig` built from identity and `presentation`, with
+    `installationType` derived from the sources' installers
+    (`python-venv` for a `python_index` venv, `binary` otherwise) and the
+    other fields at their schema defaults.
 
   Optional fields inside required sections have defaults too:
   `adapter.gatewayAliasPolicy` is `library_model_id`, and
@@ -1167,7 +1181,7 @@ handler implements one per provider.
 | `RuntimeProviderMode` (closed enum) | `PluginModeId`: a validated string, declared per plugin. Existing values are kept. |
 | `AppId` (closed enum), `NativeRuntime` | The manifest `id`, the `storage` names and each release source's `installer` strategy. `acquisitionConsumer` keeps today's persisted names (`runtime.llama.cpp`, `runtime.onnx-runtime`, and so on) verbatim. |
 | `ProviderBinaryLaunchTarget` | The `worker.launch` template, or a mode's own `launch` |
-| `openai_endpoints` | `adapter.endpoints`, one key per `OpenAiGatewayEndpoint` value except `Models`, which is implied by any other. The keys are the task-style names, mapped one to one: `chat` → `chat_completions`, `completion` → `completions`, `embedding` → `embeddings`, `image_generation` → `images_generations`, `systemone` → `system_one`, `rerank` → `rerank`. Tier 2 plugins declare them too: Torch its `image_generation`, `embedding` and `rerank` endpoints, ONNX Runtime `embedding` and `rerank`. The speech keys (`audio_transcription`, `speech`, llama.cpp's `tts`) have no `OpenAiGatewayEndpoint` or `ServingTask` value today, because speech is dispatched by a `match` on the provider (`model_operations/speech.rs`). Phase 3 adds those values, a Pumas change, when it removes that dispatch; no manifest declares the keys before then. |
+| `openai_endpoints` | `adapter.endpoints`, one key per `OpenAiGatewayEndpoint` value except `Models`, which is implied by any other. The keys are the task-style names, mapped one to one: `chat` → `chat_completions`, `completion` → `completions`, `embedding` → `embeddings`, `image_generation` → `images_generations`, `systemone` → `system_one`, `rerank` → `rerank`. Tier 2 plugins declare them too: Torch its `image_generation`, `embedding` and `rerank` endpoints, ONNX Runtime `embedding` and `rerank`. The speech keys (`audio_transcription`, `speech`) have no `OpenAiGatewayEndpoint` or `ServingTask` value today, because speech is dispatched by a `match` on the provider (`model_operations/speech.rs`). Phase 3 adds those values, a Pumas change, for Tier 1 engines; no manifest declares the keys before then. llama.cpp's own audio paths (`/props`, `/tts`) stay Tier 3 code (section 4). |
 | `serving_tasks`, `supports_launch_on_serve`, `supports_model_catalog`, `supports_default_profile_fallback`, `managed_runtime_base_port`, the two managed-runtime messages | `adapter.tasks`, `modes[].launchOnServe`, `access.modelCatalog`, `access.defaultProfileFallback`, `worker.basePort` (until phase 3), `worker.messages` |
 | `ProviderLaunchKind::InProcessRuntime`, `ProviderInProcessRuntimeTarget` | No provider declares them. The internal matches on them are deleted in phase 1; the public types stay deprecated until phase 5 (section 12). |
 | `ProviderServingAdapterKind` | `AdapterTier { OpenAiCompatible, PumasProtocol, Custom(id) }` |
@@ -1539,7 +1553,8 @@ runtime adds no library code unless it needs a code rule.
 - **Rust library API.** Native consumers (Pantograph, Eidetic) link
   `pumas-core`, where `RuntimeProviderId`, `RuntimeProviderMode` and `AppId`
   are public types, so replacing them breaks those consumers.
-  - The enums stay for one release as deprecated aliases, with conversions to
+  - The enums are deprecated from phase 1 and removed in phase 5, in a
+    release that announces it, with conversions to
     `PluginId` and `PluginModeId`.
   - The rule covers every public item in `pumas-core` that names a provider
     or encodes one provider's behavior, in any module: it is kept as a
@@ -1558,7 +1573,7 @@ runtime adds no library code unless it needs a code rule.
     `validate_basalt_sampling_options`, replaced by pipeline settings
     (phase 2); and `RuntimeProfileConfig::default_ollama`.
   - The other public provider items `pumas-core` re-exports today are kept
-    the same way, deprecated for one announced release:
+    the same way, deprecated from phase 1 and removed in phase 5:
     `ProviderLaunchKind` (with `InProcessRuntime`),
     `ProviderInProcessRuntimeTarget`, `ProviderBinaryLaunchTarget`,
     `ProviderManagedLaunchTarget`, `ProviderManagedLaunchStrategy`,
@@ -1650,8 +1665,8 @@ v0.35.0, the latest release (2026-12-08).
 
 | Variant | Qualification, source and requirements |
 | --- | --- |
-| `linux-x86_64-cuda` | `planned`; "CUDA support comes with a later Pumas release". It becomes `qualified` after live acceptance. A venv from source `pypi-cuda`; requires a driver that supports CUDA 13 and compute capability 7.5. |
-| `linux-x86_64-rocm` | `planned`; "ROCm support comes later". Source `rocm`. The ROCm pull request declares a ROCm device and runtime requirement before the variant can be `qualified`. |
+| `linux-x86_64-cuda` | `planned`; "CUDA support comes with a later Pumas release". It becomes `qualified` after live acceptance. A venv from source `pypi-cuda`; requires a driver that supports CUDA 13, compute capability 7.5, and the host C compiler (`gcc`, `envOverride` `CC`) that Triton's launcher build uses at launch (`triton/runtime/build.py`). |
+| `linux-x86_64-rocm` | `planned`; "ROCm support comes later". Source `rocm`. The ROCm pull request declares a ROCm device and runtime requirement, and the host C compiler Triton's launcher build needs (`gcc`, `envOverride` `CC`, as the CUDA variants do), before the variant can be `qualified`. |
 | `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`, which section 1's bar requires because a test host lacking the higher ISA levels exists (the owner's machine has no `avx512f`). That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`; the manifest pull request confirms both from the release build), the glibc of the asset's manylinux tag (2.39 for 0.35.0), the host's `libnuma.so.1`, and the host's `lscpu`, C++ compiler and C compiler (`requires.hostTools`); preloads `libiomp5.so`. Its floor is 0.24.0, the first release with the CPU memory model Pumas relies on (section 1); upstream documents x86 AVX2 wheels from 0.17.0 and GitHub assets exist from 0.13.0. Evidence for the glibc fallback uses releases at or above that floor. |
 | `linux-aarch64-cuda` | `planned`; "CUDA on AArch64 (such as GH200 and DGX Spark) comes later". Upstream publishes these wheels; no test host exists yet. |
 | `linux-aarch64-cpu` | Takes effect only when Pumas ships a Linux aarch64 artifact, which it does not today (it ships Linux x86_64, Windows x86_64 and macOS arm64); whether to ship one is for the owner. The evidence job builds `pumas-rpc` headless for aarch64. `qualified` on CI evidence: a small model served on CPU on GitHub's `ubuntu-24.04-arm` runners. Source `cpu-wheel`; requires the asset's manylinux glibc, the host's `libnuma.so.1`, `lscpu` and C++ compiler, and the ISA floor the release is compiled for: at v0.35.0, `-march=armv8.2-a+dotprod+fp16` at least (`cmake/cpu_extension.cmake`), so `cpuFeatures` `dotprod` and `fp16`, mapped from the kernel's `asimddp` and `asimdhp`. An ARMv8.0 host such as a Raspberry Pi 4 does not fit. The manifest pull request takes the floor from the release build, adding `bf16` or `i8mm` if the release uses them. |
@@ -2096,8 +2111,8 @@ registry as a whole.
   amendment chooses to wait instead of refuse, a long-running profile can
   delay a move indefinitely, so the move must report what it waits on.
 - **Rust API break.** Native consumers must move off the provider enums
-  within the deprecation release. Pantograph and Eidetic need a coordinated
-  change.
+  between phase 1 and the phase 5 release that removes them. Pantograph and
+  Eidetic need a coordinated change.
 
 ## Consequences
 
@@ -2218,12 +2233,18 @@ result as the plugin's evidence.
   "variants": [
     {"id": "linux-x86_64-cuda", "os": "linux", "arch": "x86_64", "accelerator": "cuda",
      "source": "pypi-cuda", "deviceModes": ["gpu", "specific_device"],
-     "requires": {"cudaDriverMajor": 13, "computeCapability": "7.5"},
+     "requires": {"cudaDriverMajor": 13, "computeCapability": "7.5",
+                  "hostTools": [{"name": "gcc", "envOverride": "CC",
+                                 "packages": {"debian": "gcc", "fedora": "gcc"},
+                                 "probe": ["--version"]}]},
      "compatibleVersions": ">=0.22.0,<0.35.0",
      "ceilingReason": "0.35.0 and later build for CUDA 13.2, served by a later cu132 source",
      "qualification": "planned", "reason": "CUDA support comes with a later Pumas release"},
     {"id": "linux-aarch64-cuda", "os": "linux", "arch": "aarch64", "accelerator": "cuda",
      "source": "pypi-cuda", "deviceModes": ["gpu", "specific_device"],
+     "requires": {"hostTools": [{"name": "gcc", "envOverride": "CC",
+                                 "packages": {"debian": "gcc", "fedora": "gcc"},
+                                 "probe": ["--version"]}]},
      "compatibleVersions": ">=0.22.0,<0.35.0",
      "ceilingReason": "0.35.0 and later build for CUDA 13.2, served by a later cu132 source",
      "qualification": "planned",
@@ -2339,7 +2360,8 @@ result as the plugin's evidence.
     "usage": {"source": "response_usage", "streamOption": "stream_options.include_usage"},
     "errors": [{"status": 400, "match": "maximum context length", "code": "request_limit"}]
   },
-  "presentation": {"sidebarPriority": 30, "enabledByDefault": false}
+  "presentation": {"sidebarPriority": 30, "enabledByDefault": false,
+                   "engineImage": "vllm-icon.svg"}
 }
 ```
 
@@ -2491,7 +2513,7 @@ Notes:
 | --- | --- | --- | --- |
 | Basalt | 1 + 3 | The settings and Thinking tables, with the `xhigh` alias, out of `inference_defaults.rs` and `serving_basalt.rs`. Launch, the version floor (`compatibleVersions`) and readiness, including the `/health` report of `max_context` and `images`. The `reasoning_content` and vision special cases go into `pipeline` and modalities. The `serving_basalt.rs` merge code is deleted. The `basalt` feature selects whether `basalt.json` is embedded. | The `--gpu-plan` computation (`prepare_launch`) |
 | Ollama | 1 + 3 | Chat on Tier 1. Launch, health (`/api/version`), the `keep_alive` unload (`worker.unloadRequest`), its native API as passthrough routes, and external profiles. A managed Ollama moves to a random port, and the persisted `11434` profile is honored as direct access. `ollama.json`'s `api` templates stay in `legacy.api` for `call_plugin_endpoint`. | Model registration (`/api/create`, `importCommand`), the `keep_alive` load (`ollama_client.rs` today) and the Ollama-name alias policy |
-| llama.cpp | 1 + 3 | Dedicated-mode launch, chat, completions, embeddings, rerank, `systemone`, `tts`, and modalities from `/v1/models` | Router mode and presets (`serving_llama_cpp_router.rs`), the MoE and layer placement planner (`llama_cpp_placement.rs`), `mmproj` pairing, and `variant_selection` (build order and stable-release build pointers) |
+| llama.cpp | 1 + 3 | Dedicated-mode launch, chat, completions, embeddings, rerank, `systemone`, and modalities from `/v1/models` | Router mode and presets (`serving_llama_cpp_router.rs`), the MoE and layer placement planner (`llama_cpp_placement.rs`), the audio paths (`/props`, `/tts`), `mmproj` pairing, and `variant_selection` (build order and stable-release build pointers) |
 | ONNX Runtime | 2 | The host becomes `pumas-onnx-host`, speaking protocol 4. The installer becomes per-source strategies: `python_index` for wheels, and `native_archive` for GitHub releases, used only when the indexes cannot list. The embedding client API stays in `pumas-core`. | `variant_selection` (build order and the whole-listing fallback from the indexes to GitHub); otherwise nothing in shared code, and the host program is Pumas's |
 | Torch | 2 | The worker becomes a `worker-torch-v*` `pumas_release` artifact. Torch protocol 3 becomes Pumas provider protocol 4, over a private socket instead of a hash-derived TCP port (Windows variants keep `loopback_http` through their `transport` override while the named-pipe risk is open). `torch_works_for` and the `served.provider == Torch` checks become capability queries. The `torch_*` RPCs become shims. | Modality-set resolution (`resolve_runtime.py`), shipped in the worker archive and run by the Torch install strategy, and the host checks in `torch_alternatives.rs`, which become its `variant_selection` hook in phase 3 |
 | trellis.cpp | 3 | Launch, variants, the driver check, readiness (log line, health and weight files), and `restart_process` cancellation | The log-line progress parser, the GLB check (`model_operations/mesh/`), and `variant_selection` (ROCm on AMD, Vulkan otherwise, CUDA 13 or 12 by compute capability) |

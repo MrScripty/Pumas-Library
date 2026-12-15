@@ -6,7 +6,7 @@ model-specific runtimes such as Strata, stable-diffusion.cpp, TensorRT-LLM,
 MLX on macOS, and ROCm builds later. It will be built on a dedicated plugin
 branch. Nothing in it is implemented yet. On 2026-12-14 the owner answered
 five open questions and added decisions on MLX, macOS, qualification
-labels, and vLLM on WSL2 and CPU
+labels, secrets, and vLLM on WSL2 and CPU
 ([Decisions recorded](#decisions-recorded-2026-12-14)). The other questions
 stay open.
 
@@ -64,6 +64,10 @@ gateway stays the only endpoint that users and applications use.
   "not yet verified" label in the UI or the API.
 - For every plugin, macOS means Apple Silicon only. Intel Macs are
   deprecated and not supported.
+- Every Pumas secret goes through one unified OS-keyring store, built in
+  its own pull request. Nothing persistent is written to plain text, and
+  with no keychain the feature is refused with a reason. Short-lived
+  per-launch key copies are open question 16.
 - Plugins come only from reviewed manifests in this repository. There is no
   developer mode and no third-party manifest index.
 - `torch-server/` gets its own release file: a `worker-torch-v*` release
@@ -332,7 +336,8 @@ Field rules:
     setup: llama.cpp puts its server directory, then the CUDA directory,
     then the inherited value on Linux and macOS, and nothing on Windows;
     the ONNX host puts only its CUDA directory on Linux, deliberately
-    without the inherited `LD_LIBRARY_PATH`, and nothing on macOS; the
+    without the inherited `LD_LIBRARY_PATH`, its CUDA directory then the
+    inherited `PATH` on Windows, and nothing on macOS; the
     others declare none (Basalt's user-supplied CUDA directory is its
     Tier 3 `prepare_launch`, section 8).
   - The process owner sets `PUMAS_RUNTIME_PROFILE_ID` on every managed
@@ -1853,9 +1858,9 @@ offered the CPU variant, with the CUDA variant listed as planned.
   including Docker Desktop's WSL integration if Docker is one, subject to
   section 8's mount checks. Pumas does not drive
   containers from native Windows.
-- Keyed direct access needs a keychain (section 3), which WSL2
-  distributions often lack. Without one it is refused with that reason;
-  the gateway and keyless direct access are unaffected.
+- WSL2 distributions often have no keychain. There, as on any Linux host
+  without one, section 3's no-keychain refusal of keyed direct access
+  applies; it is not a WSL rule. The gateway is unaffected.
 
 Beyond the shared prerequisites ([Appendix A](#vllm-tier-1)), the Linux
 manifest needs three more things.

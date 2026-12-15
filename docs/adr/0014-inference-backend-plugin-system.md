@@ -277,7 +277,7 @@ The manifest's sections are listed below. Appendix A has a complete
 | Identity | `manifestVersion`, `id`, `providerId`, `displayName`, `description`, `icon`, `maintainer` (`upstream`, `pumas`), `license` (`spdx`, `source`) | Below |
 | `release` | `sources[]`, each with an `id`, a `kind` (`python_index`, `github_release`, `oci_layer`, `git_source`), its `installer` strategy and its location. The location is `project`, `indexes`, `preferIndexFor` (packages that must come from a given index), `directUrlOrigins` (origins a direct-URL dependency may come from, for any source the `python_index` installer installs), `venv` and a per-source `python`; or `repo` and `assets` keyed by `<os>-<arch>+<build>` (such as `linux-x86_64+cuda12`, below), each a glob, or an ordered list of globs where the first match wins (ONNX Runtime's `osx-arm64`, then `osx-universal2`), that may name `companions` installed with it (llama.cpp's Windows `cudart-*` archive); a `github_release` source whose installer is `python_index` also takes `venv`, `python`, `indexes`, `preferIndexFor` and `directUrlOrigins`; or `image` and `path`; or `repo` and `ref`. Also `acquisitionConsumer`, `includePrereleases`, `compatibleVersions` (for the release, or on one variant), `versionTag` (`{upstream_tag}+{variant}`, where `{variant}` is the variant id, and, for a `github_release` source installed by `python_index`, the version is the PEP 440 public version from the wheel file name, with any local label such as `+cpu` dropped, known before download, and the tag only locates the asset; vLLM's 0.33.0 release, for example, is tagged `v0.33.0rc3` but its wheels are `0.33.0` and `0.33.0+cpu`, both version `0.33.0`. Other tags are kept as they are, except that a leading `v` is removed, so a PyPI version and a GitHub tag give the same `{upstream_tag}`; ONNX Runtime's `v{upstream_tag}+{variant}` stays `v1.24.2+cpu` from either source), `entry` per OS, `python`, `cudaLibraries` (`from`, plus `packages` or `metadata`), and `buildTools` (`name`, `minVersion`: tools a `source_build` needs). | Below; sections 7 and 9 |
 | `storage` | `versionsDir`, `activeVersionMarker`, `runtimeDirSegment`, `appIdAliases` | Below |
-| `variants[]` | `id`, `os`, `arch`, `accelerator` (a closed set, below), `source`, `asset`, `deviceModes`, `deviceSelection` (overrides the placement one; its value is device indices for a GPU and NUMA node ids for `cpu`), `requires` (`cudaDriverMajor`, `computeCapability`, `cpuFeatures`, `glibc`, `hostLibraries` of `soname` and `packages`, `hostTools` of `name`, `probe`, `packages` and an optional `envOverride`, ...), `preload` (library file names found in the install and prepended to `LD_PRELOAD` on Linux), `evidence` (the id of the variant's evidence record: a hand-curated, committed file like today's `verified-runtimes.json`, citing CI run or artifact ids; raw harness output is never committed), `compatibleVersions` (a variant floor), `qualification` (`qualified`, `planned`, `out_of_scope`), `reason` | Below |
+| `variants[]` | `id`, `os`, `arch`, `accelerator` (a closed set, below), `source`, `asset`, `deviceModes`, `deviceSelection` (overrides the placement one; its value is device indices for a GPU and NUMA node ids for `cpu`), `requires` (`cudaDriverMajor`, `computeCapability`, `cpuFeatures`, `glibc`, `hostLibraries` of `soname` and `packages`, `hostTools` of `name`, `probe`, `packages` and an optional `envOverride`, ...), `preload` (library file names found in the install and prepended to `LD_PRELOAD` on Linux), `evidence` (the id of the variant's evidence record: a hand-curated, committed file like today's `verified-runtimes.json`, citing CI run or artifact ids; raw harness output is never committed), `compatibleVersions` (a variant floor, or a range), `ceilingReason` (required when that range has an upper bound), `qualification` (`qualified`, `planned`, `out_of_scope`), `reason` | Below |
 | `worker` | `program` (`upstream`, `pumas`); `pumasProgram` (`artifact`, `protocols`); `modes[]` (`id`, `label`, `processPerModel`, `launchOnServe`, and an optional `launch` that replaces `worker.launch` for that mode, as llama.cpp's router and dedicated modes need); `basePort` (phases 1 and 2 only, today's `managed_runtime_base_port`; removed in phase 3 when ports become random); `messages` (`uninitialized`, `noActiveVersion`: today's two managed-runtime messages); `transport` (`private_socket`, `stdio`, `loopback_http`); `listen` (listen arguments per transport, appended to `launch.args`); `container`; `launch` (`args`; `env`; `auth` with `kind` `env`, `file` or `loopback_only`, `var`, `guards`, and `unguarded`); `serveOptions[]` (`key`, `type`, `min`, `max`, `requiresComponentRole`, `args`); `readiness` (`health` with `path`, `expect` and a `report` that maps status keys such as `model`, `loaded`, `contextSize` and `imageInput` to body pointers such as `/max_context`; `modelListed` with `path` and `field`; `logLine`; `readyFile`; `failureLog` with `files` and `lastLines`); `prepare`; `admission` (`serial`, `runtime`); `unload` (`stop_process`, `protocol_unload`, `router_unload`, `http_request`); `unloadRequest`; `cancellation` (`close_connection`, `protocol_checkpoint`, `job_cancel`, `restart_process`); `privacy` (`env`, `reviewedThrough`, `reviewed`); `offline` (`env`) | Below; sections 2, 5, 8 |
 | `access` | `managed`; `modelCatalog`; `defaultProfileFallback`; `external` (`supported`, `health`); `nativeApi` (`public`, `docs`, `passthrough[]` of `method`, `path` and `generation`, and `directAccess`) | Section 3 |
 | `adapter` | `tier` (`openai_compatible`, `pumas_protocol`, `custom`); `tasks` (closed `ServingTask` values, including those with no endpoint of their own: `image_to_text`, `decision`, `mesh_generation`); `custom` (`id`, and `parts` such as `placement`, `model_registration` and `variant_selection`); `endpoints` (`chat`, `completion`, `embedding`, `rerank`, ...); `modelIdPolicy` (`library_model_id`, `gateway_alias`); `gatewayAliasPolicy` (`library_model_id`, `ollama_model_name`); `modalities` (`runtime`, with a `path` and an `input` JSONPath or `from`, such as `load_result`; and `byModelType`) | Section 4 |
@@ -598,8 +598,9 @@ Field rules:
   `release.compatibleVersions` states the oldest upstream release that
   works, such as Basalt's 0.5.6 floor or the ONNX C API floor in ADR 0009.
   Newer releases are listed without a ceiling unless the manifest records
-  why one exists. A variant may carry its own floor when its builds
-  differ. vLLM's do: its CUDA and ROCm variants start at 0.22.0. The
+  why one exists (`ceilingReason`). A variant may carry its own floor, or
+  a range, when its builds differ (vLLM's CUDA builds change index at
+  0.35.0). vLLM's do: its CUDA and ROCm variants start at 0.22.0. The
   default PyPI wheel targets CUDA 13 from 0.20.0 (earlier ones defaulted
   to CUDA 12),
   and its API key guards `/v2` and `/inference` as well as `/v1` only from
@@ -764,7 +765,7 @@ guards the only boundary.
 
 | Concern | Rule |
 | --- | --- |
-| Unix socket path | `sun_path` holds 108 bytes on Linux and 104 on macOS, and a launcher root alone can be longer, so the socket never lives under it. Linux uses `$XDG_RUNTIME_DIR/pumas/<random>/w.sock`, or `/tmp/pumas-<uid>/<random>/w.sock` when that variable is unset. macOS uses `$TMPDIR/pumas/<random>/w.sock`. Each directory is mode 0700 and owned by the user. It is removed when the worker stops, and orphans are removed at startup with the stale-instance scans. |
+| Unix socket path | `sun_path` holds 108 bytes on Linux and 104 on macOS, and a launcher root alone can be longer, so the socket never lives under it. Linux uses `$XDG_RUNTIME_DIR/pumas/<random>/w.sock` when that variable names a directory the user owns with mode 0700, as the XDG spec requires, and `/tmp/pumas-<uid>/<random>/w.sock` otherwise (WSLg sets it to `/mnt/wslg/runtime-dir`, owned by uid 1000, so other users fall back). macOS uses `$TMPDIR/pumas/<random>/w.sock`. Each directory is mode 0700 and owned by the user. It is removed when the worker stops, and orphans are removed at startup with the stale-instance scans. |
 | Windows named pipe | The worker is the pipe server. It creates every instance itself, one per concurrent connection, with `PIPE_UNLIMITED_INSTANCES`. Pumas chooses the name `\\.\pipe\pumas-<random>`. The worker creates the first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE` and a security descriptor that admits only the current user, so a squatter who created the name first makes the launch fail instead of being trusted. Pumas treats the pipe as ready only after the custody check. |
 | Custody and readiness | Today ownership is proven by attributing a TCP listener to the owned process tree (`owns_listener`, the Job's TCP table on Windows, `lsof` on macOS). For sockets and pipes it is proven by the server-side pid: `SO_PEERCRED` (Linux), `LOCAL_PEERPID` (macOS), `GetNamedPipeServerProcessId` (Windows). That pid must belong to the instance's owned process tree. Readiness is that check plus the protocol handshake. A worker that fails is stopped, and the launch is refused with the reason. |
 | Client | The provider clients use reqwest for TCP today. Over a socket or pipe they use hyper's HTTP/1.1 client on a tokio `UnixStream` or named-pipe client. This sits behind the same provider-client type, so callers do not change. |
@@ -1550,7 +1551,9 @@ runtime adds no library code unless it needs a code rule.
     `RuntimeProfileInProcessRuntimeKind`, `register_onnx_host_executable`,
     the Torch sidecar functions (`prepare_torch_sidecar`,
     `prepare_torch_sidecar_blocking`, `materialize_torch_sidecar_async`,
-    `torch_sidecar_dir`, `torch_sidecar_entry`, `torch_api_token`),
+    `torch_sidecar_dir`, `torch_sidecar_entry`, `torch_sidecar_id`,
+    `materialize_torch_sidecar`, `check_torch_runtime_compatibility`,
+    `torch_api_token`), `generate_llama_cpp_router_catalog`,
     `onnx_device_mode_arg`, `parse_onnx_device_mode`,
     `LlamaCppRouterCatalog`, `LlamaCppRouterCatalogEntry`,
     `llama_cpp_model_has_projector`, and the constants
@@ -1591,11 +1594,14 @@ v0.35.0, the latest release (2026-12-08).
   - NVIDIA GPUs need compute capability 7.5 or higher. Release binaries are
     built for CUDA 13.0 from 0.20.0 and for CUDA 13.2.1 from 0.35.0 (its
     release notes; the install page still says 13.0), and 0.32.0 was the
-    last release with CUDA 12.9 binaries. The CUDA source's PyTorch index
-    therefore follows each release's CUDA build (`cu130` below is the
-    0.20.0 to 0.34.x value): the CUDA variant's pull request derives it
-    per release, as the ROCm source does, and confirms the minimum
-    driver. The `preferIndexFor` rule itself is unchanged.
+    last release with CUDA 12.9 binaries. The PyTorch index must match
+    each release's CUDA build, and a source has one index list, so this
+    is expressed with one source per CUDA build: `pypi-cuda` (`cu130`)
+    serves CUDA variants limited to `>=0.22.0,<0.35.0` with a
+    `ceilingReason`, and the CUDA variant's pull request adds a `cu132`
+    source and variants for `>=0.35.0`, and so on for later builds, and
+    confirms each build's minimum driver. The `preferIndexFor` rule itself
+    is unchanged.
   - AMD support needs ROCm 6.3 or later. The default pre-built ROCm index
     needs Python 3.14.
   - CPU on x86_64 recommends `avx512f`; `avx2` works with limited features.
@@ -1612,7 +1618,7 @@ v0.35.0, the latest release (2026-12-08).
 | --- | --- |
 | `linux-x86_64-cuda` | `planned`; "CUDA support comes with a later Pumas release". It becomes `qualified` after live acceptance. A venv from source `pypi-cuda`; requires a driver that supports CUDA 13 and compute capability 7.5. |
 | `linux-x86_64-rocm` | `planned`; "ROCm support comes later". Source `rocm`. The ROCm pull request declares a ROCm device and runtime requirement before the variant can be `qualified`. |
-| `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`, which section 1's bar requires because a test host lacking the higher ISA levels exists (the owner's machine has no `avx512f`). That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`; the manifest pull request confirms both from the release build), the glibc of the asset's manylinux tag (2.39 for 0.35.0), the host's `libnuma.so.1`, and the host's `lscpu` and C++ compiler (`requires.hostTools`); preloads `libiomp5.so`. Its floor is 0.24.0, the first release with the CPU memory model Pumas relies on (section 1); upstream documents x86 AVX2 wheels from 0.17.0 and GitHub assets exist from 0.13.0. Evidence for the glibc fallback uses releases at or above that floor. |
+| `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`, which section 1's bar requires because a test host lacking the higher ISA levels exists (the owner's machine has no `avx512f`). That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`; the manifest pull request confirms both from the release build), the glibc of the asset's manylinux tag (2.39 for 0.35.0), the host's `libnuma.so.1`, and the host's `lscpu`, C++ compiler and C compiler (`requires.hostTools`); preloads `libiomp5.so`. Its floor is 0.24.0, the first release with the CPU memory model Pumas relies on (section 1); upstream documents x86 AVX2 wheels from 0.17.0 and GitHub assets exist from 0.13.0. Evidence for the glibc fallback uses releases at or above that floor. |
 | `linux-aarch64-cuda` | `planned`; "CUDA on AArch64 (such as GH200 and DGX Spark) comes later". Upstream publishes these wheels; no test host exists yet. |
 | `linux-aarch64-cpu` | Takes effect only when Pumas ships a Linux aarch64 artifact, which it does not today (it ships Linux x86_64, Windows x86_64 and macOS arm64); whether to ship one is for the owner. The evidence job builds `pumas-rpc` headless for aarch64. `qualified` on CI evidence: a small model served on CPU on GitHub's `ubuntu-24.04-arm` runners. Source `cpu-wheel`; requires the asset's manylinux glibc, the host's `libnuma.so.1`, `lscpu` and C++ compiler, and the ISA floor the release is compiled for: at v0.35.0, `-march=armv8.2-a+dotprod+fp16` at least (`cmake/cpu_extension.cmake`), so `cpuFeatures` `dotprod` and `fp16`, mapped from the kernel's `asimddp` and `asimdhp`. An ARMv8.0 host such as a Raspberry Pi 4 does not fit. The manifest pull request takes the floor from the release build, adding `bf16` or `i8mm` if the release uses them. |
 | `windows` | `out_of_scope`; "vLLM does not support Windows natively. Run Pumas under WSL2, or run vLLM in WSL2 and add it as an external profile" |
@@ -2179,11 +2185,13 @@ result as the plugin's evidence.
     {"id": "linux-x86_64-cuda", "os": "linux", "arch": "x86_64", "accelerator": "cuda",
      "source": "pypi-cuda", "deviceModes": ["gpu", "specific_device"],
      "requires": {"cudaDriverMajor": 13, "computeCapability": "7.5"},
-     "compatibleVersions": ">=0.22.0",
+     "compatibleVersions": ">=0.22.0,<0.35.0",
+     "ceilingReason": "0.35.0 and later build for CUDA 13.2, served by a later cu132 source",
      "qualification": "planned", "reason": "CUDA support comes with a later Pumas release"},
     {"id": "linux-aarch64-cuda", "os": "linux", "arch": "aarch64", "accelerator": "cuda",
      "source": "pypi-cuda", "deviceModes": ["gpu", "specific_device"],
-     "compatibleVersions": ">=0.22.0",
+     "compatibleVersions": ">=0.22.0,<0.35.0",
+     "ceilingReason": "0.35.0 and later build for CUDA 13.2, served by a later cu132 source",
      "qualification": "planned",
      "reason": "CUDA on AArch64 (such as GH200 and DGX Spark) comes later"},
     {"id": "linux-x86_64-rocm", "os": "linux", "arch": "x86_64", "accelerator": "rocm",
@@ -2387,6 +2395,9 @@ After these land, a manifest pull request for an engine like vLLM changes
 only data. The FlashInfer kernel source is not among them: only the CUDA
 variant needs it, and it lands in its own Pumas pull request before that
 variant is qualified ([vLLM platform support](#vllm-platform-support)).
+The per-CUDA-build PyTorch indexes need no Pumas change: they are extra
+sources and variants with version ranges, added as data by the CUDA
+variant's pull request.
 
 ### SGLang (Tier 1, Linux CUDA, second plugin)
 

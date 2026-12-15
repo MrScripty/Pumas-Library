@@ -107,7 +107,7 @@ Affected boundaries:
 
 | Area | Paths |
 | --- | --- |
-| `pumas-core` | `providers/` (`ProviderBehavior`, `ProviderRegistry`, the provider-named enums); `models/runtime_profile.rs` (`RuntimeProviderId`, `RuntimeProviderMode`); `config.rs` (`AppId`); `plugins/` (`PluginConfig`, `PluginLoader`); `model_library/volumes/` (the payload path resolver and the move's holder check); `serving/` (placement, run options); `runtime_profiles/` (launch specs, launch strategy, the platform table in `process_owner.rs`); `runtime_profiles.rs` (`RuntimeProviderAdapter`, `RuntimeProviderAdapters`); `models/inference_defaults.rs`; the `*_distribution.rs` modules; `platform/` (`nvidia_driver` device attributes, WSL, NUMA, `cpuFeatures`, the host-library lookup); `system/gpu.rs`; `onnx_runtime/`; the public Rust API in `lib.rs` |
+| `pumas-core` | `providers/` (`ProviderBehavior`, `ProviderRegistry`, the provider-named enums); `models/runtime_profile.rs` (`RuntimeProviderId`, `RuntimeProviderMode`); `config.rs` (`AppId`); `plugins/` (`PluginConfig`, `PluginLoader`); `model_library/volumes/` (the payload path resolver and the move's holder check); `serving/` (placement, run options); `runtime_profiles/` (launch specs, launch strategy, the platform table in `process_owner.rs`); `runtime_profiles.rs` (`RuntimeProviderAdapter`, `RuntimeProviderAdapters`); `runtime_profiles/torch_sidecar.rs` (the embedded Torch worker files); `models/inference_defaults.rs`; the `*_distribution.rs` modules; `platform/` (`nvidia_driver` device attributes, WSL, NUMA, `cpuFeatures`, the host-library lookup); `system/gpu.rs`; `onnx_runtime/`; the public Rust API in `lib.rs` |
 | `pumas-app-manager` | `version_manager/installer.rs` (`NativeRuntime`) and `installer/*`; `api_proxy.rs` (`PluginApiProxy`, which takes the worker address from the process owner or the default profile instead of `defaultPort`); `version_manager/torch_preview.rs`, `torch_verified.rs` and `torch_alternatives.rs` (Torch qualification and evidence, the PCI scan and `nvidia-smi` move) |
 | `pumas-rpc` | `handlers/serving*.rs`, `openai_gateway*.rs`, `handlers/model_operations*`; `onnx_host.rs` and `--onnx-host`; `handlers/plugins.rs` (`check_plugin_health`, `call_plugin_endpoint`, `get_plugin`, `get_plugins`); the provider-named JSON-RPC methods (`ollama_*`, `torch_*`, `launch_*`, `stop_*`, `is_*_running`); the `inference-plugins` feature; an additive gateway namespace `/v1/providers/<plugin>/<profile>/...`; the desktop contract export; `contract.rs` and `contract/torch_runtime.rs` (the Torch `qualification` and `evidence` fields) |
 | Other | `torch-server/`; `launcher-data/plugins/*.json` and its README; the frontend provider descriptors and the calm engine view; `VersionListItemInfo.tsx`, `TorchInstallPreview.tsx` and `types/torch-install.ts` (the Torch labels) |
@@ -272,9 +272,9 @@ The manifest's sections are listed below. Appendix A has a complete
 | Section | Fields | Rules in |
 | --- | --- | --- |
 | Identity | `manifestVersion`, `id`, `providerId`, `displayName`, `description`, `icon`, `maintainer` (`upstream`, `pumas`), `license` (`spdx`, `source`) | Below |
-| `release` | `sources[]`, each with an `id`, a `kind` (`python_index`, `github_release`, `oci_layer`, `git_source`), its `installer` strategy and its location. The location is `project`, `indexes`, `preferIndexFor` (packages that must come from a given index), `directUrlOrigins` (origins a direct-URL dependency may come from, for any source the `python_index` installer installs), `venv` and a per-source `python`; or `repo` and `assets` keyed by `<os>-<arch>+<build>` (such as `linux-x86_64+cuda12`, below), each a glob, or an ordered list of globs where the first match wins (ONNX Runtime's `osx-arm64`, then `osx-universal2`), that may name `companions` installed with it (llama.cpp's Windows `cudart-*` archive); a `github_release` source whose installer is `python_index` also takes `venv`, `python`, `indexes`, `preferIndexFor` and `directUrlOrigins`; or `image` and `path`; or `repo` and `ref`. Also `acquisitionConsumer`, `includePrereleases`, `compatibleVersions` (for the release, or on one variant), `versionTag` (`{upstream_tag}+{variant}`, where `{variant}` is the variant id, and, for a `github_release` source installed by `python_index`, the version is the PEP 440 public version from the wheel file name, with any local label such as `+cpu` dropped, known before download, and the tag only locates the asset; vLLM's 0.33.0 release, for example, is tagged `v0.33.0rc3` but its wheels are `0.33.0` and `0.33.0+cpu`, both version `0.33.0`. Other tags are kept as they are, except that a leading `v` is removed, so a PyPI version and a GitHub tag give the same `{upstream_tag}`; ONNX Runtime's `v{upstream_tag}+{variant}` stays `v1.24.2+cpu` from either source), `entry` per OS, `python`, `cudaLibraries` (`from`, plus `packages` or `metadata`), and `hostTools` (`name`, `minVersion`). | Below; sections 7 and 9 |
+| `release` | `sources[]`, each with an `id`, a `kind` (`python_index`, `github_release`, `oci_layer`, `git_source`), its `installer` strategy and its location. The location is `project`, `indexes`, `preferIndexFor` (packages that must come from a given index), `directUrlOrigins` (origins a direct-URL dependency may come from, for any source the `python_index` installer installs), `venv` and a per-source `python`; or `repo` and `assets` keyed by `<os>-<arch>+<build>` (such as `linux-x86_64+cuda12`, below), each a glob, or an ordered list of globs where the first match wins (ONNX Runtime's `osx-arm64`, then `osx-universal2`), that may name `companions` installed with it (llama.cpp's Windows `cudart-*` archive); a `github_release` source whose installer is `python_index` also takes `venv`, `python`, `indexes`, `preferIndexFor` and `directUrlOrigins`; or `image` and `path`; or `repo` and `ref`. Also `acquisitionConsumer`, `includePrereleases`, `compatibleVersions` (for the release, or on one variant), `versionTag` (`{upstream_tag}+{variant}`, where `{variant}` is the variant id, and, for a `github_release` source installed by `python_index`, the version is the PEP 440 public version from the wheel file name, with any local label such as `+cpu` dropped, known before download, and the tag only locates the asset; vLLM's 0.33.0 release, for example, is tagged `v0.33.0rc3` but its wheels are `0.33.0` and `0.33.0+cpu`, both version `0.33.0`. Other tags are kept as they are, except that a leading `v` is removed, so a PyPI version and a GitHub tag give the same `{upstream_tag}`; ONNX Runtime's `v{upstream_tag}+{variant}` stays `v1.24.2+cpu` from either source), `entry` per OS, `python`, `cudaLibraries` (`from`, plus `packages` or `metadata`), and `buildTools` (`name`, `minVersion`: tools a `source_build` needs). | Below; sections 7 and 9 |
 | `storage` | `versionsDir`, `activeVersionMarker`, `runtimeDirSegment`, `appIdAliases` | Below |
-| `variants[]` | `id`, `os`, `arch`, `accelerator` (a closed set, below), `source`, `asset`, `deviceModes`, `deviceSelection` (overrides the placement one; its value is device indices for a GPU and NUMA node ids for `cpu`), `requires` (`cudaDriverMajor`, `computeCapability`, `cpuFeatures`, `glibc`, `hostLibraries`, `hostTools` of `name`, `probe` and `package`, ...), `preload` (library file names found in the install and prepended to `LD_PRELOAD` on Linux), `evidence` (the id of the variant's evidence record: a hand-curated, committed file like today's `verified-runtimes.json`, citing CI run or artifact ids; raw harness output is never committed), `compatibleVersions` (a variant floor), `qualification` (`qualified`, `planned`, `out_of_scope`), `reason` | Below |
+| `variants[]` | `id`, `os`, `arch`, `accelerator` (a closed set, below), `source`, `asset`, `deviceModes`, `deviceSelection` (overrides the placement one; its value is device indices for a GPU and NUMA node ids for `cpu`), `requires` (`cudaDriverMajor`, `computeCapability`, `cpuFeatures`, `glibc`, `hostLibraries` of `soname` and `packages`, `hostTools` of `name`, `probe` and `packages`, ...), `preload` (library file names found in the install and prepended to `LD_PRELOAD` on Linux), `evidence` (the id of the variant's evidence record: a hand-curated, committed file like today's `verified-runtimes.json`, citing CI run or artifact ids; raw harness output is never committed), `compatibleVersions` (a variant floor), `qualification` (`qualified`, `planned`, `out_of_scope`), `reason` | Below |
 | `worker` | `program` (`upstream`, `pumas`); `pumasProgram` (`artifact`, `protocols`); `modes[]` (`id`, `label`, `processPerModel`, `launchOnServe`, and an optional `launch` that replaces `worker.launch` for that mode, as llama.cpp's router and dedicated modes need); `basePort` (phases 1 and 2 only, today's `managed_runtime_base_port`; removed in phase 3 when ports become random); `messages` (`uninitialized`, `noActiveVersion`: today's two managed-runtime messages); `transport` (`private_socket`, `stdio`, `loopback_http`); `listen` (listen arguments per transport, appended to `launch.args`); `container`; `launch` (`args`; `env`; `auth` with `kind` `env`, `file` or `loopback_only`, `var`, `guards`, and `unguarded`); `serveOptions[]` (`key`, `type`, `min`, `max`, `requiresComponentRole`, `args`); `readiness` (`health` with `path`, `expect` and a `report` that maps status keys such as `model`, `loaded`, `contextSize` and `imageInput` to body pointers such as `/max_context`; `modelListed` with `path` and `field`; `logLine`; `readyFile`; `failureLog` with `files` and `lastLines`); `prepare`; `admission` (`serial`, `runtime`); `unload` (`stop_process`, `protocol_unload`, `router_unload`, `http_request`); `unloadRequest`; `cancellation` (`close_connection`, `protocol_checkpoint`, `job_cancel`, `restart_process`); `privacy` (`env`, `reviewedThrough`, `reviewed`); `offline` (`env`) | Below; sections 2, 5, 8 |
 | `access` | `managed`; `modelCatalog`; `defaultProfileFallback`; `external` (`supported`, `health`); `nativeApi` (`public`, `docs`, `passthrough[]` of `method`, `path` and `generation`, and `directAccess`) | Section 3 |
 | `adapter` | `tier` (`openai_compatible`, `pumas_protocol`, `custom`); `tasks` (closed `ServingTask` values, including those with no endpoint of their own: `image_to_text`, `decision`, `mesh_generation`); `custom` (`id`, and `parts` such as `placement`, `model_registration` and `variant_selection`); `endpoints` (`chat`, `completion`, `embedding`, `rerank`, ...); `modelIdPolicy` (`library_model_id`, `gateway_alias`); `gatewayAliasPolicy` (`library_model_id`, `ollama_model_name`); `modalities` (`runtime`, with a `path` and an `input` JSONPath or `from`, such as `load_result`; and `byModelType`) | Section 4 |
@@ -385,12 +385,15 @@ Field rules:
     on the host at all, and gate install. `hostTools` lists host programs
     the runtime itself runs; before download Pumas runs each with its
     declared `probe` arguments and refuses a missing or failing one with
-    its name and `package`. `hostLibraries` lists the sonames a build
-    links but does not bundle. Before download, Pumas resolves each
-    declared soname on the host with the library lookup #235's ELF check
-    uses, and refuses a missing one with its name and the usual
-    distribution package; host libraries stay host-owned. After download,
-    #235's `DT_NEEDED` check (section 7) confirms the declared list.
+    its name and package. `hostLibraries` lists the sonames a build links
+    but does not bundle. Before download, Pumas resolves each declared
+    soname on the host with the library lookup #235's ELF check uses, and
+    refuses a missing one with its name and package. Both kinds of entry
+    carry `packages`, a map from the os-release `ID` (falling back through
+    `ID_LIKE`) to the distribution's package name, so the refusal names
+    the host's package; host libraries and tools stay host-owned. After
+    download, #235's `DT_NEEDED` check (section 7) confirms the declared
+    list.
     Driver requirements (`cudaDriverMajor`, `computeCapability`) are
     checked at launch, as trellis.cpp and ONNX Runtime do today. A
     driver too old for `cudaDriverMajor` is refused with the driver
@@ -495,6 +498,11 @@ Field rules:
   - A variant's `deviceModes`, when declared, narrow the manifest's device
     modes to what its accelerator, or an execution provider bundled in its
     build, supports. A variant that omits them inherits the manifest's.
+    `get_runtime_providers` reports a plugin's device modes as the union
+    of its installed variants' modes once any is installed, which is what
+    today's Torch-only narrowing (`handlers/runtime_profiles.rs`) does;
+    Torch's `variant_selection` part maps each installed build to its
+    variant.
     ONNX Runtime's one `cpu` variant omits them, as today: on macOS its
     `gpu` mode uses the bundled CoreML provider, and elsewhere `gpu` on a
     CPU build is refused at launch with today's reason. A control that
@@ -670,7 +678,8 @@ Field rules:
     x86_64 build. That embedding replaces `available()` as the registration
     switch, so other builds still list no Basalt provider.
   - The library-only build passes no manifests and carries no launch
-    templates.
+    templates. It still embeds the Torch worker files until phase 4
+    removes `torch_sidecar.rs`'s table (section 9).
   - Tier 3 adapters live in `pumas-rpc/src/plugins/<id>/`.
 
 ### 2. Plugin processes are private workers
@@ -1155,7 +1164,7 @@ exists, and `source_build` only for what none publishes.
 | `native_archive` | The current native path: an asset glob per variant, the publisher's SHA-256, extraction, an entry check, `native_links` | llama.cpp, trellis.cpp, Basalt, ONNX Runtime from GitHub |
 | `python_index` | `python_index.rs`, `onnx_runtime_wheels.rs`, `torch_wheels.rs`: a PEP 691 index, PEP 658 metadata, wheel digests. It either extracts native libraries from wheels (no Python), or builds a managed venv installed with `--no-index --require-hashes` from verified files. For a wheel taken from a GitHub release asset, the root wheel is verified by the asset's API `digest` and its metadata is read from the verified file. A direct-URL dependency is taken only from a declared `directUrlOrigins` entry, with that release's API digest. The generic venv mode installs the fully resolved, verified set with `--no-deps`, so a direct reference never triggers a fetch or a conflicting URL. It is new work; `torch.rs` builds its venv with Torch-specific resolution (`resolve_runtime.py`) today. | ONNX Runtime wheels, NVIDIA CUDA libraries, Torch, vLLM (its CPU wheels come from GitHub release assets), SGLang, MLX |
 | `oci_layer` | From #235: an image tag's config and layer by content digest, with the revision label checked | sd.cpp Linux CUDA |
-| `source_build` | From #236: a declared git ref listed at its head and fetched by commit. Host tools are checked first, the toolchain comes from verified wheels, and a `BUILD.json` record is kept. Allowed only when upstream publishes no binary for the needed capability. | Strata |
+| `source_build` | From #236: a declared git ref listed at its head and fetched by commit. Host tools (`release.buildTools`) are checked first, the toolchain comes from verified wheels, and a `BUILD.json` record is kept. Allowed only when upstream publishes no binary for the needed capability. | Strata |
 | `pumas_release` | `native_archive` pointed at Pumas's own GitHub releases under a separate tag namespace (section 9), selected by protocol compatibility instead of newest tag | ONNX host program, Torch worker |
 
 Some steps are shared options of any strategy rather than per-runtime code:
@@ -1339,8 +1348,16 @@ moves respecting served models.
   - The Torch worker is Python source, which cannot be notarized. Its archive
     is covered by the release digest and by a detached signature that Pumas
     verifies (open question 3).
-  - `resolve_runtime.py`, compiled into `pumas-app-manager` today
-    (`include_str!`), moves into the Torch worker archive.
+  - Today the whole Torch worker (`serve.py`, `resolve_runtime.py`, the
+    probe and compatibility scripts, the route modules and
+    `verified-runtimes.json`) is embedded in `pumas-core` by
+    `runtime_profiles/torch_sidecar.rs` (`SIDECAR_FILES`), with no feature
+    gate, and written out under `launcher-data/torch-sidecar/`. Phase 4
+    moves it into the Torch worker archive and removes the table, so no
+    Pumas build, the library-only one included, carries the worker.
+    `verified-runtimes.json`, which `pumas-app-manager` also compiles in
+    (`torch_verified.rs`), becomes Torch's committed evidence record next
+    to its manifest; the archive carries a copy while the worker reads it.
   - Workers are selected by the protocol versions the running Pumas
     supports.
 - **What a running plugin may do.** Each runtime runs as the user, with:
@@ -1505,8 +1522,22 @@ runtime adds no library code unless it needs a code rule.
     `onnx_runtime_distribution`, `trellis_cpp_distribution`): when phase 3
     moves their logic into installer strategies, their public functions,
     types and constants stay as deprecated wrappers over those strategies.
-    No phase before 5 deletes a public type: phase 1 removes only the
-    unused in-process code paths, and the deprecated items go in phase 5.
+    The same holds for the provider-named public items in
+    `runtime_profiles`: `RuntimeProfileLaunchStrategy` (with
+    `InProcessRuntime`), `RuntimeProfileBinaryLaunchKind`,
+    `RuntimeProfileInProcessRuntimeKind`, `register_onnx_host_executable`,
+    the Torch sidecar functions (`prepare_torch_sidecar`,
+    `prepare_torch_sidecar_blocking`, `materialize_torch_sidecar_async`,
+    `torch_sidecar_dir`, `torch_sidecar_entry`, `torch_api_token`) and the
+    constants `TORCH_API_TOKEN_HEADER`, `TORCH_OUTPUT_ROOT_ENV`,
+    `TORCH_SIDECAR_DIR` and `TORCH_SIDECAR_ENTRY`. When phase 4 moves the
+    ONNX host and the Torch worker out, these stay as deprecated wrappers
+    (the sidecar functions materialize the downloaded worker) and
+    constants with their old values.
+    No phase before 5 deletes a public type, variant or function: phase 1
+    removes only unused internal in-process code paths and keeps the public
+    enum variants and their conversion arms, and the deprecated items go in
+    phase 5.
   - The release notes announce the migration.
   - The ONNX embedding API that Eidetic uses stays in `pumas-core`, because
     it is the client side of the host protocol. Only the host program leaves
@@ -1545,9 +1576,9 @@ v0.35.0, the latest release (2026-12-08).
 | --- | --- |
 | `linux-x86_64-cuda` | `planned`; "CUDA support comes with a later Pumas release". It becomes `qualified` after live acceptance. A venv from source `pypi-cuda`; requires a driver that supports CUDA 13 and compute capability 7.5. |
 | `linux-x86_64-rocm` | `planned`; "ROCm support comes later". Source `rocm`. The ROCm pull request declares a ROCm device and runtime requirement before the variant can be `qualified`. |
-| `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`, which section 1's bar requires because a test host lacking the higher ISA levels exists (the owner's machine has no `avx512f`). That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`; the manifest pull request confirms both from the release build), the glibc of the asset's manylinux tag (2.39 for 0.35.0), and the host's `libnuma.so.1`; preloads `libiomp5.so`. Its floor is 0.24.0, the first release with the CPU memory model Pumas relies on (section 1); upstream documents x86 AVX2 wheels from 0.17.0 and GitHub assets exist from 0.13.0. Evidence for the glibc fallback uses releases at or above that floor. |
+| `linux-x86_64-cpu` | `qualified` on recorded evidence: a small model served on CPU, with the host's CPU flags recorded, including a run on a host without `avx512f`, which section 1's bar requires because a test host lacking the higher ISA levels exists (the owner's machine has no `avx512f`). That may be a GitHub `ubuntu-24.04` runner whose recorded flags lack it, or the owner's machine once downloads resume. Until then the variant is `planned`; "CPU support on x86_64 comes with a later Pumas release". Source `cpu-wheel`; requires `avx2` and `f16c` (vLLM's common x86 flags add `-mf16c`; the manifest pull request confirms both from the release build), the glibc of the asset's manylinux tag (2.39 for 0.35.0), the host's `libnuma.so.1`, and the host's `lscpu` and C++ compiler (`requires.hostTools`); preloads `libiomp5.so`. Its floor is 0.24.0, the first release with the CPU memory model Pumas relies on (section 1); upstream documents x86 AVX2 wheels from 0.17.0 and GitHub assets exist from 0.13.0. Evidence for the glibc fallback uses releases at or above that floor. |
 | `linux-aarch64-cuda` | `planned`; "CUDA on AArch64 (such as GH200 and DGX Spark) comes later". Upstream publishes these wheels; no test host exists yet. |
-| `linux-aarch64-cpu` | Takes effect only when Pumas ships a Linux aarch64 artifact, which it does not today (it ships Linux x86_64, Windows x86_64 and macOS arm64); whether to ship one is for the owner. The evidence job builds `pumas-rpc` headless for aarch64. `qualified` on CI evidence: a small model served on CPU on GitHub's `ubuntu-24.04-arm` runners. Source `cpu-wheel`; requires the asset's manylinux glibc, the host's `libnuma.so.1` and the ISA floor the release is compiled for: at v0.35.0, `-march=armv8.2-a+dotprod+fp16` at least (`cmake/cpu_extension.cmake`), so `cpuFeatures` `dotprod` and `fp16`, mapped from the kernel's `asimddp` and `asimdhp`. An ARMv8.0 host such as a Raspberry Pi 4 does not fit. The manifest pull request takes the floor from the release build, adding `bf16` or `i8mm` if the release uses them. |
+| `linux-aarch64-cpu` | Takes effect only when Pumas ships a Linux aarch64 artifact, which it does not today (it ships Linux x86_64, Windows x86_64 and macOS arm64); whether to ship one is for the owner. The evidence job builds `pumas-rpc` headless for aarch64. `qualified` on CI evidence: a small model served on CPU on GitHub's `ubuntu-24.04-arm` runners. Source `cpu-wheel`; requires the asset's manylinux glibc, the host's `libnuma.so.1`, `lscpu` and C++ compiler, and the ISA floor the release is compiled for: at v0.35.0, `-march=armv8.2-a+dotprod+fp16` at least (`cmake/cpu_extension.cmake`), so `cpuFeatures` `dotprod` and `fp16`, mapped from the kernel's `asimddp` and `asimdhp`. An ARMv8.0 host such as a Raspberry Pi 4 does not fit. The manifest pull request takes the floor from the release build, adding `bf16` or `i8mm` if the release uses them. |
 | `windows` | `out_of_scope`; "vLLM does not support Windows natively. Run Pumas under WSL2, or run vLLM in WSL2 and add it as an external profile" |
 | `macos` | `out_of_scope`; "vLLM's macOS support is experimental and CPU-only. On Apple Silicon, use the MLX plugin" |
 
@@ -1697,6 +1728,17 @@ manifest needs three more things.
     for those options, is refused with that reason before download instead
     of failing at launch. The manifest pull request confirms the command
     for the release it reviews.
+  - On CPU, vLLM compiles the model with Torch's `inductor` backend by
+    default (`vllm/platforms/cpu.py`; only the internal `VLLM_CPU_CI_ENV`
+    switches it to eager), and inductor builds its CPU kernels with the
+    host's C++ compiler during warm-up. Upstream's CPU image installs
+    `g++` for that reason (`docker/Dockerfile.cpu`). Both CPU variants
+    declare `g++` in `requires.hostTools`, so a desktop or WSL install
+    without a compiler is refused before download with the package to
+    install. The probe runs the compiler named by `CXX` when the user sets
+    it, and `CC` and `CXX` are on the child-environment allowlist. The
+    manifest pull request confirms this on a host without a compiler.
+    GitHub runners ship gcc, so CI evidence alone does not show it.
 - **ROCm, when it comes.** Upstream installs with
   `--extra-index-url https://wheels.vllm.ai/rocm/`.
   - The variant takes `vllm` and its ROCm Torch from that index, on the
@@ -1789,7 +1831,7 @@ phase changes the public `/v1` shape.
 | Phase | Work | Exit criteria |
 | --- | --- | --- |
 | 0 | This ADR accepted, open questions answered | Status Accepted |
-| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry, `call_plugin_endpoint` with its templates from `legacy.api`; the launcher-root JSON is no longer read for behavior. Today's `get_plugins`-only fields copied into `legacy`. `CODEOWNERS` for plugin paths. Internal `InProcessRuntime` matches deleted; the public provider types and constructors kept as deprecated projections (section 12). Torch's qualification labels removed from the GUI and its install-preview sentence reworded; its two API fields always sent as `qualified`, deprecated, with a new optional `evidence` field (section 1); Intel Mac builds dropped. The frontend reads labels, modes and icons from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers`, `get_plugins`, `get_plugin` and the Torch preview and options RPCs return today is unchanged for the six providers (contract fixture), except that ONNX Runtime, llama.cpp and Ollama no longer list Intel Mac builds (including the `darwin-amd64` `platformAssets` entries `get_plugins` returns), `get_plugins` lists exactly the embedded plugins (no Basalt on builds without its feature, even where a `basalt.json` sits in the launcher root) and breaks `sidebarPriority` ties by registry order, the Torch preview and options RPCs send `qualification: "qualified"` for every offered or installed version, never `"unverified"`, and add the optional `evidence` field, and the GUI shows neither Torch label nor the "marked verified" preview sentence (section 1), with `planned` and `out_of_scope` platforms refused at managed launch as today with `planned` reasons reworded as plans, `out_of_scope` reasons kept, and the list of runtimes "qualified there" reworded as "supported there"; new descriptor fields are additive. For all six providers, the builds offered on the platforms Pumas ships, other than Intel Mac builds, and the recommended build are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
+| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry, `call_plugin_endpoint` with its templates from `legacy.api`; the launcher-root JSON is no longer read for behavior. Today's `get_plugins`-only fields copied into `legacy`. `CODEOWNERS` for plugin paths. Unused internal `InProcessRuntime` code paths deleted; the public provider types, enum variants (with their conversion arms) and constructors kept as deprecated projections (section 12). Torch's qualification labels removed from the GUI and its install-preview sentence reworded; its two API fields always sent as `qualified`, deprecated, with a new optional `evidence` field (section 1); Intel Mac builds dropped. The frontend reads labels, modes and icons from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers`, `get_plugins`, `get_plugin` and the Torch preview and options RPCs return today is unchanged for the six providers (contract fixture), except that ONNX Runtime, llama.cpp and Ollama no longer list Intel Mac builds (including the `darwin-amd64` `platformAssets` entries `get_plugins` returns), `get_plugins` lists exactly the embedded plugins (no Basalt on builds without its feature, even where a `basalt.json` sits in the launcher root) and breaks `sidebarPriority` ties by registry order, the Torch preview and options RPCs send `qualification: "qualified"` for every offered or installed version, never `"unverified"`, and add the optional `evidence` field, and the GUI shows neither Torch label nor the "marked verified" preview sentence (section 1), with `planned` and `out_of_scope` platforms refused at managed launch as today with `planned` reasons reworded as plans, `out_of_scope` reasons kept, and the list of runtimes "qualified there" reworded as "supported there"; new descriptor fields are additive. For all six providers, the builds offered on the platforms Pumas ships, other than Intel Mac builds, and the recommended build are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
 | 2. Pipeline stages | Settings merge, Thinking mapping, reasoning field, usage, error mapping and redaction as declared stages. Basalt's code becomes manifest data; the llama.cpp and Ollama settings fix moves onto the stage. | `serving_basalt.rs` merge code deleted. Saved settings and Thinking Level apply identically on Basalt, llama.cpp and Ollama; a saved setting a plugin cannot apply is skipped and reported, never refused; `/v1` pass-through fields still forwarded (focused tests per stage, plus one live chat per provider when GPU time allows). |
 | 3. Tier 1, installers and access | Prerequisites first: the model path resolver at the plugin boundary, with served models held against moves; the generic venv mode of `python_index`; `memory_fraction` and `tensor_parallel` controls (`tensor_split` exists today); serve `options`; runtime-reported modalities; the host facts, host-library lookup (from #235, or built here if #235 has not merged), per-NUMA-node free memory, variant fields and `github_release` wheel path the vLLM CPU variants need, the per-variant evidence harness (Appendix A); and the `variant_selection` hook that today's selection code moves into (section 1). Then the generic OpenAI-compatible adapter, over `loopback_http` or `private_socket`, with `worker.listen`. `NativeRuntime` matches and `*_distribution.rs` become strategies, `acquisitionConsumer` values unchanged. Migrate Basalt, Strata and Ollama, then llama.cpp's Tier 1 part; migrate sd.cpp to Tier 3 behind the `ServingAdapter` trait. Random ports for managed loopback workers; saved explicit ports become direct access. Provider-named RPCs become deprecated shims. Native passthrough, direct access and external profiles driven by `access`. Add the vLLM manifest (Linux GPU and CPU, including WSL2) and, as an early proof alongside it, the MLX manifest and the MLX-quantized format (Apple Silicon). Then containerized workers. | Once the prerequisites have landed, the vLLM pull request changes only its manifest, icon, runtime doc page, its evidence records and its entries in the per-variant evidence matrix. MLX passes install, protocol and adapter tests on GitHub's Apple Silicon runners, and vLLM's CPU variants serve a small model on GitHub's x86_64 and Arm Linux runners, the x86_64 run without `avx512f` recorded there or reported pending (below), with x86_64 hosts refused while the x86_64 CPU variant stays `planned`; the results are recorded as evidence. No path given to a plugin goes through a symlink (a test serves a model with a placed payload). Passthrough refuses undeclared routes with the declared list. Direct access is off for every profile without a saved explicit port, and never offered for a Pumas-maintained worker. The serving dispatch `match` is gone. Live acceptance of vLLM on CUDA, in a venv and in a container, and the x86_64 CPU run on a host without `avx512f` when no GitHub runner has provided it, stay pending until downloads are allowed, and are reported as pending, not passed. |
 | 4. Pumas provider protocol | Protocol 4 contract; ONNX host as `pumas-onnx-host`; Torch worker as a `worker-torch-v*` `pumas_release` artifact; worker releases on their own tag namespace, with the launcher updater limited to launcher tags; the release workflow publishes worker programs, signs and notarizes the native ones, and signs the Torch worker archive. | `--onnx-host` removed in the release that ships `pumas-onnx-host`; `inference-plugins` no longer enables `pumas-library/onnx-runtime`; the ONNX embedding client API unchanged for library consumers; Torch and ONNX workers listen on no TCP port (socket or pipe on all three platforms, except Torch on Windows while that risk stays open), with custody proven by peer process id; desktop packages contain no `torch-server/`; Torch protocol 3 accepted for the announced overlap; Windows, macOS and Linux smoke of each worker program. |
@@ -2106,18 +2148,28 @@ result as the plugin's evidence.
      "qualification": "planned", "reason": "ROCm support comes later"},
     {"id": "linux-x86_64-cpu", "os": "linux", "arch": "x86_64", "accelerator": "cpu",
      "source": "cpu-wheel", "deviceModes": ["cpu"],
-     "requires": {"cpuFeatures": ["avx2", "f16c"], "hostLibraries": ["libnuma.so.1"],
-                  "hostTools": [{"name": "lscpu", "package": "util-linux",
-                                 "probe": ["--json", "--extended=CPU,CORE,NODE", "--online"]}]},
+     "requires": {"cpuFeatures": ["avx2", "f16c"], "hostLibraries": [
+                    {"soname": "libnuma.so.1",
+                     "packages": {"debian": "libnuma1", "fedora": "numactl-libs"}}],
+                  "hostTools": [
+                    {"name": "lscpu", "packages": {"debian": "util-linux", "fedora": "util-linux"},
+                     "probe": ["--json", "--extended=CPU,CORE,NODE", "--online"]},
+                    {"name": "g++", "packages": {"debian": "g++", "fedora": "gcc-c++"},
+                     "probe": ["--version"]}]},
      "preload": ["libiomp5.so"],
      "deviceSelection": {"kind": "env", "var": "CPU_VISIBLE_MEMORY_NODES"},
      "qualification": "qualified", "evidence": "vllm-linux-x86_64-cpu",
      "compatibleVersions": ">=0.24.0"},
     {"id": "linux-aarch64-cpu", "os": "linux", "arch": "aarch64", "accelerator": "cpu",
      "source": "cpu-wheel", "deviceModes": ["cpu"],
-     "requires": {"cpuFeatures": ["dotprod", "fp16"], "hostLibraries": ["libnuma.so.1"],
-                  "hostTools": [{"name": "lscpu", "package": "util-linux",
-                                 "probe": ["--json", "--extended=CPU,CORE,NODE", "--online"]}]},
+     "requires": {"cpuFeatures": ["dotprod", "fp16"], "hostLibraries": [
+                    {"soname": "libnuma.so.1",
+                     "packages": {"debian": "libnuma1", "fedora": "numactl-libs"}}],
+                  "hostTools": [
+                    {"name": "lscpu", "packages": {"debian": "util-linux", "fedora": "util-linux"},
+                     "probe": ["--json", "--extended=CPU,CORE,NODE", "--online"]},
+                    {"name": "g++", "packages": {"debian": "g++", "fedora": "gcc-c++"},
+                     "probe": ["--version"]}]},
      "deviceSelection": {"kind": "env", "var": "CPU_VISIBLE_MEMORY_NODES"},
      "qualification": "qualified",
      "evidence": "vllm-linux-aarch64-cpu",

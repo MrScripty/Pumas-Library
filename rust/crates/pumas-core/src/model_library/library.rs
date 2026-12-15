@@ -5435,7 +5435,7 @@ impl ModelLibrary {
                 // A user action waiting for the library goes first: the
                 // models left are deferred, as a busy root defers them.
                 if yield_to_user() {
-                    tracing::info!(
+                    tracing::debug!(
                         "Deferred reclassifying {}: a user action is waiting for the library root",
                         model_id
                     );

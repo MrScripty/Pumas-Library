@@ -1891,6 +1891,21 @@ async fn run_scope(
                 );
             }
 
+            // A background scan does not start its cleanup pass, which holds
+            // the root throughout, while a user action waits for the root; it
+            // ends as a busy root ends it and runs again after the release.
+            if yields
+                && primary
+                    .model_library
+                    .mutation_authority()
+                    .is_ok_and(|authority| {
+                        crate::model_library::library_activity::should_yield_to_user(
+                            authority.root(),
+                        )
+                    })
+            {
+                return Err(PumasError::DownloadRootBusy);
+            }
             let pre_cleanup = context
                 .run_blocking("reconcile duplicate cleanup before reclassification", {
                     let library = primary.model_library.clone();

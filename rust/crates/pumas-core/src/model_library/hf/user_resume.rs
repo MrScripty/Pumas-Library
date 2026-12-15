@@ -150,6 +150,17 @@ impl HuggingFaceClient {
         }
     }
 
+    /// Whether the download has a worker, or the settlement of one, in task
+    /// custody. Reads custody only, not download state, so it keeps the
+    /// resume's lock order.
+    pub(super) fn has_worker(&self, download_id: &str) -> bool {
+        self.download_tasks
+            .snapshot(download_id)
+            .is_some_and(|task| {
+                matches!(task.role, TaskRole::Worker | TaskRole::TerminalProjection)
+            })
+    }
+
     /// Where the download's own task stands after a refused resume.
     fn worker_state(&self, download_id: &str) -> WorkerState {
         match self.download_tasks.snapshot(download_id) {
@@ -177,8 +188,15 @@ impl HuggingFaceClient {
     /// first looked at may have settled just after the first try looked, so
     /// it is tried again only while the root is free. One owned by a
     /// recovery, cancel or admission transition is not retried.
-    pub(super) async fn resume_retry(&self, download_id: &str, deadline: Instant) -> ResumeRetry {
-        let mut settling = false;
+    pub(super) async fn resume_retry(
+        &self,
+        download_id: &str,
+        deadline: Instant,
+        worker_before: bool,
+    ) -> ResumeRetry {
+        // A worker present before the first try means that try may have met a
+        // pause still settling, even if it has settled by now.
+        let mut settling = worker_before;
         loop {
             // Subscribed before the check, so a change in between wakes the wait.
             let mut updates = self.download_updates.subscribe();

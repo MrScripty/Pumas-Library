@@ -7153,12 +7153,15 @@ impl HuggingFaceClient {
                     .await
             })
         };
+        let worker_before = self.has_worker(download_id);
         if resume(deadline).await? {
             return Ok(true);
         }
         // A resume sent while the pause was still settling follows it: once
         // the download settles resumable, it is tried once more.
-        let retry = self.resume_retry(download_id, deadline).await;
+        let retry = self
+            .resume_retry(download_id, deadline, worker_before)
+            .await;
         let retry_deadline = match retry {
             super::user_resume::ResumeRetry::No => return Ok(false),
             super::user_resume::ResumeRetry::Retry => deadline,

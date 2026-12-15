@@ -329,7 +329,7 @@ describe('useModelLibraryActions', () => {
     });
 
     expect(result.current.downloadErrors).toEqual({
-      'llm/org-model': 'Other library work is still using the model library. Try again when it finishes.',
+      'llm/org-model': 'The model library is busy. Try again shortly.',
     });
   });
 

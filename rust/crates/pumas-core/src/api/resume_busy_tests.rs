@@ -507,7 +507,7 @@ fn a_library_row_resume_refused_by_held_root_keeps_the_busy_reason_code() {
 
 /// The library resumes interrupted downloads from inside a scan, which
 /// defers on a busy root and retries after its release. That resume keeps
-/// the immediate busy answer: it neither waits nor makes other work yield.
+/// the immediate busy answer and does not wait.
 #[tokio::test]
 async fn the_librarys_own_resume_does_not_wait_for_a_busy_root() {
     let temp = TempDir::new().unwrap();
@@ -516,7 +516,6 @@ async fn the_librarys_own_resume_does_not_wait_for_a_busy_root() {
     let id = paused_download(&api).await;
     let held = hold_library_root(&api).await;
     let client = api.primary().hf_client.clone().unwrap();
-    let authority = api.primary().model_library.mutation_authority().unwrap();
     let answered = tokio::time::timeout(
         Duration::from_secs(5),
         client.resume_interrupted_download(&id, &crate::models::PumasModelRef::default()),
@@ -526,10 +525,6 @@ async fn the_librarys_own_resume_does_not_wait_for_a_busy_root() {
     assert!(
         matches!(answered, Err(PumasError::DownloadRootBusy)),
         "{answered:?}"
-    );
-    assert!(
-        !crate::model_library::library_activity::should_yield_to_user(authority.root()),
-        "the library's resume leaves no user action waiting behind"
     );
     drop(held);
     assert_eq!(

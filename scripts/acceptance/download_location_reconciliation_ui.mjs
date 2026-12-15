@@ -66,8 +66,13 @@ async function session(run) {
   const profile = join(fixture, `ui-profile-${run}`);
   const args = [...(sourceElectronArg ? [resolve(sourceElectronArg)] : []),
     '--launcher-root', fixture, `--user-data-dir=${profile}`, '--remote-debugging-port=0'];
-  const child = spawn(executable, args, {env:{...process.env, XDG_CONFIG_HOME:join(fixture,'config'),
-    APPDATA:join(fixture,'config'), PUMAS_REGISTRY_DB_PATH:join(fixture,'registry.db')}, stdio:['ignore','pipe','pipe']});
+  const env = {...process.env, XDG_CONFIG_HOME:join(fixture,'config'),
+    APPDATA:join(fixture,'config'), PUMAS_REGISTRY_DB_PATH:join(fixture,'registry.db')};
+  // The backend reads saved tokens from the OS keychain at startup: never the
+  // caller's Secret Service (ADR 0016); on macOS the config dir follows HOME.
+  if (process.platform === 'linux') env.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/nonexistent/pumas-harness-bus';
+  if (process.platform === 'darwin') env.HOME = join(fixture, 'home');
+  const child = spawn(executable, args, {env, stdio:['ignore','pipe','pipe']});
   let logs = '';
   child.stdout.on('data', chunk => {logs += chunk;});
   child.stderr.on('data', chunk => {logs += chunk;});

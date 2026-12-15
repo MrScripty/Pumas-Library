@@ -181,6 +181,21 @@ impl std::fmt::Debug for HuggingFaceClient {
     }
 }
 
+/// A resolution's provenance, keeping "a saved entry may remain" from a
+/// refused sign-out when the keychain was not read.
+fn merged_provenance(
+    mut resolved: auth::HfTokenProvenance,
+    current: &auth::HfTokenProvenance,
+) -> auth::HfTokenProvenance {
+    if matches!(
+        resolved.token_store,
+        Some(SecretStoreStatus::Unavailable { .. })
+    ) {
+        resolved.saved_entry_may_remain |= current.saved_entry_may_remain;
+    }
+    resolved
+}
+
 /// How long an auth status waits for the saved token to be resolved again.
 const STATUS_RESOLUTION_WAIT: Duration = Duration::from_secs(5);
 
@@ -200,17 +215,8 @@ impl AuthHandles {
         let mut in_use = self.token.write().await;
         if self.generation.load(Ordering::SeqCst) == generation {
             *in_use = resolved.token;
-            let mut provenance = resolved.provenance;
             let mut current = self.provenance.write().await;
-            if matches!(
-                provenance.token_store,
-                Some(SecretStoreStatus::Unavailable { .. })
-            ) {
-                // The keychain was not read, so an entry a refused sign-out
-                // may have left is still unconfirmed.
-                provenance.saved_entry_may_remain |= current.saved_entry_may_remain;
-            }
-            *current = provenance;
+            *current = merged_provenance(resolved.provenance, &current);
         }
     }
 
@@ -274,11 +280,16 @@ impl AuthHandles {
                         // The keychain refused, so an entry may remain: the
                         // status says so (keeping sign-out on offer) and
                         // resolves again.
-                        let reason = "the OS keychain did not complete the last sign-out, so a token saved there may remain".to_string();
+                        let token_store = match previous.token_store {
+                            unavailable @ Some(SecretStoreStatus::Unavailable { .. }) => unavailable,
+                            _ => Some(SecretStoreStatus::Unavailable {
+                                reason: "the OS keychain did not complete the last sign-out, so a token saved there may remain".into(),
+                            }),
+                        };
                         self.replace(
                             without_file.token,
                             auth::HfTokenProvenance {
-                                token_store: Some(SecretStoreStatus::Unavailable { reason }),
+                                token_store,
                                 saved_entry_may_remain: true,
                                 ..without_file.provenance
                             },
@@ -327,7 +338,8 @@ fn resolve_in_background(
             let mut in_use = auth_token.blocking_write();
             if auth_generation.load(Ordering::SeqCst) == generation {
                 *in_use = resolved.token;
-                *auth_provenance.blocking_write() = resolved.provenance;
+                let mut current = auth_provenance.blocking_write();
+                *current = merged_provenance(resolved.provenance, &current);
             }
         })
 }

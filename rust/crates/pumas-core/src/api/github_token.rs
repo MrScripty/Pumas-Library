@@ -161,7 +161,12 @@ impl PumasApi {
         // When the keychain cannot be read now, the token loaded earlier is
         // still the one requests use; report it rather than "anonymous".
         let in_use = crate::network::github::saved_api_token_in_use();
-        let saved_token = matches!(saved, Ok(Some(_))) || (saved.is_err() && in_use);
+        // A keychain that refused the read (rather than one that is absent)
+        // may hold a saved token: say so, so removing it stays on offer.
+        let saved_token = match &saved {
+            Ok(token) => token.is_some(),
+            Err(refusal) => in_use || !refusal.no_keychain(),
+        };
         let token_source = if env_token_set() {
             Some(env_source())
         } else if in_use {

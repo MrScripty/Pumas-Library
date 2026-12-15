@@ -32,6 +32,9 @@ function sourceSummary(status: GitHubTokenStatusResponse): string {
     return 'PUMAS_GITHUB_TOKEN is set but is not a single word, so requests are anonymous. Fix or unset it to use a token.';
   }
   if (status.token_source === 'pumas_keychain') return 'Using the token saved in the OS keychain.';
+  if (status.saved_token) {
+    return 'A token may be saved in the OS keychain but could not be read, so requests are anonymous for now.';
+  }
   return 'No token. GitHub release listings use the anonymous rate limit.';
 }
 

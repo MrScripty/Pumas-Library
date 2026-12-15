@@ -55,7 +55,7 @@ ctrlc = "3.4"
 
 # File operations
 tempfile = "3"
-walkdir = "2"
+walkdir = "3"
 fs2 = "0.4"
 
 # Archive extraction

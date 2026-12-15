@@ -90,7 +90,7 @@ impl PumasApi {
         let token = token.trim();
         if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(PumasError::Validation {
-                field: "token".into(),
+                field: "token_format".into(),
                 message: "a GitHub token is visible ASCII without spaces".into(),
             });
         }
@@ -310,7 +310,9 @@ mod tests {
 
         for bad in ["", "   ", "two words", "line\nbreak"] {
             let error = api.set_github_token(bad).await.unwrap_err();
-            assert!(matches!(error, PumasError::Validation { ref field, .. } if field == "token"));
+            assert!(
+                matches!(error, PumasError::Validation { ref field, .. } if field == "token_format")
+            );
         }
         assert_eq!(memory.get(KIND, ACCOUNT).as_deref(), Some("ghp_before"));
         set_saved_api_token(None);

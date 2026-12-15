@@ -62,6 +62,7 @@ impl From<&str> for Secret {
 
 /// A kind of secret Pumas saves. Each kind is one keychain service.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
 pub enum SecretKind {
     /// Access key, secret and session token of one saved S3 source; the
     /// account is the source's ID.

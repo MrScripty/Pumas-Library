@@ -771,7 +771,7 @@ impl HuggingFaceClient {
         let token = token.trim();
         if token.is_empty() || !token.bytes().all(|byte| byte.is_ascii_graphic()) {
             return Err(PumasError::Validation {
-                field: "token".into(),
+                field: "token_format".into(),
                 message: "a Hugging Face token is visible ASCII without spaces".into(),
             });
         }
@@ -863,9 +863,17 @@ impl HuggingFaceClient {
         let token_store = match provenance.token_store.clone() {
             Some(status) => status,
             None => {
+                // Before the startup resolution has finished; the keychain
+                // setup it waits on is bounded here too.
                 let credentials = self.credentials.clone();
-                crate::secret_store::off_runtime(move || credentials.configured_store_status())
-                    .await?
+                let status =
+                    crate::secret_store::off_runtime(move || credentials.configured_store_status());
+                match tokio::time::timeout(STATUS_RESOLUTION_WAIT, status).await {
+                    Ok(status) => status?,
+                    Err(_) => SecretStoreStatus::Unavailable {
+                        reason: "the OS keychain did not answer in time (it may be waiting for an unlock prompt); try again shortly".into(),
+                    },
+                }
             }
         };
         let unauthenticated = HfAuthStatus {

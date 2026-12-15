@@ -269,8 +269,10 @@ pub(crate) enum HfTokenChangeError {
 impl HfTokenChangeError {
     pub(crate) fn into_error(self) -> crate::PumasError {
         let (field, message) = match self {
-            Self::Keychain(reason) => ("hf_token.keychain", reason),
-            Self::LegacyFile(reason) => ("hf_token.legacy_file", reason),
+            // Not `hf_…`: the RPC public-text filter takes such a word for a
+            // token and would redact the field name.
+            Self::Keychain(reason) => ("huggingface_token.keychain", reason),
+            Self::LegacyFile(reason) => ("huggingface_token.legacy_file", reason),
         };
         crate::PumasError::Validation {
             field: field.into(),
@@ -448,17 +450,21 @@ fn migrate(
     }
     match c.store.load(KIND, ACCOUNT) {
         Ok(Some(copy)) if copy.expose() == legacy.expose() => {}
-        _ => {
-            // The entry may be another process's newer token: never delete
-            // a keychain entry Pumas did not verify as its own copy. The
-            // file stays and is used this session.
+        read => {
+            // Every Pumas process holds the lock file here, so an entry that
+            // reads back different is this call's copy, mangled: remove it,
+            // or the next start would take it for a newer token. A failed
+            // read leaves the entry alone (it is not known to be wrong).
             warn!("The Hugging Face token copied into the OS keychain could not be verified");
+            let removed = matches!(read, Ok(Some(_))) && c.store.delete(KIND, ACCOUNT).is_ok();
+            let reason = if removed {
+                "the token copied into the OS keychain read back different, so that copy was removed and the token is still used from this file"
+            } else {
+                "the token was copied into the OS keychain but the copy could not be verified, so it is still used from this file; sign out to remove both"
+            };
             return (
                 Some((legacy.clone(), HfTokenSource::PumasLegacyFileUnverified)),
-                Some(legacy_notice(
-                    path,
-                    "the token was copied into the OS keychain but the copy could not be verified, so it is still used from this file; sign out to remove both",
-                )),
+                Some(legacy_notice(path, reason)),
             );
         }
     }
@@ -784,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unverified_copy_is_never_deleted_and_the_file_is_kept() {
+    fn a_mangled_copy_is_removed_the_file_kept_and_never_adopted_later() {
         let f = fixture();
         std::fs::write(&f.legacy, "hf_legacy").unwrap();
         f.memory.corrupt_stores(true);
@@ -803,10 +809,16 @@ mod tests {
             .legacy_token_file
             .unwrap()
             .reason
-            .contains("could not be verified"));
+            .contains("read back different"));
         assert!(f.legacy.exists());
-        // What is in the keychain may be another process's token: kept.
-        assert!(f.memory.get(KIND, ACCOUNT).is_some());
+        // The mangled copy is gone, so the next start does not take it for
+        // a newer token.
+        assert!(f.memory.get(KIND, ACCOUNT).is_none());
+        f.memory.corrupt_stores(false);
+        let again = resolve(&f.credentials);
+        assert_eq!(token(&again), Some("hf_legacy"));
+        assert_eq!(again.provenance.source, Some(HfTokenSource::PumasKeychain));
+        assert!(!f.legacy.exists());
     }
 
     #[test]

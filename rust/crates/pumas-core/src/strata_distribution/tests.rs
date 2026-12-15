@@ -329,8 +329,10 @@ fn declared_files_take_their_roles_over_the_scans_choice() {
         gguf_dir: "/m".into(),
         files: scanned,
     };
-    let args = setup_args(&chosen, &files, Path::new("/data"), Some(65536));
+    let cards = gpu_args(Some("1")).unwrap();
+    let args = setup_args(&chosen, &files, Path::new("/data"), Some(65536), &cards);
     assert_eq!(&args[..2], ["--family", "qwen4-35b-a3b"]);
+    assert!(args.windows(2).any(|pair| pair == ["--gpu", "1"]));
     assert!(args
         .windows(2)
         .any(|pair| pair == ["--gguf-file", "mmproj=/p/mmproj.gguf"]));
@@ -339,6 +341,54 @@ fn declared_files_take_their_roles_over_the_scans_choice() {
     assert!(args.windows(2).any(|pair| pair == ["--mtp", "off"]));
     assert!(args.windows(2).any(|pair| pair == ["--data-dir", "/data"]));
     assert!(args.contains(&"--no-start".to_string()));
+}
+
+#[test]
+fn every_build_the_scan_names_has_a_first_model_file_and_setup_gets_its_own_roles() {
+    // Builds other than Qwen4's split GGUF name their model file `model`.
+    let scanned = BTreeMap::from([
+        ("model".to_string(), PathBuf::from("/m/hy4.strata")),
+        ("vision".to_string(), PathBuf::from("/m/vision.strata")),
+        ("mmproj".to_string(), PathBuf::from("/m/mmproj.gguf")),
+        ("mtp".to_string(), PathBuf::from("/m/mtp.gguf")),
+    ]);
+    let files = model_files(&scanned, &[]);
+    assert_eq!(first_shard(&files), Some(&PathBuf::from("/m/hy4.strata")));
+    // The vision projector and the draft layer only when declared.
+    assert!(!files.contains_key("mmproj") && !files.contains_key("mtp"));
+    let chosen = ScanUse {
+        family: "hy4".into(),
+        model: "Q4".into(),
+        gguf_dir: "/m".into(),
+        files: scanned,
+    };
+    let args = setup_args(&chosen, &files, Path::new("/data"), None, &[]);
+    // Setup finds these in the folder; it takes only its own roles by name.
+    assert!(!args.contains(&"--gguf-file".to_string()), "{args:?}");
+    assert!(args.windows(2).any(|pair| pair == ["--gguf-dir", "/m"]));
+    assert!(args.windows(2).any(|pair| pair == ["--vision", "no"]));
+    assert!(!args.iter().any(|arg| arg.starts_with("--gpu")));
+    let split = BTreeMap::from([("shard1".to_string(), PathBuf::from("/m/a-1.gguf"))]);
+    assert_eq!(first_shard(&split), Some(&PathBuf::from("/m/a-1.gguf")));
+    assert_eq!(first_shard(&BTreeMap::new()), None);
+}
+
+#[test]
+fn setup_is_told_the_gpu_by_number_and_its_plan_must_name_it() {
+    assert_eq!(gpu_args(None).unwrap(), Vec::<String>::new());
+    assert_eq!(gpu_args(Some("1")).unwrap(), ["--gpu", "1"]);
+    assert_eq!(gpu_args(Some("0, 2")).unwrap(), ["--gpus", "0,2"]);
+    let refusal = gpu_args(Some("GPU-8a1f")).unwrap_err();
+    assert!(refusal.contains("nvidia-smi's number"), "{refusal}");
+    assert!(gpu_args(Some("")).is_err());
+
+    let config = |gpu: serde_json::Value| serde_json::json!({ "gpu": gpu });
+    assert!(planned_gpu(&config(1.into()), Some("1")).is_ok());
+    assert!(planned_gpu(&config(serde_json::json!([2, 0])), Some("0,2")).is_ok());
+    let refusal = planned_gpu(&config(0.into()), Some("1")).unwrap_err();
+    assert!(refusal.contains("planned for GPU 0"), "{refusal}");
+    assert!(planned_gpu(&serde_json::json!({}), Some("1")).is_err());
+    assert!(planned_gpu(&serde_json::json!({}), None).is_ok());
 }
 
 #[test]
@@ -412,6 +462,7 @@ fn strata_declares_its_setup_roles_as_slots() {
 fn prepared_folders_of_models_that_are_gone_are_removed() {
     let root = tempfile::tempdir().unwrap();
     let home = StrataHome::new(root.path().join("strata"));
+    let library = root.path().join("lib");
     let kept_package = root.path().join("lib/llm/kept");
     std::fs::create_dir_all(&kept_package).unwrap();
     let kept = home.model_data_dir(&kept_package, None);
@@ -428,12 +479,25 @@ fn prepared_folders_of_models_that_are_gone_are_removed() {
     std::fs::create_dir_all(&busy).unwrap();
     let lock = prepare_lock(&busy);
     let _held = lock.try_lock().unwrap();
-    let mut removed = prune_model_data(&home).unwrap();
+    // A model of another library is not this library's to judge.
+    let elsewhere_package = root.path().join("other-lib/llm/m");
+    let elsewhere = home.model_data_dir(&elsewhere_package, None);
+    record_model_source(&elsewhere, &elsewhere_package, None, None, None).unwrap();
+
+    // While the library is not there (an unmounted drive), nothing goes.
+    assert_eq!(
+        prune_model_data(&home, &library).unwrap(),
+        Vec::<PathBuf>::new()
+    );
+    assert!(gone.is_dir());
+
+    std::fs::write(library.join("models.db"), b"").unwrap();
+    let mut removed = prune_model_data(&home, &library).unwrap();
     removed.sort();
     let mut expected = vec![gone.clone(), unrecorded.clone()];
     expected.sort();
     assert_eq!(removed, expected);
-    assert!(kept.is_dir() && kept_on_gpu1.is_dir() && busy.is_dir());
+    assert!(kept.is_dir() && kept_on_gpu1.is_dir() && busy.is_dir() && elsewhere.is_dir());
 }
 
 #[test]
@@ -478,11 +542,20 @@ fn a_preparation_is_reused_only_while_its_inputs_are_unchanged() {
         inputs(),
         "a model file in a subfolder the scan reads"
     );
-    // The plan: the version and the context asked for.
-    let plan = plan_inputs(version, None);
-    assert_eq!(plan, plan_inputs(version, None));
-    assert_ne!(plan, plan_inputs(Path::new("/versions/v0.2.32"), None));
-    assert_ne!(plan, plan_inputs(version, Some(32768)));
+    // The plan: the version, its install record and the context asked for.
+    let installed = br#"{"engines": ["q4_lite 0.1.79"]}"#;
+    let plan = plan_inputs(version, installed, None);
+    assert_eq!(plan, plan_inputs(version, installed, None));
+    assert_ne!(
+        plan,
+        plan_inputs(Path::new("/versions/v0.2.32"), installed, None)
+    );
+    assert_ne!(
+        plan,
+        plan_inputs(version, br#"{"engines": ["q4_lite 0.1.80"]}"#, None),
+        "the same tag installed with other engines"
+    );
+    assert_ne!(plan, plan_inputs(version, installed, Some(32768)));
 }
 
 #[cfg(unix)]
@@ -588,10 +661,14 @@ fn a_declared_first_shard_must_be_the_one_the_scan_chose() {
 
 /// A stand-in for an installed Strata. Its launcher's `scan` reports the
 /// folder's `m.gguf`. Its Python running `setup.py --setup` prepares a pack
-/// from the model file, keeping a pack that exists as Strata's setup does,
-/// and writes the run configuration where Strata would, in
-/// `STRATA_INSTALL_DIR`. Each step is counted in `calls`, with its GPU and
-/// context; the settings file each setup used is appended to `settings`.
+/// from the model file, keeping a pack whose finish marker exists without
+/// checking its files, as Strata's setup does, writes the finish mark of the
+/// model file in the version's `marks/`, as Strata's setup does for files of
+/// the user's own, and writes the run configuration, naming the GPU it was
+/// told or else 0, where Strata would, in `STRATA_INSTALL_DIR`. Each step is
+/// counted in `calls`, with the GPU it was told and the GPU it could see,
+/// and the context; the settings file each setup used is appended to
+/// `settings`.
 #[cfg(unix)]
 fn fake_strata(version: &Path) {
     use std::os::unix::fs::PermissionsExt;
@@ -601,7 +678,7 @@ case "$0" in
   *) here="${0%/python/bin/python3}" ;;
 esac
 if [ "$1" = "scan" ]; then
-  echo "scan ${CUDA_VISIBLE_DEVICES:-none}" >> "$here/calls"
+  echo "scan seen=${CUDA_VISIBLE_DEVICES:-all}" >> "$here/calls"
   printf '{"use": {"family": "f", "model": "Q4", "gguf_dir": "%s", "files": {"shard1": "%s/m.gguf"}}}' "$2" "$2"
   exit 0
 fi
@@ -610,20 +687,27 @@ if [ "$1" != "$here/setup.py" ] || [ "$2" != "--setup" ] || [ "$STRATA_CONTROL_I
   echo "not run as Strata's runner runs setup: $*" >&2; exit 2
 fi
 ctx=none
+gpu=none
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --data-dir) data="$2" ;;
     --gguf-dir) gguf="$2" ;;
     --context) ctx="$2" ;;
+    --gpu) gpu="$2" ;;
   esac
   shift
 done
-echo "install ${CUDA_VISIBLE_DEVICES:-none} $ctx" >> "$here/calls"
+echo "install gpu=$gpu seen=${CUDA_VISIBLE_DEVICES:-all} $ctx" >> "$here/calls"
 echo "$STRATA_SETTINGS_FILE" >> "$here/settings"
 if [ -f "$here/fail" ]; then echo "starting setup" >&2; echo "boom: no engine for this model" >&2; exit 3; fi
-mkdir -p "$data/packs/f"
-[ -f "$data/packs/f/dense.bin" ] || cp "$gguf/m.gguf" "$data/packs/f/dense.bin"
-printf '{"args": ["--model", "%s/packs/f"]}' "$data" > "$STRATA_INSTALL_DIR/strata-f-q4.json"
+mkdir -p "$data/packs/f" "$here/marks"
+if [ ! -f "$data/packs/f/native_experts.txt" ]; then
+  cp "$gguf/m.gguf" "$data/packs/f/dense.bin"
+  echo experts > "$data/packs/f/native_experts.txt"
+fi
+echo done > "$here/marks/m.done"
+[ "$gpu" = none ] && planned=0 || planned="$gpu"
+printf '{"gpu": %s, "args": ["--model", "%s/packs/f"]}' "$planned" "$data" > "$STRATA_INSTALL_DIR/strata-f-q4.json"
 printf '{"event": "step", "n": 1}\n{"event": "done", "exit_code": 0, "run_config": "%s/strata-f-q4.json"}\n' "$STRATA_INSTALL_DIR"
 "#;
     for program in [LAUNCHER, PYTHON] {
@@ -633,6 +717,7 @@ printf '{"event": "step", "n": 1}\n{"event": "done", "exit_code": 0, "run_config
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
     std::fs::write(version.join(SETUP_ENTRY), b"").unwrap();
+    std::fs::write(version.join(RECORD), br#"{"engines": []}"#).unwrap();
 }
 
 #[cfg(unix)]
@@ -663,9 +748,11 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
     let calls = || lines("calls");
     let plan = |device, context| Plan { device, context };
     let prepare = |plan, mode| prepare_model(&version, source(), &home, plan, mode);
+    let record = std::sync::Arc::new(PreparationRecord::hold(&version).unwrap());
+    let preparing = || Preparation::Prepare(record.clone());
     let gpu1 = plan(Some("1"), None);
 
-    let prepared = prepare(gpu1, Preparation::Prepare).await.unwrap();
+    let prepared = prepare(gpu1, preparing()).await.unwrap();
     assert_eq!(prepared.shard1, package.join("m.gguf"));
     let data = home.model_data_dir(&package, Some("1"));
     assert_eq!(prepared.data_dir, data);
@@ -676,33 +763,65 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
     );
     assert_eq!(
         calls(),
-        ["scan 1", "install 1 none"],
-        "every step on the chosen GPU"
+        ["scan seen=all", "install gpu=1 seen=all none"],
+        "setup is told the GPU, as Strata's runner tells it"
     );
-    // Nothing of the preparation is written into the version's folder, and
-    // Strata's settings are the model's own.
-    let mut written: Vec<_> = std::fs::read_dir(&version)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name())
-        .collect();
-    written.sort();
-    assert_eq!(written, ["bin", "calls", "python", "settings", "setup.py"]);
+    assert_eq!(prepared.run_config["gpu"], 1);
+    // Of the preparation, only setup's finish marks and Pumas's record are
+    // written into the version's folder, and Strata's settings are the
+    // model's own.
+    let written = || {
+        let mut names: Vec<_> = std::fs::read_dir(&version)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with("pumas-preparation-"))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        written(),
+        [
+            "STRATA.json",
+            "bin",
+            "calls",
+            "marks",
+            "python",
+            "settings",
+            "setup.py"
+        ]
+    );
+    assert!(record.path().is_file());
     assert!(data.join(INSTALL_DIR).join("strata-f-q4.json").is_file());
     assert!(Path::new(&lines("settings")[0]).starts_with(&data));
 
     // Unchanged: reused, without running Strata, also under the lease.
-    prepare(gpu1, Preparation::Prepare).await.unwrap();
+    prepare(gpu1, preparing()).await.unwrap();
     prepare(gpu1, Preparation::ReuseOnly).await.unwrap();
     assert_eq!(calls().len(), 2);
     // A file of the library's own does not count.
     std::fs::write(package.join("metadata.json"), b"{}").unwrap();
-    prepare(gpu1, Preparation::Prepare).await.unwrap();
+    prepare(gpu1, preparing()).await.unwrap();
     assert_eq!(calls().len(), 2);
+    // A launch under the lease waits while another serve holds the lock.
+    let data_lock = prepare_lock(&data);
+    let held = data_lock.clone().lock_owned().await;
+    let waiting = tokio::spawn({
+        let (version, home, source) = (version.clone(), home.clone(), source());
+        async move { prepare_model(&version, source, &home, gpu1, Preparation::ReuseOnly).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    assert!(!waiting.is_finished());
+    drop(held);
+    waiting.await.unwrap().unwrap();
 
     // Another context: setup plans again in place, keeping its pack.
     let longer = plan(Some("1"), Some(32768));
-    prepare(longer, Preparation::Prepare).await.unwrap();
-    assert_eq!(calls()[2..], ["scan 1", "install 1 32768"]);
+    prepare(longer, preparing()).await.unwrap();
+    assert_eq!(
+        calls()[2..],
+        ["scan seen=all", "install gpu=1 seen=all 32768"]
+    );
     assert_eq!(std::fs::read(&pack).unwrap(), b"weights");
     // Under the lease, a plan that was not prepared is refused, not prepared.
     let refusal = prepare(gpu1, Preparation::ReuseOnly)
@@ -714,18 +833,28 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
 
     // Changed model files: what was derived from the old ones is removed.
     std::fs::write(package.join("m.gguf"), b"new weights").unwrap();
-    prepare(longer, Preparation::Prepare).await.unwrap();
+    prepare(longer, preparing()).await.unwrap();
     assert_eq!(calls().len(), 6);
     assert_eq!(std::fs::read(&pack).unwrap(), b"new weights");
-    // A prepared file gone: prepared again.
-    std::fs::remove_file(&pack).unwrap();
-    prepare(longer, Preparation::Prepare).await.unwrap();
-    assert_eq!(calls().len(), 8);
-    // Another GPU has a folder, a plan and Strata settings of its own.
-    let other = prepare(plan(None, None), Preparation::Prepare)
+    // A damaged prepared file, which setup would keep since its pack's
+    // marker is there: refused under the lease, prepared again from an
+    // empty folder otherwise.
+    std::fs::write(&pack, b"cut").unwrap();
+    let refusal = prepare(longer, Preparation::ReuseOnly)
         .await
-        .unwrap();
-    assert_eq!(calls()[8..], ["scan none", "install none none"]);
+        .unwrap_err()
+        .to_string();
+    assert!(refusal.contains("missing or damaged"), "{refusal}");
+    prepare(longer, preparing()).await.unwrap();
+    assert_eq!(calls().len(), 8);
+    assert_eq!(std::fs::read(&pack).unwrap(), b"new weights");
+    // Another GPU has a folder, a plan and Strata settings of its own; with
+    // none named, setup picks one and the plan says which.
+    let other = prepare(plan(None, None), preparing()).await.unwrap();
+    assert_eq!(
+        calls()[8..],
+        ["scan seen=all", "install gpu=none seen=all none"]
+    );
     assert_ne!(other.data_dir, data);
     assert!(Path::new(&lines("settings")[4]).starts_with(&other.data_dir));
 
@@ -733,18 +862,37 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
     // not reused afterwards, with the model files unchanged.
     std::fs::remove_file(&pack).unwrap();
     std::fs::write(version.join("fail"), b"").unwrap();
-    let refusal = prepare(longer, Preparation::Prepare)
-        .await
-        .unwrap_err()
-        .to_string();
+    let refusal = prepare(longer, preparing()).await.unwrap_err().to_string();
     assert!(
         refusal.contains("boom: no engine for this model"),
         "{refusal}"
     );
     std::fs::remove_file(version.join("fail")).unwrap();
     assert!(prepare(longer, Preparation::ReuseOnly).await.is_err());
-    prepare(longer, Preparation::Prepare).await.unwrap();
+    prepare(longer, preparing()).await.unwrap();
     assert_eq!(calls().len(), 14);
+
+    // A plan for another card than the one asked for is refused.
+    std::fs::write(version.join(RECORD), br#"{"engines": ["changed"]}"#).unwrap();
+    let script = std::fs::read_to_string(version.join(PYTHON)).unwrap();
+    std::fs::write(
+        version.join(PYTHON),
+        script.replace(r#"planned="$gpu""#, "planned=0"),
+    )
+    .unwrap();
+    let refusal = prepare(gpu1, preparing()).await.unwrap_err().to_string();
+    assert!(refusal.contains("planned for GPU 0"), "{refusal}");
+
+    // The record keeps the version from being removed until it is dropped.
+    let pid_file = record.path().to_path_buf();
+    assert!(matches!(
+        crate::platform::process_identity::read_record(&pid_file),
+        Ok(Some(
+            crate::platform::process_identity::PidRecord::Verified(_)
+        ))
+    ));
+    drop(record);
+    assert!(!pid_file.exists());
 }
 
 #[cfg(unix)]

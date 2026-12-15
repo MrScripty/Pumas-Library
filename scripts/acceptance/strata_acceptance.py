@@ -15,7 +15,7 @@ Runs a debug `pumas-rpc` on an isolated launcher root. Phases:
 
   strata_acceptance.py ROOT install
   strata_acceptance.py ROOT link MODEL_DIR MODEL_ID
-  strata_acceptance.py ROOT serve MODEL_ID
+  strata_acceptance.py ROOT serve MODEL_ID [DEVICE_ID]   (DEVICE_ID: nvidia-smi GPU number)
 
 VRAM is the served process tree's own (nvidia-smi compute apps), so other
 programs sharing the GPU are not counted; the GPU's free memory before each
@@ -274,7 +274,7 @@ def stream_chat(base, alias):
     return "".join(content), "".join(reasoning), usage, first, time.monotonic() - started, chunks
 
 
-def serve(root, model_id):
+def serve(root, model_id, device_id=None):
     before = file_identity(root, model_id)
     with Rpc(root, "serve") as server:
         base = server.base
@@ -285,6 +285,8 @@ def serve(root, model_id):
         require(profile.get("success") is True, "profile", profile)
         config = {"provider": "strata", "profile_id": PROFILE_ID, "device_mode": "gpu",
                   "keep_loaded": True}
+        if device_id is not None:
+            config["device_id"] = device_id
         free_before = gpu_free_mib()
         started = time.monotonic()
         served = rpc(base, "serve_model", {"request": {"model_id": model_id, "config": config}},
@@ -350,7 +352,7 @@ def main():
         model_dir, model_id = rest
         link(root, model_dir, model_id, {".gguf"})
     elif phase == "serve":
-        serve(root, rest[0])
+        serve(root, *rest[:2])
     else:
         raise SystemExit(__doc__)
 

@@ -17,9 +17,6 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// The bound on one text field of a declaration (a path or a model id).
-const MAX_TEXT_BYTES: usize = 1024;
-
 /// Which file fills each component slot of a model's runtime. Stored in the
 /// model's metadata, so a record with fields a later version adds still
 /// loads (this version drops them when it rewrites the record); a request
@@ -61,12 +58,12 @@ pub struct ResolvedComponent {
 }
 
 fn check_text(field: &str, value: &str) -> Result<(), String> {
-    if value.trim().is_empty()
-        || value.len() > MAX_TEXT_BYTES
-        || value.chars().any(char::is_control)
-    {
+    // No length bound of Pumas's own: the request's size is bounded where it
+    // is read, and the file system refuses a path too long for it, with the
+    // reason, when the declaration is resolved.
+    if value.trim().is_empty() || value.chars().any(char::is_control) {
         return Err(format!(
-            "{field} must be 1-{MAX_TEXT_BYTES} bytes without control characters"
+            "{field} must not be empty or contain control characters"
         ));
     }
     Ok(())

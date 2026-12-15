@@ -47,15 +47,20 @@ about the size of its first shard and an expert table. Nothing is downloaded
 and the model's own files are not changed. Strata would download a vision
 projector and a draft layer (the draft layer speeds up decoding) itself;
 Pumas leaves both off unless the model declares their files in the `mmproj`
-and `mtp` slots below. The prepared files are planned for one GPU: the one
-the serve request names, else the profile's own device. A model served on
-another GPU is prepared again in a folder of its own, so it takes the disk
-space twice. Later serves reuse the prepared files while the model's GGUF
-files, the version, the GPU and the context asked for are unchanged; a new
-context or version re-runs setup, and changed model files are prepared from
-scratch. When a model is
-removed from the library, its prepared files are removed at the next Strata
-launch. The model's prepared folder also holds Strata's install folder,
+and `mtp` slots below, even when the files are in its package. The
+prepared files are planned for one GPU: the one the serve request names,
+else the profile's own device, given as nvidia-smi's number (`0`, `1`, or
+`0,1` for several); a device named any other way is refused. A model
+served on another GPU is prepared again in a folder of its own, so it takes
+the disk space twice. Later serves reuse the prepared files while the
+model's GGUF files, the version, the GPU and the context asked for are
+unchanged; a new context or version re-runs setup, and changed model files
+or a missing or damaged prepared file are prepared from scratch. When a
+model is removed from the library, its prepared files are removed at the
+next Strata serve (not while the library's drive is unmounted). While a
+model is being prepared, its Strata version cannot be removed. Setup keeps
+finish marks of the model files it checked in the version's `marks/`
+folder. The model's prepared folder also holds Strata's install folder,
 the scan's and setup's output (`strata-scan.json`, `strata-setup.jsonl`)
 and `strata-prepare.log`, with their diagnostics. Loading reads the experts from disk and can
 take minutes. The profile's runtime directory holds the server log and

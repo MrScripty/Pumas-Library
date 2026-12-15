@@ -141,9 +141,12 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   have no launch option of their own: Strata takes them as
   `--gguf-file ROLE=PATH`. A Strata model needs no declaration when its
   package holds its shards. The vision projector and the draft layer are
-  used only when declared (`mmproj`, `mtp`), even in the package, because
-  Strata would otherwise fetch them; a declaration also names files kept
-  elsewhere, such as a vision projector another library model holds.
+  used only when declared (`mmproj`, `mtp`): a file the scan finds for them
+  in the package is not passed on, because Strata would otherwise fetch them
+  when they are missing; a declaration also names files kept elsewhere, such
+  as a vision projector another library model holds. Builds other than
+  Qwen4's split GGUF builds name their model file `model` in the scan; it
+  is their first shard, and setup finds it in the folder.
 
 ### Serving
 
@@ -163,17 +166,23 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
      else the model's package. A folder with nothing Strata can start is
      refused with what the scan reported.
   2. Control's setup, `python/bin/python3 setup.py --setup --family F
-     --model M --gguf-dir D --gguf-file ROLE=PATH ... [--context N]
-     --data-dir <folder> --yes --no-start --output jsonl`, prepares the files
+     --model M --gguf-dir D --gguf-file ROLE=PATH ... [--gpu N | --gpus N,M]
+     [--context N] --data-dir <folder> --yes --no-start --output jsonl`,
+     prepares the files
      the engine reads (for a Qwen4 GGUF build, a model view and an expert
      table) and writes a run configuration. Pumas runs it as Strata's own app
      runner does, and as `strata install` hands over to it: with Control's
      private Python, in the version's folder, in Control mode
      (`STRATA_CONTROL_INSTALL=1`, `STRATA_NEED_ENGINE=1`), with its install
-     folder (`STRATA_INSTALL_DIR`) inside the model's prepared folder. So
-     preparation writes nothing into the version's folder. (`strata install`
-     cannot be given that folder: it reads the same variable as where to find
-     setup.py.) Pumas keeps its own copy of the run configuration, which the
+     folder (`STRATA_INSTALL_DIR`) inside the model's prepared folder. So the
+     run configuration, setup's logs and the prepared files stay in the
+     model's folder. Setup keeps one thing in the version's folder: finish
+     marks of the model files it checked (`marks/`, by path, size and
+     modification time), which it never writes beside a user's own files.
+     They go with the version. (`strata install` cannot be given that
+     folder: it reads the same variable as where to find setup.py.) Only the
+     roles setup reads by name (Strata's slots) are passed as `--gguf-file`.
+     Pumas keeps its own copy of the run configuration, which the
      server may rewrite. Setup's output is read a line at a time, however
      long it grows. A refusal quotes the last line of
      the preparation's log. A declared `shard1` must be the file the scan
@@ -187,11 +196,17 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   3. `strata serve --config <run config> --ready-file <file> --offline
      --host 127.0.0.1 --port P` runs the API server and engine in the
      foreground as the profile's managed process.
-- **One GPU for every step.** The GPU is the one the serve request names,
-  else the profile's own device when the profile pins one. The scan, setup
-  and the server all see only that card (`CUDA_VISIBLE_DEVICES`, numbered in
-  PCI bus order as Pumas's GPU readings are), so setup plans memory for the
-  card that serves.
+- **One GPU, told to setup.** The GPU is the one the serve request names,
+  else the profile's own device when the profile pins one, as nvidia-smi
+  numbers it (PCI bus order, as Pumas's GPU readings are). Setup is told it
+  with `--gpu N` (`--gpus N,M` for several), as Strata's own runner tells
+  it: setup counts the cards with nvidia-smi, which ignores
+  `CUDA_VISIBLE_DEVICES`, and otherwise plans for the card with the most
+  memory. The server runs its engine on the card the run configuration
+  names, so Pumas refuses a plan that names another card than the one asked
+  for. A device Strata cannot name by number (a UUID) is refused with the
+  reason. The server's own environment names the card too, for Pumas's
+  memory check of the launch.
 - **Strata's state is Pumas's, and each model's is its own.** Strata runs as
   an embedded host, as its desktop app does, under
   `launcher-data/cache/strata/`. Each model is prepared in its own folder
@@ -212,19 +227,30 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   there at its size, without the scan and setup re-reading the whole model.
   A changed plan runs setup again in place, which keeps what it can. Changed
   model files empty the folder first: setup keeps a build's prepared files
-  while they exist without checking the model files they came from. A folder whose model is gone is removed at the next Strata
-  launch. Two profiles serving one model on one GPU share its folder: when
+  while they exist without checking the model files they came from. So does
+  a prepared file that is missing or has another size: setup judges a pack
+  finished by its marker files, not by every file, so it would keep a
+  damaged one. The plan's version is the version's folder and its install
+  record, so reinstalling one tag with other engine packages prepares
+  again. A folder whose model is gone from the library is removed at the
+  next Strata serve; while the library's database is not there (an
+  unmounted drive), nothing is removed, and a folder of a model in another
+  library is kept. Two profiles serving one model on one GPU share its folder: when
   the model's files or the version change, the next launch prepares again
   there, under the files the other server reads, which then needs a
   restart as it would with Strata's own start script.
 - **Preparation runs without the runtime's lease.** Starting a process
   holds the version's lifecycle lease, so that a version cannot be removed
   under it. Preparation can take minutes, so a serve prepares the model
-  first, without the lease; preparation writes only in the model's own
-  folder, never the version's. The launch under the lease checks the version
-  again and only reuses the preparation: one that is missing or out of date
-  (a version changed meanwhile, or another serve preparing it) is refused
-  with the reason, never prepared under the lease. A Strata launch therefore
+  first, without the lease. Under the lease it only puts a record of the
+  preparation in the version's folder: a PID file of Pumas's own process,
+  which the version manager counts as a process running from that version,
+  so it refuses to remove the version, with the reason, until the
+  preparation and every Strata step of it have ended. The launch under the
+  lease checks the version again and only reuses the preparation: one that
+  is missing or out of date (a version changed meanwhile) is refused with
+  the reason, never prepared under the lease. While another serve holds the
+  model's lock, the launch waits for it. A Strata launch therefore
   goes through a serve, which prepares first. A profile that
   still runs a process is refused before preparing. One lock per model
   folder keeps two launches of one model from preparing it at once, and is

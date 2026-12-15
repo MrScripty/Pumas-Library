@@ -331,10 +331,12 @@ impl PumasApi {
     /// and the launch reuses what they prepared. `device_id` is the GPU the
     /// serve request names; without one, the profile's own device is used,
     /// as the launch does. `context_size` is the context the request asks
-    /// for, which setup plans memory for.
+    /// for, which setup plans memory for. `record` keeps the version from
+    /// being removed meanwhile: take it under the lifecycle lease.
     pub async fn prepare_strata_model(
         &self,
         version_dir: &Path,
+        record: std::sync::Arc<crate::strata_distribution::PreparationRecord>,
         profile_id: RuntimeProfileId,
         model_id: &str,
         device_id: Option<&str>,
@@ -364,7 +366,7 @@ impl PumasApi {
             source,
             &home,
             plan,
-            crate::strata_distribution::Preparation::Prepare,
+            crate::strata_distribution::Preparation::Prepare(record),
         )
         .await
         .map(|_| ())

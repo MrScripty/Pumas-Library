@@ -228,7 +228,12 @@ fn install_in(
             )))
         }
     }
-    for required in [strata::LAUNCHER, strata::CONTROL_ENTRY] {
+    // Every file an installed version needs, except the install record,
+    // which Pumas writes.
+    for required in strata::REQUIRED_FILES
+        .into_iter()
+        .filter(|file| *file != strata::RECORD)
+    {
         let path = stage.join(required);
         let regular = std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file());
         if !regular {

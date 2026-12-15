@@ -105,26 +105,42 @@ async fn serve_strata_model(
     };
     // The model is prepared first, without the lifecycle lease: the scan and
     // setup can take minutes, and other launches and version changes must
-    // not wait on them. The launch below checks the version again under the
-    // lease and reuses the preparation.
-    let (_, version_dir) =
-        match super::resolve_profile_runtime_version(state, &manager, profile, None).await? {
-            Ok(version) => version,
-            Err(reason) => {
-                return non_critical_failure_response(state, missing_runtime(reason)).await;
+    // not wait on them. Under the lease, only the version is resolved and a
+    // record of the preparation is put in its folder, which keeps it from
+    // being removed while Strata runs from it. The launch below checks the
+    // version again under the lease and reuses the preparation.
+    let (version_dir, record) = {
+        let _lease = manager.lifecycle_lease().await;
+        let (_, version_dir) =
+            match super::resolve_profile_runtime_version(state, &manager, profile, None).await? {
+                Ok(version) => version,
+                Err(reason) => {
+                    return non_critical_failure_response(state, missing_runtime(reason)).await;
+                }
+            };
+        match pumas_library::strata_distribution::PreparationRecord::hold(&version_dir) {
+            Ok(record) => (version_dir, std::sync::Arc::new(record)),
+            Err(error) => {
+                return non_critical_failure_response(
+                    state,
+                    refusal(ModelServeErrorCode::ProviderLoadFailed, error.to_string()),
+                )
+                .await;
             }
-        };
-    if let Err(error) = state
+        }
+    };
+    let prepared = state
         .api
         .prepare_strata_model(
             &version_dir,
+            record,
             profile.clone(),
             &request.model_id,
             request.config.device_id.as_deref(),
             request.config.context_size,
         )
-        .await
-    {
+        .await;
+    if let Err(error) = prepared {
         return non_critical_failure_response(
             state,
             refusal(ModelServeErrorCode::ProviderLoadFailed, error.to_string()),

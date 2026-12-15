@@ -898,7 +898,17 @@ impl HuggingFaceClient {
         // the keychain refused, the saved token is resolved again, so one
         // unlocked since is used (and a legacy file migrated) this session.
         self.resolve_again_if_refused().await?;
-        let provenance = self.auth_provenance.read().await.clone();
+        // The token checked and its provenance are read together (token
+        // first, as every writer locks them), so the status never pairs one
+        // token's source with another's check.
+        let (provenance, header) = {
+            let token = self.auth_token.read().await;
+            let provenance = self.auth_provenance.read().await.clone();
+            let header = token
+                .as_ref()
+                .map(|token| zeroize::Zeroizing::new(format!("Bearer {}", token.expose())));
+            (provenance, header)
+        };
         let token_store = match provenance.token_store.clone() {
             Some(status) => status,
             None => {
@@ -923,10 +933,10 @@ impl HuggingFaceClient {
             legacy_token_file: provenance.legacy_token_file.clone(),
             pumas_token_saved: provenance.pumas_token_saved(),
         };
-        let Some(header) = self.auth_header_value().await else {
+        let Some(header) = header else {
             return Ok(unauthenticated);
         };
-        let Ok(mut header) = reqwest::header::HeaderValue::from_str(&header) else {
+        let Ok(mut header) = reqwest::header::HeaderValue::from_str(header.as_str()) else {
             return Ok(unauthenticated);
         };
         header.set_sensitive(true);

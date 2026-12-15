@@ -38,7 +38,10 @@ has its own service name, `pumas-library.<kind>`:
 
 S3 keeps its existing service name and entry format, so credentials saved by
 earlier versions load unchanged. Secret values are held in a `Secret` type
-that formats as `<redacted>` and zeroes its memory on drop. `keyring` is a
+that formats as `<redacted>` and zeroes its memory on drop. That covers the
+stored and in-memory token; transient copies made to send it (request
+headers handed to the HTTP client, which keeps its own copy, and the S3
+entry's JSON) are not wiped. `keyring` is a
 normal dependency of `pumas-core`, no longer gated on `s3`.
 
 **No plain-text fallback.** Without a usable keychain, saving is refused with

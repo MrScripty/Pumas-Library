@@ -441,14 +441,15 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Why the legacy file could not be deleted, for the notice.
 fn removal_failure(path: &Path, error: &std::io::Error) -> String {
+    // First: the advice for a link (delete both) would delete the login.
+    if error.to_string() == CLI_LOGIN_SHARED {
+        return "the Hugging Face CLI login is a link to this file, so deleting it would delete that login; Pumas no longer needs this file once the CLI login holds its own copy".into();
+    }
     match std::fs::read_link(path) {
         Ok(target) => format!(
             "it is a link to {}, which holds the token in plain text; delete both",
             target.display()
         ),
-        Err(_) if error.to_string() == CLI_LOGIN_SHARED => {
-            "the Hugging Face CLI login is a link to this file, so deleting it would delete that login; Pumas no longer needs this file once the CLI login holds its own copy".into()
-        }
         Err(_) if error.kind() == std::io::ErrorKind::Unsupported => {
             "another hard link to this file still holds the token in plain text; delete every link to it".into()
         }
@@ -991,7 +992,12 @@ mod tests {
         let resolved = resolve(&f.credentials);
 
         assert_eq!(token(&resolved), Some("hf_legacy"));
-        assert!(resolved.provenance.legacy_token_file.is_some());
+        let reason = resolved.provenance.legacy_token_file.unwrap().reason;
+        assert!(
+            reason.contains("CLI login is a link to this file"),
+            "{reason}"
+        );
+        assert!(!reason.contains("delete both"), "{reason}");
         assert_eq!(std::fs::read_to_string(&cli).unwrap(), "hf_legacy");
     }
 

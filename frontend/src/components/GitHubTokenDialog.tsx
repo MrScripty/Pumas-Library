@@ -33,7 +33,7 @@ function sourceSummary(status: GitHubTokenStatusResponse): string {
   }
   if (status.token_source === 'pumas_keychain') return 'Using the token saved in the OS keychain.';
   if (status.saved_token) {
-    return 'A token may be saved in the OS keychain but could not be read, so requests are anonymous for now.';
+    return 'A token may be saved in the OS keychain but cannot be used now, so requests are anonymous.';
   }
   return 'No token. GitHub release listings use the anonymous rate limit.';
 }

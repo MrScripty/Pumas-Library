@@ -258,12 +258,13 @@ impl AuthHandles {
 
     async fn clear(self) -> Result<()> {
         let _changes = self.changes.lock().await;
-        // What was in use before the change. No generation bump here: a
-        // failed change must not discard a resolution in flight (the startup
-        // one); a successful one replaces it.
-        let previous = self.provenance.read().await.clone();
+        // No generation bump before the change: a failed change must not
+        // discard a resolution in flight (the startup one); a successful one
+        // replaces it.
         let credentials = self.credentials.clone();
         let cleared = crate::secret_store::off_runtime(move || auth::clear(&credentials)).await?;
+        // What is in use now, after any resolution that landed meanwhile.
+        let previous = self.provenance.read().await.clone();
         let remaining = match cleared {
             Ok(remaining) => remaining,
             Err(failure) => {

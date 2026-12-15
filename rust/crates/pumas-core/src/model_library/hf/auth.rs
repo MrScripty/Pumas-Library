@@ -311,9 +311,12 @@ fn read_token_file(path: &Path) -> std::io::Result<Option<Secret>> {
 /// A symbolic link (or a file with other hard links) is refused: unlinking
 /// it would leave the token in plain text elsewhere while reporting it as
 /// moved.
-fn remove_legacy_file(path: &Path) -> std::io::Result<()> {
+fn remove_legacy_file(path: &Path, cli_file: Option<&Path>) -> std::io::Result<()> {
+    // The other name being the Hugging Face CLI login is fine: that is not a
+    // Pumas copy, and Pumas never deletes it.
+    let is_cli_login = cli_file.is_some_and(|cli| same_file(path, cli));
     #[cfg(unix)]
-    {
+    if !is_cli_login {
         use std::os::unix::fs::MetadataExt;
         if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.nlink() > 1) {
             return Err(std::io::Error::new(
@@ -323,7 +326,8 @@ fn remove_legacy_file(path: &Path) -> std::io::Result<()> {
         }
     }
     // A link whose target is gone holds no token: it is removed like a file.
-    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+    if !is_cli_login
+        && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
         && std::fs::metadata(path).is_ok()
     {
         return Err(std::io::Error::new(
@@ -346,6 +350,25 @@ fn remove_legacy_file(path: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether both paths name the same file (following links).
+fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
 }
 
 /// Why the legacy file could not be deleted, for the notice.
@@ -400,7 +423,7 @@ fn pumas_token(
         Ok(Some(saved)) if saved.expose() == legacy.expose() => {
             // Migrated before; the file outlived it (an interrupted run or a
             // failed delete). Finish the migration.
-            let notice = remove_legacy_file(path).err().map(|error| {
+            let notice = remove_legacy_file(path, c.hf_cli_file.as_deref()).err().map(|error| {
                 legacy_notice(
                     path,
                     format!(
@@ -485,7 +508,7 @@ fn migrate(
             );
         }
     }
-    match remove_legacy_file(path) {
+    match remove_legacy_file(path, c.hf_cli_file.as_deref()) {
         Ok(()) => {
             info!("Moved the Hugging Face token from a plain-text file into the OS keychain");
             (Some((legacy, HfTokenSource::PumasKeychain)), None)
@@ -637,7 +660,7 @@ pub(crate) fn save(
         .store(KIND, ACCOUNT, token)
         .map_err(|refusal| HfTokenChangeError::Keychain(refusal.into_reason()))?;
     Ok(c.legacy_file.as_deref().and_then(|path| {
-        remove_legacy_file(path).err().map(|error| {
+        remove_legacy_file(path, c.hf_cli_file.as_deref()).err().map(|error| {
             legacy_notice(
                 path,
                 format!(
@@ -666,7 +689,7 @@ pub(crate) fn clear(c: &HfCredentials) -> Result<ResolvedHfToken, ClearFailure> 
     let _changes = changes(c);
     if let Some(path) = c.legacy_file.as_deref() {
         remove_legacy_staging(path);
-        remove_legacy_file(path).map_err(|error| ClearFailure {
+        remove_legacy_file(path, c.hf_cli_file.as_deref()).map_err(|error| ClearFailure {
             error: HfTokenChangeError::LegacyFile(format!(
                 "the plain-text token file of an earlier Pumas could not be deleted ({}); delete {}",
                 removal_failure(path, &error),
@@ -830,6 +853,27 @@ mod tests {
         );
         assert!(f.legacy.exists());
         assert!(f.memory.get(KIND, ACCOUNT).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_legacy_link_to_the_cli_login_is_removed_and_the_login_kept() {
+        let f = fixture();
+        let cli = f.credentials.hf_cli_file.clone().unwrap();
+        std::fs::create_dir_all(cli.parent().unwrap()).unwrap();
+        std::fs::write(&cli, "hf_cli").unwrap();
+        std::os::unix::fs::symlink(&cli, &f.legacy).unwrap();
+
+        let resolved = resolve(&f.credentials);
+
+        assert_eq!(token(&resolved), Some("hf_cli"));
+        assert_eq!(
+            resolved.provenance.source,
+            Some(HfTokenSource::PumasKeychain)
+        );
+        assert!(resolved.provenance.legacy_token_file.is_none());
+        assert!(std::fs::symlink_metadata(&f.legacy).is_err());
+        assert_eq!(std::fs::read_to_string(&cli).unwrap(), "hf_cli");
     }
 
     #[cfg(unix)]

@@ -37,7 +37,12 @@ with tempfile.TemporaryDirectory(prefix="pumas-release-smoke-") as temporary:
         "PUMAS_REGISTRY_DB_PATH": str(root / "registry.db"),
         "APPDATA": str(root / "config"),
     }
-    for name in ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "PUMAS_GITHUB_TOKEN"):
+    for name in (
+        "HF_TOKEN",
+        "HUGGING_FACE_HUB_TOKEN",
+        "HUGGINGFACE_HUB_TOKEN",
+        "PUMAS_GITHUB_TOKEN",
+    ):
         environment.pop(name, None)
     if sys.platform.startswith("linux"):
         environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-release-smoke-bus"

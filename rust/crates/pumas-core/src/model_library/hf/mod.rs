@@ -230,6 +230,8 @@ impl AuthHandles {
 
     async fn set(self, token: crate::secret_store::Secret) -> Result<()> {
         let _changes = self.changes.lock().await;
+        // A resolution in flight never lands over a change in progress.
+        self.generation.fetch_add(1, Ordering::SeqCst);
         let credentials = self.credentials.clone();
         let stored = token.clone();
         let legacy_token_file =
@@ -252,9 +254,12 @@ impl AuthHandles {
 
     async fn clear(self) -> Result<()> {
         let _changes = self.changes.lock().await;
+        // What was in use before, and no resolution in flight lands over the
+        // change in progress.
+        let previous = self.provenance.read().await.clone();
+        self.generation.fetch_add(1, Ordering::SeqCst);
         let credentials = self.credentials.clone();
         let cleared = crate::secret_store::off_runtime(move || auth::clear(&credentials)).await?;
-        let previous = self.provenance.read().await.clone();
         let remaining = match cleared {
             Ok(remaining) => remaining,
             Err(failure) => {
@@ -271,10 +276,7 @@ impl AuthHandles {
                         // The keychain refused, so an entry may remain: the
                         // status says so (keeping sign-out on offer) and
                         // resolves again.
-                        let reason = match &failure.error {
-                            auth::HfTokenChangeError::Keychain(reason)
-                            | auth::HfTokenChangeError::LegacyFile(reason) => reason.clone(),
-                        };
+                        let reason = "the OS keychain did not complete the last sign-out, so a token saved there may remain".to_string();
                         self.replace(
                             without_file.token,
                             auth::HfTokenProvenance {

@@ -2000,6 +2000,7 @@ pub struct LaunchResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     use pumas_library::sha256::Sha256Digest;
     use tempfile::TempDir;
 

@@ -108,8 +108,8 @@ Affected boundaries:
 | Area | Paths |
 | --- | --- |
 | `pumas-core` | `providers/` (`ProviderBehavior`, `ProviderRegistry`, the provider-named enums); `models/runtime_profile.rs` (`RuntimeProviderId`, `RuntimeProviderMode`); `config.rs` (`AppId`); `plugins/` (`PluginConfig`, `PluginLoader`); `model_library/volumes/` (the payload path resolver and the move's holder check); `serving/` (placement, run options); `runtime_profiles/` (launch specs, launch strategy, the platform table in `process_owner.rs`); `runtime_profiles.rs` (`RuntimeProviderAdapter`, `RuntimeProviderAdapters`); `models/inference_defaults.rs`; the `*_distribution.rs` modules; `platform/` (`nvidia_driver` device attributes, WSL, NUMA, `cpuFeatures`, the host-library lookup); `system/gpu.rs`; `onnx_runtime/`; the public Rust API in `lib.rs` |
-| `pumas-app-manager` | `version_manager/installer.rs` (`NativeRuntime`) and `installer/*`; `version_manager/torch_preview.rs`, `torch_verified.rs` and `torch_alternatives.rs` (Torch qualification and evidence, the PCI scan and `nvidia-smi` move) |
-| `pumas-rpc` | `handlers/serving*.rs`, `openai_gateway*.rs`, `handlers/model_operations*`; `onnx_host.rs` and `--onnx-host`; `handlers/plugins.rs` (`check_plugin_health`, `call_plugin_endpoint`); the provider-named JSON-RPC methods (`ollama_*`, `torch_*`, `launch_*`, `stop_*`, `is_*_running`); the `inference-plugins` feature; an additive gateway namespace `/v1/providers/<plugin>/<profile>/...`; the desktop contract export; `contract.rs` and `contract/torch_runtime.rs` (the Torch `qualification` and `evidence` fields) |
+| `pumas-app-manager` | `version_manager/installer.rs` (`NativeRuntime`) and `installer/*`; `api_proxy.rs` (`PluginApiProxy`, which takes the worker address from the process owner or the default profile instead of `defaultPort`); `version_manager/torch_preview.rs`, `torch_verified.rs` and `torch_alternatives.rs` (Torch qualification and evidence, the PCI scan and `nvidia-smi` move) |
+| `pumas-rpc` | `handlers/serving*.rs`, `openai_gateway*.rs`, `handlers/model_operations*`; `onnx_host.rs` and `--onnx-host`; `handlers/plugins.rs` (`check_plugin_health`, `call_plugin_endpoint`, `get_plugin`, `get_plugins`); the provider-named JSON-RPC methods (`ollama_*`, `torch_*`, `launch_*`, `stop_*`, `is_*_running`); the `inference-plugins` feature; an additive gateway namespace `/v1/providers/<plugin>/<profile>/...`; the desktop contract export; `contract.rs` and `contract/torch_runtime.rs` (the Torch `qualification` and `evidence` fields) |
 | Other | `torch-server/`; `launcher-data/plugins/*.json` and its README; the frontend provider descriptors and the calm engine view; `VersionListItemInfo.tsx`, `TorchInstallPreview.tsx` and `types/torch-install.ts` (the Torch labels) |
 | Contracts | [torch-provider-protocol.md](../contracts/torch-provider-protocol.md) (generalized); [generation-lifetime.md](../contracts/generation-lifetime.md); [model-operations-v1.md](../contracts/model-operations-v1.md) (public shape unchanged) |
 
@@ -639,7 +639,8 @@ Field rules:
   - Registry order is the embedding order in `pumas-rpc`, which matches
     today's `ProviderRegistry::builtin()` (Ollama, llama.cpp, ONNX Runtime,
     Torch, trellis.cpp, then Basalt), so `get_runtime_providers` keeps its
-    order. `sidebarPriority` orders only the sidebar.
+    order. `sidebarPriority` orders only the sidebar and `get_plugins`,
+    which keeps today's filter (`enabledByDefault`) and order.
   - The runtime decoder applies the same checks. A defect that slips through
     disables only that plugin, with its reason, and never yields a partial
     plugin or fails startup.
@@ -705,7 +706,10 @@ gateway, which ADR 0002 warned against.
   the registry and the process owner, not `defaultPort`.
   `call_plugin_endpoint` keeps its endpoint names and request templates
   (`stats`, `loadModel`, `unloadModel`, `listModels`) from `legacy.api`
-  (section 12).
+  (section 12). With no Pumas-owned worker, it uses the address of the
+  plugin's default profile when that profile saves one (Ollama's
+  `127.0.0.1:11434`, as today); otherwise it refuses, with the reason that
+  no worker is running and no address is saved.
 
 **Transport is a manifest field** (`worker.transport`). The protocol messages
 do not change with it.
@@ -1110,8 +1114,9 @@ handler implements one per provider.
 | `RuntimeProviderMode` (closed enum) | `PluginModeId`: a validated string, declared per plugin. Existing values are kept. |
 | `AppId` (closed enum), `NativeRuntime` | The manifest `id`, the `storage` names and each release source's `installer` strategy. `acquisitionConsumer` keeps today's persisted names (`runtime.llama.cpp`, `runtime.onnx-runtime`, and so on) verbatim. |
 | `ProviderBinaryLaunchTarget` | The `worker.launch` template, or a mode's own `launch` |
+| `openai_endpoints` | `adapter.endpoints`, one key per `OpenAiGatewayEndpoint` value except `Models`, which is implied by any other. Tier 2 plugins declare them too: Torch its images endpoint, ONNX Runtime `embedding` and `rerank`. |
 | `serving_tasks`, `supports_launch_on_serve`, `supports_model_catalog`, `supports_default_profile_fallback`, `managed_runtime_base_port`, the two managed-runtime messages | `adapter.tasks`, `modes[].launchOnServe`, `access.modelCatalog`, `access.defaultProfileFallback`, `worker.basePort` (until phase 3), `worker.messages` |
-| `ProviderLaunchKind::InProcessRuntime`, `ProviderInProcessRuntimeTarget` | Deleted. No provider declares them. |
+| `ProviderLaunchKind::InProcessRuntime`, `ProviderInProcessRuntimeTarget` | No provider declares them. The internal matches on them are deleted in phase 1; the public types stay deprecated until phase 5 (section 12). |
 | `ProviderServingAdapterKind` | `AdapterTier { OpenAiCompatible, PumasProtocol, Custom(id) }` |
 | `ProviderServingPlacementPolicy` | `placement.controls`, the declared `ServingRequestControl` set per mode through each control's `modes`. `memory_fraction` and `tensor_parallel` are added to `ServingRequestControl`, and to `ModelServingConfig` as optional fields; `tensor_split` already exists (llama.cpp dedicated mode). A planner, where one exists, is Tier 3 code (section 4). |
 | `ProviderUnloadBehavior` | `UnloadBehavior { StopProcess, ProtocolUnload, RouterUnload, HttpRequest }`. `HttpRequest` uses `worker.unloadRequest` (method, path, and a JSON body with the same closed variables), which replaces the `api.*` unload templates for the serving path; `call_plugin_endpoint` keeps reading `legacy.api` (section 12). |
@@ -1438,8 +1443,9 @@ runtime adds no library code unless it needs a code rule.
 - **Public API.** The `/v1` routes, `model-operations-v1` and the runtime
   profile schema do not change shape. New plugins only add enum values,
   optional fields and descriptors, which is additive under contract v1.
-- **`get_plugins` legacy fields.** Every field `get_plugins` returns today
-  keeps its value. Identity and `presentation` fields come from the
+- **`get_plugins` legacy fields.** Every field `get_plugins` and
+  `get_plugin` return today keeps its value, and `get_plugins` keeps its
+  filter and order. Identity and `presentation` fields come from the
   manifest; the rest (`panelLayout`, `capabilities`, `connection` with
   `defaultPort`, `versionFilter`, `modelCompatibility`, `pythonConfig`,
   `api`, `githubRepo`, `installationType`) are projected from `legacy`, and
@@ -1467,6 +1473,18 @@ runtime adds no library code unless it needs a code rule.
   are public types, so replacing them breaks those consumers.
   - The enums stay for one release as deprecated aliases, with conversions to
     `PluginId` and `PluginModeId`.
+  - The other public provider items `pumas-core` re-exports today are kept
+    the same way, deprecated for one announced release:
+    `ProviderLaunchKind` (with `InProcessRuntime`),
+    `ProviderInProcessRuntimeTarget`, `ProviderBinaryLaunchTarget`,
+    `ProviderManagedLaunchTarget`, `ProviderManagedLaunchStrategy`,
+    `ProviderServingAdapterKind`, `ProviderServingPlacementPolicy`,
+    `ProviderUnloadBehavior`, and the `builtin()` and per-provider
+    constructors of `ProviderRegistry`, `RuntimeProviderAdapters`,
+    `ProviderBehavior` and `RuntimeProviderCapabilities`. The constructors
+    become projections of the registry `pumas-rpc` embeds. Phase 1 deletes
+    no public type: it removes only the unused in-process code paths, and
+    the types go in phase 5.
   - The release notes announce the migration.
   - The ONNX embedding API that Eidetic uses stays in `pumas-core`, because
     it is the client side of the host protocol. Only the host program leaves
@@ -1740,11 +1758,11 @@ phase changes the public `/v1` shape.
 | Phase | Work | Exit criteria |
 | --- | --- | --- |
 | 0 | This ADR accepted, open questions answered | Status Accepted |
-| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry, `call_plugin_endpoint` with its templates from `legacy.api`; the launcher-root JSON is no longer read for behavior. Today's `get_plugins`-only fields copied into `legacy`. `CODEOWNERS` for plugin paths. `InProcessRuntime` leftovers deleted. Torch's qualification labels removed from the GUI and its install-preview sentence reworded; its two API fields always sent as `qualified`, deprecated, with a new optional `evidence` field (section 1); Intel Mac builds dropped. The frontend reads labels, modes and icons from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers`, `get_plugins` and the Torch preview and options RPCs return today is unchanged for the six providers (contract fixture), except that ONNX Runtime, llama.cpp and Ollama no longer list Intel Mac builds (including the `darwin-amd64` `platformAssets` entries `get_plugins` returns), the Torch preview and options RPCs send `qualification: "qualified"` for every offered or installed version, never `"unverified"`, and add the optional `evidence` field, and the GUI shows neither Torch label nor the "marked verified" preview sentence (section 1), with `planned` and `out_of_scope` platforms refused at managed launch as today with `planned` reasons reworded as plans, `out_of_scope` reasons kept, and the list of runtimes "qualified there" reworded as "supported there"; new descriptor fields are additive. For all six providers, the builds offered on the platforms Pumas ships, other than Intel Mac builds, and the recommended build are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
+| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry, `call_plugin_endpoint` with its templates from `legacy.api`; the launcher-root JSON is no longer read for behavior. Today's `get_plugins`-only fields copied into `legacy`. `CODEOWNERS` for plugin paths. Internal `InProcessRuntime` matches deleted; the public provider types and constructors kept as deprecated projections (section 12). Torch's qualification labels removed from the GUI and its install-preview sentence reworded; its two API fields always sent as `qualified`, deprecated, with a new optional `evidence` field (section 1); Intel Mac builds dropped. The frontend reads labels, modes and icons from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers`, `get_plugins`, `get_plugin` and the Torch preview and options RPCs return today is unchanged for the six providers (contract fixture), except that ONNX Runtime, llama.cpp and Ollama no longer list Intel Mac builds (including the `darwin-amd64` `platformAssets` entries `get_plugins` returns), the Torch preview and options RPCs send `qualification: "qualified"` for every offered or installed version, never `"unverified"`, and add the optional `evidence` field, and the GUI shows neither Torch label nor the "marked verified" preview sentence (section 1), with `planned` and `out_of_scope` platforms refused at managed launch as today with `planned` reasons reworded as plans, `out_of_scope` reasons kept, and the list of runtimes "qualified there" reworded as "supported there"; new descriptor fields are additive. For all six providers, the builds offered on the platforms Pumas ships, other than Intel Mac builds, and the recommended build are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
 | 2. Pipeline stages | Settings merge, Thinking mapping, reasoning field, usage, error mapping and redaction as declared stages. Basalt's code becomes manifest data; the llama.cpp and Ollama settings fix moves onto the stage. | `serving_basalt.rs` merge code deleted. Saved settings and Thinking Level apply identically on Basalt, llama.cpp and Ollama; a saved setting a plugin cannot apply is skipped and reported, never refused; `/v1` pass-through fields still forwarded (focused tests per stage, plus one live chat per provider when GPU time allows). |
 | 3. Tier 1, installers and access | Prerequisites first: the model path resolver at the plugin boundary, with served models held against moves; the generic venv mode of `python_index`; `memory_fraction` and `tensor_parallel` controls (`tensor_split` exists today); serve `options`; runtime-reported modalities; the host facts, host-library lookup (from #235, or built here if #235 has not merged), per-NUMA-node free memory, variant fields and `github_release` wheel path the vLLM CPU variants need, the per-variant evidence harness (Appendix A); and the `variant_selection` hook that today's selection code moves into (section 1). Then the generic OpenAI-compatible adapter, over `loopback_http` or `private_socket`, with `worker.listen`. `NativeRuntime` matches and `*_distribution.rs` become strategies, `acquisitionConsumer` values unchanged. Migrate Basalt, Strata and Ollama, then llama.cpp's Tier 1 part; migrate sd.cpp to Tier 3 behind the `ServingAdapter` trait. Random ports for managed loopback workers; saved explicit ports become direct access. Provider-named RPCs become deprecated shims. Native passthrough, direct access and external profiles driven by `access`. Add the vLLM manifest (Linux GPU and CPU, including WSL2) and, as an early proof alongside it, the MLX manifest and the MLX-quantized format (Apple Silicon). Then containerized workers. | Once the prerequisites have landed, the vLLM pull request changes only its manifest, icon, runtime doc page, its evidence records and its entries in the per-variant evidence matrix. MLX passes install, protocol and adapter tests on GitHub's Apple Silicon runners, and vLLM's CPU variants serve a small model on GitHub's x86_64 and Arm Linux runners, the x86_64 run without `avx512f` recorded there or reported pending (below), with x86_64 hosts refused while the x86_64 CPU variant stays `planned`; the results are recorded as evidence. No path given to a plugin goes through a symlink (a test serves a model with a placed payload). Passthrough refuses undeclared routes with the declared list. Direct access is off for every profile without a saved explicit port, and never offered for a Pumas-maintained worker. The serving dispatch `match` is gone. Live acceptance of vLLM on CUDA, in a venv and in a container, and the x86_64 CPU run on a host without `avx512f` when no GitHub runner has provided it, stay pending until downloads are allowed, and are reported as pending, not passed. |
 | 4. Pumas provider protocol | Protocol 4 contract; ONNX host as `pumas-onnx-host`; Torch worker as a `worker-torch-v*` `pumas_release` artifact; worker releases on their own tag namespace, with the launcher updater limited to launcher tags; the release workflow publishes worker programs, signs and notarizes the native ones, and signs the Torch worker archive. | `--onnx-host` removed in the release that ships `pumas-onnx-host`; `inference-plugins` no longer enables `pumas-library/onnx-runtime`; the ONNX embedding client API unchanged for library consumers; Torch and ONNX workers listen on no TCP port (socket or pipe on all three platforms, except Torch on Windows while that risk stays open), with custody proven by peer process id; desktop packages contain no `torch-server/`; Torch protocol 3 accepted for the announced overlap; Windows, macOS and Linux smoke of each worker program. |
-| 5. Provider-free shared code | Capability-named enums everywhere; remaining provider-id comparisons replaced by capability queries; trellis.cpp behind the trait; capability-keyed frontend views replace the Torch and Ollama special views. The deprecated Rust aliases and RPC shims (section 12) removed in a release that announces it; the deprecated Torch `qualification` fields stay. | No `RuntimeProviderId` variant or plugin id is named outside manifests, `plugins/<id>/` adapters and their tests (checked by a scanning test). The frontend names no plugin. |
+| 5. Provider-free shared code | Capability-named enums everywhere; remaining provider-id comparisons replaced by capability queries; trellis.cpp behind the trait; capability-keyed frontend views replace the Torch and Ollama special views. The deprecated Rust aliases, provider types and constructors, and RPC shims (section 12) removed in a release that announces it; the deprecated Torch `qualification` fields stay. | No `RuntimeProviderId` variant or plugin id is named outside manifests, `plugins/<id>/` adapters and their tests (checked by a scanning test). The frontend names no plugin. |
 
 ## Success measures
 
@@ -2108,7 +2126,7 @@ result as the plugin's evidence.
   },
   "adapter": {
     "tier": "openai_compatible",
-    "tasks": ["chat", "completion", "embedding", "reranking"],
+    "tasks": ["chat", "completion", "embedding", "reranking", "image_to_text"],
     "endpoints": {"chat": "/v1/chat/completions", "completion": "/v1/completions",
                   "embedding": "/v1/embeddings", "rerank": "/v1/rerank"},
     "modelIdPolicy": "library_model_id",
@@ -2244,7 +2262,7 @@ declared kernel index. Its pull request decides its variants.
 | `privacy.env` | `DO_NOT_TRACK=1` and `HF_HUB_DISABLE_TELEMETRY=1`. `offline.env` is the same as vLLM's. |
 | `nativeApi` | Docs at `https://docs.sglang.ai`. Passthrough for `GET /get_model_info` and `GET /get_server_info`. Direct access is allowed. |
 | `placement.controls` | `context_size` → `--context-length`; `memory_fraction` → `--mem-fraction-static`, from free memory at launch, with a `headroom` the pull request takes from SGLang's default; `tensor_parallel` → `--tp` |
-| Everything else | As for vLLM: readiness, `runtime` admission, `stop_process`, `close_connection`, external profiles |
+| Everything else | As for vLLM: `adapter` tasks (including `image_to_text`, which vision readiness requires for its VLMs), endpoints and modalities, readiness, `runtime` admission, `stop_process`, `close_connection`, external profiles |
 
 ### ONNX host (Tier 2, Pumas-maintained worker program)
 
@@ -2258,7 +2276,7 @@ The ONNX manifest's distinctive choices:
 | `variants` | `cpu` (any OS); `cuda12` and `cuda13` (`arch` `x86_64` with no `os`, so one id covers the Linux and Windows builds and installed `+cuda12` and `+cuda13` tags load unchanged on both; asset matching keeps them off macOS; accelerator `cuda`, requiring `cudaDriverMajor` 12 and 13). None names a `source`: the `variant_selection` part chooses between `ort` or `ort-gpu` and the `gh` fallback (Notes). All are `qualified`, each citing the legacy evidence record (section 1). `cpu` declares no `deviceModes`, so it keeps `auto`, `cpu` and `gpu` (CoreML on macOS; refused at launch elsewhere, as today). The real list carries every build ADR 0009 lists, with its reasons: Windows and the arm64 builds, but no Intel Mac builds (section 1). |
 | `worker` | `program` `pumas`, artifact `pumas-onnx-host` speaking protocol 4. Mode `onnx_serve`, not process-per-model and not launched on serve (`launchOnServe` false, as today). `private_socket`. Args `--socket {socket_path} --runtime-dir {runtime_dir}`, plus `--device-mode {device_mode}` when set. Auth is env `PUMAS_PROVIDER_TOKEN`. Readiness is `/health` returning 200. `runtime` admission, `protocol_unload`, `close_connection`. Privacy env is `ORT_DISABLE_TELEMETRY=1`, with `reviewedThrough` set at review. |
 | `access` | Managed only: no external profiles, no native API, no default-profile fallback; `modelCatalog` true, as today |
-| `adapter` | `pumas_protocol`, `library_model_id`, tasks `embedding` and `reranking`, with `custom` `{"id": "onnx-runtime", "parts": ["variant_selection"]}`; requests stay on Tier 2. Modalities come from the load result, falling back to `embedding` (text to embedding) and `reranker` (text to score). |
+| `adapter` | `pumas_protocol`, `library_model_id`, tasks `embedding` and `reranking`, gateway endpoints `embedding` and `rerank` (so `/v1/models` is implied, as today's `openai_endpoints` lists), with `custom` `{"id": "onnx-runtime", "parts": ["variant_selection"]}`; requests stay on Tier 2. Modalities come from the load result, falling back to `embedding` (text to embedding) and `reranker` (text to score). |
 | `models`, `placement` | `onnx`, `package_directory`; device modes `auto`, `cpu`, `gpu`; no controls |
 
 Notes:

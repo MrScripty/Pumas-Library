@@ -328,7 +328,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   keychain error (for example a cancelled prompt), and on Linux an operation
   the reachable Secret Service fails or refuses, is now refused as "the OS
   keychain could not complete the request" instead of "no OS keychain is
-  available".
+  available", and a platform without keychain support is refused as having
+  no OS keychain.
 - A partial download in the model library now shows the same stopped
   progress bar as a paused download, in place of the "Partial download, 42%"
   warning: the percentage when the total is known, otherwise the bytes on

@@ -47,7 +47,11 @@ the reason and the alternatives: `HF_TOKEN` or the Hugging Face CLI login
 AWS profile, the default credential chain or one-off credentials for S3. The
 wording is the existing S3 refusal ("no OS keychain is available on this host
 (on Linux, a Secret Service such as GNOME Keyring or KWallet must be running)
-…"). Status responses carry `token_store` (`available`, or `unavailable` with
+…"). S3 refusals for other keychain errors are no longer worded as a missing
+keychain: an error from a keychain that is there (on macOS and Windows any
+platform error, on Linux an operation the reachable Secret Service fails) is
+"the OS keychain could not complete the request", and a platform the
+`keyring` crate does not support is "no OS keychain". Status responses carry `token_store` (`available`, or `unavailable` with
 the reason) so the GUI can say why before the user tries.
 
 **Hugging Face token resolution:** the token in the Pumas keychain entry,
@@ -97,7 +101,9 @@ login, and the login is left alone. When the CLI login is itself a link to
 the file (or the same file), the file is the login's data: it is read as the
 CLI login and never copied, deleted or reported for deletion. Before the
 file is deleted it is read again, and a token an earlier Pumas (which takes
-no lock) saved there meanwhile is kept and reported. Pumas never writes
+no lock) saved there meanwhile is kept and reported. On Windows the
+hard-link count is not checked, so a legacy file with another hard link is
+moved and that other name is not reported. Pumas never writes
 the file again: saving a token stores it in the keychain and removes the
 file; signing out removes the file and the keychain entry. Signing out is
 never reported as done while a saved entry may remain: when the keychain

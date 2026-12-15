@@ -141,6 +141,25 @@ fn an_older_driver_takes_the_build_it_can_run_or_says_why_not() {
 }
 
 #[test]
+fn a_package_whose_version_cannot_be_compared_is_skipped_with_the_reason() {
+    let mut feed = feed();
+    for package in &mut feed.shape_engines.packages {
+        package.version = "0.1.80-rc1".into();
+    }
+    let selection = select(&feed, &rtx_5090()).unwrap();
+    let q4 = selection
+        .skipped
+        .iter()
+        .find(|(component, _)| component == "q4_lite engine")
+        .expect("q4_lite skipped");
+    assert!(
+        q4.1.iter()
+            .any(|reason| reason.contains("0.1.80-rc1, which Pumas cannot compare")),
+        "{q4:?}"
+    );
+}
+
+#[test]
 fn hosts_strata_cannot_run_here_are_refused_with_the_reason() {
     let mut host = rtx_5090();
     host.cuda_archs.clear();
@@ -255,17 +274,17 @@ fn setup_output_names_the_run_config_or_why_it_stopped() {
 {"schema_version": 1, "event": "done", "exit_code": 0, "run_config": "/d/configs/qwen.json"}
 "#;
     assert_eq!(
-        setup_outcome(done),
+        setup_outcome(&done[..]),
         Ok(PathBuf::from("/d/configs/qwen.json"))
     );
     let failed = br#"{"schema_version": 1, "event": "error", "message": "the engine could not be installed", "hint": "Run strata update", "exit_code": 1}
 {"schema_version": 1, "event": "done", "exit_code": 1, "run_config": null}
 "#;
     assert_eq!(
-        setup_outcome(failed),
+        setup_outcome(&failed[..]),
         Err("the engine could not be installed. Run strata update".into())
     );
-    assert!(setup_outcome(b"Traceback")
+    assert!(setup_outcome(&b"Traceback"[..])
         .unwrap_err()
         .contains("without reporting"));
 }
@@ -350,24 +369,30 @@ fn a_scan_that_finds_nothing_says_what_strata_reported() {
 
 #[test]
 fn each_model_prepares_in_its_own_folder_with_strata_kept_private() {
-    let home = StrataHome::new("/cache/strata");
-    let a = home.model_data_dir(Path::new("/lib/llm/a"));
-    assert_ne!(a, home.model_data_dir(Path::new("/lib/llm/b")));
-    assert!(a.starts_with("/cache/strata/models"));
-    let environment: BTreeMap<_, _> = home
-        .environment(Path::new("/versions/v0.2.31"))
-        .into_iter()
-        .collect();
+    let root = Path::new("/cache/strata");
+    let version = Path::new("/versions/v0.2.31");
+    let home = StrataHome::new(root);
+    let a = home.model_data_dir(Path::new("/lib/llm/a"), None);
+    assert_ne!(a, home.model_data_dir(Path::new("/lib/llm/b"), None));
+    assert_ne!(
+        a,
+        home.model_data_dir(Path::new("/lib/llm/a"), Some("1")),
+        "each GPU has its own plan"
+    );
+    assert!(a.starts_with(root.join("models")));
+    let environment: BTreeMap<_, _> = home.environment(version).into_iter().collect();
+    // Paths as this platform joins them.
+    let text = |path: PathBuf| path.to_string_lossy().into_owned();
     assert_eq!(environment["STRATA_NO_ACQUIRE"], "1");
     assert_eq!(
         environment["STRATA_COMPONENTS_DIR"],
-        "/versions/v0.2.31/components"
+        text(version.join("components"))
     );
     assert_eq!(
         environment["STRATA_SETTINGS_FILE"],
-        "/cache/strata/settings.json"
+        text(root.join("settings.json"))
     );
-    assert!(environment["XDG_CONFIG_HOME"].starts_with("/cache/strata/"));
+    assert!(Path::new(&environment["XDG_CONFIG_HOME"]).starts_with(root));
     let preparing: BTreeMap<_, _> = home
         .preparation_environment(Path::new("/versions/v0.2.31"))
         .into_iter()
@@ -396,15 +421,17 @@ fn prepared_folders_of_models_that_are_gone_are_removed() {
     let home = StrataHome::new(root.path().join("strata"));
     let kept_package = root.path().join("lib/llm/kept");
     std::fs::create_dir_all(&kept_package).unwrap();
-    let kept = home.model_data_dir(&kept_package);
-    record_model_source(&kept, &kept_package, None).unwrap();
+    let kept = home.model_data_dir(&kept_package, None);
+    record_model_source(&kept, &kept_package, None, None).unwrap();
+    let kept_on_gpu1 = home.model_data_dir(&kept_package, Some("1"));
+    record_model_source(&kept_on_gpu1, &kept_package, Some("1"), None).unwrap();
     let gone_package = root.path().join("lib/llm/gone");
-    let gone = home.model_data_dir(&gone_package);
-    record_model_source(&gone, &gone_package, None).unwrap();
+    let gone = home.model_data_dir(&gone_package, None);
+    record_model_source(&gone, &gone_package, None, None).unwrap();
     let unrecorded = home.root().join("models/unrecorded");
     std::fs::create_dir_all(&unrecorded).unwrap();
     let busy_package = root.path().join("lib/llm/busy");
-    let busy = home.model_data_dir(&busy_package);
+    let busy = home.model_data_dir(&busy_package, None);
     std::fs::create_dir_all(&busy).unwrap();
     let lock = prepare_lock(&busy);
     let _held = lock.try_lock().unwrap();
@@ -413,7 +440,7 @@ fn prepared_folders_of_models_that_are_gone_are_removed() {
     let mut expected = vec![gone.clone(), unrecorded.clone()];
     expected.sort();
     assert_eq!(removed, expected);
-    assert!(kept.is_dir() && busy.is_dir());
+    assert!(kept.is_dir() && kept_on_gpu1.is_dir() && busy.is_dir());
 }
 
 #[test]
@@ -451,8 +478,74 @@ fn a_preparation_is_reused_only_while_its_inputs_are_unchanged() {
         first,
         preparation_inputs(Path::new("/versions/v0.2.32"), None, &folder, &[]).unwrap()
     );
+    std::fs::write(folder.join("metadata.json"), b"{}").unwrap();
+    assert_eq!(first, inputs(None), "the library's own files do not count");
     std::fs::write(folder.join("mmproj-BF16.gguf"), b"pictures").unwrap();
-    assert_ne!(first, inputs(None), "a file added to the folder");
+    assert_ne!(first, inputs(None), "a model file added to the folder");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_name_that_is_not_utf8_does_not_stop_the_input_check() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("q.gguf"), b"one").unwrap();
+    std::fs::write(
+        root.path()
+            .join(std::ffi::OsStr::from_bytes(b"stray-\xff.gguf")),
+        b"two",
+    )
+    .unwrap();
+    assert!(preparation_inputs(Path::new("/v"), None, root.path(), &[]).is_ok());
+}
+
+#[test]
+fn the_launch_runs_on_the_requested_gpu_else_the_profiles_own() {
+    use crate::models::{RuntimeDeviceMode, RuntimeDeviceSettings};
+    let profile = |mode, device_id: Option<&str>| RuntimeDeviceSettings {
+        mode,
+        device_id: device_id.map(str::to_owned),
+        gpu_layers: None,
+        tensor_split: None,
+        cpu_moe_layers: None,
+        fit_target_mib: None,
+        fit_min_context: None,
+        ubatch_size: None,
+    };
+    let pinned = profile(RuntimeDeviceMode::SpecificDevice, Some("1"));
+    assert_eq!(launch_device(&pinned, None), Some("1".into()));
+    assert_eq!(launch_device(&pinned, Some("0")), Some("0".into()));
+    // Auto leaves the GPU to the runtime, as the profile's environment does.
+    let auto = profile(RuntimeDeviceMode::Auto, Some("1"));
+    assert_eq!(launch_device(&auto, None), None);
+    assert!(device_environment(None).is_empty());
+    let shown: BTreeMap<_, _> = device_environment(Some("1")).into_iter().collect();
+    assert_eq!(shown["CUDA_VISIBLE_DEVICES"], "1");
+    assert_eq!(shown["CUDA_DEVICE_ORDER"], "PCI_BUS_ID");
+}
+
+#[test]
+fn a_preparation_is_reused_only_while_its_prepared_files_are_there() {
+    let root = tempfile::tempdir().unwrap();
+    let data = root.path();
+    std::fs::create_dir_all(data.join("packs/q")).unwrap();
+    std::fs::create_dir_all(data.join("conversation-spill")).unwrap();
+    std::fs::write(data.join("packs/q/dense.bin"), b"dense").unwrap();
+    std::fs::write(data.join("conversation-spill/1.bin"), b"spill").unwrap();
+    std::fs::write(data.join(PREPARE_LOG_FILE), b"log").unwrap();
+    let files = prepared_files(data).unwrap();
+    assert_eq!(files, [(Path::new("packs").join("q").join("dense.bin"), 5)]);
+    assert!(prepared_files_intact(data, &files));
+    std::fs::write(data.join("conversation-spill/2.bin"), b"more").unwrap();
+    assert!(
+        prepared_files_intact(data, &files),
+        "the server's own files"
+    );
+    std::fs::write(data.join("packs/q/dense.bin"), b"cut").unwrap();
+    assert!(!prepared_files_intact(data, &files), "a damaged file");
+    std::fs::remove_file(data.join("packs/q/dense.bin")).unwrap();
+    assert!(!prepared_files_intact(data, &files), "a missing file");
+    assert!(!prepared_files_intact(data, &[]), "nothing recorded");
 }
 
 #[test]

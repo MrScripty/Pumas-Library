@@ -118,6 +118,7 @@ async fn serve_strata_model(
         .api
         .prepare_strata_model(
             &version_dir,
+            profile.clone(),
             &request.model_id,
             request.config.device_id.as_deref(),
         )

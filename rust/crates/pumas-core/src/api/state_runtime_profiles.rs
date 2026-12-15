@@ -1245,6 +1245,7 @@ fn prepare_strata_launch<'a>(
             source,
             &home,
             &spec.runtime_dir,
+            &spec.device,
             overrides,
         )
         .await
@@ -1294,6 +1295,7 @@ pub(super) async fn strata_model_source(
             model_id: model_id.to_owned(),
             primary_file: library.get_primary_model_file(model_id),
             components,
+            payload_roots: library.online_volume_payload_roots(),
         },
         home,
     ))

@@ -313,6 +313,8 @@ def serve(root, model_id):
             sampler = Sampler(pid) if pid else None
             if sampler:
                 sampler.start()
+            # The streamed chat's own reads, after the non-streamed chat's.
+            reads_before = tree_rss_and_reads(pid)[1] if pid else 0
             text, reasoning, usage, first, total, chunks = stream_chat(base, status["model_alias"])
             reads_after = tree_rss_and_reads(pid)[1] if pid else 0
             if sampler:
@@ -327,7 +329,7 @@ def serve(root, model_id):
                  decode_tokens_per_second=round(tokens / decode, 2) if decode > 0 else None,
                  peak_vram_mib=sampler.peak_vram if sampler else None,
                  peak_process_rss_bytes=sampler.peak_rss if sampler else None,
-                 chat_read_bytes=reads_after - load_reads,
+                 chat_read_bytes=reads_after - reads_before,
                  answer=text[-1500:], reasoning=reasoning[:1500])
             require(chunks > 1, "a streamed reply in several chunks", chunks)
         finally:

@@ -46,7 +46,8 @@ impl PumasApi {
         let root = library.library_root().to_path_buf();
         let own = model_id.to_owned();
         let checked = components.clone();
-        tokio::task::spawn_blocking(move || checked.resolve(&root, &own))
+        let payload_roots = library.online_volume_payload_roots();
+        tokio::task::spawn_blocking(move || checked.resolve(&root, &own, &payload_roots))
             .await
             .map_err(|error| PumasError::Other(format!("component check failed: {error}")))?
             .map_err(|message| PumasError::InvalidParams { message })?;

@@ -467,8 +467,15 @@ pub fn select(feed: &Feed, host: &HostFacts) -> Result<Selection, String> {
         let fitting: Vec<&EnginePackage> = packages
             .into_iter()
             .filter(|package| {
-                let why = fit_reasons(package, host, &feed.control.version);
-                let fits = why.is_empty() && version_key(&package.version).is_some();
+                let mut why = fit_reasons(package, host, &feed.control.version);
+                if version_key(&package.version).is_none() {
+                    why.push(format!(
+                        "{} has version {}, which Pumas cannot compare with other versions",
+                        package.label(),
+                        package.version
+                    ));
+                }
+                let fits = why.is_empty();
                 reasons.extend(why);
                 fits
             })

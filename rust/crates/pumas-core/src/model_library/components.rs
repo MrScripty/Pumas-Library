@@ -283,11 +283,14 @@ impl ModelComponents {
 
     /// Find every slot's file under the library root. `own_model_id` is the
     /// declaring model. A file must be a regular file inside its package after
-    /// symlinks are resolved.
+    /// symlinks are resolved, or a payload the library placed on one of its
+    /// volumes that is online, whose payload folders are `payload_roots`
+    /// (`ModelLibrary::online_volume_payload_roots`).
     pub fn resolve(
         &self,
         library_root: &Path,
         own_model_id: &str,
+        payload_roots: &[PathBuf],
     ) -> Result<Vec<ResolvedComponent>, String> {
         self.validate()?;
         let root = library_root
@@ -310,14 +313,14 @@ impl ModelComponents {
                         slot.slot
                     ));
                 }
-                let file = package_file(&package, &relative_path("file", &slot.file)?).map_err(
-                    |reason| {
-                        format!(
-                            "slot {}: {} {reason} library model {owner}",
-                            slot.slot, slot.file
-                        )
-                    },
-                )?;
+                let file =
+                    package_file(&package, &relative_path("file", &slot.file)?, payload_roots)
+                        .map_err(|reason| {
+                            format!(
+                                "slot {}: {} {reason} library model {owner}",
+                                slot.slot, slot.file
+                            )
+                        })?;
                 let metadata = std::fs::metadata(&file)
                     .map_err(|error| format!("slot {}: {}: {error}", slot.slot, slot.file))?;
                 if !metadata.is_file() {
@@ -375,9 +378,15 @@ impl ModelComponents {
 /// The file at `relative` in the canonical `package`, resolved. A file the
 /// library placed on another volume is a link out of the package by design
 /// (the placed-payload convention of `volumes::placement`), and resolves to
-/// its payload; any other path that leaves the package is refused. The error
-/// completes "<file> ... library model <id>".
-fn package_file(package: &Path, relative: &Path) -> Result<PathBuf, String> {
+/// its payload when that payload is on a library volume that is online
+/// (`payload_roots`) and stays in its own payload folder; any other path
+/// that leaves the package is refused. The error completes
+/// "<file> ... library model <id>".
+fn package_file(
+    package: &Path,
+    relative: &Path,
+    payload_roots: &[PathBuf],
+) -> Result<PathBuf, String> {
     let link = package.join(relative);
     let folder = link
         .parent()
@@ -387,12 +396,27 @@ fn package_file(package: &Path, relative: &Path) -> Result<PathBuf, String> {
         return Err("resolves outside".into());
     }
     if let Some(placed) = super::volumes::placement::placed_payload(&link) {
-        return placed.path().canonicalize().map_err(|_| {
+        let away = || {
             format!(
                 "is on library volume {}, which is not available, in",
                 placed.volume_root.display()
             )
+        };
+        let on_volume = payload_roots.iter().any(|root| {
+            super::volumes::placement::same_path(
+                root,
+                &super::volumes::placement::payloads_root(&placed.volume_root),
+            )
         });
+        if !on_volume {
+            return Err(away());
+        }
+        let payload = placed.payload_dir().canonicalize().map_err(|_| away())?;
+        let file = placed.path().canonicalize().map_err(|_| away())?;
+        if !file.starts_with(&payload) {
+            return Err("resolves outside its library volume payload, from".into());
+        }
+        return Ok(file);
     }
     let file = link
         .canonicalize()
@@ -475,7 +499,7 @@ mod tests {
     #[test]
     fn a_declaration_resolves_its_own_and_referenced_files() {
         let root = library();
-        let resolved = declared().resolve(root.path(), BASE).unwrap();
+        let resolved = declared().resolve(root.path(), BASE, &[]).unwrap();
         let slots: Vec<_> = resolved.iter().map(|c| c.slot.as_str()).collect();
         assert_eq!(slots, ["shard1", "mmproj"]);
         assert!(resolved[1]
@@ -498,15 +522,33 @@ mod tests {
         let link = root.path().join(BASE).join("Q4/model-00001-of-00002.gguf");
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(payload.join("model-00001-of-00002.gguf"), &link).unwrap();
-        let resolved = declared().resolve(root.path(), BASE).unwrap();
+        let online = [crate::model_library::volumes::placement::payloads_root(
+            volume.path(),
+        )];
+        let resolved = declared().resolve(root.path(), BASE, &online).unwrap();
         assert_eq!(resolved[0].bytes, 6);
         assert!(resolved[0]
             .path
             .starts_with(volume.path().canonicalize().unwrap()));
 
+        // The same link into a folder that is no library volume is refused.
+        let refusal = declared().resolve(root.path(), BASE, &[]).unwrap_err();
+        assert!(refusal.contains("is on library volume"), "{refusal}");
+
+        // A payload whose file leads out of its own payload folder is refused.
+        let outside = volume.path().join("outside.gguf");
+        std::fs::write(&outside, b"x").unwrap();
+        std::fs::remove_file(payload.join("model-00001-of-00002.gguf")).unwrap();
+        std::os::unix::fs::symlink(&outside, payload.join("model-00001-of-00002.gguf")).unwrap();
+        let refusal = declared().resolve(root.path(), BASE, &online).unwrap_err();
+        assert!(
+            refusal.contains("outside its library volume payload"),
+            "{refusal}"
+        );
+
         // The volume is away: the reason names it.
         std::fs::remove_dir_all(volume.path().join(".pumas-volume")).unwrap();
-        let refusal = declared().resolve(root.path(), BASE).unwrap_err();
+        let refusal = declared().resolve(root.path(), BASE, &online).unwrap_err();
         assert!(refusal.contains("is on library volume"), "{refusal}");
 
         // Any other link out of the package is refused.
@@ -514,7 +556,7 @@ mod tests {
         std::fs::write(&elsewhere, b"x").unwrap();
         std::fs::remove_file(&link).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
-        let refusal = declared().resolve(root.path(), BASE).unwrap_err();
+        let refusal = declared().resolve(root.path(), BASE, &[]).unwrap_err();
         assert!(
             refusal.contains("resolves outside library model"),
             "{refusal}"
@@ -632,21 +674,21 @@ mod tests {
         let root = library();
         let mut record = declared();
         record.slots[1].model_id = Some("llm/qwen/absent".into());
-        let error = record.resolve(root.path(), BASE).unwrap_err();
+        let error = record.resolve(root.path(), BASE, &[]).unwrap_err();
         assert!(
             error.contains("mmproj") && error.contains("not in the library"),
             "{error}"
         );
         let mut record = declared();
         record.slots[1].file = "missing.gguf".into();
-        let error = record.resolve(root.path(), BASE).unwrap_err();
+        let error = record.resolve(root.path(), BASE, &[]).unwrap_err();
         assert!(
             error.contains("missing from library model llm/qwen/vision-projector"),
             "{error}"
         );
         let mut record = declared();
         record.slots[0].file = "Q4".into();
-        let error = record.resolve(root.path(), BASE).unwrap_err();
+        let error = record.resolve(root.path(), BASE, &[]).unwrap_err();
         assert!(error.contains("not a file"), "{error}");
     }
 
@@ -668,7 +710,7 @@ mod tests {
         for file in ["escape.gguf", "sibling.gguf"] {
             let mut record = declared();
             record.slots[0].file = file.into();
-            let error = record.resolve(root.path(), BASE).unwrap_err();
+            let error = record.resolve(root.path(), BASE, &[]).unwrap_err();
             assert!(error.contains("outside library model"), "{file}: {error}");
         }
     }

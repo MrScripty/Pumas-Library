@@ -18,9 +18,15 @@ pub const PREPARE_LOG_FILE: &str = "strata-prepare.log";
 /// The scan's and setup's output, kept beside the prepared files.
 pub const SCAN_OUTPUT_FILE: &str = "strata-scan.json";
 pub const SETUP_OUTPUT_FILE: &str = "strata-setup.jsonl";
+/// Pumas's copy of the run configuration setup wrote for a model. Setup
+/// writes it into the version's own folder under a name of the build, which
+/// another model of that build (or the same model on another GPU) would
+/// overwrite.
+pub const PREPARED_CONFIG_FILE: &str = "strata-run-config.json";
+/// What the server writes into a model's prepared folder while it runs, not
+/// part of what setup prepared.
+const SERVER_WRITTEN_DIRS: [&str; 1] = ["conversation-spill"];
 
-/// The bound on what `strata scan` and setup print to their output.
-pub(super) const MAX_TOOL_OUTPUT_BYTES: u64 = 8 * 1024 * 1024;
 /// The bound on a run configuration setup writes.
 pub(super) const MAX_RUN_CONFIG_BYTES: u64 = 1024 * 1024;
 
@@ -42,12 +48,17 @@ impl StrataHome {
         &self.root
     }
 
-    /// The folder Strata prepares one model's files in. Each model has its
-    /// own: Strata names prepared files after the build, so two models of
-    /// the same build would otherwise overwrite each other's.
-    pub fn model_data_dir(&self, package: &Path) -> PathBuf {
-        let digest =
-            crate::sha256::Sha256Digest::of(package.to_string_lossy().as_bytes()).to_string();
+    /// The folder Strata prepares one model's files in for one GPU. Each
+    /// has its own: Strata names prepared files after the build, so two
+    /// models of the same build would otherwise overwrite each other's, and
+    /// setup plans memory for the card the server will use.
+    pub fn model_data_dir(&self, package: &Path, device: Option<&str>) -> PathBuf {
+        let mut identity = package.as_os_str().as_encoded_bytes().to_vec();
+        if let Some(device) = device {
+            identity.push(0);
+            identity.extend_from_slice(device.as_bytes());
+        }
+        let digest = crate::sha256::Sha256Digest::of(&identity).to_string();
         self.root.join("models").join(&digest[..32])
     }
 
@@ -115,6 +126,36 @@ impl StrataHome {
 /// The proxy of Strata's setup: a host that never resolves, so setup has no
 /// network.
 pub const OFFLINE_PROXY: &str = "http://strata-offline.invalid:9";
+
+/// The GPU a Strata launch runs on, as `CUDA_VISIBLE_DEVICES` names it: the
+/// one the serve request names, else the profile's own device when the
+/// profile pins one. The scan, setup and the server all use this one, so
+/// setup plans memory for the card that serves.
+pub fn launch_device(
+    profile: &crate::models::RuntimeDeviceSettings,
+    requested: Option<&str>,
+) -> Option<String> {
+    use crate::models::RuntimeDeviceMode;
+    requested.map(str::to_owned).or_else(|| {
+        matches!(
+            profile.mode,
+            RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice
+        )
+        .then(|| profile.device_id.clone())
+        .flatten()
+    })
+}
+
+/// The environment that shows a Strata process only `device`, numbered in
+/// PCI bus order as the driver's tools and Pumas's GPU readings number them.
+pub fn device_environment(device: Option<&str>) -> Vec<(String, String)> {
+    device.map_or_else(Vec::new, |device| {
+        vec![
+            ("CUDA_VISIBLE_DEVICES".into(), device.to_owned()),
+            ("CUDA_DEVICE_ORDER".into(), "PCI_BUS_ID".into()),
+        ]
+    })
+}
 
 /// What `strata scan` reports. Members this version does not use are ignored.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -200,12 +241,14 @@ struct SetupEvent {
 }
 
 /// What setup's output says: the run configuration it wrote, or why it
-/// stopped.
-pub fn setup_outcome(output: &[u8]) -> Result<PathBuf, String> {
+/// stopped. The output is read a line at a time, however long setup's
+/// progress grew; only its error and done events are kept.
+pub fn setup_outcome(output: impl std::io::BufRead) -> Result<PathBuf, String> {
     let mut failure = None;
     let mut done = None;
-    for line in String::from_utf8_lossy(output).lines() {
-        let Ok(event) = serde_json::from_str::<SetupEvent>(line) else {
+    for line in output.split(b'\n') {
+        let line = line.map_err(|error| format!("setup's output could not be read: {error}"))?;
+        let Ok(event) = serde_json::from_slice::<SetupEvent>(&line) else {
             continue;
         };
         match event.event.as_str() {
@@ -361,7 +404,8 @@ static PREPARE_LOCKS: std::sync::LazyLock<PrepareLocks> =
     std::sync::LazyLock::new(Default::default);
 
 /// One lock per model data folder: two launches of the same model prepare
-/// it once, the second waiting for the first.
+/// it once, the second waiting for the first. A version's folder has one
+/// too, held while setup writes its run configuration there.
 pub(super) fn prepare_lock(data_dir: &Path) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     let mut locks = PREPARE_LOCKS
         .lock()
@@ -395,9 +439,11 @@ pub fn prune_model_data(home: &StrataHome) -> std::io::Result<Vec<PathBuf>> {
         };
         let current = std::fs::read(path.join(MODEL_SOURCE_FILE))
             .ok()
-            .and_then(|record| serde_json::from_slice::<serde_json::Value>(&record).ok())
-            .and_then(|record| record.get("package")?.as_str().map(PathBuf::from))
-            .is_some_and(|package| package.is_dir() && home.model_data_dir(&package) == path);
+            .and_then(|record| serde_json::from_slice::<ModelSourceRecord>(&record).ok())
+            .is_some_and(|record| {
+                record.package.is_dir()
+                    && home.model_data_dir(&record.package, record.device.as_deref()) == path
+            });
         if current {
             continue;
         }
@@ -415,28 +461,33 @@ pub fn prune_model_data(home: &StrataHome) -> std::io::Result<Vec<PathBuf>> {
     Ok(removed)
 }
 
-/// What a model's prepared folder records: the package it serves, and once
-/// setup has finished, what it was prepared from.
+/// What a model's prepared folder records: the package it serves and the
+/// GPU it was prepared for, and once setup has finished, what it was
+/// prepared from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ModelSourceRecord {
     pub package: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared: Option<PreparedRecord>,
 }
 
-/// One finished preparation: the inputs it was made from, as a digest, and
-/// what setup produced.
+/// One finished preparation: the inputs it was made from, as a digest, the
+/// model's first shard, and the files setup prepared (by path in the folder
+/// and size), which must all still be there to reuse it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct PreparedRecord {
     pub inputs: String,
     pub shard1: PathBuf,
-    pub run_config: PathBuf,
+    pub files: Vec<(PathBuf, u64)>,
 }
 
 /// Record in a model's prepared folder which package it serves.
 pub(super) fn record_model_source(
     data_dir: &Path,
     package: &Path,
+    device: Option<&str>,
     prepared: Option<PreparedRecord>,
 ) -> crate::Result<()> {
     std::fs::create_dir_all(data_dir)
@@ -444,9 +495,50 @@ pub(super) fn record_model_source(
     let record = data_dir.join(MODEL_SOURCE_FILE);
     let value = ModelSourceRecord {
         package: package.to_path_buf(),
+        device: device.map(str::to_owned),
         prepared,
     };
     crate::metadata::atomic_write_json(&record, &value, false)
+}
+
+/// The files setup prepared in a model's folder, by path in the folder and
+/// size: everything in its subfolders except what the server writes while
+/// it runs. Pumas's own files and the logs sit at the top of the folder.
+pub(super) fn prepared_files(data_dir: &Path) -> std::io::Result<Vec<(PathBuf, u64)>> {
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(data_dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !entry.file_type()?.is_dir() || SERVER_WRITTEN_DIRS.iter().any(|dir| name == *dir) {
+            continue;
+        }
+        for file in walkdir::WalkDir::new(entry.path()).follow_links(false) {
+            let file = file.map_err(std::io::Error::other)?;
+            if file.file_type().is_file() {
+                let relative = file
+                    .path()
+                    .strip_prefix(data_dir)
+                    .map_err(std::io::Error::other)?
+                    .to_path_buf();
+                files.push((
+                    relative,
+                    file.metadata().map_err(std::io::Error::other)?.len(),
+                ));
+            }
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// Whether every file a preparation recorded is still in the folder at its
+/// recorded size.
+pub(super) fn prepared_files_intact(data_dir: &Path, files: &[(PathBuf, u64)]) -> bool {
+    !files.is_empty()
+        && files.iter().all(|(file, size)| {
+            std::fs::metadata(data_dir.join(file))
+                .is_ok_and(|metadata| metadata.is_file() && metadata.len() == *size)
+        })
 }
 
 fn read_model_source(data_dir: &Path) -> Option<ModelSourceRecord> {
@@ -454,50 +546,57 @@ fn read_model_source(data_dir: &Path) -> Option<ModelSourceRecord> {
 }
 
 /// A digest of everything a preparation depends on: the version, the GPU it
-/// was planned for, the files in the scanned folder and the declared files
-/// (each by name, size and modification time). An unchanged digest means
-/// setup would do nothing new, so a launch skips the scan and setup, which
-/// otherwise re-read the whole model to check it.
+/// was planned for, the GGUF files in the scanned folder (the only files
+/// Strata reads there) and the declared files, each by path, size and
+/// modification time. An unchanged digest means setup would do nothing new,
+/// so a launch skips the scan and setup, which otherwise re-read the whole
+/// model to check it. Other files, such as the library's own metadata, do
+/// not count.
 pub(super) fn preparation_inputs(
     version_dir: &Path,
     device: Option<&str>,
     folder: &Path,
     declared: &[crate::model_library::components::ResolvedComponent],
 ) -> std::io::Result<String> {
-    let identity = |path: &Path| -> std::io::Result<(u64, i128)> {
+    // Each field is written with its length, so no two inputs read alike.
+    let mut identity = Vec::new();
+    let mut field = |bytes: &[u8]| {
+        identity.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        identity.extend_from_slice(bytes);
+    };
+    let file = |field: &mut dyn FnMut(&[u8]), path: &Path| -> std::io::Result<()> {
         let metadata = std::fs::metadata(path)?;
         let modified = metadata
             .modified()?
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos() as i128);
-        Ok((metadata.len(), modified))
+            .map_or(0, |since| since.as_nanos());
+        field(path.as_os_str().as_encoded_bytes());
+        field(&metadata.len().to_le_bytes());
+        field(&modified.to_le_bytes());
+        Ok(())
     };
+    field(version_dir.as_os_str().as_encoded_bytes());
+    field(device.unwrap_or_default().as_bytes());
+    field(folder.as_os_str().as_encoded_bytes());
     let mut listing = Vec::new();
     for entry in std::fs::read_dir(folder)? {
         let path = entry?.path();
-        if path.is_file() {
-            listing.push((path.clone(), identity(&path)?));
+        let gguf = path
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("gguf"));
+        if gguf && path.is_file() {
+            listing.push(path);
         }
     }
     listing.sort();
-    let declared = declared
-        .iter()
-        .map(|component| {
-            Ok((
-                component.slot.clone(),
-                component.path.clone(),
-                identity(&component.path)?,
-            ))
-        })
-        .collect::<std::io::Result<Vec<_>>>()?;
-    let inputs = serde_json::json!({
-        "version": version_dir,
-        "device": device,
-        "folder": folder,
-        "files": listing,
-        "declared": declared,
-    });
-    Ok(crate::sha256::Sha256Digest::of(inputs.to_string().as_bytes()).to_string())
+    for path in &listing {
+        file(&mut field, path)?;
+    }
+    for component in declared {
+        field(component.slot.as_bytes());
+        file(&mut field, &component.path)?;
+    }
+    Ok(crate::sha256::Sha256Digest::of(&identity).to_string())
 }
 
 /// A path Strata receives as an argument. Strata takes text, so a path that
@@ -522,7 +621,7 @@ pub(super) async fn run_strata(
     args: Vec<String>,
     output: &Path,
     log: &Path,
-) -> crate::Result<(std::process::ExitStatus, Vec<u8>)> {
+) -> crate::Result<std::process::ExitStatus> {
     let launcher = version_dir.join(LAUNCHER);
     for file in [output, log] {
         if let Some(parent) = file.parent() {
@@ -579,8 +678,21 @@ pub(super) async fn run_strata(
     .ok_or_else(|| {
         crate::PumasError::Other("Strata's step was cancelled with its launch".into())
     })?;
-    let bytes = read_bounded(output, MAX_TOOL_OUTPUT_BYTES).await?;
-    Ok((status, bytes))
+    Ok(status)
+}
+
+/// Read a Strata step's output file with `read` on a blocking thread.
+async fn read_output<T: Send + 'static>(
+    output: PathBuf,
+    read: impl FnOnce(std::io::BufReader<std::fs::File>) -> T + Send + 'static,
+) -> crate::Result<T> {
+    tokio::task::spawn_blocking(move || {
+        std::fs::File::open(&output)
+            .map(|file| read(std::io::BufReader::new(file)))
+            .map_err(|error| crate::PumasError::io_with_path(error, &output))
+    })
+    .await
+    .map_err(|error| crate::PumasError::Other(format!("reading Strata's output failed: {error}")))?
 }
 
 pub(super) async fn read_bounded(path: &Path, limit: u64) -> crate::Result<Vec<u8>> {
@@ -606,14 +718,17 @@ pub struct ModelSource {
     /// The library's primary file of the model, when it has one.
     pub primary_file: Option<PathBuf>,
     pub components: Option<crate::model_library::components::ModelComponents>,
+    /// The payload folders of the library's volumes that are online, which
+    /// declared files placed on another volume resolve into.
+    pub payload_roots: Vec<PathBuf>,
 }
 
 /// A model Strata has prepared: its first shard and setup's run
-/// configuration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// configuration, read under the preparation's lock.
+#[derive(Debug, Clone, PartialEq)]
 pub struct PreparedModel {
     pub shard1: PathBuf,
-    pub run_config: PathBuf,
+    pub run_config: serde_json::Value,
 }
 
 /// Prepare one model with an installed version: find its files with
@@ -637,6 +752,7 @@ pub async fn prepare_model(
         model_id,
         primary_file,
         components,
+        payload_roots,
     } = source;
     let declared = match components {
         Some(components) if components.runtime != COMPONENTS_RUNTIME => {
@@ -648,7 +764,7 @@ pub async fn prepare_model(
         Some(components) => {
             let root = library_root.clone();
             let own = model_id.clone();
-            tokio::task::spawn_blocking(move || components.resolve(&root, &own))
+            tokio::task::spawn_blocking(move || components.resolve(&root, &own, &payload_roots))
                 .await
                 .map_err(|error| {
                     crate::PumasError::Other(format!("component check failed: {error}"))
@@ -665,7 +781,7 @@ pub async fn prepare_model(
     {
         argument_path(path)?;
     }
-    let data_dir = home.model_data_dir(&package);
+    let data_dir = home.model_data_dir(&package, device);
     let pruning = home.clone();
     match tokio::task::spawn_blocking(move || prune_model_data(&pruning)).await {
         Ok(Ok(removed)) if !removed.is_empty() => {
@@ -695,27 +811,34 @@ pub async fn prepare_model(
         .map_err(|error| crate::PumasError::Other(format!("Strata's input check failed: {error}")))?
         .map_err(|error| crate::PumasError::io_with_path(error, &folder))?
     };
-    if let Some(prepared) = read_model_source(&data_dir).and_then(|record| record.prepared) {
-        if prepared.inputs == inputs && prepared.run_config.is_file() && prepared.shard1.is_file() {
+    let prepared_config = data_dir.join(PREPARED_CONFIG_FILE);
+    let reusable = read_model_source(&data_dir)
+        .and_then(|record| record.prepared)
+        .filter(|prepared| {
+            prepared.inputs == inputs
+                && prepared.shard1.is_file()
+                && prepared_files_intact(&data_dir, &prepared.files)
+        });
+    if let Some(prepared) = reusable {
+        if let Ok(run_config) = read_run_config(&prepared_config).await {
             return Ok(PreparedModel {
                 shard1: prepared.shard1,
-                run_config: prepared.run_config,
+                run_config,
             });
         }
     }
-    record_model_source(&data_dir, &package, None)?;
+    record_model_source(&data_dir, &package, device, None)?;
 
     let prepare_log = data_dir.join(PREPARE_LOG_FILE);
     // Each preparation's log starts empty: the refusal names its lines.
     std::fs::File::create(&prepare_log)
         .map_err(|error| crate::PumasError::io_with_path(error, &prepare_log))?;
     let with_device = |mut environment: Vec<(String, String)>| {
-        if let Some(device) = device {
-            environment.push(("CUDA_VISIBLE_DEVICES".into(), device.to_owned()));
-        }
+        environment.extend(device_environment(device));
         environment
     };
-    let (status, output) = run_strata(
+    let scan_output = data_dir.join(SCAN_OUTPUT_FILE);
+    let status = run_strata(
         version_dir,
         with_device(home.environment(version_dir)),
         vec![
@@ -726,16 +849,18 @@ pub async fn prepare_model(
             "--no-pictures".into(),
             "--no-draft".into(),
         ],
-        &data_dir.join(SCAN_OUTPUT_FILE),
+        &scan_output,
         &prepare_log,
     )
     .await?;
-    let report: ScanReport = serde_json::from_slice(&output).map_err(|error| {
-        invalid(format!(
-            "strata scan ({status}) did not report its result ({error}); its output is in {}",
-            prepare_log.display()
-        ))
-    })?;
+    let report: ScanReport = read_output(scan_output, serde_json::from_reader)
+        .await?
+        .map_err(|error| {
+            invalid(format!(
+                "strata scan ({status}) did not report its result ({error}); its output is in {}",
+                prepare_log.display()
+            ))
+        })?;
     let chosen = report
         .chosen
         .clone()
@@ -748,30 +873,59 @@ pub async fn prepare_model(
             folder.display()
         ))
     })?;
-    let (status, output) = run_strata(
+    // Setup writes the run configuration into the version's folder under the
+    // build's name: one setup of a version at a time, each copying its own
+    // before the next can overwrite it.
+    let version_lock = prepare_lock(version_dir);
+    let _setting_up = version_lock.lock().await;
+    let setup_output = data_dir.join(SETUP_OUTPUT_FILE);
+    let status = run_strata(
         version_dir,
         with_device(home.preparation_environment(version_dir)),
         setup_args(&chosen, &files, &data_dir),
-        &data_dir.join(SETUP_OUTPUT_FILE),
+        &setup_output,
         &prepare_log,
     )
     .await?;
-    let run_config = setup_outcome(&output).map_err(|reason| {
-        invalid(format!(
-            "Strata could not prepare {model_id} ({status}): {reason}. Its output is in {}",
-            prepare_log.display()
-        ))
-    })?;
+    let written = read_output(setup_output, setup_outcome)
+        .await?
+        .map_err(|reason| {
+            invalid(format!(
+                "Strata could not prepare {model_id} ({status}): {reason}. Its output is in {}",
+                prepare_log.display()
+            ))
+        })?;
+    let run_config = read_run_config(&written).await?;
+    crate::metadata::atomic_write_json(&prepared_config, &run_config, false)?;
+    let listed = data_dir.clone();
+    let prepared_files = tokio::task::spawn_blocking(move || prepared_files(&listed))
+        .await
+        .map_err(|error| {
+            crate::PumasError::Other(format!("listing Strata's files failed: {error}"))
+        })?
+        .map_err(|error| crate::PumasError::io_with_path(error, &data_dir))?;
     record_model_source(
         &data_dir,
         &package,
+        device,
         Some(PreparedRecord {
             inputs,
             shard1: shard1.clone(),
-            run_config: run_config.clone(),
+            files: prepared_files,
         }),
     )?;
     Ok(PreparedModel { shard1, run_config })
+}
+
+/// A run configuration setup wrote.
+async fn read_run_config(path: &Path) -> crate::Result<serde_json::Value> {
+    let bytes = read_bounded(path, MAX_RUN_CONFIG_BYTES).await?;
+    serde_json::from_slice(&bytes).map_err(|error| {
+        crate::PumasError::Other(format!(
+            "Strata's run configuration {} is not JSON: {error}",
+            path.display()
+        ))
+    })
 }
 
 /// A declared first shard of another build than the one the scan chose in
@@ -818,24 +972,25 @@ pub(super) fn check_declared_build(
 
 /// Prepare the launch of one model: prepare it ([`prepare_model`], reused
 /// when a serve already did) and write the run configuration this server
-/// reads. Returns the model's first shard.
+/// reads. The server runs on [`launch_device`], the GPU the preparation was
+/// planned for. Returns the model's first shard.
 pub(crate) async fn prepare_launch(
     config: &mut crate::process::BinaryLaunchConfig,
     source: ModelSource,
     home: &StrataHome,
     runtime_dir: &Path,
+    profile_device: &crate::models::RuntimeDeviceSettings,
     overrides: Option<&crate::runtime_profiles::RuntimeProfileLaunchOverrides>,
 ) -> crate::Result<PathBuf> {
     let model_id = source.model_id.clone();
-    let device = overrides
+    let requested = overrides
         .and_then(|overrides| overrides.device.as_ref())
-        .and_then(|device| device.device_id.clone());
+        .and_then(|device| device.device_id.as_deref());
+    let device = launch_device(profile_device, requested);
     let version_dir = config.version_dir.clone();
     let prepared = prepare_model(&version_dir, source, home, device.as_deref()).await?;
-    let setup_bytes = read_bounded(&prepared.run_config, MAX_RUN_CONFIG_BYTES).await?;
-    let setup_value: serde_json::Value = serde_json::from_slice(&setup_bytes)?;
     let served = serving_config(
-        setup_value,
+        prepared.run_config,
         &model_id,
         &runtime_dir.join(ENGINE_LOG_FILE),
         overrides.and_then(|overrides| overrides.context_size),
@@ -856,11 +1011,9 @@ pub(crate) async fn prepare_launch(
         argument_path(&runtime_dir.join(READY_FILE))?,
     ]);
     config.env_vars.extend(home.environment(&version_dir));
-    if let Some(device) = device {
-        config
-            .env_vars
-            .insert("CUDA_VISIBLE_DEVICES".into(), device);
-    }
+    config
+        .env_vars
+        .extend(device_environment(device.as_deref()));
     Ok(prepared.shard1)
 }
 

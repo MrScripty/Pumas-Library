@@ -581,7 +581,8 @@ Field rules:
   differ. vLLM's do: its CUDA variants start at 0.22.0. The default PyPI
   wheel targets CUDA 13 from 0.20.0 (earlier ones defaulted to CUDA 12),
   and its API key guards `/v2` and `/inference` as well as `/v1` only from
-  0.22.0, so the manifest's `auth.guards` holds from there. Its CPU
+  0.22.0, so the manifest's `auth.guards` holds from there (`/cohere`
+  routes and their guard both arrive in 0.27.0). Its CPU
   variants start at 0.24.0, the first release with the
   CPU memory model Pumas relies on (section 8): the reservation from
   `--gpu-memory-utilization` times the node total came in 0.20.0 (earlier
@@ -774,11 +775,12 @@ loopback HTTP otherwise, still as private workers.**
   `/cohere`, so on loopback (its direct access and containerized form)
   its `/invocations`, `/pooling`, `/score`, tokenizer and
   `/scale_elastic_ep` routes are open to local programs (its security
-  guide). Its security guide also lists `/pause`,
-  `/update_weights` and other RL routes, but the v0.35.0 source registers
-  them only under `VLLM_SERVER_DEV_MODE`, which Pumas never sets; review
-  checks the worker's environment for it. Under WSL2 a loopback port may
-  be reachable by Windows programs, through WSL's localhost forwarding.
+  guide). Its security guide also lists `/pause`, `/update_weights` and
+  other RL routes, but every release from 0.22.0 through v0.35.0
+  registers them only under `VLLM_SERVER_DEV_MODE`, which Pumas never
+  sets; review checks the worker's environment for it. Under WSL2 a
+  loopback port may be reachable by Windows programs, through WSL's
+  localhost forwarding.
 - Liveness-only health endpoints that engines leave unauthenticated reveal
   nothing else. A health route that runs the engine, such as vLLM's
   `/health_generate`, is in `auth.unguarded` like any other.

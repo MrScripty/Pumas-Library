@@ -155,6 +155,8 @@ pub enum ServingRequestControl {
     ContextSize,
     /// Layers whose mixture-of-experts expert weights stay in system memory.
     CpuMoeLayers,
+    /// Requests the runtime serves at once for the model (its slots).
+    ParallelRequests,
 }
 
 impl ProviderServingPlacementPolicy {
@@ -172,6 +174,7 @@ impl ProviderServingPlacementPolicy {
                 ServingRequestControl::TensorSplit,
                 ServingRequestControl::ContextSize,
                 ServingRequestControl::CpuMoeLayers,
+                ServingRequestControl::ParallelRequests,
             ],
             (Self::LlamaCppRuntime, _) => vec![ServingRequestControl::ContextSize],
             // Basalt serves one model per process; only the context size may

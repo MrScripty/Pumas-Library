@@ -69,6 +69,10 @@ pub(crate) struct GgufTensorPlacement {
     /// K and V cache elements one token of context adds, summed over the
     /// blocks that keep an attention cache.
     pub kv_elements_per_token: u64,
+    /// Tokens the sliding-window blocks keep (`<arch>.attention.sliding_window`,
+    /// Gemma 3, gpt-oss and others). `kv_elements_per_token` counts those
+    /// blocks at the full context, so it overstates such a model's cache.
+    pub sliding_window: Option<u64>,
 }
 
 impl GgufTensorPlacement {
@@ -288,6 +292,9 @@ fn read_shard<R: Read + Seek>(
             "attention.kv_lora_rank" => shape.kv_lora_rank = Some(number),
             "rope.dimension_count" => shape.rope_dimension_count = Some(number),
             "full_attention_interval" => shape.full_attention_interval = Some(number),
+            "attention.sliding_window" => {
+                facts.sliding_window = Some(number).filter(|tokens| *tokens > 0)
+            }
             _ => {}
         }
     }

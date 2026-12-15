@@ -103,12 +103,13 @@ pub(super) async fn serve_llama_cpp_model(
     }
     let launch_response = state
         .api
-        .launch_runtime_profile_for_model_with_receipt(
+        .launch_runtime_profile_for_model_with_slots(
             request.config.profile_id.clone(),
             &runtime.tag,
             &runtime.version_dir,
             Some(&request.model_id),
             Some(llama_cpp_launch_overrides(&request)),
+            request.config.parallel_requests,
         )
         .await;
     drop(runtime);

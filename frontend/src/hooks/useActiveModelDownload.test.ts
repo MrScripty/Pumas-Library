@@ -113,7 +113,8 @@ describe('useActiveModelDownload', () => {
       }, stale_cursor: false, snapshot_required: false,
     });
     act(() => push('downloading'));
-    expect(screen.getByRole('status')).toHaveTextContent('Downloading 1 model');
+    expect(screen.getByRole('status')).toHaveTextContent(/^Downloading model$/);
+    expect(screen.getByText('100%')).toBeVisible();
     act(() => push('completed'));
     expect(screen.getByRole('status')).toHaveTextContent('Network online · model library ready');
     await act(async () => resolveList({ success: true, downloads: [progressOutcome({ status: 'downloading', progress: 0.42 })] }));
@@ -134,6 +135,7 @@ describe('useActiveModelDownload', () => {
         },
         {
           repoId: 'repo-active',
+          modelName: ' Active Model ',
           downloadId: 'dl-active',
           status: 'downloading',
           progress: 45,
@@ -166,6 +168,7 @@ describe('useActiveModelDownload', () => {
     expect(result.current.activeDownload).toEqual({
       downloadId: 'dl-active',
       repoId: 'repo-active',
+      modelName: 'Active Model',
       status: 'downloading',
       progress: 45,
       downloadedBytes: 450,
@@ -231,6 +234,7 @@ describe('useActiveModelDownload', () => {
     expect(result.current.activeDownload).toEqual({
       downloadId: 'dl-a',
       repoId: 'repo-a',
+      modelName: null,
       status: 'queued',
       progress: 10,
       downloadedBytes: null,
@@ -274,6 +278,7 @@ describe('useActiveModelDownload', () => {
     expect(result.current.activeDownload).toEqual({
       downloadId: 'dl-b',
       repoId: 'repo-b',
+      modelName: null,
       status: 'downloading',
       progress: 60,
       downloadedBytes: 600,

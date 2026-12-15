@@ -67,6 +67,7 @@ import {
   decodeRecoverDownloadParams,
   decodeSetHfTokenParams,
   decodeModelIdParams,
+  decodeModelRunOptionsParams,
   decodeImportBatchParams,
   decodeLibraryUpgradeConfirmation,
   decodeLauncherRootSelectionResult as decodeGeneratedLauncherRootSelectionResult,
@@ -363,9 +364,9 @@ const electronAPI = {
   ),
   get_runtime_providers: () =>
     apiCall('get_runtime_providers'),
-  get_model_run_options: (modelId: string) =>
+  get_model_run_options: (modelId: string, draft?: Record<string, unknown>) =>
     apiCall('get_model_run_options',
-      requireDecoded(decodeModelIdParams({ model_id: modelId }), 'get_model_run_options request')),
+      requireDecoded(decodeModelRunOptionsParams({ ...draft, model_id: modelId }), 'get_model_run_options request')),
   get_runtime_profiles_snapshot: () =>
     apiCall('get_runtime_profiles_snapshot'),
   upsert_runtime_profile: (profile: Record<string, unknown>) =>

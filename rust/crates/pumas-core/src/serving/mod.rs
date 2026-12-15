@@ -10,13 +10,19 @@ mod gateway_alias;
 mod observation;
 mod operation;
 use observation::refresh_endpoint;
+pub mod parallel_requests;
 mod placement;
+pub mod request_capacity;
 mod run_options;
 pub use operation::ServingLoadOperation;
 use operation::ServingState;
+pub use parallel_requests::{
+    ContextSharing, ParallelRequestsPlan, ParallelRequestsScope, ParallelRequestsSource,
+};
 pub use run_options::{
     plan_model_run_options, FreeMemoryObservation, MemoryEstimateBasis, ModelMemoryEstimate,
     ModelRunOptions, PlacementEstimate, PlacementFit, ProviderRunOption, RunOptionFacts,
+    RunOptionProfile, RunOptionsDraft,
 };
 use std::sync::{Arc, Mutex};
 
@@ -82,6 +88,7 @@ impl ServingService {
             success: true,
             error: None,
             snapshot: self.state.lock().expect("serving state poisoned").project(),
+            request_capacity: Vec::new(),
         }
     }
 
@@ -702,6 +709,7 @@ mod tests {
                 tensor_split: None,
                 cpu_moe_layers: None,
                 context_size: None,
+                parallel_requests: None,
                 keep_loaded: false,
                 model_alias: None,
             },
@@ -733,13 +741,14 @@ mod tests {
     #[test]
     fn advertised_request_controls_match_placement_validation() {
         use crate::providers::ServingRequestControl as Control;
-        const ALL: [Control; 6] = [
+        const ALL: [Control; 7] = [
             Control::DeviceMode,
             Control::DeviceId,
             Control::GpuLayers,
             Control::TensorSplit,
             Control::ContextSize,
             Control::CpuMoeLayers,
+            Control::ParallelRequests,
         ];
         let registry = ProviderRegistry::builtin();
         for behavior in registry.providers() {
@@ -760,6 +769,7 @@ mod tests {
                         Control::TensorSplit => request.config.tensor_split = Some(vec![1.0, 1.0]),
                         Control::ContextSize => request.config.context_size = Some(8192),
                         Control::CpuMoeLayers => request.config.cpu_moe_layers = Some(20),
+                        Control::ParallelRequests => request.config.parallel_requests = Some(2),
                     }
                     let refused = validate_provider_placement(
                         "models/example",
@@ -781,6 +791,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A dedicated llama.cpp run is refused, with a reason, the slot counts
+    /// and caches llama.cpp cannot start with.
+    #[test]
+    fn dedicated_parallel_requests_beyond_llama_cpp_are_refused() {
+        let registry = ProviderRegistry::builtin();
+        let behavior = registry.get(RuntimeProviderId::LlamaCpp).unwrap();
+        let mut request = request();
+        request.config.provider = RuntimeProviderId::LlamaCpp;
+        let mut context = valid_context();
+        let profile = context.profile.as_mut().unwrap();
+        profile.provider = RuntimeProviderId::LlamaCpp;
+        profile.provider_mode = RuntimeProviderMode::LlamaCppDedicated;
+        let refusal = |request: &ServeModelRequest, context: &ServingValidationContext| {
+            validate_provider_placement(
+                "models/example",
+                request,
+                context.profile.as_ref().unwrap(),
+                context,
+                behavior,
+            )
+            .into_iter()
+            .find(|error| error.code == ModelServeErrorCode::UnsupportedPlacement)
+            .map(|error| error.message)
+        };
+        request.config.parallel_requests = Some(256);
+        assert_eq!(refusal(&request, &context), None);
+        request.config.parallel_requests = Some(257);
+        assert!(refusal(&request, &context).unwrap().contains("at most 256"));
+        request.config.parallel_requests = Some(256);
+        request.config.context_size = Some(16_777_216);
+        assert!(refusal(&request, &context)
+            .unwrap()
+            .contains("largest context"));
+        // Pumas sets no slots on a llama.cpp it does not launch.
+        request.config.context_size = None;
+        request.config.parallel_requests = Some(2);
+        context.profile.as_mut().unwrap().management_mode = RuntimeManagementMode::External;
+        assert!(refusal(&request, &context)
+            .unwrap()
+            .contains("not set by Pumas"));
     }
 
     fn onnx_request() -> ServeModelRequest {

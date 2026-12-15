@@ -1,13 +1,61 @@
 use crate::models::{
     ModelServeError, ModelServeErrorCode, RuntimeDeviceMode, RuntimeProviderMode, ServeModelRequest,
 };
-use crate::providers::{ProviderBehavior, ProviderServingPlacementPolicy};
+use crate::providers::{ProviderBehavior, ProviderServingPlacementPolicy, ServingRequestControl};
+
+use super::parallel_requests::{self, SlotRuntime};
 
 use super::{
     served_model_reserves_gateway_alias, ServingValidationContext, ServingValidationProfile,
 };
 
 pub(super) fn validate_provider_placement(
+    model_id: &str,
+    request: &ServeModelRequest,
+    profile: &ServingValidationProfile,
+    context: &ServingValidationContext,
+    behavior: &ProviderBehavior,
+) -> Vec<ModelServeError> {
+    let mut errors = validate_parallel_requests(model_id, request, profile, behavior);
+    errors.extend(validate_placement_fields(
+        model_id, request, profile, context, behavior,
+    ));
+    errors
+}
+
+/// A run may set its slots only where the runtime takes them per run; the
+/// refusal names where they are set instead.
+fn validate_parallel_requests(
+    model_id: &str,
+    request: &ServeModelRequest,
+    profile: &ServingValidationProfile,
+    behavior: &ProviderBehavior,
+) -> Vec<ModelServeError> {
+    let Some(slots) = request.config.parallel_requests else {
+        return Vec::new();
+    };
+    let runtime = SlotRuntime::of(
+        behavior.serving_adapter_kind,
+        profile.provider_mode,
+        profile.management_mode,
+    );
+    let per_run = behavior
+        .serving_placement_policy
+        .request_controls(profile.provider_mode)
+        .contains(&ServingRequestControl::ParallelRequests);
+    // A mode that takes the count per run, on a runtime Pumas launches; an
+    // external one of the same mode falls through to the refusal below.
+    if let Some(runtime) = runtime.filter(|_| per_run) {
+        return parallel_requests::slot_count_refusal(runtime, slots, request.config.context_size)
+            .map(|reason| vec![unsupported_placement(model_id, request, reason)])
+            .unwrap_or_default();
+    }
+    let reason = parallel_requests::per_run_refusal(runtime)
+        .unwrap_or("selected provider does not take parallel requests per run");
+    vec![unsupported_placement(model_id, request, reason)]
+}
+
+fn validate_placement_fields(
     model_id: &str,
     request: &ServeModelRequest,
     profile: &ServingValidationProfile,
@@ -189,7 +237,7 @@ fn validate_profile_only_placement(
 fn unsupported_placement(
     model_id: &str,
     request: &ServeModelRequest,
-    message: &'static str,
+    message: impl Into<String>,
 ) -> ModelServeError {
     ModelServeError::non_critical(ModelServeErrorCode::UnsupportedPlacement, message)
         .for_model(model_id)

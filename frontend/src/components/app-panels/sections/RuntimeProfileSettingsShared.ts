@@ -33,6 +33,8 @@ export type RuntimeProfileDraft = {
   ubatch_size: string;
   /** Installed runtime version to launch; empty follows the active version. */
   runtime_version: string;
+  /** Requests the preset's runtime serves at once; empty keeps the backend default. */
+  parallel_requests: string;
 };
 
 export { deviceModeLabel, modeLabel, providerLabel };

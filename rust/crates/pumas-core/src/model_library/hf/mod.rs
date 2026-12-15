@@ -26,6 +26,7 @@ mod metadata;
 mod package_selection;
 mod search;
 mod st_package;
+mod transfer_rate;
 mod types;
 mod user_resume;
 

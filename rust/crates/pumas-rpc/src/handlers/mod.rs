@@ -1310,9 +1310,9 @@ async fn dispatch_admitted_command(
             .await
             .map(RpcOutcome::RuntimeInstalls),
         #[cfg(feature = "inference-plugins")]
-        RpcCommand::GetModelRunOptions { model_id } => state
+        RpcCommand::GetModelRunOptions { model_id, draft } => state
             .api
-            .get_model_run_options(&model_id)
+            .get_model_run_options_for_draft(&model_id, draft)
             .await
             .map(|options| {
                 RpcOutcome::ModelRunOptions(Box::new(crate::contract::ModelRunOptionsOutcome::new(

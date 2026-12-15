@@ -12,6 +12,8 @@ type ActiveDownloadStatus = (typeof ACTIVE_STATUSES)[number];
 export interface ActiveModelDownload {
   downloadId: string;
   repoId: string | null;
+  /** The model's name as the download recorded it (its official name). */
+  modelName?: string | null;
   status: ActiveDownloadStatus;
   progress: number; // Backend download fraction in [0,1]; zero when unavailable.
   downloadedBytes: number | null;
@@ -68,6 +70,7 @@ export function useActiveModelDownload() {
     setActiveDownload({
       downloadId: active.downloadId,
       repoId: active.repoId ?? null,
+      modelName: active.modelName?.trim() || null,
       status: active.status,
       progress: typeof active.progress === 'number' ? active.progress : 0,
       downloadedBytes: typeof active.downloadedBytes === 'number' ? active.downloadedBytes : null,

@@ -342,6 +342,32 @@ impl PumasApi {
             version_dir,
             model_id.map(ToOwned::to_owned),
             overrides,
+            None,
+        )
+        .await
+    }
+
+    /// Launch like [`Self::launch_runtime_profile_for_model_with_receipt`],
+    /// with the slots the run sets for a runtime that takes them per run (a
+    /// dedicated llama.cpp process); `None` lets the preset or Pumas choose.
+    pub async fn launch_runtime_profile_for_model_with_slots(
+        &self,
+        profile_id: RuntimeProfileId,
+        tag: &str,
+        version_dir: &Path,
+        model_id: Option<&str>,
+        overrides: Option<RuntimeProfileLaunchOverrides>,
+        parallel_requests: Option<u32>,
+    ) -> Result<crate::runtime_profiles::OwnedRuntimeProfileLaunchReceipt> {
+        self.try_primary()?;
+        super::state_runtime_profiles::launch_runtime_profile_with_receipt(
+            self.primary(),
+            profile_id,
+            tag,
+            version_dir,
+            model_id.map(ToOwned::to_owned),
+            overrides,
+            parallel_requests,
         )
         .await
     }

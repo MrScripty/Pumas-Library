@@ -6,6 +6,7 @@ import type {
   RuntimeProviderInfo,
   RuntimeProviderMode,
 } from '../../../types/api-runtime-profiles';
+import { presetParallelRequests } from './RuntimeProfileSettingsDraft';
 import {
   deviceModeLabel,
   modeLabel,
@@ -159,6 +160,7 @@ export function RuntimeProfileSettingsFields({
       {showsGpuLayers && <GpuLayersField draft={draft} onUpdateDraft={onUpdateDraft} />}
       {showsGpuLayers && <CpuMoeLayersField draft={draft} onUpdateDraft={onUpdateDraft} />}
       {showsGpuLayers && <FitSettingsFields draft={draft} onUpdateDraft={onUpdateDraft} />}
+      <ParallelRequestsField draft={draft} onUpdateDraft={onUpdateDraft} providerInfo={providerInfo} />
       <label className="flex items-center gap-2 text-xs text-[hsl(var(--launcher-text-muted))]">
         <input
           type="checkbox"
@@ -341,6 +343,33 @@ function FitSettingsFields({ draft, onUpdateDraft }: DraftFieldProps) {
         </label>
       ))}
     </>
+  );
+}
+
+/** Shown only where the backend offers the setting, with its own description. */
+function ParallelRequestsField({
+  draft,
+  onUpdateDraft,
+  providerInfo,
+}: DraftFieldProps & { providerInfo: RuntimeProviderInfo }) {
+  const offer = presetParallelRequests(draft, providerInfo);
+  if (!offer) {
+    return null;
+  }
+  return (
+    <label className="space-y-1 text-xs text-[hsl(var(--launcher-text-muted))]">
+      <span>Requests at Once</span>
+      <input
+        type="number"
+        min={1}
+        max={offer.maximum ?? undefined}
+        placeholder={offer.default_slots != null ? String(offer.default_slots) : 'Pumas chooses'}
+        value={draft.parallel_requests}
+        onChange={(event) => onUpdateDraft('parallel_requests', event.target.value)}
+        className="w-full px-2 py-1.5 rounded bg-[hsl(var(--launcher-bg-secondary))] border border-[hsl(var(--launcher-border)/0.3)] text-[hsl(var(--launcher-text-primary))]"
+      />
+      <span className="block text-[hsl(var(--launcher-text-muted)/0.75)]">{offer.description}</span>
+    </label>
   );
 }
 

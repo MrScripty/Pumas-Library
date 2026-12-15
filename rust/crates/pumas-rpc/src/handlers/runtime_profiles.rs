@@ -32,6 +32,7 @@ pub async fn get_runtime_providers(state: &AppState) -> crate::contract::Runtime
         let outcome = crate::contract::RuntimeProvidersOutcome::from_registry(
             &state.provider_registry,
             |app_id| managers.contains_key(app_id),
+            pumas_library::serving::parallel_requests::inherited_ollama_slots(),
         );
         (outcome, managers.get("torch").cloned())
     };

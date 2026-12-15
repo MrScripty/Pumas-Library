@@ -5,6 +5,7 @@
 //! provider registry. Adding a provider or a field is additive.
 
 use pumas_library::models::{RuntimeDeviceMode, RuntimeProviderId, RuntimeProviderMode};
+use pumas_library::serving::parallel_requests::{preset_parallel_requests, PresetParallelRequests};
 use pumas_library::serving::ModelRunOptions;
 use pumas_library::{
     ExecutableArtifactFormat, ProviderBehavior, ProviderRegistry, ServingRequestControl,
@@ -46,6 +47,10 @@ pub(crate) struct RuntimeProviderDescriptor {
     /// For each provider mode, the serve-request fields that may differ from
     /// the selected profile. Every other placement field must be left unset.
     request_controls: Vec<ProviderModeRequestControls>,
+    /// For each provider mode whose managed presets set their runtime's
+    /// parallel requests, what the setting means and its default. A mode
+    /// absent here takes no such setting.
+    preset_parallel_requests: Vec<PresetParallelRequests>,
 }
 
 /// The serve-request fields one provider mode accepts per load.
@@ -57,7 +62,13 @@ pub(crate) struct ProviderModeRequestControls {
 }
 
 impl RuntimeProviderDescriptor {
-    pub(crate) fn from_behavior(behavior: &ProviderBehavior, version_managed: bool) -> Self {
+    /// `inherited_ollama` is Pumas' own `OLLAMA_NUM_PARALLEL`, the default of
+    /// an Ollama preset that sets none.
+    pub(crate) fn from_behavior(
+        behavior: &ProviderBehavior,
+        version_managed: bool,
+        inherited_ollama: Option<u32>,
+    ) -> Self {
         Self {
             provider: behavior.provider,
             app_id: behavior.managed_runtime_app_id.clone(),
@@ -80,6 +91,13 @@ impl RuntimeProviderDescriptor {
                 .map(|mode| ProviderModeRequestControls {
                     provider_mode: *mode,
                     controls: behavior.serving_placement_policy.request_controls(*mode),
+                })
+                .collect(),
+            preset_parallel_requests: behavior
+                .provider_modes
+                .iter()
+                .filter_map(|mode| {
+                    preset_parallel_requests(behavior.serving_adapter_kind, *mode, inherited_ollama)
                 })
                 .collect(),
         }
@@ -119,10 +137,12 @@ impl RuntimeProvidersOutcome {
     }
 
     /// Projects `registry`, asking `is_version_managed` about each provider's
-    /// runtime app id.
+    /// runtime app id. `inherited_ollama` is Pumas' own `OLLAMA_NUM_PARALLEL`
+    /// (fixtures and tests pass `None`).
     pub(crate) fn from_registry(
         registry: &ProviderRegistry,
         is_version_managed: impl Fn(&str) -> bool,
+        inherited_ollama: Option<u32>,
     ) -> Self {
         Self {
             success: true,
@@ -131,7 +151,7 @@ impl RuntimeProvidersOutcome {
                 .into_iter()
                 .map(|behavior| {
                     let managed = is_version_managed(&behavior.managed_runtime_app_id);
-                    RuntimeProviderDescriptor::from_behavior(behavior, managed)
+                    RuntimeProviderDescriptor::from_behavior(behavior, managed, inherited_ollama)
                 })
                 .collect(),
         }
@@ -143,12 +163,15 @@ impl RuntimeProvidersOutcome {
 pub(crate) fn runtime_provider_fixtures() -> serde_json::Result<serde_json::Value> {
     let registry = ProviderRegistry::builtin();
     Ok(serde_json::json!({
-        "runtime_providers": RuntimeProvidersOutcome::from_registry(&registry, |app_id| {
-            app_id != "torch"
-        }),
+        "runtime_providers": RuntimeProvidersOutcome::from_registry(
+            &registry,
+            |app_id| app_id != "torch",
+            None,
+        ),
         "runtime_providers_empty": RuntimeProvidersOutcome::from_registry(
             &ProviderRegistry::from_behaviors([]),
             |_| true,
+            None,
         ),
         "model_run_options": ModelRunOptionsOutcome::new(run_options_fixture(&registry, true)),
         "model_run_options_unsampled": ModelRunOptionsOutcome::new(
@@ -159,7 +182,11 @@ pub(crate) fn runtime_provider_fixtures() -> serde_json::Result<serde_json::Valu
 
 #[cfg(feature = "export-contract")]
 fn run_options_fixture(registry: &ProviderRegistry, sampled: bool) -> ModelRunOptions {
-    use pumas_library::serving::{plan_model_run_options, FreeMemoryObservation, RunOptionFacts};
+    use pumas_library::models::{RuntimeManagementMode, RuntimeProfileId};
+    use pumas_library::serving::{
+        plan_model_run_options, FreeMemoryObservation, RunOptionFacts, RunOptionProfile,
+        RunOptionsDraft,
+    };
     const GIB: u64 = 1 << 30;
     let some = |bytes: u64| sampled.then_some(bytes);
     plan_model_run_options(
@@ -169,12 +196,29 @@ fn run_options_fixture(registry: &ProviderRegistry, sampled: bool) -> ModelRunOp
             reranker_without_ranking_head: false,
             package_bytes: Some(5 * GIB),
             trained_context_tokens: sampled.then_some(32_768),
+            kv_bytes_per_token: some(128 * 1024),
+            kv_overstated: false,
             memory: FreeMemoryObservation {
                 ram_free_bytes: some(40 * GIB),
                 ram_total_bytes: some(64 * GIB),
                 vram_free_bytes: some(20 * GIB),
                 vram_total_bytes: some(24 * GIB),
             },
+            // A dedicated llama.cpp run with a context, so the fixture carries
+            // a slot plan and context bytes.
+            draft: RunOptionsDraft {
+                profile_id: RuntimeProfileId::parse("llama-dedicated").ok(),
+                device_mode: Some(RuntimeDeviceMode::Gpu),
+                context_size: Some(8192),
+                parallel_requests: None,
+            },
+            draft_profile: Some(RunOptionProfile {
+                provider: RuntimeProviderId::LlamaCpp,
+                provider_mode: RuntimeProviderMode::LlamaCppDedicated,
+                management_mode: RuntimeManagementMode::Managed,
+                device_mode: RuntimeDeviceMode::Gpu,
+                parallel_requests: None,
+            }),
         },
         registry,
     )
@@ -187,8 +231,11 @@ mod tests {
     #[test]
     fn projects_every_builtin_provider_with_its_runtime_app_and_modes() {
         let registry = ProviderRegistry::builtin();
-        let outcome =
-            RuntimeProvidersOutcome::from_registry(&registry, |app_id| app_id == "onnx-runtime");
+        let outcome = RuntimeProvidersOutcome::from_registry(
+            &registry,
+            |app_id| app_id == "onnx-runtime",
+            None,
+        );
         let value = serde_json::to_value(&outcome).unwrap();
 
         assert_eq!(value["success"], true);
@@ -224,6 +271,7 @@ mod tests {
                 "serving_tasks": ["embedding", "reranking"],
                 "launch_on_serve_modes": [],
                 "request_controls": [{"provider_mode": "onnx_serve", "controls": []}],
+                "preset_parallel_requests": [],
             })
         );
         let llama = &providers[1];
@@ -236,8 +284,20 @@ mod tests {
             serde_json::json!([
                 {"provider_mode": "llama_cpp_router", "controls": ["context_size"]},
                 {"provider_mode": "llama_cpp_dedicated",
-                 "controls": ["device_mode", "device_id", "gpu_layers", "tensor_split", "context_size", "cpu_moe_layers"]},
+                 "controls": ["device_mode", "device_id", "gpu_layers", "tensor_split", "context_size", "cpu_moe_layers", "parallel_requests"]},
             ])
+        );
+        // Presets of both llama.cpp modes take parallel requests: the
+        // router's for every model, the dedicated one's as a run default.
+        let presets = llama["preset_parallel_requests"].as_array().unwrap();
+        assert_eq!(presets[0]["provider_mode"], "llama_cpp_router");
+        assert_eq!(presets[0]["scope"], "preset");
+        assert_eq!(presets[0]["default_slots"], 4);
+        assert_eq!(presets[1]["scope"], "per_run");
+        assert_eq!(presets[1]["default_slots"], serde_json::Value::Null);
+        assert_eq!(
+            providers[0]["preset_parallel_requests"][0]["default_slots"],
+            1
         );
         assert_eq!(providers[1]["app_id"], "llama-cpp");
         assert_eq!(providers[1]["version_managed"], false);
@@ -250,7 +310,7 @@ mod tests {
     #[test]
     fn a_cpu_only_torch_install_narrows_torch_to_the_cpu() {
         let registry = ProviderRegistry::builtin();
-        let mut outcome = RuntimeProvidersOutcome::from_registry(&registry, |_| true);
+        let mut outcome = RuntimeProvidersOutcome::from_registry(&registry, |_| true, None);
         outcome.set_device_modes(RuntimeProviderId::Torch, vec![RuntimeDeviceMode::Cpu]);
         let value = serde_json::to_value(&outcome).unwrap();
         let providers = value["providers"].as_array().unwrap();

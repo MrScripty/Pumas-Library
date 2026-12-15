@@ -31,6 +31,7 @@ pub(super) async fn launch_runtime_profile(
         version_dir,
         model_id,
         overrides,
+        None,
     )
     .await?
     .response)
@@ -43,6 +44,7 @@ pub(super) async fn launch_runtime_profile_with_receipt(
     version_dir: &Path,
     model_id: Option<String>,
     overrides: Option<RuntimeProfileLaunchOverrides>,
+    parallel_requests: Option<u32>,
 ) -> std::result::Result<crate::runtime_profiles::OwnedRuntimeProfileLaunchReceipt, PumasError> {
     let operation_guard = primary
         .runtime_profile_service
@@ -61,6 +63,7 @@ pub(super) async fn launch_runtime_profile_with_receipt(
         spec,
         model_id.as_deref(),
         overrides.as_ref(),
+        parallel_requests,
         version_dir,
     )
     .await?;
@@ -249,6 +252,7 @@ async fn prepare_runtime_profile_launch_spec(
     mut launch_spec: RuntimeProfileLaunchSpec,
     model_id: Option<&str>,
     overrides: Option<&RuntimeProfileLaunchOverrides>,
+    parallel_requests: Option<u32>,
     version_dir: &Path,
 ) -> std::result::Result<(RuntimeProfileLaunchSpec, Option<std::path::PathBuf>), PumasError> {
     let mut selected_model_path = None;
@@ -316,6 +320,30 @@ async fn prepare_runtime_profile_launch_spec(
             let device = overrides
                 .and_then(|overrides| overrides.device.clone())
                 .unwrap_or_else(|| launch_spec.device.clone());
+            let context = overrides.and_then(|overrides| overrides.context_size);
+            let slots = match parallel_requests.or(launch_spec.parallel_requests) {
+                Some(slots) => slots,
+                None => {
+                    super::serving_slots::dedicated_default_slots(
+                        primary,
+                        model_id,
+                        &model_path,
+                        context,
+                        device.mode,
+                    )
+                    .await
+                }
+            };
+            if let Some(message) = crate::serving::parallel_requests::slot_count_refusal(
+                crate::serving::parallel_requests::SlotRuntime::LlamaCppDedicated,
+                slots,
+                context,
+            ) {
+                return Err(PumasError::InvalidParams { message });
+            }
+            // A set context is each request's own, so the cache holds it once
+            // per slot (see `serving::parallel_requests`).
+            let reserved_context = apply_llama_cpp_slot_args(&mut launch_spec, slots, context);
             // Boxed: its state (GGUF read, help probe, GPU readings) would
             // otherwise enlarge every launch's future, Torch's included, and
             // overflow the stack of an unoptimized Windows build.
@@ -324,7 +352,7 @@ async fn prepare_runtime_profile_launch_spec(
                 &mut launch_spec,
                 &device,
                 &model_path,
-                overrides.and_then(|overrides| overrides.context_size),
+                reserved_context,
                 model_id,
                 version_dir,
             ))
@@ -821,6 +849,32 @@ fn arg_value(args: &[String], flag: &str) -> Option<u64> {
         .and_then(|pair| pair[1].parse().ok())
 }
 
+/// Gives a dedicated llama.cpp launch `slots` slots, each with `context`
+/// tokens of its own when the run sets a context, and returns the tokens the
+/// KV cache then holds. The caller has refused counts whose cache would pass
+/// llama.cpp's `int` context (`slot_count_refusal`), so the product fits.
+fn apply_llama_cpp_slot_args(
+    launch_spec: &mut RuntimeProfileLaunchSpec,
+    slots: u32,
+    context: Option<u32>,
+) -> Option<u32> {
+    let mut replaced = vec!["--parallel"];
+    if context.is_some() {
+        replaced.push("--ctx-size");
+    }
+    launch_spec.extra_args = remove_args_with_values(&launch_spec.extra_args, &replaced);
+    launch_spec
+        .extra_args
+        .retain(|arg| arg != "--kv-unified" && arg != "--no-kv-unified");
+    launch_spec
+        .extra_args
+        .extend(crate::serving::parallel_requests::llama_cpp_slot_args(
+            slots, context,
+        ));
+    launch_spec.parallel_requests = Some(slots);
+    context.map(|context| context.saturating_mul(slots))
+}
+
 fn apply_llama_cpp_launch_overrides(
     launch_spec: &mut RuntimeProfileLaunchSpec,
     overrides: &RuntimeProfileLaunchOverrides,
@@ -1205,6 +1259,7 @@ mod tests {
                 "/models/base.gguf".to_string(),
             ],
             env_vars: HashMap::from([("CUDA_VISIBLE_DEVICES".to_string(), "0".to_string())]),
+            parallel_requests: None,
             runtime_dir: PathBuf::from("/tmp/runtime"),
             pid_file: PathBuf::from("/tmp/runtime/runtime.pid"),
             log_file: PathBuf::from("/tmp/runtime/runtime.log"),
@@ -1255,6 +1310,28 @@ mod tests {
                 .map(String::as_str),
             Some("PCI_BUS_ID")
         );
+
+        // A set context is each slot's own: the cache holds it per slot.
+        let reserved = apply_llama_cpp_slot_args(&mut launch_spec, 3, Some(8192));
+        assert_eq!(reserved, Some(3 * 8192));
+        let windows = |spec: &RuntimeProfileLaunchSpec, pair: [&str; 2]| {
+            spec.extra_args.windows(2).filter(|w| *w == pair).count()
+        };
+        assert_eq!(windows(&launch_spec, ["--ctx-size", "24576"]), 1);
+        assert_eq!(windows(&launch_spec, ["--ctx-size", "8192"]), 0);
+        assert_eq!(windows(&launch_spec, ["--parallel", "3"]), 1);
+        assert!(launch_spec.extra_args.contains(&"--no-kv-unified".into()));
+        assert_eq!(launch_spec.parallel_requests, Some(3));
+
+        // Without a context the slots share llama.cpp's own cache.
+        launch_spec.extra_args = remove_arg_with_value(&launch_spec.extra_args, "--ctx-size");
+        let reserved = apply_llama_cpp_slot_args(&mut launch_spec, 4, None);
+        assert_eq!(reserved, None);
+        assert_eq!(windows(&launch_spec, ["--parallel", "4"]), 1);
+        assert_eq!(windows(&launch_spec, ["--parallel", "3"]), 0);
+        assert!(launch_spec.extra_args.contains(&"--kv-unified".into()));
+        assert!(!launch_spec.extra_args.contains(&"--no-kv-unified".into()));
+        assert!(!launch_spec.extra_args.contains(&"--ctx-size".into()));
     }
 
     #[test]
@@ -1393,6 +1470,7 @@ mod tests {
                 "/models/base.gguf".to_string(),
             ],
             env_vars: HashMap::new(),
+            parallel_requests: None,
             runtime_dir: PathBuf::from("/tmp/runtime"),
             pid_file: PathBuf::from("/tmp/runtime/runtime.pid"),
             log_file: PathBuf::from("/tmp/runtime/runtime.log"),
@@ -1446,6 +1524,7 @@ mod tests {
                 "0".to_string(),
             ],
             env_vars: HashMap::new(),
+            parallel_requests: None,
             runtime_dir: PathBuf::from("/tmp/runtime"),
             pid_file: PathBuf::from("/tmp/runtime/runtime.pid"),
             log_file: PathBuf::from("/tmp/runtime/runtime.log"),

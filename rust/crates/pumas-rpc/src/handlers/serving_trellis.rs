@@ -427,6 +427,7 @@ pub(crate) async fn restart(
             tensor_split: None,
             cpu_moe_layers: None,
             context_size: None,
+            parallel_requests: None,
             keep_loaded: served.keep_loaded,
             model_alias: served.model_alias.clone(),
         },

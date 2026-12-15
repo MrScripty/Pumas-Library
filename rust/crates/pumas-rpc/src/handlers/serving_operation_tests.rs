@@ -16,6 +16,7 @@ fn request() -> ServeModelRequest {
             tensor_split: None,
             cpu_moe_layers: None,
             context_size: None,
+            parallel_requests: None,
             keep_loaded: true,
             model_alias: Some("example".into()),
         },

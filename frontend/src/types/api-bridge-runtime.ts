@@ -26,6 +26,7 @@ import type {
   RuntimeProviderId,
   RuntimeProfilesSnapshotResponse,
   RuntimeProvidersResponse,
+  ModelRunOptionsDraft,
   ModelRunOptionsResponse,
 } from './api-runtime-profiles';
 import type {
@@ -106,7 +107,8 @@ export interface DesktopBridgeRuntimeAPI {
 
   // Local Runtime Profiles
   get_runtime_providers(): Promise<RuntimeProvidersResponse>;
-  get_model_run_options(modelId: string): Promise<ModelRunOptionsResponse>;
+  /** With a draft, the draft's provider also answers for its context and parallel requests. */
+  get_model_run_options(modelId: string, draft?: ModelRunOptionsDraft): Promise<ModelRunOptionsResponse>;
 
   // Typed model operations and generated artifacts. Preload decodes each
   // reply with its generated declaration; `frontend/src/api/modelOperations.ts`

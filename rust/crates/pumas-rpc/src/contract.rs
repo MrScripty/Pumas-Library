@@ -409,6 +409,7 @@ pub(crate) enum RpcCommand {
     #[cfg(feature = "inference-plugins")]
     GetModelRunOptions {
         model_id: String,
+        draft: pumas_library::serving::RunOptionsDraft,
     },
     #[cfg(feature = "inference-plugins")]
     GetTorchRuntimeOptions,
@@ -7490,6 +7491,26 @@ struct ModelIdParams {
     model_id: String,
 }
 
+/// `get_model_run_options` request: the model, and optionally the run being
+/// set up, so the answer covers its context and parallel requests. Every
+/// draft field is optional; a request naming only the model is unchanged.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
+struct ModelRunOptionsParams {
+    #[serde(alias = "modelId")]
+    model_id: String,
+    #[serde(default)]
+    profile_id: Option<pumas_library::models::RuntimeProfileId>,
+    #[serde(default)]
+    device_mode: Option<pumas_library::models::RuntimeDeviceMode>,
+    #[serde(default)]
+    context_size: Option<u32>,
+    #[serde(default)]
+    parallel_requests: Option<u32>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResolveModelDeclarationsParams {
@@ -8293,10 +8314,18 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         #[cfg(feature = "inference-plugins")]
         "list_runtime_installs" => empty().map(|()| RpcCommand::ListRuntimeInstalls),
         #[cfg(feature = "inference-plugins")]
-        "get_model_run_options" => parse_params::<ModelIdParams>(params).and_then(|params| {
-            validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
-                .map(|model_id| RpcCommand::GetModelRunOptions { model_id })
-        }),
+        "get_model_run_options" => {
+            parse_params::<ModelRunOptionsParams>(params).and_then(|params| {
+                let draft = pumas_library::serving::RunOptionsDraft {
+                    profile_id: params.profile_id,
+                    device_mode: params.device_mode,
+                    context_size: params.context_size,
+                    parallel_requests: params.parallel_requests,
+                };
+                validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
+                    .map(|model_id| RpcCommand::GetModelRunOptions { model_id, draft })
+            })
+        }
         #[cfg(feature = "inference-plugins")]
         "get_torch_runtime_options" => empty().map(|()| RpcCommand::GetTorchRuntimeOptions),
         #[cfg(feature = "inference-plugins")]

@@ -1,13 +1,15 @@
 //! User-directed model serving API methods.
 
+use super::serving_slots;
 use crate::models::{
-    ModelServeError, ModelServeValidationResponse, RuntimeLifecycleState, RuntimeProfileId,
-    ServeModelRequest, ServedModelStatus, ServingStatusResponse, ServingStatusSnapshot,
-    ServingStatusUpdateFeed, ServingStatusUpdateFeedResponse,
+    ModelServeError, ModelServeErrorCode, ModelServeValidationResponse, RuntimeLifecycleState,
+    RuntimeProfileId, ServeModelRequest, ServedModelStatus, ServingStatusResponse,
+    ServingStatusSnapshot, ServingStatusUpdateFeed, ServingStatusUpdateFeedResponse,
 };
 use crate::providers::ExecutableArtifactFormat;
+use crate::serving::parallel_requests::{slot_count_refusal, slot_memory_refusal, SlotRuntime};
 use crate::serving::{
-    plan_model_run_options, FreeMemoryObservation, ModelRunOptions, RunOptionFacts,
+    plan_model_run_options, ModelRunOptions, RunOptionFacts, RunOptionProfile, RunOptionsDraft,
     ServingValidationContext, ServingValidationProfile,
 };
 use crate::{PumasApi, PumasError, Result};
@@ -61,6 +63,11 @@ impl PumasApi {
         let reranker_without_ranking_head = artifact.reranker_without_ranking_head;
 
         let runtime_snapshot = self.get_runtime_profiles_snapshot().await?.snapshot;
+        let preset_slots = runtime_snapshot
+            .profiles
+            .iter()
+            .find(|profile| profile.profile_id == request.config.profile_id)
+            .and_then(|profile| profile.scheduler.parallel_requests);
         let profile = runtime_snapshot
             .profiles
             .iter()
@@ -98,13 +105,106 @@ impl PumasApi {
                 .served_models,
         };
 
-        Ok(primary.serving_service.validate_request(&request, &context))
+        let mut response = primary.serving_service.validate_request(&request, &context);
+        if response.valid {
+            if let Some(error) = self
+                .slot_memory_error(
+                    &request,
+                    context.profile.as_ref(),
+                    preset_slots,
+                    artifact.primary_path,
+                )
+                .await
+            {
+                response.errors.push(error);
+                response.valid = false;
+            }
+        }
+        Ok(response)
+    }
+
+    /// Refuses a dedicated llama.cpp run whose parallel requests, the run's
+    /// own or else its preset's, each with the run's context, outgrow the free
+    /// memory sampled now (see [`slot_memory_refusal`]). Slots Pumas chooses
+    /// itself already fit by construction.
+    async fn slot_memory_error(
+        &self,
+        request: &ServeModelRequest,
+        profile: Option<&ServingValidationProfile>,
+        preset_slots: Option<u32>,
+        model_path: Option<std::path::PathBuf>,
+    ) -> Option<ModelServeError> {
+        let profile = profile?;
+        let (Some(slots), Some(context)) = (
+            request.config.parallel_requests.or(preset_slots),
+            request.config.context_size,
+        ) else {
+            return None;
+        };
+        let primary = self.primary();
+        let behavior = primary
+            .serving_service
+            .provider_registry()
+            .get(profile.provider)?;
+        if SlotRuntime::of(
+            behavior.serving_adapter_kind,
+            profile.provider_mode,
+            profile.management_mode,
+        ) != Some(SlotRuntime::LlamaCppDedicated)
+        {
+            return None;
+        }
+        if let Some(reason) =
+            slot_count_refusal(SlotRuntime::LlamaCppDedicated, slots, Some(context))
+        {
+            return Some(
+                ModelServeError::non_critical(ModelServeErrorCode::UnsupportedPlacement, reason)
+                    .for_model(&request.model_id)
+                    .for_profile(request.config.profile_id.clone())
+                    .for_provider(request.config.provider),
+            );
+        }
+        let memory =
+            serving_slots::slot_memory_facts(primary, &request.model_id, model_path.as_deref())
+                .await;
+        let reason = slot_memory_refusal(slots, context, request.config.device_mode, &memory)?;
+        Some(
+            ModelServeError::non_critical(ModelServeErrorCode::InsufficientMemory, reason)
+                .for_model(&request.model_id)
+                .for_profile(request.config.profile_id.clone())
+                .for_provider(request.config.provider),
+        )
     }
 
     /// The engines that can run `model_id`, with the serving refusal for the
-    /// rest, and a weights-only memory estimate for each placement they offer
-    /// against the free memory sampled now.
+    /// rest, and a memory estimate for each placement they offer against the
+    /// free memory sampled now (weights only; see
+    /// [`Self::get_model_run_options_for_draft`] for a run's context).
     pub async fn get_model_run_options(&self, model_id: &str) -> Result<ModelRunOptions> {
+        self.get_model_run_options_for_draft(model_id, RunOptionsDraft::default())
+            .await
+    }
+
+    /// Run options for the run a client is setting up: with the draft's
+    /// preset, context and parallel requests, the draft's provider also
+    /// reports the slots the run would get and each placement counts their
+    /// KV cache. A draft naming an unknown preset plans like no draft; a
+    /// draft context or request count of 0 is refused, as a run would be.
+    pub async fn get_model_run_options_for_draft(
+        &self,
+        model_id: &str,
+        draft: RunOptionsDraft,
+    ) -> Result<ModelRunOptions> {
+        for (field, value) in [
+            ("context_size", draft.context_size),
+            ("parallel_requests", draft.parallel_requests),
+        ] {
+            if value == Some(0) {
+                return Err(PumasError::InvalidParams {
+                    message: format!("draft {field} must be at least 1"),
+                });
+            }
+        }
         self.try_primary()?;
         let primary = self.primary();
         let model_id = model_id.trim();
@@ -126,45 +226,40 @@ impl PumasApi {
             }
             _ => None,
         };
-        let package_bytes = model
-            .metadata
-            .get("size_bytes")
-            .and_then(serde_json::Value::as_u64)
-            .filter(|bytes| *bytes > 0);
-        let tracker = primary.resource_tracker.clone();
-        // A failed sample leaves every fit Unknown rather than failing the read.
-        let memory = match tokio::task::spawn_blocking(move || tracker.get_system_resources()).await
-        {
-            // The GPU monitor reports zeros both for "no GPU" and for a failed
-            // measurement, so zero total GPU memory is unknown, not absent.
-            Ok(Ok(sample)) => {
-                let gpu_measured = sample.gpu_memory_total > 0;
-                FreeMemoryObservation {
-                    ram_free_bytes: (sample.ram_total > 0)
-                        .then(|| sample.ram_total.saturating_sub(sample.ram_used)),
-                    ram_total_bytes: (sample.ram_total > 0).then_some(sample.ram_total),
-                    vram_free_bytes: gpu_measured.then(|| {
-                        sample
-                            .gpu_memory_total
-                            .saturating_sub(sample.gpu_memory_used)
-                    }),
-                    vram_total_bytes: gpu_measured.then_some(sample.gpu_memory_total),
-                }
-            }
-            _ => FreeMemoryObservation {
-                ram_free_bytes: None,
-                ram_total_bytes: None,
-                vram_free_bytes: None,
-                vram_total_bytes: None,
-            },
+        let draft_profile = match &draft.profile_id {
+            Some(profile_id) => self
+                .get_runtime_profiles_snapshot()
+                .await?
+                .snapshot
+                .profiles
+                .into_iter()
+                .find(|profile| &profile.profile_id == profile_id)
+                .map(|profile| RunOptionProfile {
+                    provider: profile.provider,
+                    provider_mode: profile.provider_mode,
+                    management_mode: profile.management_mode,
+                    device_mode: profile.device.mode,
+                    parallel_requests: profile.scheduler.parallel_requests,
+                }),
+            None => None,
+        };
+        // The KV cache size is read only when a draft's context counts it.
+        let kv = if draft_profile.is_some() && draft.context_size.is_some() {
+            serving_slots::kv_bytes_per_token(artifact.primary_path.as_deref()).await
+        } else {
+            None
         };
         let facts = RunOptionFacts {
             model_id: model_id.to_string(),
             primary_artifact_format: artifact.format,
             reranker_without_ranking_head: artifact.reranker_without_ranking_head,
-            package_bytes,
+            package_bytes: serving_slots::package_bytes(primary, model_id).await,
             trained_context_tokens,
-            memory,
+            kv_bytes_per_token: kv.map(|(bytes, _)| bytes),
+            kv_overstated: kv.is_some_and(|(_, overstated)| overstated),
+            memory: serving_slots::sample_free_memory(primary).await,
+            draft,
+            draft_profile,
         };
         Ok(plan_model_run_options(
             &facts,

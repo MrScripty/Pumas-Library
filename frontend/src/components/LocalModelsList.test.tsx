@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { LocalModelsList } from './LocalModelsList';
 import { buildDownloadingModels, mergeLocalModelGroups } from './ModelManagerUtils';
 import type { ModelCategory, ModelInfo, RelatedModelsState } from '../types/apps';
+import type { DownloadStatus } from '../hooks/modelDownloadState';
 
 vi.mock('./ModelMetadataModal', () => ({
   ModelMetadataModal: ({
@@ -134,26 +135,62 @@ describe('LocalModelsList', () => {
     expect(screen.queryByText('0%')).not.toBeInTheDocument();
   });
 
-  it('shows the percentage once the total is known', () => {
-    const catalog: ModelCategory[] = [{ category: 'diffusion', models: [{
-      id: 'diffusion/flux/flux', name: 'flux', category: 'diffusion', provenance: 'catalog',
-    }] }];
-    const groups = mergeLocalModelGroups(catalog, buildDownloadingModels({
-      'dl-known-total': {
-        downloadId: 'dl-known-total', libraryModelId: 'diffusion/flux/flux', repoId: 'org/flux',
-        status: 'downloading',
-        progress: 0.5, downloadedBytes: 2048, totalBytes: 4096, speed: 1024,
-      },
-    }));
-    render(<LocalModelsList
-      modelGroups={groups}
-      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
-      totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
-      onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
-      onOpenRelatedUrl={vi.fn()}
-    />);
+  describe('a download with a known total shows its percentage and the backend speed', () => {
+    const renderKnownTotal = (status: DownloadStatus['status'], speed?: number) => {
+      const catalog: ModelCategory[] = [{ category: 'diffusion', models: [{
+        id: 'diffusion/flux/flux', name: 'flux', category: 'diffusion', provenance: 'catalog',
+      }] }];
+      const groups = mergeLocalModelGroups(catalog, buildDownloadingModels({
+        'dl-known-total': {
+          downloadId: 'dl-known-total', libraryModelId: 'diffusion/flux/flux', repoId: 'org/flux',
+          status,
+          progress: 0.42, downloadedBytes: 42 * 1024 ** 2, totalBytes: 100 * 1024 ** 2,
+          ...(speed === undefined ? {} : { speed }),
+        },
+      }));
+      render(<LocalModelsList
+        modelGroups={groups}
+        starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+        totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
+        onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
+        onOpenRelatedUrl={vi.fn()}
+      />);
+      return screen.getByRole('progressbar', { name: 'flux download' });
+    };
 
-    expect(screen.getByText('50%')).toBeVisible();
+    it('shows the speed beside the percentage while bytes arrive', () => {
+      const bar = renderKnownTotal('downloading', 18.3 * 1024 ** 2);
+      expect(screen.getByText('42% · 18.3 MB/s')).toBeVisible();
+      expect(bar).toHaveAttribute('aria-valuenow', '42');
+      expect(bar).toHaveAttribute('aria-valuetext', 'Downloading, 42%, 18.3 MB/s');
+    });
+
+    it.each([
+      ['before the first measurement', undefined],
+      ['while the backend measures no bytes arriving', 0],
+    ])('shows no speed %s', (_case, speed) => {
+      const bar = renderKnownTotal('downloading', speed);
+      expect(screen.getByText('42%')).toBeVisible();
+      expect(bar).toHaveAttribute('aria-valuetext', 'Downloading, 42%');
+      expect(screen.queryByText(/\/s/)).not.toBeInTheDocument();
+    });
+
+    it.each([
+      ['paused', 'Paused at 42%'],
+      ['error', 'Failed at 42%'],
+    ] as const)('keeps the %s wording and shows no speed', (status, label) => {
+      const bar = renderKnownTotal(status, 18.3 * 1024 ** 2);
+      expect(bar).toHaveAttribute('aria-valuetext', label);
+      expect(screen.getByText('42%')).toBeVisible();
+      expect(screen.queryByText(/\/s/)).not.toBeInTheDocument();
+    });
+
+    it('keeps a queued download queued, with no speed', () => {
+      const bar = renderKnownTotal('queued', 18.3 * 1024 ** 2);
+      expect(bar).toHaveAttribute('aria-valuetext', 'Queued');
+      expect(screen.getByText('Queued')).toBeVisible();
+      expect(screen.queryByText(/\/s/)).not.toBeInTheDocument();
+    });
   });
 
   it('shows a download notice in its row and details, never as a failure', () => {

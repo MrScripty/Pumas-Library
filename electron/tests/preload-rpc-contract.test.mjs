@@ -142,8 +142,17 @@ test('runtime provider discovery sends no parameters and rejects malformed descr
     supports_managed_profiles: true, supports_external_profiles: false,
     artifact_formats: ['onnx'], serving_tasks: ['embedding', 'reranking'], launch_on_serve_modes: [],
     request_controls: [{ provider_mode: 'onnx_serve', controls: [] }],
+    preset_parallel_requests: [],
   };
-  const valid = { success: true, providers: [onnx] };
+  const llama = {
+    ...onnx, provider: 'llama_cpp', app_id: 'llama-cpp', provider_modes: ['llama_cpp_router'],
+    artifact_formats: ['gguf'], request_controls: [{ provider_mode: 'llama_cpp_router', controls: ['context_size'] }],
+    preset_parallel_requests: [{
+      provider_mode: 'llama_cpp_router', scope: 'preset', default_slots: 4, maximum: null,
+      description: 'Requests the router serves at once for each model.',
+    }],
+  };
+  const valid = { success: true, providers: [onnx, llama] };
   harness.respondWith(valid);
   assert.deepEqual(toPlainValue(await harness.api.get_runtime_providers()), valid);
   assert.equal(harness.invocations.at(-1)?.[1], 'get_runtime_providers');
@@ -152,6 +161,7 @@ test('runtime provider discovery sends no parameters and rejects malformed descr
     { ...valid, providers: [{ ...onnx, device_modes: ['quantum'] }] },
     { ...valid, providers: [{ ...onnx, artifact_formats: ['pickle'] }] },
     { ...valid, providers: [{ ...onnx, request_controls: [{ provider_mode: 'onnx_serve', controls: ['warp'] }] }] },
+    { ...valid, providers: [{ ...llama, preset_parallel_requests: [{ ...llama.preset_parallel_requests[0], scope: 'always' }] }] },
     { ...valid, success: false },
   ]) {
     harness.respondWith(invalid);
@@ -190,7 +200,12 @@ test('model run options send the model id and reject malformed verdicts', async 
       memory: { ram_free_bytes: 4096, ram_total_bytes: 8192, vram_free_bytes: null, vram_total_bytes: null },
       providers: [{
         provider: 'llama_cpp', runnable: true, refusal: null,
-        placements: [{ device_mode: 'cpu', vram_bytes: 0, ram_bytes: 1024, fit: 'fits' }],
+        placements: [{ device_mode: 'cpu', vram_bytes: 0, ram_bytes: 1536, context_bytes: 512, fit: 'fits' }],
+        parallel_requests: {
+          scope: 'per_run', slots: 2, source: 'request', default_slots: 4, maximum: null,
+          context_sharing: 'per_request', context_per_request: 4096, kv_cache_tokens: 8192,
+          description: 'llama.cpp serves 2 at once.',
+        },
       }],
     },
   };
@@ -198,6 +213,14 @@ test('model run options send the model id and reject malformed verdicts', async 
   assert.deepEqual(toPlainValue(await harness.api.get_model_run_options('llm/qwen')), valid);
   assert.equal(harness.invocations.at(-1)?.[1], 'get_model_run_options');
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { model_id: 'llm/qwen' });
+  // A draft run travels with the model id.
+  const draft = { profile_id: 'llama-gpu', device_mode: 'gpu', context_size: 4096, parallel_requests: 2 };
+  harness.respondWith(valid);
+  await harness.api.get_model_run_options('llm/qwen', draft);
+  assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { ...draft, model_id: 'llm/qwen' });
+  await assert.rejects(async () => harness.api.get_model_run_options('llm/qwen', { parallel_requests: 'two' }), {
+    name: 'DesktopContractError', status: 'invalid',
+  });
   harness.respondWith({ ...valid, options: { ...valid.options, providers: [{ ...valid.options.providers[0], runnable: 'yes' }] } });
   await assert.rejects(harness.api.get_model_run_options('llm/qwen'), {
     name: 'DesktopContractError', status: 'invalid',

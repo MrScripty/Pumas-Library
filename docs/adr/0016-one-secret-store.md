@@ -132,9 +132,12 @@ OS keychain backend is not compiled into those builds, and their refusals say
 at startup. Local harnesses that run the product binary (the qualification,
 acceptance and consumer scripts, the release smoke test and the GUI acceptance
 harness) give it, on Linux, a session bus at an unreachable address, so they
-never read the caller's Secret Service or raise its unlock prompt; the smoke
-test and GUI harness also drop the caller's token variables. The macOS and
-Windows keychains cannot be isolated through the environment. Packaging
+never read the caller's Secret Service or raise its unlock prompt, and on
+macOS a scratch home for the config directory; the smoke test, GUI harness
+and consumer test also drop the caller's token variables. The macOS and
+Windows keychains cannot be isolated through the environment, and on Windows
+the config directory comes from the known-folder API, so a local Windows run
+of a harness uses the caller's real config directory and keychain. Packaging
 smoke tests that only run on CI runners are left as they are. The pumas-rpc test harness sets
 `PUMAS_TEST_REQUIRE_ISOLATED_SECRETS` on every backend it starts, and a
 product build refuses to start with it.

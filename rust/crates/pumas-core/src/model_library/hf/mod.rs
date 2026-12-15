@@ -230,8 +230,6 @@ impl AuthHandles {
 
     async fn set(self, token: crate::secret_store::Secret) -> Result<()> {
         let _changes = self.changes.lock().await;
-        // A resolution in flight never lands over a change in progress.
-        self.generation.fetch_add(1, Ordering::SeqCst);
         let credentials = self.credentials.clone();
         let stored = token.clone();
         let legacy_token_file =
@@ -254,10 +252,10 @@ impl AuthHandles {
 
     async fn clear(self) -> Result<()> {
         let _changes = self.changes.lock().await;
-        // What was in use before, and no resolution in flight lands over the
-        // change in progress.
+        // What was in use before the change. No generation bump here: a
+        // failed change must not discard a resolution in flight (the startup
+        // one); a successful one replaces it.
         let previous = self.provenance.read().await.clone();
-        self.generation.fetch_add(1, Ordering::SeqCst);
         let credentials = self.credentials.clone();
         let cleared = crate::secret_store::off_runtime(move || auth::clear(&credentials)).await?;
         let remaining = match cleared {
@@ -287,7 +285,13 @@ impl AuthHandles {
                         )
                         .await;
                     } else {
-                        self.provenance.write().await.legacy_token_file = None;
+                        let mut provenance = self.provenance.write().await;
+                        provenance.legacy_token_file = None;
+                        // Unless the keychain was read and held nothing, the
+                        // refused delete may have left an entry.
+                        if !matches!(previous.token_store, Some(SecretStoreStatus::Available)) {
+                            provenance.saved_entry_may_remain = true;
+                        }
                     }
                 }
                 return Err(failure.error.into_error());

@@ -316,6 +316,12 @@ fn remove_legacy_file(path: &Path, cli_file: Option<&Path>) -> std::io::Result<(
     // Pumas copy), but only when removing this name leaves the login's data
     // in place; Pumas never deletes the login.
     let meta = std::fs::symlink_metadata(path).ok();
+    if cli_file.is_some_and(|cli| links_through(cli, path)) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            CLI_LOGIN_SHARED,
+        ));
+    }
     let shares_cli_login = cli_file.is_some_and(|cli| same_file(path, cli));
     let is_cli_login = shares_cli_login
         && cli_file.is_some_and(|cli| unlinking_keeps_cli_login(meta.as_ref(), cli));
@@ -386,6 +392,32 @@ fn unlinking_keeps_cli_login(meta: Option<&std::fs::Metadata>, cli: &Path) -> bo
         let _ = cli;
         false
     }
+}
+
+/// Whether following the links from `from` passes through the name `name`.
+fn links_through(from: &Path, name: &Path) -> bool {
+    let normalized = |path: &Path| -> Option<PathBuf> {
+        let parent = std::fs::canonicalize(path.parent()?).ok()?;
+        Some(parent.join(path.file_name()?))
+    };
+    let Some(name) = normalized(name) else {
+        return false;
+    };
+    let mut current = from.to_path_buf();
+    for _ in 0..16 {
+        let Ok(next) = std::fs::read_link(&current) else {
+            return false;
+        };
+        let next = match current.parent() {
+            Some(parent) if next.is_relative() => parent.join(next),
+            _ => next,
+        };
+        if normalized(&next).as_ref() == Some(&name) {
+            return true;
+        }
+        current = next;
+    }
+    false
 }
 
 /// Whether both paths name the same file (following links).
@@ -729,11 +761,18 @@ pub(crate) fn clear(c: &HfCredentials) -> Result<ResolvedHfToken, ClearFailure> 
     if let Some(path) = c.legacy_file.as_deref() {
         remove_legacy_staging(path);
         remove_legacy_file(path, c.hf_cli_file.as_deref()).map_err(|error| ClearFailure {
-            error: HfTokenChangeError::LegacyFile(format!(
-                "the plain-text token file of an earlier Pumas could not be deleted ({}); delete {}",
-                removal_failure(path, &error),
-                path.display()
-            )),
+            error: HfTokenChangeError::LegacyFile(if error.to_string() == CLI_LOGIN_SHARED {
+                format!(
+                    "the plain-text token file of an earlier Pumas could not be deleted ({})",
+                    removal_failure(path, &error)
+                )
+            } else {
+                format!(
+                    "the plain-text token file of an earlier Pumas could not be deleted ({}); delete {}",
+                    removal_failure(path, &error),
+                    path.display()
+                )
+            }),
             without_file: None,
         })?;
     }
@@ -936,6 +975,23 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&cli).unwrap(), "hf_legacy");
         // Nor does signing out delete it.
         assert!(clear(&f.credentials).is_err());
+        assert_eq!(std::fs::read_to_string(&cli).unwrap(), "hf_legacy");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_login_linking_to_a_linked_legacy_file_is_never_broken() {
+        let f = fixture();
+        let cli = f.credentials.hf_cli_file.clone().unwrap();
+        let target = f.legacy.with_file_name("elsewhere");
+        std::fs::write(&target, "hf_legacy").unwrap();
+        std::os::unix::fs::symlink(&target, &f.legacy).unwrap();
+        std::os::unix::fs::symlink(&f.legacy, &cli).unwrap();
+
+        let resolved = resolve(&f.credentials);
+
+        assert_eq!(token(&resolved), Some("hf_legacy"));
+        assert!(resolved.provenance.legacy_token_file.is_some());
         assert_eq!(std::fs::read_to_string(&cli).unwrap(), "hf_legacy");
     }
 

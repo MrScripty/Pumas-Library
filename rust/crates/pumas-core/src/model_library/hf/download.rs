@@ -7346,9 +7346,10 @@ impl HuggingFaceClient {
     ) -> Result<bool> {
         // Other library work, or the download's own transfer, import or
         // completion settlement, can hold the library root. A user's resume
-        // of a paused or failed download waits for it (see `user_resume`);
-        // for any other state a busy root answers "not resumable", the same
-        // answer the unprotected path gives, instead of failing as busy.
+        // of a paused or failed download waits for it, and one sent while a
+        // pause settles also waits (see `user_resume`); for any other state
+        // a busy root answers "not resumable", the same answer the
+        // unprotected path gives, instead of failing as busy.
         let mut protected_context = match self
             .protect_resume(
                 context,

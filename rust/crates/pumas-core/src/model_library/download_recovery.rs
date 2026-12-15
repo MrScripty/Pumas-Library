@@ -321,8 +321,11 @@ impl Drop for RootExecutionGrant {
 }
 
 /// Physical roots whose execution grant a holder in this process has. The
-/// grant is exclusive, so at most one holder per root is ever marked; a busy
-/// root that is not marked is held by another process.
+/// grant is exclusive, so at most one holder per root is ever marked. A busy
+/// root that is not marked is most likely held by another process: a holder
+/// here can be between locking and marking (or unmarking and unlocking), and
+/// on Windows the library-ID initialisation locks without marking. A user's
+/// resume rechecks once before blaming another process (`user_resume`).
 static ROOTS_HELD_HERE: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<FilesystemIdentity>>,
 > = std::sync::LazyLock::new(Default::default);
@@ -461,8 +464,9 @@ impl DownloadDestinationRoot {
     }
 
     /// Whether a holder in this process has this root's execution grant. A
-    /// root that refuses a grant while this is false is held by another
-    /// process, which gives no release signal here.
+    /// root that refuses a grant while this is false is most likely held by
+    /// another process, which gives no release signal here (see
+    /// `ROOTS_HELD_HERE` for the brief windows where it is not).
     pub(crate) fn held_in_this_process(&self) -> bool {
         ROOTS_HELD_HERE
             .lock()

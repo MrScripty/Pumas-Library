@@ -278,7 +278,7 @@ The manifest's sections are listed below. Appendix A has a complete
 | `release` | `sources[]`, each with an `id`, a `kind` (`python_index`, `github_release`, `oci_layer`, `git_source`), its `installer` strategy and its location. The location is `project`, `indexes`, `preferIndexFor` (packages that must come from a given index), `directUrlOrigins` (origins a direct-URL dependency may come from, for any source the `python_index` installer installs), `venv` and a per-source `python`; or `repo`, an optional `tagPrefix` (a tag namespace such as `worker-torch-v`) and `assets` keyed by `<os>-<arch>+<build>` (such as `linux-x86_64+cuda12`, below), each a glob, or an ordered list of globs where the first match wins (ONNX Runtime's `osx-arm64`, then `osx-universal2`), that may name `companions` installed with it (llama.cpp's Windows `cudart-*` archive); a `github_release` source whose installer is `python_index` also takes `venv`, `python`, `indexes`, `preferIndexFor` and `directUrlOrigins`; or `image` and `path`; or `repo` and `ref`. Also `acquisitionConsumer`, `includePrereleases`, `compatibleVersions` (for the release, or on one variant) with `ceilingReason` when it has an upper bound, `versionTag` (`{upstream_tag}+{variant}`, where `{variant}` is the variant id, and, for a `github_release` source installed by `python_index`, the version is the PEP 440 public version from the wheel file name, with any local label such as `+cpu` dropped, known before download, and the tag only locates the asset; vLLM's 0.33.0 release, for example, is tagged `v0.33.0rc3` but its wheels are `0.33.0` and `0.33.0+cpu`, both version `0.33.0`. Other tags are kept as they are, except that a leading `v` is removed, so a PyPI version and a GitHub tag give the same `{upstream_tag}`; ONNX Runtime's `v{upstream_tag}+{variant}` stays `v1.24.2+cpu` from either source), `entry` per OS, `python`, `cudaLibraries` (`from`, plus `packages` or `metadata`), and `buildTools` (`name`, `minVersion`: tools a `source_build` needs). | Below; sections 7 and 9 |
 | `storage` | `versionsDir`, `activeVersionMarker`, `runtimeDirSegment`, `appIdAliases` | Below |
 | `variants[]` | `id`, `os`, `arch`, `accelerator` (a closed set, below), `source`, `asset`, `deviceModes`, `deviceSelection` (overrides the placement one; its value is device indices for a GPU and NUMA node ids for `cpu`), `requires` (`cudaDriverMajor`, `computeCapability`, `cpuFeatures`, `glibc`, `hostLibraries` of `soname` and `packages`, `hostTools` of `name`, `probe`, `packages` and an optional `envOverride`, ...), `preload` (library file names found in the install and prepended to `LD_PRELOAD` on Linux), `evidence` (the id of the variant's evidence record: a hand-curated, committed file like today's `verified-runtimes.json`, citing CI run or artifact ids; raw harness output is never committed), `compatibleVersions` (a variant floor, or a range), `ceilingReason` (required when that range has an upper bound), `transport` (overrides `worker.transport` for that variant, as Torch's Windows variants keep `loopback_http` while the named-pipe risk is open), `qualification` (`qualified`, `planned`, `out_of_scope`), `reason` | Below |
-| `worker` | `program` (`upstream`, `pumas`); `pumasProgram` (`artifact`, `source`: the id of its `pumas_release` source, `protocols`); `modes[]` (`id`, `label`, `processPerModel`, `launchOnServe`, and an optional `launch` that replaces `worker.launch` for that mode, as llama.cpp's router and dedicated modes need); `basePort` (phases 1 and 2 only, today's `managed_runtime_base_port`; removed in phase 3 when ports become random); `messages` (`uninitialized`, `noActiveVersion`: today's two managed-runtime messages); `transport` (`private_socket`, `stdio`, `loopback_http`); `listen` (listen arguments per transport, appended to `launch.args`); `container`; `launch` (`args`; `env`; `passEnv`; `auth` with `kind` `env`, `file` or `loopback_only`, `var`, `guards`, and `unguarded`); `serveOptions[]` (`key`, `type`, `min`, `max`, `requiresComponentRole`, `args`); `readiness` (`health` with `path`, `expect` and a `report` that maps status keys such as `model`, `loaded`, `contextSize` and `imageInput` to body pointers such as `/max_context`; `modelListed` with `path` and `field`; `logLine`; `readyFile`; `failureLog` with `files` and `lastLines`); `prepare`; `admission` (`serial`, `runtime`); `unload` (`stop_process`, `protocol_unload`, `router_unload`, `http_request`); `unloadRequest`; `cancellation` (`close_connection`, `protocol_checkpoint`, `job_cancel`, `restart_process`); `privacy` (`env`, `reviewedThrough`, `reviewed`); `offline` (`env`) | Below; sections 2, 5, 8 |
+| `worker` | `program` (`upstream`, `pumas`); `pumasProgram` (`artifact`, `source`: the id of its `pumas_release` source, `protocols`); `modes[]` (`id`, `label`, `processPerModel`, `launchOnServe`, and an optional `launch` that replaces `worker.launch` for that mode, as llama.cpp's router and dedicated modes need); `basePort` (phases 1 and 2 only, today's `managed_runtime_base_port`; removed in phase 3 when ports become random); `messages` (`uninitialized`, `noActiveVersion`: today's two managed-runtime messages); `transport` (`private_socket`, `stdio`, `loopback_http`); `listen` (listen arguments per transport, appended to `launch.args`); `container`; `protocolEnv` (role to variable name, for Pumas-maintained workers); `launch` (`args`; `env`; `passEnv`; `librarySearchPath`; `auth` with `kind` `env`, `file` or `loopback_only`, `var`, `guards`, and `unguarded`); `serveOptions[]` (`key`, `type`, `min`, `max`, `requiresComponentRole`, `args`); `readiness` (`health` with `path`, `expect` and a `report` that maps status keys such as `model`, `loaded`, `contextSize` and `imageInput` to body pointers such as `/max_context`; `modelListed` with `path` and `field`; `logLine`; `readyFile`; `failureLog` with `files` and `lastLines`); `prepare`; `admission` (`serial`, `runtime`); `unload` (`stop_process`, `protocol_unload`, `router_unload`, `http_request`); `unloadRequest`; `cancellation` (`close_connection`, `protocol_checkpoint`, `job_cancel`, `restart_process`); `privacy` (`env`, `reviewedThrough`, `reviewed`); `offline` (`env`) | Below; sections 2, 5, 8 |
 | `access` | `managed`; `modelCatalog`; `defaultProfileFallback`; `external` (`supported`, `health`); `nativeApi` (`public`, `docs`, `passthrough[]` of `method`, `path` and `generation`, and `directAccess`) | Section 3 |
 | `adapter` | `tier` (`openai_compatible`, `pumas_protocol`, `custom`); `tasks` (closed `ServingTask` values, including those with no endpoint of their own: `image_to_text`, `mesh_generation`); `custom` (`id`, and `parts` such as `placement`, `model_registration` and `variant_selection`); `endpoints` (`chat`, `completion`, `embedding`, `rerank`, ...); `modelIdPolicy` (`library_model_id`, `gateway_alias`); `gatewayAliasPolicy` (`library_model_id`, `ollama_model_name`); `modalities` (`runtime`, with a `path` and an `input` JSONPath or `from`, such as `load_result`; and `byModelType`) | Section 4 |
 | `models` | `formats`; `layout` (`package_directory`, `primary_file`); `paths` (`resolved_files`, `resolved_directory_view`); `components` (`recipe` `none`, `optional` or `required`; `slots[]` of `id`, `required`, `role` such as `weights`, and `arg`; `alternatives[]` such as `{"requiredAny": ["tae", "vae"]}`) | Sections 8 and 11 |
@@ -324,11 +324,24 @@ Field rules:
   directory (today `<launcher_root>/shared-resources/models`, llama.cpp
   router's `--models-dir`). Variables substitute into `launch.args`
   elements and `launch.env` values alike, always as one whole value.
-  - The process owner builds the library search path (`LD_LIBRARY_PATH`,
-    `DYLD_LIBRARY_PATH`, `PATH` on Windows) from the declared install
-    directories, the entry's directory then the `cudaLibraries`
-    directory, with the inherited value last, as llama.cpp's and the ONNX
-    host's launch code do today. No template writes a path list.
+  - `launch.librarySearchPath` declares, per OS, the install directories
+    (`entry`, `cudaLibraries`) that go on the library search path
+    (`LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, `PATH` on Windows) and
+    whether the inherited value follows; the process owner builds the
+    list, and no template writes one. The six manifests copy today's
+    setup: llama.cpp puts its server directory, then the CUDA directory,
+    then the inherited value on Linux and macOS, and nothing on Windows;
+    the ONNX host puts only its CUDA directory on Linux, deliberately
+    without the inherited `LD_LIBRARY_PATH`, and nothing on macOS; the
+    others declare none.
+  - The process owner sets `PUMAS_RUNTIME_PROFILE_ID` on every managed
+    launch, and a Pumas-maintained worker's protocol variables (parent
+    process id, model roots, output root) under the names
+    `worker.protocolEnv` declares for its protocol version: Torch
+    protocol 3's `PUMAS_TORCH_PARENT_PID`, `PUMAS_TORCH_MODEL_ROOTS` and
+    `PUMAS_TORCH_OUTPUT_ROOT`, and the ONNX host's
+    `PUMAS_ONNX_HOST_PARENT_PID`. These are protocol machinery, not
+    template variables.
   - `launch.passEnv` lists user environment variables that review allows
     through to the worker on top of the child-environment allowlist, such
     as the ONNX host's `ORT_DYLIB_PATH`.
@@ -337,7 +350,9 @@ Field rules:
     is the executable (the ONNX host from phase 4). Until phase 4 the ONNX
     host's `pumasProgram` names the running Pumas executable
     (`"artifact": "pumas-host"`, the binary `register_onnx_host_executable`
-    records), launched with `--onnx-host`. `{program_entry}` is the entry path
+    records), launched with `--onnx-host`. `pumas-host` is a reserved
+    artifact with no `source` and no `protocols`, which the registry
+    accepts only until phase 4. `{program_entry}` is the entry path
     of the `pumasProgram` artifact version this instance starts, for a
     program the runtime's interpreter runs: Torch's launch is
     `["-B", "{program_entry}", ...]`, with several worker versions
@@ -362,12 +377,15 @@ Field rules:
   New options go in one additive `options` object. Pumas validates them
   against the manifest and refuses an undeclared option with its reason.
 - **Secrets never go on argv.** `auth.kind` is one of three values:
-  - `env`;
-  - `file`, a mode-0600 file in the instance's scratch directory, like
-    sd.cpp's `--api-key-file` in #235. It holds only the per-launch key,
-    lives only while the worker runs and is deleted when it stops. A
-    persistent direct-access key (section 3) is read from the secret store
-    and written there only for the launch;
+  - `env`, used wherever the engine offers an environment channel
+    (`VLLM_API_KEY`, llama-server's `LLAMA_API_KEY`);
+  - `file`, only for an engine with no environment channel (sd-server's
+    `--api-key-file` in #235): a mode-0600 file in the instance's scratch
+    directory holding only the per-launch key, deleted when the worker
+    stops. That short-lived file is a proposed exception to the
+    no-plain-text decision (open question 16). The persistent
+    direct-access key (section 3) is never written to a file, so such an
+    engine offers no keyed direct access, refused with that reason;
   - `loopback_only`, for a runtime with no key channel. Any local program can
     then use the port, which manifest review must accept explicitly.
 
@@ -867,8 +885,9 @@ loopback HTTP otherwise, still as private workers.**
 - Engines on `loopback_http` bind `127.0.0.1` on a port that Pumas picks
   at random for each launch, never a fixed well-known port.
 - Where the engine supports one, they get a per-launch API key that Pumas
-  generates: `VLLM_API_KEY` for vLLM, an API key file for llama-server and
-  sd-server, and others as their manifests declare. Pumas sends the key on
+  generates: `VLLM_API_KEY` for vLLM, `LLAMA_API_KEY` for llama-server, a
+  per-launch key file for sd-server (which has no environment channel),
+  and others as their manifests declare. Pumas sends the key on
   every request, so other local programs can connect but cannot use the
   routes the key guards.
 - An engine with no key channel is `loopback_only` (section 1), and its
@@ -967,8 +986,14 @@ default).**
   not a refusal.
 - **Upgrade.** A profile with a saved explicit port or endpoint, such as the
   default Ollama profile's `127.0.0.1:11434`, starts with direct access on
-  loopback, so nothing that relies on it breaks.
-  - Where the engine has no key channel (Ollama), the status says so.
+  loopback.
+  - Where the engine has no key channel (Ollama), nothing that relies on
+    the port breaks, and the status says so.
+  - Where it has one (llama.cpp, whose managed launch passes no key
+    today), the key becomes required on the guarded routes and is shown to
+    the user, and the phase 3 release notes announce that change. With no
+    keychain, the profile's direct access is refused with that reason and
+    the gateway stays.
   - A saved port on a Pumas-maintained worker's profile (Torch) is not kept,
     and the profile shows a notice saying so.
   - The same holds for a saved port or endpoint on a third-party engine
@@ -1971,7 +1996,7 @@ phase changes the public `/v1` shape.
 | 0 | This ADR accepted, open questions answered | Status Accepted |
 | 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests, except each existing adapter's `validate_profile` refusals (all six providers, such as Basalt's `127.0.0.1` endpoint check and the llama.cpp, ONNX Runtime, trellis.cpp, Ollama and Torch mode and endpoint refusals), which stay code keyed by manifest id, with unchanged messages, until a generic access rule covers them in phase 3. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry, `call_plugin_endpoint` with its templates from `legacy.api`; the launcher-root JSON is no longer read for behavior. Today's `get_plugins`-only fields copied into `legacy`. `CODEOWNERS` for plugin paths. Unused internal `InProcessRuntime` code paths deleted; the public provider types, enum variants (with their conversion arms) and constructors kept as deprecated projections (section 12). Torch's qualification labels removed from the GUI and its install-preview sentence reworded; its two API fields always sent as `qualified`, deprecated, with a new optional `evidence` field (section 1); Intel Mac builds dropped. The frontend reads labels, modes and engine images (`presentation.engineImage`) from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers`, `get_plugins`, `get_plugin` and the Torch preview and options RPCs return today is unchanged for the six providers (contract fixture), except that ONNX Runtime, llama.cpp and Ollama no longer list Intel Mac builds (including the `darwin-amd64` `platformAssets` entries `get_plugins` returns), `get_plugins` lists exactly the embedded plugins (no Basalt on builds without its feature, even where a `basalt.json` sits in the launcher root) and breaks `sidebarPriority` ties by registry order, `get_plugin("basalt")` reports the plugin not found on those builds, `check_plugin_health` and `call_plugin_endpoint` reach the owned worker (the default profile's instance, else the most recently started) or the default profile's saved address instead of `localhost:{defaultPort}` and otherwise report not healthy or refuse with a reason (an announced behavior change), the calm shell's engine images are unchanged, the Torch preview and options RPCs send `qualification: "qualified"` for every offered or installed version, never `"unverified"`, and add the optional `evidence` field, and the GUI shows neither Torch label nor the "marked verified" preview sentence (section 1), with `planned` and `out_of_scope` platforms refused at managed launch as today with `planned` reasons reworded as plans, `out_of_scope` reasons kept, and the list of runtimes "qualified there" reworded as "supported there"; new descriptor fields are additive. For all six providers, the builds offered on the platforms Pumas ships, other than Intel Mac builds, and the recommended build are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
 | 2. Pipeline stages | Settings merge, Thinking mapping, reasoning field, usage, error mapping and redaction as declared stages. Basalt's code becomes manifest data; the llama.cpp and Ollama settings fix moves onto the stage. | `serving_basalt.rs` merge code deleted. Saved settings and Thinking Level apply identically on Basalt, llama.cpp and Ollama; a saved setting a plugin cannot apply is skipped and reported, never refused; `/v1` pass-through fields still forwarded (focused tests per stage, plus one live chat per provider when GPU time allows). |
-| 3. Tier 1, installers and access | Prerequisites first: the model path resolver at the plugin boundary, with served models held against moves; the generic venv mode of `python_index`, on Pumas's managed CPython, which gains a linux-aarch64-gnu build; `memory_fraction` and `tensor_parallel` controls (`tensor_split` exists today); serve `options`; runtime-reported modalities; the host facts, host-library lookup (from #235, or built here if #235 has not merged), `hostTools` probes with `envOverride` pass-through, per-NUMA-node free memory, variant fields and `github_release` wheel path the vLLM CPU variants need, the per-variant evidence harness (Appendix A); and the `variant_selection` hook that today's selection code moves into (section 1). Then the generic OpenAI-compatible adapter, over `loopback_http` or `private_socket`, with `worker.listen`. `NativeRuntime` matches and `*_distribution.rs` become strategies, `acquisitionConsumer` values unchanged. Migrate Basalt, Strata and Ollama, then llama.cpp's Tier 1 part; migrate sd.cpp to Tier 3 behind the `ServingAdapter` trait. Random ports for managed loopback workers; saved explicit ports become direct access. Provider-named RPCs become deprecated shims. Native passthrough, direct access and external profiles driven by `access`. Add the vLLM manifest (Linux GPU and CPU, including WSL2) and, as an early proof alongside it, the MLX manifest and the MLX-quantized format (Apple Silicon). Then containerized workers. | Once the prerequisites have landed, the vLLM pull request changes only its manifest, icon, runtime doc page, its evidence records and its entries in the per-variant evidence matrix. MLX passes install, protocol and adapter tests on GitHub's Apple Silicon runners, and vLLM's CPU variants serve a small model on GitHub's x86_64 and Arm Linux runners, the x86_64 run without `avx512f` recorded there or reported pending (below), with x86_64 hosts refused while the x86_64 CPU variant stays `planned`; the results are recorded as evidence. No path given to a plugin goes through a symlink (a test serves a model with a placed payload). Passthrough refuses undeclared routes with the declared list. Direct access is off for every profile without a saved explicit port, and never offered for a Pumas-maintained worker. The serving dispatch `match` is gone. Live acceptance of vLLM on CUDA, in a venv and in a container, and the x86_64 CPU run on a host without `avx512f` when no GitHub runner has provided it, stay pending until downloads are allowed, and are reported as pending, not passed. |
+| 3. Tier 1, installers and access | Prerequisites first: the model path resolver at the plugin boundary, with served models held against moves; the generic venv mode of `python_index`, on Pumas's managed CPython, which gains a linux-aarch64-gnu build; `memory_fraction` and `tensor_parallel` controls (`tensor_split` exists today); serve `options`; runtime-reported modalities; the host facts, host-library lookup (from #235, or built here if #235 has not merged), `hostTools` probes with `envOverride` pass-through, per-NUMA-node free memory, variant fields and `github_release` wheel path the vLLM CPU variants need, the per-variant evidence harness (Appendix A); and the `variant_selection` hook that today's selection code moves into (section 1). Then the generic OpenAI-compatible adapter, over `loopback_http` or `private_socket`, with `worker.listen`. `NativeRuntime` matches and `*_distribution.rs` become strategies, `acquisitionConsumer` values unchanged. Migrate Basalt, Strata and Ollama, then llama.cpp's Tier 1 part; migrate sd.cpp to Tier 3 behind the `ServingAdapter` trait. Random ports for managed loopback workers; saved explicit ports become direct access. Provider-named RPCs become deprecated shims. Native passthrough, direct access and external profiles driven by `access`. Add the vLLM manifest (Linux GPU and CPU, including WSL2) and, as an early proof alongside it, the MLX manifest and the MLX-quantized format (Apple Silicon). Then containerized workers. | Once the prerequisites have landed, the vLLM pull request changes only its manifest, icon, runtime doc page, its evidence records and its entries in the per-variant evidence matrix. MLX passes install, protocol and adapter tests on GitHub's Apple Silicon runners, and vLLM's CPU variants serve a small model on GitHub's x86_64 and Arm Linux runners, the x86_64 run without `avx512f` recorded there or reported pending (below), with x86_64 hosts refused while the x86_64 CPU variant stays `planned`; the results are recorded as evidence. No path given to a plugin goes through a symlink (a test serves a model with a placed payload). Passthrough refuses undeclared routes with the declared list. Direct access is off for every profile without a saved explicit port, and never offered for a Pumas-maintained worker. A saved-port profile on an engine with a key channel (llama.cpp) requires the shown key, announced in the release notes, or is refused with a reason when no keychain exists. The serving dispatch `match` is gone. Live acceptance of vLLM on CUDA, in a venv and in a container, and the x86_64 CPU run on a host without `avx512f` when no GitHub runner has provided it, stay pending until downloads are allowed, and are reported as pending, not passed. |
 | 4. Pumas provider protocol | Protocol 4 contract; ONNX host as `pumas-onnx-host`; Torch worker as a `worker-torch-v*` `pumas_release` artifact; worker releases on their own tag namespace, with the launcher updater limited to launcher tags; the release workflow publishes worker programs, signs and notarizes the native ones, and signs the Torch worker archive. | `--onnx-host` removed in the release that ships `pumas-onnx-host`; `inference-plugins` no longer enables `pumas-library/onnx-runtime`; the ONNX embedding client API still compiling for library consumers (`OnnxHostEndpoint` gains a socket constructor; section 12); Torch and ONNX workers listen on no TCP port (socket or pipe on all three platforms, except Torch on Windows while that risk stays open), with custody proven by peer process id; desktop packages contain no `torch-server/`; Torch protocol 3 accepted for the announced overlap; Windows, macOS and Linux smoke of each worker program. |
 | 5. Provider-free shared code | Capability-named enums everywhere; remaining provider-id comparisons replaced by capability queries; trellis.cpp behind the trait; capability-keyed frontend views replace the Torch and Ollama special views. The deprecated Rust aliases, provider types and constructors, and RPC shims (section 12) removed in a release that announces it; the deprecated Torch `qualification` fields stay. | No `RuntimeProviderId` variant or plugin id is named outside manifests, `plugins/<id>/` adapters and their tests (checked by a scanning test). The frontend names no plugin. |
 
@@ -2229,6 +2254,12 @@ Questions 1, 2, 4, 5 and 6 were answered (see above).
 15. **Linux aarch64 build.** Pumas ships no Linux aarch64 artifact, so
     vLLM's AArch64 CPU variant cannot reach users yet. Should Pumas ship
     one (GH200, DGX Spark, Ampere hosts), or does the variant wait?
+16. **Per-launch key files.** An engine that takes its key only from a
+    file (sd-server) needs the per-launch key in a mode-0600 scratch file
+    for the worker's lifetime. Is that short-lived file an accepted
+    exception to the no-plain-text secrets decision, or should such
+    engines run `loopback_only` until upstream offers an environment
+    channel?
 
 ## Appendix A: Worked manifests
 
@@ -2377,7 +2408,6 @@ result as the plugin's evidence.
              "paths": "resolved_directory_view"},
   "placement": {
     "deviceModes": ["gpu", "specific_device", "cpu"],
-    "deviceSelection": {"kind": "env", "var": "CUDA_VISIBLE_DEVICES"},
     "controls": {"context_size": {"args": ["--max-model-len", "{value}"]},
                  "memory_fraction": {"args": ["--gpu-memory-utilization", "{value}"],
                                      "from": "free_memory_at_launch",

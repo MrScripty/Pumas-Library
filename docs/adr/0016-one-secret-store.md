@@ -8,8 +8,8 @@ Affected boundaries:
   resolution and migration (`model_library::hf::auth`), S3 source secrets
   (`api::s3_sources`), and the GitHub client's API token
   (`network::github`, `api::github_token`);
-- `pumas-rpc`: additive fields `token_store` and `legacy_token_file` on
-  `get_hf_auth_status`, and the additive methods `set_github_token`,
+- `pumas-rpc`: additive fields `token_store`, `legacy_token_file` and
+  `pumas_token_saved` on `get_hf_auth_status`, and the additive methods `set_github_token`,
   `clear_github_token` and `get_github_token_status`;
 - the desktop contract, Electron allowlist and the calm GUI token dialogs.
 

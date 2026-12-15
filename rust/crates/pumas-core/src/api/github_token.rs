@@ -55,6 +55,9 @@ fn env_source() -> &'static str {
     }
 }
 
+/// How long a status waits for the keychain.
+const STATUS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Why a removal is refused when the keychain could not be reached.
 const UNREACHABLE_CLEAR: &str = "the OS keychain could not be reached in this Pumas session (on Linux, no Secret Service was running when Pumas started), so a GitHub token saved there earlier was not removed and may be used again; once the keychain is running, restart Pumas and remove it again";
 
@@ -136,17 +139,25 @@ impl PumasApi {
     /// Reads the keychain, so the status also refreshes the token in use.
     pub async fn get_github_token_status(&self) -> Result<GitHubTokenStatus> {
         self.try_primary()?;
-        let (token_store, saved) = self
-            .secret_store()
-            .blocking(|store| {
-                let _changes = token_changes();
-                let saved = store.load(KIND, ACCOUNT);
-                if let Ok(token) = &saved {
-                    set_saved_api_token(token.as_ref());
-                }
-                (store.status(KIND), saved)
-            })
-            .await?;
+        let secret_store = self.secret_store();
+        let read = secret_store.blocking(|store| {
+            let _changes = token_changes();
+            let saved = store.load(KIND, ACCOUNT);
+            if let Ok(token) = &saved {
+                set_saved_api_token(token.as_ref());
+            }
+            (store.status(KIND), saved)
+        });
+        // A keychain read can wait on an unlock prompt; the status does not
+        // wait for it indefinitely (the read still finishes and applies).
+        let (token_store, saved) = tokio::time::timeout(STATUS_WAIT, read)
+            .await
+            .map_err(|_| {
+                refused(
+                    "the OS keychain did not answer in time (it may be waiting for an unlock prompt); try again once it is unlocked"
+                        .into(),
+                )
+            })??;
         // When the keychain cannot be read now, the token loaded earlier is
         // still the one requests use; report it rather than "anonymous".
         let in_use = crate::network::github::saved_api_token_in_use();

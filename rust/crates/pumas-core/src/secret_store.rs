@@ -209,7 +209,11 @@ struct OsKeychain;
 impl OsKeychain {
     fn classify(error: &keyring::Error) -> Failure {
         match error {
+            // `NoDefaultStore` comes only from `Entry::new` after a failed
+            // setup, which `entry` checks first; a target with no backend at
+            // all reports `Invalid("platform", ..)` from `store_status`.
             keyring::Error::NoDefaultStore => Failure::NoStore,
+            keyring::Error::Invalid(param, _) if param == "platform" => Failure::NoStore,
             // On Linux a platform failure means no Secret Service could be
             // reached; elsewhere it covers any keychain error, including a
             // cancelled or denied prompt.

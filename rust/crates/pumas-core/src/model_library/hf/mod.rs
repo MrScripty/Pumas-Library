@@ -256,10 +256,17 @@ impl AuthHandles {
                                 | auth::HfTokenSource::PumasLegacyFileUnverified
                         )
                     ) {
+                        // The keychain refused, so an entry may remain: the
+                        // status says so and resolves again, keeping sign-out
+                        // on offer.
+                        let reason = match &failure.error {
+                            auth::HfTokenChangeError::Keychain(reason)
+                            | auth::HfTokenChangeError::LegacyFile(reason) => reason.clone(),
+                        };
                         self.replace(
                             without_file.token,
                             auth::HfTokenProvenance {
-                                token_store: previous.token_store,
+                                token_store: Some(SecretStoreStatus::Unavailable { reason }),
                                 ..without_file.provenance
                             },
                         )
@@ -1119,6 +1126,37 @@ mod tests {
                 .as_deref(),
             Some("hf_legacy")
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_keychain_delete_keeps_sign_out_on_offer() {
+        let root = TempDir::new().unwrap();
+        let legacy = root.path().join("config").join("hf_token");
+        std::fs::create_dir_all(legacy.parent().unwrap()).unwrap();
+        std::fs::write(&legacy, "hf_legacy").unwrap();
+        let (store, memory) = crate::secret_store::SecretStore::in_memory();
+        memory.fail_next(crate::secret_store::MemoryOperation::Store);
+        let credentials = auth::HfCredentials::with_files(
+            store,
+            legacy.clone(),
+            root.path().join("hf-cli-token"),
+        );
+        let client = HuggingFaceClient::new_with_options(
+            root.path().join("cache"),
+            DOWNLOAD_STALL_TIMEOUT,
+            credentials,
+        )
+        .unwrap();
+        memory.fail_next(crate::secret_store::MemoryOperation::Delete);
+
+        assert!(client.clear_auth_token().await.is_err());
+        assert!(!legacy.exists());
+        // An entry may remain: the status says the keychain refused, which
+        // also makes the next status resolve the saved token again.
+        assert!(matches!(
+            client.auth_provenance.read().await.token_store,
+            Some(SecretStoreStatus::Unavailable { .. })
+        ));
     }
 
     #[tokio::test]

@@ -38,27 +38,33 @@ reason.
 1. Download a model Strata supports into the library as GGUF files, for
    example a GGUF build of Qwen4-35B-A3B. Strata recognizes a build by its
    files' size and header, so a model's own folder needs no further setup.
-   Strata's own `.strata` builds are not served through Pumas.
+   Strata's own `.strata` builds, and split sets its setup has no family
+   for, are refused with the reason.
 2. In **Runtime Profiles**, add a managed `strata_serve` profile.
 3. Serve the model with that profile.
 
 The first serve of a model prepares Strata's files for it in
 `launcher-data/cache/strata/models/`: for a Qwen4 GGUF build, a model view
 about the size of its first shard and an expert table. Nothing is downloaded
-and the model's own files are not changed. Strata would download a vision
-projector and a draft layer (the draft layer speeds up decoding) itself;
-Pumas leaves both off unless the model declares their files in the `mmproj`
-and `mtp` slots below, even when the files are in its package. (For builds
+and Pumas does not change the model's files (Strata reuses in place a model
+view an earlier Strata install wrote beside them). Strata would download a
+vision projector itself; Pumas leaves it off unless the model declares one
+in the `mmproj` slot below, even when one is in its package. (For builds
 other than Qwen4's split GGUF builds, only a vision projector in the model's
-own folder can be declared.) The
-prepared files are planned for one GPU: the one the serve request names,
-else the profile's own device, given as nvidia-smi's number (`0`, `1`, or
-`0,1` for several); a device named any other way is refused. A model
-served on another GPU is prepared again in a folder of its own, so it takes
-the disk space twice. Later serves reuse the prepared files while the
-model's GGUF files, the version, the GPU and the context asked for are
-unchanged; a new context or version re-runs setup, and changed model files
-or a missing or damaged prepared file are prepared from scratch. When a
+own folder can be declared.) The draft layer (MTP, which speeds up
+decoding) is left to Strata for Qwen4's GGUF builds: it is built offline
+when the build has it in its first shard, and otherwise left out rather
+than downloaded. The prepared files are planned for the profile's GPU,
+given as nvidia-smi's number (`0`, `1`, or `0,1` for several); a device
+named any other way is refused. A model served on another GPU is prepared
+again in a folder of its own, so it takes the disk space twice. Later
+serves reuse the prepared files while the model's GGUF files (by size and
+content, not modification time), the version, the GPU, the context asked
+for and the declarations are unchanged; a new context, version or vision
+projector re-runs setup, and changed model files or a missing or damaged
+prepared file are prepared from scratch. A model whose files are not there
+(a library drive that is not mounted) is refused and its prepared files
+are kept. When a
 model is removed from the library, its prepared files are removed at the
 next Strata serve (not while the library's drive is unmounted). While a
 model is being prepared, its Strata version cannot be removed. Setup keeps
@@ -76,8 +82,8 @@ returned by `GET /v1/served-models`.
 
 When a file Strata loads is in another library model's package, such as a
 vision projector, record it with `set_model_components`. The slots are
-Strata's file roles: `shard1` (required in a declaration), `shard2`,
-`mmproj` and `mtp`. A declared slot replaces the file Strata's scan chose for
+the files Strata's setup takes by role: `shard1` (required in a
+declaration), `shard2` and `mmproj`. A declared slot replaces the file Strata's scan chose for
 that role; a Qwen4 GGUF build's second shard can be kept once in another
 package and declared as `shard2`. Strata takes files by role only for
 Qwen4's split GGUF builds; other builds may declare only their first shard

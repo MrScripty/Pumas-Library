@@ -284,6 +284,16 @@ fn setup_output_names_the_run_config_or_why_it_stopped() {
         setup_outcome(&failed[..]),
         Err("the engine could not be installed. Run strata update".into())
     );
+    // An error setup recovered from (a missing optional file) is not why it
+    // stopped.
+    let recovered = br#"{"event": "error", "message": "no vision projector", "exit_code": 1}
+{"event": "step", "n": 7}
+{"event": "done", "exit_code": 0, "run_config": "/d/configs/qwen.json"}
+"#;
+    assert_eq!(
+        setup_outcome(&recovered[..]),
+        Ok(PathBuf::from("/d/configs/qwen.json"))
+    );
     assert!(setup_outcome(&b"Traceback"[..])
         .unwrap_err()
         .contains("without reporting"));
@@ -345,7 +355,9 @@ fn declared_files_take_their_roles_over_the_scans_choice() {
         .any(|pair| pair == ["--gguf-file", "mmproj=/p/mmproj.gguf"]));
     assert!(args.windows(2).any(|pair| pair == ["--vision", "yes"]));
     assert!(args.windows(2).any(|pair| pair == ["--context", "65536"]));
-    assert!(args.windows(2).any(|pair| pair == ["--mtp", "off"]));
+    // Qwen4's GGUF builds make their draft layer offline when it is in the
+    // first shard and leave out one Strata would download.
+    assert!(args.windows(2).any(|pair| pair == ["--mtp", "auto"]));
     assert!(args.windows(2).any(|pair| pair == ["--data-dir", "/data"]));
     assert!(args.contains(&"--no-start".to_string()));
 }
@@ -400,6 +412,7 @@ fn every_build_the_scan_names_has_a_first_model_file_and_setup_gets_its_own_role
         .windows(2)
         .any(|pair| pair == ["--custom-label", "llm/hy4"]));
     assert!(args.windows(2).any(|pair| pair == ["--vision", "no"]));
+    assert!(args.windows(2).any(|pair| pair == ["--mtp", "off"]));
     assert!(!args.iter().any(|arg| arg.starts_with("--gpu")));
     // A declared file such a build would not use is refused with the reason.
     let mmproj = crate::model_library::components::ResolvedComponent {
@@ -516,7 +529,7 @@ fn each_model_prepares_in_its_own_folder_with_strata_kept_private() {
 #[test]
 fn strata_declares_its_setup_roles_as_slots() {
     let slots: Vec<_> = COMPONENT_SLOTS.iter().map(|slot| slot.id).collect();
-    assert_eq!(slots, ["shard1", "shard2", "mmproj", "mtp"]);
+    assert_eq!(slots, ["shard1", "shard2", "mmproj"]);
     assert!(COMPONENT_SLOTS.iter().all(|slot| slot.option.is_none()));
 }
 
@@ -594,6 +607,27 @@ fn a_preparation_is_reused_only_while_its_inputs_are_unchanged() {
     assert_eq!(first, inputs());
     std::fs::write(folder.join("metadata.json"), b"{}").unwrap();
     assert_eq!(first, inputs(), "the library's own files do not count");
+    // A copy, or another modification time, is the same file.
+    let shard = folder.join("q-00001-of-00002.gguf");
+    std::fs::File::options()
+        .write(true)
+        .open(&shard)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1))
+        .unwrap();
+    assert_eq!(first, inputs(), "only the modification time changed");
+    std::fs::write(&shard, b"two").unwrap();
+    assert_ne!(first, inputs(), "rewritten content of the same size");
+    std::fs::write(&shard, b"one").unwrap();
+    // A declared vision projector names a file the server reads as it is:
+    // setup's arguments name it, the model files do not change.
+    let projector = crate::model_library::components::ResolvedComponent {
+        slot: "mmproj".into(),
+        path: root.path().join("other-model.gguf"),
+        bytes: 1,
+    };
+    std::fs::write(&projector.path, b"pictures").unwrap();
+    assert_eq!(first, source_inputs(&folder, &[projector]).unwrap());
     std::fs::write(folder.join("mmproj-BF16.gguf"), b"pictures").unwrap();
     assert_ne!(first, inputs(), "a model file added to the folder");
     let second = inputs();
@@ -636,7 +670,7 @@ fn a_file_name_that_is_not_utf8_does_not_stop_the_input_check() {
 }
 
 #[test]
-fn the_launch_runs_on_the_requested_gpu_else_the_profiles_own() {
+fn the_launch_runs_on_the_profiles_own_gpu() {
     use crate::models::{RuntimeDeviceMode, RuntimeDeviceSettings};
     let profile = |mode, device_id: Option<&str>| RuntimeDeviceSettings {
         mode,
@@ -649,11 +683,10 @@ fn the_launch_runs_on_the_requested_gpu_else_the_profiles_own() {
         ubatch_size: None,
     };
     let pinned = profile(RuntimeDeviceMode::SpecificDevice, Some("1"));
-    assert_eq!(launch_device(&pinned, None), Some("1".into()));
-    assert_eq!(launch_device(&pinned, Some("0")), Some("0".into()));
+    assert_eq!(launch_device(&pinned), Some("1".into()));
     // Auto leaves the GPU to the runtime, as the profile's environment does.
     let auto = profile(RuntimeDeviceMode::Auto, Some("1"));
-    assert_eq!(launch_device(&auto, None), None);
+    assert_eq!(launch_device(&auto), None);
     assert!(device_environment(None).is_empty());
     let shown: BTreeMap<_, _> = device_environment(Some("1")).into_iter().collect();
     assert_eq!(shown["CUDA_VISIBLE_DEVICES"], "1");
@@ -797,6 +830,44 @@ fn a_set_strata_recognizes_but_cannot_start_is_named_in_the_refusal() {
     );
 }
 
+#[test]
+fn builds_setup_cannot_prepare_are_refused_with_the_reason() {
+    let report = |family: &str, shard: &str| -> ScanReport {
+        serde_json::from_value(serde_json::json!({
+            "use": {"family": family, "model": "Q4", "gguf_dir": "/m",
+                    "files": {"shard1": shard}},
+            "builds": [{"family": family, "model": "Q4", "can_start": true,
+                        "files": [{"role": "shard1", "path": shard}]}]
+        }))
+        .unwrap()
+    };
+    let plan = |report| {
+        setup_plan(
+            report,
+            &[],
+            Path::new("/m"),
+            Path::new("/d"),
+            None,
+            &[],
+            "m",
+        )
+    };
+    // A generic split set is named by its repository: setup has no family.
+    let refusal = plan(report("org/flash-next", "/m/a-1.gguf")).err().unwrap();
+    assert!(refusal.contains("has no model family"), "{refusal}");
+    // Strata's own format is not a library artifact format.
+    let refusal = plan(report("qwen4-35b-a3b", "/m/Q4/model.strata"))
+        .err()
+        .unwrap();
+    assert!(refusal.contains("`.strata` format"), "{refusal}");
+    let planned = plan(report("qwen4-35b-a3b", "/m/a-1.gguf")).unwrap();
+    assert_eq!(planned.shard1, PathBuf::from("/m/a-1.gguf"));
+    assert!(planned
+        .args
+        .windows(2)
+        .any(|pair| pair == ["--gguf-file", "shard1=/m/a-1.gguf"]));
+}
+
 /// A stand-in for an installed Strata. Its launcher's `scan` reports the
 /// folder's `m.gguf`. Its Python running `setup.py --setup` prepares a pack
 /// from the model file, keeping a pack whose finish marker exists without
@@ -817,6 +888,10 @@ case "$0" in
 esac
 if [ "$1" = "scan" ]; then
   echo "scan seen=${CUDA_VISIBLE_DEVICES:-all}" >> "$here/calls"
+  if [ ! -f "$2/m.gguf" ]; then
+    printf '{"schema_version": 1, "ok": true, "use": null, "builds": [], "files": [], "problems": ["no model files here"], "choices": []}'
+    exit 0
+  fi
   printf '{"schema_version": 1, "ok": true, "use": {"family": "f", "model": "Q4", "gguf_dir": "%s", "files": {"shard1": "%s/m.gguf"}}, "builds": [{"family": "f", "model": "Q4", "title": "f Q4", "can_start": true, "files": [{"role": "shard1", "name": "m.gguf", "path": "%s/m.gguf"}], "missing": []}], "files": [{"name": "m.gguf", "path": "%s/m.gguf", "role": "model", "split": null}], "problems": [], "choices": []}' "$2" "$2" "$2" "$2"
   exit 0
 fi
@@ -1087,6 +1162,19 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
     .unwrap();
     let refusal = prepare(gpu1, preparing()).await.unwrap_err().to_string();
     assert!(refusal.contains("planned for GPU 0"), "{refusal}");
+
+    // Model files that are away (a library drive that is not there): the
+    // scan finds no build, and the preparation is refused with its prepared
+    // files kept.
+    assert!(pack.is_file());
+    std::fs::rename(package.join("m.gguf"), package.join("m.away")).unwrap();
+    let refusal = prepare(gpu1, preparing()).await.unwrap_err().to_string();
+    assert!(refusal.contains("no model files here"), "{refusal}");
+    assert!(
+        pack.is_file(),
+        "nothing prepared is removed before the scan"
+    );
+    std::fs::rename(package.join("m.away"), package.join("m.gguf")).unwrap();
 
     // The record keeps the version from being removed until it is dropped.
     let pid_file = record.path().to_path_buf();

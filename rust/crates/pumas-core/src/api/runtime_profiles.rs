@@ -342,7 +342,6 @@ impl PumasApi {
         record: std::sync::Arc<crate::strata_distribution::PreparationRecord>,
         profile_id: RuntimeProfileId,
         model_id: &str,
-        device_id: Option<&str>,
         context_size: Option<u32>,
     ) -> Result<Option<crate::strata_distribution::PreparedReservation>> {
         self.try_primary()?;
@@ -357,7 +356,7 @@ impl PumasApi {
             .runtime_profile_service
             .managed_profile_launch_spec(profile_id)
             .await?;
-        let device = crate::strata_distribution::launch_device(&spec.device, device_id);
+        let device = crate::strata_distribution::launch_device(&spec.device);
         let (source, home) =
             super::state_runtime_profiles::strata_model_source(primary, model_id).await?;
         let plan = crate::strata_distribution::Plan {

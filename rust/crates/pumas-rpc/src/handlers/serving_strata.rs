@@ -145,11 +145,11 @@ async fn serve_strata_model(
             record,
             profile.clone(),
             &request.model_id,
-            request.config.device_id.as_deref(),
             request.config.context_size,
         )
         .await;
-    // Kept until the launch below has returned.
+    // Kept through the launch and the readiness wait below, so no other
+    // serve prepares the model's folder while its server starts on it.
     let _reservation = match prepared {
         Ok(reservation) => reservation,
         Err(error) => {

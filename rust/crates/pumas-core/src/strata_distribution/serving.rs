@@ -126,6 +126,9 @@ impl StrataHome {
         vec![
             ("PYTHONNOUSERSITE".into(), "1".into()),
             ("PYTHONDONTWRITEBYTECODE".into(), "1".into()),
+            // The installed version runs, not a newer Control it would hand
+            // over to.
+            ("STRATA_NO_HANDOVER".into(), "1".into()),
             (
                 "STRATA_COMPONENTS_DIR".into(),
                 path(version_dir.join(COMPONENTS_DIR)),
@@ -151,23 +154,18 @@ impl StrataHome {
 pub const OFFLINE_PROXY: &str = "http://strata-offline.invalid:9";
 
 /// The GPU a Strata launch runs on, as nvidia-smi numbers it (PCI bus
-/// order): the one the serve request names, else the profile's own device
-/// when the profile pins one. Setup is told this card ([`gpu_args`]) and
+/// order): the profile's own device when the profile pins one (a serve
+/// request's placement must match its profile's). Setup is told this card ([`gpu_args`]) and
 /// plans memory for it; Strata's server runs its engine on the card the run
 /// configuration names.
-pub fn launch_device(
-    profile: &crate::models::RuntimeDeviceSettings,
-    requested: Option<&str>,
-) -> Option<String> {
+pub fn launch_device(profile: &crate::models::RuntimeDeviceSettings) -> Option<String> {
     use crate::models::RuntimeDeviceMode;
-    requested.map(str::to_owned).or_else(|| {
-        matches!(
-            profile.mode,
-            RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice
-        )
-        .then(|| profile.device_id.clone())
-        .flatten()
-    })
+    matches!(
+        profile.mode,
+        RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice
+    )
+    .then(|| profile.device_id.clone())
+    .flatten()
 }
 
 /// The server's view of `device`, numbered in PCI bus order as the driver's
@@ -503,6 +501,9 @@ pub fn setup_outcome(output: impl std::io::BufRead) -> Result<PathBuf, String> {
             continue;
         };
         match event.event.as_str() {
+            // Setup reports some errors it then recovers from (a missing
+            // optional file): only an error after its last other event is
+            // why it stopped.
             "error" => {
                 failure = Some(match (event.message, event.hint) {
                     (Some(message), Some(hint)) => format!("{message}. {hint}"),
@@ -512,7 +513,7 @@ pub fn setup_outcome(output: impl std::io::BufRead) -> Result<PathBuf, String> {
                 });
             }
             "done" => done = Some((event.exit_code.unwrap_or(0), event.run_config)),
-            _ => {}
+            _ => failure = None,
         }
     }
     match (done, failure) {
@@ -545,15 +546,15 @@ pub fn serving_config(
     Ok(config)
 }
 
-/// Roles setup uses only when declared: Strata would otherwise fetch the
-/// vision projector or the draft layer, and Pumas owns model downloads, so a
-/// file the scan found for them is passed on only when the model declares
-/// it.
+/// Roles of the scan's choice that are not passed on by themselves: the
+/// vision projector is used only when the model declares it (Strata would
+/// otherwise fetch one), and setup builds the draft layer itself
+/// (`--mtp auto`), so a draft file the scan found is not named.
 const DECLARED_ONLY_ROLES: [&str; 2] = ["mmproj", "mtp"];
 
 /// The roles and files of a launch: what the scan chose, without the
-/// vision projector and draft layer unless declared, with the declared slots
-/// in place of the scan's choice for their roles.
+/// vision projector unless declared and without a draft file, with the
+/// declared slots in place of the scan's choice for their roles.
 pub fn model_files(
     scanned: &BTreeMap<String, PathBuf>,
     declared: &[crate::model_library::components::ResolvedComponent],
@@ -630,15 +631,13 @@ pub fn setup_args(
             "no"
         }
         .into(),
-        // Strata fetches the draft layer from Hugging Face unless one is
-        // declared; Pumas owns model downloads, so without one it is off.
+        // The draft layer. For Qwen4's GGUF builds, `auto` builds one that is
+        // inside the first shard offline and leaves out one Strata would
+        // download (it defers that fetch while the model's files are there);
+        // `on` would fetch it. Other builds' setup paths are not known to
+        // stay offline with it, so it is off for them.
         "--mtp".into(),
-        if files.contains_key("mtp") {
-            "on"
-        } else {
-            "off"
-        }
-        .into(),
+        if by_role { "auto" } else { "off" }.into(),
         "--yes".into(),
         "--no-start".into(),
         "--output".into(),
@@ -734,7 +733,12 @@ pub fn prune_model_data(home: &StrataHome, library_root: &Path) -> std::io::Resu
         match removal {
             Ok(()) => removed.push(path),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            // One folder that cannot be removed does not keep the others.
+            Err(error) => tracing::warn!(
+                %error,
+                folder = %path.display(),
+                "Could not remove Strata's prepared files of a model that is gone"
+            ),
         }
     }
     Ok(removed)
@@ -762,6 +766,10 @@ pub(super) struct PreparedRecord {
     pub plan: String,
     pub shard1: PathBuf,
     pub files: Vec<(PathBuf, u64)>,
+    /// Setup's arguments: a preparation is reused only while the same scan
+    /// and declarations would run setup the same way.
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 /// Record in a model's prepared folder what it serves and holds.
@@ -788,7 +796,7 @@ pub(super) fn record_model_source(
 /// files while they exist, without checking the model files they were made
 /// from, so files derived from changed model files are removed before it
 /// prepares again.
-pub(super) fn clear_model_data(data_dir: &Path) -> std::io::Result<()> {
+pub(super) fn clear_model_data(data_dir: &Path, keep: &[&str]) -> std::io::Result<()> {
     let entries = match std::fs::read_dir(data_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -796,6 +804,9 @@ pub(super) fn clear_model_data(data_dir: &Path) -> std::io::Result<()> {
     };
     for entry in entries {
         let entry = entry?;
+        if keep.iter().any(|kept| entry.file_name() == *kept) {
+            continue;
+        }
         if entry.file_type()?.is_dir() {
             std::fs::remove_dir_all(entry.path())?;
         } else {
@@ -851,10 +862,13 @@ fn read_model_source(data_dir: &Path) -> Option<ModelSourceRecord> {
 
 /// A digest of the model files a preparation is derived from: the model
 /// files (GGUF and `.strata`) in the scanned folder and every folder below
-/// it (where the scan also looks), and the declared files, each by path, size
-/// and modification time. Other files, such as the library's own metadata,
-/// do not count. When it changes, what was prepared from the old files is
-/// removed and the model is prepared again.
+/// it (where the scan also looks), and the declared shards, each by path,
+/// size and the content of its ends (as Strata identifies a source file).
+/// Other files, such as the library's own metadata, do not count, nor does a
+/// declared vision projector, which the server reads as it is (setup's
+/// arguments name it, so another one runs setup again in place). When the
+/// digest changes, what was prepared from the old files is removed and the
+/// model is prepared again.
 pub(super) fn source_inputs(
     folder: &Path,
     declared: &[crate::model_library::components::ResolvedComponent],
@@ -875,7 +889,10 @@ pub(super) fn source_inputs(
     for path in &listing {
         identity.file(path)?;
     }
-    for component in declared {
+    for component in declared
+        .iter()
+        .filter(|component| component.slot != "mmproj")
+    {
         identity.field(component.slot.as_bytes());
         identity.file(&component.path)?;
     }
@@ -907,15 +924,27 @@ impl Identity {
         self.0.extend_from_slice(bytes);
     }
 
+    /// A model file by path, size and the content of its first and last
+    /// MiB, as Strata identifies a source file: a copy or a touched
+    /// modification time is the same file, rewritten content is not.
     fn file(&mut self, path: &Path) -> std::io::Result<()> {
-        let metadata = std::fs::metadata(path)?;
-        let modified = metadata
-            .modified()?
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |since| since.as_nanos());
+        use std::io::{Read, Seek, SeekFrom};
+        const END: u64 = 1024 * 1024;
+        let mut file = std::fs::File::open(path)?;
+        let length = file.metadata()?.len();
+        let mut ends = Vec::new();
+        file.by_ref().take(END).read_to_end(&mut ends)?;
+        if length > END {
+            file.seek(SeekFrom::Start(length.saturating_sub(END).max(END)))?;
+            file.take(END).read_to_end(&mut ends)?;
+        }
         self.field(path.as_os_str().as_encoded_bytes());
-        self.field(&metadata.len().to_le_bytes());
-        self.field(&modified.to_le_bytes());
+        self.field(&length.to_le_bytes());
+        self.field(
+            crate::sha256::Sha256Digest::of(&ends)
+                .to_string()
+                .as_bytes(),
+        );
         Ok(())
     }
 
@@ -1287,9 +1316,10 @@ pub async fn prepare_model(
         )),
     };
     let prepared_config = data_dir.join(PREPARED_CONFIG_FILE);
-    let (source_digest, plan_digest, found) = {
+    let (source_digest, plan_digest, found, same_args) = {
         let (scanned, declared, data) = (folder.clone(), declared.clone(), data_dir.clone());
         let (version, context) = (version_dir.to_path_buf(), plan.context);
+        let (cards, model) = (cards.clone(), model_id.clone());
         tokio::task::spawn_blocking(move || {
             let source = source_inputs(&scanned, &declared)?;
             let installed = std::fs::read(version.join(super::RECORD))?;
@@ -1300,7 +1330,22 @@ pub async fn prepare_model(
                 });
                 (record, intact)
             });
-            Ok::<_, std::io::Error>((source, plan, found))
+            // The arguments setup would get now, from the scan it ran on
+            // these model files.
+            let same_args = found
+                .as_ref()
+                .and_then(|(record, _)| record.prepared.as_ref())
+                .is_some_and(|prepared| {
+                    std::fs::read(data.join(SCAN_OUTPUT_FILE))
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice::<ScanReport>(&bytes).ok())
+                        .and_then(|report| {
+                            setup_plan(report, &declared, &scanned, &data, context, &cards, &model)
+                                .ok()
+                        })
+                        .is_some_and(|now| now.args == prepared.args)
+                });
+            Ok::<_, std::io::Error>((source, plan, found, same_args))
         })
         .await
         .map_err(|error| crate::PumasError::Other(format!("Strata's input check failed: {error}")))?
@@ -1312,7 +1357,7 @@ pub async fn prepare_model(
     let intact = found.as_ref().is_none_or(|(_, intact)| *intact);
     let reusable = found
         .and_then(|(record, _)| record.prepared)
-        .filter(|prepared| same_source && intact && prepared.plan == plan_digest);
+        .filter(|prepared| same_source && intact && same_args && prepared.plan == plan_digest);
     let reusable_record = reusable.is_some();
     if let Some(prepared) = reusable {
         if let Ok(run_config) = read_run_config(&prepared_config).await {
@@ -1335,29 +1380,19 @@ pub async fn prepare_model(
         } else if !intact {
             "files of its preparation are missing or damaged"
         } else {
-            "its preparation is missing or was for another version or context"
+            "its preparation is missing or was for another version, context or declaration"
         }));
     };
-    // Changed model files, or a damaged preparation, which setup would keep
-    // as finished: prepare from an empty folder.
-    if !same_source || !intact {
-        let clearing = data_dir.clone();
-        tokio::task::spawn_blocking(move || clear_model_data(&clearing))
-            .await
-            .map_err(|error| crate::PumasError::Other(format!("clearing failed: {error}")))?
-            .map_err(|error| crate::PumasError::io_with_path(error, &data_dir))?;
-    }
-    record_model_source(&data_dir, &package, device, Some(&source_digest), None)?;
 
+    let install_dir = data_dir.join(INSTALL_DIR);
+    tokio::fs::create_dir_all(&install_dir)
+        .await
+        .map_err(|error| crate::PumasError::io_with_path(error, &install_dir))?;
     let prepare_log = data_dir.join(PREPARE_LOG_FILE);
     // Each preparation's log starts empty, so a refusal quotes this one.
     tokio::fs::File::create(&prepare_log)
         .await
         .map_err(|error| crate::PumasError::io_with_path(error, &prepare_log))?;
-    let install_dir = data_dir.join(INSTALL_DIR);
-    tokio::fs::create_dir_all(&install_dir)
-        .await
-        .map_err(|error| crate::PumasError::io_with_path(error, &install_dir))?;
     let model_home = StrataHome::for_model(&data_dir);
     let hold = (guard.clone(), record);
     let install_dir_text = argument_path(&install_dir)?;
@@ -1388,31 +1423,34 @@ pub async fn prepare_model(
                 prepare_log.display()
             ))
         })?;
-    let slots: Vec<&str> = declared
-        .iter()
-        .map(|component| component.slot.as_str())
-        .collect();
-    let report = report.completed_by(&slots, &folder);
-    let chosen = report
-        .chosen
-        .clone()
-        .ok_or_else(|| invalid(report.refusal(&folder)))?;
-    let first = report.first_shard();
-    check_declared_build(&chosen, first.as_deref(), report.chosen_reader(), &declared)
-        .map_err(invalid)?;
-    let files = model_files(&chosen.files, &declared);
-    let declared_first = declared
-        .iter()
-        .find(|component| component.slot == "shard1")
-        .map(|component| component.path.clone());
-    let shard1 = declared_first.or(first).ok_or_else(|| {
-        invalid(format!(
-            "Strata's scan named no model file of {} {} in {}",
-            chosen.family,
-            chosen.model,
-            folder.display()
-        ))
-    })?;
+    // Nothing prepared is removed before the scan has chosen a build Strata
+    // can serve: a model whose files are away (a library drive that is not
+    // there) is refused with its prepared files kept.
+    let SetupPlan { shard1, args } = setup_plan(
+        report,
+        &declared,
+        &folder,
+        &data_dir,
+        plan.context,
+        &cards,
+        &model_id,
+    )
+    .map_err(invalid)?;
+    // Changed model files, or a damaged preparation, which setup would keep
+    // as finished: prepare from an empty folder, keeping this scan and log.
+    if !same_source || !intact {
+        let clearing = data_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            clear_model_data(&clearing, &[SCAN_OUTPUT_FILE, PREPARE_LOG_FILE])
+        })
+        .await
+        .map_err(|error| crate::PumasError::Other(format!("clearing failed: {error}")))?
+        .map_err(|error| crate::PumasError::io_with_path(error, &data_dir))?;
+        tokio::fs::create_dir_all(&install_dir)
+            .await
+            .map_err(|error| crate::PumasError::io_with_path(error, &install_dir))?;
+    }
+    record_model_source(&data_dir, &package, device, Some(&source_digest), None)?;
     // Setup is Control's installer, run as Strata's own app runner runs it
     // (and as `strata install` hands over to it): with Control's private
     // Python, in the version's folder, in Control mode, with the runner's
@@ -1438,23 +1476,7 @@ pub async fn prepare_model(
         argument_path(&version_dir.join(SETUP_ENTRY))?,
         "--setup".into(),
     ];
-    // A custom build is named by its first shard, as Strata's runner names
-    // it: setup then takes exactly that file set.
-    let custom = report
-        .chosen_build()
-        .is_some_and(|build| build.custom)
-        .then_some(CustomBuild {
-            label: model_id.as_str(),
-            first_shard: shard1.as_path(),
-        });
-    setup.extend(setup_args(
-        &chosen,
-        &files,
-        &data_dir,
-        plan.context,
-        &cards,
-        custom,
-    ));
+    setup.extend(args.iter().cloned());
     let setup_output = data_dir.join(SETUP_OUTPUT_FILE);
     let status = run_strata(
         version_dir,
@@ -1495,6 +1517,7 @@ pub async fn prepare_model(
             plan: plan_digest,
             shard1: shard1.clone(),
             files: prepared_files,
+            args,
         }),
     )?;
     let reservation = Some(PreparedReservation::new(data_dir.clone(), guard));
@@ -1504,6 +1527,83 @@ pub async fn prepare_model(
         data_dir,
         reservation,
     })
+}
+
+/// How setup is run for one model: the first shard of the build the scan
+/// chose, and setup's arguments (after `setup.py --setup`).
+pub(super) struct SetupPlan {
+    pub shard1: PathBuf,
+    pub args: Vec<String>,
+}
+
+/// What a preparation runs setup with, from the scan's report and the
+/// model's declarations. The same report and declarations give the same
+/// arguments, so a reuse compares them with the recorded ones.
+pub(super) fn setup_plan(
+    report: ScanReport,
+    declared: &[crate::model_library::components::ResolvedComponent],
+    folder: &Path,
+    data_dir: &Path,
+    context: Option<u32>,
+    cards: &[String],
+    model_id: &str,
+) -> Result<SetupPlan, String> {
+    let slots: Vec<&str> = declared
+        .iter()
+        .map(|component| component.slot.as_str())
+        .collect();
+    let report = report.completed_by(&slots, folder);
+    let chosen = report
+        .chosen
+        .clone()
+        .ok_or_else(|| report.refusal(folder))?;
+    // A family named by a repository is a split set Strata's setup has no
+    // family for.
+    if chosen.family.is_empty() || chosen.family.contains('/') {
+        return Err(format!(
+            "Strata recognizes the files in {} as {} {}, which its setup has no model family \
+             for",
+            folder.display(),
+            chosen.family,
+            chosen.model
+        ));
+    }
+    let first = report.first_shard();
+    check_declared_build(&chosen, first.as_deref(), report.chosen_reader(), declared)?;
+    let files = model_files(&chosen.files, declared);
+    let declared_first = declared
+        .iter()
+        .find(|component| component.slot == "shard1")
+        .map(|component| component.path.clone());
+    let shard1 = declared_first.or(first).ok_or_else(|| {
+        format!(
+            "Strata's scan named no model file of {} {} in {}",
+            chosen.family,
+            chosen.model,
+            folder.display()
+        )
+    })?;
+    if shard1
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("strata"))
+    {
+        return Err(format!(
+            "Strata chose {}, a build in its own `.strata` format, which Pumas does not serve; \
+             keep a GGUF build in the model's folder",
+            shard1.display()
+        ));
+    }
+    // A custom build is named by its first shard, as Strata's runner names
+    // it: setup then takes exactly that file set.
+    let custom = report
+        .chosen_build()
+        .is_some_and(|build| build.custom)
+        .then_some(CustomBuild {
+            label: model_id,
+            first_shard: shard1.as_path(),
+        });
+    let args = setup_args(&chosen, &files, data_dir, context, cards, custom);
+    Ok(SetupPlan { shard1, args })
 }
 
 /// A declared first shard must be the one the scan chose in its folder
@@ -1601,10 +1701,8 @@ pub(crate) async fn prepare_launch(
     overrides: Option<&crate::runtime_profiles::RuntimeProfileLaunchOverrides>,
 ) -> crate::Result<PathBuf> {
     let model_id = source.model_id.clone();
-    let requested = overrides
-        .and_then(|overrides| overrides.device.as_ref())
-        .and_then(|device| device.device_id.as_deref());
-    let device = launch_device(profile_device, requested);
+    // The serve request's placement has been checked against the profile's.
+    let device = launch_device(profile_device);
     let plan = Plan {
         device: device.as_deref(),
         context: overrides.and_then(|overrides| overrides.context_size),

@@ -89,9 +89,11 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
 - **Every engine package that fits is installed**, not only the one a
   particular model needs. Strata picks the engine from the model's geometry
   when the model is prepared (below), so a version serves every model family
-  it supports in GGUF files, with no per-model rule in Pumas. (Strata's own
-  `.strata` format is not a library artifact format, so Pumas does not serve
-  `.strata` builds.) On the reference machine that
+  has a setup family for in GGUF files, with no per-model rule in Pumas.
+  (Strata's own `.strata` format is not a library artifact format, so a scan
+  that chooses a `.strata` build is refused with the reason. A generic split
+  set the scan names by its repository has no setup family and is refused
+  too.) On the reference machine that
   is 2.46 GB of downloads.
 - **Every package is checked against two records before it is used.** Each
   must be a release asset of `Niko1221/Strata`. The SHA-256 and size GitHub
@@ -141,15 +143,15 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   out of the package by design, and resolves to its payload there when that
   volume is registered and online and the file stays in its own payload
   folder; otherwise the refusal names the volume.
-- **Strata's slots are its setup's file roles**: `shard1` (required),
-  `shard2`, `mmproj` (the vision projector) and `mtp` (the draft layer). They
-  have no launch option of their own: Strata takes them as
-  `--gguf-file ROLE=PATH`. A Strata model needs no declaration when its
-  package holds its shards. The vision projector and the draft layer are
-  used only when declared (`mmproj`, `mtp`): a file the scan finds for them
-  in the package is not passed on, because Strata would otherwise fetch them
-  when they are missing; a declaration also names files kept elsewhere, such
-  as a vision projector another library model holds. Setup takes files by
+- **Strata's slots are the files its setup takes by role**: `shard1`
+  (required), `shard2` and `mmproj` (the vision projector). They have no
+  launch option of their own: Strata takes them as `--gguf-file ROLE=PATH`.
+  A Strata model needs no declaration when its package holds its shards. The
+  vision projector is used only when declared: one the scan finds in the
+  package is not passed on, because Strata would otherwise fetch one when it
+  is missing; a declaration also names files kept elsewhere, such as a vision
+  projector another library model holds. The draft layer (MTP) has no slot:
+  setup never reads it from a file of its own; it builds it (below). Setup takes files by
   role only for Qwen4's split GGUF builds. Every other build names its model
   files `model` in the scan, and setup finds them in their folder by name.
   Pumas records as their first shard the build file whose header says it is
@@ -195,8 +197,8 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
      folder (`STRATA_INSTALL_DIR`) inside the model's prepared folder. So the
      run configuration, setup's logs and the prepared files stay in the
      model's folder. Setup keeps one thing in the version's folder: finish
-     marks of the model files it checked (`marks/`, by path, size and
-     modification time), which it never writes beside a user's own files.
+     marks of the model files it checked (`marks/`), which it never writes
+     beside a user's own files.
      They go with the version. (`strata install` cannot be given that
      folder: it reads the same variable as where to find setup.py.) Only the
      roles setup reads by name (Strata's slots) are passed as `--gguf-file`.
@@ -205,17 +207,25 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
      long it grows. A refusal quotes the last line of
      the preparation's log. A declared `shard1` must be the file the scan
      chose, because setup prepares the build the scan names. Declared slots replace
-     the scan's file for their role. Strata fetches two optional pieces
-     itself, which Pumas turns off unless the model declares them: the
-     vision projector (`--vision no` without an `mmproj` file) and the
-     draft layer (`--mtp off` without an `mtp` file; it speeds up decoding).
-     Setup refuses, with its reason, a model whose engine is not installed.
-     The model's own files are not written.
+     the scan's file for their role. Strata would fetch the vision
+     projector itself, which Pumas turns off unless the model declares one
+     (`--vision no` without an `mmproj` file). The draft layer (MTP, which
+     speeds up decoding) is `--mtp auto` for Qwen4's GGUF builds: setup
+     builds it offline from the first shard when the build has it in that
+     file, and leaves out one it would fetch from Hugging Face (with the
+     model's files present it defers that fetch; `--mtp on` would make it).
+     Other builds get `--mtp off`, since their setup paths are not known to
+     stay offline with it. Setup refuses, with its reason, a model whose
+     engine is not installed. Pumas never changes the model's files; setup
+     writes its prepared files into the model's prepared folder, except that
+     it reuses in place a model view an earlier Strata install already wrote
+     beside the files.
   3. `strata serve --config <run config> --ready-file <file> --offline
      --host 127.0.0.1 --port P` runs the API server and engine in the
      foreground as the profile's managed process.
-- **One GPU, told to setup.** The GPU is the one the serve request names,
-  else the profile's own device when the profile pins one, as nvidia-smi
+- **One GPU, told to setup.** The GPU is the profile's own device when the
+  profile pins one (a serve request's placement must match its profile's,
+  as for every managed provider), as nvidia-smi
   numbers it (PCI bus order, as Pumas's GPU readings are). Setup is told it
   with `--gpu N` (`--gpus N,M` for several), as Strata's own runner tells
   it: setup counts the cards with nvidia-smi, which ignores
@@ -240,18 +250,26 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   configuration, and a record of the package it serves, the GPU, the model
   files it was derived from, the plan (version and context) and the files
   setup prepared.
-- **Reuse.** A launch whose model files (the size and modification time of
-  each GGUF or `.strata` file in the scanned folder and every folder below
-  it, and
-  of each declared file; the library's own metadata does not count) and plan
-  are unchanged reuses the preparation while every prepared file is still
-  there at its size, without the scan and setup re-reading the whole model.
-  A changed plan runs setup again in place, which keeps what it can. Changed
-  model files empty the folder first: setup keeps a build's prepared files
-  while they exist without checking the model files they came from. So does
-  a prepared file that is missing or has another size: setup judges a pack
-  finished by its marker files, not by every file, so it would keep a
-  damaged one. The plan's version is the version's folder and its install
+- **Reuse.** A launch whose model files (each GGUF or `.strata` file in the
+  scanned folder and every folder below it, and each declared shard, by
+  path, size and a digest of its first and last MiB, as Strata identifies a
+  source file; not by modification time, so a copy is the same file; the
+  library's own metadata and a declared vision projector do not count),
+  plan and setup arguments are unchanged reuses the preparation while every
+  prepared file is still there at its size, without the scan and setup
+  re-reading the whole model. The setup arguments are worked out again from
+  the saved scan, so a declaration that changes them (another vision
+  projector) runs setup again in place, as a changed plan does; setup keeps
+  what it can. Changed model files empty the folder, but only after the scan
+  has chosen a build Strata can start: a model whose files are away (a
+  library drive that is not there) is refused with its prepared files kept.
+  Setup checks some prepared files against the model file they came from
+  (Qwen4's model view, by the same identity), but it judges an expert pack
+  finished by its marker files, so it would keep a pack of the old files.
+  So a prepared file that is missing or has another size empties the folder
+  too: setup would keep a damaged pack. A folder that cannot be removed while
+  others of gone models are pruned is logged and the others are still
+  removed. The plan's version is the version's folder and its install
   record, so reinstalling one tag with other engine packages prepares
   again. A folder whose model is gone from the library is removed at the
   next Strata serve; while the library's database is not there (an
@@ -282,7 +300,9 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   folder keeps two launches of one model from preparing it at once, and is
   held until a cancelled step's process has stopped. Saved tuning from
   another Strata install is not read: Strata keeps its presets beside its
-  profiles, in the model's own state (`STRATA_PROFILE_DIR`). Keep-awake is
+  profiles, in the model's own state (`STRATA_PROFILE_DIR`). The installed
+  Control runs, never a newer one it would hand over to
+  (`STRATA_NO_HANDOVER=1`). Keep-awake is
   off (`prevent_sleep: false` in the run configuration). The server's
   "telemetry" is a local `/metrics` sampler and sends nothing.
 - **Memory follows Strata's own plan.** The run configuration is setup's. A

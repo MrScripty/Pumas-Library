@@ -59,12 +59,14 @@ pub const REQUIRED_FILES: [&str; 5] = [LAUNCHER, CONTROL_ENTRY, SETUP_ENTRY, PYT
 /// The `runtime` value of a Strata component declaration.
 pub const COMPONENTS_RUNTIME: &str = "strata";
 
-/// Strata's component slots: the roles its setup accepts
-/// (`--gguf-file ROLE=PATH`). `strata scan` finds the shards by content in
-/// the model's package. The vision projector and the draft layer are used
-/// only when declared, even in the package, since Strata would otherwise
-/// fetch them; a declaration also names files kept elsewhere, such as a
-/// vision projector another library model holds.
+/// Strata's component slots: the files its setup takes by role
+/// (`--gguf-file ROLE=PATH`) for Qwen4's split GGUF builds. `strata scan`
+/// finds the shards by content in the model's package. The vision projector
+/// is used only when declared, even in the package, since Strata would
+/// otherwise fetch it; a declaration also names files kept elsewhere, such
+/// as a second shard or a vision projector another library model holds.
+/// Setup builds the draft layer (MTP) itself rather than reading a file, so
+/// it has no slot.
 pub const COMPONENT_SLOTS: &[crate::model_library::components::SlotSpec] = {
     use crate::model_library::components::SlotSpec;
     const fn role(id: &'static str, required: bool) -> SlotSpec {
@@ -78,7 +80,6 @@ pub const COMPONENT_SLOTS: &[crate::model_library::components::SlotSpec] = {
         role("shard1", true),
         role("shard2", false),
         role("mmproj", false),
-        role("mtp", false),
     ]
 };
 

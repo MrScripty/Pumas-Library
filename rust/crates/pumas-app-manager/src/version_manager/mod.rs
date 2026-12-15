@@ -7561,6 +7561,27 @@ mod tests {
             .is_some_and(|reason| reason.contains("invalid PID")));
     }
 
+    #[test]
+    fn a_strata_model_being_prepared_blocks_its_version_removal() {
+        let root = TempDir::new().unwrap();
+        let version = root.path().join("strata-versions/v0.2.31");
+        std::fs::create_dir_all(&version).unwrap();
+        let profiles = root.path().join("profiles");
+        let record = pumas_library::strata_distribution::PreparationRecord::hold(&version).unwrap();
+        let blockers = super::version_process_blockers(&version, &profiles, "v0.2.31").unwrap();
+        assert_eq!(blockers.len(), 1, "{blockers:?}");
+        assert!(
+            blockers[0].contains("a model being prepared with this version"),
+            "{blockers:?}"
+        );
+        drop(record);
+        assert!(
+            super::version_process_blockers(&version, &profiles, "v0.2.31")
+                .unwrap()
+                .is_empty()
+        );
+    }
+
     #[tokio::test]
     async fn managed_torch_profile_blocks_runtime_removal() {
         let root = TempDir::new().unwrap();

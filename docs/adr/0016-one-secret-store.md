@@ -87,7 +87,10 @@ saved token again, so a keychain unlocked since is used without a restart.
 
 The order store, verify, delete makes the migration crash-safe: killed before
 the delete, the next start finds case 1. It is idempotent and runs at every
-start until the file is gone. A failed delete is reported. Pumas never writes
+start until the file is gone. A failed delete is reported. A file that is a
+symbolic link to a live target, or has other hard links, is not unlinked:
+the token is moved and the other plain-text names are reported for the user
+to delete. Pumas never writes
 the file again: saving a token stores it in the keychain and removes the
 file; signing out removes the file and the keychain entry. Signing out is
 never reported as done while a saved entry may remain: when the keychain

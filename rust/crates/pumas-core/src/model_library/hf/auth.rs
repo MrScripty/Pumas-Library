@@ -303,9 +303,20 @@ fn read_token_file(path: &Path) -> std::io::Result<Option<Secret>> {
 
 /// Remove the legacy file durably. A missing file is already removed. Once
 /// the file is unlinked it is gone; a failed directory sync is only logged.
-/// A symbolic link is refused: unlinking it would leave the plain-text file
-/// it points to while reporting the token as moved.
+/// A symbolic link (or a file with other hard links) is refused: unlinking
+/// it would leave the token in plain text elsewhere while reporting it as
+/// moved.
 fn remove_legacy_file(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_file() && meta.nlink() > 1) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "the legacy token file has other hard links",
+            ));
+        }
+    }
     // A link whose target is gone holds no token: it is removed like a file.
     if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
         && std::fs::metadata(path).is_ok()
@@ -339,6 +350,9 @@ fn removal_failure(path: &Path, error: &std::io::Error) -> String {
             "it is a link to {}, which holds the token in plain text; delete both",
             target.display()
         ),
+        Err(_) if error.kind() == std::io::ErrorKind::Unsupported => {
+            "another hard link to this file still holds the token in plain text; delete every link to it".into()
+        }
         Err(_) => error.kind().to_string(),
     }
 }
@@ -785,6 +799,31 @@ mod tests {
         );
         assert!(f.legacy.exists());
         assert!(f.memory.get(KIND, ACCOUNT).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_linked_legacy_file_is_moved_but_the_other_link_is_reported() {
+        let f = fixture();
+        std::fs::write(&f.legacy, "hf_legacy").unwrap();
+        let other = f.legacy.with_file_name("other-link");
+        std::fs::hard_link(&f.legacy, &other).unwrap();
+
+        let resolved = resolve(&f.credentials);
+
+        assert_eq!(token(&resolved), Some("hf_legacy"));
+        assert_eq!(
+            resolved.provenance.source,
+            Some(HfTokenSource::PumasKeychain)
+        );
+        assert_eq!(f.memory.get(KIND, ACCOUNT).as_deref(), Some("hf_legacy"));
+        assert!(f.legacy.exists() && other.exists());
+        assert!(resolved
+            .provenance
+            .legacy_token_file
+            .unwrap()
+            .reason
+            .contains("another hard link"));
     }
 
     #[test]

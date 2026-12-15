@@ -154,7 +154,11 @@ enum Failure {
     NoStore,
     /// A keychain backend that could not be reached this session (on Linux,
     /// no Secret Service on this session's bus). An entry saved in another
-    /// session may still exist.
+    /// session may still exist. Product builds report it on Linux only.
+    #[cfg_attr(
+        not(any(target_os = "linux", test, feature = "isolated-secrets")),
+        allow(dead_code)
+    )]
     Unreachable,
     /// A test build, which never uses the OS keychain.
     #[cfg_attr(not(any(test, feature = "isolated-secrets")), allow(dead_code))]

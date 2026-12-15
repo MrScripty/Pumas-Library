@@ -59,7 +59,7 @@ fn env_source() -> &'static str {
 const STATUS_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Why a removal is refused when the keychain could not be reached.
-const UNREACHABLE_CLEAR: &str = "the OS keychain could not be reached in this Pumas session (on Linux, no Secret Service was running when Pumas started), so a GitHub token saved there earlier was not removed and may be used again; once the keychain is running, restart Pumas and remove it again";
+const UNREACHABLE_CLEAR: &str = "the OS keychain could not be reached in this Pumas session (on Linux, no Secret Service could be reached on the session bus), so a GitHub token saved there earlier was not removed and may be used again; once the keychain is running, restart Pumas and remove it again";
 
 fn refused(reason: String) -> PumasError {
     PumasError::Validation {

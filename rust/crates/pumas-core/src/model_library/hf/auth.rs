@@ -82,9 +82,9 @@ pub(crate) enum HfTokenSource {
     PumasKeychain,
     /// The legacy plain-text file, used while it cannot be migrated.
     PumasLegacyFile,
-    /// The legacy file, kept because its copy in the keychain read back
-    /// different. Not retried this session: a retry would take that
-    /// unverified entry for a newer token.
+    /// The legacy file, kept because its copy in the keychain could not be
+    /// verified. Not retried this session; the next start resolves again
+    /// (and uses a differing entry, reporting this file).
     PumasLegacyFileUnverified,
     EnvVar,
     HfCliCache,
@@ -401,7 +401,7 @@ fn pumas_token(
                 Some((saved, HfTokenSource::PumasKeychain)),
                 Some(legacy_notice(
                     path,
-                    "a different token is saved in the OS keychain and is used; this plain-text file of an earlier Pumas was left in place: delete it, or sign out to remove both",
+                    "a different token is saved in the OS keychain and is used; this plain-text file of an earlier Pumas was left in place: delete it, or sign out to remove both (if this file is a link, delete it and its target first)",
                 )),
             )
         }
@@ -451,16 +451,14 @@ fn migrate(
     match c.store.load(KIND, ACCOUNT) {
         Ok(Some(copy)) if copy.expose() == legacy.expose() => {}
         read => {
-            // Every Pumas process holds the lock file here, so an entry that
-            // reads back different is this call's copy, mangled: remove it,
-            // or the next start would take it for a newer token. A failed
-            // read leaves the entry alone (it is not known to be wrong).
+            // Never deleted: the lock file is per config directory and best
+            // effort, so a differing entry may be a token another Pumas
+            // process saved meanwhile.
             warn!("The Hugging Face token copied into the OS keychain could not be verified");
-            let removed = matches!(read, Ok(Some(_))) && c.store.delete(KIND, ACCOUNT).is_ok();
-            let reason = if removed {
-                "the token copied into the OS keychain read back different, so that copy was removed and the token is still used from this file"
+            let reason = if matches!(read, Ok(Some(_))) {
+                "the OS keychain held a different token right after this one was copied there (another Pumas may have saved one), so this file is still used for now; the next start uses the keychain entry and leaves this file for you to delete"
             } else {
-                "the token was copied into the OS keychain but the copy could not be verified, so it is still used from this file; sign out to remove both"
+                "the token was copied into the OS keychain but could not be read back, so it is still used from this file; a later start finishes the move once the copy reads back"
             };
             return (
                 Some((legacy.clone(), HfTokenSource::PumasLegacyFileUnverified)),
@@ -654,7 +652,7 @@ pub(crate) fn clear(c: &HfCredentials) -> Result<ResolvedHfToken, ClearFailure> 
         // Never report a sign-out that may have left a saved token behind.
         Err(refusal) if refusal.unreachable() => Err(ClearFailure {
             error: HfTokenChangeError::Keychain(
-                "the OS keychain could not be reached in this Pumas session (on Linux, no Secret Service was running when Pumas started), so a token saved there earlier was not removed and may be used again; once the keychain is running, restart Pumas and sign out again"
+                "the OS keychain could not be reached in this Pumas session (on Linux, no Secret Service could be reached on the session bus), so a token saved there earlier was not removed and may be used again; once the keychain is running, restart Pumas and sign out again"
                     .into(),
             ),
             without_file: Some(Box::new(remaining)),
@@ -790,7 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn a_mangled_copy_is_removed_the_file_kept_and_never_adopted_later() {
+    fn a_copy_that_reads_back_different_is_kept_with_the_file() {
         let f = fixture();
         std::fs::write(&f.legacy, "hf_legacy").unwrap();
         f.memory.corrupt_stores(true);
@@ -809,16 +807,23 @@ mod tests {
             .legacy_token_file
             .unwrap()
             .reason
-            .contains("read back different"));
+            .contains("held a different token"));
         assert!(f.legacy.exists());
-        // The mangled copy is gone, so the next start does not take it for
-        // a newer token.
-        assert!(f.memory.get(KIND, ACCOUNT).is_none());
+        // It may be another process's token: never deleted. The next start
+        // uses it and still reports the file, which is never deleted either.
+        let entry = f.memory.get(KIND, ACCOUNT).expect("entry kept");
+        assert_ne!(entry, "hf_legacy");
         f.memory.corrupt_stores(false);
         let again = resolve(&f.credentials);
-        assert_eq!(token(&again), Some("hf_legacy"));
+        assert_eq!(token(&again), Some(entry.as_str()));
         assert_eq!(again.provenance.source, Some(HfTokenSource::PumasKeychain));
-        assert!(!f.legacy.exists());
+        assert!(again
+            .provenance
+            .legacy_token_file
+            .unwrap()
+            .reason
+            .contains("different token is saved"));
+        assert!(f.legacy.exists());
     }
 
     #[test]

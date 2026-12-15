@@ -68,7 +68,9 @@ starts and the file exists:
 3. If the keychain holds none, the token is stored, read back and compared.
    Only a verified copy leads to deleting the file. An entry that does not
    match is never deleted (it may be a token another Pumas process saved
-   meanwhile); the file is kept, used this session and reported. A file that
+   meanwhile); the file is kept, used this session and reported, and the
+   next start finds case 2. A copy that cannot be read back is left too; a
+   later start that reads it back equal finds case 1. A file that
    disappeared since it was read is not stored again.
 4. If the keychain cannot be read or written, the file is left in place and
    still used for this session, and `get_hf_auth_status` reports

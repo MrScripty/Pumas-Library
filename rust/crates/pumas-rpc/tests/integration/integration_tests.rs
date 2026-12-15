@@ -421,6 +421,15 @@ fn rpc_binary_path() -> Result<PathBuf, String> {
     Ok(crate::rpc_binary())
 }
 
+fn isolated_rpc_command(
+    binary: &std::path::Path,
+    scratch: &std::path::Path,
+) -> tokio::process::Command {
+    let mut command = tokio::process::Command::new(binary);
+    crate::isolate_secrets(&mut command, scratch);
+    command
+}
+
 async fn append_bounded(capture: &Arc<Mutex<String>>, line: &str) {
     let mut captured = capture.lock().await;
     if captured.len() >= MAX_CAPTURED_DIAGNOSTIC_BYTES {
@@ -2040,7 +2049,7 @@ mod tests {
 
         let remote = tokio::time::timeout(
             Duration::from_secs(10),
-            tokio::process::Command::new(&binary)
+            isolated_rpc_command(&binary, env.path())
                 .args(["--host", "0.0.0.0", "--port", "0", "--launcher-root"])
                 .arg(env.path())
                 .output(),
@@ -2056,7 +2065,7 @@ mod tests {
 
         let removed_flag = tokio::time::timeout(
             Duration::from_secs(10),
-            tokio::process::Command::new(binary)
+            isolated_rpc_command(&binary, env.path())
                 .args([
                     "--host",
                     "127.0.0.1",

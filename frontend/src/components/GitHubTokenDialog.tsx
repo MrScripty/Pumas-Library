@@ -49,7 +49,9 @@ export function GitHubTokenDialog({ isOpen, onClose }: GitHubTokenDialogProps) {
       setStatus(await api.get_github_token_status());
     } catch (err) {
       logger.error('Failed to fetch GitHub token status', { error: err });
-      setError('Failed to check the GitHub token.');
+      // Keep a change's refusal; otherwise show the backend's reason.
+      const message = err instanceof Error && err.message ? err.message : 'Failed to check the GitHub token.';
+      setError((previous) => previous ?? message);
     }
   }, []);
 

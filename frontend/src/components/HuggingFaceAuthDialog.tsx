@@ -68,7 +68,9 @@ export function HuggingFaceAuthDialog({ isOpen, onClose }: HuggingFaceAuthDialog
       });
     } catch (err) {
       logger.error('Failed to fetch HF auth status', { error: err });
-      setError('Failed to check authentication status.');
+      // Keep a change's refusal; otherwise show the backend's reason.
+      const message = err instanceof Error && err.message ? err.message : 'Failed to check authentication status.';
+      setError((previous) => previous ?? message);
     } finally {
       setIsLoading(false);
     }

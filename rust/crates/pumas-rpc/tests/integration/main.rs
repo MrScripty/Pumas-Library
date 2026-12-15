@@ -13,18 +13,29 @@ mod stdin_eof_process;
 
 use std::path::{Path, PathBuf};
 
-/// The backend built for this test run (with the test-only secret store),
-/// never whatever binary happens to be at `target/debug`.
+/// Makes a product build of the backend refuse to start (see `main`).
+pub(crate) const REQUIRE_TEST_BUILD: &str = "PUMAS_TEST_REQUIRE_ISOLATED_SECRETS";
+
+/// The backend `cargo test` built for this run, with the test-only secret
+/// store. The path is the shared `target/<profile>/pumas-rpc`, which a
+/// product build into the same target directory can replace meanwhile, so
+/// every spawn also sets [`REQUIRE_TEST_BUILD`] through [`isolate_secrets`].
 pub(crate) fn rpc_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_pumas-rpc"))
 }
 
-/// Defence in depth for the spawns that exercise credentials, beyond the
-/// test-build secret store of [`rpc_binary`]: a scratch home and config, no
-/// session bus (so no Secret Service), and no token variables.
+/// For every spawn of the backend: a product build refuses to start, and in
+/// any case it gets a scratch home and config, no session bus (so no Secret
+/// Service), and no token variables.
 pub(crate) fn isolate_secrets(command: &mut tokio::process::Command, scratch: &Path) {
+    isolate_secrets_std(command.as_std_mut(), scratch);
+}
+
+/// [`isolate_secrets`] for a `std` command.
+pub(crate) fn isolate_secrets_std(command: &mut std::process::Command, scratch: &Path) {
     let home = scratch.join("isolated-home");
     command
+        .env(REQUIRE_TEST_BUILD, "1")
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_CACHE_HOME", home.join(".cache"))
@@ -35,4 +46,17 @@ pub(crate) fn isolate_secrets(command: &mut tokio::process::Command, scratch: &P
         )
         .env_remove("HF_TOKEN")
         .env_remove("PUMAS_GITHUB_TOKEN");
+}
+
+#[test]
+fn the_backend_under_test_is_a_test_build() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mut command = std::process::Command::new(rpc_binary());
+    isolate_secrets_std(&mut command, scratch.path());
+    let output = command.arg("--help").output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

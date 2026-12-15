@@ -293,6 +293,11 @@ impl SecretStore {
         }
     }
 
+    /// Whether this is a test build (`cfg(test)` or the `isolated-secrets`
+    /// feature), whose stores never reach the OS keychain. Test harnesses
+    /// check it before running a backend binary.
+    pub const IS_TEST_BUILD: bool = cfg!(any(test, feature = "isolated-secrets"));
+
     /// The store used when a caller supplies none: the OS keychain in product
     /// builds. Test builds get an empty in-memory store that reports no
     /// keychain, so no test can read or change the developer's keychain;

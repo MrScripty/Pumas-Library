@@ -446,6 +446,7 @@ mod memory {
         pub(super) test_build: AtomicBool,
         fail_next: Mutex<Option<MemoryOperation>>,
         corrupt_stores: AtomicBool,
+        before_next_store: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl MemorySecrets {
@@ -474,6 +475,12 @@ mod memory {
         /// Fail the next `operation` once, as a keychain that refuses it would.
         pub fn fail_next(&self, operation: MemoryOperation) {
             *self.fail_next.lock().unwrap() = Some(operation);
+        }
+
+        /// Run `hook` when the next store is made, before it is written (as
+        /// another process acting while a keychain prompt is open would).
+        pub fn before_next_store(&self, hook: impl FnOnce() + Send + 'static) {
+            *self.before_next_store.lock().unwrap() = Some(Box::new(hook));
         }
 
         /// Make every store save something other than what it was given.
@@ -541,6 +548,10 @@ mod memory {
 
         fn store(&self, service: &str, account: &str, value: &Secret) -> Result<(), Failure> {
             self.check(MemoryOperation::Store)?;
+            let hook = self.before_next_store.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
             let saved = if self.corrupt_stores.load(Ordering::SeqCst) {
                 format!("{}-corrupted", value.expose())
             } else {

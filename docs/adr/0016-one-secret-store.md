@@ -51,8 +51,9 @@ wording is the existing S3 refusal ("no OS keychain is available on this host
 the reason) so the GUI can say why before the user tries.
 
 **Hugging Face token resolution:** the token in the Pumas keychain entry,
-then `HF_TOKEN`, then the Hugging Face CLI login
-(`~/.cache/huggingface/token`). The last two are read only; Pumas never
+then `HF_TOKEN`, then the Hugging Face CLI login (where `huggingface_hub`
+keeps it: `HF_TOKEN_PATH`, else `$HF_HOME/token`, else
+`$XDG_CACHE_HOME/huggingface/token`, else `~/.cache/huggingface/token`). The last two are read only; Pumas never
 writes or deletes them. `token_source` gains the value `pumas_keychain`.
 `pumas_config` is kept, for compatibility, with a narrower meaning: the token
 comes from the plain-text file of an earlier Pumas that could not be
@@ -90,9 +91,13 @@ the delete, the next start finds case 1. It is idempotent and runs at every
 start until the file is gone. A failed delete is reported. A file that is a
 symbolic link to a live target, or has other hard links, is not unlinked:
 the token is moved and the other plain-text names are reported for the user
-to delete. A link to the Hugging Face CLI login is removed and the login
-left alone: it is not a Pumas copy. When the CLI login is itself a link to
-the file, the file is kept and reported, so the login is never deleted. Pumas never writes
+to delete. A link to the Hugging Face CLI login is not a Pumas copy: it is
+removed without copying the login, which is then used (live) as the CLI
+login, and the login is left alone. When the CLI login is itself a link to
+the file (or the same file), the file is the login's data: it is read as the
+CLI login and never copied, deleted or reported for deletion. Before the
+file is deleted it is read again, and a token an earlier Pumas (which takes
+no lock) saved there meanwhile is kept and reported. Pumas never writes
 the file again: saving a token stores it in the keychain and removes the
 file; signing out removes the file and the keychain entry. Signing out is
 never reported as done while a saved entry may remain: when the keychain
@@ -137,7 +142,12 @@ macOS a scratch home for the config directory; the smoke test, GUI harness
 and consumer test also drop the caller's token variables. The macOS and
 Windows keychains cannot be isolated through the environment, and on Windows
 the config directory comes from the known-folder API, so a local Windows run
-of a harness uses the caller's real config directory and keychain. Packaging
+of a harness uses the caller's real config directory and keychain.
+`./launcher.sh --release-smoke` checks startup of the release build as
+installed: it uses the caller's config directory, token variables and CLI
+login (it cannot reach the keychain, so a legacy file is kept, not moved).
+Acceptance harnesses that isolate the config directory still read the
+caller's `HF_TOKEN` and CLI login, as they did before. Packaging
 smoke tests that only run on CI runners are left as they are. The pumas-rpc test harness sets
 `PUMAS_TEST_REQUIRE_ISOLATED_SECRETS` on every backend it starts, and a
 product build refuses to start with it.

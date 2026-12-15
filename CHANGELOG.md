@@ -314,7 +314,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   saved GitHub token and S3 source credentials are kept only in the OS
   keychain (`pumas-library.<kind>`), never in a plain-text file. The Hugging
   Face token is resolved from the Pumas keychain entry, then `HF_TOKEN`, then
-  the Hugging Face CLI login; `token_source` gains `pumas_keychain` for a
+  the Hugging Face CLI login (now found where `huggingface_hub` keeps it,
+  honouring `HF_TOKEN_PATH`, `HF_HOME` and `XDG_CACHE_HOME`); `token_source` gains `pumas_keychain` for a
   token Pumas saved, and `pumas_config` now means only the plain-text file of
   an earlier Pumas that could not be moved into the keychain yet.
   `get_hf_auth_status` gains the additive fields `token_store` (whether a

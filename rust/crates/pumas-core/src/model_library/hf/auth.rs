@@ -196,6 +196,70 @@ pub(crate) struct HfCredentials {
     hf_cli_file: Option<PathBuf>,
 }
 
+/// Where the Hugging Face CLI keeps its login, as `huggingface_hub` resolves
+/// it: `HF_TOKEN_PATH`, else `$HF_HOME/token`, else
+/// `$XDG_CACHE_HOME/huggingface/token`, else `~/.cache/huggingface/token`.
+#[cfg_attr(any(test, feature = "isolated-secrets"), allow(dead_code))]
+fn hf_cli_token_path(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    home: Option<PathBuf>,
+) -> Option<PathBuf> {
+    let set = |name: &str| var(name).filter(|value| !value.is_empty());
+    let expand = |value: std::ffi::OsString| -> Option<PathBuf> {
+        let path = PathBuf::from(value);
+        match path.strip_prefix("~") {
+            Ok(rest) => home.as_ref().map(|home| home.join(rest)),
+            Err(_) => Some(path),
+        }
+    };
+    if let Some(path) = set("HF_TOKEN_PATH") {
+        return expand(path);
+    }
+    let hf_home = match set("HF_HOME") {
+        Some(value) => expand(value)?,
+        None => match set("XDG_CACHE_HOME") {
+            Some(value) => expand(value)?.join("huggingface"),
+            None => home.as_ref()?.join(".cache").join("huggingface"),
+        },
+    };
+    Some(hf_home.join("token"))
+}
+
+/// What the legacy file name holds, relative to the Hugging Face CLI login.
+enum LegacyFile<'a> {
+    /// No file there, or the place the CLI login keeps its data (the login
+    /// links through it, or is the same single file): that is the CLI login,
+    /// which Pumas reads but never copies, moves or deletes.
+    None,
+    /// A link to the CLI login (or the other of its two hard links): not a
+    /// Pumas copy. It is removed without copying, so the login is followed
+    /// live; removing it leaves the login in place.
+    LinkToCliLogin(&'a Path),
+    /// A plain-text token file of an earlier Pumas.
+    Pumas(&'a Path),
+}
+
+fn legacy_file(c: &HfCredentials) -> LegacyFile<'_> {
+    let Some(path) = c.legacy_file.as_deref() else {
+        return LegacyFile::None;
+    };
+    let Some(cli) = c.hf_cli_file.as_deref() else {
+        return LegacyFile::Pumas(path);
+    };
+    if links_through(cli, path) {
+        return LegacyFile::None;
+    }
+    if same_file(path, cli) {
+        let meta = std::fs::symlink_metadata(path).ok();
+        return if unlinking_keeps_cli_login(meta.as_ref(), cli) {
+            LegacyFile::LinkToCliLogin(path)
+        } else {
+            LegacyFile::None
+        };
+    }
+    LegacyFile::Pumas(path)
+}
+
 impl HfCredentials {
     /// The user's credentials: `store`, the legacy file, `HF_TOKEN` and the
     /// Hugging Face CLI login.
@@ -216,8 +280,7 @@ impl HfCredentials {
                     .ok()
                     .map(|dir| dir.join(LEGACY_TOKEN_FILENAME)),
                 read_env: true,
-                hf_cli_file: dirs::home_dir()
-                    .map(|home| home.join(".cache").join("huggingface").join("token")),
+                hf_cli_file: hf_cli_token_path(|name| std::env::var_os(name), dirs::home_dir()),
             }
         }
     }
@@ -471,8 +534,23 @@ fn pumas_token(
         Ok(Some(token)) => Some((token.clone(), HfTokenSource::PumasKeychain)),
         _ => None,
     };
-    let Some(path) = c.legacy_file.as_deref() else {
-        return (keychain_token(&saved), None);
+    let path = match legacy_file(c) {
+        LegacyFile::None => return (keychain_token(&saved), None),
+        LegacyFile::LinkToCliLogin(path) => {
+            let notice = remove_legacy_file(path, c.hf_cli_file.as_deref())
+                .err()
+                .map(|error| {
+                    legacy_notice(
+                        path,
+                        format!(
+                            "this link to the Hugging Face CLI login, left by an earlier Pumas, could not be removed ({}); delete the link (the CLI login stays)",
+                            error.kind()
+                        ),
+                    )
+                });
+            return (keychain_token(&saved), notice);
+        }
+        LegacyFile::Pumas(path) => path,
     };
     let legacy = match read_token_file(path) {
         Ok(Some(token)) => token,
@@ -580,6 +658,24 @@ fn migrate(
             );
         }
     }
+    // An earlier Pumas (which takes no lock) may have saved a new token here
+    // while this one was copied (a keychain prompt can take a while): delete
+    // only the token that was copied.
+    let replaced = match read_token_file(path) {
+        Ok(Some(now)) => now.expose() != legacy.expose(),
+        Ok(None) => false,
+        Err(_) => true,
+    };
+    if replaced {
+        warn!("The plain-text Hugging Face token file changed while it was moved into the OS keychain");
+        return (
+            Some((legacy, HfTokenSource::PumasKeychain)),
+            Some(legacy_notice(
+                path,
+                "this plain-text file changed while its token was moved into the OS keychain (an earlier Pumas may have saved a new token), so it was left in place; the token in the keychain is used: delete this file, or sign out to remove both",
+            )),
+        );
+    }
     match remove_legacy_file(path, c.hf_cli_file.as_deref()) {
         Ok(()) => {
             info!("Moved the Hugging Face token from a plain-text file into the OS keychain");
@@ -665,7 +761,11 @@ pub(crate) fn resolve(c: &HfCredentials) -> ResolvedHfToken {
 /// runs afterwards and replaces this. Test builds resolve in place instead.
 #[cfg_attr(any(test, feature = "isolated-secrets"), allow(dead_code))]
 pub(crate) fn resolve_without_keychain(c: &HfCredentials) -> ResolvedHfToken {
-    let legacy = c.legacy_file.as_deref().and_then(|path| {
+    let pumas_file = match legacy_file(c) {
+        LegacyFile::Pumas(path) => Some(path),
+        LegacyFile::None | LegacyFile::LinkToCliLogin(_) => None,
+    };
+    let legacy = pumas_file.and_then(|path| {
         read_token_file(path).ok().flatten().map(|token| {
             (
                 (token, HfTokenSource::PumasLegacyFile),
@@ -731,8 +831,11 @@ pub(crate) fn save(
     c.store
         .store(KIND, ACCOUNT, token)
         .map_err(|refusal| HfTokenChangeError::Keychain(refusal.into_reason()))?;
-    Ok(c.legacy_file.as_deref().and_then(|path| {
-        remove_legacy_file(path, c.hf_cli_file.as_deref()).err().map(|error| {
+    let path = match legacy_file(c) {
+        LegacyFile::None => return Ok(None),
+        LegacyFile::LinkToCliLogin(path) | LegacyFile::Pumas(path) => path,
+    };
+    Ok(remove_legacy_file(path, c.hf_cli_file.as_deref()).err().map(|error| {
             legacy_notice(
                 path,
                 format!(
@@ -740,7 +843,6 @@ pub(crate) fn save(
                     removal_failure(path, &error)
                 ),
             )
-        })
     }))
 }
 
@@ -761,6 +863,8 @@ pub(crate) fn clear(c: &HfCredentials) -> Result<ResolvedHfToken, ClearFailure> 
     let _changes = changes(c);
     if let Some(path) = c.legacy_file.as_deref() {
         remove_legacy_staging(path);
+    }
+    if let LegacyFile::LinkToCliLogin(path) | LegacyFile::Pumas(path) = legacy_file(c) {
         remove_legacy_file(path, c.hf_cli_file.as_deref()).map_err(|error| ClearFailure {
             error: HfTokenChangeError::LegacyFile(if error.to_string() == CLI_LOGIN_SHARED {
                 format!(
@@ -945,14 +1049,15 @@ mod tests {
 
         let resolved = resolve(&f.credentials);
 
+        // Removed without a copy: the CLI login is followed live.
         assert_eq!(token(&resolved), Some("hf_cli"));
-        assert_eq!(
-            resolved.provenance.source,
-            Some(HfTokenSource::PumasKeychain)
-        );
+        assert_eq!(resolved.provenance.source, Some(HfTokenSource::HfCliCache));
+        assert_eq!(f.memory.get(KIND, ACCOUNT), None);
         assert!(resolved.provenance.legacy_token_file.is_none());
         assert!(std::fs::symlink_metadata(&f.legacy).is_err());
         assert_eq!(std::fs::read_to_string(&cli).unwrap(), "hf_cli");
+        std::fs::write(&cli, "hf_cli_new").unwrap();
+        assert_eq!(token(&resolve(&f.credentials)), Some("hf_cli_new"));
     }
 
     #[cfg(unix)]
@@ -965,17 +1070,21 @@ mod tests {
 
         let resolved = resolve(&f.credentials);
 
+        // It is the CLI login's data: read as the CLI login, never copied,
+        // deleted or reported for deletion.
         assert_eq!(token(&resolved), Some("hf_legacy"));
-        assert_eq!(f.memory.get(KIND, ACCOUNT).as_deref(), Some("hf_legacy"));
-        assert!(resolved
-            .provenance
-            .legacy_token_file
-            .unwrap()
-            .reason
-            .contains("CLI login is a link to this file"));
+        assert_eq!(resolved.provenance.source, Some(HfTokenSource::HfCliCache));
+        assert_eq!(f.memory.get(KIND, ACCOUNT), None);
+        assert!(resolved.provenance.legacy_token_file.is_none());
         assert_eq!(std::fs::read_to_string(&cli).unwrap(), "hf_legacy");
-        // Nor does signing out delete it.
-        assert!(clear(&f.credentials).is_err());
+        // Signing out removes what Pumas keeps; the CLI login stays in use.
+        let remaining = clear(&f.credentials).expect("signed out");
+        assert_eq!(token(&remaining), Some("hf_legacy"));
+        assert_eq!(std::fs::read_to_string(&cli).unwrap(), "hf_legacy");
+        // Nor does saving a token delete it or advise deleting it.
+        assert!(save(&f.credentials, &Secret::new("hf_new"))
+            .unwrap()
+            .is_none());
         assert_eq!(std::fs::read_to_string(&cli).unwrap(), "hf_legacy");
     }
 
@@ -992,13 +1101,67 @@ mod tests {
         let resolved = resolve(&f.credentials);
 
         assert_eq!(token(&resolved), Some("hf_legacy"));
-        let reason = resolved.provenance.legacy_token_file.unwrap().reason;
-        assert!(
-            reason.contains("CLI login is a link to this file"),
-            "{reason}"
-        );
-        assert!(!reason.contains("delete both"), "{reason}");
+        assert_eq!(resolved.provenance.source, Some(HfTokenSource::HfCliCache));
+        assert!(resolved.provenance.legacy_token_file.is_none());
         assert_eq!(std::fs::read_to_string(&cli).unwrap(), "hf_legacy");
+        // A different token saved later: the file is still not reported.
+        f.memory.put(KIND, ACCOUNT, "hf_saved");
+        let again = resolve(&f.credentials);
+        assert_eq!(token(&again), Some("hf_saved"));
+        assert!(again.provenance.legacy_token_file.is_none());
+        clear(&f.credentials).expect("signed out");
+        assert_eq!(std::fs::read_to_string(&cli).unwrap(), "hf_legacy");
+    }
+
+    #[test]
+    fn a_token_saved_by_an_earlier_pumas_during_the_move_is_kept() {
+        let f = fixture();
+        std::fs::write(&f.legacy, "hf_old").unwrap();
+        let legacy = f.legacy.clone();
+        f.memory
+            .before_next_store(move || std::fs::write(&legacy, "hf_newer").unwrap());
+
+        let resolved = resolve(&f.credentials);
+
+        assert_eq!(token(&resolved), Some("hf_old"));
+        assert_eq!(std::fs::read_to_string(&f.legacy).unwrap(), "hf_newer");
+        assert!(resolved
+            .provenance
+            .legacy_token_file
+            .unwrap()
+            .reason
+            .contains("changed while its token was moved"));
+    }
+
+    #[test]
+    fn the_cli_login_is_found_where_huggingface_hub_keeps_it() {
+        let home = Some(PathBuf::from("/home/u"));
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| std::ffi::OsString::from(value))
+            }
+        };
+        let path = |pairs, home: &Option<PathBuf>| hf_cli_token_path(env(pairs), home.clone());
+        assert_eq!(
+            path(&[], &home),
+            Some("/home/u/.cache/huggingface/token".into())
+        );
+        assert_eq!(
+            path(&[("XDG_CACHE_HOME", "/c"), ("HF_HOME", "")], &home),
+            Some("/c/huggingface/token".into())
+        );
+        assert_eq!(
+            path(&[("XDG_CACHE_HOME", "/c"), ("HF_HOME", "~/hf")], &home),
+            Some("/home/u/hf/token".into())
+        );
+        assert_eq!(
+            path(&[("HF_HOME", "/hf"), ("HF_TOKEN_PATH", "/t/token")], &home),
+            Some("/t/token".into())
+        );
+        assert_eq!(path(&[], &None), None);
     }
 
     #[cfg(unix)]

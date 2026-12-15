@@ -46,6 +46,8 @@ pub use s3_sources::{
     S3SourceCredentialMode, S3SourceSecret,
 };
 mod serving;
+mod serving_capacity;
+mod serving_slots;
 #[cfg(feature = "s3")]
 pub use s3_models::{
     derived_s3_retry_policy, S3ConditionalBundleModelImportRequest,

@@ -235,6 +235,13 @@ pub struct RuntimeSchedulerSettings {
     pub max_concurrent_models: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_alive_seconds: Option<u64>,
+    /// Requests the preset's runtime serves at once for each model (its
+    /// slots), for runtimes that take them per process: the llama.cpp
+    /// router, Ollama (`OLLAMA_NUM_PARALLEL`) and Basalt (`--parallel`). A
+    /// dedicated llama.cpp run uses it when the run sets none. Unset lets
+    /// Pumas choose (see `serving::parallel_requests`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_requests: Option<u32>,
 }
 
 impl Default for RuntimeSchedulerSettings {
@@ -243,6 +250,7 @@ impl Default for RuntimeSchedulerSettings {
             auto_load: true,
             max_concurrent_models: None,
             keep_alive_seconds: None,
+            parallel_requests: None,
         }
     }
 }

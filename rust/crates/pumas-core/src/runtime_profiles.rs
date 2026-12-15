@@ -590,6 +590,9 @@ pub struct RuntimeProfileLaunchSpec {
     pub port: RuntimePort,
     pub extra_args: Vec<String>,
     pub env_vars: HashMap<String, String>,
+    /// Requests the runtime serves at once per model, as launched (see
+    /// `serving::parallel_requests`); `None` where Pumas does not set them.
+    pub parallel_requests: Option<u32>,
     pub runtime_dir: PathBuf,
     pub pid_file: PathBuf,
     pub log_file: PathBuf,
@@ -1568,6 +1571,16 @@ fn validate_profile_provider_behavior(
         return Err(PumasError::InvalidParams {
             message: "runtime profile provider does not support management mode".to_string(),
         });
+    }
+
+    if let Some(slots) = profile.scheduler.parallel_requests {
+        let runtime = crate::serving::parallel_requests::SlotRuntime::of_profile(
+            profile,
+            behavior.serving_adapter_kind,
+        );
+        if let Some(message) = crate::serving::parallel_requests::preset_refusal(runtime, slots) {
+            return Err(PumasError::InvalidParams { message });
+        }
     }
 
     Ok(())
@@ -2569,6 +2582,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn parallel_requests_are_refused_where_pumas_cannot_set_them() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let service = runtime_profile_service(temp_dir.path());
+
+        let mut router = managed_llama_cpp_profile("llama-router");
+        router.scheduler.parallel_requests = Some(0);
+        let error = service.upsert_profile(router.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("at least 1"), "{error}");
+        router.scheduler.parallel_requests = Some(6);
+        service.upsert_profile(router).await.unwrap();
+
+        // An ONNX host takes no slot setting from a preset.
+        let mut onnx = managed_onnx_runtime_profile("onnx-slots");
+        onnx.scheduler.parallel_requests = Some(2);
+        let error = service.upsert_profile(onnx).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("does not take a parallel-requests"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
     async fn runtime_profile_service_derives_cpu_visibility_env() {
         let temp_dir = tempfile::TempDir::new().unwrap();
         let service = runtime_profile_service(temp_dir.path());
@@ -2660,6 +2697,10 @@ mod tests {
                 "35".to_string(),
                 "--tensor-split".to_string(),
                 "3,1".to_string(),
+                // The router's slots, explicit (see `serving::parallel_requests`).
+                "--parallel".to_string(),
+                "4".to_string(),
+                "--kv-unified".to_string(),
             ]
         );
         assert_eq!(

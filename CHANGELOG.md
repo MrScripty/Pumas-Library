@@ -18,6 +18,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   value is unusable (requests are then anonymous). The token is sent only to the
   GitHub API. Without a keychain, saving is refused with the reason.
 
+- Parallel requests: Pumas now sets how many requests a runtime serves at once
+  for a model, its slots, and reports them, so agent clients such as OpenCode
+  can send several requests at once
+  ([Parallel requests](docs/runtimes/parallel-requests.md)).
+  - **Requests at once** appears in the run panel for a dedicated llama.cpp
+    run. It appears on presets for the llama.cpp router, managed Ollama
+    (`OLLAMA_NUM_PARALLEL`) and Basalt (`--parallel`, 1 to 8).
+  - The text, default and context per request come from the backend.
+  - A context length set for a dedicated llama.cpp run is now each request's
+    own: `--ctx-size context × N --no-kv-unified`. Before, llama.cpp's 4
+    automatic slots shared it, and concurrent requests that outgrew it all
+    failed.
+  - The default is up to 4 slots (llama.cpp's own automatic choice), as many
+    as fit beside the model in free memory. The memory estimate counts their
+    KV cache, except for sliding-window models, whose full-context figure is
+    only an upper bound.
+  - A count, the run's or its preset's, that does not fit is refused before
+    launch with the memory it needs and how many fit. So are counts above
+    llama.cpp's 256 slots.
+  - Ollama and Basalt keep their own default of 1 (for Ollama, unless Pumas
+    was started with `OLLAMA_NUM_PARALLEL`). The router keeps 4 shared slots.
+  - `get_serving_status` reports each served model's `request_capacity`: the
+    slots, the busy count, the context per request and the source. These are
+    read from llama.cpp's and Basalt's `/slots` where they answer.
+  - Additive API fields: `ModelServingConfig.parallel_requests`,
+    `RuntimeSchedulerSettings.parallel_requests`, an optional draft on
+    `get_model_run_options` with a `parallel_requests` plan and
+    `context_bytes` per placement, and `preset_parallel_requests` on provider
+    descriptors.
+
 - Library volumes: the library can keep model files on more than one drive
   (ADR 0013). Register a folder on another filesystem under **Library
   maintenance → Library volumes**, then use **Move to …** in a model's details
@@ -429,6 +459,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Download speed shows again while a model downloads. A Library row with a
+  known total reads "42% · 18.3 MB/s" (its progress bar says the same to
+  assistive technology); paused, failed and queued rows keep their wording
+  with no speed. The title bar names a single download as its Library row
+  does, with its percentage and speed ("Downloading FLUX.3 · 42% · 18.3
+  MB/s"), and counts several with their summed speed. The figures sit beside
+  the title bar's status, outside its live region, so a screen reader is not
+  interrupted every second. The speed is the backend's, measured over a
+  moving five-second window of bytes received now: a resumed, retried or
+  restored download no longer reports its retained bytes as received (it read
+  hundreds of MB/s for a 20 MB/s source after a resume), files already on
+  disk do not count, and a download reports none while it verifies a file it
+  received, waits to retry, is pausing or has completed. Before the first
+  second of bytes, and again for a second after such a pause, no speed is
+  shown.
 - A partial download pinned to an upstream commit can be resumed from the
   Library after its tracked download is gone (for example, after it was
   cancelled). Before, such a row was stuck on "Resume is unavailable until

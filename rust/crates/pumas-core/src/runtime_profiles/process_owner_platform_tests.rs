@@ -120,6 +120,7 @@ fn runtime_launch(root: &Path, address: std::net::SocketAddr, runtime: Runtime) 
         port: RuntimePort::parse(address.port()).unwrap(),
         extra_args: vec![],
         env_vars: HashMap::new(),
+        parallel_requests: None,
         runtime_dir: root.to_path_buf(),
         pid_file: root.join("server.pid"),
         log_file: root.join("server.log"),

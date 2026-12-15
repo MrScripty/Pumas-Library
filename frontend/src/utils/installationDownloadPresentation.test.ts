@@ -14,6 +14,12 @@ describe('getInstallationDownloadPresentation', () => {
     })).toEqual({ kind: 'measuring', label: 'Measuring speed…' });
   });
 
+  it('shows no figure for a rate of zero', () => {
+    expect(getInstallationDownloadPresentation('torch', {
+      stage: 'dependencies', download_active: true, download_speed: 0,
+    })).toEqual({ kind: 'measuring', label: 'Measuring speed…' });
+  });
+
   it('distinguishes a capable monitor with no current package transfer', () => {
     expect(getInstallationDownloadPresentation('torch', {
       stage: 'dependencies', download_active: false, download_speed: null,

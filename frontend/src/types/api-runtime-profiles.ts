@@ -44,6 +44,15 @@ export type ModelRunOptions = DesktopModelRunOptions;
 export type ProviderRunOption = DesktopProviderRunOption;
 export type PlacementEstimate = DesktopPlacementEstimate;
 export type PlacementFit = DesktopPlacementFit;
+export type ParallelRequestsPlan = NonNullable<ProviderRunOption['parallel_requests']>;
+
+/** The run being set up, sent with `get_model_run_options`. */
+export interface ModelRunOptionsDraft {
+  profile_id?: string | null;
+  device_mode?: RuntimeDeviceMode | null;
+  context_size?: number | null;
+  parallel_requests?: number | null;
+}
 export type ServingRequestControl = DesktopServingRequestControl;
 
 export type RuntimeLifecycleState =
@@ -66,6 +75,7 @@ export interface RuntimeSchedulerSettings {
   auto_load: boolean;
   max_concurrent_models?: number | null;
   keep_alive_seconds?: number | null;
+  parallel_requests?: number | null;
 }
 
 // Declared once by the backend (`RuntimeProfileConfig`) and generated. A managed

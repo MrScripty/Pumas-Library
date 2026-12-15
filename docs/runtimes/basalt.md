@@ -29,6 +29,10 @@ API clients can read the descriptors with the `get_inference_settings` JSON-RPC 
 
 Settings include thinking level, maximum output tokens, temperature, top P, top K, min P, repetition, presence and frequency penalties, and seed. On `POST /v1/chat/completions` send explicit values in the request body. On `POST /v1/model-operations` use text-generation options, with additional values such as `reasoning_effort` under `options.sampling`. Explicit request values take precedence. See the [Pumas model operations contract](../contracts/model-operations-v1.md) and [Saved inference settings](inference-settings.md) for the other runtimes.
 
+## Serve several requests at once
+
+Basalt serves one request at a time by default; others wait in its queue. Set **Requests at Once** on the Basalt profile (1 to 8) to pass `--parallel`. Pumas also passes `--slot-full-context`, so each request keeps the whole context; their KV cache comes out of Basalt's expert cache. See [Parallel requests](parallel-requests.md).
+
 ## Diagnose a launch
 
 A missing CUDA library, unsupported GPU, or unavailable device returns a serving error before model readiness is published. If a compatible GPU is already busy, use the runtime log for model-load errors and verify memory availability. The profile status exposes the log path. To release memory, unload the model through Pumas.

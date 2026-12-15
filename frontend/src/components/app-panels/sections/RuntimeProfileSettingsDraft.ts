@@ -27,6 +27,7 @@ export function profileToDraft(profile: RuntimeProfileConfig): RuntimeProfileDra
     fit_min_context: profile.device.fit_min_context?.toString() ?? '',
     ubatch_size: profile.device.ubatch_size?.toString() ?? '',
     runtime_version: profile.runtime_version ?? '',
+    parallel_requests: profile.scheduler.parallel_requests?.toString() ?? '',
   };
 }
 
@@ -51,6 +52,7 @@ export function newProfileDraft(providerInfo: RuntimeProviderInfo): RuntimeProfi
     fit_min_context: '',
     ubatch_size: '',
     runtime_version: '',
+    parallel_requests: '',
   };
 }
 
@@ -88,9 +90,26 @@ export function draftToProfile(
       auto_load: true,
       max_concurrent_models: null,
       keep_alive_seconds: null,
+      parallel_requests: presetParallelRequests(draft, providerInfo)
+        ? optionalCount(draft.parallel_requests)
+        : null,
     },
     runtime_version: draftRuntimeVersion(draft),
   };
+}
+
+/**
+ * The parallel-requests setting the backend offers for the draft's mode, for
+ * a preset Pumas launches; absent where that runtime takes none.
+ */
+export function presetParallelRequests(
+  draft: Pick<RuntimeProfileDraft, 'provider_mode' | 'management_mode'>,
+  providerInfo: RuntimeProviderInfo | undefined
+) {
+  if (draft.management_mode !== 'managed') {
+    return undefined;
+  }
+  return providerInfo?.preset_parallel_requests.find((entry) => entry.provider_mode === draft.provider_mode);
 }
 
 // An optional non-negative count field: empty leaves the value unset.

@@ -1026,6 +1026,7 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         RuntimeProvidersOutcome,
         RuntimeInstallsOutcome,
         ModelRunOptionsOutcome,
+        ModelRunOptionsParams,
         TorchPythonChoice,
         TorchVerifiedRuntime,
         TorchVerifiedPackage,
@@ -1270,6 +1271,15 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
             last_errors: vec![error],
             ..ServingStatusSnapshot::empty()
         },
+        request_capacity: vec![pumas_library::models::ServedRequestCapacity {
+            model_id: "llm/example/model".into(),
+            profile_id: RuntimeProfileId::parse("ollama-default").expect("fixture profile id"),
+            model_alias: Some("example".into()),
+            slots: Some(4),
+            busy: Some(1),
+            context_per_request: Some(8192),
+            source: pumas_library::models::RequestCapacitySource::Runtime,
+        }],
     };
     let model = HuggingFaceModel {
         repo_id: "example/model".into(),

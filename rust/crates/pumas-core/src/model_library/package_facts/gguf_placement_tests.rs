@@ -172,6 +172,21 @@ fn per_block_kv_heads_and_hybrid_attention_size_only_the_cached_blocks() {
         &[("blk.0.attn_q.weight", &[1], 32)],
     ));
     assert_eq!(interval.kv_elements_per_token, 2 * 2 * 16);
+    assert_eq!(interval.sliding_window, None);
+
+    // A sliding-window model says so, for callers that must not trust the
+    // full-context count.
+    let sliding = placement_of(&synthetic_gguf(
+        &[
+            ("general.architecture", Meta::Str("gemma3")),
+            ("gemma3.block_count", Meta::U32(2)),
+            ("gemma3.embedding_length", Meta::U32(64)),
+            ("gemma3.attention.head_count", Meta::U32(8)),
+            ("gemma3.attention.sliding_window", Meta::U32(1024)),
+        ],
+        &[("blk.0.attn_q.weight", &[1], 32)],
+    ));
+    assert_eq!(sliding.sliding_window, Some(1024));
 }
 
 #[test]

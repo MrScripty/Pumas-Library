@@ -71,7 +71,11 @@
 .calm .search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; color: var(--text); }
 .calm .search input::placeholder { color: var(--text-3); }
 .calm .search kbd { font-family: inherit; font-size: 11px; padding: 0 5px; border: 1px solid var(--rule); border-radius: 4px; color: var(--text-3); }
-.calm .title-status { flex: 1 1 0; color: var(--text-3); font-size: 12.5px; display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.calm .title-status { flex: 1 1 0; color: var(--text-3); font-size: 12.5px; display: flex; align-items: center; gap: 0.28em; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.calm .title-status-text { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.calm .title-status-text .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The figures keep their room; a long name gives way first. */
+.calm .title-status-detail { flex: none; font-variant-numeric: tabular-nums; }
 .calm .title-status.warn { color: var(--warn); }
 .calm .title-status.error { color: var(--error); }
 .calm .title-end { margin-left: auto; display: flex; align-items: center; gap: 4px; }
@@ -274,6 +278,7 @@
 .calm .status .warn { color: var(--warn); display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .calm .status .err { color: var(--error); display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .calm .prog { display: flex; align-items: center; gap: 8px; width: 100%; color: var(--text-2); }
+.calm .prog > span { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .calm .prog .track { flex: 1; height: 4px; border-radius: 2px; background: var(--shelf-3); overflow: hidden; }
 .calm .prog .fill { height: 100%; background: var(--text-2); border-radius: 2px; transition: width 0.6s linear; }
 .calm .prog.paused .fill { background: var(--text-3); }

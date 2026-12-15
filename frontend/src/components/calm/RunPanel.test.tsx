@@ -73,8 +73,8 @@ function preset(id: string, mode: 'gpu' | 'cpu'): RuntimeProfileConfig {
 
 function options(fitGpu: 'fits' | 'exceeds_gpu_memory', trained: number | null = 32768): ModelRunOptions {
   const placements = [
-    { device_mode: 'gpu' as const, vram_bytes: 5 * GIB, ram_bytes: 0, fit: fitGpu },
-    { device_mode: 'cpu' as const, vram_bytes: 0, ram_bytes: 5 * GIB, fit: 'fits' as const },
+    { device_mode: 'gpu' as const, vram_bytes: 5 * GIB, ram_bytes: 0, context_bytes: null, fit: fitGpu },
+    { device_mode: 'cpu' as const, vram_bytes: 0, ram_bytes: 5 * GIB, context_bytes: null, fit: 'fits' as const },
   ];
   return {
     model_id: 'llm/qwen',
@@ -82,15 +82,22 @@ function options(fitGpu: 'fits' | 'exceeds_gpu_memory', trained: number | null =
     estimate: { bytes: 5 * GIB, basis: 'package_size_without_context' },
     memory: { ram_free_bytes: 40 * GIB, ram_total_bytes: 64 * GIB, vram_free_bytes: 4 * GIB, vram_total_bytes: 24 * GIB },
     providers: [
-      { provider: 'ollama', runnable: true, refusal: null, placements: [] },
-      { provider: 'llama_cpp', runnable: true, refusal: null, placements },
+      { provider: 'ollama', runnable: true, refusal: null, placements: [], parallel_requests: null },
+      { provider: 'llama_cpp', runnable: true, refusal: null, placements, parallel_requests: null },
       {
         provider: 'onnx_runtime',
         runnable: false,
         refusal: { code: 'invalid_format', severity: 'non_critical', message: 'selected provider does not support this model artifact format' },
         placements: [],
+        parallel_requests: null,
       },
-      { provider: 'torch', runnable: false, refusal: { code: 'invalid_format', severity: 'non_critical', message: 'no safetensors' }, placements: [] },
+      {
+        provider: 'torch',
+        runnable: false,
+        refusal: { code: 'invalid_format', severity: 'non_critical', message: 'no safetensors' },
+        placements: [],
+        parallel_requests: null,
+      },
     ],
   };
 }
@@ -449,5 +456,83 @@ describe('RunPanel', () => {
     expect(await screen.findByText('Selected provider does not support this model artifact format')).toBeInTheDocument();
     expect(await screen.findByText(/This engine has no preset yet/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Run on llama.cpp' })).toBeDisabled();
+  });
+
+  describe('requests at once', () => {
+    const plan = (slots: number, perRequest: number | null) => ({
+      scope: 'per_run' as const,
+      slots,
+      source: 'pumas_default' as const,
+      default_slots: 2,
+      maximum: null,
+      context_sharing: perRequest === null ? ('shared' as const) : ('per_request' as const),
+      context_per_request: perRequest,
+      kv_cache_tokens: perRequest === null ? null : perRequest * slots,
+      description: 'Backend description of the slots.',
+    });
+    const withPlan = (slots: number, perRequest: number | null): ModelRunOptions => {
+      const base = options('fits');
+      return {
+        ...base,
+        providers: base.providers.map((entry) =>
+          entry.provider === 'llama_cpp'
+            ? {
+                ...entry,
+                parallel_requests: plan(slots, perRequest),
+                placements: entry.placements.map((placement) => ({ ...placement, context_bytes: GIB })),
+              }
+            : entry
+        ),
+      };
+    };
+
+    beforeEach(() => {
+      profileState.profiles = [{ ...preset('dedicated', 'gpu'), provider_mode: 'llama_cpp_dedicated' }];
+    });
+
+    it('show the backend plan, its per-request context, and send the typed count', async () => {
+      getRunOptions.mockResolvedValue({ success: true, options: withPlan(2, 8192) });
+      mount();
+      const field = await screen.findByRole('textbox', { name: 'Requests at once' });
+      expect(field).toHaveAttribute('placeholder', '2');
+      expect(screen.getByText(/Each request can use 8K tokens/)).toBeInTheDocument();
+      expect(screen.getByText(/Backend description of the slots\./)).toBeInTheDocument();
+      expect(screen.getByText(/Includes 1(\.0)? GB of context for 2 requests at once\./)).toBeInTheDocument();
+      // The run being set up is sent, so the backend answers for it.
+      await waitFor(() =>
+        expect(getRunOptions).toHaveBeenCalledWith('llm/qwen', expect.objectContaining({ profile_id: 'dedicated' }))
+      );
+      fireEvent.change(field, { target: { value: '3' } });
+      await waitFor(
+        () =>
+          expect(getRunOptions).toHaveBeenLastCalledWith(
+            'llm/qwen',
+            expect.objectContaining({ profile_id: 'dedicated', parallel_requests: 3 })
+          ),
+        { timeout: 2000 }
+      );
+      const run = screen.getByRole('button', { name: 'Run on llama.cpp' });
+      await waitFor(() => expect(run).toBeEnabled());
+      fireEvent.click(run);
+      await waitFor(() => expect(serveModel).toHaveBeenCalledTimes(1));
+      expect(serveModel.mock.calls[0]?.[0]).toMatchObject({ profile_id: 'dedicated', parallel_requests: 3 });
+    });
+
+    it('holds Run with the reason when the count is not a whole number', async () => {
+      getRunOptions.mockResolvedValue({ success: true, options: withPlan(2, null) });
+      mount();
+      const field = await screen.findByRole('textbox', { name: 'Requests at once' });
+      expect(screen.getByText(/The requests share the context\./)).toBeInTheDocument();
+      fireEvent.change(field, { target: { value: '0' } });
+      expect(await screen.findByText(/at least 1/)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Run on llama.cpp' })).toBeDisabled();
+    });
+
+    it('are not offered when the backend gives no plan', async () => {
+      profileState.profiles = [preset('gpu-preset', 'gpu')];
+      mount();
+      await screen.findByRole('button', { name: 'Run on llama.cpp' });
+      expect(screen.queryByText('Requests at once')).not.toBeInTheDocument();
+    });
   });
 });

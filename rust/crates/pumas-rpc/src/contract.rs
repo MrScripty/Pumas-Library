@@ -1980,7 +1980,11 @@ impl DownloadMutationOutcome {
                 "download_completed",
                 format!("{name} has already finished downloading."),
             ),
-            DownloadStatus::Cancelling | DownloadStatus::Cancelled => (
+            DownloadStatus::Cancelling => (
+                "download_cancelled",
+                format!("{name} is being cancelled. Start the download again to fetch it."),
+            ),
+            DownloadStatus::Cancelled => (
                 "download_cancelled",
                 format!("{name} was cancelled. Start the download again to fetch it."),
             ),
@@ -10307,6 +10311,11 @@ mod tests {
                 "completed",
                 "download_completed",
                 "FLUX.3 has already finished downloading.",
+            ),
+            (
+                "cancelling",
+                "download_cancelled",
+                "FLUX.3 is being cancelled. Start the download again to fetch it.",
             ),
             (
                 "cancelled",

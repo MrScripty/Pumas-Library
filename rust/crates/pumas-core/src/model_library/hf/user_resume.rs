@@ -210,14 +210,6 @@ impl HuggingFaceClient {
         }
     }
 
-    /// After a user's resume found nothing to resume: whether to try once
-    /// more. A resume sent while a pause was settling (still pausing, or
-    /// paused with its worker not yet exited) waits, until the resume's
-    /// `deadline`, for the download to settle paused or failed with its
-    /// worker gone, and is tried again. A download already settled when
-    /// first looked at may have settled just after the first try looked, so
-    /// it is tried again only while the root is free. One owned by a
-    /// recovery, cancel or admission transition is not retried.
     /// Marks the library root as awaited by a user's resume while it waits
     /// for a pause to settle and retries, so background work does not take
     /// the root the settled pause releases.
@@ -227,6 +219,14 @@ impl HuggingFaceClient {
         self.destination_root.as_ref().map(user_action_waiting)
     }
 
+    /// After a user's resume found nothing to resume: whether to try once
+    /// more. A resume sent while a pause was settling (still pausing, or
+    /// paused with its worker not yet exited) waits, until the resume's
+    /// `deadline`, for the download to settle paused or failed with its
+    /// worker gone, and is tried again. A download already settled when
+    /// first looked at may have settled just after the first try looked, so
+    /// it is tried again only while the root is free. One owned by a
+    /// recovery, cancel or admission transition is not retried.
     pub(super) async fn resume_retry(
         &self,
         download_id: &str,

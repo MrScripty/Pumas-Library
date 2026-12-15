@@ -17,6 +17,10 @@ pub const SERVER_LOG_FILE: &str = "runtime.log";
 pub const PREPARE_LOG_FILE: &str = "strata-prepare.log";
 /// The scan's and setup's output, kept beside the prepared files.
 pub const SCAN_OUTPUT_FILE: &str = "strata-scan.json";
+
+/// Where a scan writes before its report has given a build setup can
+/// prepare: a failed scan leaves the last good one, which reuse reads.
+const SCAN_PENDING_FILE: &str = "strata-scan.json.new";
 pub const SETUP_OUTPUT_FILE: &str = "strata-setup.jsonl";
 /// Pumas's copy of the run configuration setup wrote for a model, which the
 /// launch reads: the server may rewrite setup's own.
@@ -228,6 +232,11 @@ pub fn planned_gpu(run_config: &serde_json::Value, device: Option<&str>) -> Resu
         Some(serde_json::Value::Array(cards)) => {
             cards.iter().filter_map(serde_json::Value::as_u64).collect()
         }
+        // Strata's server also reads "0,2".
+        Some(serde_json::Value::String(cards)) if !cards.trim().is_empty() => cards
+            .split(',')
+            .filter_map(|card| card.trim().parse().ok())
+            .collect(),
         _ => {
             return Err(format!(
                 "Strata's run configuration names no GPU, so Pumas cannot check that it runs on \
@@ -1368,6 +1377,7 @@ pub async fn prepare_model(
         .as_ref()
         .is_some_and(|(record, _)| record.source.as_deref() == Some(source_digest.as_str()));
     let intact = found.as_ref().is_none_or(|(_, intact)| *intact);
+    let first_preparation = found.is_none();
     let reusable = found
         .and_then(|(record, _)| record.prepared)
         .filter(|prepared| same_source && intact && same_args && prepared.plan == plan_digest);
@@ -1406,10 +1416,17 @@ pub async fn prepare_model(
     tokio::fs::File::create(&prepare_log)
         .await
         .map_err(|error| crate::PumasError::io_with_path(error, &prepare_log))?;
+    // A first preparation records its package now, so a failed one keeps
+    // its log until its model is gone; a later one keeps its record until
+    // the scan has given a build, so a refusal leaves its preparation
+    // reusable.
+    if first_preparation {
+        record_model_source(&data_dir, &package, device, None, None)?;
+    }
     let model_home = StrataHome::for_model(&data_dir);
     let hold = (guard.clone(), record);
     let install_dir_text = argument_path(&install_dir)?;
-    let scan_output = data_dir.join(SCAN_OUTPUT_FILE);
+    let scan_output = data_dir.join(SCAN_PENDING_FILE);
     let status = run_strata(
         version_dir,
         &version_dir.join(LAUNCHER),
@@ -1427,7 +1444,7 @@ pub async fn prepare_model(
         hold.clone(),
     )
     .await?;
-    let report: ScanReport = read_output(scan_output, serde_json::from_reader)
+    let report: ScanReport = read_output(scan_output.clone(), serde_json::from_reader)
         .await?
         .map_err(|error| {
             invalid(format!(
@@ -1454,7 +1471,7 @@ pub async fn prepare_model(
     if !same_source || !intact {
         let clearing = data_dir.clone();
         tokio::task::spawn_blocking(move || {
-            clear_model_data(&clearing, &[SCAN_OUTPUT_FILE, PREPARE_LOG_FILE])
+            clear_model_data(&clearing, &[SCAN_PENDING_FILE, PREPARE_LOG_FILE])
         })
         .await
         .map_err(|error| crate::PumasError::Other(format!("clearing failed: {error}")))?
@@ -1463,6 +1480,10 @@ pub async fn prepare_model(
             .await
             .map_err(|error| crate::PumasError::io_with_path(error, &install_dir))?;
     }
+    let scan_kept = data_dir.join(SCAN_OUTPUT_FILE);
+    tokio::fs::rename(&scan_output, &scan_kept)
+        .await
+        .map_err(|error| crate::PumasError::io_with_path(error, &scan_kept))?;
     record_model_source(&data_dir, &package, device, Some(&source_digest), None)?;
     // Setup is Control's installer, run as Strata's own app runner runs it
     // (and as `strata install` hands over to it): with Control's private

@@ -366,7 +366,17 @@ fn fit_reasons(package: &EnginePackage, host: &HostFacts, control_version: &str)
         }
     }
     if let Some(need) = &package.min_runtime {
-        if version_at_least(control_version, need) == Some(false) {
+        let fits = version_at_least(control_version, need);
+        if fits.is_none() {
+            // Strata's own fit check passes a version it cannot compare.
+            tracing::warn!(
+                package = %label,
+                need = %need,
+                have = %control_version,
+                "Strata package's Control requirement cannot be compared; taken as met, as Strata does"
+            );
+        }
+        if fits == Some(false) {
             reasons.push(format!(
                 "{label} needs Strata Control {need}; this release's is {control_version}"
             ));
@@ -387,7 +397,16 @@ fn fit_reasons(package: &EnginePackage, host: &HostFacts, control_version: &str)
             ));
         }
         if let (Some(need), Some(have)) = (package.min_driver.get("nvidia"), &host.nvidia_driver) {
-            if version_at_least(have, need) == Some(false) {
+            let fits = version_at_least(have, need);
+            if fits.is_none() {
+                tracing::warn!(
+                    package = %label,
+                    need = %need,
+                    have = %have,
+                    "Strata package's driver requirement cannot be compared; taken as met, as Strata does"
+                );
+            }
+            if fits == Some(false) {
                 reasons.push(format!(
                     "{label} needs NVIDIA driver {need} or newer; this host has {have}. The \
                      driver is part of the operating system and Pumas does not install it: \

@@ -462,6 +462,7 @@ fn setup_is_told_the_gpu_by_number_and_its_plan_must_name_it() {
     let config = |gpu: serde_json::Value| serde_json::json!({ "gpu": gpu });
     assert!(planned_gpu(&config(1.into()), Some("1")).is_ok());
     assert!(planned_gpu(&config(serde_json::json!([2, 0])), Some("0,2")).is_ok());
+    assert!(planned_gpu(&config("2, 0".into()), Some("0,2")).is_ok());
     let refusal = planned_gpu(&config(0.into()), Some("1")).unwrap_err();
     assert!(refusal.contains("planned for GPU 0"), "{refusal}");
     assert!(planned_gpu(&serde_json::json!({}), Some("1")).is_err());
@@ -1175,6 +1176,12 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
     assert!(
         pack.is_file(),
         "nothing prepared is removed before the scan"
+    );
+    let kept: ScanReport =
+        serde_json::from_slice(&std::fs::read(data.join(SCAN_OUTPUT_FILE)).unwrap()).unwrap();
+    assert!(
+        kept.chosen.is_some(),
+        "the last good scan is kept for reuse"
     );
     std::fs::rename(package.join("m.away"), package.join("m.gguf")).unwrap();
 

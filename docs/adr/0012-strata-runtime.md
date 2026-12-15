@@ -40,8 +40,10 @@ Each release (`v0.2.x`) of `Niko1221/Strata` publishes:
   use them;
 - **Control** (`strata-control-<version>-<platform>.tar.gz|zip`), the headless
   terminal distribution: a private CPython, the `strata` CLI, setup, the
-  OpenAI-compatible API server and its tools. It installs nothing and
-  downloads nothing on its own;
+  OpenAI-compatible API server and its tools. Under Pumas it installs and
+  downloads nothing: its scan and server run with acquiring forbidden, and
+  setup's own fetches (a missing engine, an optional file) fail against an
+  offline proxy (below);
 - **engine packages**: the Strata engine (`strata-engine`) and one engine per
   Qwen4 model shape (`strata-q4-lite`, `strata-hy4`, ...). Each is built per
   platform, GPU backend (CUDA, HIP, SYCL, Metal), architecture set and
@@ -298,8 +300,11 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   other serve prepares the folder again in between, and its launch reads
   the folder under that hold without waiting; a launch that finds the lock
   held otherwise is refused with the reason, never left waiting under the
-  lease. A Strata launch therefore
-  goes through a serve, which prepares first. A profile that
+  lease. A Strata model is therefore prepared only by a serve. A generic
+  profile launch with a model id may start a server on a finished
+  preparation that is not locked, but it is not registered as served and
+  keeps no hold on the folder, so the serve path is the supported one. A
+  profile that
   still runs a process is refused before preparing. One lock per model
   folder keeps two launches of one model from preparing it at once, and is
   held until a cancelled step's process has stopped. Saved tuning from

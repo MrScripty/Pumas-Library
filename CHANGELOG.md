@@ -294,7 +294,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Without a keychain, `set_hf_token` is refused with the reason and the
   alternatives (`HF_TOKEN`, `hf auth login`) instead of writing a file. S3
   saved sources keep their keychain entries unchanged. On macOS and Windows a
-  keychain error (for example a cancelled prompt) is now refused as "the OS
+  keychain error (for example a cancelled prompt), and on Linux an operation
+  the reachable Secret Service fails or refuses, is now refused as "the OS
   keychain could not complete the request" instead of "no OS keychain is
   available".
 - A partial download in the model library now shows the same stopped

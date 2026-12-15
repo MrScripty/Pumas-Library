@@ -115,6 +115,10 @@ def backend_environment(root):
         TMP=str(root / "tmp"),
         TEMP=str(root / "tmp"),
     )
+    # The backend reads saved tokens from the OS keychain at startup: never the
+    # caller's Secret Service (ADR 0016).
+    if sys.platform.startswith("linux"):
+        env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-harness-bus"
     (root / "tmp").mkdir(parents=True, exist_ok=True)
     return env
 

@@ -352,7 +352,11 @@ class _Child:
 class LocalHttpSession:
     """A live CLI-owned passive guard and its authenticated HTTP selection."""
     def __init__(self, binary, root, environment):
-        self.binary, self.root, self.environment = binary, root, environment
+        self.binary, self.root, self.environment = binary, root, dict(environment)
+        # The backend reads saved tokens from the OS keychain at startup: never the
+        # caller's Secret Service (ADR 0016).
+        if sys.platform.startswith("linux"):
+            self.environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-harness-bus"
         self._description = None
         self._children = []
         self._bootstrap = None

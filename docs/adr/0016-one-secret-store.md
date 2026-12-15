@@ -127,11 +127,13 @@ store and scratch paths. Guard tests in pumas-core's integration targets
 assert this, the
 OS keychain backend is not compiled into those builds, and their refusals say
 "this is a test build of Pumas". A backend built that way also logs a warning
-at startup. Release qualification scripts, the release smoke test and the GUI
-acceptance harness, which run the product binary, give it a scratch home, none
-of the caller's token variables and, on Linux, a session bus at an unreachable
-address (the macOS and Windows keychains cannot be isolated through the
-environment). The pumas-rpc test harness sets
+at startup. Local harnesses that run the product binary (the qualification,
+acceptance and consumer scripts, the release smoke test and the GUI acceptance
+harness) give it, on Linux, a session bus at an unreachable address, so they
+never read the caller's Secret Service or raise its unlock prompt; the smoke
+test and GUI harness also drop the caller's token variables. The macOS and
+Windows keychains cannot be isolated through the environment. Packaging
+smoke tests that only run on CI runners are left as they are. The pumas-rpc test harness sets
 `PUMAS_TEST_REQUIRE_ISOLATED_SECRETS` on every backend it starts, and a
 product build refuses to start with it.
 

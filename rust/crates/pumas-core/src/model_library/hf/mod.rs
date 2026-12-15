@@ -199,7 +199,17 @@ impl AuthHandles {
         let mut in_use = self.token.write().await;
         if self.generation.load(Ordering::SeqCst) == generation {
             *in_use = resolved.token;
-            *self.provenance.write().await = resolved.provenance;
+            let mut provenance = resolved.provenance;
+            let mut current = self.provenance.write().await;
+            if matches!(
+                provenance.token_store,
+                Some(SecretStoreStatus::Unavailable { .. })
+            ) {
+                // The keychain was not read, so an entry a refused sign-out
+                // may have left is still unconfirmed.
+                provenance.saved_entry_may_remain |= current.saved_entry_may_remain;
+            }
+            *current = provenance;
         }
     }
 
@@ -1168,6 +1178,12 @@ mod tests {
             Some(SecretStoreStatus::Unavailable { .. })
         ));
         assert!(client.auth_provenance.read().await.pumas_token_saved());
+
+        // A status whose resolution the keychain refuses again keeps it so.
+        memory.fail_next(crate::secret_store::MemoryOperation::Load);
+        assert!(client.get_auth_status().await.unwrap().pumas_token_saved);
+        // Once the keychain is read (nothing was saved here), it is cleared.
+        assert!(!client.get_auth_status().await.unwrap().pumas_token_saved);
     }
 
     #[tokio::test]

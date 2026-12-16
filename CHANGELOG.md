@@ -353,6 +353,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - When a compiled-in manifest is refused, `get_plugin`,
     `check_plugin_health` and `call_plugin_endpoint` report the plugin as
     unavailable with the manifest's reason, not just as not found.
+- Torch qualification is now recorded as evidence, not shown as a status
+  label (ADR 0014, phase 1). The `qualification` field of
+  `preview_torch_runtime`'s preview and of each `installed` runtime in
+  `get_torch_runtime_options` changes meaning: it is now always `qualified`,
+  meaning supported (offered for install and launch), and no longer implies
+  that the version matches a verified record. `unverified` is deprecated and
+  never sent; it stays in the `TorchRuntimePreviewQualification` enum so typed
+  consumers still compile. Both `qualification` fields are deprecated: read
+  the new optional `evidence` field instead. On an installed runtime it names
+  the verified record (`tag`, `build`, `python`, `extras`, `verifiedOn`,
+  `scope`) its installed packages match; on a preview it is present only with
+  `verified_versions`, naming the record whose versions the install pins. It
+  is omitted when there is no record. The GUI no longer shows "Unverified
+  release" or a qualification in the installed summary; an installed version
+  whose packages match a record shows that record, and others show nothing.
+  New installs no longer write `"qualification": "not verified by Pumas"`
+  into `runtime.json`; nothing read it, and older installs load unchanged.
 - Basalt's install steps that run a child process (its server Python setup)
   no longer have fixed 60 s / 600 s deadlines: their length depends on the
   host and the network, and cancel and shutdown still stop them.

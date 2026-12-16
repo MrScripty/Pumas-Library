@@ -123,8 +123,8 @@ versions for the user, so it does not own their advisories.
 `runtime/verified-runtimes.json` records combinations Pumas has verified, with
 the package versions present at the time. It is evidence, never an install
 constraint: the install dialog offers each record as a shortcut, and an
-installed runtime is reported as verified only when its packages still carry
-the recorded versions. A Torch release does not
+installed runtime shows a record as its evidence only when its packages still
+carry the recorded versions. A Torch release does not
 declare one Python version for every install: its official wheels declare
 compatible Python ABI and platform tags. For an upstream release, Pumas
 provisions the newest stable native CPython candidate from its pinned provider
@@ -173,7 +173,8 @@ Version rules:
 - Nunchaku is installed from its project's `1.2.0+torch2.9` wheel, which is
   built only for Torch 2.9.1, CUDA 13.0, CPython 3.12 and Linux x86_64, so the
   `nunchaku` adapter installs only there. Runtimes installed by the former
-  fixed `v2.9.1` preset keep working and are reported as verified.
+  fixed `v2.9.1` preset keep working and show the Nunchaku record as evidence
+  when their recorded packages match it.
 - XPU builds are not offered, and Torch is never built from source.
 
 Not yet supported: native NVFP4 encoder serving, LLaDA, image adapters outside

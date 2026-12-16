@@ -137,6 +137,22 @@ which needs its runtime profile restarted). `/v1/capabilities` and
 `/v1/model-operations` refuse it `503` `capability_unavailable` with
 `<model> cannot be routed now: <the same reason>`, without `Retry-After`.
 
+Each `/v1/models` entry keeps OpenAI's `id`, `object`, `created` and
+`owned_by` (`"pumas"`) and adds what serves the model and what it can do,
+each field omitted when unknown:
+
+| Field | Meaning |
+| --- | --- |
+| `engine` | `{"name", "version"}`: the runtime serving the model as its provider names it (`llama.cpp`, `Ollama`, `ONNX Runtime`, `Basalt`, `Torch`, `trellis.cpp`, `Strata`) and the installed runtime version the serving instance was launched from. Each is at most 64 bytes; a longer value is omitted, not cut. `version` is omitted when Pumas did not launch the instance or does not know it. |
+| `capabilities` | The OpenAI chat and media endpoints the model can be called through now, using only these names: `chat` (`/v1/chat/completions`), `images` (`/v1/images/generations`), `transcriptions` (`/v1/audio/transcriptions`) and `speech` (`/v1/audio/speech`). They are the capabilities this contract reports `available` for the model, whose endpoint this gateway serves for its provider. `videos` is reserved for an OpenAI video route, which this gateway does not have. A Torch model's entry keeps its slot's label first (`image_generation`, `video_generation`, `audio_transcription`, `speech_generation`, `text_embedding` or `rerank`), as before; see [image generation](image-generation.md). |
+| `operations` | Every other capability available now, by its name in this contract, such as `text_generation`, `text_embedding`, `rerank`, `mesh_generation`, `video_generation` or `decision`. Each can be called through `POST /v1/model-operations`, and the text ones also through their OpenAI endpoint. |
+| `context_length` | The served context window in tokens, as an integer, when the runtime reports it (`context_tokens` here). |
+
+Every response from the Pumas HTTP listener, the gateway included, carries
+`Server: Pumas/<version>`, where `<version>` is the release of the
+`pumas-rpc` server. A response a runtime produced carries it too, because
+Pumas is the server the client reached.
+
 `GET /v1/capabilities?model=<served-alias>&profile=<optional-exact-profile>`
 requires an explicitly selected serving identity. It returns
 `supported_contract_versions`, `model`, `profile`, `max_request_bytes`,

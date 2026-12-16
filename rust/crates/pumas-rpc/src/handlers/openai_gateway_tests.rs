@@ -1090,6 +1090,120 @@ fn image_capability_is_additive_and_excludes_text_models() {
     );
 }
 
+#[test]
+fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
+    use crate::contract::model_operations::Capability;
+    let mut chat = loaded_status("chat", "chat-profile", None);
+    chat.context_size = Some(8192);
+    let facts = ModelListFacts {
+        engine_name: Some("llama.cpp".into()),
+        engine_version: Some("b9082+cuda-12".into()),
+        available: vec![
+            Capability::ChatGeneration,
+            Capability::ImageToText,
+            Capability::TextEmbedding,
+            Capability::Decision,
+        ],
+    };
+    // The field names are the contract Community Tokens' ct-agent parses:
+    // `engine` {name, version}, `capabilities` holding only the OpenAI names
+    // it knows, other capabilities apart, and an integer `context_length`.
+    assert_eq!(
+        openai_model_entry_with(chat.clone(), None, Some(&facts)),
+        json!({
+            "id": "chat",
+            "object": "model",
+            "created": 0,
+            "owned_by": "pumas",
+            "engine": {"name": "llama.cpp", "version": "b9082+cuda-12"},
+            "capabilities": ["chat"],
+            "operations": ["text_embedding", "decision"],
+            "context_length": 8192
+        })
+    );
+
+    // A name or version over 64 bytes would be dropped by the consumer; it
+    // is omitted rather than cut.
+    let long = ModelListFacts {
+        engine_name: Some("llama.cpp".into()),
+        engine_version: Some("v".repeat(65)),
+        available: vec![],
+    };
+    let entry = openai_model_entry_with(chat.clone(), None, Some(&long));
+    assert_eq!(entry["engine"], json!({"name": "llama.cpp"}));
+    let exact = ModelListFacts {
+        engine_version: Some("v".repeat(64)),
+        ..long
+    };
+    let entry = openai_model_entry_with(chat.clone(), None, Some(&exact));
+    assert_eq!(entry["engine"]["version"], json!("v".repeat(64)));
+    let unnamed = ModelListFacts {
+        engine_name: Some("n".repeat(65)),
+        engine_version: Some("1".into()),
+        available: vec![],
+    };
+    let entry = openai_model_entry_with(chat.clone(), None, Some(&unnamed));
+    assert!(entry.get("engine").is_none(), "{entry}");
+
+    // Each field is omitted when unknown; OpenAI's fields never change.
+    let unknown = ModelListFacts {
+        engine_name: Some("llama.cpp".into()),
+        ..ModelListFacts::default()
+    };
+    chat.context_size = None;
+    assert_eq!(
+        openai_model_entry_with(chat.clone(), None, Some(&unknown)),
+        json!({
+            "id": "chat",
+            "object": "model",
+            "created": 0,
+            "owned_by": "pumas",
+            "engine": {"name": "llama.cpp"}
+        })
+    );
+    assert_eq!(
+        openai_model_entry_with(chat, None, None),
+        json!({"id": "chat", "object": "model", "created": 0, "owned_by": "pumas"})
+    );
+
+    // A Torch entry keeps its slot's label first, then the endpoint.
+    let mut image = loaded_status("image", "torch-profile", None);
+    image.provider = RuntimeProviderId::Torch;
+    let facts = ModelListFacts {
+        engine_name: Some("Torch".into()),
+        engine_version: None,
+        available: vec![Capability::ImageGeneration],
+    };
+    let entry = openai_model_entry_with(image, Some(TorchWork::Image), Some(&facts));
+    assert_eq!(entry["capabilities"], json!(["image_generation", "images"]));
+    assert_eq!(entry["engine"], json!({"name": "Torch"}));
+}
+
+#[test]
+fn capabilities_hold_only_the_openai_names_consumers_understand() {
+    use crate::contract::model_operations::Capability;
+    // ct-agent understands chat, images, speech, transcriptions and videos
+    // and drops other names; embeddings, mesh and the rest are `operations`.
+    // No `/v1/videos` route exists, so video generation is an operation too.
+    for (capability, endpoint) in [
+        (Capability::ChatGeneration, Some("chat")),
+        (Capability::ImageToText, Some("chat")),
+        (Capability::ImageGeneration, Some("images")),
+        (Capability::AudioTranscription, Some("transcriptions")),
+        (Capability::SpeechGeneration, Some("speech")),
+        (Capability::TextGeneration, None),
+        (Capability::TextEmbedding, None),
+        (Capability::MultimodalEmbedding, None),
+        (Capability::Rerank, None),
+        (Capability::VideoGeneration, None),
+        (Capability::MeshGeneration, None),
+        (Capability::Decision, None),
+        (Capability::AudioClassification, None),
+    ] {
+        assert_eq!(openai_endpoint_name(capability), endpoint, "{capability:?}");
+    }
+}
+
 /// Read one HTTP request (headers plus `Content-Length` body) from a test
 /// backend socket and return the request head plus body as text.
 async fn read_test_backend_request(socket: &mut TcpStream) -> String {

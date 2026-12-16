@@ -18,9 +18,12 @@ Use the Pumas gateway address reported by the running RPC server. The llama.cpp
 router and the internal Torch listener are different endpoints.
 
 `GET /v1/models` lists each served model ID once, with its serving `profiles`.
-Image models add `"capabilities": ["image_generation"]` only when their Torch
-slot is ready. Existing text entries retain their response shape. Clients should
-offer only models with that capability for image generation. Typed consumers can
+Image models carry `"image_generation"` first in `capabilities` only when
+their Torch slot is ready, followed by the OpenAI endpoint name `images`. Every
+entry also lists the OpenAI endpoints it can be called through now, with the
+engine serving it (see [model operations](model-operations-v1.md)). Clients
+should offer only models whose `capabilities` contain `image_generation` or
+`images` for image generation. Typed consumers can
 instead discover models through `GET /v1/served-models` and request the
 `image_generation` capability through the
 [model operations contract](model-operations-v1.md).

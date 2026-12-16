@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A client of the OpenAI-compatible gateway can tell what is behind Pumas.
+  Every HTTP response carries `Server: Pumas/<version>`. Each `/v1/models`
+  entry adds `engine` (the runtime's name, such as `llama.cpp` or `ONNX
+  Runtime`, and its installed version when Pumas launched it, each at most
+  64 bytes), `capabilities` for every model (the OpenAI endpoints it can be
+  called through now: `chat`, `images`, `transcriptions`, `speech`),
+  `operations` (every other capability available now, such as
+  `text_embedding`, `rerank` or `mesh_generation`) and `context_length`.
+  Fields that are not known are omitted, and existing fields are unchanged;
+  a Torch entry keeps its earlier label (`image_generation` and so on) first
+  in `capabilities`. The names come from each provider's declaration and the
+  model's own capabilities, not from per-model code.
 - A saved GitHub API token (ADR 0016). **GitHub token** next to **Hugging Face
   sign-in** saves a token in the OS keychain to raise GitHub's rate limit for
   version listings; the additive RPC methods are `set_github_token`,

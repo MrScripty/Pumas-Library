@@ -825,8 +825,11 @@ fn protocol_modalities(capability: Capability) -> (&'static [Modality], &'static
     }
 }
 
-#[cfg(test)]
-async fn descriptors(state: &AppState, served: &ServedModelStatus) -> Vec<CapabilityDescriptor> {
+/// The served model's capabilities, as `/v1/served-models` reports them.
+pub(super) async fn descriptors(
+    state: &AppState,
+    served: &ServedModelStatus,
+) -> Vec<CapabilityDescriptor> {
     describe(state, served).await.1
 }
 

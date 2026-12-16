@@ -116,6 +116,29 @@ fn the_closure_follows_needs_through_the_build_directories() {
 }
 
 #[test]
+fn an_elf_file_whose_needs_cannot_be_read_is_refused_by_name() {
+    // Truncated section tables, and no section headers at all (as `sstrip`
+    // leaves a file the loader still runs): the needs are unknown.
+    let truncated = elf(&["libc.so.6"], &[], &[])[..64].to_vec();
+    let mut stripped = elf(&["libc.so.6"], &[], &[]);
+    stripped[0x3c..0x3e].copy_from_slice(&0u16.to_le_bytes());
+    for (name, bytes) in [("sd-server", truncated), ("sd-cli", stripped)] {
+        let root = tempfile::tempdir().unwrap();
+        write(root.path(), name, bytes);
+        write(root.path(), "LICENSE", b"not an object".to_vec());
+        let error = load_closure(&[root.path().to_path_buf()]).unwrap_err();
+        assert!(error.to_string().contains(name), "{error}");
+    }
+    // Files that are not ELF are not loaded and pass.
+    let root = tempfile::tempdir().unwrap();
+    write(root.path(), "LICENSE", b"not an object".to_vec());
+    assert!(load_closure(&[root.path().to_path_buf()])
+        .unwrap()
+        .objects
+        .is_empty());
+}
+
+#[test]
 fn missing_versions_name_the_newest_need_and_the_hosts_newest() {
     let server = elf(
         &[],

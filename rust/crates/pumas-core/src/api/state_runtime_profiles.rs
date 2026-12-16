@@ -477,18 +477,12 @@ async fn prepare_runtime_profile_launch_spec(
             let root = library.library_root().to_path_buf();
             let own = model_id.to_owned();
             let payload_roots = library.online_volume_payload_roots();
-            let (resolved, free_vram) = tokio::task::spawn_blocking(move || {
-                let resolved = components.resolve(&root, &own, &payload_roots);
-                let free_vram = crate::system::create_gpu_monitor()
-                    .get_gpu_info()
-                    .ok()
-                    .filter(|info| info.memory_total > 0)
-                    .map(|info| info.memory_total.saturating_sub(info.memory_used));
-                (resolved, free_vram)
+            let resolved = tokio::task::spawn_blocking(move || {
+                components.resolve(&root, &own, &payload_roots)
             })
             .await
-            .map_err(|err| PumasError::Other(format!("component check failed: {err}")))?;
-            let resolved = resolved.map_err(|message| PumasError::InvalidParams { message })?;
+            .map_err(|err| PumasError::Other(format!("component check failed: {err}")))?
+            .map_err(|message| PumasError::InvalidParams { message })?;
             let weights = resolved
                 .iter()
                 .fold(0u64, |sum, component| sum.saturating_add(component.bytes));
@@ -497,7 +491,18 @@ async fn prepare_runtime_profile_launch_spec(
                     .launch_args(&resolved)
                     .map_err(|message| PumasError::InvalidParams { message })?,
             );
-            let placement = crate::sd_cpp_distribution::memory_placement(weights, free_vram);
+            // The runtime computes on the first GPU it sees: measure that one,
+            // as the profile's device visibility narrows the set.
+            let gpu = runtime_gpus(primary, &launch_spec).await.and_then(|gpus| {
+                gpus.into_iter()
+                    .next()
+                    .ok_or_else(|| "no GPU is visible to the runtime".to_string())
+            });
+            let gpu = gpu
+                .as_ref()
+                .map(|gpu| (gpu.label.as_str(), gpu.free_bytes))
+                .map_err(String::as_str);
+            let placement = crate::sd_cpp_distribution::memory_placement(weights, gpu);
             tracing::info!(
                 model_id,
                 reason = placement.reason.as_str(),
@@ -673,23 +678,7 @@ async fn apply_llama_cpp_expert_placement(
     let devices = if device.cpu_moe_layers.is_some() {
         Ok(Vec::new())
     } else {
-        let tracker = primary.resource_tracker.clone();
-        let readings = tokio::task::spawn_blocking(move || tracker.gpu_devices())
-            .await
-            .map_err(|err| err.to_string())
-            .and_then(|result| result.map_err(|err| err.to_string()));
-        let visible = launch_spec
-            .env_vars
-            .get("CUDA_VISIBLE_DEVICES")
-            .cloned()
-            .or_else(|| std::env::var("CUDA_VISIBLE_DEVICES").ok());
-        let pci_order = launch_spec
-            .env_vars
-            .get("CUDA_DEVICE_ORDER")
-            .cloned()
-            .or_else(|| std::env::var("CUDA_DEVICE_ORDER").ok())
-            .is_some_and(|order| order == "PCI_BUS_ID");
-        readings.and_then(|readings| visible_devices(&readings, visible.as_deref(), pci_order))
+        runtime_gpus(primary, launch_spec).await
     };
     let decision = place_llama_cpp_experts(
         &mut launch_spec.extra_args,
@@ -790,6 +779,32 @@ async fn llama_cpp_fit_defaults(
         cache.insert(binary, (modified, defaults.clone()));
     }
     Ok(defaults)
+}
+
+/// The GPUs a launched runtime will see, read now, in its device order; or
+/// why they cannot be told.
+async fn runtime_gpus(
+    primary: &PrimaryState,
+    launch_spec: &RuntimeProfileLaunchSpec,
+) -> std::result::Result<Vec<crate::runtime_profiles::llama_cpp_placement::MeasuredDevice>, String>
+{
+    let tracker = primary.resource_tracker.clone();
+    let readings = tokio::task::spawn_blocking(move || tracker.gpu_devices())
+        .await
+        .map_err(|err| err.to_string())
+        .and_then(|result| result.map_err(|err| err.to_string()));
+    let visible = launch_spec
+        .env_vars
+        .get("CUDA_VISIBLE_DEVICES")
+        .cloned()
+        .or_else(|| std::env::var("CUDA_VISIBLE_DEVICES").ok());
+    let pci_order = launch_spec
+        .env_vars
+        .get("CUDA_DEVICE_ORDER")
+        .cloned()
+        .or_else(|| std::env::var("CUDA_DEVICE_ORDER").ok())
+        .is_some_and(|order| order == "PCI_BUS_ID");
+    readings.and_then(|readings| visible_devices(&readings, visible.as_deref(), pci_order))
 }
 
 /// The GPUs llama.cpp will see among `devices`: those `CUDA_VISIBLE_DEVICES`

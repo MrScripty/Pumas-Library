@@ -50,10 +50,11 @@ Serving refuses a declaration the recipe does not accept and names the slot.
 1. Open **stable-diffusion.cpp** in the sidebar, install a build and activate
    it.
 2. In **Runtime Profiles**, add a managed `sd_serve` profile.
-3. Serve the model with that profile. Pumas places the weights from the GPU
-   memory free at launch: resident when they fit, otherwise kept in host
-   memory and loaded one component at a time (`--offload-to-cpu`) within the
-   free memory (`--max-vram`).
+3. Serve the model with that profile. Pumas places the weights from the
+   memory free at launch on the GPU the runtime uses: resident when they fit,
+   otherwise kept in host memory and loaded one component at a time
+   (`--offload-to-cpu`) within the free memory (`--max-vram`). When Pumas
+   cannot read that GPU's free memory, the runtime places the weights itself.
 4. Use the model's **Try it** panel or `POST /v1/model-operations` with
    `image_generation` (a reference image makes it an edit) or
    `video_generation` (a start image makes it image-to-video).

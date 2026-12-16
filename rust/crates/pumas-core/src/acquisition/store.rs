@@ -474,6 +474,14 @@ impl AcquisitionStore {
         self.changes.subscribe()
     }
 
+    /// Another handle on the same document that shares no change signal
+    /// with this one, as a writer in another process would.
+    #[cfg(test)]
+    pub(crate) fn detached_for_test(&self) -> Self {
+        let data_dir = self.path.parent().expect("the store lives in a directory");
+        Self::new_with_store_lifetime(data_dir, self.store_lifetime.clone())
+    }
+
     /// Eligibility check; does not publish or obtain workspace authority.
     pub fn require_acquisition_schema(&self) -> Result<()> {
         let target = AtomicJsonTarget::open(&self.path)?;

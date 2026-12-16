@@ -576,7 +576,7 @@ impl LibraryMutationAuthority {
         self.acquire_under_grant_noting(index, targets, grant, &CustodyRefusal::default())
     }
 
-    fn acquire_under_grant_noting(
+    pub(crate) fn acquire_under_grant_noting(
         &self,
         index: &ModelIndex,
         targets: &[(String, PathBuf)],
@@ -1102,8 +1102,20 @@ impl LibraryMutationAuthority {
     /// Withdraw the transfer [`Self::begin_transfer_into`] recorded, ending
     /// its custody.
     pub(crate) fn end_transfer(&self, operation: Uuid) {
-        self.downloads
-            .acquisition_store()
+        Self::withdraw(&self.downloads.acquisition_store(), operation);
+    }
+
+    /// [`Self::end_transfer`] as another process would: through its own
+    /// handle on the store, so this process gets no change signal.
+    pub(crate) fn end_transfer_elsewhere(&self, operation: Uuid) {
+        Self::withdraw(
+            &self.downloads.acquisition_store().detached_for_test(),
+            operation,
+        );
+    }
+
+    fn withdraw(store: &crate::acquisition::store::AcquisitionStore, operation: Uuid) {
+        store
             .update_acquisitions(|records| {
                 records.get_mut(&operation).unwrap().phase =
                     crate::acquisition::AcquisitionPhase::Withdrawn;

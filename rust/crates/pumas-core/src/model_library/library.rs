@@ -5583,6 +5583,22 @@ impl ModelLibrary {
     ///
     /// The retained entry is re-indexed and metadata `model_id` is normalized to path.
     pub fn cleanup_duplicate_repo_entries(&self) -> Result<DuplicateRepoCleanupReport> {
+        let mut custody_held = Vec::new();
+        let report = self.cleanup_duplicate_repo_entries_noting(&mut custody_held)?;
+        if !custody_held.is_empty() {
+            return Err(PumasError::DownloadRootBusy);
+        }
+        Ok(report)
+    }
+
+    /// [`Self::cleanup_duplicate_repo_entries`], leaving a group download
+    /// custody holds unresolved instead of failing the whole cleanup: its
+    /// targets are added to `custody_held`, to be cleaned up once that
+    /// custody ends. A held library root still fails the cleanup.
+    pub(crate) fn cleanup_duplicate_repo_entries_noting(
+        &self,
+        custody_held: &mut Vec<MutationTargets>,
+    ) -> Result<DuplicateRepoCleanupReport> {
         let authority = self.mutation_authority()?;
         let root_grant = Arc::new(authority.root().try_acquire_execution_grant()?);
         let mut report = DuplicateRepoCleanupReport::default();
@@ -5658,11 +5674,27 @@ impl ModelLibrary {
                     .iter()
                     .map(|entry| (entry.model_id.clone(), entry.model_dir.clone()))
                     .collect::<Vec<_>>();
-                let mut mutation = authority.acquire_under_grant(
+                let refusal = CustodyRefusal::default();
+                let mut mutation = match authority.acquire_under_grant_noting(
                     &self.index,
                     &claim_targets,
                     root_grant.clone(),
-                )?;
+                    &refusal,
+                ) {
+                    Ok(mutation) => mutation,
+                    Err(PumasError::DownloadRootBusy) if refusal.held_targets().is_some() => {
+                        tracing::debug!(
+                            "Duplicate cleanup left {} copies of {} while download custody holds them",
+                            entries.len(),
+                            preferred.model_id
+                        );
+                        report.unresolved_duplicate_dirs += entries.len() - 1;
+                        report.unresolved_duplicate_groups += 1;
+                        custody_held.extend(refusal.held_targets());
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 mutation.mark_started();
                 let mut unresolved = false;
 

@@ -559,6 +559,13 @@ struct ModelListFacts {
 /// Facts keyed by library model ID and profile.
 type ModelListFactsByServing = std::collections::HashMap<(String, String), ModelListFacts>;
 
+/// How long `/v1/models` waits for one model's capabilities. A runtime
+/// session that has answered before is answered for within this window from
+/// its last answer (it is the probes' `again` budget), so only a runtime that
+/// has never answered can run out of it; that model is then listed without
+/// capability fields rather than holding up the whole list.
+const MODEL_LIST_FACTS_BUDGET: Duration = TORCH_PROBE_BUDGET.again;
+
 async fn model_list_facts(
     state: &AppState,
     models: &[ServedModelStatus],
@@ -572,38 +579,51 @@ async fn model_list_facts(
         .into_iter()
         .filter_map(|status| Some((status.profile_id, status.runtime_version?)))
         .collect();
-    let described = futures::future::join_all(
-        models
-            .iter()
-            .map(|model| super::model_operations::descriptors(state, model)),
-    )
+    let described = futures::future::join_all(models.iter().map(|model| async move {
+        tokio::time::timeout(
+            MODEL_LIST_FACTS_BUDGET,
+            super::model_operations::descriptors(state, model),
+        )
+        .await
+        .unwrap_or_default()
+    }))
     .await;
     models
         .iter()
         .zip(described)
         .map(|(model, descriptors)| {
-            let engine_name = state
-                .provider_registry
-                .get(model.provider)
-                .map(|behavior| behavior.display_name.clone())
-                .filter(|name| !name.is_empty());
-            let facts = ModelListFacts {
-                engine_version: engine_name
-                    .as_ref()
-                    .and_then(|_| versions.get(&model.profile_id).cloned()),
-                engine_name,
-                available: descriptors
-                    .into_iter()
-                    .filter(|descriptor| matches!(descriptor.availability, Availability::Available))
-                    .map(|descriptor| descriptor.capability)
-                    .collect(),
-            };
             (
                 (model.model_id.clone(), model.profile_id.as_str().to_owned()),
-                facts,
+                model_list_facts_for(&state.provider_registry, &versions, model, descriptors),
             )
         })
         .collect()
+}
+
+/// One served model's facts: the engine its provider behaviour names, the
+/// version its profile's running instance launched from, and the
+/// capabilities its descriptors report available.
+fn model_list_facts_for(
+    registry: &ProviderRegistry,
+    versions: &std::collections::HashMap<pumas_library::models::RuntimeProfileId, String>,
+    model: &ServedModelStatus,
+    descriptors: Vec<crate::contract::model_operations::CapabilityDescriptor>,
+) -> ModelListFacts {
+    let engine_name = registry
+        .get(model.provider)
+        .map(|behavior| behavior.display_name.clone())
+        .filter(|name| !name.is_empty());
+    ModelListFacts {
+        engine_version: engine_name
+            .as_ref()
+            .and_then(|_| versions.get(&model.profile_id).cloned()),
+        engine_name,
+        available: descriptors
+            .into_iter()
+            .filter(|descriptor| matches!(descriptor.availability, Availability::Available))
+            .map(|descriptor| descriptor.capability)
+            .collect(),
+    }
 }
 
 /// The model list, labelling each Torch model with the work it was observed
@@ -624,7 +644,7 @@ fn model_list_response(
 ) -> Response {
     let ModelListPartition {
         routable,
-        unroutable,
+        mut unroutable,
         router_reconnecting,
     } = listed;
     if routable.is_empty() && router_reconnecting {
@@ -1496,7 +1516,8 @@ const ENGINE_FIELD_MAX_BYTES: usize = 64;
 /// - `operations`: every other capability available now, by its
 ///   model-operations name, such as `text_embedding`, `rerank` or
 ///   `mesh_generation`;
-/// - `context_length`: the served context window, in tokens.
+/// - `context_length`: the context window, in tokens, the serving was
+///   launched with (`context_tokens` in `/v1/served-models`).
 fn openai_model_entry_with(
     model: ServedModelStatus,
     torch_work: Option<TorchWork>,
@@ -1522,15 +1543,22 @@ fn openai_model_entry_with(
             }
         }
         for capability in &facts.available {
-            let (names, name) = match openai_endpoint_name(*capability) {
-                Some(endpoint) => (&mut capabilities, endpoint.to_owned()),
-                None => (
-                    &mut operations,
-                    super::model_operations::enum_name(capability),
-                ),
-            };
-            if !name.is_empty() && !names.contains(&name) {
-                names.push(name);
+            match openai_endpoint_name(*capability) {
+                Some(endpoint) => {
+                    if !capabilities.iter().any(|name| name == endpoint) {
+                        capabilities.push(endpoint.to_owned());
+                    }
+                }
+                None => {
+                    let name = super::model_operations::enum_name(capability);
+                    // A Torch label already in `capabilities` is not repeated.
+                    if !name.is_empty()
+                        && !operations.contains(&name)
+                        && !capabilities.contains(&name)
+                    {
+                        operations.push(name);
+                    }
+                }
             }
         }
     }

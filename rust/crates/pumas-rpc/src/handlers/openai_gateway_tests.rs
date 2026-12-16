@@ -1180,6 +1180,81 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
 }
 
 #[test]
+fn model_facts_come_from_the_registry_the_running_profile_and_available_descriptors() {
+    use crate::contract::model_operations::{
+        AvailabilityReason, Capability, CapabilityDescriptor, SemanticTask,
+    };
+    fn descriptor(capability: Capability, availability: Availability) -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            capability,
+            semantic_task: SemanticTask::ChatGeneration,
+            input_formats: vec![],
+            output_formats: vec![],
+            input_modalities: vec![],
+            output_modalities: vec![],
+            streaming: false,
+            availability,
+            option_bounds: vec![],
+            voices: vec![],
+            option_choices: vec![],
+        }
+    }
+    let registry = ProviderRegistry::builtin();
+    let model = loaded_status("chat", "router", None);
+    let versions = HashMap::from([
+        (
+            RuntimeProfileId::parse("router").unwrap(),
+            "b9082+cuda-12".to_string(),
+        ),
+        (RuntimeProfileId::parse("other").unwrap(), "b1".to_string()),
+    ]);
+    let facts = model_list_facts_for(
+        &registry,
+        &versions,
+        &model,
+        vec![
+            descriptor(Capability::ChatGeneration, Availability::Available),
+            descriptor(
+                Capability::TextEmbedding,
+                Availability::Unavailable {
+                    reason: AvailabilityReason::ModelTaskMismatch,
+                    detail: "not an embedding model",
+                },
+            ),
+        ],
+    );
+    // The engine is the provider's declared name, the version that of the
+    // model's own profile, and only available capabilities count.
+    assert_eq!(facts.engine_name.as_deref(), Some("llama.cpp"));
+    assert_eq!(facts.engine_version.as_deref(), Some("b9082+cuda-12"));
+    assert_eq!(facts.available, [Capability::ChatGeneration]);
+    let entry = openai_model_entry_with(model.clone(), None, Some(&facts));
+    assert_eq!(entry["capabilities"], json!(["chat"]));
+    assert!(entry.get("operations").is_none(), "{entry}");
+
+    // A profile with no running instance reports no version.
+    let unlaunched = loaded_status("chat", "external", None);
+    let facts = model_list_facts_for(&registry, &versions, &unlaunched, vec![]);
+    assert_eq!(facts.engine_name.as_deref(), Some("llama.cpp"));
+    assert_eq!(facts.engine_version, None);
+}
+
+#[test]
+fn a_torch_label_is_not_repeated_in_operations() {
+    use crate::contract::model_operations::Capability;
+    let mut embedding = loaded_status("embed", "torch-profile", None);
+    embedding.provider = RuntimeProviderId::Torch;
+    let facts = ModelListFacts {
+        engine_name: Some("Torch".into()),
+        engine_version: None,
+        available: vec![Capability::TextEmbedding],
+    };
+    let entry = openai_model_entry_with(embedding, Some(TorchWork::TextEmbedding), Some(&facts));
+    assert_eq!(entry["capabilities"], json!(["text_embedding"]));
+    assert!(entry.get("operations").is_none(), "{entry}");
+}
+
+#[test]
 fn capabilities_hold_only_the_openai_names_consumers_understand() {
     use crate::contract::model_operations::Capability;
     // ct-agent understands chat, images, speech, transcriptions and videos

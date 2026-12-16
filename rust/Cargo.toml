@@ -124,7 +124,7 @@ rustler = "0.39"
 # Platform-specific process management (used conditionally in crates)
 nix = { version = "0.32", features = ["signal", "process"] }
 libc = "0.2"
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Security",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",

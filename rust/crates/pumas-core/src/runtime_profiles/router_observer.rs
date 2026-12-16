@@ -249,6 +249,26 @@ impl Observer {
                 .publish_router_sync(receipt, &owner, self.sync.clone());
         }
     }
+    /// A reload still unconfirmed when its window has passed, while the
+    /// router answers no model read (it may still be heard on its event
+    /// stream), is not awaited longer: dropping its armed operation leaves
+    /// the model state uncertain, and the observation ends with the reason.
+    fn expire_unconfirmed_reload(&mut self) -> Result<()> {
+        let lost_after = self.context.liveness.lost_after;
+        if self
+            .unconfirmed
+            .as_ref()
+            .is_none_or(|reload| reload.sent.elapsed() < lost_after)
+        {
+            return Ok(());
+        }
+        self.unconfirmed = None;
+        self.sync.catalog_state = RouterCatalogState::Uncertain;
+        Err(error(&format!(
+            "Router did not apply its catalog reload within {}s",
+            lost_after.as_secs()
+        )))
+    }
     /// After the observation ended: an unconfirmed reload whose window has
     /// passed, or whose session is gone, can no longer be confirmed. Dropping
     /// its armed operation leaves the router's model state uncertain, as an
@@ -360,7 +380,9 @@ impl Observer {
                             changed=true;
                         }
                     }
-                    if !changed && !sample_due {
+                    // A reload awaiting confirmation is read for at every
+                    // chunk, so stream chatter cannot defer its deadline.
+                    if !changed && !sample_due && self.unconfirmed.is_none() {
                         continue;
                     }
                     self.refresh(heard, liveness.lost_after).await?
@@ -377,6 +399,9 @@ impl Observer {
             next_probe = (now + liveness.probe_after)
                 .min(heard + liveness.lost_after)
                 .max(now);
+            if let Some(reload) = &self.unconfirmed {
+                next_probe = next_probe.min((reload.sent + liveness.lost_after).max(now));
+            }
         }
     }
     /// Sample the router's models and publish them (an unchanged sample
@@ -396,6 +421,7 @@ impl Observer {
             Sample::Published => return Ok(Refresh::Sampled),
             Sample::Unanswered(failure) => failure,
         };
+        self.expire_unconfirmed_reload()?;
         if heard.elapsed() >= lost_after {
             return Err(error(&format!(
                 "Router has not answered for {}s: {failure}",

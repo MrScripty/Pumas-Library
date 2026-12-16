@@ -64,6 +64,10 @@ fn http_fixture_entry() {
                     if root.join("ambiguous").exists() {
                         return;
                     }
+                    // A reload the router does not apply until released.
+                    while root.join("hold_reload").exists() {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
                     // A busy router: it applies the reload, but only after
                     // the observer's read budget has passed.
                     if root.join("slow_reload").exists() {
@@ -252,6 +256,127 @@ async fn a_reload_a_busy_router_answers_late_settles_once_its_model_list_confirm
         RouterCatalogState::Uncertain,
         "{sync:?}"
     );
+    fixture.owner.stop(&id).await.unwrap();
+}
+
+async fn wait_for_reloads(root: &Path, expected: &[u8]) {
+    tokio::time::timeout(Duration::from_secs(12), async {
+        while std::fs::read(root.join("reloads")).unwrap_or_default() != expected {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the router should receive the catalog reload");
+}
+
+/// Start a router, add a library model, and hold the reload it causes: the
+/// router records it but applies it only once `hold_reload` is removed.
+async fn start_with_held_reload(
+    fixture: &Fixture,
+    liveness: RouterLiveness,
+) -> (
+    Arc<ServingService>,
+    Arc<crate::model_library::ModelLibrary>,
+    RuntimeProfileId,
+) {
+    let (serving, library, id, _receipt) = start_with(fixture, None, liveness).await;
+    wait_snapshot(&serving, |s| {
+        s.endpoint.model_count == 1
+            && s.router_profiles[0].observation_state == RouterObservationState::Current
+    })
+    .await;
+    let root = fixture.root.path();
+    std::fs::write(root.join("hold_reload"), b"").unwrap();
+    add_model(&library, "addition").await;
+    wait_for_reloads(root, b"reload\n").await;
+    (serving, library, id)
+}
+
+#[tokio::test]
+async fn an_unconfirmed_reload_expires_while_reads_go_unanswered_and_the_stream_chatters() {
+    use crate::models::RouterCatalogState;
+    let fixture = Fixture::new();
+    let (serving, _library, id) = start_with_held_reload(&fixture, TEST_LIVENESS).await;
+    let root = fixture.root.path().to_path_buf();
+    // Every later model read goes unanswered while the event stream keeps
+    // announcing changes, so the router is always heard. The reload is not
+    // awaited past `lost_after` all the same.
+    std::fs::write(root.join("hold_snapshot"), b"").unwrap();
+    let chatter = {
+        let root = root.clone();
+        tokio::spawn(async move {
+            for state in ["loading", "loaded"].iter().cycle() {
+                publish(&root, response(state));
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+    };
+    let snapshot = wait_snapshot(&serving, |s| {
+        s.router_profiles[0].catalog_state == RouterCatalogState::Uncertain
+    })
+    .await;
+    chatter.abort();
+    let error = snapshot.router_profiles[0].last_error.clone().unwrap();
+    assert!(
+        error.contains("did not apply its catalog reload"),
+        "{error}"
+    );
+    std::fs::write(root.join("release_snapshot"), b"").unwrap();
+    std::fs::remove_file(root.join("hold_reload")).unwrap();
+    fixture.owner.stop(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unconfirmed_reload_survives_a_reconnect_inside_its_window_and_settles() {
+    use crate::models::RouterCatalogState;
+    let fixture = Fixture::new();
+    // A long window, so the reconnect is surely inside it.
+    let liveness = RouterLiveness {
+        lost_after: Duration::from_secs(20),
+        ..TEST_LIVENESS
+    };
+    let (serving, library, id) = start_with_held_reload(&fixture, liveness).await;
+    let root = fixture.root.path();
+    std::fs::write(root.join("disconnect"), b"").unwrap();
+    wait_snapshot(&serving, |s| {
+        s.router_profiles[0].observation_state != RouterObservationState::Current
+    })
+    .await;
+    std::fs::remove_file(root.join("disconnect")).unwrap();
+    wait_snapshot(&serving, |s| {
+        s.router_profiles[0].observation_state == RouterObservationState::Current
+    })
+    .await;
+    // The router applies the reload now; a model read confirms it, which
+    // releases the operation, so a later catalog change reloads again.
+    std::fs::remove_file(root.join("hold_reload")).unwrap();
+    add_model(&library, "later").await;
+    wait_for_reloads(root, b"reload\nreload\n").await;
+    let sync = serving.status().await.snapshot.router_profiles[0].clone();
+    assert_ne!(
+        sync.catalog_state,
+        RouterCatalogState::Uncertain,
+        "{sync:?}"
+    );
+    fixture.owner.stop(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unconfirmed_reload_whose_window_passes_during_a_reconnect_is_uncertain() {
+    use crate::models::RouterCatalogState;
+    let fixture = Fixture::new();
+    let (serving, _library, id) = start_with_held_reload(&fixture, TEST_LIVENESS).await;
+    let root = fixture.root.path();
+    std::fs::write(root.join("disconnect"), b"").unwrap();
+    tokio::time::sleep(TEST_LIVENESS.lost_after + Duration::from_millis(500)).await;
+    std::fs::remove_file(root.join("disconnect")).unwrap();
+    wait_snapshot(&serving, |s| {
+        s.router_profiles[0].catalog_state == RouterCatalogState::Uncertain
+    })
+    .await;
+    std::fs::remove_file(root.join("hold_reload")).unwrap();
+    // Never retried: the reload went out once.
+    assert_eq!(std::fs::read(root.join("reloads")).unwrap(), b"reload\n");
     fixture.owner.stop(&id).await.unwrap();
 }
 

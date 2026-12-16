@@ -189,6 +189,9 @@ GROUPS = (
                 "a_reload_a_busy_router_answers_late_settles_once_its_model_list_confirms_it",
                 LINUX,
             ),
+            # It is never awaited past its window, through stream chatter or
+            # a reconnect.
+            f("observer_tests::an_unconfirmed_reload_", LINUX),
             # Unix process groups and Windows Jobs share one test module; on
             # macOS a bound group ends with its supervisor, and its watcher
             # ends it once reparented even if the pipe is held open.

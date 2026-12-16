@@ -596,6 +596,21 @@ fn the_scan_reads_the_folder_of_the_models_first_shard() {
         scan_folder(&declared, Some(primary), package),
         Path::new("/lib/llm/q/other")
     );
+    // The scan is given the file, so it keeps only the builds that file
+    // belongs to; a primary file that is not GGUF leaves the package.
+    assert_eq!(
+        scan_target(&declared, Some(primary), package),
+        declared[0].path
+    );
+    assert_eq!(scan_target(&[], Some(primary), package), primary);
+    assert_eq!(
+        scan_target(
+            &[],
+            Some(Path::new("/lib/llm/q/model.safetensors")),
+            package
+        ),
+        package
+    );
 }
 
 #[test]
@@ -636,10 +651,21 @@ fn a_preparation_is_reused_only_while_its_inputs_are_unchanged() {
     let second = inputs();
     std::fs::create_dir_all(folder.join("Q8_0")).unwrap();
     std::fs::write(folder.join("Q8_0/q.strata"), b"build").unwrap();
-    assert_ne!(
+    assert_eq!(
         second,
         inputs(),
-        "a model file in a subfolder the scan reads"
+        "a subfolder the scan does not read while the folder has model files"
+    );
+    let outer = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(outer.path().join("Q8_0")).unwrap();
+    std::fs::write(outer.path().join("Q8_0/q.gguf"), b"build").unwrap();
+    let parent = || source_inputs(outer.path(), &[]).unwrap();
+    let before = parent();
+    std::fs::write(outer.path().join("Q8_0/q.gguf"), b"other").unwrap();
+    assert_ne!(
+        before,
+        parent(),
+        "below a folder with no model files of its own, the scan reads its subfolders"
     );
     // The plan: the version, its install record and the context asked for.
     let installed = br#"{"engines": ["q4_lite 0.1.79"]}"#;
@@ -890,12 +916,13 @@ case "$0" in
   *) here="${0%/python/bin/python3}" ;;
 esac
 if [ "$1" = "scan" ]; then
-  echo "scan seen=${CUDA_VISIBLE_DEVICES:-all}" >> "$here/calls"
-  if [ ! -f "$2/m.gguf" ]; then
+  echo "scan seen=${CUDA_VISIBLE_DEVICES:-all} given=${2##*/}" >> "$here/calls"
+  case "$2" in *.gguf) dir="${2%/*}" ;; *) dir="$2" ;; esac
+  if [ ! -f "$dir/m.gguf" ]; then
     printf '{"schema_version": 1, "ok": true, "use": null, "builds": [], "files": [], "problems": ["no model files here"], "choices": []}'
     exit 0
   fi
-  printf '{"schema_version": 1, "ok": true, "use": {"family": "f", "model": "Q4", "gguf_dir": "%s", "files": {"shard1": "%s/m.gguf"}}, "builds": [{"family": "f", "model": "Q4", "title": "f Q4", "can_start": true, "files": [{"role": "shard1", "name": "m.gguf", "path": "%s/m.gguf"}], "missing": []}], "files": [{"name": "m.gguf", "path": "%s/m.gguf", "role": "model", "split": null}], "problems": [], "choices": []}' "$2" "$2" "$2" "$2"
+  printf '{"schema_version": 1, "ok": true, "use": {"family": "f", "model": "Q4", "gguf_dir": "%s", "files": {"shard1": "%s/m.gguf"}}, "builds": [{"family": "f", "model": "Q4", "title": "f Q4", "can_start": true, "files": [{"role": "shard1", "name": "m.gguf", "path": "%s/m.gguf"}], "missing": []}], "files": [{"name": "m.gguf", "path": "%s/m.gguf", "role": "model", "split": null}], "problems": [], "choices": []}' "$dir" "$dir" "$dir" "$dir"
   exit 0
 fi
 if [ "$1" != "$here/setup.py" ] || [ "$2" != "--setup" ] || [ "$STRATA_CONTROL_INSTALL" != "1" ] \
@@ -973,6 +1000,10 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
     let preparing = || Preparation::Prepare(record.clone());
     let gpu1 = plan(Some("1"), None);
 
+    // Pumas adds no visibility variable to the scan and setup: they see what
+    // the test process has. The scan is given the library's primary file.
+    let seen = std::env::var("CUDA_VISIBLE_DEVICES").unwrap_or_else(|_| "all".into());
+    let scanned = format!("scan seen={seen} given=m.gguf");
     let prepared = prepare(gpu1, preparing()).await.unwrap();
     assert_eq!(prepared.shard1, package.join("m.gguf"));
     let data = home.model_data_dir(&package, Some("1"));
@@ -984,7 +1015,7 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
     );
     assert_eq!(
         calls(),
-        ["scan seen=all", "install gpu=1 seen=all none"],
+        [scanned.clone(), format!("install gpu=1 seen={seen} none")],
         "setup is told the GPU, as Strata's runner tells it"
     );
     assert_eq!(prepared.run_config["gpu"], 1);
@@ -1049,7 +1080,7 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
     prepare(longer, preparing()).await.unwrap();
     assert_eq!(
         calls()[2..],
-        ["scan seen=all", "install gpu=1 seen=all 32768"]
+        [scanned.clone(), format!("install gpu=1 seen={seen} 32768")]
     );
     assert_eq!(std::fs::read(&pack).unwrap(), b"weights");
     // Under the lease, a plan that was not prepared is refused, not prepared.
@@ -1082,7 +1113,10 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
     let other = prepare(plan(None, None), preparing()).await.unwrap();
     assert_eq!(
         calls()[8..],
-        ["scan seen=all", "install gpu=none seen=all none"]
+        [
+            scanned.clone(),
+            format!("install gpu=none seen={seen} none")
+        ]
     );
     assert_ne!(other.data_dir, data);
     assert!(Path::new(&lines("settings")[4]).starts_with(&other.data_dir));
@@ -1101,15 +1135,22 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
     prepare(longer, preparing()).await.unwrap();
     assert_eq!(calls().len(), 14);
 
-    // Two serves of one model at once: one prepares, the other then reuses.
+    // Two serves of one model at once: one prepares, the other is refused
+    // with the reason rather than left waiting through that load.
     std::fs::write(package.join("m.gguf"), b"newer weights").unwrap();
-    let serve = || async {
-        prepare(longer, preparing())
-            .await
-            .map(|prepared| prepared.reservation.is_some())
+    let (first, second) = tokio::join!(prepare(longer, preparing()), prepare(longer, preparing()));
+    let (served, refused) = match (first, second) {
+        (Ok(served), Err(refused)) | (Err(refused), Ok(served)) => (served, refused),
+        (first, second) => panic!("one serve prepares: {:?} {:?}", first.err(), second.err()),
     };
-    let (first, second) = tokio::join!(serve(), serve());
-    assert!(first.unwrap() && second.unwrap());
+    assert!(served.reservation.is_some());
+    assert!(
+        refused
+            .to_string()
+            .contains("is preparing or loading it now"),
+        "{refused}"
+    );
+    drop(served);
     assert_eq!(calls().len(), 16, "prepared once");
 
     // A cancelled preparation stops setup before the model's lock is free.

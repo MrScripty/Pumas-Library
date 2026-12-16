@@ -276,6 +276,10 @@ pub struct ScanReport {
     /// could not tell which to use.
     #[serde(default)]
     pub choices: Vec<serde_json::Value>,
+    /// The folder whose files the scan read (a subfolder when the scanned
+    /// folder held none of its own).
+    #[serde(default)]
+    pub folder: Option<PathBuf>,
 }
 
 /// One model file the scan read.
@@ -366,7 +370,7 @@ impl ScanReport {
             self.chosen = Some(ScanUse {
                 family: build.family.clone().unwrap_or_default(),
                 model: build.model.clone().unwrap_or_default(),
-                gguf_dir: folder.to_path_buf(),
+                gguf_dir: self.folder.clone().unwrap_or_else(|| folder.to_path_buf()),
                 files: build
                     .files
                     .iter()
@@ -883,8 +887,9 @@ fn read_model_source(data_dir: &Path) -> Option<ModelSourceRecord> {
 }
 
 /// A digest of the model files a preparation is derived from: the model
-/// files (GGUF and `.strata`) in the scanned folder and every folder below
-/// it (where the scan also looks), and the declared shards, each by path,
+/// files (GGUF and `.strata`) in the scanned folder, as Strata's scan lists
+/// them (in the folder itself, or in the folders below it when it holds
+/// none, where the scan then looks), and the declared shards, each by path,
 /// size and the content of its ends (as Strata identifies a source file).
 /// Other files, such as the library's own metadata, do not count, nor does a
 /// declared vision projector, which the server reads as it is (setup's
@@ -897,14 +902,24 @@ pub(super) fn source_inputs(
 ) -> std::io::Result<String> {
     let mut identity = Identity::default();
     identity.field(folder.as_os_str().as_encoded_bytes());
-    let mut listing = Vec::new();
-    for entry in walkdir::WalkDir::new(folder).min_depth(1) {
-        let path = entry.map_err(std::io::Error::other)?.into_path();
-        let model_file = path.extension().is_some_and(|extension| {
+    let model_file = |path: &Path| {
+        path.extension().is_some_and(|extension| {
             extension.eq_ignore_ascii_case("gguf") || extension.eq_ignore_ascii_case("strata")
-        });
-        if model_file && path.is_file() {
+        }) && path.is_file()
+    };
+    let mut listing = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let path = entry?.path();
+        if model_file(&path) {
             listing.push(path);
+        }
+    }
+    if listing.is_empty() {
+        for entry in walkdir::WalkDir::new(folder).min_depth(2) {
+            let path = entry.map_err(std::io::Error::other)?.into_path();
+            if model_file(&path) {
+                listing.push(path);
+            }
         }
     }
     listing.sort();
@@ -1290,12 +1305,19 @@ pub async fn prepare_model(
     let cards = gpu_args(device).map_err(invalid)?;
     let package = library_root.join(&model_id);
     let folder = scan_folder(&declared, primary_file.as_deref(), &package);
+    let target = scan_target(&declared, primary_file.as_deref(), &package);
     let data_dir = home.model_data_dir(&package, device);
     // Strata takes paths as text: one that is not UTF-8 is refused here, not
     // passed altered.
-    for path in [&package, &folder, &data_dir, &version_dir.to_path_buf()]
-        .into_iter()
-        .chain(declared.iter().map(|component| &component.path))
+    for path in [
+        &package,
+        &folder,
+        &target,
+        &data_dir,
+        &version_dir.to_path_buf(),
+    ]
+    .into_iter()
+    .chain(declared.iter().map(|component| &component.path))
     {
         argument_path(path)?;
     }
@@ -1330,7 +1352,16 @@ pub async fn prepare_model(
     // rewriting the folder.
     let lock = prepare_lock(&data_dir);
     let guard: Option<PreparationGuard> = match &mode {
-        Preparation::Prepare(_) => Some(std::sync::Arc::new(lock.lock_owned().await)),
+        // A serve that finds another preparing or loading this model is
+        // refused rather than left waiting through that load.
+        Preparation::Prepare(_) => Some(std::sync::Arc::new(lock.try_lock_owned().map_err(
+            |_| {
+                invalid(format!(
+                    "another serve of {model_id} on this GPU is preparing or loading it now; \
+                     serve it again once that has finished"
+                ))
+            },
+        )?)),
         Preparation::ReuseOnly if reserved(&data_dir) => None,
         Preparation::ReuseOnly => Some(std::sync::Arc::new(
             lock.try_lock_owned()
@@ -1433,7 +1464,7 @@ pub async fn prepare_model(
         model_home.model_environment(version_dir, &data_dir),
         vec![
             "scan".into(),
-            argument_path(&folder)?,
+            argument_path(&target)?,
             "--output".into(),
             "json".into(),
             "--no-pictures".into(),
@@ -1686,7 +1717,7 @@ pub(super) fn check_declared_build(
     match (declared, first) {
         (Some(declared), Some(scanned)) if !same(declared, scanned) => Err(format!(
             "Strata chose {} in {} for {} {}, not the declared {}; Strata prepares the build \
-             its scan chooses, so keep the declared build in a folder without other builds",
+             its scan chooses, so declare a first shard",
             scanned.display(),
             chosen.gguf_dir.display(),
             chosen.family,
@@ -1771,6 +1802,26 @@ pub(crate) async fn prepare_launch(
         .env_vars
         .extend(device_environment(device.as_deref()));
     Ok(prepared.shard1)
+}
+
+/// What `strata scan` is given: the declared first shard, else the
+/// library's primary file when it is a GGUF file, else the model's package.
+/// Given one file, Strata keeps only the builds that file belongs to, so a
+/// folder of several builds serves the one the library names.
+pub(super) fn scan_target(
+    declared: &[crate::model_library::components::ResolvedComponent],
+    primary_file: Option<&Path>,
+    package: &Path,
+) -> PathBuf {
+    declared
+        .iter()
+        .find(|component| component.slot == "shard1")
+        .map(|component| component.path.as_path())
+        .or(primary_file.filter(|file| {
+            file.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("gguf"))
+        }))
+        .map_or_else(|| package.to_path_buf(), Path::to_path_buf)
 }
 
 /// The folder `strata scan` reads: the declared first shard's, else the

@@ -133,9 +133,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   model, so a shared component is stored once. A runtime plugin registers its
   slot vocabulary; the record is checked when it is set and resolved again at
   every launch, and a missing package or file is named.
-- Basalt's install steps that run a child process (its server Python setup)
-  no longer have fixed 60 s / 600 s deadlines: their length depends on the
-  host and the network, and cancel and shutdown still stop them.
 - Speech output: the new `speech_generation` capability turns text into
   audio (`pcm_s16le` or `pcm_f32le`, with its sample rate in the result).
   llama.cpp models that declare speech output, such as LFM3-Audio and
@@ -329,6 +326,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Basalt's install steps that run a child process (its server Python setup)
+  no longer have fixed 60 s / 600 s deadlines: their length depends on the
+  host and the network, and cancel and shutdown still stop them.
 - One secret store for all of Pumas (ADR 0016): the Hugging Face token, a
   saved GitHub token and S3 source credentials are kept only in the OS
   keychain (`pumas-library.<kind>`), never in a plain-text file. The Hugging

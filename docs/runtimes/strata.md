@@ -38,6 +38,8 @@ reason.
 1. Download a model Strata supports into the library as GGUF files, for
    example a GGUF build of Qwen4-35B-A3B. Strata recognizes a build by its
    files' size and header, so a model's own folder needs no further setup.
+   In a folder that holds several builds, the build of the library's
+   primary file is served; declare `shard1` (below) to serve another.
    Strata's own `.strata` builds, and split sets its setup has no family
    for, are refused with the reason.
 2. In **Runtime Profiles**, add a managed `strata_serve` profile.

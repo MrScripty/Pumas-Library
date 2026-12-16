@@ -181,12 +181,14 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   `.invalid` name). Strata reaches the network only through Python's urllib,
   which honors the proxy, so every fetch fails at once and setup carries on
   as offline, as it does for its offline users.
-  1. `strata scan <folder> --output json --no-pictures --no-draft`
+  1. `strata scan <file or folder> --output json --no-pictures --no-draft`
      identifies the model by content:
-     its family, its build and the file of each role. The folder is that of
-     the declared `shard1`, else of the library's primary file of the model,
-     else the model's package. A folder with nothing Strata can start is
-     refused with what the scan reported.
+     its family, its build and the file of each role. It is given the
+     declared `shard1`, else the library's primary file of the model when
+     that is a GGUF file, else the model's package. Given one file, Strata
+     reads its folder and keeps only the builds that file belongs to, so a
+     folder holding several builds serves the one the library names.
+     Nothing Strata can start is refused with what the scan reported.
   2. Control's setup, `python/bin/python3 setup.py --setup --family F
      --model M --gguf-dir D --gguf-file ROLE=PATH ... [--gpu N | --gpus N,M]
      [--context N] --data-dir <folder> --yes --no-start --output jsonl`,
@@ -256,8 +258,10 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   configuration, and a record of the package it serves, the GPU, the model
   files it was derived from, the plan (version and context) and the files
   setup prepared.
-- **Reuse.** A launch whose model files (each GGUF or `.strata` file in the
-  scanned folder and every folder below it, and each declared shard, by
+- **Reuse.** A launch whose model files (each GGUF or `.strata` file the
+  scan lists: those in the scanned folder, or, when it has none of its own,
+  those in the folders below it, where the scan then looks; and each
+  declared shard, by
   path, size and a digest of its first and last MiB, as Strata identifies a
   source file; not by modification time, so a copy is the same file; the
   library's own metadata and a declared vision projector do not count),
@@ -299,15 +303,18 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   lock from its preparation until its launch and load have returned, so no
   other serve prepares the folder again in between, and its launch reads
   the folder under that hold without waiting; a launch that finds the lock
-  held otherwise is refused with the reason, never left waiting under the
-  lease. A Strata model is therefore prepared only by a serve. A generic
+  held by anything else is refused with the reason, never left waiting
+  under the lease. The hold is the folder's, not the serve's: while a serve
+  holds it, any launch of that model on that GPU reads the folder without
+  waiting. A Strata model is therefore prepared only by a serve. A generic
   profile launch with a model id may start a server on a finished
-  preparation that is not locked, but it is not registered as served and
-  keeps no hold on the folder, so the serve path is the supported one. A
-  profile that
+  preparation, but it is not registered as served and keeps no hold on the
+  folder, so the serve path is the supported one. A profile that
   still runs a process is refused before preparing. One lock per model
-  folder keeps two launches of one model from preparing it at once, and is
-  held until a cancelled step's process has stopped. Saved tuning from
+  folder keeps two serves of one model on one GPU from preparing it at
+  once: a serve that finds it held (another serve preparing or loading the
+  model) is refused with the reason rather than left waiting through that
+  load. The lock is held until a cancelled step's process has stopped. Saved tuning from
   another Strata install is not read: Strata keeps its presets beside its
   profiles, in the model's own state (`STRATA_PROFILE_DIR`). The installed
   Control runs, never a newer one it would hand over to

@@ -29,9 +29,14 @@ section 1).
   modes, `planned` and `out_of_scope` variants give a reason, `qualified`
   variants name their evidence record, macOS variants are Apple Silicon only,
   and ids, modes and aliases are unique across plugins.
+- Evidence records are committed in `evidence/<id>.json`. The variants
+  qualified before manifests cite `legacy-platform-qualification`, the
+  platform table copied from `process_owner.rs`.
 - `legacy` holds the deprecated `get_plugins` fields verbatim. Nothing reads
-  them for behavior, except that `call_plugin_endpoint` takes its endpoint
-  names and request templates from `legacy.api`.
+  them for behavior, except that `check_plugin_health` probes
+  `legacy.connection.healthEndpoint` and `call_plugin_endpoint` takes its
+  endpoint names and request templates from `legacy.api`. Those paths must
+  start with `/`, and the methods are `GET` or `POST`.
 - `presentation.engineImage` names an image the frontend ships in
   `frontend/public/`; without one the calm shell draws a monogram.
 

@@ -100,6 +100,47 @@ fn unknown_fields_are_rejected_at_every_level() {
     let mut legacy = minimal();
     legacy["legacy"] = serde_json::json!({"installationType": "binary", "extra": 1});
     assert!(reasons(&legacy).contains("extra"));
+    let mut legacy_nested = minimal();
+    legacy_nested["legacy"] = serde_json::json!({
+        "installationType": "binary",
+        "connection": {"defaultPort": 1, "healthEndpont": "/health"},
+        "api": {"list": {"endpoint": "/x", "bodyTemplate": {"free": 1}, "respons": {}}},
+        "panelLayout": [{"type": "status", "config": {"free": 1}, "extra": 2}]
+    });
+    let reason = reasons(&legacy_nested);
+    for field in [
+        "legacy.connection.healthEndpont",
+        "legacy.api.list.respons",
+        "legacy.panelLayout[0].extra",
+    ] {
+        assert!(reason.contains(field), "{field}: {reason}");
+    }
+    assert!(!reason.contains("free"), "{reason}");
+}
+
+#[test]
+fn legacy_request_paths_stay_on_the_workers_origin() {
+    let mut value = minimal();
+    value["legacy"] = serde_json::json!({
+        "installationType": "binary",
+        "connection": {"defaultPort": 1, "healthEndpoint": "@other.host/health"},
+        "api": {
+            "ok": {"endpoint": "/api/tags"},
+            "host": {"endpoint": "@other.host/x"},
+            "method": {"method": "DELETE", "endpoint": "/x"}
+        }
+    });
+    let reason = reasons(&value);
+    assert!(
+        reason.contains("legacy.connection.healthEndpoint \"@other.host/health\""),
+        "{reason}"
+    );
+    assert!(reason.contains("legacy.api.host.endpoint"), "{reason}");
+    assert!(
+        reason.contains("legacy.api.method.method \"DELETE\""),
+        "{reason}"
+    );
+    assert!(!reason.contains("legacy.api.ok"), "{reason}");
 }
 
 #[test]

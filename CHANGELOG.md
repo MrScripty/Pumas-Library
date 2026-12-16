@@ -364,6 +364,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - A runtime profile whose launch strategy is in-process is refused with
     the reason: no runtime runs inside the Pumas process any more. The
     in-process types stay, deprecated, for library consumers.
+  - When a compiled-in manifest is refused, `get_plugin`,
+    `check_plugin_health` and `call_plugin_endpoint` report the plugin as
+    unavailable with the manifest's reason, not just as not found.
 - Basalt's install steps that run a child process (its server Python setup)
   no longer have fixed 60 s / 600 s deadlines: their length depends on the
   host and the network, and cancel and shutdown still stop them.

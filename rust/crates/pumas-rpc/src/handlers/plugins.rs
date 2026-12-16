@@ -19,6 +19,15 @@ struct CallPluginEndpointParams {
     params: HashMap<String, String>,
 }
 
+/// Why `app_id` resolves to no plugin: the registry's reason when it refused
+/// that plugin's manifest, else not found.
+fn plugin_not_found(state: &AppState, app_id: &str) -> String {
+    match state.plugin_registry.unavailable_reason(app_id) {
+        Some(reason) => format!("Plugin {app_id} is unavailable: {reason}"),
+        None => format!("Plugin not found: {app_id}"),
+    }
+}
+
 pub async fn get_plugins(state: &AppState, _params: &Value) -> pumas_library::Result<Value> {
     let plugins = state.plugin_registry.enabled_plugin_configs();
     Ok(serde_json::to_value(crate::contract::PluginsOutcome::new(
@@ -35,7 +44,7 @@ pub async fn get_plugin(state: &AppState, params: &Value) -> pumas_library::Resu
         })),
         None => Ok(json!({
             "success": false,
-            "error": format!("Plugin not found: {}", app_id)
+            "error": plugin_not_found(state, &app_id)
         })),
     }
 }
@@ -71,7 +80,7 @@ pub async fn check_plugin_health(state: &AppState, params: &Value) -> pumas_libr
     let Some(plugin) = state.plugin_registry.get(&app_id) else {
         return Ok(json!({
             "success": false,
-            "error": format!("Plugin not found: {}", app_id),
+            "error": plugin_not_found(state, &app_id),
             "healthy": false
         }));
     };
@@ -144,7 +153,7 @@ pub async fn call_plugin_endpoint(
     let Some(plugin) = state.plugin_registry.get(&app_id) else {
         return Ok(json!({
             "success": false,
-            "error": format!("Plugin not found: {}", app_id)
+            "error": plugin_not_found(state, &app_id)
         }));
     };
     // Endpoint names and request templates come from `legacy.api`.

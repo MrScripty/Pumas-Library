@@ -169,7 +169,10 @@ impl PluginManifest {
                     .map_err(|error| {
                         ManifestError::new(source, plugin_id, vec![error.to_string()])
                     })?;
-                let reasons = manifest.rule_violations();
+                let mut reasons = manifest.rule_violations();
+                if let (Some(input), Some(legacy)) = (object.get("legacy"), &manifest.legacy) {
+                    legacy.unknown_fields(input, &mut reasons);
+                }
                 if !reasons.is_empty() {
                     return Err(ManifestError::new(source, Some(&manifest.id), reasons));
                 }
@@ -770,6 +773,55 @@ impl PartialEq for LegacyPluginFields {
 }
 
 impl LegacyPluginFields {
+    /// Reports every key under `legacy` that the deprecated schema types do
+    /// not know. Those types are shared with `PluginLoader`, which stays
+    /// lenient, so the manifest checks them here: a known key survives a
+    /// decode and re-encode, an unknown one is dropped.
+    fn unknown_fields(&self, input: &serde_json::Value, reasons: &mut Vec<String>) {
+        let Ok(known) = serde_json::to_value(self.as_config_fields()) else {
+            reasons.push("legacy could not be re-encoded".to_string());
+            return;
+        };
+        unknown_keys("legacy", input, &known, reasons);
+    }
+
+    /// The `legacy.connection.healthEndpoint` and `legacy.api` paths and
+    /// methods. Pumas joins a path to the worker's origin, so it must start
+    /// with `/` (`@host/x` would name another host).
+    fn violations(&self, fail: &mut impl FnMut(String)) {
+        let health = self
+            .connection
+            .as_ref()
+            .and_then(|connection| connection.health_endpoint.as_deref());
+        if let Some(path) = health {
+            if !is_request_path(path) {
+                fail(format!(
+                    "legacy.connection.healthEndpoint {path:?} must be a path starting with '/'"
+                ));
+            }
+        }
+        let mut names: Vec<_> = self.api.keys().collect();
+        names.sort();
+        for name in names {
+            let endpoint = &self.api[name];
+            if !is_request_path(&endpoint.endpoint) {
+                fail(format!(
+                    "legacy.api.{name}.endpoint {:?} must be a path starting with '/'",
+                    endpoint.endpoint
+                ));
+            }
+            if !matches!(
+                endpoint.method.to_ascii_uppercase().as_str(),
+                "GET" | "POST"
+            ) {
+                fail(format!(
+                    "legacy.api.{name}.method {:?} must be GET or POST",
+                    endpoint.method
+                ));
+            }
+        }
+    }
+
     fn as_config_fields(&self) -> PluginConfig {
         PluginConfig {
             id: String::new(),
@@ -983,6 +1035,9 @@ impl InferenceBackendManifest {
         self.worker_violations(&mut fail);
         self.adapter_violations(&mut fail);
         self.placement_violations(&mut fail);
+        if let Some(legacy) = &self.legacy {
+            legacy.violations(&mut fail);
+        }
 
         if let Some(image) = self
             .presentation
@@ -1266,6 +1321,42 @@ fn is_app_id(value: &str) -> bool {
     matches!(chars.next(), Some('a'..='z'))
         && value.len() <= 64
         && chars.all(|ch| matches!(ch, 'a'..='z' | '0'..='9' | '-'))
+}
+
+/// A request path for the worker's origin: `/` first, no whitespace or
+/// control characters.
+fn is_request_path(value: &str) -> bool {
+    value.starts_with('/')
+        && !value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+}
+
+/// Pushes a reason for every object key in `input` that `known` (its
+/// decode and re-encode) lacks.
+fn unknown_keys(
+    path: &str,
+    input: &serde_json::Value,
+    known: &serde_json::Value,
+    reasons: &mut Vec<String>,
+) {
+    match (input, known) {
+        (serde_json::Value::Object(input), serde_json::Value::Object(known)) => {
+            for (key, value) in input {
+                let field = format!("{path}.{key}");
+                match known.get(key) {
+                    Some(known) => unknown_keys(&field, value, known, reasons),
+                    None => reasons.push(format!("unknown field `{field}`")),
+                }
+            }
+        }
+        (serde_json::Value::Array(input), serde_json::Value::Array(known)) => {
+            for (index, (value, known)) in input.iter().zip(known).enumerate() {
+                unknown_keys(&format!("{path}[{index}]"), value, known, reasons);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn is_path_component(value: &str) -> bool {

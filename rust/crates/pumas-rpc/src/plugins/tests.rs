@@ -315,3 +315,80 @@ fn storage_names_are_the_ones_pumas_already_persists() {
         }
     }
 }
+
+/// Every manifest in `launcher-data/plugins`, built or not on this target.
+fn manifests_on_disk() -> Vec<PluginManifest> {
+    let mut manifests = Vec::new();
+    for entry in std::fs::read_dir(plugins_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let json = std::fs::read_to_string(&path).unwrap();
+        manifests.push(PluginManifest::decode(&name, &json).unwrap());
+    }
+    manifests
+}
+
+#[test]
+fn every_cited_evidence_record_is_committed_and_the_legacy_one_matches_the_variants() {
+    let mut cited = BTreeSet::new();
+    let mut legacy_qualified = BTreeSet::new();
+    for manifest in manifests_on_disk() {
+        let backend = manifest.as_inference_backend().unwrap();
+        for variant in &backend.variants {
+            let Some(evidence) = &variant.evidence else {
+                continue;
+            };
+            cited.insert(evidence.clone());
+            if evidence == "legacy-platform-qualification" {
+                legacy_qualified
+                    .insert((variant.os.as_str().to_string(), manifest.id().to_string()));
+            }
+        }
+    }
+    for evidence in &cited {
+        let path = plugins_dir()
+            .join("evidence")
+            .join(format!("{evidence}.json"));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("evidence {evidence}: {}: {error}", path.display()));
+        let record: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(record["id"], serde_json::json!(evidence));
+    }
+
+    let path = plugins_dir().join("evidence/legacy-platform-qualification.json");
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut recorded = BTreeSet::new();
+    for (os, plugins) in record["qualified"].as_object().unwrap() {
+        for plugin in plugins.as_array().unwrap() {
+            recorded.insert((os.clone(), plugin.as_str().unwrap().to_string()));
+        }
+    }
+    assert_eq!(
+        legacy_qualified, recorded,
+        "the variants citing the legacy record are the platforms it lists"
+    );
+}
+
+#[test]
+fn native_archive_sources_are_the_runtimes_pumas_installs_from_archives() {
+    use pumas_library::plugins::manifest::InstallerStrategy;
+    for manifest in manifests_on_disk() {
+        let backend = manifest.as_inference_backend().unwrap();
+        let app = AppId::from_str(manifest.id()).unwrap();
+        let declared = backend
+            .release
+            .sources
+            .iter()
+            .any(|source| source.installer == InstallerStrategy::NativeArchive);
+        // Ollama installs through its own `install_ollama_binary`, which is
+        // the native archive path in all but name: the publisher's digest
+        // checked through the shared asset resolver, then extraction. Phase 3
+        // folds it into the `native_archive` strategy (ADR 0014).
+        let installs_from_archive = app.uses_native_archive_installer() || app == AppId::Ollama;
+        assert_eq!(declared, installs_from_archive, "{}", manifest.id());
+    }
+}

@@ -122,6 +122,16 @@ impl PluginRegistry {
         &self.unavailable
     }
 
+    /// Why the plugin `id` is unavailable, when the registry refused its
+    /// manifest.
+    pub fn unavailable_reason(&self, id: &str) -> Option<&str> {
+        let file = format!("{id}.json");
+        self.unavailable
+            .iter()
+            .find(|plugin| plugin.plugin_id.as_deref() == Some(id) || plugin.source == file)
+            .map(|plugin| plugin.reason.as_str())
+    }
+
     /// The plugin whose app id is `id`.
     pub fn get(&self, id: &str) -> Option<&PluginManifest> {
         self.plugins().find(|plugin| plugin.id() == id)

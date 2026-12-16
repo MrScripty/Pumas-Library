@@ -541,6 +541,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **Set up** on a run panel engine that has no preset yet (for example a
+  newly installed Strata) now opens that engine's page with a new preset in
+  the editor, scrolled into view, using the defaults the engine declares.
+  Saving it returns to the run panel on that engine with the new preset
+  chosen; **Cancel** returns to the run panel unchanged. Before, the button
+  only closed the panel, and when the panel was opened from that engine's
+  page nothing else changed. **Install** on a missing engine opens its
+  version list.
 - Debug builds of the backend no longer run within about 50 KB of a stack
   overflow while serving a model. Unoptimized code reserves stack for every
   handler future that a request dispatcher could build, so the two RPC

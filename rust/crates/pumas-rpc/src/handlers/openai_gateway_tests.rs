@@ -1240,6 +1240,64 @@ fn model_facts_come_from_the_registry_the_running_profile_and_available_descript
 }
 
 #[test]
+fn an_id_served_by_several_profiles_states_only_what_they_share() {
+    use crate::contract::model_operations::Capability;
+    let mut small = loaded_status("chat", "small", None);
+    small.context_size = Some(8192);
+    let mut large = loaded_status("chat", "large", None);
+    large.context_size = Some(32768);
+    let facts = |version: &str, available: Vec<Capability>| ModelListFacts {
+        engine_name: Some("llama.cpp".into()),
+        engine_version: Some(version.into()),
+        available,
+    };
+    let by_profile = std::collections::HashMap::from([
+        (
+            "large".to_string(),
+            facts(
+                "b1",
+                vec![Capability::ChatGeneration, Capability::TextEmbedding],
+            ),
+        ),
+        (
+            "small".to_string(),
+            facts(
+                "b2",
+                vec![Capability::ChatGeneration, Capability::TextGeneration],
+            ),
+        ),
+    ]);
+    let entries = openai_model_entries(
+        vec![small.clone(), large],
+        |model| model,
+        |model, profile| {
+            let mut entry = openai_model_entry_with(model, None, by_profile.get(&profile));
+            entry["profiles"] = json!([profile]);
+            entry
+        },
+    );
+    assert_eq!(entries.len(), 1);
+    let entry = &entries[0];
+    assert_eq!(entry["profiles"], json!(["large", "small"]));
+    // Same engine, different versions and contexts: the name stands alone.
+    assert_eq!(entry["engine"], json!({"name": "llama.cpp"}));
+    assert!(entry.get("context_length").is_none(), "{entry}");
+    assert_eq!(entry["capabilities"], json!(["chat"]));
+    // No operation is shared by both.
+    assert!(entry.get("operations").is_none(), "{entry}");
+
+    // One profile alone keeps everything it states.
+    let single = openai_model_entries(
+        vec![small],
+        |model| model,
+        |model, profile| openai_model_entry_with(model, None, by_profile.get(&profile)),
+    );
+    assert_eq!(single[0]["context_length"], 8192);
+    assert_eq!(single[0]["engine"]["version"], "b2");
+    assert_eq!(single[0]["operations"], json!(["text_generation"]));
+}
+
+#[test]
 fn a_torch_label_is_not_repeated_in_operations() {
     use crate::contract::model_operations::Capability;
     let mut embedding = loaded_status("embed", "torch-profile", None);

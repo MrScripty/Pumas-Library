@@ -559,13 +559,6 @@ struct ModelListFacts {
 /// Facts keyed by library model ID and profile.
 type ModelListFactsByServing = std::collections::HashMap<(String, String), ModelListFacts>;
 
-/// How long `/v1/models` waits for one model's capabilities. A runtime
-/// session that has answered before is answered for within this window from
-/// its last answer (it is the probes' `again` budget), so only a runtime that
-/// has never answered can run out of it; that model is then listed without
-/// capability fields rather than holding up the whole list.
-const MODEL_LIST_FACTS_BUDGET: Duration = TORCH_PROBE_BUDGET.again;
-
 async fn model_list_facts(
     state: &AppState,
     models: &[ServedModelStatus],
@@ -579,14 +572,16 @@ async fn model_list_facts(
         .into_iter()
         .filter_map(|status| Some((status.profile_id, status.runtime_version?)))
         .collect();
-    let described = futures::future::join_all(models.iter().map(|model| async move {
-        tokio::time::timeout(
-            MODEL_LIST_FACTS_BUDGET,
-            super::model_operations::descriptors(state, model),
-        )
-        .await
-        .unwrap_or_default()
-    }))
+    // Models are described at once, so the list waits for the slowest one.
+    // No shorter deadline is laid over a model's own: each runtime probe is
+    // bounded by its budget and then answered from the session's last answer
+    // (`runtime_probes`), which a shorter cut would discard, so a busy
+    // runtime would lose its capabilities on every poll.
+    let described = futures::future::join_all(
+        models
+            .iter()
+            .map(|model| super::model_operations::descriptors(state, model)),
+    )
     .await;
     models
         .iter()
@@ -720,6 +715,8 @@ fn openai_model_entries<T>(
         let profile = model(&item).profile_id.as_str().to_owned();
         match entries.last_mut() {
             Some(last) if last["id"] == openai_model_id(model(&item)) => {
+                let other = entry(item, profile.clone());
+                keep_facts_every_profile_shares(last, &other);
                 if let Some(profiles) = last["profiles"].as_array_mut() {
                     profiles.push(json!(profile));
                 }
@@ -728,6 +725,43 @@ fn openai_model_entries<T>(
         }
     }
     entries
+}
+
+/// One entry lists an ID served by several profiles; it states only what is
+/// true of all of them. An `engine` version, `context_length` or `engine`
+/// that differs is omitted, and `capabilities` and `operations` keep only the
+/// names every profile has (the field is omitted when none is shared).
+fn keep_facts_every_profile_shares(entry: &mut Value, other: &Value) {
+    let Some(entry) = entry.as_object_mut() else {
+        return;
+    };
+    if entry.get("engine").map(|engine| &engine["name"])
+        != other.get("engine").map(|engine| &engine["name"])
+    {
+        entry.remove("engine");
+    } else if let Some(engine) = entry.get_mut("engine").and_then(Value::as_object_mut) {
+        if engine.get("version") != other["engine"].get("version") {
+            engine.remove("version");
+        }
+    }
+    if entry.get("context_length") != other.get("context_length") {
+        entry.remove("context_length");
+    }
+    for key in ["capabilities", "operations"] {
+        let shared: Vec<Value> = match (entry.get(key), other.get(key)) {
+            (Some(Value::Array(mine)), Some(Value::Array(theirs))) => mine
+                .iter()
+                .filter(|name| theirs.contains(name))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
+        if shared.is_empty() {
+            entry.remove(key);
+        } else {
+            entry.insert(key.to_owned(), Value::Array(shared));
+        }
+    }
 }
 
 /// Typed correlation/admission bookkeeping, without a second transport owner.

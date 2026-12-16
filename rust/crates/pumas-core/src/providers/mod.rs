@@ -653,6 +653,12 @@ pub struct ProviderRegistry {
 }
 
 impl ProviderRegistry {
+    /// The providers the hand-written constructors describe.
+    ///
+    /// Deprecated (ADR 0014): the composition root projects its providers
+    /// from the plugin registry (`plugins::ProviderProjection`); the shipped
+    /// manifests are tested to project exactly these values. Kept as the
+    /// default for library consumers until phase 5.
     pub fn builtin() -> Self {
         let mut behaviors = vec![
             ProviderBehavior::ollama(),

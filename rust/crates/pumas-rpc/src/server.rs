@@ -382,7 +382,10 @@ pub(crate) async fn start_server_with_startup(
     )
     .map_err(|err| anyhow::anyhow!("failed to build ONNX session manager: {err}"))?;
     #[cfg(feature = "inference-plugins")]
-    let provider_registry = ProviderRegistry::builtin();
+    let plugin_registry = crate::plugins::registry();
+    #[cfg(feature = "inference-plugins")]
+    let provider_registry =
+        pumas_library::plugins::ProviderProjection::from_registry(&plugin_registry).providers;
     // Prepared registration is invisible; its custody receipt keeps the core
     // generation until this supervisor observes all HTTP-owned effects.
     let mut advertisement = api.prepare_http_service(
@@ -407,7 +410,7 @@ pub(crate) async fn start_server_with_startup(
         #[cfg(feature = "inference-plugins")]
         size_calculator: Arc::new(Mutex::new(size_calculator)),
         #[cfg(feature = "inference-plugins")]
-        plugin_registry: Arc::new(crate::plugins::registry()),
+        plugin_registry: Arc::new(plugin_registry),
         #[cfg(feature = "inference-plugins")]
         gateway_http_client,
         #[cfg(feature = "inference-plugins")]

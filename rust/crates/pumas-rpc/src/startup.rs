@@ -57,6 +57,30 @@ async fn failed_initialization(
     anyhow::anyhow!(failures.join("; "))
 }
 
+/// The providers this build's embedded plugins describe (ADR 0014). The
+/// library-only build embeds none and keeps the library's own set.
+#[cfg(feature = "inference-plugins")]
+fn plugin_providers() -> pumas_library::ProviderRegistry {
+    pumas_library::plugins::ProviderProjection::from_registry(&crate::plugins::registry()).providers
+}
+
+fn with_plugin_providers(
+    builder: pumas_library::PumasApiBuilder,
+) -> pumas_library::PumasApiBuilder {
+    #[cfg(feature = "inference-plugins")]
+    let builder = builder.with_provider_registry(plugin_providers());
+    builder
+}
+
+async fn start_authority(
+    authority: pumas_library::discovery::LocalStartAuthority,
+) -> pumas_library::Result<pumas_library::discovery::LocalAccess> {
+    #[cfg(feature = "inference-plugins")]
+    return authority.start_with_providers(plugin_providers()).await;
+    #[cfg(not(feature = "inference-plugins"))]
+    authority.start().await
+}
+
 /// The caller spawns and observes this task without aborting it on a stop signal.
 /// No inference runtime or model is selected/loaded by this control-plane start.
 pub(crate) async fn start(
@@ -89,7 +113,7 @@ pub(crate) async fn start(
                     authority.cancel()?;
                     return Ok(Started::Cancelled);
                 }
-                match authority.start().await? {
+                match start_authority(authority).await? {
                     LocalAccess::Owned { api, .. } => api,
                     LocalAccess::Borrowed { .. } => {
                         unreachable!("opaque start creates its own generation")
@@ -98,8 +122,7 @@ pub(crate) async fn start(
             }
         }
     } else {
-        let api = PumasApi::builder(&root)
-            .auto_create_dirs(true)
+        let api = with_plugin_providers(PumasApi::builder(&root).auto_create_dirs(true))
             .build()
             .await?;
         root = api.instance_description()?.library_root;

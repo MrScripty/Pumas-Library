@@ -16,6 +16,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   (`PluginManifest`, `PluginRegistry`, `PluginId`, `PluginModeId`).
   `get_plugins`, `get_plugin` and `get_runtime_providers` return what they
   did, except as listed under Changed.
+  - Pumas now serves the providers its manifests describe:
+    `get_runtime_providers`, launch and serving read the projected registry,
+    and the runtime-profile adapters take their capabilities from it.
+    Library consumers can do the same with
+    `PumasApiBuilder::with_provider_registry` and
+    `RuntimeProviderAdapters::for_providers`.
+  - `get_runtime_providers` gains `display_name`, `description`,
+    `engine_image` (when the plugin ships one) and `provider_mode_labels`
+    for each provider, so the desktop needs no label or icon tables.
 
 - A client of the OpenAI-compatible gateway can tell what is behind Pumas.
   Every HTTP response carries `Server: Pumas/<version>`. Each `/v1/models`
@@ -362,6 +371,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     instead of `localhost:{defaultPort}`. With neither, health reports not
     healthy and the call is refused, each with a `reason`.
     `check_plugin_health` also returns the `profileId` it probed.
+  - A managed launch refused on Windows or macOS now lists the runtimes
+    "supported there", and Basalt's Windows reason reads as a plan.
+  - A runtime profile whose launch strategy is in-process is refused with
+    the reason: no runtime runs inside the Pumas process any more. The
+    in-process types stay, deprecated, for library consumers.
   - When a compiled-in manifest is refused, `get_plugin`,
     `check_plugin_health` and `call_plugin_endpoint` report the plugin as
     unavailable with the manifest's reason, not just as not found.

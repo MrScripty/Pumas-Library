@@ -51,6 +51,7 @@ pub struct PumasApiBuilder {
     #[cfg(feature = "test-support")]
     hf_loopback_fixture: Option<model_library::test_support::HfLoopbackFixture>,
     secret_store: crate::secret_store::SecretStore,
+    provider_registry: Option<crate::providers::ProviderRegistry>,
 }
 
 // A failed/cancelled startup retains its claiming row. Constructor blocking
@@ -253,7 +254,18 @@ impl PumasApiBuilder {
             #[cfg(feature = "test-support")]
             hf_loopback_fixture: None,
             secret_store: crate::secret_store::SecretStore::platform_default(),
+            provider_registry: None,
         }
+    }
+
+    /// Serve the providers in `providers`, the projection of the plugin
+    /// registry the composition root embeds (ADR 0014;
+    /// `plugins::ProviderProjection`). Without it the instance serves the
+    /// providers this crate's built-in constructors describe, which the
+    /// shipped manifests are tested to equal.
+    pub fn with_provider_registry(mut self, providers: crate::providers::ProviderRegistry) -> Self {
+        self.provider_registry = Some(providers);
+        self
     }
 
     /// Use `store` for the secrets this instance keeps between sessions,
@@ -767,8 +779,12 @@ impl PumasApiBuilder {
         )
         .await;
 
-        let provider_registry = crate::providers::ProviderRegistry::builtin();
-        let runtime_provider_adapters = crate::runtime_profiles::RuntimeProviderAdapters::builtin();
+        let provider_registry = self
+            .provider_registry
+            .take()
+            .unwrap_or_else(crate::providers::ProviderRegistry::builtin);
+        let runtime_provider_adapters =
+            crate::runtime_profiles::RuntimeProviderAdapters::for_providers(&provider_registry);
         let hf_client = hf_client.map(Arc::new);
         let source_lookup = super::source_lookup::SourceLookupService::new();
         if let Some(client) = hf_client.clone() {

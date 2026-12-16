@@ -5562,8 +5562,12 @@ impl ModelLibrary {
         };
         self.store_lifetime
             .spawn_blocking(move || {
+                let Ok(holds) = authority.download_custody_holds_each(&held) else {
+                    return Vec::new();
+                };
                 held.into_iter()
-                    .filter(|targets| authority.download_custody_holds(targets).unwrap_or(false))
+                    .zip(holds)
+                    .filter_map(|(targets, holds)| holds.then_some(targets))
                     .collect()
             })
             .await

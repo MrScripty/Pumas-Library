@@ -8,7 +8,7 @@ use crate::model_library::download_recovery::{
 };
 use crate::model_library::download_store::{
     DownloadAdmissionDomain, DownloadPersistence, HfCompletionReceipt, HfCompletionReceiptRequest,
-    PersistedDestinationIdentity,
+    PersistedDestinationIdentity, PersistedDownloadInventory,
 };
 use crate::{PumasError, Result};
 use std::path::{Path, PathBuf};
@@ -665,15 +665,23 @@ impl LibraryMutationAuthority {
         result
     }
 
-    /// Whether download custody holds any of `targets` now: the check a
-    /// mutation of them makes once it holds the library root.
-    pub(crate) fn download_custody_holds(&self, targets: &[(String, PathBuf)]) -> Result<bool> {
-        let identities = self.validate_targets(targets)?;
-        match self.require_no_download_custody(&identities) {
-            Ok(()) => Ok(false),
-            Err(PumasError::DownloadRootBusy) => Ok(true),
-            Err(error) => Err(error),
-        }
+    /// For each of `deferrals` (the targets of one refused change), whether
+    /// download custody holds any of them now: the check a mutation of them
+    /// makes once it holds the library root. Reads the download store once.
+    /// A deferral whose targets no longer resolve counts as released, so a
+    /// pass retries it and reports what it meets.
+    pub(crate) fn download_custody_holds_each(
+        &self,
+        deferrals: &[MutationTargets],
+    ) -> Result<Vec<bool>> {
+        let (inventory, acquisitions) = self.downloads.load_import_custody_strict(None)?;
+        Ok(deferrals
+            .iter()
+            .map(|targets| {
+                self.validate_targets(targets)
+                    .is_ok_and(|identities| custody_refuses(&inventory, &acquisitions, &identities))
+            })
+            .collect())
     }
 
     /// Changes whenever this process publishes the download store, which
@@ -685,40 +693,48 @@ impl LibraryMutationAuthority {
 
     fn require_no_download_custody(&self, targets: &[PersistedDestinationIdentity]) -> Result<()> {
         let (inventory, acquisitions) = self.downloads.load_import_custody_strict(None)?;
-        let queued = inventory
-            .queue_admissions
-            .values()
-            .any(|admission| targets.contains(&admission.destination));
-        let hidden = inventory
-            .hidden_admissions
-            .values()
-            .any(|admission| targets.contains(&admission.request.destination));
-        let acquiring = acquisitions.values().any(|record| {
-            !matches!(
-                record.phase,
-                crate::acquisition::AcquisitionPhase::Adopted { .. }
-                    | crate::acquisition::AcquisitionPhase::Withdrawn
-            ) && targets.iter().any(|target| {
-                target.library_root == record.workspace.root_identity
-                    && target.relative_target == record.workspace.relative_target
-            })
-        });
-        // Settled quarantine records do not retain a trustworthy destination
-        // identity. Preserve all model bytes until explicit recovery resolves
-        // that custody.
-        if queued
-            || hidden
-            || acquiring
-            || !inventory.quarantines.is_empty()
-            || inventory
-                .unconfirmed_resolution_targets
-                .iter()
-                .any(|target| targets.contains(target))
-        {
+        if custody_refuses(&inventory, &acquisitions, targets) {
             return Err(PumasError::DownloadRootBusy);
         }
         Ok(())
     }
+}
+
+/// Whether the loaded download custody refuses changes to `targets`.
+fn custody_refuses(
+    inventory: &PersistedDownloadInventory,
+    acquisitions: &std::collections::BTreeMap<Uuid, crate::acquisition::AcquisitionRecord>,
+    targets: &[PersistedDestinationIdentity],
+) -> bool {
+    let queued = inventory
+        .queue_admissions
+        .values()
+        .any(|admission| targets.contains(&admission.destination));
+    let hidden = inventory
+        .hidden_admissions
+        .values()
+        .any(|admission| targets.contains(&admission.request.destination));
+    let acquiring = acquisitions.values().any(|record| {
+        !matches!(
+            record.phase,
+            crate::acquisition::AcquisitionPhase::Adopted { .. }
+                | crate::acquisition::AcquisitionPhase::Withdrawn
+        ) && targets.iter().any(|target| {
+            target.library_root == record.workspace.root_identity
+                && target.relative_target == record.workspace.relative_target
+        })
+    });
+    // Settled quarantine records do not retain a trustworthy destination
+    // identity. Preserve all model bytes until explicit recovery resolves
+    // that custody.
+    queued
+        || hidden
+        || acquiring
+        || !inventory.quarantines.is_empty()
+        || inventory
+            .unconfirmed_resolution_targets
+            .iter()
+            .any(|target| targets.contains(target))
 }
 
 /// One scoped import retains the existing exclusion and held destination.
@@ -1041,7 +1057,8 @@ impl LibraryMutationAuthority {
             id: operation,
             demand: AcquisitionDemand {
                 consumer: "fixture.consumer".into(),
-                operation: "retained-demand".into(),
+                // One demand per transfer, so several can be in flight.
+                operation: format!("retained-demand-{operation}"),
             },
             manifest: ArtifactManifest::new(
                 ArtifactSourceIdentity::new(
@@ -1175,7 +1192,12 @@ mod tests {
             .unwrap();
         let claim = [("llm/family/model".to_string(), model.clone())];
         authority.require_no_download_custody(&targets).unwrap();
-        assert!(!authority.download_custody_holds(&claim).unwrap());
+        assert_eq!(
+            authority
+                .download_custody_holds_each(&[claim.to_vec()])
+                .unwrap(),
+            [false]
+        );
         let mut changed = authority.custody_change_signal();
         let operation = authority.begin_transfer_into("llm/family/model", &model);
         assert!(
@@ -1187,7 +1209,12 @@ mod tests {
             authority.require_no_download_custody(&targets),
             Err(PumasError::DownloadRootBusy)
         ));
-        assert!(authority.download_custody_holds(&claim).unwrap());
+        assert_eq!(
+            authority
+                .download_custody_holds_each(&[claim.to_vec()])
+                .unwrap(),
+            [true]
+        );
         // The refusal is recorded as custody's, with the targets it held.
         let refusal = CustodyRefusal::default();
         assert!(matches!(
@@ -1207,6 +1234,11 @@ mod tests {
         authority.end_transfer(operation);
         assert!(changed.has_changed().unwrap());
         authority.require_no_download_custody(&targets).unwrap();
-        assert!(!authority.download_custody_holds(&claim).unwrap());
+        assert_eq!(
+            authority
+                .download_custody_holds_each(&[claim.to_vec()])
+                .unwrap(),
+            [false]
+        );
     }
 }

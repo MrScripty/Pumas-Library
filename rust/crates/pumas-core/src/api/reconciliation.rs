@@ -243,10 +243,18 @@ pub(crate) struct ReconciliationCoordinator {
     /// while it waits are covered by the pass it starts.
     after_release_pending: std::sync::atomic::AtomicBool,
     /// One pass waits for download custody that deferred models to end at a
-    /// time; deferrals while it waits join `custody_deferrals`.
+    /// time; deferrals while it waits join `custody_deferrals`. Set and
+    /// cleared under that list's lock, so a deferral either joins a waiter
+    /// that will see it or starts its own.
     after_custody_pending: std::sync::atomic::AtomicBool,
     /// For each model deferred by download custody, the targets custody held.
     custody_deferrals: StdMutex<Vec<MutationTargets>>,
+    /// Woken when a deferral joins the waiting pass, so it is checked even
+    /// if its custody ended before it joined. A wake is kept until taken.
+    custody_joined: tokio::sync::Notify,
+    /// Custody checks the waiting pass has made.
+    #[cfg(test)]
+    custody_checks: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     cleanup_observer: StdMutex<Option<CleanupObserver>>,
 }
@@ -260,6 +268,9 @@ impl ReconciliationCoordinator {
             after_release_pending: std::sync::atomic::AtomicBool::new(false),
             after_custody_pending: std::sync::atomic::AtomicBool::new(false),
             custody_deferrals: StdMutex::new(Vec::new()),
+            custody_joined: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            custody_checks: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             cleanup_observer: StdMutex::new(None),
         }
@@ -841,9 +852,9 @@ fn schedule_after_root_release(inputs: ReconciliationInputs) {
 /// their download finishes or is cancelled, a quarantine is resolved, a
 /// resolution is confirmed or rejected. Custody is recorded in the download
 /// store, so the wait wakes on each publication of that store by this
-/// process and rechecks only the deferred models' custody; nothing runs
-/// while it holds. `held` lists, per deferred model, the targets custody
-/// refused.
+/// process (and, for another process's changes, on a backed-off timer) and
+/// rechecks only the deferred models' custody; nothing runs while it holds.
+/// `held` lists, per deferred model, the targets custody refused.
 fn schedule_after_custody_change(inputs: ReconciliationInputs, held: Vec<MutationTargets>) {
     /// Clears the pending mark when the waiting pass ends, however it ends.
     struct Pending(Arc<ReconciliationCoordinator>);
@@ -871,37 +882,64 @@ fn schedule_after_custody_change(inputs: ReconciliationInputs, held: Vec<Mutatio
                 deferrals.push(targets);
             }
         }
-    }
-    // A pass already waiting rechecks every deferral on its next wake.
-    if inputs
-        .reconciliation
-        .after_custody_pending
-        .swap(true, std::sync::atomic::Ordering::SeqCst)
-    {
-        return;
+        // A pass already waiting is woken to check this deferral too: its
+        // custody may have ended before it joined. Decided under the list's
+        // lock, which the waiting pass holds while it stops waiting.
+        if inputs
+            .reconciliation
+            .after_custody_pending
+            .swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            inputs.reconciliation.custody_joined.notify_one();
+            return;
+        }
     }
     let pending = Pending(inputs.reconciliation.clone());
     let runtime_tasks = inputs.runtime_tasks.clone();
     runtime_tasks.spawn(async move {
         let pending = pending;
+        let mut rechecks = 0;
         loop {
             let deferrals = inputs.reconciliation.lock_custody_deferrals().clone();
             let held = deferrals.len();
             let still_held = inputs.model_library.custody_still_held(deferrals).await;
+            #[cfg(test)]
+            inputs
+                .reconciliation
+                .custody_checks
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             if still_held.len() < held {
                 break;
             }
-            if changed.changed().await.is_err() {
-                return;
+            // Each wake costs one read of the download store and starts
+            // nothing while custody holds. Another process ending custody
+            // sends no signal, so the wait also rechecks on a backed-off
+            // timer.
+            let recheck = DESIRED_RETRY_DELAYS[rechecks.min(DESIRED_RETRY_DELAYS.len() - 1)];
+            tokio::select! {
+                change = changed.changed() => {
+                    if change.is_err() {
+                        return;
+                    }
+                }
+                () = inputs.reconciliation.custody_joined.notified() => {}
+                () = tokio::time::sleep(recheck) => rechecks += 1,
             }
         }
         // Cleared before the follow-up is scheduled, so what that pass
         // defers waits again; it reclassifies every deferral, released or
         // not, as the whole library is dirty.
-        inputs.reconciliation.lock_custody_deferrals().clear();
-        drop(pending);
+        {
+            let mut deferrals = inputs.reconciliation.lock_custody_deferrals();
+            deferrals.clear();
+            drop(pending);
+        }
         inputs.reconciliation.lock_state().all.dirty = true;
-        schedule_dirty_followup(inputs);
+        schedule_dirty_followup(inputs.clone());
+        // As after the root's release: should the follow-up be lost behind
+        // another run, the bounded desired-state retry runs it. The
+        // follow-up's success cancels that retry.
+        schedule_desired_retry(inputs, true);
     });
 }
 
@@ -2476,7 +2514,7 @@ mod tests {
         // however long the scheduler runs. Before the fix the waiting pass
         // found the root free at once, marked the library dirty and started
         // the next full pass, forever.
-        settle_scheduler().await;
+        settle_scheduler(primary).await;
         assert_settled_waiting_for_custody(primary);
         let record = primary.model_library.load_metadata(&dir).unwrap().unwrap();
         assert_eq!(record.subtype.as_deref(), Some("stale-subtype"));
@@ -2488,7 +2526,21 @@ mod tests {
         api.primary().runtime_tasks.shutdown_owned().await.unwrap();
     }
 
-    async fn settle_scheduler() {
+    /// Waits (bounded) until the custody wait has checked custody at least
+    /// once, then lets anything that check would start get scheduled.
+    async fn settle_scheduler(primary: &PrimaryState) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while primary
+                .reconciliation
+                .custody_checks
+                .load(std::sync::atomic::Ordering::SeqCst)
+                == 0
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the custody wait checks custody");
         for _ in 0..64 {
             tokio::task::yield_now().await;
         }
@@ -2535,6 +2587,59 @@ mod tests {
         })
         .await
         .expect("the model is reclassified once its download's custody ends");
+    }
+
+    async fn custody_checks_reach(primary: &PrimaryState, count: usize) {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while primary
+                .reconciliation
+                .custody_checks
+                .load(std::sync::atomic::Ordering::SeqCst)
+                < count
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the custody wait checks again");
+    }
+
+    #[tokio::test]
+    async fn a_deferral_joining_the_custody_wait_is_checked_even_if_its_custody_already_ended() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let primary = api.primary();
+        let inputs = || ReconciliationInputs::from(primary.as_ref());
+        let authority = primary.model_library.mutation_authority().unwrap();
+        let (paused, joining) = ("llm/fixture/paused", "llm/fixture/joining");
+        let paused_dir = stale_model_fixture(&api, paused).await;
+        let joining_dir = stale_model_fixture(&api, joining).await;
+        authority.begin_transfer_into(paused, &paused_dir);
+        let joining_transfer = authority.begin_transfer_into(joining, &joining_dir);
+
+        // The wait holds for a paused download.
+        schedule_after_custody_change(inputs(), vec![vec![(paused.into(), paused_dir.clone())]]);
+        custody_checks_reach(primary, 1).await;
+        // Another model's custody ends while its pass is still running, so
+        // the wait's recheck on that change does not know of it yet.
+        authority.end_transfer(joining_transfer);
+        custody_checks_reach(primary, 2).await;
+        // When that pass defers the model, the wait checks it at once,
+        // well before its backed-off recheck, and the model is reclassified.
+        schedule_after_custody_change(inputs(), vec![vec![(joining.into(), joining_dir.clone())]]);
+        tokio::time::timeout(
+            Duration::from_secs(10),
+            wait_until_reclassified(primary, &joining_dir),
+        )
+        .await
+        .expect("a joining deferral is checked when it joins");
+        let record = primary
+            .model_library
+            .load_metadata(&paused_dir)
+            .unwrap()
+            .unwrap();
+        assert_eq!(record.subtype.as_deref(), Some("stale-subtype"));
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
     }
 
     #[tokio::test]
@@ -2603,7 +2708,7 @@ mod tests {
         )
         .await
         .unwrap());
-        settle_scheduler().await;
+        settle_scheduler(primary).await;
         assert_settled_waiting_for_custody(primary);
         let record = primary.model_library.load_metadata(&dir).unwrap().unwrap();
         assert_eq!(record.subtype.as_deref(), Some("stale-subtype"));

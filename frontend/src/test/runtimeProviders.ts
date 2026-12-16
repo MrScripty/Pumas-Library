@@ -7,8 +7,7 @@ import type {
 
 /**
  * Test double of the backend's `get_runtime_providers` answer for the built-in
- * registry, with the names, mode labels and engine images its manifests
- * declare. Production code never reads this; it asks the backend.
+ * registry. Production code never reads this; it asks the backend.
  */
 export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
   {
@@ -42,10 +41,7 @@ export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
     display_name: 'llama.cpp',
     description: 'Native GGUF runtime and OpenAI-compatible model server',
     engine_image: 'llama-cpp-icon.svg',
-    provider_mode_labels: [
-      { provider_mode: 'llama_cpp_router', label: 'Router' },
-      { provider_mode: 'llama_cpp_dedicated', label: 'Dedicated' },
-    ],
+    provider_mode_labels: [{ provider_mode: 'llama_cpp_router', label: 'Router' }, { provider_mode: 'llama_cpp_dedicated', label: 'Dedicated' }],
     app_id: 'llama-cpp',
     version_managed: true,
     provider_modes: ['llama_cpp_router', 'llama_cpp_dedicated'],

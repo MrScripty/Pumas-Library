@@ -1,14 +1,14 @@
 //! Process management handlers.
 
 #[cfg(feature = "inference-plugins")]
-use super::{get_version_manager, path_exists, require_str_param};
+use super::{get_version_manager, parse_params, path_exists};
 use super::{validate_existing_local_path, validate_external_url};
 use crate::contract::OperationStatusOutcome;
 #[cfg(feature = "inference-plugins")]
 use crate::contract::{RuntimeLaunchOutcome, RuntimeRunningOutcome, RuntimeStopOutcome};
 use crate::server::AppState;
 #[cfg(feature = "inference-plugins")]
-use serde_json::{json, Value};
+use serde_json::Value;
 #[cfg(feature = "inference-plugins")]
 use tracing::{info, warn};
 
@@ -131,28 +131,29 @@ pub async fn open_url(
 
 #[cfg(feature = "inference-plugins")]
 pub async fn open_active_install(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
-    let app_id_str = require_str_param(params, "app_id", "appId")?;
+    let command: crate::contract::RuntimeAppParams = parse_params("open_active_install", params)?;
+    let app_id_str = command.app_id;
     // Get the active version from version_manager and open its directory
-    if let Some(vm) = get_version_manager(state, &app_id_str).await {
+    let outcome = if let Some(vm) = get_version_manager(state, &app_id_str).await {
         if let Some(tag) = vm.get_active_version().await? {
             let version_dir = vm.version_path(&tag)?;
             if path_exists(&version_dir).await? {
                 match state.api.open_directory(&version_dir).await {
-                    Ok(()) => Ok(json!({"success": true})),
-                    Err(e) => Ok(json!({
-                        "success": false,
-                        "error": crate::contract::PublicError::from(&e).message
-                    })),
+                    Ok(()) => OperationStatusOutcome::success(),
+                    Err(e) => OperationStatusOutcome::failed_because(
+                        crate::contract::PublicError::from(&e).message,
+                    ),
                 }
             } else {
-                Ok(json!({"success": false, "error": "Version directory not found"}))
+                OperationStatusOutcome::failed_because("Version directory not found")
             }
         } else {
-            Ok(json!({"success": false, "error": "No active version set"}))
+            OperationStatusOutcome::failed_because("No active version set")
         }
     } else {
-        Ok(
-            json!({"success": false, "error": format!("Version manager not initialized for app: {}", app_id_str)}),
-        )
-    }
+        OperationStatusOutcome::failed_because(format!(
+            "Version manager not initialized for app: {app_id_str}"
+        ))
+    };
+    Ok(serde_json::to_value(outcome)?)
 }

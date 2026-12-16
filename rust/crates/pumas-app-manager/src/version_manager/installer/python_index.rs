@@ -9,9 +9,9 @@
 //! Only what that resolution uses is implemented. Anything outside it is
 //! refused with a reason rather than approximated.
 
+use pumas_library::sha256::Sha256Digest;
 use pumas_library::{PumasError, Result};
 use regex::Regex;
-use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
@@ -1247,7 +1247,7 @@ impl PackageIndex {
         }
         let body = Self::read_body(&url, response, MAX_METADATA_BYTES).await?;
         if let Some(expected) = digest {
-            let actual = format!("{:x}", Sha256::digest(&body));
+            let actual = Sha256Digest::of(&body).to_string();
             if &actual != expected {
                 return Err(refused(format!(
                     "Core metadata of {} has SHA-256 {actual}, not the {expected} its index \

@@ -64,6 +64,20 @@ describe('root-scoped display-only library snapshot', () => {
     }
   });
 
+  it('keeps a partial download\'s bytes on disk and rejects an unsafe count', () => {
+    const partial = { id: 'one', name: 'One', category: 'llm', isPartialDownload: true, downloadedBytes: 4096 };
+    writeModelLibrarySnapshot([{ category: 'llm', models: [partial] }], scope, writtenAt);
+    expect(readModelLibrarySnapshot(scope)?.modelGroups[0]?.models[0]).toEqual({ ...partial, provenance: 'cached' });
+
+    for (const downloadedBytes of [-1, 1.5, 2 ** 53]) {
+      localStorage.setItem(MODEL_LIBRARY_SNAPSHOT_KEY, JSON.stringify({
+        libraryScopeId: scope, writtenAt: writtenAt.toISOString(), revision: 1,
+        modelGroups: [{ category: 'llm', models: [{ ...partial, downloadedBytes }] }],
+      }));
+      expect(readModelLibrarySnapshot(scope)).toBeNull();
+    }
+  });
+
   it('rejects a snapshot containing an unknown capability field', () => {
     writeModelLibrarySnapshot([{ category: 'llm', models: [{ id: 'one', name: 'One', category: 'llm' }] }], scope);
     const value = { libraryScopeId: scope, writtenAt: writtenAt.toISOString(), revision: 1, modelGroups: [{

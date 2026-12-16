@@ -142,8 +142,17 @@ test('runtime provider discovery sends no parameters and rejects malformed descr
     supports_managed_profiles: true, supports_external_profiles: false,
     artifact_formats: ['onnx'], serving_tasks: ['embedding', 'reranking'], launch_on_serve_modes: [],
     request_controls: [{ provider_mode: 'onnx_serve', controls: [] }],
+    preset_parallel_requests: [],
   };
-  const valid = { success: true, providers: [onnx] };
+  const llama = {
+    ...onnx, provider: 'llama_cpp', app_id: 'llama-cpp', provider_modes: ['llama_cpp_router'],
+    artifact_formats: ['gguf'], request_controls: [{ provider_mode: 'llama_cpp_router', controls: ['context_size'] }],
+    preset_parallel_requests: [{
+      provider_mode: 'llama_cpp_router', scope: 'preset', default_slots: 4, maximum: null,
+      description: 'Requests the router serves at once for each model.',
+    }],
+  };
+  const valid = { success: true, providers: [onnx, llama] };
   harness.respondWith(valid);
   assert.deepEqual(toPlainValue(await harness.api.get_runtime_providers()), valid);
   assert.equal(harness.invocations.at(-1)?.[1], 'get_runtime_providers');
@@ -152,10 +161,30 @@ test('runtime provider discovery sends no parameters and rejects malformed descr
     { ...valid, providers: [{ ...onnx, device_modes: ['quantum'] }] },
     { ...valid, providers: [{ ...onnx, artifact_formats: ['pickle'] }] },
     { ...valid, providers: [{ ...onnx, request_controls: [{ provider_mode: 'onnx_serve', controls: ['warp'] }] }] },
+    { ...valid, providers: [{ ...llama, preset_parallel_requests: [{ ...llama.preset_parallel_requests[0], scope: 'always' }] }] },
     { ...valid, success: false },
   ]) {
     harness.respondWith(invalid);
     await assert.rejects(harness.api.get_runtime_providers(), {
+      name: 'DesktopContractError', status: 'invalid',
+    });
+  }
+});
+
+test('runtime installs decode the backend list and reject malformed ones', async () => {
+  const harness = loadCompiledPreload();
+  const valid = { success: true, installs: [{ app_id: 'torch', tag: '2.11.0', progress: null }] };
+  harness.respondWith(valid);
+  assert.deepEqual(toPlainValue(await harness.api.list_runtime_installs()), valid);
+  assert.equal(harness.invocations.at(-1)?.[1], 'list_runtime_installs');
+  for (const invalid of [
+    { ...valid, installs: [{ app_id: 'torch', progress: null }] },
+    { ...valid, installs: [{ app_id: 7, tag: '2.11.0', progress: null }] },
+    { ...valid, installs: 'none' },
+    { ...valid, success: false },
+  ]) {
+    harness.respondWith(invalid);
+    await assert.rejects(harness.api.list_runtime_installs(), {
       name: 'DesktopContractError', status: 'invalid',
     });
   }
@@ -171,7 +200,12 @@ test('model run options send the model id and reject malformed verdicts', async 
       memory: { ram_free_bytes: 4096, ram_total_bytes: 8192, vram_free_bytes: null, vram_total_bytes: null },
       providers: [{
         provider: 'llama_cpp', runnable: true, refusal: null,
-        placements: [{ device_mode: 'cpu', vram_bytes: 0, ram_bytes: 1024, fit: 'fits' }],
+        placements: [{ device_mode: 'cpu', vram_bytes: 0, ram_bytes: 1536, context_bytes: 512, fit: 'fits' }],
+        parallel_requests: {
+          scope: 'per_run', slots: 2, source: 'request', default_slots: 4, maximum: null,
+          context_sharing: 'per_request', context_per_request: 4096, kv_cache_tokens: 8192,
+          description: 'llama.cpp serves 2 at once.',
+        },
       }],
     },
   };
@@ -179,6 +213,14 @@ test('model run options send the model id and reject malformed verdicts', async 
   assert.deepEqual(toPlainValue(await harness.api.get_model_run_options('llm/qwen')), valid);
   assert.equal(harness.invocations.at(-1)?.[1], 'get_model_run_options');
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { model_id: 'llm/qwen' });
+  // A draft run travels with the model id.
+  const draft = { profile_id: 'llama-gpu', device_mode: 'gpu', context_size: 4096, parallel_requests: 2 };
+  harness.respondWith(valid);
+  await harness.api.get_model_run_options('llm/qwen', draft);
+  assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { ...draft, model_id: 'llm/qwen' });
+  await assert.rejects(async () => harness.api.get_model_run_options('llm/qwen', { parallel_requests: 'two' }), {
+    name: 'DesktopContractError', status: 'invalid',
+  });
   harness.respondWith({ ...valid, options: { ...valid.options, providers: [{ ...valid.options.providers[0], runnable: 'yes' }] } });
   await assert.rejects(harness.api.get_model_run_options('llm/qwen'), {
     name: 'DesktopContractError', status: 'invalid',
@@ -266,156 +308,6 @@ test('installation start validates exact requests and discriminated outcomes wit
     await assert.rejects(harness.api.install_version('v1', 'ollama'), { name: 'DesktopContractError' });
   }
   assert.equal(harness.invocations.filter(invocation => invocation[1] === 'install_version').length, 14);
-});
-
-test('dependency checking validates the required request and outcome without retry', async () => {
-  const harness = loadCompiledPreload();
-  for (const [tag, appId] of [[null, 'ollama'], ['v1', undefined], ['v1', null],
-    [42, 'ollama'], ['v1', 42]]) {
-    const before = harness.invocations.length;
-    assert.throws(
-      () => harness.api.check_version_dependencies(tag, appId),
-      { name: 'DesktopContractError' }
-    );
-    assert.equal(harness.invocations.length, before);
-  }
-
-  const valid = {
-    success: true,
-    dependencies: {
-      installed: [' torch λ '],
-      missing: ['numpy>=1'],
-      requirementsFile: ' requirements.txt ',
-    },
-  };
-  harness.respondWith(valid);
-  assert.deepEqual(
-    toPlainValue(await harness.api.check_version_dependencies(' vλ.1 ', 'ollama')),
-    valid
-  );
-  assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), {
-    tag: ' vλ.1 ', app_id: 'ollama',
-  });
-
-  for (const response of [null, true, false, {}, { success: true },
-    { success: true, dependencies: null },
-    { success: true, dependencies: { installed: [], missing: [] } },
-    { success: true, dependencies: { installed: [42], missing: [], requirementsFile: null } },
-    { success: true, dependencies: { installed: [], missing: ['numpy'], requirementsFile: 42 } },
-    { success: false, error: 'dependency check failed' },
-    { success: true, dependencies: valid.dependencies, extra: true }]) {
-    harness.respondWith(response);
-    await assert.rejects(
-      harness.api.check_version_dependencies('v1', 'ollama'),
-      { name: 'DesktopContractError' }
-    );
-  }
-
-  harness.respondWith(() => {
-    throw new Error('dependency transport unavailable');
-  });
-  await assert.rejects(
-    harness.api.check_version_dependencies('v1', 'ollama'),
-    /dependency transport unavailable/
-  );
-  assert.equal(
-    harness.invocations.filter(invocation => invocation[1] === 'check_version_dependencies').length,
-    13
-  );
-});
-
-test('release dependency listing validates the required request and outcome without retry', async () => {
-  const harness = loadCompiledPreload();
-  for (const [tag, appId] of [[null, 'ollama'], ['v1', undefined], ['v1', null],
-    [42, 'ollama'], ['v1', 42]]) {
-    const before = harness.invocations.length;
-    assert.throws(
-      () => harness.api.get_release_dependencies(tag, appId),
-      { name: 'DesktopContractError' }
-    );
-    assert.equal(harness.invocations.length, before);
-  }
-
-  const valid = { success: true, dependencies: [' torch λ ', 'numpy', 'numpy', ''] };
-  harness.respondWith(valid);
-  assert.deepEqual(
-    toPlainValue(await harness.api.get_release_dependencies(' vλ.1 ', 'ollama')),
-    valid
-  );
-  assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), {
-    tag: ' vλ.1 ', app_id: 'ollama',
-  });
-
-  for (const response of [null, true, false, {}, { success: true },
-    { success: true, dependencies: null }, { success: true, dependencies: {} },
-    { success: true, dependencies: [42] },
-    { success: false, error: 'dependency listing failed' },
-    { success: true, dependencies: valid.dependencies, extra: true }]) {
-    harness.respondWith(response);
-    await assert.rejects(
-      harness.api.get_release_dependencies('v1', 'ollama'),
-      { name: 'DesktopContractError' }
-    );
-  }
-
-  harness.respondWith(() => {
-    throw new Error('dependency transport unavailable');
-  });
-  await assert.rejects(
-    harness.api.get_release_dependencies('v1', 'ollama'),
-    /dependency transport unavailable/
-  );
-  assert.equal(
-    harness.invocations.filter(invocation => invocation[1] === 'get_release_dependencies').length,
-    12
-  );
-});
-
-test('dependency installation validates the required request and exact confirmation without retry', async () => {
-  const harness = loadCompiledPreload();
-  for (const [tag, appId] of [[null, 'ollama'], ['v1', undefined], ['v1', null],
-    [42, 'ollama'], ['v1', 42]]) {
-    const before = harness.invocations.length;
-    assert.throws(
-      () => harness.api.install_version_dependencies(tag, appId),
-      { name: 'DesktopContractError' }
-    );
-    assert.equal(harness.invocations.length, before);
-  }
-
-  for (const success of [true, false]) {
-    const valid = { success };
-    harness.respondWith(valid);
-    assert.deepEqual(
-      toPlainValue(await harness.api.install_version_dependencies(' vλ.1 ', 'ollama')),
-      valid
-    );
-    assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), {
-      tag: ' vλ.1 ', app_id: 'ollama',
-    });
-  }
-
-  for (const response of [null, true, false, {}, { success: null },
-    { success: 'true' }, { success: 1 }, { success: true, error: 'invented' },
-    { success: false, result: false }]) {
-    harness.respondWith(response);
-    await assert.rejects(
-      harness.api.install_version_dependencies('v1', 'ollama'),
-      { name: 'DesktopContractError' }
-    );
-  }
-
-  harness.respondWith(() => {
-    throw new Error('dependency installation transport unavailable');
-  });
-  await assert.rejects(
-    harness.api.install_version_dependencies('v1', 'ollama'),
-    /dependency installation transport unavailable/
-  );
-  assert.equal(
-    harness.invocations.filter(invocation => invocation[1] === 'install_version_dependencies').length,
-    12
-  );
 });
 
 test('default selection validates nullable requests and exact confirmations without retry', async () => {
@@ -508,82 +400,6 @@ test('direct and composed runtime stops decode exact outcomes without retry', as
     assert.equal(harness.invocations.filter(invocation => invocation[1] === method).length, 10);
   }
 
-  for (const [appId, method, success] of [
-    ['ollama', 'stop_ollama', true], ['torch', 'stop_torch', false],
-  ]) {
-    harness.respondWith({ success });
-    assert.deepEqual(toPlainValue(await harness.api.stop_app(appId)), { success });
-    assert.equal(harness.invocations.at(-1)?.[1], method);
-    let before = harness.invocations.filter(invocation => invocation[1] === method).length;
-    harness.respondWith({ success: 'true' });
-    await assert.rejects(harness.api.stop_app(appId), { name: 'DesktopContractError' });
-    assert.equal(harness.invocations.filter(invocation => invocation[1] === method).length, before + 1);
-    before += 1;
-    harness.respondWith(() => { throw new Error(`stop ${appId} transport unavailable`); });
-    await assert.rejects(harness.api.stop_app(appId), new RegExp(`stop ${appId} transport unavailable`));
-    assert.equal(harness.invocations.filter(invocation => invocation[1] === method).length, before + 1);
-  }
-  const beforeUnsupported = harness.invocations.length;
-  assert.deepEqual(toPlainValue(await harness.api.stop_app('unsupported')), {
-    success: false, error: 'Unsupported app stop target: unsupported',
-  });
-  assert.equal(harness.invocations.length, beforeUnsupported);
-});
-
-test('composed launch validates switching before launching and never retries selection', async () => {
-  const harness = loadCompiledPreload();
-  for (const response of [{ success: false }, { success: true, error: 'invented' }]) {
-    harness.respondWith(response);
-    if (response.success && 'error' in response) {
-      await assert.rejects(harness.api.launch_app('ollama', 'v1.2.3'), { name: 'DesktopContractError' });
-    } else {
-      assert.deepEqual(toPlainValue(await harness.api.launch_app('ollama', 'v1.2.3')), {
-        success: false, error: 'Failed to switch ollama to v1.2.3',
-      });
-    }
-  }
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'switch_version').length, 2);
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'launch_ollama').length, 0);
-
-  for (const [args, expected] of [
-    [[undefined, 'v1'], { success: false, error: 'An inference plugin app id is required' }],
-    [['', 'v1'], { success: false, error: 'An inference plugin app id is required' }],
-  ]) {
-    assert.deepEqual(toPlainValue(await harness.api.launch_app(...args)), expected);
-  }
-  assert.deepEqual(
-    toPlainValue(await harness.api.launch_version('v1', ['--unsupported'], 'ollama')),
-    { success: false, error: 'Extra launch arguments are not supported by the desktop RPC bridge' }
-  );
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'switch_version').length, 2);
-
-  const beforeInvalid = harness.invocations.length;
-  await assert.rejects(harness.api.launch_app('ollama', null), { name: 'DesktopContractError' });
-  assert.equal(harness.invocations.length, beforeInvalid);
-
-  harness.respondWith({ success: true });
-  assert.deepEqual(toPlainValue(await harness.api.launch_app('unsupported', 'v1')), {
-    success: false, error: 'Unsupported app launch target: unsupported',
-  });
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'switch_version').length, 3);
-
-  harness.respondWith((_, method) => method === 'switch_version'
-    ? { success: true }
-    : { success: false, error: 'launch failed', ready: false });
-  assert.deepEqual(toPlainValue(await harness.api.launch_version('v1.2.3', undefined, 'ollama')), {
-    success: false, error: 'launch failed', ready: false,
-  });
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'switch_version').length, 4);
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'launch_ollama').length, 1);
-
-  harness.respondWith((_, method) => method === 'switch_version'
-    ? { success: true }
-    : { success: true, log_path: 'launch.log', ready: false });
-  assert.deepEqual(toPlainValue(await harness.api.launch_app('ollama', 'v2')), {
-    success: true, log_path: 'launch.log', ready: false,
-  });
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'switch_version').length, 5);
-  assert.equal(harness.invocations.filter(invocation => invocation[1] === 'launch_ollama').length, 2);
 });
 
 test('runtime removal rejects malformed confirmation without retry', async () => {
@@ -679,25 +495,6 @@ test('version info rejects invented metadata and preserves exact producer facts'
   }
   harness.respondWith(valid);
   assert.deepEqual(toPlainValue(await harness.api.get_version_info(' vλ.1 ', 'ollama')), valid);
-});
-
-test('installation validation rejects false envelopes and unsafe result facts', async () => {
-  const harness = loadCompiledPreload();
-  const valid = {
-    removed_tags: [' vλ.1 ', 'v2', 'v2'],
-    orphaned_dirs: ['/tmp/runtime λ/orphan', 'relative/orphan'],
-    valid_count: Number.MAX_SAFE_INTEGER,
-  };
-  for (const response of [null, [], {}, { success: true, result: valid },
-    { ...valid, removed_tags: ['ok', 42] }, { ...valid, orphaned_dirs: null },
-    { ...valid, orphaned_dirs: ['/ok', {}] }, { ...valid, valid_count: -1 },
-    { ...valid, valid_count: 0.5 }, { ...valid, valid_count: Number.MAX_SAFE_INTEGER + 1 },
-    { ...valid, extra: true }]) {
-    harness.respondWith(response);
-    await assert.rejects(harness.api.validate_installations('ollama'), { name: 'DesktopContractError' });
-  }
-  harness.respondWith(valid);
-  assert.deepEqual(toPlainValue(await harness.api.validate_installations('ollama')), valid);
 });
 
 test('selected versions reject malformed values and preserve empty-string absence', async () => {
@@ -943,6 +740,7 @@ function loadCompiledPreload() {
   runInNewContext(COMPILED_PRELOAD_SOURCE, {
     exports: module.exports,
     module,
+    crypto: globalThis.crypto,
     require: (specifier) => {
       requiredModules.push(specifier);
       assert.equal(specifier, 'electron');
@@ -969,6 +767,46 @@ function loadCompiledPreload() {
 function toPlainValue(value) {
   return JSON.parse(JSON.stringify(value));
 }
+
+test('a backend refusal reaches the renderer as its own reason, without the IPC wrapper', async () => {
+  const harness = loadCompiledPreload();
+  const reason = 'Could not resume FLUX.3: a library scan is still using the model library. Try again when it finishes.';
+  // What Electron's ipcRenderer.invoke rejects with when main's handler throws.
+  const wrapped = new Error(`Error invoking remote method 'api:call': Error: ${reason}`);
+  harness.respondWith(() => { throw wrapped; });
+  await assert.rejects(harness.api.resume_model_download('download-1'),
+    (error) => error.message === reason && error.cause === wrapped);
+  assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', 'resume_model_download', { download_id: 'download-1' }]);
+
+  // Other channels and error classes unwrap the same way.
+  harness.respondWith(() => { throw new Error("Error invoking remote method 'theme:get': TypeError: The theme store is unreadable."); });
+  await assert.rejects(harness.api.getTheme(), (error) => error.message === 'The theme store is unreadable.');
+
+  harness.respondWith(() => { throw new Error("Error invoking remote method 'api:call': HTTP2Error: The stream was reset."); });
+  await assert.rejects(harness.api.resume_model_download('download-1'), (error) => error.message === 'The stream was reset.');
+
+  // A reason that itself starts with an error name keeps it: only one class is removed.
+  harness.respondWith(() => { throw new Error("Error invoking remote method 'api:call': Error: ValueError: bad input"); });
+  await assert.rejects(harness.api.resume_model_download('download-1'), (error) => error.message === 'ValueError: bad input');
+
+  // A rejection that is not an error object is passed on unchanged.
+  harness.respondWith(() => { throw 'refused'; });
+  await assert.rejects(harness.api.resume_model_download('download-1'), (error) => error === 'refused');
+
+  // A rejection Electron did not wrap is passed on unchanged.
+  const unwrapped = new Error('Python bridge not initialized');
+  harness.respondWith(() => { throw unwrapped; });
+  await assert.rejects(harness.api.resume_model_download('download-1'), (error) => error === unwrapped);
+
+  // A wrapper with no reason keeps the original error rather than an empty one.
+  harness.respondWith(() => { throw new Error("Error invoking remote method 'api:call': Error: "); });
+  await assert.rejects(harness.api.resume_model_download('download-1'),
+    (error) => error.message === "Error invoking remote method 'api:call': Error: ");
+
+  // A reply that fails its contract is still a contract error, not a backend reason.
+  harness.respondWith({ success: false });
+  await assert.rejects(harness.api.resume_model_download('download-1'), { name: 'DesktopContractError' });
+});
 
 test('notes updates reject malformed values before IPC and preserve supported clears', async () => {
   const harness = loadCompiledPreload();
@@ -1030,7 +868,7 @@ test('library metadata preserves omission and rejects invalid nested payloads in
 
 test('inference settings are decoded before the bundled preload exposes them', async () => {
   const harness = loadCompiledPreload();
-  const valid = { success: true, model_id: 'model-1', inference_settings: [{
+  const valid = { success: true, model_id: 'model-1', applied_by_pumas: false, inference_settings: [{
     key: 'context', label: 'Context', param_type: 'Integer', default: 4096,
     description: null, constraints: { min: null, max: null, allowed_values: null },
   }] };
@@ -1540,15 +1378,6 @@ test('preload decodes pull snapshots with the declarations their push streams us
     circuit_breaker_rejections: 0, retries: 1, success_rate: 0.66, circuit_states: { 'huggingface.co': 'closed' },
     is_offline: false,
   };
-  const library = { success: true, indexing: false, deep_scan_in_progress: false, model_count: 4 };
-  for (const [method, value] of [['get_network_status', network], ['get_library_status', library]]) {
-    harness.respondWith(value);
-    assert.deepEqual(toPlainValue(await harness.api[method]()), value);
-    assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', method, {}]);
-    harness.respondWith({ ...value, extra: 'synthetic-pull-secret' });
-    await assert.rejects(harness.api[method](), (error) =>
-      error.name === 'DesktopContractError' && !error.message.includes('synthetic-pull-secret'));
-  }
   for (const invalid of [null, {}, { ...network }]) {
     harness.respondWith(invalid);
     await assert.rejects(harness.api.get_status_telemetry_snapshot(), { name: 'DesktopContractError' });
@@ -1561,20 +1390,19 @@ test('preload decodes credential, import and delete requests before IPC', async 
   harness.respondWith({ success: true });
   await harness.api.set_hf_token('hf_synthetic');
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', 'set_hf_token', { token: 'hf_synthetic' }]);
-  await harness.api.import_model('/m/a.gguf', 'llama', 'A');
-  assert.deepEqual(toPlainValue(harness.invocations.at(-1)),
-    ['api:call', 'import_model', { local_path: '/m/a.gguf', family: 'llama', official_name: 'A' }]);
+  await harness.api.set_github_token('ghp_synthetic');
+  assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', 'set_github_token', { token: 'ghp_synthetic' }]);
+  harness.respondWith({ success: true, imported: 0, failed: 0, results: [] });
   await harness.api.import_batch([{ path: '/m/a.gguf', family: 'llama', official_name: 'A', repo_id: undefined }]);
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)),
     ['api:call', 'import_batch', { imports: [{ path: '/m/a.gguf', family: 'llama', official_name: 'A' }] }]);
+  harness.respondWith({ success: true });
   await harness.api.delete_model_with_cascade('llm/a');
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', 'delete_model_with_cascade', { model_id: 'llm/a' }]);
-  const config = { api_port: 8400, host: '127.0.0.1', max_loaded_models: 4, lan_access: false };
-  await harness.api.torch_configure(config);
-  assert.deepEqual(toPlainValue(harness.invocations.at(-1)), ['api:call', 'torch_configure', { config }]);
 
   const before = harness.invocations.length;
   assert.throws(() => harness.api.set_hf_token(42), { name: 'DesktopContractError' });
+  assert.throws(() => harness.api.set_github_token(42), { name: 'DesktopContractError' });
   assert.throws(() => harness.api.import_batch([{ path: '/m/a.gguf' }]), { name: 'DesktopContractError' });
   assert.throws(() => harness.api.delete_model_with_cascade(['llm/a']), { name: 'DesktopContractError' });
   assert.equal(harness.invocations.length, before, 'invalid requests never reach IPC');
@@ -1688,7 +1516,7 @@ test('main composes one selection owner and requests relaunch before delayed qui
 test('main delegates first visibility to one current-document presentation owner', () => {
   assert.match(
     MAIN_SOURCE,
-    /const WINDOW_PRESENTATION_DEADLINE_MS = 30_000;[\s\S]*?const WINDOW_PRESENTATION_FALLBACK_GRACE_MS = 2_000;/
+    /const WINDOW_PRESENTATION_DEADLINE_MS =\s*BACKEND_READINESS_TIMEOUT_MS \+ PRESENTATION_COMMIT_GRACE_MS;[\s\S]*?const WINDOW_PRESENTATION_FALLBACK_GRACE_MS = 2_000;/
   );
   assert.match(
     MAIN_SOURCE,
@@ -1864,35 +1692,61 @@ test('update streams deliver decoded payloads and report undeliverable ones', ()
   assert.match(libraryErrors[0], /^Desktop contract invalid for model-library update: /);
 });
 
-test('every update stream reports transport loss and subscription failure to onError', async () => {
+test('every update stream reports transport loss and refused subscribe or unsubscribe to onError', async () => {
   const streams = [
-    ['model-library', 'onModelLibraryUpdate', false],
-    ['model-download', 'onModelDownloadUpdate', true],
-    ['runtime-profile', 'onRuntimeProfileUpdate', true],
-    ['serving-status', 'onServingStatusUpdate', true],
-    ['status-telemetry', 'onStatusTelemetryUpdate', true],
+    ['model-library', 'onModelLibraryUpdate'],
+    ['model-download', 'onModelDownloadUpdate'],
+    ['runtime-profile', 'onRuntimeProfileUpdate'],
+    ['serving-status', 'onServingStatusUpdate'],
+    ['status-telemetry', 'onStatusTelemetryUpdate'],
   ];
-  for (const [stream, subscribe, refcounted] of streams) {
+  for (const [stream, subscribe] of streams) {
     const harness = loadCompiledPreload();
-    harness.respondWith(() => Promise.reject(new Error(`${stream} subscribe refused`)));
+    harness.respondWith((channel) => Promise.reject(new Error(`${channel} refused`)));
     const errors = [];
     const unsubscribe = harness.api[subscribe](() => assert.fail('no payload was sent'), (message) => errors.push(message));
     await new Promise((resolve) => setImmediate(resolve));
     harness.emit(`${stream}:error`, { message: `${stream} stream ended` });
     harness.emit(`${stream}:error`, { message: 'x', extra: true });
-    const expected = [
-      ...(refcounted ? [`${stream} subscribe refused`] : []),
-      `${stream} stream ended`,
-    ];
-    assert.deepEqual(errors.slice(0, expected.length), expected, `${stream} errors reach onError`);
+    assert.deepEqual(errors.slice(0, 2), [`${stream}:subscribe refused`, `${stream} stream ended`],
+      `${stream} errors reach onError`);
     assert.match(errors.at(-1), new RegExp(`^Desktop contract invalid for ${stream} error update: `));
-    assert.deepEqual(
-      harness.invocations.map(([channel]) => channel),
-      refcounted ? [`${stream}:subscribe`] : [],
-    );
+    assert.deepEqual(harness.invocations.map(([channel]) => channel), [`${stream}:subscribe`],
+      `${stream} is counted by main like every other stream`);
     unsubscribe();
     harness.emit(`${stream}:error`, { message: 'after unsubscribe' });
     assert.ok(!errors.includes('after unsubscribe'), `${stream} error listener is removed`);
     await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(harness.invocations.map(([channel]) => channel), [`${stream}:subscribe`, `${stream}:unsubscribe`]);
+    assert.equal(errors.at(-1), `${stream}:unsubscribe refused`, `a refused ${stream} unsubscribe is not swallowed`);
   }
+});
+
+test('every update-stream subscribe and unsubscribe carries the page identity of its document', async () => {
+  const pageOf = (harness) => {
+    const pages = new Set(harness.invocations.map(([, page]) => page));
+    assert.equal(pages.size, 1, 'one document sends one page identity');
+    const [page] = pages;
+    assert.match(page, /^[0-9a-f]{32}$/);
+    return page;
+  };
+  const first = loadCompiledPreload();
+  first.respondWith(undefined);
+  const unsubscribers = [
+    first.api.onModelLibraryUpdate(() => {}, () => {}),
+    first.api.onModelDownloadUpdate(() => {}, () => {}),
+    first.api.onRuntimeProfileUpdate(() => {}, () => {}),
+    first.api.onServingStatusUpdate(() => {}, () => {}),
+    first.api.onStatusTelemetryUpdate(() => {}, () => {}),
+  ];
+  for (const unsubscribe of unsubscribers) unsubscribe();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(first.invocations.length, 10);
+  const firstPage = pageOf(first);
+
+  // A reload evaluates preload again: the new document has its own identity.
+  const reloaded = loadCompiledPreload();
+  reloaded.respondWith(undefined);
+  reloaded.api.onModelLibraryUpdate(() => {}, () => {});
+  assert.notEqual(pageOf(reloaded), firstPage);
 });

@@ -6,6 +6,7 @@ import type {
   RuntimeProviderInfo,
   RuntimeProviderMode,
 } from '../../../types/api-runtime-profiles';
+import { presetParallelRequests } from './RuntimeProfileSettingsDraft';
 import {
   deviceModeLabel,
   modeLabel,
@@ -157,6 +158,9 @@ export function RuntimeProfileSettingsFields({
       <EndpointFields draft={draft} isManagedProfile={isManagedProfile} onUpdateDraft={onUpdateDraft} />
       {showsDeviceId && <DeviceIdField draft={draft} onUpdateDraft={onUpdateDraft} />}
       {showsGpuLayers && <GpuLayersField draft={draft} onUpdateDraft={onUpdateDraft} />}
+      {showsGpuLayers && <CpuMoeLayersField draft={draft} onUpdateDraft={onUpdateDraft} />}
+      {showsGpuLayers && <FitSettingsFields draft={draft} onUpdateDraft={onUpdateDraft} />}
+      <ParallelRequestsField draft={draft} onUpdateDraft={onUpdateDraft} providerInfo={providerInfo} />
       <label className="flex items-center gap-2 text-xs text-[hsl(var(--launcher-text-muted))]">
         <input
           type="checkbox"
@@ -275,6 +279,96 @@ function DeviceIdField({ draft, onUpdateDraft }: DraftFieldProps) {
         onChange={(event) => onUpdateDraft('device_id', event.target.value)}
         className="w-full px-2 py-1.5 rounded bg-[hsl(var(--launcher-bg-secondary))] border border-[hsl(var(--launcher-border)/0.3)] text-[hsl(var(--launcher-text-primary))]"
       />
+    </label>
+  );
+}
+
+function CpuMoeLayersField({ draft, onUpdateDraft }: DraftFieldProps) {
+  return (
+    <label className="space-y-1 text-xs text-[hsl(var(--launcher-text-muted))]">
+      <span>MoE Expert Layers in System Memory</span>
+      <input
+        type="number"
+        min={0}
+        value={draft.cpu_moe_layers}
+        onChange={(event) => onUpdateDraft('cpu_moe_layers', event.target.value)}
+        className="w-full px-2 py-1.5 rounded bg-[hsl(var(--launcher-bg-secondary))] border border-[hsl(var(--launcher-border)/0.3)] text-[hsl(var(--launcher-text-primary))]"
+      />
+      <span className="block text-[hsl(var(--launcher-text-muted)/0.75)]">
+        Empty: Pumas chooses at launch from free GPU memory.
+      </span>
+    </label>
+  );
+}
+
+const FIT_FIELDS = [
+  {
+    key: 'fit_target_mib',
+    label: 'GPU Memory Margin (MiB)',
+    min: 0,
+    help: "Kept free on the GPU (llama.cpp --fit-target). Empty: the llama.cpp build's default.",
+  },
+  {
+    key: 'fit_min_context',
+    label: 'Minimum Fitted Context',
+    min: 1,
+    help: "Context reserved when none is requested (llama.cpp --fit-ctx). Empty or 0: the llama.cpp build's default.",
+  },
+  {
+    key: 'ubatch_size',
+    label: 'Physical Batch',
+    min: 1,
+    help: "Batch llama.cpp reserves compute buffers for (--ubatch-size). Empty or 0: the llama.cpp build's default.",
+  },
+] as const;
+
+function FitSettingsFields({ draft, onUpdateDraft }: DraftFieldProps) {
+  return (
+    <>
+      <p className="col-span-full text-xs text-[hsl(var(--launcher-text-muted)/0.75)]">
+        These apply only when Pumas places the experts of a mixture-of-experts model: one visible GPU,
+        GPU Layers empty or -1, and no tensor split. A value already in the launch arguments wins.
+      </p>
+      {FIT_FIELDS.map((field) => (
+        <label key={field.key} className="space-y-1 text-xs text-[hsl(var(--launcher-text-muted))]">
+          <span>{field.label}</span>
+          <input
+            type="number"
+            min={field.min}
+            value={draft[field.key]}
+            onChange={(event) => onUpdateDraft(field.key, event.target.value)}
+            className="w-full px-2 py-1.5 rounded bg-[hsl(var(--launcher-bg-secondary))] border border-[hsl(var(--launcher-border)/0.3)] text-[hsl(var(--launcher-text-primary))]"
+          />
+          <span className="block text-[hsl(var(--launcher-text-muted)/0.75)]">{field.help}</span>
+        </label>
+      ))}
+    </>
+  );
+}
+
+/** Shown only where the backend offers the setting, with its own description. */
+function ParallelRequestsField({
+  draft,
+  onUpdateDraft,
+  providerInfo,
+}: DraftFieldProps & { providerInfo: RuntimeProviderInfo }) {
+  const offer = presetParallelRequests(draft, providerInfo);
+  if (!offer) {
+    return null;
+  }
+  return (
+    <label className="space-y-1 text-xs text-[hsl(var(--launcher-text-muted))]">
+      <span>Requests at Once</span>
+      <input
+        type="number"
+        min={1}
+        max={offer.maximum ?? undefined}
+        placeholder={offer.default_slots != null ? String(offer.default_slots) : 'Pumas chooses'}
+        value={draft.parallel_requests}
+        onChange={(event) => onUpdateDraft('parallel_requests', event.target.value)}
+        className="w-full px-2 py-1.5 rounded bg-[hsl(var(--launcher-bg-secondary))] border border-[hsl(var(--launcher-border)/0.3)] text-[hsl(var(--launcher-text-primary))]"
+      />
+      <span className="block text-[hsl(var(--launcher-text-muted)/0.75)]">{offer.description}</span>
     </label>
   );
 }

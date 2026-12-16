@@ -33,6 +33,9 @@ export function buildDownloadingModels(
         downloadSelectedArtifactId: status.selectedArtifactId,
         downloadArtifactId: status.artifactId,
         downloadTotalBytes: status.totalBytes,
+        downloadedBytes: status.downloadedBytes,
+        downloadSpeed: status.speed,
+        downloadNotices: status.notices,
       };
     });
 }
@@ -78,6 +81,9 @@ export function mergeLocalModelGroups(
         downloadSelectedArtifactId: activity.downloadSelectedArtifactId,
         downloadArtifactId: activity.downloadArtifactId,
         downloadTotalBytes: activity.downloadTotalBytes,
+        downloadedBytes: activity.downloadedBytes,
+        downloadSpeed: activity.downloadSpeed,
+        downloadNotices: activity.downloadNotices,
       };
     })])
   );

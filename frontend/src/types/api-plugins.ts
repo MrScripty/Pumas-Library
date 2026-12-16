@@ -1,3 +1,4 @@
+import type { PluginConfig, PluginsOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
 
 // ============================================================================
@@ -7,41 +8,13 @@ import type { BaseResponse } from './api-common';
 /**
  * Plugin configuration from backend
  */
-export interface PluginConfigResponse {
-  id: string;
-  displayName: string;
-  description: string;
-  icon?: string;
-  githubRepo?: string;
-  installationType: 'binary' | 'in-process' | 'python-venv' | 'docker';
-  capabilities: {
-    hasVersionManagement: boolean;
-    supportsShortcuts: boolean;
-    hasDependencies: boolean;
-    hasConnectionUrl: boolean;
-    hasModelLibrary: boolean;
-    hasStats: boolean;
-  };
-  connection?: {
-    defaultPort: number;
-    protocol: string;
-    healthEndpoint?: string;
-  };
-  modelCompatibility?: {
-    supportedFormats: string[];
-    importCommand?: string;
-  };
-  panelLayout: Array<{
-    type: string;
-    config?: Record<string, unknown>;
-  }>;
-  sidebarPriority: number;
-  enabledByDefault: boolean;
-}
+/**
+ * Plugin configuration from backend
+ */
+export type PluginConfigResponse = PluginConfig;
 
-export interface GetPluginsResponse extends BaseResponse {
-  plugins: PluginConfigResponse[];
-}
+// Declared by the backend (`get_plugins`) and generated.
+export type GetPluginsResponse = PluginsOutcome;
 
 export interface GetPluginResponse extends BaseResponse {
   plugin?: PluginConfigResponse;

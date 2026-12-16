@@ -10,30 +10,34 @@ const ollamaPatchReleases: VersionRelease[] = [
     name: 'Ollama 0.22.1',
     publishedAt: '2026-04-12T00:00:00Z',
     prerelease: false,
+    offer: 'offered',
   },
   {
     tagName: 'v0.22.0',
     name: 'Ollama 0.22.0',
     publishedAt: '2026-04-11T00:00:00Z',
     prerelease: false,
+    offer: 'superseded',
   },
   {
     tagName: 'v0.20.7',
     name: 'Ollama 0.20.7',
     publishedAt: '2026-04-10T00:00:00Z',
     prerelease: false,
+    offer: 'offered',
   },
   {
     tagName: 'v0.20.6',
     name: 'Ollama 0.20.6',
     publishedAt: '2026-04-09T00:00:00Z',
     prerelease: false,
+    offer: 'superseded',
   },
 ];
 
 const torchRelease: VersionRelease = {
   tagName: 'v2.14.0', name: 'Torch v2.14.0',
-  publishedAt: '2026-04-12T00:00:00Z', prerelease: false,
+  publishedAt: '2026-04-12T00:00:00Z', prerelease: false, offer: 'offered',
 };
 
 const activeProgress: InstallationProgress = {
@@ -134,7 +138,7 @@ describe('InstallDialog', () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
-  it('only shows the latest patch for each Ollama minor release', () => {
+  it('lists only the releases the backend offers, such as the latest patch of each Ollama minor', () => {
     render(
       <InstallDialog
         isOpen={true}
@@ -154,6 +158,57 @@ describe('InstallDialog', () => {
     expect(screen.queryByText('0.22.0')).not.toBeInTheDocument();
     expect(screen.getByText('0.20.7')).toBeInTheDocument();
     expect(screen.queryByText('0.20.6')).not.toBeInTheDocument();
+  });
+
+  it('lists pre-releases only when the user asks for them', () => {
+    const daily: VersionRelease = {
+      tagName: 'b13146+cpu', name: 'b13146 (CPU)', publishedAt: '2026-12-10T00:00:00Z',
+      prerelease: true, offer: 'prerelease',
+    };
+    const stable: VersionRelease = {
+      tagName: 'v1.1.1+cpu', name: 'v1.1.1 (CPU)', publishedAt: '2026-12-03T00:00:00Z',
+      prerelease: false, offer: 'offered',
+    };
+    render(
+      <InstallDialog
+        isOpen={true}
+        onClose={vi.fn()}
+        availableVersions={[daily, stable]}
+        installedVersions={[]}
+        isLoading={false}
+        onInstallVersion={vi.fn().mockResolvedValue(true)}
+        onCancelInstallation={vi.fn().mockResolvedValue(true)}
+        onRefreshAll={vi.fn().mockResolvedValue(undefined)}
+        onRemoveVersion={vi.fn().mockResolvedValue(true)}
+      />
+    );
+
+    const toggle = screen.getByRole('checkbox', { name: 'Show pre-releases' });
+    expect(toggle).not.toBeChecked();
+    expect(screen.getByText('1.1.1 (CPU)')).toBeInTheDocument();
+    expect(screen.queryByText('b13146 (CPU)')).not.toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(toggle).toBeChecked();
+    expect(screen.getByText('b13146 (CPU)')).toBeInTheDocument();
+    expect(screen.getByText('1.1.1 (CPU)')).toBeInTheDocument();
+  });
+
+  it('offers no pre-release choice when the listing has none', () => {
+    render(
+      <InstallDialog
+        isOpen={true}
+        onClose={vi.fn()}
+        availableVersions={ollamaPatchReleases}
+        installedVersions={[]}
+        isLoading={false}
+        onInstallVersion={vi.fn().mockResolvedValue(true)}
+        onCancelInstallation={vi.fn().mockResolvedValue(true)}
+        onRefreshAll={vi.fn().mockResolvedValue(undefined)}
+        onRemoveVersion={vi.fn().mockResolvedValue(true)}
+      />
+    );
+    expect(screen.queryByRole('checkbox', { name: 'Show pre-releases' })).not.toBeInTheDocument();
   });
 
   it('presents terminal success with its install tag until the outcome timer expires', () => {
@@ -271,5 +326,34 @@ describe('InstallDialog', () => {
 
     expect(await screen.findByText('Cancellation unavailable')).toBeInTheDocument();
     expect(screen.queryByText('Installation canceled')).not.toBeInTheDocument();
+  });
+
+  it('shows a refused start beside its version and keeps the running install', async () => {
+    const reason = 'Version installation failed: ollama v0.22.1 is stopping after a cancel request. '
+      + 'Try again when it has stopped.';
+    const onInstallVersion = vi.fn().mockRejectedValue(new APIError(reason, 'install_version'));
+    render(
+      <InstallDialog
+        isOpen={true}
+        onClose={vi.fn()}
+        availableVersions={ollamaPatchReleases}
+        installedVersions={[]}
+        isLoading={false}
+        onInstallVersion={onInstallVersion}
+        onCancelInstallation={vi.fn().mockResolvedValue(true)}
+        onRefreshAll={vi.fn().mockResolvedValue(undefined)}
+        onRemoveVersion={vi.fn().mockResolvedValue(true)}
+        installingTag="v0.22.1"
+        installationProgress={activeProgress}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Install version' }));
+
+    await waitFor(() => expect(onInstallVersion).toHaveBeenCalledWith('v0.20.7', undefined));
+    expect(await screen.findByText(reason)).toBeInTheDocument();
+    expect(screen.queryByRole('progressbar', { name: 'Overall installation progress' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Cancel current version installation' })).toBeInTheDocument();
   });
 });

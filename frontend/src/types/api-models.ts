@@ -1,3 +1,4 @@
+import type { GitHubTokenOutcome, HfAuthOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
 import type {
   DownloadListOutcome, DownloadStartedOutcome, DownloadStatusOutcome, HfDownloadDetailsOutcome, InferenceSettingsOutcome, ModelDownloadSnapshotOutcome as DesktopModelDownloadSnapshotOutcome, ModelDownloadUpdateOutcome as DesktopModelDownloadUpdateOutcome, ModelsOutcome, PartialDownloadOutcome, UpdateInferenceSettingsOutcome, UpdateModelNotesOutcome, ModelCategoryOutcome,
@@ -83,11 +84,8 @@ export interface HuggingFaceModel {
   cached?: boolean;
 }
 
-export interface HfAuthStatusResponse extends BaseResponse {
-  authenticated: boolean;
-  username?: string;
-  token_source?: string;
-}
+export type HfAuthStatusResponse = HfAuthOutcome;
+export type GitHubTokenStatusResponse = GitHubTokenOutcome;
 
 // ============================================================================
 // Inference Settings Types
@@ -113,7 +111,16 @@ export interface InferenceParamSchema {
   default: unknown;
   description?: string | null;
   constraints?: ParamConstraints | null;
+  /** What a blank value means; present when blank is valid. Read-only. */
+  blank_means?: string | null;
+  /** How each serving runtime treats a saved value. Read-only. */
+  runtimes?: readonly InferenceSettingRuntime[] | null;
 }
+
+/** Whether one serving runtime applies a saved setting, as the backend declares. */
+export type InferenceSettingRuntime = NonNullable<
+  InferenceSettingsOutcome['inference_settings'][number]['runtimes']
+>[number];
 
 /**
  * Response containing the inference settings schema for a model.
@@ -165,6 +172,8 @@ export interface ModelDownloadSnapshotEntry {
   retrying?: boolean;
   nextRetryDelaySeconds?: number;
   error?: string;
+  /** Non-fatal events the backend reports; never a failure. */
+  notices?: string[];
 }
 
 // Declared once by the backend (`/events/model-download-updates`) and generated.

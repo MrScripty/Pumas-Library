@@ -265,6 +265,12 @@ async function runReleaseSmoke(runtime) {
         PUMAS_RPC_BINARY: platformService.releaseBackendBinary(context),
         PUMAS_RELEASE_SMOKE: '1',
         PUMAS_RELEASE_SMOKE_EXIT_MS: String(RELEASE_SMOKE_EXIT_DELAY_MS),
+        // The backend reads saved tokens from the OS keychain at startup: a
+        // startup check never reads the caller's Secret Service (ADR 0016),
+        // so a legacy token file is also kept, not moved.
+        ...(process.platform === 'linux'
+          ? { DBUS_SESSION_BUS_ADDRESS: 'unix:path=/nonexistent/pumas-release-smoke-bus' }
+          : {}),
       },
       minUptimeMs: RELEASE_SMOKE_MIN_UPTIME_MS,
       maxUptimeMs: RELEASE_SMOKE_MAX_UPTIME_MS,

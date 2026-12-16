@@ -81,6 +81,12 @@ choice is strong evidence, so the next repair places the model). Weak
 evidence speaks only to the category: a move that changes only the family
 directory, where the bucket, the record and the category agree, goes ahead.
 
+A refetch of a model's source repository (`refetch_model_metadata_from_hf`)
+is not a confirmation either. It records the repository's task tag and
+evidence, but when only weak evidence gives another category, the record
+keeps its category and carries a `needs-confirmation: …` review reason until
+a person chooses it.
+
 A model is not relocated while application links (`ModelMapper`) point
 into its directory, nor when an index row already holds its target ID, nor
 when its finding changed between the check and the repair; each refusal says

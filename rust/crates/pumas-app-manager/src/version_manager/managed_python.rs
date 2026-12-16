@@ -5,6 +5,7 @@
 //! verifies the pinned archive and checks the private uv binary against its contents.
 
 use futures::StreamExt;
+use pumas_library::sha256::Sha256Digest;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -185,7 +186,7 @@ impl UvPin {
     fn verify_archive(self, bytes: &[u8]) -> bool {
         self.valid()
             && bytes.len() <= MAX_ARCHIVE_BYTES
-            && format!("{:x}", Sha256::digest(bytes)) == self.sha256
+            && Sha256Digest::of(bytes).to_string() == self.sha256
     }
 }
 
@@ -653,7 +654,10 @@ fn private_install_depot(
         digest.update((component.len() as u64).to_le_bytes());
         digest.update(component.as_bytes());
     }
-    private_directory(&parent, &format!("{:x}", digest.finalize()))
+    private_directory(
+        &parent,
+        &Sha256Digest::from_bytes(digest.finalize().into()).to_string(),
+    )
 }
 
 fn canonical_interpreter_in_depot(path: &Path, depot: &Path) -> ProviderResult<PathBuf> {

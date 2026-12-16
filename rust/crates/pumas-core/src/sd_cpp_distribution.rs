@@ -24,13 +24,67 @@
 //!   major version (the check trellis.cpp uses, [`crate::trellis_cpp_distribution::driver_refusal`]).
 //! - **Components.** `sd-server` loads a model from component files, one per
 //!   recipe slot (`diffusion_model`, `llm`, `vae`, ...). The slot vocabulary
-//!   and each slot's command-line option are one table in
-//!   `model_library::components`; which file fills which slot is the model's
-//!   declaration, not a rule here.
+//!   and each slot's command-line option are [`COMPONENT_SLOTS`], registered
+//!   in `model_library::components::RUNTIME_SLOTS`; which file fills which
+//!   slot is the model's declaration, not a rule here.
 
 use std::path::{Path, PathBuf};
 
+use crate::model_library::components::{ModelComponents, SlotSpec};
 use crate::models::{GitHubAsset, GitHubRelease};
+
+/// The `runtime` value of a stable-diffusion.cpp component declaration.
+pub const COMPONENTS_RUNTIME: &str = "sd-cpp";
+
+const fn slot(id: &'static str, option: &'static str) -> SlotSpec {
+    SlotSpec {
+        id,
+        required: false,
+        option: Some(option),
+    }
+}
+
+/// stable-diffusion.cpp's recipe slots (its server's slot table) with the
+/// `sd-server` option that loads each; upstream's server documents the
+/// correspondence. Which slots are required depends on the recipe, which the
+/// running server checks when the model is served.
+pub const COMPONENT_SLOTS: &[SlotSpec] = &[
+    slot("model", "--model"),
+    slot("diffusion_model", "--diffusion-model"),
+    slot("high_noise_diffusion_model", "--high-noise-diffusion-model"),
+    slot("uncond_diffusion_model", "--uncond-diffusion-model"),
+    slot("clip_l", "--clip_l"),
+    slot("clip_g", "--clip_g"),
+    slot("t5xxl", "--t5xxl"),
+    slot("llm", "--llm"),
+    slot("llm_vision", "--llm_vision"),
+    slot("audio_encoder", "--audio-encoder"),
+    slot("embeddings_connectors", "--embeddings-connectors"),
+    slot("clip_vision", "--clip_vision"),
+    slot("vae", "--vae"),
+    slot("audio_vae", "--audio-vae"),
+    slot("tae", "--tae"),
+    slot("taesd", "--tae"),
+    slot("tokenizer", "--tokenizer"),
+    slot("control_net", "--control-net"),
+];
+
+/// stable-diffusion.cpp loads no model without a main model slot.
+pub fn components_rule(components: &ModelComponents) -> Result<(), String> {
+    if components
+        .slots
+        .iter()
+        .any(|slot| matches!(slot.slot.as_str(), "diffusion_model" | "model"))
+    {
+        Ok(())
+    } else {
+        Err(
+            "a declaration fills the diffusion_model or model slot: stable-diffusion.cpp \
+             loads no model without one"
+                .to_string(),
+        )
+    }
+}
 
 /// One upstream build of a stable-diffusion.cpp release. Its id is the suffix
 /// of an installed tag (`master-1173-95bb623+vulkan`).

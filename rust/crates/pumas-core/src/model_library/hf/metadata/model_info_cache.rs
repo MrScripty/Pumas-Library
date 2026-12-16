@@ -562,7 +562,7 @@ impl HuggingFaceClient {
 
     #[cfg(test)]
     pub(crate) async fn set_metadata_fixture_auth(&self, token: Option<String>) {
-        *self.auth_token.write().await = token;
+        *self.auth_token.write().await = token.map(crate::secret_store::Secret::from);
     }
 
     async fn save_metadata_observation(

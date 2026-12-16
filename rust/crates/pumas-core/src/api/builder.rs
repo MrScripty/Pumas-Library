@@ -50,6 +50,7 @@ pub struct PumasApiBuilder {
     local_start_authority: Option<crate::discovery::LocalStartAuthority>,
     #[cfg(feature = "test-support")]
     hf_loopback_fixture: Option<model_library::test_support::HfLoopbackFixture>,
+    secret_store: crate::secret_store::SecretStore,
 }
 
 // A failed/cancelled startup retains its claiming row. Constructor blocking
@@ -251,7 +252,16 @@ impl PumasApiBuilder {
             enable_model_library_watcher: true,
             #[cfg(feature = "test-support")]
             hf_loopback_fixture: None,
+            secret_store: crate::secret_store::SecretStore::platform_default(),
         }
+    }
+
+    /// Use `store` for the secrets this instance keeps between sessions,
+    /// instead of the OS keychain. For tests.
+    #[cfg(any(test, feature = "isolated-secrets"))]
+    pub fn with_secret_store(mut self, store: crate::secret_store::SecretStore) -> Self {
+        self.secret_store = store;
+        self
     }
 
     /// Select the explicit existing-index query-only profile. Optional client,
@@ -579,6 +589,11 @@ impl PumasApiBuilder {
             mutation_root,
             download_persistence.clone(),
         )?;
+        // Finish or undo library volume moves a previous run left part way.
+        // A failure is reported and retried later; it never blocks startup.
+        if let Err(error) = model_library.recover_volume_moves().await {
+            tracing::warn!(%error, "Library volume move recovery did not finish");
+        }
 
         // Initialize HuggingFace client (if enabled)
         let mut hf_client = if self.enable_hf_client {
@@ -623,14 +638,15 @@ impl PumasApiBuilder {
             #[cfg(feature = "test-support")]
             let fixture_source = self.hf_loopback_fixture.clone();
             let client_lifetime = store_lifetime.clone();
+            let hf_secret_store = self.secret_store.clone();
             match store_lifetime.spawn_blocking(move || {
                 #[cfg(feature = "test-support")]
                 let mut client = match fixture_source {
                     Some(source) => model_library::HuggingFaceClient::new_with_loopback_fixture(hf_cache_dir_for_task, source)?,
-                    None => model_library::HuggingFaceClient::new(&hf_cache_dir_for_task)?,
+                    None => model_library::HuggingFaceClient::new_with_secret_store(&hf_cache_dir_for_task, hf_secret_store)?,
                 };
                 #[cfg(not(feature = "test-support"))]
-                let mut client = model_library::HuggingFaceClient::new(&hf_cache_dir_for_task)?;
+                let mut client = model_library::HuggingFaceClient::new_with_secret_store(&hf_cache_dir_for_task, hf_secret_store)?;
                 client.set_store_lifetime(client_lifetime);
                 if let Err(error) = client.configure_download_destination_root(&model_library_dir_for_task) {
                     tracing::warn!(%error, "Download destination authority unavailable; HuggingFace search remains enabled");
@@ -784,6 +800,36 @@ impl PumasApiBuilder {
             hf_client.clone(),
             runtime_tasks.clone(),
         ));
+        #[cfg(feature = "isolated-secrets")]
+        tracing::warn!(
+            "This is a test build: secrets use an in-memory store, not the OS keychain, and HF_TOKEN and the Hugging Face CLI login are not read"
+        );
+        // The saved GitHub API token serves every GitHub client of this
+        // process; a keychain that cannot be read leaves requests anonymous.
+        // Product builds load it on its own thread, because a keychain read
+        // can wait on an unlock prompt: startup must not wait, and neither
+        // may runtime shutdown (a runtime waits for its blocking tasks).
+        // Requests are anonymous until then. Test builds load it in place.
+        let github_token_store = self.secret_store.clone();
+        #[cfg(any(test, feature = "isolated-secrets"))]
+        if tokio::task::spawn_blocking(move || {
+            super::github_token::load_saved_token(&github_token_store)
+        })
+        .await
+        .is_err()
+        {
+            tracing::warn!("The saved GitHub token could not be loaded");
+        }
+        #[cfg(not(any(test, feature = "isolated-secrets")))]
+        if let Err(error) = std::thread::Builder::new()
+            .name("pumas-github-token".into())
+            .spawn(move || super::github_token::load_saved_token(&github_token_store))
+        {
+            tracing::warn!(
+                "The saved GitHub token could not be loaded ({})",
+                error.kind()
+            );
+        }
         let primary_state = Arc::new(PrimaryState {
             _state: state,
             network_manager,
@@ -793,6 +839,7 @@ impl PumasApiBuilder {
             system_utils,
             model_library,
             hf_client,
+            secret_store: self.secret_store.clone(),
             acquisition,
             intent_service,
             model_importer,

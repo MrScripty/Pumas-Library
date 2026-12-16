@@ -121,6 +121,9 @@ pub enum RuntimeProviderId {
     // stable-diffusion.cpp's `sd-server`, one process per multi-component
     // image or video model (ADR 0011).
     SdCpp,
+    // Strata from its official releases; one API server and engine per
+    // model (ADR 0012).
+    Strata,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -137,6 +140,8 @@ pub enum RuntimeProviderMode {
     TrellisServe,
     // One managed `sd-server` process serving one model's declared components.
     SdServe,
+    // One managed Strata API server and engine serving one model.
+    StrataServe,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -190,6 +195,29 @@ pub struct RuntimeDeviceSettings {
     pub gpu_layers: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tensor_split: Option<Vec<f32>>,
+    /// Layers of a mixture-of-experts model whose routed expert weights
+    /// llama.cpp keeps in system memory (`--n-cpu-moe`), with every layer on
+    /// the GPU. Unset: for a GPU or hybrid placement without a layer count,
+    /// Pumas chooses it at each launch from the model's tensors and the free
+    /// GPU memory. `0` keeps every expert on the GPU.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_moe_layers: Option<u32>,
+    /// Free memory, in MiB, llama.cpp's `--fit` leaves on each GPU, which
+    /// Pumas also keeps free when it places a mixture-of-experts model.
+    /// Unset: the installed llama.cpp build's own default. Passed to llama.cpp
+    /// as `--fit-target` whenever Pumas places the experts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_target_mib: Option<u32>,
+    /// The smallest context llama.cpp's `--fit` may set, which Pumas reserves
+    /// a KV cache for when no context is requested. Unset: the build's own
+    /// default. Passed as `--fit-ctx` whenever Pumas places the experts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit_min_context: Option<u32>,
+    /// The physical batch llama.cpp reserves compute buffers for. Unset: the
+    /// build's own default. Passed as `--ubatch-size` whenever Pumas places
+    /// the experts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ubatch_size: Option<u32>,
 }
 
 impl Default for RuntimeDeviceSettings {
@@ -199,6 +227,10 @@ impl Default for RuntimeDeviceSettings {
             device_id: None,
             gpu_layers: None,
             tensor_split: None,
+            cpu_moe_layers: None,
+            fit_target_mib: None,
+            fit_min_context: None,
+            ubatch_size: None,
         }
     }
 }
@@ -213,6 +245,13 @@ pub struct RuntimeSchedulerSettings {
     pub max_concurrent_models: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_alive_seconds: Option<u64>,
+    /// Requests the preset's runtime serves at once for each model (its
+    /// slots), for runtimes that take them per process: the llama.cpp
+    /// router, Ollama (`OLLAMA_NUM_PARALLEL`) and Basalt (`--parallel`). A
+    /// dedicated llama.cpp run uses it when the run sets none. Unset lets
+    /// Pumas choose (see `serving::parallel_requests`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_requests: Option<u32>,
 }
 
 impl Default for RuntimeSchedulerSettings {
@@ -221,6 +260,7 @@ impl Default for RuntimeSchedulerSettings {
             auto_load: true,
             max_concurrent_models: None,
             keep_alive_seconds: None,
+            parallel_requests: None,
         }
     }
 }
@@ -472,6 +512,7 @@ pub struct RuntimeProfileUpdateFeedResponse {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct RuntimeProfileMutationResponse {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

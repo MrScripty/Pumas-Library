@@ -8,6 +8,14 @@ interface TooltipProps {
   content: string;
   position?: TooltipPosition;
   className?: string;
+  /**
+   * The tip is the trigger's name (an icon-only button), so it labels the
+   * trigger instead of describing it; a screen reader then says it once.
+   * It replaces any `aria-labelledby` on the child and keeps its description.
+   */
+  labelsTrigger?: boolean;
+  /** Long content (a sentence, not a label) wraps at a bounded width. */
+  wraps?: boolean;
 }
 
 const positionClasses: Record<TooltipPosition, string> = {
@@ -17,7 +25,7 @@ const positionClasses: Record<TooltipPosition, string> = {
   right: 'left-full top-1/2 -translate-y-1/2 ml-1',
 };
 
-type DescribableProps = { 'aria-describedby'?: string };
+type DescribableProps = { 'aria-describedby'?: string; 'aria-labelledby'?: string };
 
 /**
  * Describes its trigger. Opens on pointer hover and on keyboard focus, closes
@@ -29,6 +37,8 @@ export const Tooltip: React.FC<TooltipProps> = ({
   content,
   position = 'top',
   className = '',
+  labelsTrigger = false,
+  wraps = false,
 }) => {
   const tooltipId = useId();
   const [isHovered, setIsHovered] = useState(false);
@@ -65,9 +75,10 @@ export const Tooltip: React.FC<TooltipProps> = ({
     : null;
   const describedBy = (existing?: string) => [existing, tooltipId].filter(Boolean).join(' ');
   const trigger = childElement && hasContent
-    ? React.cloneElement(childElement, {
-      'aria-describedby': describedBy(childElement.props['aria-describedby']),
-    })
+    ? React.cloneElement(childElement, labelsTrigger
+      // The tip is the whole name; the child's own description still applies.
+      ? { 'aria-labelledby': tooltipId, 'aria-describedby': childElement.props['aria-describedby'] }
+      : { 'aria-describedby': describedBy(childElement.props['aria-describedby']) })
     : children;
 
   return (
@@ -82,7 +93,7 @@ export const Tooltip: React.FC<TooltipProps> = ({
       {hasContent && (
         <div
           id={tooltipId}
-          className={`absolute ${positionClasses[position]} px-1.5 py-0.5 bg-[hsl(var(--surface-overlay))] border border-[hsl(var(--border-default))] rounded text-[10px] text-[hsl(var(--text-primary))] whitespace-nowrap z-50 pointer-events-none`}
+          className={`absolute ${positionClasses[position]} px-1.5 py-0.5 bg-[hsl(var(--surface-overlay))] border border-[hsl(var(--border-default))] rounded text-[10px] text-[hsl(var(--text-primary))] ${wraps ? 'w-max max-w-xs whitespace-normal' : 'whitespace-nowrap'} z-50 pointer-events-none`}
           role="tooltip"
           hidden={!isOpen}
         >

@@ -5,11 +5,7 @@ import { useReleaseSizeCalculation } from './useReleaseSizeCalculation';
 
 const { calculateReleaseSizeMock } = vi.hoisted(() => ({
   calculateReleaseSizeMock: vi.fn<
-    (
-      _tagName: string,
-      _forceRefresh?: boolean,
-      _appId?: string
-    ) => Promise<unknown>
+    (_tagName: string) => Promise<unknown>
   >(),
 }));
 
@@ -36,8 +32,11 @@ describe('useReleaseSizeCalculation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     calculateReleaseSizeMock.mockResolvedValue({
-      success: true,
-      size: 1024,
+      tag: 'v1.0.0',
+      archive_size: 0,
+      dependencies_size: 1024,
+      total_size: 1024,
+      is_estimated: true,
     });
   });
 
@@ -55,7 +54,7 @@ describe('useReleaseSizeCalculation', () => {
     }));
 
     await waitFor(() => {
-      expect(calculateReleaseSizeMock).toHaveBeenCalledWith('v1.0.0', false, 'ollama');
+      expect(calculateReleaseSizeMock).toHaveBeenCalledWith('v1.0.0');
       expect(onRefreshAll).toHaveBeenCalledWith(false);
     });
     expect(calculateReleaseSizeMock).toHaveBeenCalledTimes(1);

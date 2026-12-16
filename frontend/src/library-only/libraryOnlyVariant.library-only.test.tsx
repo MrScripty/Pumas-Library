@@ -5,6 +5,7 @@
  */
 import { render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import userEvent from '@testing-library/user-event';
 
 vi.mock('../api/adapter', () => ({
   api: {},
@@ -34,6 +35,15 @@ describe('library-only renderer variant', () => {
     const alerts = screen.getAllByRole('alert').map((alert) => alert.textContent);
     expect(alerts).toContain('Library unavailable. The desktop backend is not available.');
     expect(alerts).toContain('Download list unavailable: The desktop backend is not available.');
+  });
+
+  it('opens Library maintenance from the header and keeps Library current in the rail', async () => {
+    render(<LauncherRootRecoveryProvider><App /></LauncherRootRecoveryProvider>);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Library maintenance' }));
+    expect(screen.getByRole('heading', { name: 'Library maintenance', level: 1 })).toHaveFocus();
+    const places = screen.getByRole('navigation', { name: 'Places' });
+    expect(within(places).getByRole('button', { name: 'Library' })).toHaveAttribute('aria-current', 'page');
   });
 
   it('offers no run control and an empty runtime route editor', () => {

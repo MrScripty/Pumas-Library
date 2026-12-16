@@ -47,7 +47,7 @@ use tower::limit::ConcurrencyLimitLayer;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::info;
 
-const MAX_IN_FLIGHT_RPC_REQUESTS: usize = 64;
+pub(crate) const MAX_IN_FLIGHT_RPC_REQUESTS: usize = 64;
 const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 #[cfg(feature = "inference-plugins")]
 const GATEWAY_PROXY_TIMEOUT: Duration = Duration::from_secs(120);
@@ -158,6 +158,10 @@ pub struct AppState {
     /// Served facts and the loopback client of the managed stable-diffusion.cpp runtimes.
     #[cfg(feature = "inference-plugins")]
     pub(crate) sd_cpp_runtimes: crate::sd_cpp_runtime::SdCppRuntimes,
+    /// Last answers of owned runtime sessions to read-only probes, so a busy
+    /// runtime is never described as having lost its loaded model.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) runtime_probes: crate::handlers::runtime_probes::RuntimeProbes,
 }
 
 /// Owned handle for the running HTTP server task.
@@ -430,6 +434,8 @@ pub(crate) async fn start_server_with_startup(
         ollama_client_factory,
         #[cfg(feature = "inference-plugins")]
         onnx_session_manager,
+        #[cfg(feature = "inference-plugins")]
+        runtime_probes: Default::default(),
     });
 
     #[cfg(feature = "s3")]
@@ -489,7 +495,15 @@ pub(crate) async fn start_server_with_startup(
         .route(
             "/events/serving-status-updates",
             get(handle_serving_status_update_events),
-        )
+        );
+
+    // The desktop's routes keep their own per-route in-flight bound; the
+    // OpenAI-compatible gateway below has a separate admission, so neither's
+    // in-flight work can take the other's share of the listener.
+    let app = app.layer(ConcurrencyLimitLayer::new(MAX_IN_FLIGHT_RPC_REQUESTS));
+
+    #[cfg(feature = "inference-plugins")]
+    let gateway = Router::new()
         .route("/v1/served-models", get(handle_served_models))
         .route("/v1/capabilities", get(handle_capabilities))
         .route("/v1/model-operations", post(handle_model_operations))
@@ -509,14 +523,21 @@ pub(crate) async fn start_server_with_startup(
             "/v1/artifacts/{id}",
             get(crate::handlers::handle_get_artifact)
                 .delete(crate::handlers::handle_delete_artifact),
-        );
+        )
+        .route_layer(axum::middleware::from_fn_with_state(
+            crate::gateway_admission::GatewayAdmission::new(
+                crate::gateway_admission::GATEWAY_IN_FLIGHT,
+            ),
+            crate::gateway_admission::admit_gateway_request,
+        ));
+    #[cfg(feature = "inference-plugins")]
+    let app = app.merge(gateway);
 
     // After every route: unknown paths and methods are refused with a reason.
     let app = app
         .fallback(crate::http_rejection::route_not_found)
         .method_not_allowed_fallback(crate::http_rejection::method_not_allowed)
         .layer(DefaultBodyLimit::max(MAX_REQUEST_BODY_BYTES))
-        .layer(ConcurrencyLimitLayer::new(MAX_IN_FLIGHT_RPC_REQUESTS))
         .layer(axum::middleware::from_fn_with_state(
             (state.clone(), route_identity),
             crate::discovery::enforce_generation_fence,
@@ -530,7 +551,7 @@ pub(crate) async fn start_server_with_startup(
         .with_state(state.clone());
 
     info!(
-        "Server listening on {} with max {} in-flight requests and {} byte request bodies",
+        "Server listening on {} with max {} in-flight requests per desktop route and {} byte request bodies",
         actual_addr, MAX_IN_FLIGHT_RPC_REQUESTS, MAX_REQUEST_BODY_BYTES
     );
 

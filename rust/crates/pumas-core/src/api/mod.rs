@@ -12,6 +12,8 @@ pub use catalog::{
 mod components;
 mod conversion;
 mod declarations;
+mod github_token;
+pub use github_token::GitHubTokenStatus;
 mod hf;
 mod import_source;
 pub(crate) mod instance_shutdown;
@@ -26,6 +28,8 @@ mod network;
 mod process;
 mod reconciliation;
 mod resource_responses;
+#[cfg(test)]
+mod resume_busy_tests;
 mod runtime_profiles;
 mod runtime_tasks;
 #[cfg(feature = "s3")]
@@ -45,6 +49,8 @@ pub use s3_sources::{
     S3SourceCredentialMode, S3SourceSecret,
 };
 mod serving;
+mod serving_capacity;
+mod serving_slots;
 #[cfg(feature = "s3")]
 pub use s3_models::{
     derived_s3_retry_policy, S3ConditionalBundleModelImportRequest,

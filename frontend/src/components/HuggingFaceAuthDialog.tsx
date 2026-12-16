@@ -3,10 +3,13 @@
  *
  * Modal dialog for managing HuggingFace authentication tokens.
  * Supports setting, clearing, and validating tokens against the HF API.
+ * It projects the backend's auth status: where the token comes from, whether
+ * the OS keychain can hold one, and any plain-text token file of an earlier
+ * Pumas that could not be migrated (ADR 0016).
  */
 
 import { useState, useEffect, useCallback, useId, useRef, type KeyboardEvent } from 'react';
-import { Key, CheckCircle, XCircle, ExternalLink, Loader2, X } from 'lucide-react';
+import { Key, CheckCircle, XCircle, ExternalLink, Loader2, X, AlertTriangle } from 'lucide-react';
 import { api, isAPIAvailable } from '../api/adapter';
 import { getLogger } from '../utils/logger';
 import { ModalDialog } from './ui';
@@ -23,7 +26,19 @@ interface AuthState {
   authenticated: boolean;
   username?: string;
   tokenSource?: string;
+  /** Why no token can be saved on this host, when it cannot. */
+  storeUnavailableReason?: string;
+  legacyTokenFile?: { path: string; reason: string };
+  /** Whether Pumas keeps a token that signing out removes (backend-owned). */
+  pumasTokenSaved: boolean;
 }
+
+const TOKEN_SOURCE_LABELS: Record<string, string> = {
+  pumas_keychain: 'saved in the OS keychain',
+  pumas_config: 'a plain-text file from an earlier Pumas',
+  env_var: 'the HF_TOKEN environment variable',
+  hf_cache: 'the Hugging Face CLI login',
+};
 
 export function HuggingFaceAuthDialog({ isOpen, onClose }: HuggingFaceAuthDialogProps) {
   const titleId = useId();
@@ -43,12 +58,19 @@ export function HuggingFaceAuthDialog({ isOpen, onClose }: HuggingFaceAuthDialog
       const result = await api.get_hf_auth_status();
       setAuthState({
         authenticated: result.authenticated,
-        username: result.username,
-        tokenSource: result.token_source,
+        username: result.username ?? undefined,
+        tokenSource: result.token_source ?? undefined,
+        storeUnavailableReason: result.token_store?.status === 'unavailable'
+          ? result.token_store.reason
+          : undefined,
+        legacyTokenFile: result.legacy_token_file ?? undefined,
+        pumasTokenSaved: result.pumas_token_saved,
       });
     } catch (err) {
       logger.error('Failed to fetch HF auth status', { error: err });
-      setError('Failed to check authentication status.');
+      // Keep a change's refusal; otherwise show the backend's reason.
+      const message = err instanceof Error && err.message ? err.message : 'Failed to check authentication status.';
+      setError((previous) => previous ?? message);
     } finally {
       setIsLoading(false);
     }
@@ -92,13 +114,15 @@ export function HuggingFaceAuthDialog({ isOpen, onClose }: HuggingFaceAuthDialog
     setError(null);
     try {
       const result = await api.clear_hf_token();
-      if (result.success) {
-        await fetchAuthStatus();
-      } else {
+      // Re-fetch either way: a sign-out that failed part way can still have
+      // changed the token in use. The error is shown after the refresh.
+      await fetchAuthStatus();
+      if (!result.success) {
         setError(result.error || 'Failed to clear token.');
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to clear token.';
+      await fetchAuthStatus();
       setError(message);
     } finally {
       setIsSaving(false);
@@ -106,7 +130,7 @@ export function HuggingFaceAuthDialog({ isOpen, onClose }: HuggingFaceAuthDialog
   };
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>): void => {
-    if (e.key === 'Enter' && tokenInput.trim() && !isSaving) {
+    if (e.key === 'Enter' && tokenInput.trim() && !isSaving && !authState?.storeUnavailableReason) {
       void handleSaveToken();
     }
   };
@@ -154,7 +178,7 @@ export function HuggingFaceAuthDialog({ isOpen, onClose }: HuggingFaceAuthDialog
                       </p>
                       {authState.tokenSource && (
                         <p className="text-xs text-[hsl(var(--launcher-text-muted))] mt-0.5">
-                          Token source: {authState.tokenSource}
+                          Token from {TOKEN_SOURCE_LABELS[authState.tokenSource] ?? authState.tokenSource}
                         </p>
                       )}
                     </div>
@@ -164,17 +188,28 @@ export function HuggingFaceAuthDialog({ isOpen, onClose }: HuggingFaceAuthDialog
                     You can access gated models that you have been granted access to on HuggingFace.
                   </p>
 
-                  <button
-                    onClick={() => void handleClearToken()}
-                    disabled={isSaving}
-                    className="w-full px-3 py-2 text-xs font-medium rounded-lg transition-colors bg-[hsl(var(--launcher-bg-secondary))] text-[hsl(var(--launcher-text-primary))] hover:bg-[hsl(var(--launcher-bg-secondary)/0.8)] border border-[hsl(var(--launcher-border)/0.3)] disabled:opacity-50"
-                  >
-                    {isSaving ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin mx-auto" />
-                    ) : (
-                      'Sign Out'
-                    )}
-                  </button>
+                  {authState.pumasTokenSaved ? (
+                    <button
+                      onClick={() => void handleClearToken()}
+                      disabled={isSaving}
+                      className="w-full px-3 py-2 text-xs font-medium rounded-lg transition-colors bg-[hsl(var(--launcher-bg-secondary))] text-[hsl(var(--launcher-text-primary))] hover:bg-[hsl(var(--launcher-bg-secondary)/0.8)] border border-[hsl(var(--launcher-border)/0.3)] disabled:opacity-50"
+                    >
+                      {isSaving ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin mx-auto" />
+                      ) : (
+                        'Sign Out'
+                      )}
+                    </button>
+                  ) : authState.storeUnavailableReason ? (
+                    <p className="text-xs text-[hsl(var(--launcher-text-muted))]">
+                      This token is not one Pumas keeps. Pumas could not check the OS keychain for a
+                      saved token: {authState.storeUnavailableReason}.
+                    </p>
+                  ) : (
+                    <p className="text-xs text-[hsl(var(--launcher-text-muted))]">
+                      Pumas does not keep this token. Change it where it is set.
+                    </p>
+                  )}
                 </div>
               ) : (
                 /* Unauthenticated state */
@@ -185,6 +220,21 @@ export function HuggingFaceAuthDialog({ isOpen, onClose }: HuggingFaceAuthDialog
                       Not authenticated. Some gated models require a HuggingFace token.
                     </p>
                   </div>
+
+                  {authState?.pumasTokenSaved && (
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-xs text-[hsl(var(--launcher-text-muted))]">
+                        Pumas keeps a saved token that is not in use or was not accepted. Remove it to sign out.
+                      </p>
+                      <button
+                        onClick={() => void handleClearToken()}
+                        disabled={isSaving}
+                        className="shrink-0 px-3 py-1.5 text-xs font-medium rounded-lg transition-colors bg-[hsl(var(--launcher-bg-secondary))] text-[hsl(var(--launcher-text-primary))] hover:bg-[hsl(var(--launcher-bg-secondary)/0.8)] border border-[hsl(var(--launcher-border)/0.3)] disabled:opacity-50"
+                      >
+                        Remove saved token
+                      </button>
+                    </div>
+                  )}
 
                   <div className="space-y-2">
                     <label htmlFor="hf-token" className="text-xs font-medium text-[hsl(var(--launcher-text-muted))]">
@@ -213,9 +263,15 @@ export function HuggingFaceAuthDialog({ isOpen, onClose }: HuggingFaceAuthDialog
                     Get a token from HuggingFace
                   </button>
 
+                  {authState?.storeUnavailableReason && (
+                    <p className="text-xs text-[hsl(var(--launcher-text-muted))]">
+                      A token cannot be saved: {authState.storeUnavailableReason}.
+                    </p>
+                  )}
+
                   <button
                     onClick={() => void handleSaveToken()}
-                    disabled={isSaving || !tokenInput.trim()}
+                    disabled={isSaving || !tokenInput.trim() || Boolean(authState?.storeUnavailableReason)}
                     className="w-full px-3 py-2 text-xs font-medium rounded-lg transition-colors bg-[hsl(var(--accent-primary))] text-white hover:bg-[hsl(var(--accent-primary)/0.8)] disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {isSaving ? (
@@ -224,6 +280,20 @@ export function HuggingFaceAuthDialog({ isOpen, onClose }: HuggingFaceAuthDialog
                       'Save Token'
                     )}
                   </button>
+                </div>
+              )}
+
+              {authState?.legacyTokenFile && (
+                <div
+                  role="status"
+                  className="flex gap-2.5 px-3 py-2.5 rounded-lg bg-[hsl(var(--accent-warning)/0.1)] border border-[hsl(var(--accent-warning)/0.25)]"
+                >
+                  <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-[hsl(var(--accent-warning))]" />
+                  <p className="text-xs text-[hsl(var(--launcher-text-primary))]">
+                    A plain-text token from an earlier Pumas is still at{' '}
+                    <code className="break-all">{authState.legacyTokenFile.path}</code>:{' '}
+                    {authState.legacyTokenFile.reason}.
+                  </p>
                 </div>
               )}
 

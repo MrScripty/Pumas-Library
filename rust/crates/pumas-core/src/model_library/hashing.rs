@@ -165,20 +165,7 @@ pub fn compute_fast_hash(path: impl AsRef<Path>) -> Result<String> {
 
 /// Compute the whole-file SHA-256 of `path` as lowercase hex.
 pub fn compute_sha256(path: impl AsRef<Path>) -> Result<String> {
-    let path = path.as_ref();
-    let mut file = std::fs::File::open(path).map_err(|e| PumasError::io_with_path(e, path))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; CHUNK_SIZE];
-    loop {
-        let bytes_read = file
-            .read(&mut buffer)
-            .map_err(|e| PumasError::io_with_path(e, path))?;
-        if bytes_read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..bytes_read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
+    Ok(crate::sha256::digest_file(path.as_ref())?.to_string())
 }
 
 /// Verify a file's SHA256 hash matches expected value.
@@ -327,6 +314,19 @@ mod tests {
         assert!(!hash.blake3.is_empty());
         assert_eq!(hash.sha256.len(), 64); // SHA256 is 32 bytes = 64 hex chars
         assert_eq!(hash.blake3.len(), 64); // BLAKE3 default is 32 bytes = 64 hex chars
+    }
+
+    /// Library metadata stores this text; it must stay the exact lowercase
+    /// hex of the file bytes (FIPS 180-2 example for `abc`).
+    #[test]
+    fn whole_file_sha256_keeps_its_persisted_text() {
+        let mut file = NamedTempFile::new().unwrap();
+        file.write_all(b"abc").unwrap();
+        file.flush().unwrap();
+        let expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert_eq!(compute_sha256(file.path()).unwrap(), expected);
+        assert_eq!(compute_dual_hash(file.path()).unwrap().sha256, expected);
+        assert!(verify_sha256(file.path(), &expected.to_ascii_uppercase()).is_ok());
     }
 
     #[test]

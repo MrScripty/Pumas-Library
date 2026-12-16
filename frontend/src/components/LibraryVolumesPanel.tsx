@@ -1,0 +1,203 @@
+/**
+ * Library volumes (ADR 0013), a storage setting: the primary volume, which
+ * holds the library's records, and folders on other drives registered to
+ * hold model files. The backend finds each by its filesystem, reports it
+ * offline with a reason when it is away, and refuses registrations and
+ * removals with reasons.
+ */
+import { useState } from 'react';
+import { HardDrive } from 'lucide-react';
+import { modelsAPI } from '../api/models';
+import {
+  offlineState,
+  refreshLibraryVolumes,
+  useLibraryVolumes,
+  type LibraryVolume,
+  type LibraryVolumeIssue,
+} from '../hooks/useLibraryVolumes';
+import { formatGb } from './calm/format';
+
+const BUTTON_CLASS =
+  'rounded border border-[hsl(var(--border-default))] px-2 py-1 text-xs text-[hsl(var(--text-primary))] disabled:opacity-50';
+const INPUT_CLASS =
+  'rounded border border-[hsl(var(--border-default))] bg-[hsl(var(--surface-control))] px-2 py-1 text-xs text-[hsl(var(--text-primary))]';
+
+function describe(cause: unknown, fallback: string): string {
+  return cause instanceof Error && cause.message ? cause.message : fallback;
+}
+
+function issueText(issue: LibraryVolumeIssue): string {
+  const size = issue.bytes != null && issue.bytes > 0 ? ` (${formatGb(issue.bytes)})` : '';
+  return `${issue.reason}${size}`;
+}
+
+function spaceText(volume: LibraryVolume): string {
+  if (volume.available_bytes == null || volume.total_bytes == null) return '';
+  return `${formatGb(volume.available_bytes)} free of ${formatGb(volume.total_bytes)}`;
+}
+
+export function LibraryVolumesPanel() {
+  const { report, error } = useLibraryVolumes();
+  const [path, setPath] = useState('');
+  const [label, setLabel] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [refusal, setRefusal] = useState<string | null>(null);
+  // The backend could not check the library that owns the folder; the person
+  // may take the volume over once they know that library is gone.
+  const [canTakeOver, setCanTakeOver] = useState(false);
+
+  const register = async (takeOver = false) => {
+    setBusy(true);
+    setRefusal(null);
+    setCanTakeOver(false);
+    try {
+      const outcome = await modelsAPI.registerLibraryVolume(
+        path.trim(),
+        label.trim() || null,
+        takeOver
+      );
+      if (outcome.result.outcome === 'refused') {
+        setRefusal(outcome.result.reason);
+        setCanTakeOver(outcome.result.code === 'owner_unconfirmed');
+      } else {
+        setPath('');
+        setLabel('');
+      }
+    } catch (cause) {
+      setRefusal(describe(cause, 'The volume could not be added.'));
+    } finally {
+      setBusy(false);
+      await refreshLibraryVolumes();
+    }
+  };
+
+  const remove = async (volume: LibraryVolume) => {
+    setBusy(true);
+    setRefusal(null);
+    setCanTakeOver(false);
+    try {
+      const outcome = await modelsAPI.unregisterLibraryVolume(volume.volume_id);
+      if (outcome.result.outcome === 'refused') setRefusal(outcome.result.reason);
+    } catch (cause) {
+      setRefusal(describe(cause, 'The volume could not be removed.'));
+    } finally {
+      setBusy(false);
+      await refreshLibraryVolumes();
+    }
+  };
+
+  return (
+    <section aria-labelledby="library-volumes-heading" className="flex flex-col gap-2 text-sm">
+      <h3 id="library-volumes-heading" className="flex items-center gap-2 font-medium text-[hsl(var(--text-primary))]">
+        <HardDrive className="i sm" aria-hidden="true" />
+        Library volumes
+      </h3>
+      <p className="text-xs text-[hsl(var(--text-muted))]">
+        Where the library keeps model files. Add a folder on another drive to give the library more room; every
+        model stays in the library wherever its files are. Open a model&apos;s details to move its files to
+        another volume.
+      </p>
+      {error && !report && (
+        <p className="text-xs text-[hsl(var(--text-muted))]">Volumes could not be read: {error}</p>
+      )}
+      {report && (
+        <ul className="flex flex-col gap-1" aria-label="Library volumes">
+          {report.volumes.map((volume) => (
+            <li key={volume.volume_id} className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-medium text-[hsl(var(--text-primary))]">{volume.label}</span>
+              <span className="text-[hsl(var(--text-muted))]">{volume.root}</span>
+              {volume.kind === 'primary' && (
+                <span className="text-[hsl(var(--text-muted))]">holds the library&apos;s records</span>
+              )}
+              {volume.state === 'online' ? (
+                <span>{spaceText(volume)}</span>
+              ) : (
+                <span className="text-[hsl(var(--accent-warning))]">
+                  {offlineState(volume.offline_category)}
+                  {volume.offline_reason && (
+                    <span className="ml-1 text-[hsl(var(--text-muted))]">({volume.offline_reason})</span>
+                  )}
+                </span>
+              )}
+              {volume.kind === 'additional' && (
+                <>
+                  <span>
+                    {volume.model_count === 1 ? '1 model' : `${volume.model_count} models`}
+                  </span>
+                  <button
+                    type="button"
+                    className={BUTTON_CLASS}
+                    aria-label={`Remove ${volume.label}`}
+                    disabled={busy}
+                    onClick={() => void remove(volume)}
+                  >
+                    Remove
+                  </button>
+                </>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+      {report && report.issues.length > 0 && (
+        <ul className="flex flex-col gap-1" aria-label="Library volume notes">
+          {report.issues.map((issue, index) => (
+            <li
+              key={`${issue.code}-${issue.path ?? issue.model_id ?? index}`}
+              className="text-xs text-[hsl(var(--accent-warning))]"
+            >
+              {issueText(issue)}
+              {issue.path && <span className="ml-1 text-[hsl(var(--text-muted))]">{issue.path}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      <form
+        className="flex flex-wrap items-center gap-2"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void register();
+        }}
+      >
+        <label className="flex items-center gap-1 text-xs">
+          <span>Folder on another drive</span>
+          <input
+            className={INPUT_CLASS}
+            value={path}
+            placeholder="/media/you/SecondDrive"
+            onChange={(event) => setPath(event.target.value)}
+          />
+        </label>
+        <label className="flex items-center gap-1 text-xs">
+          <span>Name</span>
+          <input
+            className={INPUT_CLASS}
+            value={label}
+            placeholder="Second drive"
+            onChange={(event) => setLabel(event.target.value)}
+          />
+        </label>
+        <button type="submit" className={BUTTON_CLASS} disabled={busy || path.trim() === ''}>
+          Add volume
+        </button>
+      </form>
+      {refusal && (
+        <p role="alert" className="text-xs text-[hsl(var(--accent-error))]">
+          {refusal}
+        </p>
+      )}
+      {canTakeOver && (
+        <button
+          type="button"
+          className={BUTTON_CLASS}
+          disabled={busy}
+          onClick={() => {
+            void register(true);
+          }}
+        >
+          That library is gone: take the volume over
+        </button>
+      )}
+    </section>
+  );
+}

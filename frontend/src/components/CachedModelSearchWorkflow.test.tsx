@@ -57,6 +57,8 @@ vi.mock('../hooks/useModelLibraryActions', () => ({
     handleToggleRelated: vi.fn(),
     openRemoteUrl: vi.fn(),
     recoveringPartialModelIds: new Set<string>(),
+    recoveryRefusals: {},
+    clearRecoveryRefusal: () => undefined,
     relatedModelsById: {},
   }),
 }));
@@ -109,7 +111,7 @@ async function search(query: string, kind: string | null, limit: number, hydrate
   return query === 'online-fixture' ? { success: true, models: [{ ...fixture('OnlineFixture'), totalSizeBytes: 1048576 }] } : { success: false, error: 'Owned upstream unavailable' };
 }
 function mount() {
-  render(<ModelManager mode="discover" searchQuery="" filter="all" onFilterChange={vi.fn()} onShowDiscover={vi.fn()} engineInfo={(provider) => ({ name: provider, iconSrc: "" })} modelGroups={[]} libraryLoadStatus="ready" starredModels={new Set()} excludedModels={new Set()} selectedAppId={null} onToggleStar={vi.fn()} onToggleLink={vi.fn()} onAddModels={vi.fn()} />);
+  render(<ModelManager mode="discover" searchQuery="" filter="all" onFilterChange={vi.fn()} onShowDiscover={vi.fn()} onShowMaintenance={vi.fn()} onShowLibrary={vi.fn()} engineInfo={(provider) => ({ name: provider, iconSrc: "" })} modelGroups={[]} libraryLoadStatus="ready" starredModels={new Set()} excludedModels={new Set()} selectedAppId={null} onToggleStar={vi.fn()} onToggleLink={vi.fn()} onAddModels={vi.fn()} />);
   fireEvent.click(screen.getByRole('button', { name: 'Saved details (offline)' }));
 }
 function query(value: string) { fireEvent.change(screen.getByRole('searchbox'), { target: { value } }); }

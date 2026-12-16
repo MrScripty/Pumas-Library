@@ -579,6 +579,76 @@ async fn resolves_canonical_model_refs_and_reports_unresolved_legacy_paths() {
         .any(|diagnostic| diagnostic.code == "legacy_path_outside_library"));
 }
 
+/// A relative model reference resolves under the library root, never under
+/// the process's working directory, and cannot climb out of the library.
+#[tokio::test]
+async fn relative_model_refs_resolve_against_the_library_root_with_containment() {
+    let temp_dir = TempDir::new().unwrap();
+    let library = ModelLibrary::new(temp_dir.path().join("library"))
+        .await
+        .unwrap();
+    let model_id = "llm/example/relative-ref";
+    let model_dir = library.build_model_path("llm", "example", "relative-ref");
+    tokio::fs::create_dir_all(&model_dir).await.unwrap();
+    tokio::fs::write(model_dir.join("config.json"), r#"{"model_type":"llama"}"#)
+        .await
+        .unwrap();
+    tokio::fs::write(model_dir.join("model.safetensors"), "test")
+        .await
+        .unwrap();
+    let metadata = ModelMetadata {
+        model_id: Some(model_id.to_string()),
+        model_type: Some("llm".to_string()),
+        family: Some("example".to_string()),
+        cleaned_name: Some("relative-ref".to_string()),
+        official_name: Some("Relative Ref".to_string()),
+        ..Default::default()
+    };
+    library.save_metadata(&model_dir, &metadata).await.unwrap();
+    library.rebuild_index().await.unwrap();
+    let diagnostic = |model_ref: &pumas_library::models::PumasModelRef, code: &str| {
+        model_ref.model_id.is_empty()
+            && model_ref
+                .migration_diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.code == code)
+    };
+
+    // A file path relative to the library root resolves to its model.
+    let relative_file = format!("{model_id}/model.safetensors");
+    let by_relative = library
+        .resolve_pumas_model_ref(&relative_file)
+        .await
+        .unwrap();
+    assert_eq!(by_relative.model_id, model_id);
+    assert_eq!(
+        by_relative.selected_artifact_path.as_deref(),
+        Some(
+            model_dir
+                .join("model.safetensors")
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .as_ref()
+        )
+    );
+
+    // A relative path that exists only in the working directory is not read
+    // from there: the working directory always has `Cargo.toml` in a test run.
+    assert!(std::path::Path::new("Cargo.toml").exists());
+    let working_directory_only = library.resolve_pumas_model_ref("Cargo.toml").await.unwrap();
+    assert!(diagnostic(&working_directory_only, "unknown_model_id"));
+
+    // A relative path that climbs out of the library is refused with a reason.
+    let outside = temp_dir.path().join("outside-model.gguf");
+    tokio::fs::write(&outside, "gguf").await.unwrap();
+    let escaping = library
+        .resolve_pumas_model_ref("../outside-model.gguf")
+        .await
+        .unwrap();
+    assert!(diagnostic(&escaping, "relative_path_outside_library"));
+}
+
 #[tokio::test]
 async fn resolves_model_refs_through_canonicalized_legacy_paths() {
     let temp_dir = TempDir::new().unwrap();

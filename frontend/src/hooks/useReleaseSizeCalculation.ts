@@ -51,7 +51,7 @@ export function useReleaseSizeCalculation({
 
       for (const release of releasesNeedingSize) {
         try {
-          await api.calculate_release_size(release.tagName, false, appId);
+          await api.calculate_release_size(release.tagName);
         } catch (error) {
           if (error instanceof APIError) {
             logger.error('API error calculating release size', {

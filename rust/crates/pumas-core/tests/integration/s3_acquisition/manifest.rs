@@ -274,6 +274,11 @@ async fn bundle_publication_and_cold_proof_with_aux(
     same_key: bool,
     aux: &[u8],
 ) {
+    let watchdog = crate::support::PhaseWatchdog::start(&format!(
+        "bundle_publication_and_cold_proof({interrupt}, {fault}, same_key={same_key}, aux={} bytes)",
+        aux.len()
+    ));
+    watchdog.phase("open the first API");
     let root = tempfile::TempDir::new().unwrap();
     let stage = tempfile::TempDir::new().unwrap();
     let first = api(root.path()).await;
@@ -283,7 +288,8 @@ async fn bundle_publication_and_cold_proof_with_aux(
     }
     entries[1].expected_sha256 =
         Sha256Evidence::new("fixture.sha256", hex::encode(Sha256::digest(aux))).unwrap();
-    let fixture = Fixture::serve(responses_with_aux(&entries, aux)).await;
+    let fixture = Fixture::serve_watched(responses_with_aux(&entries, aux), watchdog.clone()).await;
+    watchdog.phase("select the manifest");
     let selected = reader(&fixture.endpoint)
         .select_manifest(entries)
         .await
@@ -294,6 +300,7 @@ async fn bundle_publication_and_cold_proof_with_aux(
     let demand = request.demand.clone();
     let importer = ModelImporter::new(first.model_library().clone());
     let (published, observed) = tokio::sync::oneshot::channel();
+    watchdog.phase("acquire and publish the bundle");
     let result = consumer
         .acquire_s3_manifest(
             request,
@@ -315,8 +322,11 @@ async fn bundle_publication_and_cold_proof_with_aux(
         )
         .await;
     let published_id = observed.await;
+    watchdog.phase("shut down the first consumer");
     consumer.shutdown().await.unwrap();
+    watchdog.phase("close the first API");
     close(&first).await;
+    watchdog.phase("check the first publication");
     let id = published_id.unwrap();
     if interrupt {
         assert!(
@@ -358,8 +368,10 @@ async fn bundle_publication_and_cold_proof_with_aux(
     );
     assert_eq!(output["payload"]["files"].as_object().unwrap().len(), 2);
     assert!(output["payload"]["files"].get(AUX_PATH).is_some());
+    watchdog.phase("release the first API");
     drop(consumer);
     drop(first);
+    watchdog.phase("change the published output");
     if fault == "auxiliary" || fault.contains("identity") {
         std::fs::write(target.join(AUX_PATH), b"[]").unwrap();
     }
@@ -377,7 +389,9 @@ async fn bundle_publication_and_cold_proof_with_aux(
         }
         std::fs::write(path, serde_json::to_vec_pretty(&metadata).unwrap()).unwrap();
     }
+    watchdog.phase("open the cold API");
     let cold = api(root.path()).await;
+    watchdog.phase("observe the cold library");
     if fault.contains("identity") {
         let mut indexed = cold.model_library().index().get(&id).unwrap().unwrap();
         if fault.starts_with("null-") {
@@ -418,6 +432,7 @@ async fn bundle_publication_and_cold_proof_with_aux(
     let workspace = reopen_workspace(stage.path());
     let importer = ModelImporter::new(cold.model_library().clone());
     let selected_id = id.clone();
+    watchdog.phase("reconcile the retained acquisition");
     let proof = consumer
         .reconcile(
             demand,
@@ -435,9 +450,13 @@ async fn bundle_publication_and_cold_proof_with_aux(
             },
         )
         .await;
+    watchdog.phase("shut down the cold consumer");
     consumer.shutdown().await.unwrap();
+    watchdog.phase("close the cold API");
     close(&cold).await;
+    watchdog.phase("finish the fixture source");
     let requests = fixture.finish().await;
+    watchdog.phase("check the reconciled outcome");
     assert_eq!(
         requests.len(),
         if aux.is_empty() { 3 } else { 4 },

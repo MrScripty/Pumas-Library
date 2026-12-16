@@ -10,21 +10,15 @@ import type { S3BundleImportParams, S3AuthenticatedBundleImportParams, S3BundleI
 import { api, isAPIAvailable } from './adapter';
 import { APIError } from '../errors';
 import type {
-  CheckFilesWritableResponse,
   DetectShardedSetsResponse,
   EmbeddedMetadataResponse,
-  ExternalDiffusersImportSpec,
-  FileLinkCountResponse,
   FileTypeValidationResponse,
   FTSSearchResponse,
-  GetLibraryStatusResponse,
   HFMetadataLookupResponse,
   ImportPathClassification,
   ImportBatchResponse,
-  ModelImportResult,
   ModelImportPlan,
   ModelImportSpec,
-  NetworkStatusResponse,
   SourceImportRequest,
   StartSourceImportResponse,
 } from '../types/api';
@@ -90,16 +84,6 @@ class ImportAPI {
   }
 
   /**
-   * Register an external diffusers bundle without copying its contents.
-   */
-  async importExternalDiffusersDirectory(
-    spec: ExternalDiffusersImportSpec
-  ): Promise<ModelImportResult> {
-    const api = this.getAPI();
-    return await api.import_external_diffusers_directory(spec);
-  }
-
-  /**
    * Classify import paths before any import-side effects occur.
    */
   async classifyImportPaths(paths: string[]): Promise<ImportPathClassification[]> {
@@ -123,15 +107,6 @@ class ImportAPI {
   async startSourceImport(request: SourceImportRequest): Promise<StartSourceImportResponse> {
     const api = this.getAPI();
     return await api.start_source_import(request);
-  }
-
-  /**
-   * Get network status including circuit breaker state.
-   * Used to display offline indicators in the UI.
-   */
-  async getNetworkStatus(): Promise<NetworkStatusResponse> {
-    const api = this.getAPI();
-    return await api.get_network_status();
   }
 
   /**
@@ -172,32 +147,6 @@ class ImportAPI {
   async validateFileType(filePath: string): Promise<FileTypeValidationResponse> {
     const api = this.getAPI();
     return await api.validate_file_type(filePath);
-  }
-
-  /**
-   * Get current library status including indexing state.
-   */
-  async getLibraryStatus(): Promise<GetLibraryStatusResponse> {
-    const api = this.getAPI();
-    return await api.get_library_status();
-  }
-
-  /**
-   * Get number of hard links for a file.
-   * Used to warn users about hard-linked files on NTFS.
-   */
-  async getFileLinkCount(filePath: string): Promise<FileLinkCountResponse> {
-    const api = this.getAPI();
-    return await api.get_file_link_count(filePath);
-  }
-
-  /**
-   * Check if files can be safely deleted.
-   * Returns writability status for each file.
-   */
-  async checkFilesWritable(filePaths: string[]): Promise<CheckFilesWritableResponse> {
-    const api = this.getAPI();
-    return await api.check_files_writable(filePaths);
   }
 
   /**

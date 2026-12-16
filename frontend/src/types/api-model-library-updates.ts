@@ -14,9 +14,5 @@ export type ModelLibraryRefreshScope = DesktopModelLibraryRefreshScope;
 export type ModelLibraryUpdateEvent = DesktopModelLibraryUpdateEvent;
 export type ModelLibraryUpdateNotification = DesktopModelLibraryUpdateNotification;
 
-export interface ModelLibraryUpdateFeed {
-  cursor: string;
-  events?: ModelLibraryUpdateEvent[];
-  stale_cursor: boolean;
-  snapshot_required: boolean;
-}
+/** A `list_model_library_updates_since` page has the notification's shape. */
+export type ModelLibraryUpdateFeed = DesktopModelLibraryUpdateNotification;

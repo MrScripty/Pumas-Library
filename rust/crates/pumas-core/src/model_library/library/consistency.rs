@@ -31,6 +31,12 @@ const WEAK_CATEGORY_SOURCES: &[&str] = &[
     "model-type-resolver-medium-hints",
 ];
 
+/// Whether a category resting on `source` is weak evidence: a fallback or a
+/// lone task tag, never enough on its own to restate a recorded category.
+pub(crate) fn is_weak_category_source(source: Option<&str>) -> bool {
+    source.is_none_or(|source| WEAK_CATEGORY_SOURCES.contains(&source))
+}
+
 /// What the consistency check found, and what a repair did or would do.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct LibraryConsistencyReport {
@@ -218,6 +224,13 @@ impl ModelLibrary {
     /// Index rows without models are reported only; a model-index refresh
     /// reconciles them.
     pub async fn repair_consistency(&self, dry_run: bool) -> Result<LibraryConsistencyReport> {
+        // A dry run changes nothing, so it never holds the library root.
+        let _activity = (!dry_run).then(|| {
+            crate::model_library::library_activity::begin_on(
+                crate::model_library::library_activity::LibraryActivity::ConsistencyRepair,
+                self,
+            )
+        });
         let mut report = self.check_consistency().await?;
         report.dry_run = dry_run;
         for finding in report.misfiled_models.clone() {
@@ -404,9 +417,7 @@ impl ModelLibrary {
                 plan.new_family
             ),
         };
-        let weak_evidence = source
-            .as_deref()
-            .is_none_or(|source| WEAK_CATEGORY_SOURCES.contains(&source));
+        let weak_evidence = is_weak_category_source(source.as_deref());
         let target_row_is_stale = target.as_deref().is_some_and(|target| {
             self.index
                 .get(target)

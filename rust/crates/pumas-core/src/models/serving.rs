@@ -107,6 +107,7 @@ impl ModelServeError {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelServingConfig {
     pub provider: RuntimeProviderId,
     pub profile_id: RuntimeProfileId,
@@ -117,8 +118,19 @@ pub struct ModelServingConfig {
     pub gpu_layers: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tensor_split: Option<Vec<f32>>,
+    /// Layers of a mixture-of-experts model whose routed expert weights stay
+    /// in system memory (llama.cpp `--n-cpu-moe`); unset lets Pumas choose
+    /// from the model's tensors and the free GPU memory at launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_moe_layers: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_size: Option<u32>,
+    /// Requests the runtime serves at once for this model (its slots), where
+    /// the run may set them; unset lets Pumas choose (see
+    /// `serving::parallel_requests`). A set `context_size` is then each
+    /// request's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallel_requests: Option<u32>,
     #[serde(default)]
     pub keep_loaded: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -187,6 +199,18 @@ impl ModelServingConfig {
             );
         }
 
+        if self.parallel_requests == Some(0) {
+            errors.push(
+                ModelServeError::non_critical(
+                    ModelServeErrorCode::InvalidRequest,
+                    "parallel_requests must be at least 1",
+                )
+                .for_model(model_id)
+                .for_profile(self.profile_id.clone())
+                .for_provider(self.provider),
+            );
+        }
+
         if self
             .model_alias
             .as_ref()
@@ -209,6 +233,7 @@ impl ModelServingConfig {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ServeModelRequest {
     pub model_id: String,
     pub config: ModelServingConfig,
@@ -216,6 +241,7 @@ pub struct ServeModelRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct UnserveModelRequest {
     pub model_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -228,6 +254,7 @@ pub struct UnserveModelRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelServeValidationResponse {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -353,6 +380,43 @@ pub struct ServingStatusSnapshot {
     pub last_errors: Vec<ModelServeError>,
 }
 
+/// Where a served model's request capacity was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum RequestCapacitySource {
+    /// The runtime reported its slots just now (llama.cpp or Basalt `/slots`).
+    Runtime,
+    /// What Pumas launched the runtime with; the runtime was not asked.
+    Launch,
+    /// The runtime serves one request at a time by design (the Torch
+    /// sidecar holds one lock per device).
+    RuntimeDesign,
+    /// Nobody Pumas can ask says: an external runtime without `/slots`.
+    Unknown,
+}
+
+/// How many requests one served model's runtime serves at once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub struct ServedRequestCapacity {
+    pub model_id: String,
+    pub profile_id: RuntimeProfileId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_alias: Option<String>,
+    /// Requests served at once; requests beyond them wait in the runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slots: Option<u32>,
+    /// Requests being served now, when the runtime reports it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub busy: Option<u32>,
+    /// Tokens each request may hold, when Pumas set them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_per_request: Option<u32>,
+    pub source: RequestCapacitySource,
+}
+
 impl ServingStatusSnapshot {
     pub fn empty() -> Self {
         Self {
@@ -374,6 +438,11 @@ pub struct ServingStatusResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub snapshot: ServingStatusSnapshot,
+    /// How many requests each served model's runtime takes at once, read when
+    /// the status is requested (`get_serving_status`); update events and
+    /// snapshots carry none.
+    #[serde(default)]
+    pub request_capacity: Vec<ServedRequestCapacity>,
 }
 
 impl ServingStatusResponse {
@@ -382,6 +451,7 @@ impl ServingStatusResponse {
             success: true,
             error: None,
             snapshot: ServingStatusSnapshot::empty(),
+            request_capacity: Vec::new(),
         }
     }
 }
@@ -451,6 +521,7 @@ pub struct ServingStatusUpdateFeedResponse {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ServeModelResponse {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -481,6 +552,7 @@ impl ServeModelResponse {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct UnserveModelResponse {
     pub success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -503,7 +575,9 @@ mod tests {
             device_id: Some("cuda:0".to_string()),
             gpu_layers: Some(32),
             tensor_split: Some(vec![1.0, 2.0]),
+            cpu_moe_layers: None,
             context_size: Some(4096),
+            parallel_requests: None,
             keep_loaded: true,
             model_alias: Some("local-model".to_string()),
         }
@@ -581,7 +655,9 @@ mod tests {
         let config = ModelServingConfig {
             gpu_layers: Some(-2),
             tensor_split: Some(vec![1.0, 0.0]),
+            cpu_moe_layers: None,
             context_size: Some(0),
+            parallel_requests: None,
             model_alias: Some("   ".to_string()),
             device_id: Some("".to_string()),
             ..serving_config()

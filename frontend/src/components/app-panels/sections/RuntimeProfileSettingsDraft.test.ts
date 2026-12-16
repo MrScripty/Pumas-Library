@@ -61,3 +61,24 @@ describe('runtime profile draft runtime_version', () => {
     expect(draftToProfile(external, testRuntimeProvider('llama_cpp')).runtime_version).toBeNull();
   });
 });
+
+describe('runtime profile draft parallel_requests', () => {
+  it('round-trips the preset setting where the backend offers it', () => {
+    const draft = profileToDraft({ ...pinnedProfile, scheduler: { auto_load: true, parallel_requests: 6 } });
+    expect(draft.parallel_requests).toBe('6');
+    expect(draftToProfile(draft, testRuntimeProvider('llama_cpp')).scheduler.parallel_requests).toBe(6);
+    expect(
+      draftToProfile({ ...draft, parallel_requests: '' }, testRuntimeProvider('llama_cpp')).scheduler.parallel_requests
+    ).toBeNull();
+  });
+
+  it('sends none for a mode or management the backend does not offer it for', () => {
+    const draft = { ...profileToDraft(pinnedProfile), parallel_requests: '3' };
+    expect(
+      draftToProfile({ ...draft, management_mode: 'external' }, testRuntimeProvider('llama_cpp')).scheduler
+        .parallel_requests
+    ).toBeNull();
+    const torch = { ...newProfileDraft(testRuntimeProvider('torch')), parallel_requests: '3' };
+    expect(draftToProfile(torch, testRuntimeProvider('torch')).scheduler.parallel_requests).toBeNull();
+  });
+});

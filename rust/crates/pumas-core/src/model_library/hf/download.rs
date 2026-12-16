@@ -43,16 +43,35 @@ const DOWNLOAD_SHUTDOWN_INTERRUPTED: &str = "Download interrupted by library shu
 
 /// A selected-set denominator exists only when every file has a known size.
 /// Unknown files must not turn the known subset into the overall transfer total.
-fn selected_download_total_bytes(files: &[FileToDownload]) -> std::result::Result<Option<u64>, ()> {
+///
+/// A file selected without a size (a README, a license, a config stored as a
+/// plain Git file) still has the size its pinned tree publishes for it; that
+/// size counts toward the total. It does not change how the file is verified.
+fn selected_download_total_bytes(
+    files: &[FileToDownload],
+    tree: Option<&crate::model_library::RepoFileTree>,
+) -> std::result::Result<Option<u64>, ()> {
     let mut total = 0_u64;
     let mut has_unknown_size = false;
     for file in files {
-        match file.size {
+        let size = file
+            .size
+            .or_else(|| tree.and_then(|tree| published_file_size(tree, &file.filename)));
+        match size {
             Some(size) => total = total.checked_add(size).ok_or(())?,
             None => has_unknown_size = true,
         }
     }
     Ok((!has_unknown_size && total > 0).then_some(total))
+}
+
+/// The size a repository tree publishes for one of its files, LFS or not.
+fn published_file_size(tree: &crate::model_library::RepoFileTree, filename: &str) -> Option<u64> {
+    tree.lfs_files
+        .iter()
+        .find(|file| file.filename == filename)
+        .map(|file| file.size)
+        .or_else(|| tree.regular_file_detail(filename).map(|detail| detail.size))
 }
 
 struct PendingDownloadPublication {
@@ -941,7 +960,8 @@ fn validate_pinned_execution_tree(
                 }
             }
             // A weight published outside LFS carries the size the pinned
-            // tree records for it, and nothing else.
+            // tree records for it and its Git blob id, as every selection
+            // selects it (a restored one comes back with its size only).
             (Some(expected_size), None)
                 if matching_lfs.is_empty()
                     && matching_regular == 1
@@ -949,7 +969,7 @@ fn validate_pinned_execution_tree(
                         .regular_file_detail(&file.filename)
                         .is_some_and(|detail| detail.size == expected_size) =>
             {
-                validated.push(file.clone());
+                validated.push(regular_file_to_download(tree, &file.filename));
             }
             // A file published outside LFS carries a SHA-256 only when an
             // import attested it: a local copy matched the file's published
@@ -1073,7 +1093,7 @@ impl PreparedDownloadTask {
     async fn revalidate_pinned_execution_tree(
         &self,
         context: &TaskContext,
-    ) -> Result<Option<Vec<FileToDownload>>> {
+    ) -> Result<Option<(Vec<FileToDownload>, Option<u64>)>> {
         if self.revision.as_persisted().is_none() {
             return Ok(None);
         }
@@ -1089,7 +1109,13 @@ impl PreparedDownloadTask {
                         let tree = client
                             .get_repo_files_at_revision(&repo_id, &revision)
                             .await?;
-                        validate_pinned_execution_tree(&repo_id, &files, &tree).map(Some)
+                        let files = validate_pinned_execution_tree(&repo_id, &files, &tree)?;
+                        // The selection's total, from the sizes the tree
+                        // publishes: a download admitted without one (an
+                        // earlier release counted only LFS sizes) gets it.
+                        let total =
+                            selected_download_total_bytes(&files, Some(&tree)).unwrap_or(None);
+                        Ok(Some((files, total)))
                     }
                     .await;
                     // Rejected evidence is an observed domain result, not a
@@ -1143,6 +1169,7 @@ impl PreparedDownloadTask {
         &self,
         context: &TaskContext,
         files: &[FileToDownload],
+        total_bytes: Option<u64>,
     ) -> Result<()> {
         let verified_primary_sha256 = files
             .iter()
@@ -1173,6 +1200,9 @@ impl PreparedDownloadTask {
             }
         }
         state.files = files.to_vec();
+        if state.total_bytes.is_none() {
+            state.total_bytes = total_bytes;
+        }
         Ok(())
     }
 
@@ -1491,8 +1521,9 @@ impl PreparedDownloadTask {
             publish_download_snapshot_from_parts(&self.download_publications).await;
             return Ok(());
         }
-        if let Some(files) = self.revalidate_pinned_execution_tree(context).await? {
-            self.install_validated_pinned_files(context, &files).await?;
+        if let Some((files, total_bytes)) = self.revalidate_pinned_execution_tree(context).await? {
+            self.install_validated_pinned_files(context, &files, total_bytes)
+                .await?;
             self.files = files;
             manifest = super::acquisition_source::manifest_for_download(
                 &self.repo_id,
@@ -1803,8 +1834,8 @@ impl PreparedDownloadTask {
         // refusals enter the ordinary owned error settlement, preserving custody.
         let evidence_result = if acquired == Some(true) && self.restore_finalization.is_none() {
             match self.revalidate_pinned_execution_tree(&task_context).await {
-                Ok(Some(files)) => match self
-                    .install_validated_pinned_files(&task_context, &files)
+                Ok(Some((files, total_bytes))) => match self
+                    .install_validated_pinned_files(&task_context, &files, total_bytes)
                     .await
                 {
                     Ok(()) => {
@@ -2364,7 +2395,7 @@ struct HuggingFaceHttpAttemptHost<'a> {
     pause_flag: &'a AtomicBool,
     task_context: &'a TaskContext,
     bytes_offset: u64,
-    started_at: Instant,
+    transfer_rate: &'a mut super::transfer_rate::TransferRate,
     last_publish: Instant,
     retry_limit: Option<u32>,
 }
@@ -2385,13 +2416,16 @@ impl crate::acquisition::HttpAttemptHost for HuggingFaceHttpAttemptHost<'_> {
         self.cancel_flag.is_cancelled()
     }
 
+    fn body_started(&mut self, position: u64) {
+        self.transfer_rate.body_started(Instant::now(), position);
+    }
+
     async fn record_progress(&mut self, downloaded_for_file: u64) -> Result<()> {
-        let elapsed = self.started_at.elapsed().as_secs_f64();
-        let speed = if elapsed > 0.0 {
-            downloaded_for_file as f64 / elapsed
-        } else {
-            0.0
-        };
+        // Measured over a short window of bytes received now; resumed bytes
+        // and files already on disk are not part of it.
+        let speed = self
+            .transfer_rate
+            .observe(Instant::now(), downloaded_for_file);
         let overall_downloaded = self.bytes_offset + downloaded_for_file;
         let mut downloads = self.downloads.write().await;
         let state = current_worker_state(
@@ -2422,6 +2456,34 @@ impl crate::acquisition::HttpAttemptHost for HuggingFaceHttpAttemptHost<'_> {
             .await?;
             self.last_publish = Instant::now();
         }
+        Ok(())
+    }
+
+    async fn body_finished(&mut self) -> Result<()> {
+        // Its file is verified next, which can take seconds for a large file
+        // with no bytes arriving: the speed is not left at its last figure.
+        {
+            let mut downloads = self.downloads.write().await;
+            let state = current_worker_state(
+                &mut downloads,
+                self.download_id,
+                self.task_context,
+                &[DownloadStatus::Downloading],
+            )?;
+            state.speed = 0.0;
+        }
+        publish_worker_snapshot_and_revalidate(
+            self.publications,
+            self.downloads,
+            self.download_id,
+            self.task_context,
+            self.destination,
+            self.destination_lock,
+            self.destination_guard,
+            &[DownloadStatus::Downloading],
+        )
+        .await?;
+        self.last_publish = Instant::now();
         Ok(())
     }
 }
@@ -2455,6 +2517,10 @@ impl crate::acquisition::AcquisitionHost for HuggingFaceHttpAttemptHost<'_> {
             state.retry_attempt = attempt;
             state.retry_limit = self.retry_limit;
             state.retrying = delay.is_some();
+            if delay.is_some() {
+                // Nothing arrives while it waits to retry.
+                state.speed = 0.0;
+            }
             state.next_retry_delay_seconds = delay.map(|delay| delay.as_secs_f64());
             state.error = delay.zip(error).map(|(delay, error)| {
                 format!(
@@ -2746,7 +2812,19 @@ fn progress_from_state(state: &DownloadState) -> ModelDownloadProgress {
             .as_ref()
             .and_then(|request| request.model_type.clone()),
         status: state.status,
-        progress: Some(state.progress),
+        // The bytes downloaded as a fraction of the total, whenever the total
+        // is known (a download restored with retained bytes reports them at
+        // once). With no known total there is none, and the bytes downloaded
+        // and the speed say how far it has come: a percentage is never
+        // invented (it read 0% while bytes arrived).
+        progress: if state.status == DownloadStatus::Completed {
+            Some(1.0)
+        } else {
+            state
+                .total_bytes
+                .filter(|total| *total > 0)
+                .map(|total| (state.downloaded_bytes as f64 / total as f64).min(1.0) as f32)
+        },
         downloaded_bytes: Some(state.downloaded_bytes),
         total_bytes: state.total_bytes,
         speed: Some(state.speed),
@@ -2764,6 +2842,7 @@ fn progress_from_state(state: &DownloadState) -> ModelDownloadProgress {
         retrying: Some(state.retrying),
         next_retry_delay_seconds: state.next_retry_delay_seconds,
         error: state.displayed_error(),
+        notices: state.notices.clone(),
     }
 }
 
@@ -2984,11 +3063,16 @@ impl HuggingFaceClient {
         &self,
         library_root: std::path::PathBuf,
         record: crate::index::ModelRecord,
-    ) -> Result<Option<std::path::PathBuf>> {
+    ) -> Result<
+        std::result::Result<std::path::PathBuf, crate::model_library::DownloadRecoveryUnavailable>,
+    > {
         self.run_download_invocation(move |context| async move {
             context
                 .run_fallible_blocking_named("inspect recovery model directory", move || {
-                    crate::model_library::canonical_managed_model_dir(&library_root, &record)
+                    Ok::<_, PumasError>(crate::model_library::canonical_managed_model_dir(
+                        &library_root,
+                        &record,
+                    ))
                 })
                 .await
                 .map_err(|error| error.into_pumas_error("Recovery inspection owner failed"))?
@@ -4224,7 +4308,7 @@ impl HuggingFaceClient {
                 return Ok(existing_id);
             }
 
-            let total_bytes = selected_download_total_bytes(&files).unwrap_or(None);
+            let total_bytes = selected_download_total_bytes(&files, Some(&tree)).unwrap_or(None);
             let first_filename = files[0].filename.clone();
             let final_filenames = files
                 .iter()
@@ -4260,6 +4344,7 @@ impl HuggingFaceClient {
                 known_sha256: known_sha256.clone(),
                 huggingface_evidence: huggingface_evidence.clone(),
                 error: None,
+                notices: Vec::new(),
             });
             let marker_contents = serialize_download_marker(
                 request,
@@ -4330,6 +4415,7 @@ impl HuggingFaceClient {
                 known_sha256: known_sha256.clone(),
                 huggingface_evidence,
                 restored_failure: None,
+                notices: Vec::new(),
             };
             let owner = self.download_tasks.clone();
             let states = self.downloads.clone();
@@ -5082,6 +5168,7 @@ impl HuggingFaceClient {
 
         // Download each file sequentially
         let mut bytes_offset: u64 = 0;
+        let mut transfer_rate = super::transfer_rate::TransferRate::default();
         let mut aux_callback_fired = false;
 
         for (file_idx, file_info) in files.iter().enumerate() {
@@ -5281,50 +5368,108 @@ impl HuggingFaceClient {
             )?
             .to_string();
 
-            let acquired_size = {
-                let mut host = HuggingFaceHttpAttemptHost {
-                    downloads: &downloads,
-                    publications: &download_publications,
-                    destination_lock: &destination_lock,
-                    destination_guard: &mut destination_guard,
-                    download_id,
-                    destination,
-                    cancel_flag: &cancel_flag,
-                    pause_flag: &pause_flag,
-                    task_context: &task_context,
-                    bytes_offset,
-                    started_at: Instant::now(),
-                    last_publish: Instant::now(),
-                    retry_limit,
-                };
-                acquisition
-                    .acquire_file(
-                        &task_context,
-                        &operation,
-                        &workspace,
-                        file_idx,
-                        &client,
-                        &url,
-                        auth_header.as_deref(),
-                        &retry_policy,
-                        &mut host,
-                    )
-                    .await
-            };
-            let actual_size = match acquired_size {
-                Ok(size) => size,
-                Err(PumasError::DownloadPaused) => {
-                    return Self::settle_worker_pause(
-                        &downloads,
-                        &download_publications,
+            // Bytes already in the partial file (retained from an earlier
+            // attempt, or seeded from a truncated local copy by an import)
+            // are resumed after; the published digest checks the assembled
+            // file. If they were not the file's start, they are discarded and
+            // the file is fetched whole, once, with the reason shown.
+            let retained_prefix = destination
+                .part_len(&task_context, filename)
+                .await?
+                .filter(|length| *length > 0);
+            let mut fetched_whole = false;
+            let actual_size = loop {
+                let acquired_size = {
+                    let mut host = HuggingFaceHttpAttemptHost {
+                        downloads: &downloads,
+                        publications: &download_publications,
+                        destination_lock: &destination_lock,
+                        destination_guard: &mut destination_guard,
                         download_id,
-                        &task_context,
-                        persistence.as_ref(),
-                        &mut destination_guard,
-                    )
-                    .await;
+                        destination,
+                        cancel_flag: &cancel_flag,
+                        pause_flag: &pause_flag,
+                        task_context: &task_context,
+                        bytes_offset,
+                        transfer_rate: &mut transfer_rate,
+                        last_publish: Instant::now(),
+                        retry_limit,
+                    };
+                    acquisition
+                        .acquire_file(
+                            &task_context,
+                            &operation,
+                            &workspace,
+                            file_idx,
+                            &client,
+                            &url,
+                            auth_header.as_deref(),
+                            &retry_policy,
+                            &mut host,
+                        )
+                        .await
+                };
+                match acquired_size {
+                    Ok(size) => break size,
+                    Err(PumasError::DownloadPaused) => {
+                        return Self::settle_worker_pause(
+                            &downloads,
+                            &download_publications,
+                            download_id,
+                            &task_context,
+                            persistence.as_ref(),
+                            &mut destination_guard,
+                        )
+                        .await;
+                    }
+                    Err(PumasError::HashMismatch { expected, actual })
+                        if !fetched_whole && retained_prefix.is_some() =>
+                    {
+                        fetched_whole = true;
+                        let reason = format!(
+                            "The {} bytes of {filename} already on disk were not the start of \
+                             the published file (expected {expected}, got {actual}); they were \
+                             discarded and the file is fetched whole",
+                            retained_prefix.unwrap_or_default()
+                        );
+                        warn!("{reason}");
+                        // A notice, not an error: the download goes on. It
+                        // is kept with the saved download, so a pause,
+                        // resume or restart does not lose it.
+                        let attempt = {
+                            let mut states = downloads.write().await;
+                            let state = current_worker_state(
+                                &mut states,
+                                download_id,
+                                &task_context,
+                                &[DownloadStatus::Downloading],
+                            )?;
+                            if !state.notices.contains(&reason) {
+                                state.notices.push(reason.clone());
+                            }
+                            state
+                                .admission
+                                .as_ref()
+                                .map(|admission| admission.attempt_id.clone())
+                        };
+                        if let (Some(store), Some(attempt)) = (persistence.clone(), attempt) {
+                            let id = download_id.to_string();
+                            let notice = reason.clone();
+                            let kept = task_context
+                                .run_fallible_blocking_named("keep download notice", move || {
+                                    store.record_admitted_notice(&id, &attempt, &notice)
+                                })
+                                .await;
+                            if !matches!(kept, Ok(Ok(true))) {
+                                warn!(
+                                    "The notice for download {download_id} could not be saved; \
+                                     it is shown until the owner stops"
+                                );
+                            }
+                        }
+                    }
+                    Err(error) => return Err(error),
                 }
-                Err(error) => return Err(error),
             };
 
             // File completed -- use actual file size for accurate offset
@@ -5594,6 +5739,8 @@ impl HuggingFaceClient {
             )?;
             state.status = DownloadStatus::Completed;
             state.progress = 1.0;
+            // Nothing arrives once it is complete.
+            state.speed = 0.0;
             state.files_completed = files.len();
             state.task_registered = false;
             // Completion releases the destination; the model it published
@@ -6142,31 +6289,50 @@ impl HuggingFaceClient {
         let destination = verified.destination.clone();
         let bound_files = verified.files.clone();
         let protected_context = context.clone();
-        if self
+        match self
             .run_download_invocation(move |task_context| async move {
                 let task_context = task_context.inherit_root_grant(&protected_context);
                 drop(protected_context);
                 recovery_filesystem_operation(
                     &task_context,
                     "recovery admission preflight",
-                    move || destination.preflight(&bound_files),
+                    move || Ok(destination.preflight_reason(&bound_files)),
                 )
                 .await
             })
             .await
-            .is_err()
         {
-            return Ok(RecoveryDownloadAdmission::CapabilityUnavailable);
+            Ok(None) => {}
+            Ok(Some(reason)) => {
+                return Ok(RecoveryDownloadAdmission::CapabilityUnavailable(reason));
+            }
+            // The check itself could not run (for example, the download root
+            // is busy); its error carries the transient reason.
+            Err(error) => return Err(error),
         }
 
         let metadata_client = self.clone_for_invocation();
         let repo_id = verified.repo_id.clone();
+        let revision = verified.revision.clone();
         let tree = context
             .run_fallible_async_named("load recovery repository files", move || async move {
-                metadata_client.get_repo_files(&repo_id).await
+                // A source that does not find the repository or the recorded
+                // revision (removed, or not visible to the current sign-in) is
+                // an answer, not a failed effect.
+                match metadata_client
+                    .get_repo_files_at_revision(&repo_id, &revision)
+                    .await
+                {
+                    Ok(tree) => Ok(Some(tree)),
+                    Err(PumasError::NotFound { .. }) => Ok(None),
+                    Err(error) => Err(error),
+                }
             })
             .await
             .map_err(|error| error.into_pumas_error("Recovery metadata observation failed"))??;
+        let Some(tree) = tree else {
+            return Ok(RecoveryDownloadAdmission::SourceNotFound);
+        };
         let Some(files) = resolve_exact_recovery_files(&tree, &verified.files) else {
             return Ok(RecoveryDownloadAdmission::BoundFilesUnavailable);
         };
@@ -6194,7 +6360,7 @@ impl HuggingFaceClient {
             .expect("verified recovery file set is nonempty")
             .filename
             .clone();
-        let total_bytes = match selected_download_total_bytes(&files) {
+        let total_bytes = match selected_download_total_bytes(&files, Some(&tree)) {
             Ok(total) => total,
             Err(()) => return Ok(RecoveryDownloadAdmission::BoundFilesUnavailable),
         };
@@ -6217,8 +6383,8 @@ impl HuggingFaceClient {
                     let state = downloads
                         .get(&download_id)
                         .expect("recovery context was resolved from this map");
-                    if state.revision != DownloadRevision::legacy_main() {
-                        return Ok(RecoveryDownloadAdmission::ContextMismatch);
+                    if state.revision != verified.revision {
+                        return Ok(RecoveryDownloadAdmission::TrackedElsewhere);
                     }
                     let task = self.download_tasks.snapshot(&download_id);
                     if let Some(admission) = admitted_existing_recovery(state, task.as_ref()) {
@@ -6230,7 +6396,7 @@ impl HuggingFaceClient {
                     RecoveryLaunchPlan::Existing { download_id }
                 }
                 RecoveryContext::Mismatch => {
-                    return Ok(RecoveryDownloadAdmission::ContextMismatch);
+                    return Ok(RecoveryDownloadAdmission::TrackedElsewhere);
                 }
                 RecoveryContext::Missing => RecoveryLaunchPlan::New {
                     download_id: uuid::Uuid::new_v4().to_string(),
@@ -6244,7 +6410,7 @@ impl HuggingFaceClient {
             .prepare_download_task(
                 launch_plan.download_id().to_string(),
                 verified.repo_id.clone(),
-                DownloadRevision::legacy_main(),
+                verified.revision.clone(),
                 files.clone(),
                 DownloadDestination::Recovery(verified.destination.clone()),
                 cancel_flag.clone(),
@@ -6261,7 +6427,7 @@ impl HuggingFaceClient {
                 destination: verified.destination.identity(),
                 selection: super::acquisition_source::manifest_for_download(
                     &verified.repo_id,
-                    &DownloadRevision::legacy_main(),
+                    &verified.revision,
                     &files,
                 )?,
             };
@@ -6615,7 +6781,7 @@ impl HuggingFaceClient {
                         DownloadState {
                             download_id: download_id.clone(),
                             repo_id: verified.repo_id.clone(),
-                            revision: DownloadRevision::legacy_main(),
+                            revision: verified.revision.clone(),
                             status: DownloadStatus::Queued,
                             progress: 0.0,
                             downloaded_bytes: 0,
@@ -6645,6 +6811,7 @@ impl HuggingFaceClient {
                             known_sha256,
                             huggingface_evidence: None,
                             restored_failure: None,
+                            notices: Vec::new(),
                         },
                     );
                     Some(installed)
@@ -6750,6 +6917,8 @@ impl HuggingFaceClient {
             }
             state.pause_flag.store(true, Ordering::Release);
             state.status = DownloadStatus::Pausing;
+            // A pausing download stops taking bytes; it reports no speed.
+            state.speed = 0.0;
             generation
         };
         generation.wake_pause();
@@ -7005,15 +7174,67 @@ impl HuggingFaceClient {
     }
 
     /// Resume a paused or errored download from its `.part` file.
+    ///
+    /// While other library work holds the library root, this waits up to
+    /// about 20 seconds for it, then fails with
+    /// [`PumasError::LibraryRootHeld`] naming the holder. A download that is
+    /// not known while the library root is busy, or whose destination is on
+    /// another library volume whose root is busy, still fails at once with
+    /// [`PumasError::DownloadRootBusy`].
     pub async fn resume_download(&self, download_id: &str) -> Result<bool> {
-        let client = self.clone_for_invocation();
-        let download_id = download_id.to_string();
-        self.run_download_invocation(move |context| async move {
-            client
-                .resume_download_admitted(&context, &download_id, None)
-                .await
-        })
-        .await
+        // One wait budget for the whole request, retry included.
+        let deadline = self.user_resume_deadline();
+        let stands = super::user_resume::RefusalStands::default();
+        let resume = |deadline: std::time::Instant| {
+            let client = self.clone_for_invocation();
+            let download_id = download_id.to_string();
+            let stands = stands.clone();
+            self.run_download_invocation(move |context| async move {
+                client
+                    .resume_download_admitted(
+                        &context,
+                        &download_id,
+                        None,
+                        Some((deadline, &stands)),
+                    )
+                    .await
+            })
+        };
+        let worker_before = self.has_worker(download_id);
+        if resume(deadline).await? {
+            return Ok(true);
+        }
+        // The first try found no pause settling (the download was running,
+        // finished, cancelled, gone, or paused with no task left): its
+        // refusal stands, and a pause sent since is not undone.
+        if stands.stands() {
+            return Ok(false);
+        }
+        // A resume sent while the pause was still settling follows it: once
+        // the download settles resumable, it is tried once more. Background
+        // work leaves the root the settled pause releases to that retry.
+        let awaiting = self.awaiting_library_root();
+        let retry = self
+            .resume_retry(download_id, deadline, worker_before)
+            .await;
+        let retry_deadline = match retry {
+            super::user_resume::ResumeRetry::No => return Ok(false),
+            super::user_resume::ResumeRetry::Retry => deadline,
+            super::user_resume::ResumeRetry::RetryIfFree => {
+                drop(awaiting);
+                return self
+                    .retried_resume_answer(
+                        download_id,
+                        &retry,
+                        resume(std::time::Instant::now()).await,
+                    )
+                    .await;
+            }
+        };
+        let answer = resume(retry_deadline).await;
+        drop(awaiting);
+        self.retried_resume_answer(download_id, &retry, answer)
+            .await
     }
 
     async fn interrupted_resume_is_authorized(
@@ -7108,7 +7329,7 @@ impl HuggingFaceClient {
         let expected_ref = expected_ref.clone();
         self.run_download_invocation(move |context| async move {
             client
-                .resume_download_admitted(&context, &download_id, Some(&expected_ref))
+                .resume_download_admitted(&context, &download_id, Some(&expected_ref), None)
                 .await
         })
         .await
@@ -7119,28 +7340,31 @@ impl HuggingFaceClient {
         context: &TaskContext,
         download_id: &str,
         interrupted_ref: Option<&crate::models::PumasModelRef>,
+        // When a user asked, when the wait for a busy root ends, and where
+        // to note a refusal that a retry would not change.
+        user_deadline: Option<(std::time::Instant, &super::user_resume::RefusalStands)>,
     ) -> Result<bool> {
-        // The download's own transfer, import or completion settlement can
-        // hold the library root. Only Paused and Error downloads are
-        // resumable, so for any other state a busy root answers "not
-        // resumable", the same answer the unprotected path gives, instead of
-        // failing the request as busy. The state is read only on that
-        // refusal, so the ordinary path keeps its lock order.
-        let mut protected_context = match self.protect_download_mutation(context).await {
-            Ok(protected) => protected,
-            Err(PumasError::DownloadRootBusy)
-                if self
-                    .downloads
-                    .read()
-                    .await
-                    .get(download_id)
-                    .is_some_and(|state| {
-                        !matches!(state.status, DownloadStatus::Paused | DownloadStatus::Error)
-                    }) =>
-            {
+        // Other library work, or the download's own transfer, import or
+        // completion settlement, can hold the library root. A user's resume
+        // of a paused or failed download waits for it, and one sent while a
+        // pause settles also waits (see `user_resume`); for any other state
+        // a busy root answers "not resumable", the same answer the
+        // unprotected path gives, instead of failing as busy.
+        let mut protected_context = match self
+            .protect_resume(
+                context,
+                download_id,
+                user_deadline.map(|(deadline, _)| deadline),
+            )
+            .await?
+        {
+            super::user_resume::ResumeProtection::Protected(protected) => protected,
+            super::user_resume::ResumeProtection::NotResumable => {
+                if let Some((_, stands)) = user_deadline {
+                    stands.note();
+                }
                 return Ok(false);
             }
-            Err(error) => return Err(error),
         };
         self.observe_finished_download_tasks().await;
         if self
@@ -7149,6 +7373,11 @@ impl HuggingFaceClient {
             .is_some_and(|task| task.role == TaskRole::RecoveryTransition)
         {
             return Ok(false);
+        }
+        if let Some((_, stands)) = user_deadline {
+            // Read once the root is held and its custody checked, as the
+            // checks below read it.
+            self.note_if_refusal_stands(download_id, stands).await;
         }
 
         let destination = self
@@ -7689,6 +7918,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             &root,
         );
@@ -8360,6 +8590,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             temp.path(),
         );
@@ -8762,6 +8993,263 @@ mod tests {
     async fn immediately_resuming_stalled_body_pause_preserves_partial_in_reconstructed_workspace()
     {
         assert_pause_settles_during_stalled_response(StalledResponse::ImmediateResume).await;
+    }
+
+    /// How a download's bytes reach it in a transfer-speed check.
+    #[derive(Clone, Copy, Debug)]
+    enum SpeedTransfer {
+        /// One file fetched whole.
+        Fresh,
+        /// A body resuming after retained bytes (a paused, retried or
+        /// restored download sends the same ranged request).
+        Resumed,
+        /// Several files: one already complete on disk, then two fetched.
+        MultiFile,
+    }
+
+    /// Bytes a fixture body streams per tick, and the least time between
+    /// two chunks the download takes in.
+    const SPEED_CHUNK: usize = 64 * 1024;
+    const SPEED_TICK: Duration = Duration::from_millis(50);
+    /// Ticks streamed before the fixture holds the rest of a body.
+    const SPEED_TICKS: usize = 30;
+
+    fn speed_payload(seed: u8, len: usize) -> Vec<u8> {
+        (0..len).map(|index| (index % 251) as u8 ^ seed).collect()
+    }
+
+    /// While bytes flow on every transfer path the backend reports a speed
+    /// above zero that is the rate bytes arrive at, never one inflated by
+    /// resumed bytes or files already on disk.
+    async fn assert_speed_reported_while_transferring(transfer: SpeedTransfer) {
+        use crate::sha256::Sha256Digest;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let streamed = SPEED_CHUNK * (SPEED_TICKS + 2);
+        // 16 MiB retained or already present: if it were counted as received
+        // in the first seconds, the speed would read many times the real rate.
+        let present = 16 * 1024 * 1024;
+        let files: Vec<(String, Vec<u8>)> = match transfer {
+            SpeedTransfer::Fresh => vec![("weights.gguf".into(), speed_payload(1, streamed))],
+            SpeedTransfer::Resumed => {
+                vec![("weights.gguf".into(), speed_payload(2, present + streamed))]
+            }
+            SpeedTransfer::MultiFile => vec![
+                ("part-1.gguf".into(), speed_payload(3, present)),
+                ("part-2.gguf".into(), speed_payload(4, streamed)),
+                ("part-3.gguf".into(), speed_payload(5, streamed)),
+            ],
+        };
+        let temp = TempDir::new().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut client = configured_download_client(temp.path().join("cache")).unwrap();
+        client.set_test_download_base_url(format!("http://{address}"));
+        *client.auth_token.write().await = None;
+        cache_repo_tree(
+            &client,
+            "acme/model",
+            files
+                .iter()
+                .map(|(name, bytes)| LfsFileInfo {
+                    filename: name.clone(),
+                    size: bytes.len() as u64,
+                    sha256: Sha256Digest::of(bytes).to_string(),
+                })
+                .collect(),
+            Vec::new(),
+        );
+        let destination = temp.path().join("model");
+        std::fs::create_dir(&destination).unwrap();
+        let fetched: Vec<(String, Vec<u8>)> = match transfer {
+            SpeedTransfer::Fresh => files.clone(),
+            SpeedTransfer::Resumed => {
+                std::fs::write(
+                    destination.join("weights.gguf.part"),
+                    &files[0].1[..present],
+                )
+                .unwrap();
+                files.clone()
+            }
+            SpeedTransfer::MultiFile => {
+                std::fs::write(destination.join(&files[0].0), &files[0].1).unwrap();
+                files[1..].to_vec()
+            }
+        };
+
+        // The source streams each body in lockstep with the download: it sends
+        // the next chunk only once the download has taken in the last one
+        // and a tick has passed. However loaded the machine, the download
+        // takes in at most one chunk per tick, over more than a second, so
+        // the window always has a figure and it is at most about the source
+        // rate (a slow machine only stretches the ticks). Socket buffers
+        // cannot deliver the chunks in one burst. The source then holds the
+        // last bytes until the test has read the speed.
+        let (holding_sender, mut holding) = tokio::sync::mpsc::channel::<String>(1);
+        let (release_sender, mut release) = tokio::sync::mpsc::channel::<()>(1);
+        // Bytes before each fetched file: the files ahead of it in the model.
+        let expected_requests = fetched
+            .iter()
+            .map(|(name, bytes)| {
+                let before = files
+                    .iter()
+                    .take_while(|(other, _)| other != name)
+                    .map(|(_, other)| other.len() as u64)
+                    .sum::<u64>();
+                (name.clone(), bytes.clone(), before)
+            })
+            .collect::<Vec<_>>();
+        let downloads = client.downloads.clone();
+        let server = tokio::spawn(async move {
+            for (name, bytes, before) in expected_requests {
+                let (mut socket, _) =
+                    tokio::time::timeout(Duration::from_secs(10), listener.accept())
+                        .await
+                        .unwrap()
+                        .unwrap();
+                let mut headers = Vec::new();
+                while !headers.ends_with(b"\r\n\r\n") {
+                    assert!(headers.len() < 4096);
+                    headers.push(socket.read_u8().await.unwrap());
+                }
+                let headers = String::from_utf8(headers).unwrap().to_ascii_lowercase();
+                assert!(headers.contains(&format!("/{name} http/1.1")), "{headers}");
+                let start = headers
+                    .lines()
+                    .find_map(|line| line.strip_prefix("range: bytes="))
+                    .map(|range| range.trim().trim_end_matches('-').parse::<usize>().unwrap())
+                    .unwrap_or(0);
+                let total = bytes.len();
+                let head = if start > 0 {
+                    format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{}/{total}\r\nETag: \"speed-v1\"\r\nConnection: close\r\n\r\n",
+                        total - start,
+                        total - 1
+                    )
+                } else {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {total}\r\nETag: \"speed-v1\"\r\nConnection: close\r\n\r\n"
+                    )
+                };
+                socket.write_all(head.as_bytes()).await.unwrap();
+                let body = &bytes[start..];
+                let held = body.len() - 2 * SPEED_CHUNK;
+                let mut sent = before + start as u64;
+                for chunk in body[..held].chunks(SPEED_CHUNK) {
+                    socket.write_all(chunk).await.unwrap();
+                    sent += chunk.len() as u64;
+                    tokio::time::timeout(Duration::from_secs(10), async {
+                        while downloads
+                            .read()
+                            .await
+                            .values()
+                            .all(|state| state.downloaded_bytes < sent)
+                        {
+                            tokio::time::sleep(Duration::from_millis(2)).await;
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|_| panic!("{name}: the download took in no chunk"));
+                    tokio::time::sleep(SPEED_TICK).await;
+                }
+                holding_sender.send(name).await.unwrap();
+                tokio::time::timeout(Duration::from_secs(10), release.recv())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                socket.write_all(&body[held..]).await.unwrap();
+                socket.shutdown().await.unwrap();
+            }
+        });
+
+        let names = files
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>();
+        let id = client
+            .start_download(
+                &recovery_test_request("acme/model", &names),
+                &destination,
+                None,
+            )
+            .await
+            .unwrap();
+        let rate = (SPEED_CHUNK as f64) / SPEED_TICK.as_secs_f64();
+        for (name, _) in &fetched {
+            let holding_name = tokio::time::timeout(Duration::from_secs(10), holding.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(&holding_name, name);
+            let progress = tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    let progress = client
+                        .list_downloads()
+                        .await
+                        .into_iter()
+                        .find(|entry| entry.download_id == id)
+                        .unwrap();
+                    if progress.status == DownloadStatus::Downloading
+                        && progress.speed.is_some_and(|speed| speed > 0.0)
+                    {
+                        break progress;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{transfer:?}: no speed while {name} transferred"));
+            let speed = progress.speed.unwrap();
+            // One chunk per tick at most, so the measured rate is at most
+            // about the source rate; resumed or present bytes (16 MiB) would
+            // make it about eight times that.
+            assert!(
+                speed <= rate * 3.0,
+                "{transfer:?}: {name} reported {speed:.0} B/s for a source of {rate:.0} B/s"
+            );
+            assert!(progress.eta_seconds.is_some_and(f64::is_finite));
+            release_sender.send(()).await.unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(10), server)
+            .await
+            .unwrap()
+            .unwrap();
+        let finished = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let progress = client
+                    .list_downloads()
+                    .await
+                    .into_iter()
+                    .find(|entry| entry.download_id == id)
+                    .unwrap();
+                if progress.status == DownloadStatus::Completed {
+                    break progress;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        // A finished download reports no speed.
+        assert_eq!(finished.speed, Some(0.0));
+        for (name, bytes) in &files {
+            assert_eq!(&std::fs::read(destination.join(name)).unwrap(), bytes);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fresh_transfer_reports_its_speed() {
+        assert_speed_reported_while_transferring(SpeedTransfer::Fresh).await;
+    }
+
+    #[tokio::test]
+    async fn a_resumed_transfer_reports_the_rate_bytes_arrive_not_the_retained_bytes() {
+        assert_speed_reported_while_transferring(SpeedTransfer::Resumed).await;
+    }
+
+    #[tokio::test]
+    async fn a_multi_file_transfer_reports_a_speed_for_every_fetched_file() {
+        assert_speed_reported_while_transferring(SpeedTransfer::MultiFile).await;
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -9184,6 +9672,7 @@ mod tests {
                 known_sha256: Some("a".repeat(64)),
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             domain: DownloadAdmissionDomain::Ambient,
             destination: client
@@ -9669,6 +10158,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             };
             let attempt = admit_snapshot_at_root(persistence, &snapshot, temp.path());
             let before = std::fs::read(temp.path().join("downloads.json")).unwrap();
@@ -9834,6 +10324,15 @@ mod tests {
         repo_id: &str,
         files: &[&str],
     ) -> VerifiedDownloadRecovery {
+        verified_recovery_at(library_root, repo_id, files, None)
+    }
+
+    fn verified_recovery_at(
+        library_root: &Path,
+        repo_id: &str,
+        files: &[&str],
+        upstream_revision: Option<&str>,
+    ) -> VerifiedDownloadRecovery {
         let model_dir = library_root.join("llm/acme/model");
         std::fs::create_dir_all(&model_dir).unwrap();
         let model_dir = std::fs::canonicalize(model_dir).unwrap();
@@ -9851,6 +10350,7 @@ mod tests {
                 "download_incomplete": true,
                 "repo_id": repo_id,
                 "selected_artifact_files": files,
+                "upstream_revision": upstream_revision,
             }),
             updated_at: "2026-09-03T00:00:00Z".to_string(),
         };
@@ -9901,27 +10401,27 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(
-            selected_download_total_bytes(&files(&[Some(4), Some(6)])),
+            selected_download_total_bytes(&files(&[Some(4), Some(6)]), None),
             Ok(Some(10))
         );
         assert_eq!(
-            selected_download_total_bytes(&files(&[Some(0), Some(0)])),
+            selected_download_total_bytes(&files(&[Some(0), Some(0)]), None),
             Ok(None)
         );
         assert_eq!(
-            selected_download_total_bytes(&files(&[Some(4), None])),
+            selected_download_total_bytes(&files(&[Some(4), None]), None),
             Ok(None)
         );
         assert_eq!(
-            selected_download_total_bytes(&files(&[None, Some(4)])),
+            selected_download_total_bytes(&files(&[None, Some(4)]), None),
             Ok(None)
         );
         assert_eq!(
-            selected_download_total_bytes(&files(&[Some(u64::MAX), Some(1)])),
+            selected_download_total_bytes(&files(&[Some(u64::MAX), Some(1)]), None),
             Err(())
         );
         assert_eq!(
-            selected_download_total_bytes(&files(&[Some(u64::MAX), Some(1), None])),
+            selected_download_total_bytes(&files(&[Some(u64::MAX), Some(1), None]), None),
             Err(())
         );
     }
@@ -10100,7 +10600,7 @@ mod tests {
         let id = "mixed-size-progress";
         let mut state = recovery_test_state(&verified, id, DownloadStatus::Downloading, true);
         state.files[0].size = None;
-        state.total_bytes = selected_download_total_bytes(&state.files).unwrap();
+        state.total_bytes = selected_download_total_bytes(&state.files, None).unwrap();
         let cancel_flag = state.cancel_flag.clone();
         let pause_flag = state.pause_flag.clone();
         client.downloads.write().await.insert(id.into(), state);
@@ -10115,6 +10615,7 @@ mod tests {
             .prepare(id.into(), TaskRole::Worker, move |context| async move {
                 let destination = DownloadDestination::Recovery(verified.destination);
                 let mut guard = None;
+                let mut transfer_rate = super::super::transfer_rate::TransferRate::default();
                 let mut host = HuggingFaceHttpAttemptHost {
                     downloads: &downloads,
                     publications: &publications,
@@ -10126,7 +10627,7 @@ mod tests {
                     pause_flag: &pause_flag,
                     task_context: &context,
                     bytes_offset: 4,
-                    started_at: Instant::now(),
+                    transfer_rate: &mut transfer_rate,
                     last_publish: Instant::now(),
                     retry_limit: None,
                 };
@@ -10151,13 +10652,13 @@ mod tests {
         assert_eq!(progress.downloaded_bytes, Some(12));
         assert_eq!(progress.total_bytes, None);
         assert_eq!(progress.eta_seconds, None);
-        let fraction = progress.progress.unwrap();
-        assert!(fraction.is_finite() && (0.0..=1.0).contains(&fraction));
+        // No total, no invented percentage: the bytes say how far it is.
+        assert_eq!(progress.progress, None);
         let serialized = serde_json::to_value(&progress).unwrap();
         assert_eq!(serialized["totalBytes"], serde_json::Value::Null);
         assert_eq!(serialized["downloadedBytes"], json!(12));
         assert_eq!(serialized["etaSeconds"], serde_json::Value::Null);
-        assert_eq!(serialized["progress"], json!(fraction));
+        assert_eq!(serialized["progress"], serde_json::Value::Null);
     }
 
     #[test]
@@ -10268,7 +10769,7 @@ mod tests {
         DownloadState {
             download_id: download_id.to_string(),
             repo_id: verified.repo_id.clone(),
-            revision: DownloadRevision::legacy_main(),
+            revision: verified.revision.clone(),
             status,
             progress: 0.5,
             downloaded_bytes: 2,
@@ -10296,6 +10797,7 @@ mod tests {
             known_sha256: None,
             huggingface_evidence: None,
             restored_failure: None,
+            notices: Vec::new(),
         }
     }
 
@@ -10411,6 +10913,7 @@ mod tests {
             known_sha256: state.known_sha256.clone(),
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         }
     }
 
@@ -11975,7 +12478,15 @@ mod tests {
         assert_eq!(
             outcomes
                 .iter()
-                .filter(|outcome| matches!(outcome, RecoveryDownloadAdmission::ContextMismatch))
+                .filter(|outcome| {
+                    // The loser meets the winner's tracked download, or the
+                    // winner's transition while it is still admitting.
+                    matches!(
+                        outcome,
+                        RecoveryDownloadAdmission::TrackedElsewhere
+                            | RecoveryDownloadAdmission::ContextMismatch
+                    )
+                })
                 .count(),
             1
         );
@@ -12024,6 +12535,155 @@ mod tests {
         drop(downloads);
 
         assert!(client.cancel_download(&download_id).await.unwrap());
+        drop(destination_guard);
+    }
+
+    /// A partial download pinned to a commit, whose tracked download record
+    /// is gone, restarts in its folder under that same commit, never `main`.
+    #[tokio::test]
+    async fn pinned_recovery_admission_resumes_under_the_recorded_commit() {
+        const COMMIT: &str = "8da1bfa3bfd1a7c5f2533f4b758f2400047d980c";
+        let temp = TempDir::new().unwrap();
+        let library_root = temp.path().join("library");
+        let mut client = HuggingFaceClient::new(temp.path().join("cache")).unwrap();
+        // Nothing may reach the real Hub: any uncached tree fetch fails here.
+        client.set_test_download_base_url("http://127.0.0.1:9".to_string());
+        std::fs::create_dir_all(&library_root).unwrap();
+        client
+            .configure_download_destination_root(&library_root)
+            .unwrap();
+        let verified =
+            verified_recovery_at(&library_root, "acme/model", &["weights.gguf"], Some(COMMIT));
+        let pinned = DownloadRevision::from_commit(COMMIT).unwrap();
+        assert_eq!(verified.revision, pinned);
+        // Only the pinned tree is known; a `main` lookup would fail.
+        cache_repo_tree(
+            &client,
+            &format!("acme/model@{COMMIT}"),
+            vec![LfsFileInfo {
+                filename: "weights.gguf".to_string(),
+                size: 4,
+                sha256: "a".repeat(64),
+            }],
+            Vec::new(),
+        );
+        let destination_lock = client
+            .destination_lock(&verified.destination.identity())
+            .await;
+        let destination_guard = destination_lock.lock().await;
+
+        let download_id = match client
+            .admit_recovery_download(&verified, Some("llm".to_string()))
+            .await
+            .unwrap()
+        {
+            RecoveryDownloadAdmission::Recovered { download_id } => download_id,
+            _ => panic!("pinned recovery must be admitted"),
+        };
+        let downloads = client.downloads.read().await;
+        let state = downloads.get(&download_id).unwrap();
+        assert_eq!(state.revision, pinned);
+        assert_eq!(state.status, DownloadStatus::Queued);
+        assert!(state.recovery_destination().is_some());
+        assert_eq!(
+            state
+                .files
+                .iter()
+                .map(|file| file.filename.as_str())
+                .collect::<Vec<_>>(),
+            ["weights.gguf"]
+        );
+        drop(downloads);
+
+        assert!(client.cancel_download(&download_id).await.unwrap());
+        drop(destination_guard);
+    }
+
+    /// A paused tracked download for the same pinned commit is resumed by the
+    /// ticket; one tracked under another revision is never adopted.
+    #[tokio::test]
+    async fn pinned_recovery_adopts_only_a_tracked_download_for_its_commit() {
+        const COMMIT: &str = "8da1bfa3bfd1a7c5f2533f4b758f2400047d980c";
+        let temp = TempDir::new().unwrap();
+        let library_root = temp.path().join("library");
+        let mut client = HuggingFaceClient::new(temp.path().join("cache")).unwrap();
+        client.set_test_download_base_url("http://127.0.0.1:9".to_string());
+        std::fs::create_dir_all(&library_root).unwrap();
+        client
+            .configure_download_destination_root(&library_root)
+            .unwrap();
+        let persistence = Arc::new(DownloadPersistence::new(temp.path()));
+        client.set_persistence(persistence.clone());
+        let verified =
+            verified_recovery_at(&library_root, "acme/model", &["weights.gguf"], Some(COMMIT));
+        let pinned = DownloadRevision::from_commit(COMMIT).unwrap();
+        cache_repo_tree(
+            &client,
+            &format!("acme/model@{COMMIT}"),
+            vec![LfsFileInfo {
+                filename: "weights.gguf".to_string(),
+                size: 4,
+                sha256: "a".repeat(64),
+            }],
+            Vec::new(),
+        );
+        let destination_lock = client
+            .destination_lock(&verified.destination.identity())
+            .await;
+        let destination_guard = destination_lock.lock().await;
+
+        let other_id = "tracked-under-main";
+        let mut other = recovery_test_state(&verified, other_id, DownloadStatus::Paused, false);
+        other.revision = DownloadRevision::legacy_main();
+        other.make_managed_for_test();
+        client
+            .downloads
+            .write()
+            .await
+            .insert(other_id.to_string(), other);
+        assert!(matches!(
+            client
+                .admit_recovery_download(&verified, Some("llm".to_string()))
+                .await
+                .unwrap(),
+            RecoveryDownloadAdmission::TrackedElsewhere
+        ));
+        {
+            let downloads = client.downloads.read().await;
+            let other = downloads.get(other_id).unwrap();
+            assert_eq!(other.status, DownloadStatus::Paused);
+            assert_eq!(other.revision, DownloadRevision::legacy_main());
+            assert_eq!(downloads.len(), 1);
+        }
+        client.downloads.write().await.remove(other_id);
+
+        let download_id = "tracked-under-commit";
+        let mut state = recovery_test_state(&verified, download_id, DownloadStatus::Paused, false);
+        assert_eq!(state.revision, pinned);
+        state.make_managed_for_test();
+        persist_state_fixture(&persistence, &mut state);
+        client
+            .downloads
+            .write()
+            .await
+            .insert(download_id.to_string(), state);
+        assert!(matches!(
+            client
+                .admit_recovery_download(&verified, Some("llm".to_string()))
+                .await
+                .unwrap(),
+            RecoveryDownloadAdmission::Resumed { download_id: id } if id == download_id
+        ));
+        let downloads = client.downloads.read().await;
+        let state = downloads.get(download_id).unwrap();
+        assert_eq!(state.revision, pinned);
+        assert_eq!(state.status, DownloadStatus::Queued);
+        assert!(state.recovery_destination().is_some());
+        drop(downloads);
+        // A recovery download runs on a held capability and is not persisted.
+        assert!(persistence.load_all().is_empty());
+
+        assert!(client.cancel_download(download_id).await.unwrap());
         drop(destination_guard);
     }
 
@@ -13368,6 +14028,7 @@ mod tests {
             known_sha256: Some("b".repeat(64)),
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         };
         admit_snapshot_fixture(&persistence, &original, &verified.destination);
         let mut client = HuggingFaceClient::new(temp.path().join("cache")).unwrap();
@@ -14466,6 +15127,7 @@ mod tests {
             known_sha256: Some(SHA256.into()),
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         };
         let attempt = admit_snapshot_at_root(&persistence, &snapshot, &library_root);
         std::fs::write(
@@ -14728,6 +15390,7 @@ mod tests {
             known_sha256: Some(SHA256.into()),
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         };
         let attempt = admit_snapshot_at_root(&persistence, &snapshot, &library_root);
         std::fs::write(
@@ -16433,10 +17096,14 @@ mod tests {
         client.set_persistence(persistence.clone());
         let verified = verified_recovery(&library_root, "acme/model", &["weights.gguf"]);
         let pausing_id = "recovery-pausing";
-        client.downloads.write().await.insert(
-            pausing_id.to_string(),
-            recovery_test_state(&verified, pausing_id, DownloadStatus::Downloading, true),
-        );
+        let mut downloading =
+            recovery_test_state(&verified, pausing_id, DownloadStatus::Downloading, true);
+        downloading.speed = 1024.0;
+        client
+            .downloads
+            .write()
+            .await
+            .insert(pausing_id.to_string(), downloading);
         let pausing_worker = client
             .download_tasks
             .prepare(pausing_id.to_string(), TaskRole::Worker, |_| async {
@@ -16452,6 +17119,8 @@ mod tests {
         let downloads = client.downloads.read().await;
         let state = downloads.get(pausing_id).unwrap();
         assert_eq!(state.status, DownloadStatus::Pausing);
+        // A pausing download takes no more bytes and reports no speed.
+        assert_eq!(state.speed, 0.0);
         assert!(state.recovery_destination().is_some());
         drop(downloads);
         assert!(client.cancel_download(pausing_id).await.unwrap());
@@ -20590,6 +21259,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 restored_failure: None,
+                notices: Vec::new(),
             },
         );
 
@@ -20680,6 +21350,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 restored_failure: None,
+                notices: Vec::new(),
             },
         );
         assert!(matches!(
@@ -20717,6 +21388,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             root,
         );
@@ -21385,6 +22057,7 @@ mod tests {
             known_sha256: None,
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         };
         let mut follower = head.clone();
         follower.download_id = "verified-cleanup-follower".into();
@@ -21702,6 +22375,7 @@ mod tests {
                     known_sha256: None,
                     huggingface_evidence: None,
                     restored_failure: None,
+                    notices: Vec::new(),
                 },
             );
         }
@@ -21793,6 +22467,7 @@ mod tests {
                     known_sha256: None,
                     huggingface_evidence: None,
                     restored_failure: None,
+                    notices: Vec::new(),
                 },
             );
         }
@@ -21881,6 +22556,7 @@ mod tests {
                     known_sha256: None,
                     huggingface_evidence: None,
                     restored_failure: None,
+                    notices: Vec::new(),
                 },
             );
         }
@@ -21942,6 +22618,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             tmp.path(),
         );
@@ -21993,6 +22670,7 @@ mod tests {
                     known_sha256: None,
                     huggingface_evidence: None,
                     restored_failure: None,
+                    notices: Vec::new(),
                 },
             );
         }
@@ -22285,6 +22963,7 @@ mod tests {
                 known_sha256: None,
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             tmp.path(),
         );
@@ -22349,6 +23028,7 @@ mod tests {
                 ),
                 huggingface_evidence: None,
                 error: None,
+                notices: Vec::new(),
             },
             tmp.path(),
         );
@@ -22541,6 +23221,7 @@ mod tests {
                     known_sha256: None,
                     huggingface_evidence: None,
                     error: None,
+                    notices: Vec::new(),
                 },
                 temp.path(),
             );
@@ -22641,6 +23322,7 @@ mod tests {
                     known_sha256: None,
                     huggingface_evidence: None,
                     restored_failure: None,
+                    notices: Vec::new(),
                 },
             );
         }
@@ -23286,7 +23968,10 @@ mod tests {
         assert!(selection.files[1..]
             .iter()
             .all(|file| file.size.is_none() && file.sha256.is_none()));
-        assert_eq!(selected_download_total_bytes(&selection.files), Ok(None));
+        assert_eq!(
+            selected_download_total_bytes(&selection.files, None),
+            Ok(None)
+        );
     }
 
     #[test]
@@ -24085,8 +24770,31 @@ mod tests {
         const GOOD_SHA256: &str =
             "770e607624d689265ca6c44884d0807d9b054d23c473c106c72be9de08b7376c";
 
+        use tokio::io::AsyncWriteExt;
+
         let temp = TempDir::new().unwrap();
-        let client = configured_download_client(temp.path().join("cache")).unwrap();
+        // The retained part is refused, so the file is fetched whole, once:
+        // here the source sends the same wrong bytes, and that is refused too.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let request = read_pinned_test_request(&mut socket).await;
+            assert!(
+                !request.to_ascii_lowercase().contains("range:"),
+                "fetched whole: {request}"
+            );
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbad!")
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_millis(250), listener.accept())
+                .await
+                .is_err()
+        });
+        let mut client = configured_download_client(temp.path().join("cache")).unwrap();
+        client.set_test_download_base_url(base_url);
+        *client.auth_token.write().await = None;
         let revision = DownloadRevision::from_commit(COMMIT).unwrap();
         cache_pinned_weight(&client, &revision, GOOD_SHA256);
         let destination = temp.path().join("library/model");
@@ -24101,6 +24809,7 @@ mod tests {
         let error = await_pinned_integrity_error(&client, &download_id).await;
 
         assert!(error.to_ascii_lowercase().contains("hash"), "{error}");
+        assert!(server.await.unwrap(), "fetched whole once, never again");
         // Bytes that are not the published ones are discarded, never
         // promoted, so a resume fetches the file again.
         assert!(!destination.join("weights.gguf.part").exists());
@@ -24478,6 +25187,471 @@ mod tests {
         let persisted = client.persistence.as_ref().unwrap().load_all();
         assert_eq!(persisted[0].revision.as_deref(), Some(COMMIT));
         assert_eq!(persisted[0].status, DownloadStatus::Error);
+    }
+
+    /// A GGUF repository as the Hub publishes it: two quantizations in LFS,
+    /// and a README, a license and a config stored as plain Git files, each
+    /// with the size the tree publishes for it.
+    fn quantized_tree(contents: &[(&str, &[u8])]) -> RepoFileTree {
+        use sha2::Digest as _;
+        let (lfs, regular): (Vec<_>, Vec<_>) = contents
+            .iter()
+            .partition(|(name, _)| name.ends_with(".gguf"));
+        RepoFileTree {
+            repo_id: "acme/model".into(),
+            lfs_files: lfs
+                .iter()
+                .map(|(name, bytes)| LfsFileInfo {
+                    filename: (*name).into(),
+                    size: bytes.len() as u64,
+                    sha256: hex::encode(sha2::Sha256::digest(bytes)),
+                })
+                .collect(),
+            regular_files: regular.iter().map(|(name, _)| (*name).into()).collect(),
+            regular_file_details: Some(
+                regular
+                    .iter()
+                    .map(
+                        |(name, bytes)| crate::model_library::types::RegularFileInfo {
+                            filename: (*name).into(),
+                            size: bytes.len() as u64,
+                            git_oid: {
+                                use sha1::Digest as _;
+                                let mut blob = sha1::Sha1::new();
+                                blob.update(format!("blob {}\0", bytes.len()).as_bytes());
+                                blob.update(bytes);
+                                hex::encode(blob.finalize())
+                            },
+                        },
+                    )
+                    .collect(),
+            ),
+            cached_at: chrono::Utc::now().to_rfc3339(),
+            last_modified: None,
+            cache_version: crate::model_library::types::REPO_FILE_TREE_VERSION,
+        }
+    }
+
+    const QUANTIZED: &[(&str, &[u8])] = &[
+        ("model-Q4_K_M.gguf", b"four-bit weights"),
+        ("model-Q8_0.gguf", b"eight-bit weights, larger"),
+        ("README.md", b"# Model\n"),
+        ("LICENSE", b"MIT\n"),
+        ("config.json", b"{}\n"),
+    ];
+
+    #[test]
+    fn every_selection_kind_has_a_total_from_the_published_sizes() {
+        let tree = quantized_tree(QUANTIZED);
+        let revision =
+            DownloadRevision::from_commit("4444444444444444444444444444444444444444").unwrap();
+        let explicit = recovery_test_request(
+            "acme/model",
+            &["model-Q4_K_M.gguf".into(), "config.json".into()],
+        );
+        let mut single = recovery_test_request("acme/model", &[]);
+        single.filenames = None;
+        single.filename = Some("model-Q4_K_M.gguf".into());
+        let mut quant = recovery_test_request("acme/model", &[]);
+        quant.filenames = None;
+        quant.quant = Some("Q4_K_M".into());
+        let mut whole = recovery_test_request("acme/model", &[]);
+        whole.filenames = None;
+        for (kind, request) in [
+            ("explicit filenames", explicit),
+            ("single filename", single),
+            ("quant pick", quant),
+            ("whole repository", whole),
+        ] {
+            let selection = resolve_download_selection(&request, revision.clone(), tree.clone())
+                .unwrap_or_else(|error| panic!("{kind}: {error}"));
+            let expected: u64 = selection
+                .files
+                .iter()
+                .map(|file| published_file_size(&tree, &file.filename).unwrap())
+                .sum();
+            assert_eq!(
+                selected_download_total_bytes(&selection.files, Some(&tree)),
+                Ok(Some(expected)),
+                "{kind}: {:?}",
+                selection.files
+            );
+        }
+
+        // A tree cached before regular sizes were recorded leaves the total
+        // unknown, never a short subtotal.
+        let mut older = tree.clone();
+        older.regular_file_details = None;
+        let request = recovery_test_request(
+            "acme/model",
+            &["model-Q4_K_M.gguf".into(), "config.json".into()],
+        );
+        let selection = resolve_download_selection(&request, revision, older.clone()).unwrap();
+        assert_eq!(
+            selected_download_total_bytes(&selection.files, Some(&older)),
+            Ok(None)
+        );
+    }
+
+    /// Admit a download of `selected` from a pinned tree publishing
+    /// `contents`, pause it once its worker has begun the transfer (so the
+    /// acquisition is recorded with its manifest) but before any byte is
+    /// retained, restart the owner from its persisted state, resume it and
+    /// wait for completion. Returns the restored total and the final state's
+    /// progress.
+    async fn admit_pause_restart_resume(
+        commit: &'static str,
+        contents: &'static [(&'static str, &'static [u8])],
+        selected: &[&str],
+    ) -> (
+        Option<u64>,
+        ModelDownloadProgress,
+        std::path::PathBuf,
+        TempDir,
+    ) {
+        use tokio::io::AsyncWriteExt;
+
+        let temp = TempDir::new().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let (requested_tx, requested_rx) = tokio::sync::oneshot::channel::<()>();
+        let mut requested_tx = Some(requested_tx);
+        let server = tokio::spawn(async move {
+            let mut first = true;
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let request = read_pinned_test_request(&mut socket).await;
+                let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
+                let name = path.rsplit('/').next().unwrap_or("").to_string();
+                if std::mem::take(&mut first) {
+                    // The first transfer stalls before its body, until the
+                    // download is paused.
+                    let body = contents.iter().find(|(file, _)| *file == name).unwrap().1;
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"fixture-v1\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    socket.write_all(header.as_bytes()).await.unwrap();
+                    socket.flush().await.unwrap();
+                    if let Some(requested) = requested_tx.take() {
+                        let _ = requested.send(());
+                    }
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_secs(30)).await;
+                        drop(socket);
+                    });
+                    continue;
+                }
+                // A resume asks for the rest of a retained part.
+                let from = request
+                    .to_ascii_lowercase()
+                    .lines()
+                    .find_map(|line| line.strip_prefix("range: bytes=").map(str::to_string))
+                    .and_then(|range| range.trim_end_matches('-').parse::<usize>().ok());
+                let response = match contents.iter().find(|(file, _)| *file == name.as_str()) {
+                    Some((_, body)) => {
+                        let mut response = match from {
+                            Some(from) => format!(
+                                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {from}-{}/{}\r\nETag: \"fixture-v1\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                                body.len() - from,
+                                body.len() - 1,
+                                body.len()
+                            ),
+                            None => format!(
+                                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nETag: \"fixture-v1\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n",
+                                body.len()
+                            ),
+                        }
+                        .into_bytes();
+                        response.extend_from_slice(&body[from.unwrap_or(0)..]);
+                        response
+                    }
+                    None => {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nETag: \"fixture-v1\"\r\nAccept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+                            .to_vec()
+                    }
+                };
+                let _ = socket.write_all(&response).await;
+            }
+        });
+        let tree = quantized_tree(contents);
+        let cache = temp.path().join("cache");
+        let destination = temp.path().join("library/model");
+        let request = recovery_test_request(
+            "acme/model",
+            &selected
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>(),
+        );
+        let download_id = {
+            let mut client = configured_download_client(cache.clone()).unwrap();
+            client.set_test_download_base_url(base_url.clone());
+            *client.auth_token.write().await = None;
+            std::fs::write(
+                client.get_cache_path(&format!("acme/model@{commit}"), "files"),
+                serde_json::to_vec(&tree).unwrap(),
+            )
+            .unwrap();
+            let download_id = client
+                .start_download_at_revision(
+                    &request,
+                    &destination,
+                    None,
+                    DownloadRevision::from_commit(commit).unwrap(),
+                )
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), requested_rx)
+                .await
+                .expect("the worker requests its first file")
+                .unwrap();
+            assert!(client.pause_download(&download_id).await.unwrap());
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while client.get_download_status(&download_id).await != Some(DownloadStatus::Paused)
+                    || client.download_tasks.contains(&download_id)
+                {
+                    client.observe_finished_download_tasks().await;
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the pause settles");
+            download_id
+        };
+
+        // A fresh owner restores the persisted download, as after an upgrade.
+        let mut client = configured_download_client(cache).unwrap();
+        client.restore_persisted_downloads().await.unwrap();
+        client.set_test_download_base_url(base_url);
+        *client.auth_token.write().await = None;
+        let restored_total = client
+            .downloads
+            .read()
+            .await
+            .get(&download_id)
+            .unwrap()
+            .total_bytes;
+        assert!(client.resume_download(&download_id).await.unwrap());
+        let completed = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                client.observe_finished_download_tasks().await;
+                let state = client
+                    .downloads
+                    .read()
+                    .await
+                    .get(&download_id)
+                    .map(|state| (state.status, progress_from_state(state)));
+                match state {
+                    Some((DownloadStatus::Completed, progress))
+                        if !client.download_tasks.contains(&download_id) =>
+                    {
+                        break progress;
+                    }
+                    Some((DownloadStatus::Error, progress))
+                        if !client.download_tasks.contains(&download_id) =>
+                    {
+                        panic!("the restored download failed: {:?}", progress.error);
+                    }
+                    _ => tokio::task::yield_now().await,
+                }
+            }
+        })
+        .await
+        .expect("the restored download completes");
+        server.abort();
+        (restored_total, completed, destination, temp)
+    }
+
+    const PLAIN_CONFIG: &[(&str, &[u8])] = &[("config.json", b"{\"model_type\": \"llama\"}\n")];
+    const LFS_WEIGHTS: &[(&str, &[u8])] = &[("weights.gguf", b"gguf weights, in LFS")];
+    const PLAIN_WEIGHT: &[(&str, &[u8])] =
+        &[("model.safetensors", b"small weights, a plain Git file")];
+
+    /// Downloads admitted, paused and persisted resume after a restart (as
+    /// after an upgrade), with their total, whatever they select: one plain
+    /// Git file, one LFS file, one weight stored as a plain Git file
+    /// (verified by its Git blob id), or weights with plain Git companions.
+    #[tokio::test]
+    async fn persisted_downloads_resume_after_a_restart_with_their_total() {
+        for (commit, contents, selected) in [
+            (
+                "1111111111111111111111111111111111111111",
+                PLAIN_CONFIG,
+                &["config.json"][..],
+            ),
+            (
+                "2222222222222222222222222222222222222222",
+                LFS_WEIGHTS,
+                &["weights.gguf"][..],
+            ),
+            (
+                "4444444444444444444444444444444444444444",
+                PLAIN_WEIGHT,
+                &["model.safetensors"][..],
+            ),
+            (
+                "3333333333333333333333333333333333333333",
+                QUANTIZED,
+                &["model-Q4_K_M.gguf", "config.json"][..],
+            ),
+        ] {
+            let (restored_total, completed, destination, _temp) =
+                admit_pause_restart_resume(commit, contents, selected).await;
+            let expected: u64 = completed.total_bytes.unwrap();
+            assert_eq!(restored_total, Some(expected), "{selected:?}");
+            assert_eq!(completed.downloaded_bytes, Some(expected), "{selected:?}");
+            assert_eq!(completed.progress, Some(1.0), "{selected:?}");
+            for name in selected {
+                let published = contents.iter().find(|(file, _)| file == name).unwrap().1;
+                assert_eq!(
+                    std::fs::read(destination.join(name)).unwrap(),
+                    published,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    /// A download admitted with no total (an earlier release counted only
+    /// LFS sizes) gets its total when its worker revalidates the pinned tree,
+    /// and reports progress against it.
+    #[tokio::test]
+    async fn a_download_admitted_without_a_total_gets_it_on_resume() {
+        use tokio::io::AsyncWriteExt;
+        const COMMIT: &str = "abcdabcdabcdabcdabcdabcdabcdabcdabcdabcd";
+
+        let temp = TempDir::new().unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let request = read_pinned_test_request(&mut socket).await;
+                let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
+                let name = path.rsplit('/').next().unwrap_or("");
+                let body = QUANTIZED
+                    .iter()
+                    .find(|(file, _)| *file == name)
+                    .map(|(_, bytes)| bytes.to_vec());
+                let response = match body {
+                    Some(body) => {
+                        let mut response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        )
+                        .into_bytes();
+                        response.extend(body);
+                        response
+                    }
+                    None => {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_vec()
+                    }
+                };
+                let _ = socket.write_all(&response).await;
+            }
+        });
+        let mut client = configured_download_client(temp.path().join("cache")).unwrap();
+        client.set_test_download_base_url(base_url);
+        *client.auth_token.write().await = None;
+        let revision = DownloadRevision::from_commit(COMMIT).unwrap();
+        let tree = quantized_tree(QUANTIZED);
+        std::fs::write(
+            client.get_cache_path(&format!("acme/model@{COMMIT}"), "files"),
+            serde_json::to_vec(&tree).unwrap(),
+        )
+        .unwrap();
+        let destination = temp.path().join("library/model");
+        let mut request = recovery_test_request("acme/model", &[]);
+        request.filenames = None;
+        request.quant = Some("Q4_K_M".into());
+
+        // Held before it starts: the total is known at admission.
+        let destination_guard = client
+            .destination_lock(&destination_identity(&client, &destination))
+            .await
+            .lock_owned()
+            .await;
+        let download_id = client
+            .start_download_at_revision(&request, &destination, None, revision)
+            .await
+            .unwrap();
+        let (admitted_total, files) = {
+            let states = client.downloads.read().await;
+            let state = states.get(&download_id).unwrap();
+            (state.total_bytes, state.files.clone())
+        };
+        let expected: u64 = files
+            .iter()
+            .map(|file| published_file_size(&tree, &file.filename).unwrap())
+            .sum();
+        assert_eq!(admitted_total, Some(expected));
+        assert!(
+            files.iter().any(|file| file.size.is_none()),
+            "a companion stored as a plain Git file: {files:?}"
+        );
+
+        // As an earlier release admitted it: no total.
+        assert!(client.pause_download(&download_id).await.unwrap());
+        drop(destination_guard);
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while client.get_download_status(&download_id).await != Some(DownloadStatus::Paused)
+                || client.download_tasks.contains(&download_id)
+            {
+                client.observe_finished_download_tasks().await;
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the pause settles");
+        client
+            .downloads
+            .write()
+            .await
+            .get_mut(&download_id)
+            .unwrap()
+            .total_bytes = None;
+        let paused = progress_from_state(client.downloads.read().await.get(&download_id).unwrap());
+        assert_eq!(paused.progress, None, "no total, no percentage");
+        // With a total, retained bytes read as their fraction of it at once.
+        {
+            let mut states = client.downloads.write().await;
+            let state = states.get_mut(&download_id).unwrap();
+            state.total_bytes = Some(expected);
+            state.downloaded_bytes = expected / 2;
+            state.progress = 0.0;
+            let fraction = progress_from_state(state).progress.unwrap();
+            let retained = ((expected / 2) as f64 / expected as f64) as f32;
+            assert!(
+                (fraction - retained).abs() < 1e-6,
+                "{fraction} != {retained}"
+            );
+            state.total_bytes = None;
+            state.downloaded_bytes = 0;
+        }
+
+        assert!(client.resume_download(&download_id).await.unwrap());
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while client.get_download_status(&download_id).await != Some(DownloadStatus::Completed)
+                || client.download_tasks.contains(&download_id)
+            {
+                client.observe_finished_download_tasks().await;
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the resumed download completes");
+        let completed =
+            progress_from_state(client.downloads.read().await.get(&download_id).unwrap());
+        assert_eq!(completed.total_bytes, Some(expected));
+        assert_eq!(completed.downloaded_bytes, Some(expected));
+        assert_eq!(completed.progress, Some(1.0));
+        server.abort();
     }
 
     #[tokio::test]

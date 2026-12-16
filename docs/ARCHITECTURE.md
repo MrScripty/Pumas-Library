@@ -95,6 +95,8 @@ Important launcher-root paths are:
 | --- | --- |
 | `shared-resources/models/` | Canonical model packages |
 | `shared-resources/models/models.db` | SQLite model index and durable update feed |
+| `shared-resources/models/.pumas-volumes/` | Library volume registrations, move journals and placed-payload manifests |
+| `<volume>/.pumas-volume/` | A registered volume's marker, placed payloads and copies in progress |
 | `shared-resources/cache/search.sqlite` | Hugging Face search cache |
 | `launcher-data/cache/` | Download and runtime cache state |
 | `launcher-data/metadata/` | Launcher metadata |
@@ -114,9 +116,23 @@ states; earlier disagreements are reported and, on request, repaired by the
 [library consistency check](contracts/library-consistency-v1.md). See the
 [core guide](../rust/crates/pumas-core/README.md#model-categories).
 
+Library volumes let the library keep model files on more than one drive.
+The primary volume holds `shared-resources/models/`: every model's directory
+and records, and the database. Moving a model to a registered additional
+volume moves its weight files only, each replaced by a symbolic link to its
+verified copy, so its ID, links and runtime routes do not change. Moves are
+journaled and recovered at startup, and a volume that is away leaves its
+models listed as offline, never removed. See
+[ADR 0013](adr/0013-library-volumes.md).
+
 The download store is schema 7. Older supported stores need the explicit,
 one-way offline upgrade in [Opening an older library](library-upgrade.md);
 ordinary startup never converts them.
+
+Secrets are not library state: the Hugging Face token, a saved GitHub API
+token and S3 source credentials live only in the OS keychain, through the one
+store in `pumas-core` (`secret_store`). Nothing falls back to a plain-text
+file. See [ADR 0016](adr/0016-one-secret-store.md).
 
 ## Desktop Boundary
 
@@ -146,6 +162,12 @@ runtime-profile, serving, and status-telemetry changes. Events are invalidation
 or snapshot coordination signals; consumers must recover from missed events
 using the corresponding snapshot/feed contract.
 
+A managed runtime-profile session publishes its own status transitions: a
+`status_changed` event when its process is running, and another when it
+reaches a terminal state, including an exit or crash nobody requested
+(`Failed`, with the exit as `last_error`). Consumers learn of a runtime's exit
+from that push and reload the profile snapshot; they do not poll status.
+
 The frontend may display a decoded startup snapshot while the backend loads,
 but freshness, provenance, and degraded refresh outcomes must be explicit.
 
@@ -167,6 +189,27 @@ Python sidecar. The sidecar code ships inside Pumas and runs against the
 interpreter and packages of an installed Torch runtime, so every runtime runs
 the sidecar of the running Pumas
 ([layout](../torch-server/README.md#sidecar-and-runtime-layout)).
+Runtimes come from publisher release archives or package-index wheels.
+Strata's packages are chosen from its release's update feed, downloaded by
+Pumas and installed by Strata's own Control, which checks their signatures
+([ADR 0012](adr/0012-strata-runtime.md)).
+
+Pumas owns each managed runtime's process tree and keeps it from outliving a
+crashed Pumas. On Linux, the leader of the tree's process group dies with its
+supervising thread (`PR_SET_PDEATHSIG`). On Windows, the tree runs in a
+kill-on-close Job. On macOS, a watcher joins the tree's process group and kills
+the group when Pumas's end of its pipe closes, or, should another process
+have inherited that end, once the watcher is reparented to launchd. Which
+runtimes are launched
+as managed processes is qualified per platform:
+
+- Linux launches all of them.
+- Windows launches Torch, ONNX Runtime, trellis.cpp and llama.cpp.
+- macOS launches Torch, ONNX Runtime and llama.cpp.
+
+Any other launch is refused with a reason that lists the qualified runtimes
+and says whether the refused one is planned for that platform or out of scope
+there.
 
 A managed runtime profile may pin an installed runtime version
 (`RuntimeProfileConfig.runtime_version`); without one it follows the runtime's
@@ -243,6 +286,6 @@ build.
 
 The [standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) track
 the open gaps: closed contracts for every RPC method, desktop stream ownership,
-runtime exit events, legacy launch/stop lifecycle, download teardown, release
-evidence and binding removal. Those findings supersede optimistic claims in removed plans or
+legacy launch/stop lifecycle, download teardown, release evidence and binding
+removal. Those findings supersede optimistic claims in removed plans or
 older documentation.

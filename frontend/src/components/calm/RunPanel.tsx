@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   ArrowLeft,
   Check,
@@ -18,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import type { ModelInfo } from '../../types/apps';
-import type { RuntimeDeviceMode } from '../../types/api-runtime-profiles';
+import type { ModelRunOptionsDraft, RuntimeDeviceMode } from '../../types/api-runtime-profiles';
 import { useRuntimeProfiles } from '../../hooks/useRuntimeProfiles';
 import { useServingStatus } from '../../hooks/useServingStatus';
 import { profileControlObservation } from '../../hooks/servingStatusProjection';
@@ -26,12 +26,18 @@ import { useModelServingActions } from '../model-serve/useModelServingActions';
 import { Tooltip } from '../ui';
 import { EngineGlyph, hueStyle } from './EngineGlyph';
 import type { Engine } from './engines';
-import { formatGb, formatTokens } from './format';
+import { describeTokens, formatGb, formatTokenCount, formatTokens } from './format';
 import type { MemoryPreview } from './MemoryBand';
 import {
   buildServingConfig,
+  contextScalePositions,
   contextSteps,
+  exceedsTrainedContext,
   formatServeError,
+  nearestStepPosition,
+  parseContextEntry,
+  parseParallelEntry,
+  requestedContextTokens,
   DEVICE_MODE_HINTS,
   DEVICE_MODE_LABELS,
   initialProfileFor,
@@ -143,13 +149,6 @@ export function RunPanel({
     .filter((row) => row.load_state === 'loaded')
     .map((row) => `${row.provider}:${row.model_id}`)
     .join('|');
-  const runOptions = useModelRunOptions(model.id, loadedKey);
-  const options = runOptions.options;
-  const runOptionFor = useCallback(
-    (provider: string) => options?.providers.find((entry) => entry.provider === provider),
-    [options]
-  );
-
   const [provider, setProvider] = useState<string | null>(initialProvider ?? null);
   const [profileId, setProfileId] = useState('');
   const [draft, setDraft] = useState<RunDraft>({
@@ -158,28 +157,28 @@ export function RunPanel({
     gpuLayers: '',
     tensorSplit: '',
     contextSize: '',
+    parallelRequests: '',
     keepLoaded: true,
     modelAlias: '',
   });
+  // The model and preset the draft was initialised for.
+  const [draftFor, setDraftFor] = useState<string | null>(null);
+  // Whether the context field has focus: a grouped count cut short is not
+  // called out while it is still being typed.
+  const [contextFocused, setContextFocused] = useState(false);
+  // A field removed while focused never blurs; clear the flag with it.
+  const contextFieldRef = useCallback((node: HTMLInputElement | null) => {
+    if (!node) return undefined;
+    return () => setContextFocused(false);
+  }, []);
+  // The last context entry that was a request (a count or the default): the
+  // slider stays there while the field holds something that is not one.
+  const [contextAnchor, setContextAnchor] = useState('');
+  // Only a primary-button press that began on the slider chooses a stop on
+  // release; a right-click or a drag that started elsewhere does not.
+  const sliderPressRef = useRef(false);
   const draftTargetRef = useRef<{ key: string; contextEdited: boolean; contextHydrated: boolean } | null>(null);
   const firstEngineRef = useRef<HTMLInputElement | null>(null);
-
-  // Pick an engine once the backend has said which can run the model:
-  // a running one, then one with a preset that starts itself, then any runnable.
-  useEffect(() => {
-    if (provider || !options) {
-      return;
-    }
-    const runnable = engines.filter((engine) => runOptionFor(engine.provider)?.runnable && engine.state !== 'missing');
-    const pick =
-      runnable.find((engine) => engine.state === 'running' && engine.profiles.length) ??
-      runnable.find((engine) => engine.profiles.some((profile) => profileLaunchesOnServe(profile, engine.descriptor))) ??
-      runnable.find((engine) => engine.profiles.length) ??
-      runnable[0];
-    if (pick) {
-      setProvider(pick.provider);
-    }
-  }, [engines, options, provider, runOptionFor]);
 
   const engine = engines.find((candidate) => candidate.provider === provider);
   const descriptor = engine?.descriptor;
@@ -218,11 +217,69 @@ export function RunPanel({
   ]);
 
   const selectedProfile = providerProfiles.find((profile) => profile.profile_id === profileId);
+  const draftTarget = selectedProfile
+    ? `${model.id}\0${selectedProfile.profile_id}\0${selectedProfile.provider}\0${selectedProfile.provider_mode}`
+    : null;
+  // Initialise the draft once per model and preset while rendering, so the
+  // panel never commits, and never accepts input, against the previous
+  // preset's draft. (Doing this in an effect let an edit made before the
+  // effect ran be overwritten.)
+  if (selectedProfile && draftTarget !== draftFor) {
+    setDraftFor(draftTarget);
+    setContextAnchor('');
+    setDraft({
+      deviceMode: selectedProfile.device.mode,
+      deviceId: selectedProfile.device.device_id ?? '',
+      gpuLayers: selectedProfile.device.gpu_layers?.toString() ?? '',
+      tensorSplit: selectedProfile.device.tensor_split?.join(',') ?? '',
+      contextSize: '',
+      parallelRequests: '',
+      keepLoaded: true,
+      modelAlias: '',
+    });
+  }
   const allowed = requestControlsFor(descriptor, selectedProfile);
   const controls = runControls(allowed, draft.deviceMode);
   const effectiveMode: RuntimeDeviceMode = controls.deviceMode
     ? draft.deviceMode
     : (selectedProfile?.device.mode ?? 'auto');
+
+  // The run being set up, so the backend answers for its context and
+  // parallel requests; only values the run would request are sent.
+  const draftContext = controls.contextSize ? requestedContextTokens(parseContextEntry(draft.contextSize)) : null;
+  const draftParallel = controls.parallelRequests ? parseParallelEntry(draft.parallelRequests) : null;
+  // Read by value: a new object each render with the same fields is no change.
+  const runOptionsDraft: ModelRunOptionsDraft | undefined = selectedProfile
+    ? {
+        profile_id: selectedProfile.profile_id,
+        device_mode: effectiveMode,
+        context_size: draftContext,
+        parallel_requests: draftParallel?.kind === 'count' ? draftParallel.count : null,
+      }
+    : undefined;
+  const runOptions = useModelRunOptions(model.id, loadedKey, runOptionsDraft);
+  const options = runOptions.options;
+  const runOptionFor = useCallback(
+    (provider: string) => options?.providers.find((entry) => entry.provider === provider),
+    [options]
+  );
+
+  // Pick an engine once the backend has said which can run the model:
+  // a running one, then one with a preset that starts itself, then any runnable.
+  useEffect(() => {
+    if (provider || !options) {
+      return;
+    }
+    const runnable = engines.filter((engine) => runOptionFor(engine.provider)?.runnable && engine.state !== 'missing');
+    const pick =
+      runnable.find((engine) => engine.state === 'running' && engine.profiles.length) ??
+      runnable.find((engine) => engine.profiles.some((profile) => profileLaunchesOnServe(profile, engine.descriptor))) ??
+      runnable.find((engine) => engine.profiles.length) ??
+      runnable[0];
+    if (pick) {
+      setProvider(pick.provider);
+    }
+  }, [engines, options, provider, runOptionFor]);
 
   const observation = useMemo(
     () =>
@@ -242,22 +299,12 @@ export function RunPanel({
     observation
   );
 
-  // Initialise the draft once per model and preset; seed the context from a
-  // running instance's request without overwriting an edit.
+  // Seed the context from a running instance's request, once per model and
+  // preset, without overwriting an edit.
   useEffect(() => {
-    if (!selectedProfile) return;
-    const key = `${model.id}\0${selectedProfile.profile_id}\0${selectedProfile.provider}\0${selectedProfile.provider_mode}`;
-    if (draftTargetRef.current?.key !== key) {
-      draftTargetRef.current = { key, contextEdited: false, contextHydrated: false };
-      setDraft({
-        deviceMode: selectedProfile.device.mode,
-        deviceId: selectedProfile.device.device_id ?? '',
-        gpuLayers: selectedProfile.device.gpu_layers?.toString() ?? '',
-        tensorSplit: selectedProfile.device.tensor_split?.join(',') ?? '',
-        contextSize: '',
-        keepLoaded: true,
-        modelAlias: '',
-      });
+    if (!selectedProfile || !draftTarget) return;
+    if (draftTargetRef.current?.key !== draftTarget) {
+      draftTargetRef.current = { key: draftTarget, contextEdited: false, contextHydrated: false };
     }
     const target = draftTargetRef.current;
     const requested =
@@ -273,13 +320,24 @@ export function RunPanel({
     if (!target.contextEdited && !target.contextHydrated && typeof requested === 'number') {
       target.contextHydrated = true;
       setDraft((current) => ({ ...current, contextSize: requested.toString() }));
+      setContextAnchor(requested.toString());
     }
-  }, [model.id, observation, selectedProfile]);
+  }, [draftTarget, model.id, observation, selectedProfile]);
 
   const update = (patch: Partial<RunDraft>) => setDraft((current) => ({ ...current, ...patch }));
   const setContext = (value: string) => {
-    if (draftTargetRef.current) draftTargetRef.current.contextEdited = true;
+    if (draftTarget) {
+      const current = draftTargetRef.current;
+      draftTargetRef.current = {
+        key: draftTarget,
+        contextEdited: true,
+        contextHydrated: current?.key === draftTarget && current.contextHydrated,
+      };
+    }
     update({ contextSize: value });
+    if (parseContextEntry(value).kind !== 'invalid') {
+      setContextAnchor(value);
+    }
   };
 
   const runOption = provider ? runOptionFor(provider) : undefined;
@@ -342,7 +400,7 @@ export function RunPanel({
   const refresh = () =>
     Promise.all([runtimeProfiles.refreshRuntimeProfiles(), servingStatus.refreshServingStatus()]);
   const start = async () => {
-    if (aliasError) return;
+    if (aliasError || contextRefusal || parallelRefusal) return;
     try {
       await actions.serveModel(buildServingConfig(selectedProfile, draft, controls));
     } finally {
@@ -357,10 +415,49 @@ export function RunPanel({
     }
   };
 
-  const steps = contextSteps(options?.trained_context_tokens ?? null);
-  const contextValue = draft.contextSize.trim() ? Number(draft.contextSize) : null;
-  const sliderIndex =
-    contextValue === null ? 0 : Math.max(1, steps.filter((step) => step <= contextValue).length);
+  const trainedContext = options?.trained_context_tokens ?? null;
+  const steps = contextSteps(trainedContext);
+  const contextEntry = parseContextEntry(draft.contextSize);
+  const contextValue = requestedContextTokens(contextEntry);
+  // A refused entry always blocks Run. Its reason is shown at once, except
+  // for a grouped count cut short ("1,048,") while the field has focus,
+  // which every grouped entry passes through on the way to a valid count.
+  const contextRefusal = controls.contextSize && contextEntry.kind === 'invalid' ? contextEntry : null;
+  // The backend's plan for this run's parallel requests, when it offers one.
+  const slotPlan = runOption?.parallel_requests ?? null;
+  // Checked again against the runtime's most, which the plan carries.
+  const parallelEntry = controls.parallelRequests ? parseParallelEntry(draft.parallelRequests, slotPlan?.maximum) : null;
+  const parallelRefusal = parallelEntry?.kind === 'invalid' ? parallelEntry : null;
+  const parallelNoteId = `par-note-${model.id}`;
+  const parallelIssueId = `par-issue-${model.id}`;
+  const contextError =
+    contextRefusal && !(contextRefusal.incomplete && contextFocused) ? contextRefusal.reason : null;
+  const contextSummary =
+    contextValue !== null
+      ? describeTokens(contextValue)
+      : contextError
+        ? (contextRefusal?.summary ?? 'Not accepted')
+        : contextRefusal
+          ? 'Incomplete'
+          : 'Engine default';
+  const contextOverTrained = exceedsTrainedContext(contextValue, trainedContext);
+  const contextIssue = contextError ?? (contextOverTrained && trainedContext ? 'over-trained' : null);
+  const sliderTokens =
+    contextEntry.kind === 'invalid' ? requestedContextTokens(parseContextEntry(contextAnchor)) : contextValue;
+  const sliderIndex = sliderTokens === null ? 0 : nearestStepPosition(steps, sliderTokens);
+  // Choosing a stop requests exactly it. A controlled range reports no change
+  // when the thumb already rests on the stop (a typed count between stops,
+  // or an entry that is not a count), so a pointer release commits it too.
+  const chooseContextStop = (position: number) => {
+    const target = position === 0 ? null : (steps[position - 1] ?? null);
+    if (contextEntry.kind === 'invalid' || contextValue !== target) {
+      setContext(target === null ? '' : String(target));
+    }
+  };
+  const ceiling = steps.at(-1) ?? 0;
+  const scalePositions = contextScalePositions(steps.length, formatTokens(ceiling) === formatTokenCount(ceiling));
+  const contextNoteId = `ctx-note-${model.id}`;
+  const contextIssueId = `ctx-issue-${model.id}`;
   const memory = options?.memory;
   const fitOk = estimate?.fit === 'fits';
   const fixChoice =
@@ -659,7 +756,11 @@ export function RunPanel({
                         : effectiveMode === 'hybrid' || effectiveMode === 'auto'
                           ? 'Fits by sharing GPU and system memory.'
                           : 'Fits in GPU memory. Fastest option.'}{' '}
-                      Context memory comes on top.
+                      {estimate.context_bytes != null && slotPlan
+                        ? `Includes ${formatGb(estimate.context_bytes)} of context for ${
+                            slotPlan.slots === 1 ? 'one request' : `${slotPlan.slots} requests at once`
+                          }.`
+                        : 'Context memory comes on top.'}
                     </span>
                   </div>
                 ) : estimate && estimate.fit !== 'unknown' ? (
@@ -692,37 +793,129 @@ export function RunPanel({
             {controls.contextSize && (
               <fieldset className="step">
                 <legend className="step-h">
-                  <StepNumber n={3} done={true} />
+                  <StepNumber n={3} done={!contextRefusal} />
                   Context length
-                  <span className="aside">{contextValue ? `${formatTokens(contextValue)} tokens` : 'Engine default'}</span>
+                  <span className="aside">{contextSummary}</span>
                 </legend>
                 <div className="ctx">
-                  <input
-                    type="range"
-                    min={0}
-                    max={steps.length}
-                    step={1}
-                    value={sliderIndex}
-                    aria-label="Context length"
-                    aria-valuetext={contextValue ? `${contextValue} tokens` : 'Engine default'}
-                    onChange={(event) => {
-                      const index = Number(event.target.value);
-                      setContext(index === 0 ? '' : String(steps[index - 1]));
-                    }}
-                  />
-                  <div className="ctx-scale" aria-hidden="true">
-                    <span data-current={sliderIndex === 0}>Default</span>
-                    {steps.map((step, index) => (
-                      <span key={step} data-current={sliderIndex === index + 1}>
-                        {formatTokens(step)}
-                      </span>
-                    ))}
+                  <div className="ctx-row">
+                    <div className="ctx-track">
+                      <input
+                        type="range"
+                        min={0}
+                        max={steps.length}
+                        step={1}
+                        value={sliderIndex}
+                        aria-label="Context length"
+                        aria-valuetext={contextSummary}
+                        aria-describedby={contextIssue ? `${contextIssueId} ${contextNoteId}` : contextNoteId}
+                        onChange={(event) => chooseContextStop(Number(event.target.value))}
+                        onPointerDown={(event) => {
+                          sliderPressRef.current = event.button === 0;
+                        }}
+                        onPointerCancel={() => {
+                          sliderPressRef.current = false;
+                        }}
+                        onPointerUp={(event) => {
+                          if (sliderPressRef.current) {
+                            chooseContextStop(Number(event.currentTarget.value));
+                          }
+                          sliderPressRef.current = false;
+                        }}
+                      />
+                      <div className="ctx-scale" aria-hidden="true">
+                        {scalePositions.map((position) => (
+                          <span
+                            key={position}
+                            // Only the value the run will request is marked, not
+                            // the stop a typed count is nearest to.
+                            data-current={
+                              position === 0
+                                ? contextEntry.kind === 'default'
+                                : steps[position - 1] === contextValue
+                            }
+                            data-edge={position === 0 ? 'start' : position === steps.length ? 'end' : undefined}
+                            style={{ '--at': steps.length ? position / steps.length : 0 } as CSSProperties}
+                          >
+                            {position === 0 ? 'Default' : formatTokens(steps[position - 1] ?? 0)}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                    <input
+                      className="input ctx-tokens"
+                      inputMode="numeric"
+                      autoComplete="off"
+                      placeholder="Default"
+                      aria-label="Context length in tokens"
+                      aria-invalid={Boolean(contextError)}
+                      aria-describedby={contextIssue ? `${contextIssueId} ${contextNoteId}` : contextNoteId}
+                      ref={contextFieldRef}
+                      value={draft.contextSize}
+                      onChange={(event) => setContext(event.target.value)}
+                      onFocus={() => setContextFocused(true)}
+                      onBlur={() => setContextFocused(false)}
+                    />
                   </div>
-                  <p className="note" style={{ margin: '8px 0 0' }}>
-                    How much text the model can keep in mind at once. More context uses more memory.
-                    {options?.trained_context_tokens ? ` This model was trained on ${formatTokens(options.trained_context_tokens)}.` : ''}
+                  {/* Always present, so a reason that appears is announced. */}
+                  <div id={contextIssueId} role="status">
+                    {contextError ? (
+                      <p className="ctx-issue err">
+                        <TriangleAlert className="i sm" aria-hidden="true" />
+                        {contextError}
+                      </p>
+                    ) : contextOverTrained && trainedContext ? (
+                      <p className="ctx-issue warn">
+                        <TriangleAlert className="i sm" aria-hidden="true" />
+                        Longer than the {describeTokens(trainedContext)} this model was trained on.
+                      </p>
+                    ) : null}
+                  </div>
+                  <p className="note" id={contextNoteId} style={{ margin: '8px 0 0' }}>
+                    How much text the model can keep in mind at once. More context uses more memory. Type an exact
+                    count, or leave it empty for the engine default.
+                    {trainedContext ? ` This model was trained on ${describeTokens(trainedContext)}.` : ''}
                   </p>
                 </div>
+              </fieldset>
+            )}
+
+            {slotPlan && (
+              <fieldset className="step">
+                <legend className="step-h">
+                  <StepNumber n={controls.contextSize ? 4 : 3} done={!parallelRefusal} />
+                  Requests at once
+                  <span className="aside">{slotPlan.slots}</span>
+                </legend>
+                {controls.parallelRequests && (
+                  <input
+                    className="input ctx-tokens"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    placeholder={String(slotPlan.default_slots)}
+                    aria-label="Requests at once"
+                    aria-invalid={Boolean(parallelRefusal)}
+                    aria-describedby={parallelRefusal ? `${parallelIssueId} ${parallelNoteId}` : parallelNoteId}
+                    value={draft.parallelRequests}
+                    onChange={(event) => update({ parallelRequests: event.target.value })}
+                  />
+                )}
+                <div id={parallelIssueId} role="status">
+                  {parallelRefusal && (
+                    <p className="ctx-issue err">
+                      <TriangleAlert className="i sm" aria-hidden="true" />
+                      {parallelRefusal.reason}
+                    </p>
+                  )}
+                </div>
+                <p className="note" id={parallelNoteId} style={{ margin: '8px 0 0' }}>
+                  {slotPlan.context_per_request != null
+                    ? `Each request can use ${describeTokens(slotPlan.context_per_request)}. `
+                    : slotPlan.context_sharing === 'shared'
+                      ? 'The requests share the context. '
+                      : ''}
+                  {slotPlan.description}
+                </p>
               </fieldset>
             )}
 
@@ -776,19 +969,6 @@ export function RunPanel({
                   <input className="input" value={draft.tensorSplit} onChange={(event) => update({ tensorSplit: event.target.value })} />
                 </label>
               )}
-              {controls.contextSize && (
-                <label className="field">
-                  <span>
-                    Exact context<small>Tokens; empty for the engine default</small>
-                  </span>
-                  <input
-                    className="input"
-                    inputMode="numeric"
-                    value={draft.contextSize}
-                    onChange={(event) => setContext(event.target.value)}
-                  />
-                </label>
-              )}
               <div className="field">
                 <span id={`keep-${model.id}`}>
                   Keep loaded<small>Stay in memory when idle</small>
@@ -831,7 +1011,14 @@ export function RunPanel({
           type="button"
           className="btn big primary"
           onClick={() => void start()}
-          disabled={Boolean(blockReason) || Boolean(aliasError) || startBlocked || !engine}
+          disabled={
+            Boolean(blockReason) ||
+            Boolean(aliasError) ||
+            Boolean(contextRefusal) ||
+            Boolean(parallelRefusal) ||
+            startBlocked ||
+            !engine
+          }
         >
           <Play className="i" aria-hidden="true" />
           {engine ? `Run on ${engine.name}` : 'Run'}

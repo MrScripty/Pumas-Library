@@ -18,6 +18,26 @@ describe('Tooltip', () => {
     expect(button).toHaveAccessibleDescription('Load model');
   });
 
+  it('names an icon-only trigger once when it labels it', () => {
+    render(
+      <>
+        <Tooltip content="Library maintenance" labelsTrigger>
+          <button type="button"><svg aria-hidden="true" /></button>
+        </Tooltip>
+        <Tooltip content="Open the library folder" labelsTrigger>
+          <button type="button" aria-describedby="folder-hint"><svg aria-hidden="true" /></button>
+        </Tooltip>
+        <p id="folder-hint">Opens in the file manager</p>
+      </>
+    );
+    const button = screen.getByRole('button', { name: 'Library maintenance' });
+
+    expect(button).not.toHaveAttribute('aria-describedby');
+    expect(button).toHaveAccessibleDescription('');
+    expect(screen.getByRole('button', { name: 'Open the library folder' }))
+      .toHaveAccessibleDescription('Opens in the file manager');
+  });
+
   it('opens on keyboard focus, closes on Escape and on blur', async () => {
     const user = userEvent.setup();
     const onParentKeyDown = vi.fn();
@@ -70,5 +90,18 @@ describe('Tooltip', () => {
     );
     expect(screen.queryByRole('tooltip', { hidden: true })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Plain' })).not.toHaveAttribute('aria-describedby');
+  });
+
+  it('wraps long content at a bounded width only when asked', () => {
+    render(
+      <>
+        <Tooltip content="A label"><button type="button">Short</button></Tooltip>
+        <Tooltip content="A whole sentence explaining why." wraps><button type="button">Long</button></Tooltip>
+      </>
+    );
+    const [label, sentence] = screen.getAllByRole('tooltip', { hidden: true });
+    expect(label).toHaveClass('whitespace-nowrap');
+    expect(sentence).toHaveClass('whitespace-normal', 'max-w-xs');
+    expect(sentence).not.toHaveClass('whitespace-nowrap');
   });
 });

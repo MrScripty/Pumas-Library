@@ -8,7 +8,7 @@ describe('RPC progress to pushed-snapshot presentation adapter', () => {
       downloadId: 'download-1', status: 'error', repoId: null, selectedArtifactId: null, libraryModelId: null,
       progress: null, downloadedBytes: null, totalBytes: null, speed: null, etaSeconds: null,
       modelName: null, modelType: null, retryAttempt: null, retryLimit: null, retrying: null,
-      nextRetryDelaySeconds: null, error: 'Interrupted',
+      nextRetryDelaySeconds: null, error: 'Interrupted', notices: [],
     };
     expect(projectDownloadProgress(progress)).toMatchObject({
       downloadId: 'download-1', status: 'error', error: 'Interrupted',

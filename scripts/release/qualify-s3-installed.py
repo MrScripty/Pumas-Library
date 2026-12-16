@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import sys
 import signal
 import sqlite3
 import ssl
@@ -222,6 +223,13 @@ class Backend:
             "AWS_SECRET_ACCESS_KEY": AMBIENT[1],
             "AWS_SESSION_TOKEN": AMBIENT[2],
         }
+        # The backend reads saved tokens from the OS keychain at startup: never the
+        # caller's Secret Service (ADR 0016).
+        if sys.platform.startswith("linux"):
+            env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-harness-bus"
+        # On macOS the config directory follows HOME, not XDG_CONFIG_HOME.
+        if sys.platform == "darwin":
+            env["HOME"] = str(root / "home")
         self.process = subprocess.Popen(
             [str(binary), "--launcher-root", str(root), "--port", "0", "--debug"],
             cwd=root,

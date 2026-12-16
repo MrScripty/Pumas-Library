@@ -18,6 +18,7 @@ use tracing::{debug, error, info, warn};
 /// Result of checking for launcher updates.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct UpdateCheckResult {
     /// Whether an update is available.
     pub has_update: bool,

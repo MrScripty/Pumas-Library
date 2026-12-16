@@ -26,7 +26,8 @@ fn start(extra: &[&str], nonce: Option<&str>) -> Server {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().join("root");
     std::fs::create_dir(&root).unwrap();
-    let mut command = Command::new(env!("CARGO_BIN_EXE_pumas-rpc"));
+    let mut command = Command::new(crate::rpc_binary());
+    crate::isolate_secrets_std(&mut command, temp.path());
     command
         .args(["--port", "0", "--launcher-root"])
         .arg(&root)

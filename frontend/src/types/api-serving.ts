@@ -1,3 +1,5 @@
+// The serving validation reply is declared by the backend and generated.
+import type { ModelServeValidationResponse as DesktopModelServeValidationResponse } from '@pumas/desktop-contract';
 import type {
   ServingStatusEvent as DesktopServingStatusEvent,
   ServingStatusEventKind as DesktopServingStatusEventKind,
@@ -56,6 +58,8 @@ export interface ModelServingConfig {
   gpu_layers?: number | null;
   tensor_split?: number[] | null;
   context_size?: number | null;
+  /** Requests served at once, where the provider mode takes them per run. */
+  parallel_requests?: number | null;
   keep_loaded: boolean;
   model_alias?: string | null;
 }
@@ -72,11 +76,7 @@ export interface UnserveModelRequest {
   model_alias?: string | null;
 }
 
-export interface ModelServeValidationResponse extends BaseResponse {
-  valid: boolean;
-  errors: ModelServeError[];
-  warnings: ModelServeError[];
-}
+export type ModelServeValidationResponse = DesktopModelServeValidationResponse;
 
 export interface ServingEndpointStatus {
   endpoint_mode: ServingEndpointMode;
@@ -112,8 +112,21 @@ export interface ServingStatusSnapshot {
   router_profiles?: RouterProfileSyncStatus[];
 }
 
+/** How many requests one served model's runtime takes at once, and from where that is known. */
+export interface ServedRequestCapacity {
+  model_id: string;
+  profile_id: string;
+  model_alias?: string | null;
+  slots?: number | null;
+  busy?: number | null;
+  context_per_request?: number | null;
+  source: 'runtime' | 'launch' | 'runtime_design' | 'unknown';
+}
+
 export interface ServingStatusResponse extends BaseResponse {
   snapshot: ServingStatusSnapshot;
+  /** Read when the status is requested; update events carry none. */
+  request_capacity?: ServedRequestCapacity[];
 }
 
 // Declared once by the backend (`/events/serving-status-updates`) and generated.

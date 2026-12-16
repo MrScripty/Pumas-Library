@@ -64,7 +64,18 @@ mod torch_workspace;
 
 pub use constraints::ConstraintsManager;
 pub use dependencies::DependencyManager;
-pub use installer::VersionInstaller;
+pub use installer::{CudaRepairPackage, VersionInstaller};
+
+/// What repairing an installed version would download, and why it needs a
+/// repair.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct VersionRepair {
+    pub tag: String,
+    pub reason: String,
+    /// Bytes the repair downloads, as the package index lists them.
+    pub download_bytes: u64,
+    pub packages: Vec<CudaRepairPackage>,
+}
 pub use launcher::VersionLauncher;
 pub use progress::{InstallationProgressTracker, PackageWeights, ProgressUpdate};
 pub use size_calculator::{ReleaseSize, SizeBreakdown, SizeCalculator};
@@ -261,7 +272,15 @@ fn version_process_blockers(
             if path.extension().is_some_and(|extension| extension == "pid") {
                 if let Some(reason) = runtime_process_blocker(&path) {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    blockers.push(format!("the process recorded in {name} ({reason})"));
+                    // Strata's serves record a model preparation that runs
+                    // from the version this way.
+                    if name.starts_with("pumas-preparation-") {
+                        blockers.push(format!(
+                            "a model being prepared with this version ({name}: {reason})"
+                        ));
+                    } else {
+                        blockers.push(format!("the process recorded in {name} ({reason})"));
+                    }
                 }
             }
         }
@@ -303,6 +322,7 @@ fn active_version_path(root: &Path, app_id: AppId) -> PathBuf {
         AppId::Basalt => ".active-version-basalt",
         AppId::TrellisCpp => ".active-version-trellis-cpp",
         AppId::SdCpp => ".active-version-sd-cpp",
+        AppId::Strata => ".active-version-strata",
         AppId::Ollama | AppId::LlamaCpp => ".active-version",
     })
 }
@@ -332,6 +352,9 @@ pub struct VersionManager {
     github_client: Arc<GitHubClient>,
     /// Native release consumers share PumasApi's single acquisition service.
     acquisition_consumer: Option<Arc<AcquisitionConsumer>>,
+    /// The llama.cpp acquisition scope that downloads the CUDA libraries a
+    /// repair adds to an installed CUDA build.
+    cuda_repair_consumer: Option<Arc<AcquisitionConsumer>>,
     /// Version state tracker.
     state: Arc<RwLock<VersionState>>,
     /// Installation progress tracker.
@@ -501,6 +524,7 @@ impl VersionManager {
             metadata_manager,
             github_client,
             acquisition_consumer: None,
+            cuda_repair_consumer: None,
             state,
             progress_tracker,
             cancel_flag: Arc::new(AtomicBool::new(false)),
@@ -626,6 +650,13 @@ impl VersionManager {
         };
         let consumer = Arc::new(acquisition.open_consumer(runtime.consumer_owner())?);
         manager.acquisition_consumer = Some(consumer.clone());
+        if app_id == AppId::LlamaCpp {
+            // Repair downloads recover lazily, as Torch wheels do: the next
+            // repair releases a use an interrupted one left.
+            manager.cuda_repair_consumer = Some(Arc::new(
+                acquisition.open_consumer(installer::LLAMA_CPP_CUDA_REPAIR_CONSUMER)?,
+            ));
+        }
         let store = acquisition.store().clone();
         let records = consumer
             .run_blocking("look up retained native acquisitions", move || {
@@ -1071,6 +1102,39 @@ impl VersionManager {
         tracker.get_current_state()
     }
 
+    /// Admit one installation (or repair) at a time.
+    ///
+    /// A start while another holds admission is refused at once, naming what
+    /// is running, rather than queued behind it: a queued request would hold
+    /// its caller for the whole running download and then usually fail
+    /// anyway (the same version is installed by then).
+    async fn admit_installation(&self) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        if let Ok(guard) = self.install_lock.clone().try_lock_owned() {
+            return Ok(guard);
+        }
+        if self.torch_shutting_down.load(Ordering::SeqCst) {
+            return Err(PumasError::InstallationFailed {
+                message: "Version manager is shutting down".into(),
+            });
+        }
+        let app = self.app_id;
+        let message = match self.get_installing_tag().await {
+            // A cancelled attempt keeps admission until it has unwound.
+            Some(tag) if self.cancel_flag.load(Ordering::SeqCst) => format!(
+                "{app} {tag} is stopping after a cancel request. Try again when it has stopped."
+            ),
+            Some(tag) => format!(
+                "{app} {tag} is already being installed or repaired, and {app} runs one at a \
+                 time. Try again when it finishes."
+            ),
+            None => format!(
+                "Another {app} installation or removal is in progress. Try again when it \
+                 finishes."
+            ),
+        };
+        Err(PumasError::InstallationFailed { message })
+    }
+
     /// Cancel the current installation.
     pub async fn cancel_installation(&self) -> Result<bool> {
         // Keep the tag lock until both the control transition and progress
@@ -1119,52 +1183,56 @@ impl VersionManager {
                     self.torch_shutting_down.store(true, Ordering::SeqCst);
                 }
                 let manager = self.clone();
-                let worker =
-                    tokio::spawn(async move {
-                        // Cancellation itself may wait for progress state. Keep
-                        // it inside the retained worker, so dropping a waiter
-                        // cannot stop an already-started shutdown.
-                        let mut errors = Vec::new();
-                        if let Err(error) = manager.cancel_installation().await {
+                let worker = tokio::spawn(async move {
+                    // Cancellation itself may wait for progress state. Keep
+                    // it inside the retained worker, so dropping a waiter
+                    // cannot stop an already-started shutdown.
+                    let mut errors = Vec::new();
+                    if let Err(error) = manager.cancel_installation().await {
+                        errors.push(error.to_string());
+                    }
+                    let _install_guard = manager.install_lock.lock().await;
+                    let registered = std::mem::take(
+                        &mut *manager
+                            .installation_tasks
+                            .lock()
+                            .map_err(|_| Arc::new("Installation task registry poisoned".into()))?,
+                    );
+                    errors.extend(registered.failures);
+                    for task in registered.tasks {
+                        match task.await {
+                            Ok(Ok(())) => {}
+                            Ok(Err(error)) => errors.push(error),
+                            Err(error) => errors.push(error.to_string()),
+                        }
+                    }
+                    let _lifecycle_guard = manager.lifecycle_lock.lock().await;
+                    if let Err(error) = manager.state.write().await.shutdown_mutations().await {
+                        errors.push(error.to_string());
+                    }
+                    if manager.app_id == AppId::Torch {
+                        manager.torch_cleanup.close();
+                        if let Err(error) = manager.torch_cleanup.drain().await {
                             errors.push(error.to_string());
                         }
-                        let _install_guard = manager.install_lock.lock().await;
-                        let registered =
-                            std::mem::take(&mut *manager.installation_tasks.lock().map_err(
-                                |_| Arc::new("Installation task registry poisoned".into()),
-                            )?);
-                        errors.extend(registered.failures);
-                        for task in registered.tasks {
-                            match task.await {
-                                Ok(Ok(())) => {}
-                                Ok(Err(error)) => errors.push(error),
-                                Err(error) => errors.push(error.to_string()),
-                            }
-                        }
-                        let _lifecycle_guard = manager.lifecycle_lock.lock().await;
-                        if let Err(error) = manager.state.write().await.shutdown_mutations().await {
+                        if let Err(error) = manager.torch_cleanup.drain_child_slots().await {
                             errors.push(error.to_string());
                         }
-                        if manager.app_id == AppId::Torch {
-                            manager.torch_cleanup.close();
-                            if let Err(error) = manager.torch_cleanup.drain().await {
-                                errors.push(error.to_string());
-                            }
-                            if let Err(error) = manager.torch_cleanup.drain_child_slots().await {
-                                errors.push(error.to_string());
-                            }
+                    }
+                    for consumer in [&manager.acquisition_consumer, &manager.cuda_repair_consumer]
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Err(error) = consumer.shutdown().await {
+                            errors.push(error.to_string());
                         }
-                        if let Some(consumer) = &manager.acquisition_consumer {
-                            if let Err(error) = consumer.shutdown().await {
-                                errors.push(error.to_string());
-                            }
-                        }
-                        if errors.is_empty() {
-                            Ok(())
-                        } else {
-                            Err(Arc::new(errors.join("; ")))
-                        }
-                    });
+                    }
+                    if errors.is_empty() {
+                        Ok(())
+                    } else {
+                        Err(Arc::new(errors.join("; ")))
+                    }
+                });
                 let completion = async move {
                     worker
                         .await
@@ -1230,8 +1298,7 @@ impl VersionManager {
             }
         }
 
-        // Acquire install lock
-        let install_guard = self.install_lock.clone().lock_owned().await;
+        let install_guard = self.admit_installation().await?;
         if self.torch_shutting_down.load(Ordering::SeqCst) {
             return Err(PumasError::InstallationFailed {
                 message: "Version manager is shutting down".into(),
@@ -1498,6 +1565,120 @@ impl VersionManager {
         Ok(rx)
     }
 
+    /// What repairing the installed version `tag` would download, or `None`
+    /// when it needs no repair. Only llama.cpp CUDA builds installed without
+    /// their CUDA libraries need one. Resolving reads the package index;
+    /// nothing is downloaded.
+    pub async fn version_repair(&self, tag: &str) -> Result<Option<VersionRepair>> {
+        if self.app_id != AppId::LlamaCpp {
+            return Ok(None);
+        }
+        let plan = self
+            .repair_installer()
+            .llama_cpp_cuda_repair_plan(tag)
+            .await?;
+        Ok(plan.map(|plan| VersionRepair {
+            tag: tag.to_owned(),
+            reason: format!(
+                "This CUDA build was installed without its own CUDA libraries. The repair \
+                 downloads NVIDIA's CUDA {} runtime and cuBLAS into it.",
+                plan.cuda_major()
+            ),
+            download_bytes: plan.download_bytes(),
+            packages: plan.packages(),
+        }))
+    }
+
+    /// Repair the installed version `tag` (see [`Self::version_repair`]) in
+    /// the background, reporting progress like an installation: through the
+    /// returned channel and the installation progress of `tag`. A cancelled
+    /// or failed repair leaves the version as it was.
+    pub async fn repair_version(&self, tag: &str) -> Result<mpsc::Receiver<ProgressUpdate>> {
+        if self.app_id != AppId::LlamaCpp {
+            return Err(PumasError::InvalidParams {
+                message: format!("{:?} versions have no repair", self.app_id),
+            });
+        }
+        if !self.state.read().await.is_installed(tag) {
+            return Err(PumasError::VersionNotFound {
+                tag: tag.to_owned(),
+            });
+        }
+        let install_guard = self.admit_installation().await?;
+        if self.torch_shutting_down.load(Ordering::SeqCst) {
+            return Err(PumasError::InstallationFailed {
+                message: "Version manager is shutting down".into(),
+            });
+        }
+        let installer = self.repair_installer();
+        let mut installing = self.installing_tag.lock().await;
+        let mut registered =
+            self.installation_tasks
+                .lock()
+                .map_err(|_| PumasError::InstallationFailed {
+                    message: "Installation task registry poisoned".into(),
+                })?;
+        registered.harvest_finished();
+        self.cancel_flag.store(false, Ordering::SeqCst);
+        *installing = Some(tag.to_string());
+        let (tx, rx) = mpsc::channel(32);
+        let tag = tag.to_string();
+        let installing_tag = self.installing_tag.clone();
+        let progress_tracker = self.progress_tracker.clone();
+        let shutting_down = self.torch_shutting_down.clone();
+        let task = tokio::spawn(async move {
+            let _install_guard = install_guard;
+            progress_tracker
+                .write()
+                .await
+                .clear_completed_state_async()
+                .await;
+            let result = installer.repair_llama_cpp_cuda_libraries(&tag).await;
+            *installing_tag.lock().await = None;
+            if let Err(error) = &result {
+                warn!("Repair of {} failed: {}", tag, error);
+                let mut tracker = progress_tracker.write().await;
+                if tracker
+                    .get_current_state()
+                    .and_then(|state| state.tag)
+                    .as_deref()
+                    != Some(tag.as_str())
+                {
+                    tracker.start_installation(&tag, None, None, None);
+                }
+                tracker.set_error(&error.to_string());
+                tracker.complete_installation(false);
+            }
+            tokio::select! {
+                _ = tx.send(match &result {
+                    Ok(()) => ProgressUpdate::Completed { success: true },
+                    Err(error) => ProgressUpdate::Error { message: error.to_string() },
+                }) => {},
+                _ = wait_for_install_cancel(shutting_down) => {},
+            }
+            // A failed repair leaves the version as it was and its verified
+            // downloads retained; it is an outcome, not unsettled work.
+            Ok::<(), String>(())
+        });
+        registered.tasks.push(task);
+        drop(registered);
+        drop(installing);
+        Ok(rx)
+    }
+
+    fn repair_installer(&self) -> VersionInstaller {
+        VersionInstaller::new(
+            self.launcher_root.clone(),
+            self.app_id,
+            self.metadata_manager.clone(),
+            self.progress_tracker.clone(),
+            self.cancel_flag.clone(),
+        )
+        .with_shutdown_flag(self.torch_shutting_down.clone())
+        .with_cuda_repair_consumer(self.cuda_repair_consumer.clone())
+        .with_cuda_availability(self.cuda_availability.clone())
+    }
+
     #[cfg(test)]
     pub(crate) fn with_torch_publication_pause(
         mut self,
@@ -1529,14 +1710,24 @@ impl VersionManager {
             }
         }
         if self.app_id.uses_native_archive_installer() {
-            return self
+            let release = self
                 .get_available_releases(false)
                 .await?
                 .into_iter()
                 .find(|release| release.tag_name == tag)
                 .ok_or_else(|| PumasError::VersionNotFound {
                     tag: tag.to_string(),
-                });
+                })?;
+            // A llama.cpp release listed as unavailable says why it cannot
+            // install (a versioned release whose build release is missing).
+            if self.app_id == AppId::LlamaCpp {
+                if let Some(reason) = &release.unavailable_reason {
+                    return Err(PumasError::InstallationFailed {
+                        message: reason.clone(),
+                    });
+                }
+            }
+            return Ok(release);
         }
 
         self.get_release_by_tag(tag, false)
@@ -1568,6 +1759,8 @@ impl VersionManager {
             dependencies_size: None,
             unavailable_reason: None,
             install_availability: None,
+            target_commitish: None,
+            asset_release_tag: None,
         })
     }
 
@@ -1817,6 +2010,8 @@ pub struct LaunchResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    use pumas_library::sha256::Sha256Digest;
     use tempfile::TempDir;
 
     // Fixture startup includes real filesystem and HTTP work under parallel load.
@@ -2035,7 +2230,6 @@ mod tests {
         tokio::sync::oneshot::Sender<()>,
         String,
     ) {
-        use sha2::Digest;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let compressed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
         let mut archive = tar::Builder::new(compressed);
@@ -2063,7 +2257,7 @@ mod tests {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base_url = format!("http://{}", listener.local_addr().unwrap());
         let url = format!("{base_url}/archive");
-        let digest = format!("{:x}", sha2::Sha256::digest(&bytes));
+        let digest = Sha256Digest::of(&bytes).to_string();
         let publisher_digest = digest.clone();
         let releases = pumas_library::network::ReleasesCache::new(
             root.join("launcher-data/cache"),
@@ -2092,6 +2286,8 @@ mod tests {
                     dependencies_size: None,
                     unavailable_reason: None,
                     install_availability: None,
+                    target_commitish: None,
+                    asset_release_tag: None,
                 }],
             )
             .unwrap();
@@ -2296,6 +2492,8 @@ mod tests {
                         dependencies_size: None,
                         unavailable_reason: None,
                         install_availability: None,
+                        target_commitish: None,
+                        asset_release_tag: None,
                     }],
                 )
                 .unwrap();
@@ -2783,6 +2981,134 @@ mod tests {
         }
     }
 
+    /// A legacy custody record names its root by a device number, and a
+    /// reboot can hand that number to another volume: the recorded root
+    /// identity then never matches again. With nothing staged, recovery
+    /// settles: the version is installed and nothing reads as in progress.
+    /// Staging that is present stays retained and visible.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn native_recovery_settles_when_a_changed_root_has_nothing_staged() {
+        for staged in [false, true] {
+            let root = TempDir::new().unwrap();
+            let (server, observed, release, base_url) = native_archive_fixture(root.path()).await;
+            let api = pumas_library::PumasApi::builder(root.path())
+                .with_hf_client(false)
+                .with_process_manager(false)
+                .build()
+                .await
+                .unwrap();
+            let mut manager = VersionManager::new_with_acquisition(
+                root.path(),
+                AppId::LlamaCpp,
+                api.acquisition().clone(),
+            )
+            .await
+            .unwrap();
+            manager.github_client = Arc::new(
+                GitHubClient::with_loopback_api(
+                    manager.cache_dir(),
+                    Duration::from_secs(3600),
+                    base_url,
+                )
+                .unwrap(),
+            );
+            let mut updates = manager.install_version("b1234+cpu").await.unwrap();
+            tokio::time::timeout(FIXTURE_READINESS_TIMEOUT, observed)
+                .await
+                .unwrap()
+                .unwrap();
+            release.send(true).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                loop {
+                    match updates.recv().await.unwrap() {
+                        ProgressUpdate::Completed { success: true } => break,
+                        ProgressUpdate::Error { message } => {
+                            panic!("installation failed: {message}")
+                        }
+                        _ => {}
+                    }
+                }
+            })
+            .await
+            .unwrap();
+            server.await.unwrap();
+            manager.shutdown_installations().await.unwrap();
+            api.shutdown_instance().await.unwrap();
+            let versions = manager.versions_dir();
+
+            // Rename the recorded root's volume the way a translated legacy
+            // device number does; the file number and target stay.
+            let store_path = root.path().join("launcher-data/downloads.json");
+            let mut store: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&store_path).unwrap()).unwrap();
+            let id = store["acquisitions"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .next()
+                .unwrap()
+                .clone();
+            let recorded = store["acquisitions"][&id]["workspace"]["root_identity"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let (_, file) = recorded.rsplit_once(':').unwrap();
+            let moved = serde_json::json!(format!("e9cacb89343ed036:{file}"));
+            assert_ne!(moved, serde_json::json!(recorded));
+            store["acquisitions"][&id]["workspace"]["root_identity"] = moved.clone();
+            store["consumer_receipts"][&id]["workspace"]["root_identity"] = moved;
+            std::fs::write(&store_path, serde_json::to_vec_pretty(&store).unwrap()).unwrap();
+            let stage = versions.join(
+                store["acquisitions"][&id]["workspace"]["relative_target"]
+                    .as_str()
+                    .unwrap(),
+            );
+            assert!(!stage.exists());
+            if staged {
+                std::fs::create_dir(&stage).unwrap();
+                std::fs::write(stage.join("sentinel"), b"retained stage").unwrap();
+            }
+            let store_before = std::fs::read(&store_path).unwrap();
+            drop(manager);
+            drop(api);
+
+            // Reopen twice: the outcome is the same on every startup.
+            for _ in 0..2 {
+                let reopened_api = reopen_after_fork_release(root.path()).await.unwrap();
+                let reopened = VersionManager::new_with_acquisition(
+                    root.path(),
+                    AppId::LlamaCpp,
+                    reopened_api.acquisition().clone(),
+                )
+                .await
+                .unwrap();
+                let progress = reopened.progress_tracker.read().await.get_current_state();
+                if staged {
+                    let progress = progress.unwrap();
+                    assert_eq!(progress.success, Some(true));
+                    assert!(progress.completed_at.is_some());
+                    let item = progress.current_item.unwrap();
+                    assert!(item.contains("kept for reconciliation"), "{item}");
+                    assert_eq!(
+                        std::fs::read(stage.join("sentinel")).unwrap(),
+                        b"retained stage"
+                    );
+                } else {
+                    assert!(progress.is_none(), "{progress:?}");
+                }
+                assert!(reopened
+                    .metadata_manager
+                    .get_installed_version("b1234+cpu", Some(AppId::LlamaCpp))
+                    .unwrap()
+                    .is_some());
+                assert_eq!(std::fs::read(&store_path).unwrap(), store_before);
+                reopened.shutdown_installations().await.unwrap();
+                reopened_api.shutdown_instance().await.unwrap();
+            }
+        }
+    }
+
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[tokio::test]
     async fn native_cancel_failed_clear_keeps_using_and_both_error_causes() {
@@ -3041,7 +3367,6 @@ mod tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[tokio::test]
     async fn native_receiptless_using_cold_reopen_preserves_custody_without_replay() {
-        use sha2::Digest;
         use std::os::unix::fs::MetadataExt;
 
         // Include identity and write/change times: replacing or rewriting an
@@ -3167,10 +3492,7 @@ mod tests {
         let archive = workspace.join(record["files"][0]["path"].as_str().unwrap());
         assert_eq!(
             record["files"][0]["sha256"],
-            format!(
-                "{:x}",
-                sha2::Sha256::digest(std::fs::read(&archive).unwrap())
-            )
+            Sha256Digest::of(std::fs::read(&archive).unwrap()).to_string()
         );
         // The installer wraps the extracted binary in a launcher. The exact
         // archive payload is checked above; later snapshots preserve the full
@@ -3444,7 +3766,6 @@ mod tests {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[tokio::test]
     async fn native_verified_archive_without_server_retains_custody_and_cold_reopen_refuses() {
-        use sha2::Digest;
         use std::os::unix::fs::MetadataExt;
 
         type SnapshotEntry = (PathBuf, u64, u64, u32, i64, i64, i64, i64, Vec<u8>);
@@ -3803,7 +4124,7 @@ mod tests {
             std::fs::read(&archive).expect("publisher-verified archive must remain in custody");
         assert_eq!(archive_bytes.len() as u64, record.files[0].bytes);
         assert_eq!(
-            format!("{:x}", sha2::Sha256::digest(&archive_bytes)),
+            Sha256Digest::of(&archive_bytes).to_string(),
             publisher_sha256
         );
         assert_eq!(archive_before.as_deref(), Some(archive_bytes.as_slice()));
@@ -3858,7 +4179,7 @@ mod tests {
                 let bytes = if metadata.is_file() {
                     let bytes = std::fs::read(entry.path()).unwrap();
                     digest.update(b"file");
-                    digest.update(format!("{:x}", sha2::Sha256::digest(&bytes)).as_bytes());
+                    digest.update(Sha256Digest::of(&bytes).to_string().as_bytes());
                     bytes
                 } else {
                     assert!(metadata.is_dir());
@@ -3877,7 +4198,10 @@ mod tests {
                     bytes,
                 ));
             }
-            (tree, format!("{:x}", digest.finalize()))
+            (
+                tree,
+                Sha256Digest::from_bytes(digest.finalize().into()).to_string(),
+            )
         }
 
         fn file_snapshot(path: &Path) -> Option<FileSnapshot> {
@@ -4022,7 +4346,7 @@ mod tests {
         assert_eq!(verified["bytes"], archive_bytes.len() as u64);
         assert_eq!(
             verified["sha256"],
-            format!("{:x}", sha2::Sha256::digest(&archive_bytes))
+            Sha256Digest::of(&archive_bytes).to_string()
         );
         let retained_workspace = snapshot(&workspace);
         drop(updates);
@@ -4223,7 +4547,6 @@ mod tests {
     #[tokio::test]
     async fn native_receipt_post_rename_sigkill_retains_owner_and_refuses_reopen_without_source_replay(
     ) {
-        use sha2::Digest;
         use std::os::unix::fs::PermissionsExt;
         use std::os::unix::process::ExitStatusExt;
         use std::process::Stdio;
@@ -4247,13 +4570,13 @@ mod tests {
                 if metadata.is_file() {
                     digest.update(b"file");
                     let bytes = std::fs::read(entry.path()).unwrap();
-                    digest.update(format!("{:x}", sha2::Sha256::digest(&bytes)).as_bytes());
+                    digest.update(Sha256Digest::of(&bytes).to_string().as_bytes());
                 } else {
                     assert!(metadata.is_dir());
                     digest.update(b"directory");
                 }
             }
-            format!("{:x}", digest.finalize())
+            Sha256Digest::from_bytes(digest.finalize().into()).to_string()
         }
 
         const CHILD_TEST: &str = "version_manager::tests::native_receipt_post_rename_sigkill_child";
@@ -4392,10 +4715,7 @@ mod tests {
         );
         assert_eq!(
             receipt["payload"]["launcher_sha256"],
-            format!(
-                "{:x}",
-                sha2::Sha256::digest(std::fs::read(&receipt_launcher).unwrap())
-            )
+            Sha256Digest::of(std::fs::read(&receipt_launcher).unwrap()).to_string()
         );
         assert!(MetadataManager::new(root.path())
             .get_installed_version("b1234+cpu", Some(AppId::LlamaCpp))
@@ -4491,7 +4811,7 @@ mod tests {
                 let bytes = if metadata.is_file() {
                     let bytes = std::fs::read(entry.path()).unwrap();
                     digest.update(b"file");
-                    digest.update(format!("{:x}", sha2::Sha256::digest(&bytes)).as_bytes());
+                    digest.update(Sha256Digest::of(&bytes).to_string().as_bytes());
                     bytes
                 } else {
                     assert!(metadata.is_dir());
@@ -4506,7 +4826,10 @@ mod tests {
                     bytes,
                 ));
             }
-            (tree, format!("{:x}", digest.finalize()))
+            (
+                tree,
+                Sha256Digest::from_bytes(digest.finalize().into()).to_string(),
+            )
         }
 
         let root = TempDir::new().unwrap();
@@ -4621,7 +4944,7 @@ mod tests {
         assert_eq!(verified["bytes"], archive_bytes.len() as u64);
         assert_eq!(
             verified["sha256"],
-            format!("{:x}", sha2::Sha256::digest(&archive_bytes))
+            Sha256Digest::of(&archive_bytes).to_string()
         );
         let retained_workspace = snapshot(&workspace);
         drop(updates);
@@ -4714,9 +5037,8 @@ mod tests {
         contents: &[u8],
     ) -> (PathBuf, PathBuf) {
         use pumas_library::acquisition::{ReservedDirectory, ReservedDirectoryBinding};
-        use sha2::Digest;
         let _lock = installer::NativeVersionsLock::try_acquire(versions).unwrap();
-        let digest = format!("{:x}", sha2::Sha256::digest(tag.as_bytes()));
+        let digest = Sha256Digest::of(tag.as_bytes()).to_string();
         let attempt_path = versions.join(format!(".llama-attempt-{}.json", &digest[..24]));
         let attempt_bytes = std::fs::read(&attempt_path).unwrap();
         let attempt: serde_json::Value = serde_json::from_slice(&attempt_bytes).unwrap();
@@ -5123,7 +5445,6 @@ mod tests {
     #[tokio::test]
     async fn native_independent_acquisition_installs_and_repeated_shutdown_preserves_receipt() {
         use futures::FutureExt;
-        use sha2::Digest;
         use std::os::unix::fs::MetadataExt;
 
         type SnapshotEntry = (PathBuf, u64, u64, u32, i64, i64, i64, i64, Vec<u8>);
@@ -5282,10 +5603,7 @@ mod tests {
             );
             assert_eq!(
                 receipt.payload["launcher_sha256"],
-                format!(
-                    "{:x}",
-                    sha2::Sha256::digest(std::fs::read(&launcher).unwrap())
-                )
+                Sha256Digest::of(std::fs::read(&launcher).unwrap()).to_string()
             );
             assert!(!manager.is_installing().await);
 
@@ -5589,6 +5907,8 @@ mod tests {
                 dependencies_size: None,
                 unavailable_reason: None,
                 install_availability: None,
+                target_commitish: None,
+                asset_release_tag: None,
             }],
         )
         .unwrap();
@@ -6219,6 +6539,8 @@ mod tests {
                     dependencies_size: None,
                     unavailable_reason: None,
                     install_availability: None,
+                    target_commitish: None,
+                    asset_release_tag: None,
                 }],
             )
             .unwrap();
@@ -6260,6 +6582,53 @@ mod tests {
             .unwrap();
         assert!(!manager.is_installing().await);
         assert!(manager.get_installation_progress().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_second_install_is_refused_at_once_with_what_is_running() {
+        let (manager, _root) = create_torch_test_manager().await;
+        let running = manager.install_lock.clone().lock_owned().await;
+
+        // Admission is held before the running install names its tag.
+        let error = tokio::time::timeout(Duration::from_secs(2), manager.install_version("v2.9.1"))
+            .await
+            .expect("a second install is refused, not queued")
+            .unwrap_err();
+        assert!(
+            matches!(&error, PumasError::InstallationFailed { message }
+                if message.contains("Another torch installation or removal is in progress")),
+            "{error}"
+        );
+
+        *manager.installing_tag.lock().await = Some("v2.9.0".into());
+        for tag in ["v2.9.0", "v2.9.1"] {
+            let error = tokio::time::timeout(Duration::from_secs(2), manager.install_version(tag))
+                .await
+                .expect("a second install is refused, not queued")
+                .unwrap_err();
+            assert!(
+                matches!(&error, PumasError::InstallationFailed { message }
+                    if message.contains("torch v2.9.0 is already being installed")),
+                "{error}"
+            );
+        }
+
+        // A cancelled attempt still unwinding is named as such.
+        manager.cancel_flag.store(true, Ordering::SeqCst);
+        let error = tokio::time::timeout(Duration::from_secs(2), manager.install_version("v2.9.1"))
+            .await
+            .expect("a start during cancellation is refused, not queued")
+            .unwrap_err();
+        assert!(
+            matches!(&error, PumasError::InstallationFailed { message }
+                if message.contains("torch v2.9.0 is stopping after a cancel request")),
+            "{error}"
+        );
+        manager.cancel_flag.store(false, Ordering::SeqCst);
+
+        *manager.installing_tag.lock().await = None;
+        drop(running);
+        assert!(manager.install_lock.try_lock().is_ok());
     }
 
     async fn register_test_version(manager: &VersionManager, tag: &str) {
@@ -7191,6 +7560,27 @@ mod tests {
         std::fs::write(&pid_file, "not-a-pid").unwrap();
         assert!(super::runtime_process_blocker(&pid_file)
             .is_some_and(|reason| reason.contains("invalid PID")));
+    }
+
+    #[test]
+    fn a_strata_model_being_prepared_blocks_its_version_removal() {
+        let root = TempDir::new().unwrap();
+        let version = root.path().join("strata-versions/v0.2.31");
+        std::fs::create_dir_all(&version).unwrap();
+        let profiles = root.path().join("profiles");
+        let record = pumas_library::strata_distribution::PreparationRecord::hold(&version).unwrap();
+        let blockers = super::version_process_blockers(&version, &profiles, "v0.2.31").unwrap();
+        assert_eq!(blockers.len(), 1, "{blockers:?}");
+        assert!(
+            blockers[0].contains("a model being prepared with this version"),
+            "{blockers:?}"
+        );
+        drop(record);
+        assert!(
+            super::version_process_blockers(&version, &profiles, "v0.2.31")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

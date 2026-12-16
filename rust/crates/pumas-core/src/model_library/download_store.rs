@@ -19,8 +19,8 @@ use crate::model_library::artifact_identity::DownloadRevision;
 use crate::model_library::types::DownloadRequest;
 use crate::models::DownloadStatus;
 use crate::models::HuggingFaceEvidence;
+use crate::sha256::Sha256Digest;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -60,6 +60,13 @@ pub struct PersistedDownload {
     /// before reasons were persisted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Non-fatal events the user should know about, oldest first: a file
+    /// whose bytes on disk were not its start was fetched whole, for
+    /// example. They never mean the download failed (`error` does), and
+    /// they are kept with the saved download across pause, resume and
+    /// restart.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notices: Vec<String>,
 }
 
 fn deserialize_required_revision<'de, D>(
@@ -353,7 +360,7 @@ pub(crate) fn canonical_json_sha256(value: &serde_json::Value) -> Result<String>
     }
 
     let canonical = serde_json::to_vec(&normalize(value)?)?;
-    Ok(format!("{:x}", Sha256::digest(canonical)))
+    Ok(Sha256Digest::of(canonical).to_string())
 }
 
 #[derive(Debug, Clone)]
@@ -2168,6 +2175,41 @@ impl DownloadPersistence {
         )
     }
 
+    /// Keep a non-fatal notice with this owner's admitted download, so it
+    /// survives pause, resume and restart. A notice already kept is not
+    /// repeated.
+    pub(crate) fn record_admitted_notice(
+        &self,
+        download_id: &str,
+        attempt_id: &str,
+        notice: &str,
+    ) -> Result<bool> {
+        let transaction = self.transaction(StoreOperation::UpdateStatus)?;
+        let mut data = self.load_data_strict(&transaction)?;
+        if data.recovery_revocations.contains_key(download_id)
+            || data.lifecycle_quarantines.contains_key(download_id)
+            || data
+                .queue_admissions
+                .get(download_id)
+                .is_none_or(|admission| admission.attempt_id != attempt_id)
+            || !self.confirmed_admission_ids()?.contains(attempt_id)
+        {
+            return Ok(false);
+        }
+        let Some(entry) = data
+            .downloads
+            .iter_mut()
+            .find(|entry| entry.download_id == download_id)
+        else {
+            return Ok(false);
+        };
+        if !entry.notices.iter().any(|kept| kept == notice) {
+            entry.notices.push(notice.to_string());
+        }
+        self.write_data(&transaction, &mut data)?;
+        Ok(true)
+    }
+
     fn update_admitted(
         &self,
         download_id: &str,
@@ -3147,6 +3189,16 @@ impl DownloadStorePublisher for RetainedResolutionFaultPublisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Receipt projections persist this digest; keys are sorted before
+    /// hashing (`sha256sum` of `{"a":"x","b":1}`).
+    #[test]
+    fn canonical_json_digest_keeps_its_persisted_text() {
+        assert_eq!(
+            canonical_json_sha256(&serde_json::json!({"b": 1, "a": "x"})).unwrap(),
+            "cdab067e9f3beb32d1252cfd63e492592fecbf591b0d08cadb24bb17f3864246"
+        );
+    }
     use crate::acquisition::{
         ArtifactFile, ArtifactRevisionEvidence, ArtifactSourceIdentity,
         FileVerificationRequirement, RevisionStrength,
@@ -3785,6 +3837,7 @@ mod tests {
             known_sha256: None,
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         };
 
         store.revoke("dl-revoked").unwrap();
@@ -3823,6 +3876,7 @@ mod tests {
             known_sha256: None,
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         };
         store.admit_test_download(&entry).unwrap();
         assert_eq!(store.load_all().len(), 1);
@@ -3843,6 +3897,7 @@ mod tests {
             known_sha256: None,
             huggingface_evidence: None,
             error: None,
+            notices: Vec::new(),
         }
     }
 

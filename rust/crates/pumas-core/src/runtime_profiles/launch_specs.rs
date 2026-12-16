@@ -13,6 +13,10 @@ use crate::models::{
     RuntimePort, RuntimeProfileConfig, RuntimeProfileId,
 };
 use crate::providers::{ProviderBehavior, ProviderRegistry};
+use crate::serving::parallel_requests::{
+    basalt_slot_args, inherited_ollama_slots, llama_cpp_slot_args, AGENT_CLIENT_SLOTS,
+    OLLAMA_NUM_PARALLEL_ENV,
+};
 use crate::{PumasError, Result};
 
 use super::{
@@ -121,11 +125,11 @@ pub(super) fn derive_managed_profile_launch_specs(
             Some(endpoint_url) => endpoint_url.clone(),
             None => endpoint_url_for_port(port)?,
         };
-        let runtime_dir = launcher_root
-            .join("launcher-data")
-            .join("runtime-profiles")
-            .join(&behavior.managed_runtime_path_segment)
-            .join(profile.profile_id.as_str());
+        let runtime_dir = managed_runtime_dir(
+            launcher_root,
+            &behavior.managed_runtime_path_segment,
+            &profile.profile_id,
+        );
         let launch_strategy = RuntimeProfileLaunchStrategy::for_profile(profile, behavior)?;
 
         specs.push(RuntimeProfileLaunchSpec {
@@ -143,6 +147,7 @@ pub(super) fn derive_managed_profile_launch_specs(
                 launch_strategy,
             )?,
             env_vars: profile_runtime_env_vars(profile, &endpoint_url, port, launch_strategy)?,
+            parallel_requests: launched_parallel_requests(profile, launch_strategy),
             pid_file: runtime_dir.join("runtime.pid"),
             log_file: runtime_dir.join("runtime.log"),
             // trellis.cpp answers `/health` while it listens, whatever its
@@ -162,6 +167,7 @@ pub(super) fn derive_managed_profile_launch_specs(
                 endpoint_url
             },
             runtime_dir,
+            device: profile.device.clone(),
         });
     }
 
@@ -246,6 +252,12 @@ fn profile_runtime_env_vars(
                 "OLLAMA_HOST".to_string(),
                 runtime_host_port(endpoint_url, port)?,
             );
+            // Only a preset's count is written: unset, Ollama keeps its own
+            // default, or the OLLAMA_NUM_PARALLEL it inherits from Pumas
+            // (`OLLAMA_*` passes to owned children).
+            if let Some(slots) = profile.scheduler.parallel_requests {
+                env_vars.insert(OLLAMA_NUM_PARALLEL_ENV.to_string(), slots.to_string());
+            }
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::OnnxHost) => {
             #[cfg(feature = "onnx-runtime")]
@@ -266,7 +278,8 @@ fn profile_runtime_env_vars(
             | RuntimeProfileBinaryLaunchKind::LlamaCppDedicated
             | RuntimeProfileBinaryLaunchKind::BasaltServe
             | RuntimeProfileBinaryLaunchKind::TrellisServe
-            | RuntimeProfileBinaryLaunchKind::SdServe,
+            | RuntimeProfileBinaryLaunchKind::SdServe
+            | RuntimeProfileBinaryLaunchKind::StrataServe,
         )
         | RuntimeProfileLaunchStrategy::InProcessRuntime(_)
         | RuntimeProfileLaunchStrategy::ExternalOnly => {}
@@ -307,6 +320,11 @@ fn profile_runtime_extra_args(
                     .to_string(),
             ]);
             apply_llama_cpp_device_args(&mut args, profile);
+            if let Some(slots) = launched_parallel_requests(profile, launch_strategy) {
+                // Each model's context comes from its preset entry, so the
+                // router's slots share it (see `parallel_requests`).
+                args.extend(llama_cpp_slot_args(slots, None));
+            }
             Ok(args)
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(
@@ -337,6 +355,11 @@ fn profile_runtime_extra_args(
                 "--vision".into(),
                 "dynamic".into(),
             ]);
+            // Unset keeps Basalt's own default of one slot and passes nothing,
+            // so a Basalt without `--parallel` still starts.
+            if let Some(slots) = profile.scheduler.parallel_requests {
+                args.extend(basalt_slot_args(slots));
+            }
             Ok(args)
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(
@@ -358,8 +381,56 @@ fn profile_runtime_extra_args(
                 port.value().to_string(),
             ])
         }
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::StrataServe,
+        ) => {
+            // `strata serve` runs Strata's API server and engine in the
+            // foreground. The run configuration and the ready file are added
+            // per model at launch; `--offline` keeps the server from fetching
+            // remote images or starting tool processes.
+            let mut args = vec!["serve".to_string(), "--offline".to_string()];
+            args.extend(runtime_listener_args(endpoint_url, port)?);
+            Ok(args)
+        }
         RuntimeProfileLaunchStrategy::InProcessRuntime(_) => Ok(Vec::new()),
         RuntimeProfileLaunchStrategy::ExternalOnly => Ok(Vec::new()),
+    }
+}
+
+/// The slots a managed profile's runtime is launched with per model: the
+/// preset's setting, else the runtime's default (see `parallel_requests`).
+/// Ollama's default is the `OLLAMA_NUM_PARALLEL` Pumas itself was started
+/// with, as Ollama would have read it, else Ollama's own 1.
+/// A dedicated llama.cpp launch keeps the preset's setting here and settles
+/// the count when its model and context are known. `None` where Pumas does
+/// not set the slots.
+fn launched_parallel_requests(
+    profile: &RuntimeProfileConfig,
+    launch_strategy: RuntimeProfileLaunchStrategy,
+) -> Option<u32> {
+    launched_parallel_requests_with(profile, launch_strategy, inherited_ollama_slots())
+}
+
+fn launched_parallel_requests_with(
+    profile: &RuntimeProfileConfig,
+    launch_strategy: RuntimeProfileLaunchStrategy,
+    inherited_ollama: Option<u32>,
+) -> Option<u32> {
+    let preset = profile.scheduler.parallel_requests;
+    match launch_strategy {
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::LlamaCppRouter,
+        ) => Some(preset.unwrap_or(AGENT_CLIENT_SLOTS)),
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::LlamaCppDedicated,
+        ) => preset,
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::OllamaServe,
+        ) => Some(preset.or(inherited_ollama).unwrap_or(1)),
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::BasaltServe,
+        ) => Some(preset.unwrap_or(1)),
+        _ => None,
     }
 }
 
@@ -428,6 +499,9 @@ fn apply_llama_cpp_device_args(args: &mut Vec<String>, profile: &RuntimeProfileC
     if let Some(gpu_layers) = llama_cpp_gpu_layers_arg(&profile.device) {
         args.extend(["--n-gpu-layers".to_string(), gpu_layers.to_string()]);
     }
+    if let Some(layers) = llama_cpp_cpu_moe_layers_arg(&profile.device) {
+        args.extend(["--n-cpu-moe".to_string(), layers.to_string()]);
+    }
 
     if let Some(tensor_split) = &profile.device.tensor_split {
         if !tensor_split.is_empty() {
@@ -453,13 +527,23 @@ fn llama_cpp_gpu_layers_arg(device: &RuntimeDeviceSettings) -> Option<i32> {
     }
 }
 
+/// `--n-cpu-moe` for a placement that sets it; a CPU placement keeps every
+/// weight in system memory anyway.
+pub(crate) fn llama_cpp_cpu_moe_layers_arg(device: &RuntimeDeviceSettings) -> Option<u32> {
+    match device.mode {
+        RuntimeDeviceMode::Cpu => None,
+        _ => device.cpu_moe_layers,
+    }
+}
+
 fn llama_cpp_router_models_dir(launcher_root: &Path) -> PathBuf {
     launcher_root.join("shared-resources").join("models")
 }
 
 /// The roots the Torch sidecar may load model files from, joined for
-/// `PUMAS_TORCH_MODEL_ROOTS`: the library's own root plus the directory of
-/// every external-reference model the library knows about at launch.
+/// `PUMAS_TORCH_MODEL_ROOTS`: the library's own root, the payload root of
+/// every online registered library volume, plus the directory of every
+/// external-reference model the library knows about at launch.
 ///
 /// The set is read once per launch. A model imported by external reference
 /// while Torch runs is refused (with that reason) until the Torch profile is
@@ -468,6 +552,8 @@ pub(crate) async fn torch_model_roots(library: &ModelLibrary) -> Result<String> 
     let external = serde_json::to_value(crate::models::StorageKind::ExternalReference)
         .map_err(|err| PumasError::Other(format!("storage kind serialization failed: {err}")))?;
     let mut roots = vec![library.library_root().to_path_buf()];
+    // Weights on other volumes resolve through placed links into those volumes.
+    roots.extend(library.online_volume_payload_roots());
     for record in library.list_models().await? {
         if record.metadata.get("storage_kind") != Some(&external) {
             continue;
@@ -564,6 +650,10 @@ fn apply_device_visibility_env(
         RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice => {
             if let Some(device_id) = profile.device.device_id.as_deref() {
                 env_vars.insert("CUDA_VISIBLE_DEVICES".to_string(), device_id.to_string());
+                // Number CUDA devices in PCI bus order, as the driver's own
+                // tools (and Pumas's GPU readings) do, so a device id names
+                // the same GPU everywhere.
+                env_vars.insert("CUDA_DEVICE_ORDER".to_string(), "PCI_BUS_ID".to_string());
                 env_vars.insert("HIP_VISIBLE_DEVICES".to_string(), device_id.to_string());
                 env_vars.insert("ROCR_VISIBLE_DEVICES".to_string(), device_id.to_string());
             }
@@ -942,4 +1032,21 @@ mod onnx_host_tests {
             assert_eq!(search_path, &library_dir.to_string_lossy());
         }
     }
+}
+
+#[cfg(test)]
+#[path = "launch_specs_parallel_tests.rs"]
+mod parallel_request_tests;
+
+/// The directory a managed profile's process runs in, with its logs.
+pub fn managed_runtime_dir(
+    launcher_root: &std::path::Path,
+    provider_segment: &str,
+    profile_id: &crate::models::RuntimeProfileId,
+) -> std::path::PathBuf {
+    launcher_root
+        .join("launcher-data")
+        .join("runtime-profiles")
+        .join(provider_segment)
+        .join(profile_id.as_str())
 }

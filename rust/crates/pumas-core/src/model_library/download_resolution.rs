@@ -3,9 +3,9 @@
 
 use super::download_recovery::{DownloadDestinationRoot, DownloadRecoveryDestination};
 use super::download_store::{DownloadAdmissionDomain, PersistedDownload, PersistedQueueAdmission};
+use crate::sha256::Sha256Digest;
 use crate::{PumasError, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -379,12 +379,10 @@ pub(crate) fn observe_candidate(
     }
     let identity = destination.persisted_identity()?;
     // Equality precondition over bounded metadata and stat facts only.
-    let observation = format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&serde_json::json!({
-            "original":original,"model":record,"metadata":metadata,"destination":identity,"files":observed
-        }))?)
-    );
+    let observation = Sha256Digest::of(serde_json::to_vec(&serde_json::json!({
+        "original":original,"model":record,"metadata":metadata,"destination":identity,"files":observed
+    }))?)
+    .to_string();
     Ok(Some((
         DownloadLocalCandidate {
             model_id: record.id.clone(),

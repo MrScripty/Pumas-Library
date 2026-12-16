@@ -11,6 +11,8 @@
 mod category_tests;
 mod consistency;
 #[cfg(test)]
+pub(crate) use consistency::is_weak_category_source;
+#[cfg(test)]
 mod consistency_tests;
 pub use consistency::{
     ConsistencyBlockCode, ConsistencyRepair, ConsistencyRepairAction, ConsistencyRepairOutcome,
@@ -22,6 +24,8 @@ mod projection;
 mod publication_observation;
 mod retained_publication;
 pub use retained_publication::RetainedImportOutcome;
+mod volume_moves;
+pub(crate) use volume_moves::VolumeService;
 #[cfg(test)]
 mod review_tests;
 
@@ -276,6 +280,8 @@ pub struct ModelLibrary {
     mutation_authority: Arc<OnceLock<LibraryMutationAuthority>>,
     /// Present only on the private clone used by one admitted importer effect.
     import_guard: Option<Arc<LibraryImportGuard>>,
+    /// Registered volumes and moves of model payloads between them.
+    volumes: Arc<VolumeService>,
     #[cfg(feature = "test-support")]
     blocking_effect_observer: Arc<StdMutex<Option<BlockingEffectObserver>>>,
     #[cfg(test)]
@@ -323,6 +329,7 @@ impl ModelLibrary {
 
         link_registry.load().await?;
 
+        let volumes = Arc::new(VolumeService::new(&library_root));
         let library = Self {
             store_lifetime,
             library_root,
@@ -335,6 +342,7 @@ impl ModelLibrary {
             relocation_notifier: Arc::new(StdMutex::new(None)),
             mutation_authority: Arc::new(OnceLock::new()),
             import_guard: None,
+            volumes,
             #[cfg(feature = "test-support")]
             blocking_effect_observer: Arc::new(StdMutex::new(None)),
             #[cfg(test)]
@@ -2938,8 +2946,23 @@ impl ModelLibrary {
         if !force && metadata.match_source.as_deref() == Some("manual") {
             return Ok(());
         }
+        self.apply_hf_result(model_id, &mut metadata, hf_metadata)
+            .await?;
 
-        // Update fields from HF metadata
+        self.save_metadata(&model_dir, &metadata).await?;
+        self.index_model_dir(&model_dir).await?;
+
+        Ok(())
+    }
+
+    /// The fields a Hugging Face lookup result sets on a record, including
+    /// marking its online lookup done.
+    async fn apply_hf_result(
+        &self,
+        model_id: &str,
+        metadata: &mut ModelMetadata,
+        hf_metadata: &crate::model_library::types::HfMetadataResult,
+    ) -> Result<()> {
         if let Some(ref name) = hf_metadata.official_name {
             metadata.official_name = Some(name.clone());
         }
@@ -2992,11 +3015,113 @@ impl ModelLibrary {
             metadata.download_url = Some(download_url.clone());
         }
         metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
-
-        self.save_metadata(&model_dir, &metadata).await?;
-        self.index_model_dir(&model_dir).await?;
-
         Ok(())
+    }
+
+    /// Record a refetch of a model's source repository in one write: the
+    /// lookup's fields, the repository's task tag and Hugging Face evidence,
+    /// and the model re-detected from its files with them, as a download of
+    /// the repository is classified. Indexing re-projects the task from the
+    /// tag.
+    ///
+    /// A refetch is not a confirmation. A person's chosen category survives;
+    /// and when only weak evidence (a fallback or a lone task tag) gives
+    /// another category, the record keeps its category and asks for a
+    /// person's choice (`set_model_category`) with a review reason. Only
+    /// strong evidence changes the category.
+    pub(crate) async fn record_source_refetch(
+        &self,
+        model_id: &str,
+        hf_metadata: crate::model_library::types::HfMetadataResult,
+        pipeline_tag: Option<String>,
+        evidence: crate::model_library::types::HuggingFaceEvidence,
+    ) -> Result<()> {
+        // An owned task of its own: re-detection and indexing then run from
+        // the root of a task's stack instead of below an RPC call's (debug
+        // builds overflowed it), and shutdown drains them.
+        let tasks = self.mutation_authority()?.tasks();
+        let library = self.clone();
+        let model_id = model_id.to_string();
+        tasks
+            .run_owned("record source refetch", move |_context| async move {
+                owned_mutation_outcome(
+                    library
+                        .record_source_refetch_owned(&model_id, hf_metadata, pipeline_tag, evidence)
+                        .await,
+                )
+            })
+            .await?
+    }
+
+    async fn record_source_refetch_owned(
+        &self,
+        model_id: &str,
+        hf_metadata: crate::model_library::types::HfMetadataResult,
+        pipeline_tag: Option<String>,
+        evidence: crate::model_library::types::HuggingFaceEvidence,
+    ) -> Result<()> {
+        let model_dir = self.library_root.join(model_id);
+        if !tokio::fs::try_exists(&model_dir).await? {
+            return Err(PumasError::ModelNotFound {
+                model_id: model_id.to_string(),
+            });
+        }
+        let mut metadata = load_model_metadata_async(self.clone(), model_dir.clone())
+            .await?
+            .unwrap_or_default();
+        self.apply_hf_result(model_id, &mut metadata, &hf_metadata)
+            .await?;
+        metadata.pipeline_tag = pipeline_tag;
+        metadata.huggingface_evidence = Some(evidence);
+        if !is_external_reference(&metadata) {
+            let recorded_type = metadata.model_type.clone();
+            let recorded_subtype = metadata.subtype.clone();
+            let recorded_source = metadata.model_type_resolution_source.clone();
+            let recorded_confidence = metadata.model_type_resolution_confidence;
+            let redetected = self
+                .redetected_metadata(model_id, &model_dir, metadata.clone())
+                .await?;
+            let category_changes = recorded_type
+                .as_deref()
+                .is_some_and(|recorded| Some(recorded) != redetected.model_type.as_deref());
+            if category_changes
+                && consistency::is_weak_category_source(
+                    redetected.model_type_resolution_source.as_deref(),
+                )
+            {
+                // Weak evidence never restates a recorded category.
+                let mut kept = redetected;
+                let declared = kept.model_type.clone().unwrap_or_default();
+                kept.model_type = recorded_type.clone();
+                kept.subtype = recorded_subtype;
+                kept.model_type_resolution_source = recorded_source;
+                kept.model_type_resolution_confidence = recorded_confidence;
+                push_review_reason(
+                    &mut kept,
+                    &format!(
+                        "{CATEGORY_CONFIRMATION_REASON} only weak evidence says {declared}; the \
+                         record keeps {} until a person chooses the category \
+                         (set_model_category)",
+                        recorded_type.unwrap_or_default()
+                    ),
+                );
+                kept.metadata_needs_review = Some(true);
+                kept.review_status = Some("pending".to_string());
+                metadata = kept;
+            } else {
+                metadata = redetected;
+                // Strong evidence (or a person's choice) settles the category.
+                if !consistency::is_weak_category_source(
+                    metadata.model_type_resolution_source.as_deref(),
+                ) {
+                    settle_category_confirmation(&mut metadata);
+                }
+            }
+        }
+        metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
+        validate_metadata_v2_with_index(&metadata, self.index())?;
+        self.save_metadata(&model_dir, &metadata).await?;
+        self.index_model_dir(&model_dir).await
     }
 
     // ========================================
@@ -3055,7 +3180,8 @@ impl ModelLibrary {
         let mutation_model_id = model_id.to_string();
         let mutation_dir = model_dir.clone();
         let deletion_root = authority.root().clone();
-        let (mut mutation, destination, storage_kind) = context
+        let volume_library = self.clone();
+        let (mut mutation, destination, storage_kind, placed_payloads) = context
             .run_blocking("claim and inspect model deletion", move || {
                 let destination = deletion_root.resolve(&mutation_dir)?;
                 let targets = [(mutation_model_id, mutation_dir)];
@@ -3078,7 +3204,18 @@ impl ModelLibrary {
                 let storage_kind = metadata
                     .and_then(|metadata| metadata.storage_kind)
                     .unwrap_or(StorageKind::LibraryOwned);
-                Ok::<_, PumasError>((mutation, destination, storage_kind))
+                // Refuse while the placed payload's volume is offline or a
+                // move holds the model; otherwise journal its removal.
+                let placed_payloads = match volume_library
+                    .prepare_placed_payload_delete(&targets[0].0, &targets[0].1)
+                {
+                    Ok(journals) => journals,
+                    Err(error) => {
+                        mutation.finish_unstarted()?;
+                        return Err(error);
+                    }
+                };
+                Ok::<_, PumasError>((mutation, destination, storage_kind, placed_payloads))
             })
             .await??;
         if !model_dir.exists() {
@@ -3129,6 +3266,14 @@ impl ModelLibrary {
                 destination.remove_model_directory_all()
             })
             .await??;
+        if !placed_payloads.is_empty() {
+            let volume_library = self.clone();
+            context
+                .run_blocking("remove placed model payload", move || {
+                    volume_library.finish_placed_payload_delete(&placed_payloads)
+                })
+                .await?;
+        }
 
         if storage_kind == StorageKind::ExternalReference {
             tracing::info!("Unregistered external model: {}", model_id);
@@ -3201,7 +3346,7 @@ impl ModelLibrary {
             });
         }
 
-        let mut metadata = match load_model_metadata_async(self.clone(), model_dir.clone()).await? {
+        let metadata = match load_model_metadata_async(self.clone(), model_dir.clone()).await? {
             Some(m) => m,
             None => return Ok(None),
         };
@@ -3219,6 +3364,56 @@ impl ModelLibrary {
         let current_metadata_needs_review = metadata.metadata_needs_review;
         let current_review_status = metadata.review_status.clone();
 
+        let metadata = self
+            .redetected_metadata(model_id, &model_dir, metadata)
+            .await?;
+        let new_type = metadata.model_type.clone().unwrap_or_default();
+        let mut metadata = metadata;
+
+        let type_or_family_changed = metadata.model_type.as_deref().unwrap_or_default()
+            != current_type
+            || metadata.family != current_family
+            || metadata.subtype != current_subtype;
+        if !type_or_family_changed
+            && metadata.model_type_resolution_source == current_resolution_source
+            && metadata.model_type_resolution_confidence == current_resolution_confidence
+            && metadata.review_reasons == current_review_reasons
+            && metadata.metadata_needs_review == current_metadata_needs_review
+            && metadata.review_status == current_review_status
+        {
+            return Ok(None);
+        }
+
+        metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
+        validate_metadata_v2_with_index(&metadata, self.index())?;
+
+        // Save and re-index
+        self.save_metadata(&model_dir, &metadata).await?;
+        self.index_model_dir(&model_dir).await?;
+
+        tracing::info!(
+            "Re-detected model type for {}: {} -> {}",
+            model_id,
+            current_type,
+            new_type
+        );
+
+        if type_or_family_changed {
+            Ok(Some(new_type))
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// A record re-detected from its model's files and its persisted hints:
+    /// category, family, subtype and resolution. Nothing is written.
+    async fn redetected_metadata(
+        &self,
+        model_id: &str,
+        model_dir: &Path,
+        mut metadata: ModelMetadata,
+    ) -> Result<ModelMetadata> {
+        let model_dir = model_dir.to_path_buf();
         // Keep file-signature detection independent from resolver rules and use it as fallback.
         let library_for_type = self.clone();
         let model_id_for_type = model_id.to_owned();
@@ -3278,42 +3473,8 @@ impl ModelLibrary {
             metadata.family = Some(family);
         }
         metadata.subtype = new_subtype;
-        let resolution_changed = apply_model_type_resolution(&mut metadata, &resolved);
-
-        let type_or_family_changed = metadata.model_type.as_deref().unwrap_or_default()
-            != current_type
-            || metadata.family != current_family
-            || metadata.subtype != current_subtype;
-        if !type_or_family_changed
-            && !resolution_changed
-            && metadata.model_type_resolution_source == current_resolution_source
-            && metadata.model_type_resolution_confidence == current_resolution_confidence
-            && metadata.review_reasons == current_review_reasons
-            && metadata.metadata_needs_review == current_metadata_needs_review
-            && metadata.review_status == current_review_status
-        {
-            return Ok(None);
-        }
-
-        metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
-        validate_metadata_v2_with_index(&metadata, self.index())?;
-
-        // Save and re-index
-        self.save_metadata(&model_dir, &metadata).await?;
-        self.index_model_dir(&model_dir).await?;
-
-        tracing::info!(
-            "Re-detected model type for {}: {} -> {}",
-            model_id,
-            current_type,
-            new_type
-        );
-
-        if type_or_family_changed {
-            Ok(Some(new_type))
-        } else {
-            Ok(None)
-        }
+        apply_model_type_resolution(&mut metadata, &resolved);
+        Ok(metadata)
     }
 
     /// Re-detect types for all models in the library.
@@ -4447,7 +4608,18 @@ impl ModelLibrary {
             ));
         }
 
-        if !path.is_absolute() && !tokio::fs::try_exists(&path).await.unwrap_or(false) {
+        // A relative input names a path under the library root, never under
+        // the process's working directory, and must stay inside the library.
+        let library_root = tokio::fs::canonicalize(&self.library_root)
+            .await
+            .unwrap_or_else(|_| self.library_root.clone());
+        let relative = !path.is_absolute();
+        let path = if relative {
+            self.library_root.join(&path)
+        } else {
+            path
+        };
+        if relative && !tokio::fs::try_exists(&path).await.unwrap_or(false) {
             return Ok(unresolved_model_ref(
                 input,
                 "unknown_model_id",
@@ -4465,6 +4637,14 @@ impl ModelLibrary {
                 ));
             }
         };
+        if relative && !canonical_input.starts_with(&library_root) {
+            return Ok(unresolved_model_ref(
+                input,
+                "relative_path_outside_library",
+                "a relative model reference is resolved against the Pumas library and must \
+                 stay inside it",
+            ));
+        }
 
         for model_id in self.index.get_all_ids()? {
             let Some(record) = self.index.get(&model_id)? else {
@@ -4485,7 +4665,7 @@ impl ModelLibrary {
             }
         }
 
-        if canonical_input.starts_with(&self.library_root) {
+        if canonical_input.starts_with(&library_root) {
             return Ok(unresolved_model_ref(
                 input,
                 "legacy_path_not_indexed",
@@ -4599,6 +4779,7 @@ impl ModelLibrary {
         chosen.model_type = Some(category.as_str().to_string());
         chosen.model_type_resolution_source = Some(USER_CATEGORY_SOURCE.to_string());
         chosen.model_type_resolution_confidence = Some(1.0);
+        settle_category_confirmation(&mut chosen);
         chosen.updated_date = Some(chrono::Utc::now().to_rfc3339());
         validate_metadata_v2_with_index(&chosen, self.index())?;
         self.write_reclassification_metadata_owned(
@@ -4656,6 +4837,24 @@ impl ModelLibrary {
             return Err(PumasError::ModelNotFound {
                 model_id: model_id.to_string(),
             });
+        }
+
+        // A model a library volume move holds, or whose placed files are
+        // offline (no evidence to classify by), is left where it is.
+        let held_library = self.clone();
+        let (held_id, held_dir) = (model_id.to_string(), model_dir.clone());
+        if self
+            .store_lifetime
+            .spawn_blocking(move || held_library.volume_move_holds(&held_id, &held_dir))
+            .await
+            .map_err(|error| {
+                PumasError::Other(format!(
+                    "Failed to join the library volume check of reclassification: {error}"
+                ))
+            })?
+        {
+            tracing::info!(model_id, "Reclassification deferred: a library volume move holds the model or its placed files are offline");
+            return Ok(None);
         }
 
         // Configured primaries read through held authority. Standalone callers
@@ -5206,15 +5405,47 @@ impl ModelLibrary {
     /// Scans every model, re-detects its type from file content, and moves
     /// any misclassified models to the correct directory.
     pub async fn reclassify_all_models(&self) -> Result<ReclassifyResult> {
+        self.reclassify_all_models_yielding(false).await
+    }
+
+    /// [`Self::reclassify_all_models`] for a library scan, which gives way to
+    /// a user action waiting for the library root: the models it has not
+    /// reached are deferred, and the scan's after-release pass reclassifies
+    /// them.
+    pub(crate) async fn reclassify_all_models_for_scan(&self) -> Result<ReclassifyResult> {
+        self.reclassify_all_models_yielding(true).await
+    }
+
+    async fn reclassify_all_models_yielding(&self, yields: bool) -> Result<ReclassifyResult> {
         tracing::info!("Reclassifying all models in library");
 
         let mut result = ReclassifyResult::default();
         // Collect model_dirs first to avoid iterator invalidation during moves
         let model_dirs = collect_model_dirs_async(self.clone()).await?;
         result.total = model_dirs.len();
+        let authority = yields.then(|| self.mutation_authority().ok()).flatten();
+        let yield_to_user = || {
+            authority.as_ref().is_some_and(|authority| {
+                super::library_activity::should_yield_to_user(authority.root())
+            })
+        };
 
         for model_dir in &model_dirs {
             if let Some(model_id) = self.get_model_id(model_dir) {
+                // A user action waiting for the library goes first: the
+                // models left are deferred, as a busy root defers them.
+                if yield_to_user() {
+                    tracing::debug!(
+                        "Deferred reclassifying {}: a user action is waiting for the library root",
+                        model_id
+                    );
+                    result.deferred.push((
+                        model_id,
+                        "A user action is waiting for the library root; reclassified after it"
+                            .to_string(),
+                    ));
+                    continue;
+                }
                 match self.reclassify_model(&model_id).await {
                     Ok(Some(new_id)) => {
                         result.reclassified += 1;
@@ -5361,6 +5592,19 @@ impl ModelLibrary {
                         // A safe partial merge needs held per-file source and
                         // destination capabilities. Preserve both entries until
                         // that narrower operation exists.
+                        unresolved = true;
+                        report.unresolved_duplicate_dirs += 1;
+                        continue;
+                    }
+
+                    // A copy whose payload is placed on another volume is
+                    // never removed here: its volume may be offline, which
+                    // would make it look empty or incomplete, and removing
+                    // it would orphan the placed bytes. Delete it
+                    // explicitly instead.
+                    if crate::model_library::volumes::placement::has_placed_payload(
+                        &duplicate.model_dir,
+                    ) {
                         unresolved = true;
                         report.unresolved_duplicate_dirs += 1;
                         continue;
@@ -6570,6 +6814,8 @@ fn kittentts_settings_from_choices(
                         .collect(),
                 ),
             }),
+            blank_means: None,
+            runtimes: None,
         });
     }
     settings.extend([
@@ -6584,6 +6830,8 @@ fn kittentts_settings_from_choices(
                 max: Some(2.0),
                 allowed_values: None,
             }),
+            blank_means: None,
+            runtimes: None,
         },
         crate::models::InferenceParamSchema {
             key: "clean_text".to_string(),
@@ -6592,6 +6840,8 @@ fn kittentts_settings_from_choices(
             default: serde_json::json!(true),
             description: Some("Apply KittenTTS text normalization before synthesis".to_string()),
             constraints: None,
+            blank_means: None,
+            runtimes: None,
         },
         crate::models::InferenceParamSchema {
             key: "sample_rate".to_string(),
@@ -6604,6 +6854,8 @@ fn kittentts_settings_from_choices(
                 max: Some(96000.0),
                 allowed_values: None,
             }),
+            blank_means: None,
+            runtimes: None,
         },
     ]);
     settings
@@ -6618,11 +6870,18 @@ fn is_metadata_artifact_filename(name: &str) -> bool {
 }
 
 fn count_payload_files_in_model_dir(model_dir: &Path) -> usize {
+    // A placed payload counts even while its volume is offline: the model
+    // is on another volume, not empty.
     WalkDir::new(model_dir)
         .min_depth(1)
         .into_iter()
         .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_type().is_file())
+        .filter(|entry| {
+            crate::model_library::volumes::placement::is_payload_file(
+                entry.path(),
+                entry.file_type(),
+            )
+        })
         .filter(|entry| {
             let name = entry.file_name().to_string_lossy();
             !is_metadata_artifact_filename(&name)
@@ -6635,12 +6894,21 @@ fn payload_size_bytes_in_model_dir(model_dir: &Path) -> u64 {
         .min_depth(1)
         .into_iter()
         .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.file_type().is_file())
+        .filter(|entry| {
+            crate::model_library::volumes::placement::is_payload_file(
+                entry.path(),
+                entry.file_type(),
+            )
+        })
         .filter(|entry| {
             let name = entry.file_name().to_string_lossy();
             !is_metadata_artifact_filename(&name)
         })
-        .filter_map(|entry| entry.metadata().ok().map(|metadata| metadata.len()))
+        .filter_map(|entry| {
+            std::fs::metadata(entry.path())
+                .ok()
+                .map(|metadata| metadata.len())
+        })
         .sum()
 }
 
@@ -6783,6 +7051,23 @@ fn metadata_object_is_download_incomplete(obj: &serde_json::Map<String, Value>) 
             .get("match_source")
             .and_then(Value::as_str)
             .is_some_and(|source| source == "download_partial")
+}
+
+/// The review reason that asks a person to choose a model's category.
+const CATEGORY_CONFIRMATION_REASON: &str = "needs-confirmation:";
+
+/// The category is settled (a person chose it, or strong evidence gave it):
+/// the request to choose it is dropped, and review follows what remains.
+fn settle_category_confirmation(metadata: &mut ModelMetadata) {
+    let Some(reasons) = metadata.review_reasons.as_mut() else {
+        return;
+    };
+    let before = reasons.len();
+    reasons.retain(|reason| !reason.starts_with(CATEGORY_CONFIRMATION_REASON));
+    if reasons.len() != before && reasons.is_empty() {
+        metadata.metadata_needs_review = Some(false);
+        metadata.review_status = Some("not_required".to_string());
+    }
 }
 
 /// Apply resolver provenance/review fields and report whether resolution metadata changed.
@@ -7764,7 +8049,14 @@ fn find_model_file_ranked(
         .filter_entry(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|e| e.ok())
     {
-        if !entry.file_type().is_file() {
+        // A weight on another volume is a placed link; it ranks by
+        // its target's size, and while the volume is away by the size its
+        // manifest recorded is not known here, so it ranks as empty but is
+        // still found.
+        if !crate::model_library::volumes::placement::is_payload_file(
+            entry.path(),
+            entry.file_type(),
+        ) {
             continue;
         }
 
@@ -7794,8 +8086,9 @@ fn find_model_file_ranked(
             continue;
         }
 
-        if let Ok(meta) = entry.metadata() {
-            let key = rank(&filename, meta.len());
+        let size = std::fs::metadata(entry.path()).map_or(0, |meta| meta.len());
+        {
+            let key = rank(&filename, size);
             let slot = if crate::runtime_profiles::mmproj::is_projector_file_name(&filename) {
                 &mut largest_projector
             } else {
@@ -8469,7 +8762,12 @@ fn download_projection_status(
     } else {
         expected_files
             .iter()
-            .filter(|relative_path| !model_dir.join(relative_path).exists())
+            // A placed file whose volume is away is not missing.
+            .filter(|relative_path| {
+                !crate::model_library::volumes::placement::exists_or_placed(
+                    &model_dir.join(relative_path),
+                )
+            })
             .count()
     };
     let has_complete_gguf_outside_partial_selection = metadata.match_source.as_deref()
@@ -8576,7 +8874,9 @@ fn has_pending_download_artifacts(model_dir: &Path) -> bool {
             let Some(complete_name) = name.strip_suffix(".part") else {
                 return false;
             };
-            !path.with_file_name(complete_name).is_file()
+            let complete = path.with_file_name(complete_name);
+            !complete.is_file()
+                && crate::model_library::volumes::placement::placed_payload(&complete).is_none()
         })
 }
 

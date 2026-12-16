@@ -58,6 +58,8 @@ vi.mock('../hooks/useModelLibraryActions', () => ({
     handleToggleRelated: vi.fn(),
     openRemoteUrl: vi.fn(),
     recoveringPartialModelIds: new Set<string>(),
+    recoveryRefusals: {},
+    clearRecoveryRefusal: () => undefined,
     relatedModelsById: {},
   }),
 }));
@@ -101,7 +103,7 @@ function trigger(index: number): HTMLElement {
   return button;
 }
 function mount() {
-  render(<ModelManager mode="discover" searchQuery="" filter="all" onFilterChange={vi.fn()} onShowDiscover={vi.fn()} engineInfo={(provider) => ({ name: provider, iconSrc: "" })} modelGroups={[]} libraryLoadStatus="ready" starredModels={new Set()} excludedModels={new Set()} selectedAppId={null} onToggleStar={vi.fn()} onToggleLink={vi.fn()} onAddModels={vi.fn()} />);
+  render(<ModelManager mode="discover" searchQuery="" filter="all" onFilterChange={vi.fn()} onShowDiscover={vi.fn()} onShowMaintenance={vi.fn()} onShowLibrary={vi.fn()} engineInfo={(provider) => ({ name: provider, iconSrc: "" })} modelGroups={[]} libraryLoadStatus="ready" starredModels={new Set()} excludedModels={new Set()} selectedAppId={null} onToggleStar={vi.fn()} onToggleLink={vi.fn()} onAddModels={vi.fn()} />);
   fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'demand-fixture' } });
 }
 function details(name: string, size: number | null = 4096) {

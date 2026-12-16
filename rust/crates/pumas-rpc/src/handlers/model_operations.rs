@@ -113,18 +113,20 @@ pub async fn handle_capabilities(
     };
     let (modalities, capabilities) = describe(&state, &served).await;
     let license = model_license(&state, &served.model_id).await;
-    Json(CapabilitiesResponse {
-        supported_contract_versions: vec![CONTRACT_VERSION],
-        model: query.model,
-        profile: served.profile_id.as_str().to_owned(),
-        max_request_bytes: MAX_BYTES,
-        max_response_bytes: MAX_BYTES,
-        max_stream_event_bytes: MAX_EVENT_BYTES,
-        context_tokens: served.context_size,
-        license,
-        modalities,
-        capabilities,
-    })
+    Json(ModelCapabilitiesReply::Described(Box::new(
+        CapabilitiesResponse {
+            supported_contract_versions: vec![CONTRACT_VERSION],
+            model: query.model,
+            profile: served.profile_id.as_str().to_owned(),
+            max_request_bytes: MAX_BYTES,
+            max_response_bytes: MAX_BYTES,
+            max_stream_event_bytes: MAX_EVENT_BYTES,
+            context_tokens: served.context_size,
+            license,
+            modalities,
+            capabilities,
+        },
+    )))
     .into_response()
 }
 
@@ -273,29 +275,32 @@ pub(super) async fn rpc(
     params: &serde_json::Value,
 ) -> serde_json::Value {
     let response = match operation {
-        RpcOperation::ListArtifacts => return super::artifacts::rpc_list(&state).await,
+        RpcOperation::ListArtifacts => return reply_json(super::artifacts::rpc_list(&state).await),
         RpcOperation::DeleteArtifact => {
-            return super::artifacts::rpc_delete(&state, params).await
+            return reply_json(super::artifacts::rpc_delete(&state, params).await)
         }
-        RpcOperation::Run => match params.get("request") {
-            // A JSON-RPC reply is one JSON value; streamed events need SSE.
-            Some(request) if request.get("stream") == Some(&serde_json::Value::Bool(true)) => {
-                reject(
-                    readable_request_id(request),
+        // The JSON-RPC body limit bounds the request as the route's own does.
+        RpcOperation::Run => {
+            let id = params.get("request").and_then(readable_request_id);
+            match serde_json::from_value::<RunModelOperationParams>(params.clone()) {
+                // A JSON-RPC reply is one JSON value; streamed events need SSE.
+                Ok(RunModelOperationParams { request }) if request.stream => reject(
+                    id,
                     Rejection::invalid(
                         "stream is not available over JSON-RPC; send stream: false, or stream through POST /v1/model-operations",
                     ),
-                )
+                ),
+                Ok(RunModelOperationParams { request }) => {
+                    operate(state, disconnect, request).await
+                }
+                Err(error) => reject(
+                    id,
+                    Rejection::invalid(format!(
+                        "params.request does not match the contract: {error}"
+                    )),
+                ),
             }
-            Some(request) => {
-                let bytes = serde_json::to_vec(request).expect("JSON value is serializable");
-                handle_model_operations(State(state), disconnect, Ok(Bytes::from(bytes))).await
-            }
-            None => reject(
-                None,
-                Rejection::invalid("params.request must be a model operation request"),
-            ),
-        },
+        }
         RpcOperation::ServedModels => handle_served_models(State(state)).await,
         RpcOperation::Capabilities => {
             match serde_json::from_value::<CapabilityQuery>(params.clone()) {
@@ -309,15 +314,30 @@ pub(super) async fn rpc(
             }
         }
     };
-    // Bounded by the operation's own response bound plus envelope.
+    // The body is a route's own serialized `ModelOperationReply` or
+    // `ModelCapabilitiesReply`; bounded by the operation's own response bound
+    // plus envelope.
+    let failed = |code: ErrorCode| {
+        let error = ErrorResponse {
+            contract_version: CONTRACT_VERSION,
+            request_id: None,
+            error: OperationError::new(code.into(), true),
+        };
+        match operation {
+            RpcOperation::Capabilities => reply_json(ModelCapabilitiesReply::Failed(error)),
+            _ => reply_json(ModelOperationReply::Failed(error)),
+        }
+    };
     match to_bytes(response.into_body(), 2 * MAX_BYTES).await {
-        Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_else(|_| {
-            serde_json::json!({"contract_version": CONTRACT_VERSION, "request_id": null,
-                "error": OperationError::new(ErrorCode::InvalidProviderResult.into(), true)})
-        }),
-        Err(_) => serde_json::json!({"contract_version": CONTRACT_VERSION, "request_id": null,
-            "error": OperationError::new(ErrorCode::ResponseLimit.into(), true)}),
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .unwrap_or_else(|_| failed(ErrorCode::InvalidProviderResult)),
+        Err(_) => failed(ErrorCode::ResponseLimit),
     }
+}
+
+/// A closed JSON-RPC reply as its JSON result.
+fn reply_json(reply: impl serde::Serialize) -> serde_json::Value {
+    serde_json::to_value(reply).expect("closed reply is serializable")
 }
 
 fn served_alias(model: &ServedModelStatus) -> &str {
@@ -429,6 +449,16 @@ pub async fn handle_model_operations(
             )
         }
     };
+    operate(state, disconnect, request).await
+}
+
+/// Run one decoded model operation request; the HTTP route and the
+/// `run_model_operation` JSON-RPC method share it.
+async fn operate(
+    state: Arc<AppState>,
+    disconnect: Option<Extension<RequestDisconnect>>,
+    request: modality::ModalityRequest,
+) -> Response {
     let id = Some(request.request_id.clone());
     let mut request = request;
     if let Err(rejection) = decode_audio_files(&mut request, &state, disconnect.as_ref()).await {
@@ -520,14 +550,25 @@ pub async fn handle_model_operations(
             Err(rejection) => return reject(id, rejection),
         },
     };
-    if served.provider == RuntimeProviderId::Basalt
-        && request.capability == Capability::ImageToText
-        && !explicit_output_limit
-    {
-        // The generic vision projection adds a limit for other providers.
-        // Leave this field absent so Basalt can use the saved model default.
-        if let Some(body) = body.as_object_mut() {
-            body.remove("max_tokens");
+    if request.capability == Capability::ImageToText && !explicit_output_limit {
+        // The generic vision projection adds a fallback limit. Leave it out
+        // when the model's saved Maximum Output Tokens applies, so the
+        // gateway sends the saved value; Basalt always uses its own default.
+        let saved_limit = match served.provider {
+            RuntimeProviderId::Basalt => true,
+            RuntimeProviderId::LlamaCpp | RuntimeProviderId::Ollama => state
+                .api
+                .get_applied_inference_settings(&served.model_id)
+                .await
+                .is_ok_and(|saved| {
+                    pumas_library::models::saved_f64(&saved, "max_tokens").is_some()
+                }),
+            _ => false,
+        };
+        if saved_limit {
+            if let Some(body) = body.as_object_mut() {
+                body.remove("max_tokens");
+            }
         }
     }
     if matches!(
@@ -638,11 +679,11 @@ pub async fn handle_model_operations(
         });
     match result {
         Ok(result) => {
-            let response = OperationResponse {
+            let response = ModelOperationReply::Completed(OperationResponse {
                 contract_version: CONTRACT_VERSION,
                 request_id: request.request_id,
                 result,
-            };
+            });
             let bytes = serde_json::to_vec(&response).expect("closed result is serializable");
             if bytes.len() > MAX_BYTES {
                 return error(

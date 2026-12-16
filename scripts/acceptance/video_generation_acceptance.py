@@ -145,6 +145,12 @@ def main():
         link.symlink_to(versions)
     env = {**os.environ, "XDG_CONFIG_HOME": str(root / "config"),
            "PUMAS_REGISTRY_DB_PATH": str(root / "registry.db"), "APPDATA": str(root / "config")}
+    # The backend reads saved tokens from the OS keychain at startup: never the
+    # caller's Secret Service (ADR 0016).
+    if sys.platform.startswith("linux"):
+        env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-harness-bus"
+    if sys.platform == "darwin":  # dirs::config_dir() there ignores XDG_CONFIG_HOME
+        env["HOME"] = str(root / "home")
     log_path = root / "rpc-video-generation.log"
     with log_path.open("wb") as log:
         process = subprocess.Popen([str(BINARY), "--launcher-root", str(root), "--port", "0"],

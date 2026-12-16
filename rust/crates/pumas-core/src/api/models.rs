@@ -95,22 +95,67 @@ async fn load_model_metadata_or_default(
         })?
 }
 
+/// What resolving a model's inference settings reads.
+struct InferenceSnapshot {
+    metadata: models::ModelMetadata,
+    file_format: String,
+    /// The surface Pumas owns for the model, when it applies its settings.
+    surface: Option<models::InferenceSurface>,
+}
+
+/// What an unreadable GGUF chat template does to resolving a surface.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TemplateRead {
+    /// The read fails with its reason: a schema or save must not offer or
+    /// accept thinking levels nobody checked.
+    Required,
+    /// The template is taken to have no thinking controls, so a request
+    /// gets no saved thinking level, and the reason is logged.
+    BestEffort,
+}
+
 async fn load_inference_snapshot(
     library: Arc<model_library::ModelLibrary>,
     model_dir: std::path::PathBuf,
     model_id: String,
-) -> Result<(models::ModelMetadata, String)> {
+    template: TemplateRead,
+) -> Result<InferenceSnapshot> {
     tokio::task::spawn_blocking(move || {
         let metadata = library.load_metadata(&model_dir)?.unwrap_or_default();
-        let file_format = library
-            .get_primary_model_file(&model_id)
+        let primary = library.get_primary_model_file(&model_id);
+        let file_format = primary
+            .as_deref()
             .and_then(|path| {
                 path.extension()
                     .and_then(|ext| ext.to_str())
                     .map(|ext| ext.to_lowercase())
             })
             .unwrap_or_default();
-        Ok((metadata, file_format))
+        let mut surface =
+            models::inference_surface(&metadata, &file_format, models::ChatTemplateThinking::NONE);
+        // Only a GGUF text model's surface depends on its chat template; the
+        // view, the save and every request read the same template facts.
+        if let (Some(models::InferenceSurface::GgufText { .. }), Some(path)) =
+            (surface, primary.as_deref())
+        {
+            let thinking = match model_library::gguf_chat_template_thinking(path) {
+                Ok(thinking) => thinking,
+                Err(err) if template == TemplateRead::BestEffort => {
+                    tracing::warn!("Applying no saved thinking level to {model_id}: {err}");
+                    models::ChatTemplateThinking::NONE
+                }
+                Err(err) => return Err(err),
+            };
+            surface = models::inference_surface(&metadata, &file_format, thinking);
+        }
+        // A surface with no settings (embedding, reranking, decision) applies
+        // nothing: its stored settings are for other apps, edited as such.
+        let surface = surface.filter(|surface| !surface.settings().is_empty());
+        Ok(InferenceSnapshot {
+            metadata,
+            file_format,
+            surface,
+        })
     })
     .await
     .map_err(|err| {
@@ -141,29 +186,84 @@ async fn load_model_count(library: Arc<model_library::ModelLibrary>) -> Result<u
         .map_err(|err| PumasError::Other(format!("Failed to join model count task: {}", err)))?
 }
 
-pub(super) async fn load_inference_settings_for_model(
-    library: Arc<model_library::ModelLibrary>,
-    model_id: String,
-) -> Result<Vec<models::InferenceParamSchema>> {
-    let model_dir = library.library_root().join(&model_id);
-
+async fn require_model_dir(
+    library: &model_library::ModelLibrary,
+    model_id: &str,
+) -> Result<std::path::PathBuf> {
+    let model_dir = library.library_root().join(model_id);
     if !path_exists(&model_dir).await? {
         return Err(crate::error::PumasError::Other(format!(
             "Model not found: {}",
             model_id
         )));
     }
+    Ok(model_dir)
+}
 
-    let (metadata, file_format) = load_inference_snapshot(library, model_dir, model_id).await?;
+pub(super) async fn load_inference_settings_for_model(
+    library: Arc<model_library::ModelLibrary>,
+    model_id: String,
+) -> Result<Vec<models::InferenceParamSchema>> {
+    Ok(load_inference_settings_view(library, model_id)
+        .await?
+        .settings)
+}
 
-    if file_format == "basalt" {
-        return models::validate_basalt_settings(metadata.inference_settings.unwrap_or_default());
+pub(super) async fn load_inference_settings_view(
+    library: Arc<model_library::ModelLibrary>,
+    model_id: String,
+) -> Result<models::InferenceSettingsView> {
+    let model_dir = require_model_dir(&library, &model_id).await?;
+    let InferenceSnapshot {
+        metadata,
+        file_format,
+        surface,
+    } = load_inference_snapshot(library, model_dir, model_id, TemplateRead::Required).await?;
+
+    if let Some(surface) = surface {
+        // The surface's settings, then any stored for other apps, which
+        // declare that no runtime receives them.
+        let stored = metadata.inference_settings.as_deref();
+        let mut settings = surface.read_stored(stored, metadata.inference_settings_revision);
+        settings.extend(surface.stored_for_other_apps(stored));
+        return Ok(models::InferenceSettingsView {
+            settings,
+            applied_by_pumas: true,
+        });
     }
-    if let Some(settings) = metadata.inference_settings {
-        return Ok(settings);
-    }
+    let settings = match metadata.inference_settings {
+        Some(settings) => settings,
+        None => models::resolve_inference_settings(&metadata, &file_format).unwrap_or_default(),
+    };
+    Ok(models::InferenceSettingsView {
+        settings,
+        applied_by_pumas: false,
+    })
+}
 
-    Ok(models::resolve_inference_settings(&metadata, &file_format).unwrap_or_default())
+/// The saved settings Pumas applies to a model's requests: the values of
+/// its surface, or none when Pumas owns no surface for it. A served model
+/// that is not in the library (an external runtime's own model) has no
+/// saved settings.
+pub(super) async fn load_applied_inference_settings(
+    library: Arc<model_library::ModelLibrary>,
+    model_id: String,
+) -> Result<Vec<models::InferenceParamSchema>> {
+    let model_dir = library.library_root().join(&model_id);
+    if model_id.is_empty() || !path_exists(&model_dir).await? {
+        return Ok(Vec::new());
+    }
+    let snapshot =
+        load_inference_snapshot(library, model_dir, model_id, TemplateRead::BestEffort).await?;
+    Ok(snapshot
+        .surface
+        .map(|surface| {
+            surface.read_stored(
+                snapshot.metadata.inference_settings.as_deref(),
+                snapshot.metadata.inference_settings_revision,
+            )
+        })
+        .unwrap_or_default())
 }
 
 pub(super) async fn store_inference_settings_for_model(
@@ -171,19 +271,148 @@ pub(super) async fn store_inference_settings_for_model(
     model_id: String,
     settings: Vec<models::InferenceParamSchema>,
 ) -> Result<()> {
-    let model_dir = library.library_root().join(&model_id);
-    let (_, file_format) =
-        load_inference_snapshot(library.clone(), model_dir.clone(), model_id).await?;
-    let settings = if settings.is_empty() {
-        None
-    } else if file_format == "basalt" {
-        Some(models::validate_basalt_settings(settings)?)
-    } else {
-        Some(settings)
+    let model_dir = require_model_dir(&library, &model_id).await?;
+    let snapshot = load_inference_snapshot(
+        library.clone(),
+        model_dir.clone(),
+        model_id,
+        TemplateRead::Required,
+    )
+    .await?;
+    // Settings Pumas applies are checked against the surface and stored at
+    // the current revision; settings kept for other apps are stored as given.
+    let Some(surface) = snapshot.surface else {
+        let settings = (!settings.is_empty()).then(|| models::persisted_form(settings));
+        let cleared = settings.is_none();
+        library
+            .update_metadata(&model_dir, move |metadata| {
+                metadata.inference_settings = settings;
+                if cleared {
+                    metadata.inference_settings_revision = None;
+                }
+                metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
+            })
+            .await?;
+        return library.index_model_dir(&model_dir).await;
     };
+    let owned: Vec<String> = surface
+        .settings()
+        .into_iter()
+        .map(|setting| setting.key)
+        .collect();
+    // Settings the surface does not list are stored for other apps, as on a
+    // model Pumas does not apply settings to; they are never applied.
+    let (applied, others): (Vec<_>, Vec<_>) = settings
+        .into_iter()
+        .partition(|setting| owned.contains(&setting.key));
+    let mut seen = std::collections::BTreeSet::new();
+    if let Some(duplicate) = others.iter().find(|setting| !seen.insert(&setting.key)) {
+        return Err(PumasError::InvalidParams {
+            message: format!(
+                "Inference setting {} was refused: it appears more than once",
+                duplicate.key
+            ),
+        });
+    }
+    // A setting for other apps submitted with no value is removed: a null
+    // stores nothing, and this is how a save deletes one.
+    let (others, removed): (Vec<_>, Vec<_>) = others
+        .into_iter()
+        .partition(|setting| !setting.default.is_null());
+    let removed: Vec<String> = removed.into_iter().map(|setting| setting.key).collect();
+    // A setting Pumas applies elsewhere but not to this model (a Thinking
+    // Level without template controls) is refused when the save changes
+    // it; a value already stored round-trips unchanged.
+    let stored_before = snapshot
+        .metadata
+        .inference_settings
+        .as_deref()
+        .unwrap_or_default();
+    if let Some((key, reason)) = others.iter().find_map(|setting| {
+        let unchanged = stored_before
+            .iter()
+            .any(|stored| stored.key == setting.key && stored.default == setting.default);
+        surface
+            .withheld(&setting.key)
+            .filter(|_| !unchanged)
+            .map(|reason| (&setting.key, reason))
+    }) {
+        return Err(PumasError::InvalidParams {
+            message: format!("Inference setting {key} was refused: {reason}"),
+        });
+    }
+    // An empty list clears the surface's values; otherwise a save replaces
+    // only the settings it submits.
+    let clear = applied.is_empty() && others.is_empty() && removed.is_empty();
+    let submitted: Vec<String> = applied.iter().map(|setting| setting.key.clone()).collect();
+    let chosen: Vec<_> = if applied.is_empty() {
+        Vec::new()
+    } else {
+        models::persisted_form(surface.validate(applied)?)
+            .into_iter()
+            .filter(|setting| submitted.contains(&setting.key))
+            .collect()
+    };
+    let others = models::persisted_form(others);
+    // The merge reads the record under the metadata update, so a concurrent
+    // change is not lost. Stored entries this save does not submit are kept
+    // as they are, and a stored value the surface cannot take is kept while
+    // the save leaves that setting blank: a save never erases a value the
+    // user was not shown. Moving a record to the current revision drops the
+    // importer's placeholders, which were never choices.
     library
         .update_metadata(&model_dir, move |metadata| {
-            metadata.inference_settings = settings;
+            let stored = metadata.inference_settings.take().unwrap_or_default();
+            let revision = metadata.inference_settings_revision;
+            let upgrading = !chosen.is_empty();
+            let placeholder = |entry: &models::InferenceParamSchema| {
+                surface.is_import_placeholder(revision, &entry.key, &entry.default)
+            };
+            let unshown = |key: &str| {
+                stored.iter().find(|entry| {
+                    entry.key == key
+                        && !entry.default.is_null()
+                        && !placeholder(entry)
+                        && !surface.takes_value(key, &entry.default)
+                })
+            };
+            let chosen = chosen
+                .into_iter()
+                .map(|setting| match unshown(&setting.key) {
+                    Some(entry) if setting.default.is_null() => models::InferenceParamSchema {
+                        default: entry.default.clone(),
+                        ..setting
+                    },
+                    _ => setting,
+                });
+            let unsubmitted_owned = stored.iter().filter(|entry| {
+                owned.contains(&entry.key)
+                    && !submitted.contains(&entry.key)
+                    && !clear
+                    && (!upgrading || !placeholder(entry))
+            });
+            let kept_others: Vec<_> = stored
+                .iter()
+                .filter(|entry| {
+                    !owned.contains(&entry.key)
+                        && !removed.contains(&entry.key)
+                        && !others.iter().any(|other| other.key == entry.key)
+                })
+                .cloned()
+                .collect();
+            let settings: Vec<_> = chosen
+                .chain(unsubmitted_owned.cloned())
+                .chain(others)
+                .chain(kept_others)
+                .collect();
+            metadata.inference_settings = (!settings.is_empty()).then_some(settings);
+            metadata.inference_settings_revision = if upgrading {
+                Some(models::INFERENCE_SETTINGS_REVISION)
+            } else if clear {
+                None
+            } else {
+                revision
+            };
             metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
         })
         .await?;
@@ -425,9 +654,10 @@ impl PumasApi {
 
     /// Get inference settings schema for a model.
     ///
-    /// If the model has persisted settings, returns those. Otherwise,
-    /// lazily computes defaults from the model's type and file format
-    /// without persisting them.
+    /// For a model whose settings Pumas applies, the schema is its surface's
+    /// with the stored values. Otherwise it returns the stored settings, or
+    /// defaults computed from the model's type and file format without
+    /// persisting them.
     pub async fn get_inference_settings(
         &self,
         model_id: &str,
@@ -466,9 +696,39 @@ impl PumasApi {
         Ok(items)
     }
 
-    /// Replace the inference settings schema for a model.
+    /// A model's inference settings and whether Pumas applies them.
     ///
-    /// Pass an empty `Vec` to clear all settings (reverts to lazy defaults).
+    /// Settings Pumas applies have a fixed schema the backend declares;
+    /// settings it keeps for other apps may be extended by the user.
+    pub async fn get_inference_settings_view(
+        &self,
+        model_id: &str,
+    ) -> Result<models::InferenceSettingsView> {
+        self.try_primary()?;
+        load_inference_settings_view(self.primary().model_library.clone(), model_id.to_string())
+            .await
+    }
+
+    /// The saved settings Pumas merges into a served model's requests.
+    ///
+    /// Empty when Pumas owns no settings surface for the model; settings
+    /// stored for other apps are never applied.
+    pub async fn get_applied_inference_settings(
+        &self,
+        model_id: &str,
+    ) -> Result<Vec<models::InferenceParamSchema>> {
+        self.try_primary()?;
+        load_applied_inference_settings(self.primary().model_library.clone(), model_id.to_string())
+            .await
+    }
+
+    /// Save inference settings for a model.
+    ///
+    /// For a model whose settings Pumas applies, a save replaces only the
+    /// settings it submits; keys its runtimes do not take are stored for
+    /// other apps. An empty `Vec` clears the applied settings and keeps
+    /// those stored for other apps. For any other model it replaces all
+    /// settings, and an empty `Vec` reverts to lazy defaults.
     pub async fn update_inference_settings(
         &self,
         model_id: &str,
@@ -753,13 +1013,15 @@ impl PumasApi {
         load_effective_model_metadata(primary.model_library.clone(), model_id.to_string()).await
     }
 
-    /// Import a model from a local path.
+    /// Import a model from a local path. A spec that names its source
+    /// repository is classified and recorded from that repository's
+    /// declarations, as a download of it is.
     pub async fn import_model(
         &self,
         spec: &model_library::ModelImportSpec,
     ) -> Result<model_library::ModelImportResult> {
         self.try_primary()?;
-        self.primary().model_importer.import(spec).await
+        import_copy(self.primary(), spec).await
     }
 
     /// Import multiple models in batch.
@@ -767,11 +1029,7 @@ impl PumasApi {
         &self,
         specs: Vec<model_library::ModelImportSpec>,
     ) -> Vec<model_library::ModelImportResult> {
-        let _ = self.primary();
-        self.primary()
-            .model_importer
-            .batch_import(specs, None)
-            .await
+        import_copies(self.primary(), specs).await
     }
 
     /// Register an external diffusers directory without copying its contents.
@@ -816,15 +1074,7 @@ impl PumasApi {
         spec: &model_library::InPlaceImportSpec,
     ) -> Result<model_library::ModelImportResult> {
         self.try_primary()?;
-        let mut validated_spec = spec.clone();
-        validated_spec.model_dir =
-            validate_existing_local_directory_path(spec.model_dir.to_string_lossy().as_ref())
-                .await?;
-
-        self.primary()
-            .model_importer
-            .import_in_place(&validated_spec)
-            .await
+        import_in_place_with_source(self.primary(), spec).await
     }
 
     /// Scan for and adopt orphan model directories.
@@ -906,6 +1156,69 @@ impl PumasApi {
         Ok(report)
     }
 
+    /// The library's volumes (primary and registered), which models have
+    /// payload on a registered volume, and moves between them. A report also
+    /// lets waiting recovery of interrupted moves run when a volume returns.
+    pub async fn list_library_volumes(&self) -> Result<model_library::LibraryVolumesReport> {
+        self.try_primary()?;
+        self.primary().model_library.list_library_volumes().await
+    }
+
+    /// Register a directory on another filesystem as a library volume.
+    ///
+    /// `take_over` adopts a volume whose owning library cannot be checked
+    /// (refusal `owner_unconfirmed`); never a volume its owner still uses.
+    pub async fn register_library_volume(
+        &self,
+        path: &std::path::Path,
+        label: Option<String>,
+        take_over: bool,
+    ) -> Result<model_library::RegisterVolumeOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .register_library_volume(path, label, take_over)
+            .await
+    }
+
+    /// Remove a volume registration; refused while any model uses it.
+    pub async fn unregister_library_volume(
+        &self,
+        volume_id: &str,
+    ) -> Result<model_library::UnregisterVolumeOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .unregister_library_volume(volume_id)
+            .await
+    }
+
+    /// Start moving a model's weights to a registered volume, or back with
+    /// [`model_library::PRIMARY_VOLUME_ID`].
+    pub async fn move_model_to_volume(
+        &self,
+        model_id: &str,
+        volume_id: &str,
+    ) -> Result<model_library::ModelMoveOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .move_model_to_volume(model_id, volume_id)
+            .await
+    }
+
+    /// Cancel a running move of a model before its switch.
+    pub async fn cancel_model_move(
+        &self,
+        model_id: &str,
+    ) -> Result<model_library::ModelMoveOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .cancel_model_move(model_id)
+            .await
+    }
+
     /// Finish a copied import that is Ready on disk but whose final index
     /// commit was never acknowledged, after re-verifying its confirmed receipt
     /// and rehashing its payload. Refuses, with the reason, anything else.
@@ -919,6 +1232,129 @@ impl PumasApi {
             .finish_retained_import(model_id)
             .await
     }
+}
+
+/// The declarations of a copied import's source repository, fetched the way
+/// a download of the repository fetches them. `None` without a repository, a
+/// Hugging Face client, or an answer from the Hub; the record then stays
+/// marked for the online lookup, as any import without a source is.
+pub(super) async fn copy_import_source(
+    primary: &super::state::PrimaryState,
+    repo_id: Option<&str>,
+) -> Option<model_library::SourceDeclarations> {
+    let repo_id = repo_id?.trim();
+    if repo_id.is_empty() {
+        return None;
+    }
+    let Some(client) = primary.hf_client.as_ref() else {
+        return Some(model_library::SourceDeclarations::unavailable(format!(
+            "{repo_id} was not read: no Hugging Face client is configured"
+        )));
+    };
+    let (model, evidence) = match client.get_model_snapshot(repo_id).await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::warn!(
+                "Could not read {repo_id} on Hugging Face for an import; it is classified \
+                 from its files until the online lookup completes: {error}"
+            );
+            return Some(model_library::SourceDeclarations::unavailable(format!(
+                "{repo_id} could not be read on Hugging Face: {error}"
+            )));
+        }
+    };
+    // As a download: the repository's task tag, else the kind of its listing.
+    let pipeline_tag = super::hf::normalized_download_hint(evidence.pipeline_tag.as_deref())
+        .or_else(|| super::hf::normalized_download_hint(Some(model.kind.as_str())))
+        .map(str::to_string);
+    Some(model_library::SourceDeclarations {
+        pipeline_tag,
+        evidence: Some(evidence),
+        model_card_json: super::hf::serialize_model_card_json(model.model_card.as_ref()),
+        license: model.license.clone(),
+        release_date: model.release_date.clone(),
+        download_url: Some(model.url.clone()),
+        unavailable: None,
+    })
+}
+
+/// An in-place import. A spec that names its repository but brings none of
+/// its declarations takes them from the Hub, as a download does. Shared by
+/// the API and IPC.
+pub(super) async fn import_in_place_with_source(
+    primary: &super::state::PrimaryState,
+    spec: &model_library::InPlaceImportSpec,
+) -> Result<model_library::ModelImportResult> {
+    let mut spec = spec.clone();
+    spec.model_dir =
+        validate_existing_local_directory_path(spec.model_dir.to_string_lossy().as_ref()).await?;
+    if spec.pipeline_tag.is_none() && spec.huggingface_evidence.is_none() {
+        if let Some(source) = copy_import_source(primary, spec.repo_id.as_deref()).await {
+            // Recorded in the import's own write, as a copy records it.
+            spec.source_unavailable = spec.source_unavailable.or(source.unavailable);
+            spec.pipeline_tag = source.pipeline_tag;
+            spec.huggingface_evidence = source.evidence;
+            spec.model_card_json = spec.model_card_json.or(source.model_card_json);
+            spec.license_status = spec.license_status.or(source.license);
+            spec.release_date = spec.release_date.or(source.release_date);
+            spec.download_url = spec.download_url.or(source.download_url);
+        }
+    }
+    primary.model_importer.import_in_place(&spec).await
+}
+
+/// One copied import with its source repository's declarations.
+pub(super) async fn import_copy(
+    primary: &super::state::PrimaryState,
+    spec: &model_library::ModelImportSpec,
+) -> Result<model_library::ModelImportResult> {
+    let source = copy_import_source(primary, spec.repo_id.as_deref()).await;
+    primary
+        .model_importer
+        .import_with_source(spec, source)
+        .await
+}
+
+/// Copied imports in order, each with its source repository's declarations.
+pub(super) async fn import_copies(
+    primary: &super::state::PrimaryState,
+    specs: Vec<model_library::ModelImportSpec>,
+) -> Vec<model_library::ModelImportResult> {
+    let mut results = Vec::with_capacity(specs.len());
+    // One lookup per repository: a batch of one repository's files waits on
+    // the Hub once, not once per file.
+    let mut sources: std::collections::HashMap<String, Option<model_library::SourceDeclarations>> =
+        std::collections::HashMap::new();
+    for spec in specs {
+        let key = spec
+            .repo_id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .to_string();
+        let source = match sources.get(&key) {
+            Some(source) => source.clone(),
+            None => {
+                let source = copy_import_source(primary, spec.repo_id.as_deref()).await;
+                sources.insert(key, source.clone());
+                source
+            }
+        };
+        let result = primary
+            .model_importer
+            .import_with_source(&spec, source)
+            .await
+            .unwrap_or_else(|error| model_library::ModelImportResult {
+                path: spec.path.clone(),
+                success: false,
+                model_id: None,
+                model_path: None,
+                error: Some(error.to_string()),
+                security_tier: None,
+            });
+        results.push(result);
+    }
+    results
 }
 
 #[cfg(test)]
@@ -1126,7 +1562,11 @@ mod tests {
         let model_id = "llm/batch/inference";
         let model_dir = api.shared_resources_dir().join("models").join(model_id);
         std::fs::create_dir_all(&model_dir).unwrap();
-        std::fs::write(model_dir.join("model.gguf"), b"GGUF").unwrap();
+        std::fs::write(
+            model_dir.join("model.gguf"),
+            crate::model_library::test_gguf_with_string_keys(&[], 0),
+        )
+        .unwrap();
 
         let metadata = ModelMetadata {
             schema_version: Some(2),

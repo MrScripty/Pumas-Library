@@ -444,6 +444,8 @@ jobs:
     needs: lint-workflows
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    env:
+      PUMAS_DESKTOP_CONTRACT_REQUIRE_CURRENT: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -461,6 +463,14 @@ jobs:
           key: contracts
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: pnpm install --frozen-lockfile
+      # The desktop contract is build output, never committed. This job
+      # generates it once from the pumas-rpc export, and the packaging jobs
+      # download these exact files. PUMAS_DESKTOP_CONTRACT_REQUIRE_CURRENT
+      # makes any later step that finds it not current fail instead of
+      # exporting it again.
+      - run: cargo fetch --locked --manifest-path rust/Cargo.toml
+      - name: Generate the desktop contract from the pumas-rpc export
+        run: pnpm --dir electron generate:desktop-contract
       - run: pnpm --dir frontend lint
       - run: pnpm --dir frontend check:types
       - run: pnpm --dir frontend test:run
@@ -480,7 +490,8 @@ jobs:
       - run: pnpm --dir electron validate
       - run: npm run test:launcher
       - run: pnpm --dir electron test
-      - run: cargo fetch --locked --manifest-path rust/Cargo.toml
+      # Generation is deterministic and independent of the dependency install
+      # location, so the files every platform ships are reproducible.
       - run: pnpm --dir electron check:desktop-contract
       - run: pnpm --dir electron test:desktop-contract-generator
       - run: pnpm --dir electron test:desktop-contract-conformance
@@ -490,6 +501,14 @@ jobs:
         with:
           name: frontend-dist
           path: frontend/dist/
+          if-no-files-found: error
+      # Includes desktop-contract.inputs.json, which lets packaging jobs on
+      # every platform confirm the files match their checkout without cargo.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || (github.event_name == 'workflow_dispatch' && inputs.build_candidates)
+        with:
+          name: generated-desktop-contract
+          path: packages/desktop-contract/generated/
           if-no-files-found: error
 
   # Native hosts qualify the Rust behavior that depends on the OS. Each shard
@@ -566,6 +585,21 @@ jobs:
       - name: Test cross-owner inference-disabled RPC shutdown
         if: matrix.shard == 'inference-disabled'
         run: python scripts/release/test-acquisition-integration.py --package pumas-rpc --no-default-features --features test-support --minimum 1
+      # The release jobs build with -D warnings on each OS, but only in
+      # candidate runs; cfg-specific warnings (an import used only on Linux)
+      # otherwise reach main unseen. Rust quality covers Linux on every trigger.
+      - name: Check platform warnings
+        if: runner.os != 'Linux' && matrix.shard == 'default-features'
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --all-targets
+      # --all-targets turns on the test-only isolated-secrets feature, so the
+      # product library (the OS keychain path) is checked on its own.
+      - name: Check product library warnings
+        if: runner.os != 'Linux' && matrix.shard == 'default-features'
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --locked --manifest-path rust/Cargo.toml -p pumas-library --lib
       # One cargo invocation per configuration; every filter must match a
       # runnable test on this host, and every exit status is checked.
       - name: Test native Rust behavior (${{ matrix.shard }})
@@ -624,6 +658,73 @@ jobs:
           path: torch-native-evidence/
           if-no-files-found: ignore
 
+  # llama.cpp as a managed runtime on each host, through a real pumas-rpc:
+  # today's upstream release installed through Pumas, a tiny GGUF downloaded
+  # through Pumas, dedicated and router profiles served, restarted and
+  # stopped, and a killed backend leaving no llama.cpp process behind. Hosted
+  # runners have no NVIDIA GPU: Windows also installs the newest CUDA 12 build
+  # to check that its CUDA runtime DLLs land beside the server.
+  llama-cpp-native-e2e:
+    name: llama.cpp native RPC E2E (${{ matrix.os }})
+    needs: lint-workflows
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            variant: cpu
+            device: cpu
+            install_only: ''
+          - os: windows-2025
+            variant: cpu
+            device: cpu
+            install_only: --install-only cuda-12
+          - os: macos-15
+            variant: metal
+            device: gpu
+            install_only: ''
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install repository Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust -> target
+          key: llama-cpp-native-e2e-${{ runner.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: scripts/release/acceptance.python-version
+      - name: Build native RPC for llama.cpp acceptance
+        run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc
+      # The backend lists llama.cpp releases through the GitHub API; the job's
+      # short-lived token keeps shared runner IPs off the anonymous rate limit.
+      - name: Accept llama.cpp install, serving, restart, stop and crash cleanup (${{ runner.os }})
+        env:
+          PUMAS_GITHUB_TOKEN: ${{ github.token }}
+          VARIANT: ${{ matrix.variant }}
+          DEVICE: ${{ matrix.device }}
+          INSTALL_ONLY: ${{ matrix.install_only }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # shellcheck disable=SC2086 # INSTALL_ONLY is a flag and its value, or empty.
+          python scripts/acceptance/llama_cpp_managed_acceptance.py \
+            rust/target/debug/pumas-rpc "$RUNNER_TEMP/llama-cpp-root" \
+            --variant "$VARIANT" --device "$DEVICE" $INSTALL_ONLY \
+            --evidence llama-cpp-native-evidence/evidence.json
+      - name: Upload native llama.cpp acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: llama-cpp-native-${{ runner.os }}
+          path: llama-cpp-native-evidence/
+          if-no-files-found: ignore
+
   build-rust:
     name: Rust release (${{ matrix.os }})
     needs: lint-workflows
@@ -646,14 +747,21 @@ jobs:
         with:
           workspaces: rust -> target
           key: release
+          # A tag or branch cache is evicted before a later run can restore
+          # it, and pushes out main's caches.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check platform warnings
         env:
           RUSTFLAGS: -D warnings
         run: cargo check --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --all-targets
+      # --all-targets turns on the test-only isolated-secrets feature, so the
+      # product library (the OS keychain path) is checked on its own.
+      - name: Check product library warnings
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --locked --manifest-path rust/Cargo.toml -p pumas-library --lib
       - name: Build release backend
         run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc --release
-      - name: Test release workspace
-        run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test
       - name: Verify backend startup from isolated staging
         shell: bash
         run: |
@@ -664,6 +772,36 @@ jobs:
           name: rpc-${{ matrix.os }}
           path: electron/resources/bin/
           if-no-files-found: error
+
+  # The ci-test profile shares no build output with the LTO release build, so
+  # the two cold compiles run in separate jobs, in parallel when a runner is
+  # free, instead of back to back. In one job they took 73 to over 120
+  # minutes on macOS, while the tests themselves run in about three.
+  rust-release-tests:
+    name: Rust release tests (${{ matrix.os }})
+    needs: lint-workflows
+    if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || (github.event_name == 'workflow_dispatch' && inputs.build_candidates)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+          - os: macos-15
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install repository Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust -> target
+          key: release-tests
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Test release workspace
+        run: cargo test --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --profile ci-test
 
   build-electron:
     name: Desktop package (${{ matrix.platform }})
@@ -679,6 +817,8 @@ jobs:
             platform: mac
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      PUMAS_DESKTOP_CONTRACT_REQUIRE_CURRENT: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -701,6 +841,10 @@ jobs:
         with:
           name: frontend-dist
           path: frontend/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: generated-desktop-contract
+          path: packages/desktop-contract/generated
       - name: Restore executable permission lost in artifact transport
         if: runner.os != 'Windows'
         run: chmod +x electron/resources/bin/pumas-rpc
@@ -709,6 +853,36 @@ jobs:
         timeout-minutes: 10
         run: node electron/node_modules/electron/install.js
       - run: pnpm --dir electron test
+      # Real-run GUI acceptance (SF-08): the built desktop entry with this
+      # job's backend and renderer, driven through Playwright for Electron.
+      # Linux runs under its own X server; the sysctl lets Chromium keep its
+      # user-namespace sandbox on Ubuntu 24.04 instead of --no-sandbox.
+      - name: Prepare Linux display and sandbox for GUI acceptance
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Accept desktop GUI workflows (default renderer)
+        shell: bash
+        env:
+          PUMAS_GUI_ACCEPTANCE_BACKEND: ${{ github.workspace }}/electron/resources/bin/pumas-rpc
+          PUMAS_GUI_ACCEPTANCE_RENDERER: ${{ github.workspace }}/frontend/dist
+          PUMAS_GUI_ACCEPTANCE_VARIANT: default
+          PUMAS_GUI_ACCEPTANCE_EVIDENCE: ${{ runner.temp }}/gui-acceptance-evidence
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a --server-args="-screen 0 1280x1024x24" pnpm --dir electron test:gui-acceptance
+          else
+            pnpm --dir electron test:gui-acceptance
+          fi
+      - name: Upload GUI acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-acceptance-${{ matrix.platform }}
+          path: ${{ runner.temp }}/gui-acceptance-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Package desktop
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -753,6 +927,8 @@ jobs:
             check: mac-no-inference
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      PUMAS_DESKTOP_CONTRACT_REQUIRE_CURRENT: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -777,6 +953,10 @@ jobs:
         with:
           name: frontend-dist
           path: frontend/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: generated-desktop-contract
+          path: packages/desktop-contract/generated
       - name: Stage inference-disabled backend
         run: |
           mkdir -p electron/resources/bin
@@ -787,6 +967,38 @@ jobs:
         timeout-minutes: 10
         run: node electron/node_modules/electron/install.js
       - run: pnpm --dir electron test
+      # Real-run GUI acceptance (SF-08): the built desktop entry with this
+      # job's backend and renderer, driven through Playwright for Electron.
+      # Linux runs under its own X server; the sysctl lets Chromium keep its
+      # user-namespace sandbox on Ubuntu 24.04 instead of --no-sandbox.
+      - name: Prepare Linux display and sandbox for GUI acceptance
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y xvfb
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Build library-only renderer for GUI acceptance
+        run: pnpm --dir frontend build:library-only --outDir "${{ runner.temp }}/frontend-library-only" --emptyOutDir
+      - name: Accept desktop GUI workflows (library-only renderer)
+        shell: bash
+        env:
+          PUMAS_GUI_ACCEPTANCE_BACKEND: ${{ github.workspace }}/electron/resources/bin/pumas-rpc
+          PUMAS_GUI_ACCEPTANCE_RENDERER: ${{ runner.temp }}/frontend-library-only
+          PUMAS_GUI_ACCEPTANCE_VARIANT: library-only
+          PUMAS_GUI_ACCEPTANCE_EVIDENCE: ${{ runner.temp }}/gui-acceptance-evidence
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a --server-args="-screen 0 1280x1024x24" pnpm --dir electron test:gui-acceptance
+          else
+            pnpm --dir electron test:gui-acceptance
+          fi
+      - name: Upload GUI acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-acceptance-${{ matrix.platform }}-library-only
+          path: ${{ runner.temp }}/gui-acceptance-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
       # The config file carries the distinct application identity and installer
       # names that keep this line installable alongside the full desktop.
       - name: Package Linux desktop without inference
@@ -827,6 +1039,8 @@ jobs:
     if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || (github.event_name == 'workflow_dispatch' && inputs.build_candidates)
     runs-on: windows-2025
     timeout-minutes: 150
+    env:
+      PUMAS_DESKTOP_CONTRACT_REQUIRE_CURRENT: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -862,6 +1076,10 @@ jobs:
           $archives = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/frontend-archive" -File)
           if ($archives.Count -ne 1) { throw "Expected exactly one frontend archive" }
           Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath frontend/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: generated-desktop-contract
+          path: packages/desktop-contract/generated
       - run: npm run test:launcher
       - name: Install Electron runtime before native tests
         timeout-minutes: 10
@@ -871,10 +1089,32 @@ jobs:
         env:
           RUSTFLAGS: -D warnings
         run: cargo check --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --all-targets
+      # --all-targets turns on the test-only isolated-secrets feature, so the
+      # product library (the OS keychain path) is checked on its own.
+      - name: Check product library warnings
+        env:
+          RUSTFLAGS: -D warnings
+        run: cargo check --locked --manifest-path rust/Cargo.toml -p pumas-library --lib
       - name: Build Windows backend
         run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc --release
       - run: python scripts/release/stage-rpc.py
       - run: python scripts/release/smoke-rpc.py electron/resources/bin
+      # Real-run GUI acceptance (SF-08) on the Windows desktop session.
+      - name: Accept desktop GUI workflows (default renderer)
+        env:
+          PUMAS_GUI_ACCEPTANCE_BACKEND: ${{ github.workspace }}/electron/resources/bin/pumas-rpc.exe
+          PUMAS_GUI_ACCEPTANCE_RENDERER: ${{ github.workspace }}/frontend/dist
+          PUMAS_GUI_ACCEPTANCE_VARIANT: default
+          PUMAS_GUI_ACCEPTANCE_EVIDENCE: ${{ runner.temp }}/gui-acceptance-evidence
+        run: pnpm --dir electron test:gui-acceptance
+      - name: Upload GUI acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-acceptance-win
+          path: ${{ runner.temp }}/gui-acceptance-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Package Windows installers
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -897,6 +1137,8 @@ jobs:
     if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || (github.event_name == 'workflow_dispatch' && inputs.build_candidates)
     runs-on: windows-2025
     timeout-minutes: 60
+    env:
+      PUMAS_DESKTOP_CONTRACT_REQUIRE_CURRENT: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -925,6 +1167,10 @@ jobs:
           $archives = @(Get-ChildItem -LiteralPath "$env:RUNNER_TEMP/frontend-archive" -File)
           if ($archives.Count -ne 1) { throw "Expected exactly one frontend archive" }
           Expand-Archive -LiteralPath $archives[0].FullName -DestinationPath frontend/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: generated-desktop-contract
+          path: packages/desktop-contract/generated
       # The no-inference desktop embeds the exact backend bytes shipped in the
       # headless archive; it never rebuilds the backend with other features.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -943,6 +1189,24 @@ jobs:
         timeout-minutes: 10
         run: node electron/node_modules/electron/install.js
       - run: pnpm --dir electron test
+      # Real-run GUI acceptance (SF-08) on the Windows desktop session.
+      - name: Build library-only renderer for GUI acceptance
+        run: pnpm --dir frontend build:library-only --outDir "${{ runner.temp }}/frontend-library-only" --emptyOutDir
+      - name: Accept desktop GUI workflows (library-only renderer)
+        env:
+          PUMAS_GUI_ACCEPTANCE_BACKEND: ${{ github.workspace }}/electron/resources/bin/pumas-rpc.exe
+          PUMAS_GUI_ACCEPTANCE_RENDERER: ${{ runner.temp }}/frontend-library-only
+          PUMAS_GUI_ACCEPTANCE_VARIANT: library-only
+          PUMAS_GUI_ACCEPTANCE_EVIDENCE: ${{ runner.temp }}/gui-acceptance-evidence
+        run: pnpm --dir electron test:gui-acceptance
+      - name: Upload GUI acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gui-acceptance-win-library-only
+          path: ${{ runner.temp }}/gui-acceptance-evidence/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Package Windows installers without inference
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -963,6 +1227,8 @@ jobs:
     if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || (github.event_name == 'workflow_dispatch' && inputs.build_candidates)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      PUMAS_DESKTOP_CONTRACT_REQUIRE_CURRENT: '1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -981,6 +1247,10 @@ jobs:
         with:
           name: frontend-dist
           path: frontend/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: generated-desktop-contract
+          path: packages/desktop-contract/generated
       - run: chmod +x rust/target/release/pumas-rpc
       - name: Install Electron runtime before launcher smoke
         timeout-minutes: 10
@@ -995,7 +1265,7 @@ jobs:
 
   release-candidate:
     name: Assemble release candidate
-    needs: [dependency-audit, release-attribution, rust-quality, headless, headless-rpc, headless-inference, torch-quality, build-electron, build-electron-no-inference, windows-release, windows-no-inference, verify-launcher]
+    needs: [dependency-audit, release-attribution, rust-quality, headless, headless-rpc, headless-inference, torch-quality, rust-release-tests, build-electron, build-electron-no-inference, windows-release, windows-no-inference, verify-launcher]
     if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || (github.event_name == 'workflow_dispatch' && inputs.build_candidates)
     runs-on: ubuntu-24.04
     timeout-minutes: 10

@@ -7,7 +7,6 @@
 
 import type { DesktopBridgeAPI, ElectronAPI } from '../types/api';
 import { APIError } from '../errors';
-import { getLogger } from '../utils/logger';
 
 /**
  * Runtime environment detection
@@ -81,7 +80,7 @@ export function getEnvironmentName(): string {
  * import { api } from './api/adapter';
  *
  * // Use the API through the desktop bridge
- * const status = await api.get_status();
+ * const disk = await api.get_disk_space();
  * ```
  */
 export const api: DesktopBridgeAPI = new Proxy({} as DesktopBridgeAPI, {
@@ -110,33 +109,6 @@ export const api: DesktopBridgeAPI = new Proxy({} as DesktopBridgeAPI, {
     return value;
   },
 });
-
-/**
- * Safe API call wrapper with error handling
- *
- * Usage:
- * ```typescript
- * const result = await safeAPICall(
- *   () => api.get_status(),
- *   { success: false, error: 'API unavailable' }
- * );
- * ```
- */
-export async function safeAPICall<T>(
-  call: () => Promise<T>,
-  fallback: T
-): Promise<T> {
-  if (!isAPIAvailable()) {
-    return fallback;
-  }
-
-  try {
-    return await call();
-  } catch (error) {
-    getLogger('adapter').error('API call failed:', error);
-    return fallback;
-  }
-}
 
 /**
  * Window-specific API extensions (Electron only)

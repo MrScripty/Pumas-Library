@@ -1,5 +1,5 @@
 import type { BaseResponse } from './api-common';
-import type { LinkHealthOutcome } from '@pumas/desktop-contract';
+import type { DeleteModelResponse, LinkHealthOutcome } from '@pumas/desktop-contract';
 
 // ============================================================================
 // Link Registry Types (Phase 1B)
@@ -59,6 +59,4 @@ export interface GetLinksForModelResponse extends BaseResponse {
 /**
  * Cascade delete model response
  */
-export interface DeleteModelCascadeResponse extends BaseResponse {
-  links_removed: number;
-}
+export type DeleteModelCascadeResponse = DeleteModelResponse;

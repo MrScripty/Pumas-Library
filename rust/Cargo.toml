@@ -37,7 +37,7 @@ rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 
 # Error handling
 thiserror = "2"
@@ -66,7 +66,7 @@ tar = "0.4"
 zstd = "0.13"
 
 # Hashing
-sha2 = "0.10"
+sha2 = "0.11"
 # Git blob ids: the Hub's published content hash for non-LFS files.
 sha1 = "0.11"
 blake3 = "1"
@@ -115,7 +115,7 @@ cap-std = { version = "4.0.3", default-features = false }
 cap-primitives = { version = "4.0.3", default-features = false }
 
 # File system watching
-notify = "7"
+notify = "9"
 
 # Cross-language bindings
 uniffi = "0.28"
@@ -153,3 +153,11 @@ strip = "debuginfo"
 inherits = "release"
 lto = false
 codegen-units = 16
+
+# The desktop contract exporter (electron/scripts/generate-desktop-contract.mjs)
+# builds pumas-rpc without default features. Its own output directory keeps
+# it from replacing the development backend at target/debug/pumas-rpc, and
+# it needs no debug info.
+[profile.contract-export]
+inherits = "dev"
+debug = false

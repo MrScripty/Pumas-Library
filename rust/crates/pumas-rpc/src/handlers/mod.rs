@@ -4,7 +4,7 @@ mod conversion;
 #[cfg(feature = "inference-plugins")]
 mod gateway_stream;
 mod intent;
-mod links;
+pub(crate) mod links;
 #[cfg(feature = "inference-plugins")]
 mod model_operations;
 mod models;
@@ -24,6 +24,8 @@ mod openai_gateway_torch_text;
 mod plugins;
 mod process;
 #[cfg(feature = "inference-plugins")]
+pub(crate) mod runtime_probes;
+#[cfg(feature = "inference-plugins")]
 mod runtime_profiles;
 #[cfg(feature = "inference-plugins")]
 mod serving;
@@ -42,6 +44,8 @@ mod serving_onnx;
 #[cfg(feature = "inference-plugins")]
 mod serving_sd_cpp;
 #[cfg(feature = "inference-plugins")]
+mod serving_strata;
+#[cfg(feature = "inference-plugins")]
 mod serving_torch;
 #[cfg(feature = "inference-plugins")]
 mod serving_trellis;
@@ -57,8 +61,8 @@ mod torch;
 mod versions;
 
 use crate::contract::{
-    AdmittedRpcRequest, HealthOutcome, HfAuthOutcome, PublicError, RpcCommand, RpcOutcome,
-    ShutdownOutcome, SuccessOutcome,
+    AdmittedRpcRequest, GitHubTokenOutcome, HealthOutcome, HfAuthOutcome, PublicError, RpcCommand,
+    RpcOutcome, ShutdownOutcome, SuccessOutcome,
 };
 use crate::server::AppState;
 use crate::wrapper::wrap_response;
@@ -96,6 +100,8 @@ pub(crate) mod artifacts;
 #[cfg(feature = "inference-plugins")]
 pub use artifacts::{handle_delete_artifact, handle_get_artifact, handle_list_artifacts};
 #[cfg(feature = "inference-plugins")]
+pub(crate) use gateway_stream::ACTIVE_GENERATIONS;
+#[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
 pub use openai_gateway::{handle_openai_models, handle_openai_proxy};
@@ -105,9 +111,10 @@ pub use openai_gateway_audio::{handle_audio_speech, handle_audio_transcriptions}
 /// Request declarations the desktop contract export projects.
 #[cfg(feature = "export-contract")]
 pub(crate) use models::ImportModelParams;
+pub(crate) use shared::OptionalParam;
 pub(crate) use shared::{
     detect_sandbox_environment, extract_safetensors_header, get_bool_param, get_i64_param,
-    get_str_param, parse_params, path_exists, require_str_param,
+    get_str_param, ignoring_malformed_optionals, parse_params, path_exists, require_str_param,
     validate_existing_local_directory_path, validate_existing_local_file_path,
     validate_existing_local_path, validate_external_url, validate_local_write_target_path,
     validate_non_empty,
@@ -650,39 +657,52 @@ impl From<pumas_library::PumasError> for RpcDispatchError {
     }
 }
 
-/// The component-declaration commands (ADR 0011), kept out of the dispatch
-/// frame.
-async fn dispatch_components_command(
-    state: &AppState,
-    command: RpcCommand,
-) -> pumas_library::Result<RpcOutcome> {
-    match command {
-        RpcCommand::SetModelComponents {
-            model_id,
-            components,
-        } => state
-            .api
-            .set_model_components(&model_id, components)
-            .await
-            .map(|components| crate::contract::ModelComponentsOutcome::new(Some(components)))
-            .map(RpcOutcome::ModelComponents),
-        RpcCommand::ClearModelComponents { model_id } => state
-            .api
-            .clear_model_components(&model_id)
-            .await
-            .map(crate::contract::ClearedModelComponentsOutcome::new)
-            .map(RpcOutcome::ClearedModelComponents),
-        RpcCommand::GetModelComponents { model_id } => state
-            .api
-            .get_model_components(&model_id)
-            .await
-            .map(crate::contract::ModelComponentsOutcome::new)
-            .map(RpcOutcome::ModelComponents),
-        other => Err(pumas_library::PumasError::Other(format!(
-            "{} is not a component command",
-            other.method()
-        ))),
-    }
+/// A request's future, boxed where it is made.
+type BoxedOutcome<'a> = std::pin::Pin<
+    Box<dyn std::future::Future<Output = pumas_library::Result<RpcOutcome>> + Send + 'a>,
+>;
+
+/// The component-declaration commands (ADR 0011, ADR 0012). A plain function that
+/// returns the boxed future: the future is built in this function's own
+/// frame, so the dispatch frame, which every request uses, holds only the
+/// box. (`Box::pin(async_fn(..))` would build it in the caller's frame first
+/// in an unoptimized build.)
+fn dispatch_components_command(state: &AppState, command: RpcCommand) -> BoxedOutcome<'_> {
+    Box::pin(async move {
+        match command {
+            RpcCommand::SetModelComponents {
+                model_id,
+                components,
+            } => state
+                .api
+                .set_model_components(&model_id, *components)
+                .await
+                .map(|components| {
+                    Box::new(crate::contract::ModelComponentsOutcome::new(Some(
+                        components,
+                    )))
+                })
+                .map(RpcOutcome::ModelComponents),
+            RpcCommand::ClearModelComponents { model_id } => state
+                .api
+                .clear_model_components(&model_id)
+                .await
+                .map(crate::contract::ClearedModelComponentsOutcome::new)
+                .map(RpcOutcome::ClearedModelComponents),
+            RpcCommand::GetModelComponents { model_id } => state
+                .api
+                .get_model_components(&model_id)
+                .await
+                .map(|components| {
+                    Box::new(crate::contract::ModelComponentsOutcome::new(components))
+                })
+                .map(RpcOutcome::ModelComponents),
+            other => Err(pumas_library::PumasError::Other(format!(
+                "{} is not a component command",
+                other.method()
+            ))),
+        }
+    })
 }
 
 async fn dispatch_admitted_command(
@@ -1023,6 +1043,18 @@ async fn dispatch_admitted_command(
             state.api.clear_hf_token().await?;
             Ok(RpcOutcome::HfTokenMutation(SuccessOutcome::new()))
         }
+        RpcCommand::SetGitHubToken { token } => {
+            state.api.set_github_token(token.expose()).await?;
+            Ok(RpcOutcome::GitHubTokenMutation(SuccessOutcome::new()))
+        }
+        RpcCommand::ClearGitHubToken => {
+            state.api.clear_github_token().await?;
+            Ok(RpcOutcome::GitHubTokenMutation(SuccessOutcome::new()))
+        }
+        RpcCommand::GetGitHubTokenStatus => {
+            let status = state.api.get_github_token_status().await?;
+            Ok(RpcOutcome::GitHubToken(GitHubTokenOutcome::from(status)))
+        }
         RpcCommand::GetHfAuthStatus => {
             let status = state.api.get_hf_auth_status().await?;
             Ok(RpcOutcome::HfAuth(Box::new(HfAuthOutcome::from(status))))
@@ -1055,7 +1087,7 @@ async fn dispatch_admitted_command(
         command @ (RpcCommand::SetModelComponents { .. }
         | RpcCommand::ClearModelComponents { .. }
         | RpcCommand::GetModelComponents { .. }) => {
-            Box::pin(dispatch_components_command(state, command)).await
+            dispatch_components_command(state, command).await
         }
         RpcCommand::FinishRetainedImport { model_id } => state
             .api
@@ -1222,6 +1254,47 @@ async fn dispatch_admitted_command(
         RpcCommand::RefreshModelIndex => models::refresh_model_index(state)
             .await
             .map(RpcOutcome::ModelIndexRefresh),
+        RpcCommand::ListLibraryVolumes => state
+            .api
+            .list_library_volumes()
+            .await
+            .map(crate::contract::LibraryVolumesOutcome::new)
+            .map(Box::new)
+            .map(RpcOutcome::LibraryVolumes),
+        RpcCommand::RegisterLibraryVolume {
+            path,
+            label,
+            take_over,
+        } => state
+            .api
+            .register_library_volume(std::path::Path::new(&path), label, take_over)
+            .await
+            .map(crate::contract::RegisterLibraryVolumeOutcome::new)
+            .map(Box::new)
+            .map(RpcOutcome::RegisterLibraryVolume),
+        RpcCommand::UnregisterLibraryVolume { volume_id } => state
+            .api
+            .unregister_library_volume(&volume_id)
+            .await
+            .map(crate::contract::UnregisterLibraryVolumeOutcome::new)
+            .map(RpcOutcome::UnregisterLibraryVolume),
+        RpcCommand::MoveModelToVolume {
+            model_id,
+            volume_id,
+        } => state
+            .api
+            .move_model_to_volume(&model_id, &volume_id)
+            .await
+            .map(crate::contract::ModelMoveRequestOutcome::new)
+            .map(Box::new)
+            .map(RpcOutcome::ModelMove),
+        RpcCommand::CancelModelMove { model_id } => state
+            .api
+            .cancel_model_move(&model_id)
+            .await
+            .map(crate::contract::ModelMoveRequestOutcome::new)
+            .map(Box::new)
+            .map(RpcOutcome::ModelMove),
         RpcCommand::CheckLibraryConsistency => state
             .api
             .check_library_consistency()
@@ -1307,9 +1380,13 @@ async fn dispatch_admitted_command(
             runtime_profiles::get_runtime_providers(state).await,
         )),
         #[cfg(feature = "inference-plugins")]
-        RpcCommand::GetModelRunOptions { model_id } => state
+        RpcCommand::ListRuntimeInstalls => versions::list_runtime_installs(state)
+            .await
+            .map(RpcOutcome::RuntimeInstalls),
+        #[cfg(feature = "inference-plugins")]
+        RpcCommand::GetModelRunOptions { model_id, draft } => state
             .api
-            .get_model_run_options(&model_id)
+            .get_model_run_options_for_draft(&model_id, draft)
             .await
             .map(|options| {
                 RpcOutcome::ModelRunOptions(Box::new(crate::contract::ModelRunOptionsOutcome::new(
@@ -1609,6 +1686,7 @@ fn diagnostic_method(method: &str) -> &'static str {
         "health_check" => "health_check",
         "shutdown" => "shutdown",
         "set_hf_token" => "set_hf_token",
+        "set_github_token" => "set_github_token",
         "open_path" => "open_path",
         "open_url" => "open_url",
         _ => "other_or_unsupported",
@@ -1940,6 +2018,14 @@ async fn dispatch_method(
         }
         #[cfg(feature = "inference-plugins")]
         "reset_background_fetch_flag" => versions::reset_background_fetch_flag(state, params).await,
+        #[cfg(feature = "inference-plugins")]
+        "get_version_repair" => versions::get_version_repair(state, params)
+            .await
+            .and_then(|outcome| Ok(serde_json::to_value(outcome)?)),
+        #[cfg(feature = "inference-plugins")]
+        "repair_version" => versions::repair_version(state, params)
+            .await
+            .and_then(|outcome| Ok(serde_json::to_value(outcome)?)),
 
         // Model Library
         "import_model" => models::import_model(state, params).await,
@@ -1977,6 +2063,7 @@ async fn dispatch_method(
         "model_package_facts_summary_snapshot" => {
             models::model_package_facts_summary_snapshot(state, params).await
         }
+        "resolve_pumas_model_ref" => models::resolve_pumas_model_ref(state, params).await,
         "refetch_model_metadata_from_hf" => {
             models::refetch_model_metadata_from_hf(state, params).await
         }
@@ -2779,6 +2866,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn runtime_installs_rpc_lists_none_while_nothing_installs() {
+        let temp = TempDir::new().unwrap();
+        #[cfg_attr(not(feature = "inference-plugins"), allow(unused_mut))]
+        let mut state = test_support::build_test_app_state(temp.path()).await;
+        #[cfg(feature = "inference-plugins")]
+        {
+            // An idle manager is not listed; a manager with no tag is idle.
+            let torch_root = temp.path().join("torch-root");
+            std::fs::create_dir_all(&torch_root).unwrap();
+            let torch =
+                pumas_app_manager::VersionManager::new(&torch_root, pumas_library::AppId::Torch)
+                    .await
+                    .unwrap();
+            state.version_managers = Arc::new(tokio::sync::RwLock::new(
+                [("torch".to_string(), torch)].into_iter().collect(),
+            ));
+        }
+        let request = Bytes::from(
+            serde_json::to_vec(&json!({
+                "jsonrpc":"2.0","id":"installs","method":"list_runtime_installs",
+            }))
+            .unwrap(),
+        );
+        let response = handle_rpc(State(Arc::new(state)), request)
+            .await
+            .into_response();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), 65_536)
+            .await
+            .unwrap();
+        let wire: Value = serde_json::from_slice(&body).unwrap();
+        #[cfg(feature = "inference-plugins")]
+        assert_eq!(
+            wire,
+            json!({"jsonrpc":"2.0","id":"installs","result":{"success":true,"installs":[]}})
+        );
+        #[cfg(not(feature = "inference-plugins"))]
+        assert_eq!(wire["error"]["code"], -32601);
+    }
+
+    #[tokio::test]
     async fn validate_installations_rpc_preserves_no_manager_and_feature_gate() {
         let temp = TempDir::new().unwrap();
         let state = Arc::new(test_support::build_test_app_state(temp.path()).await);
@@ -2903,7 +3031,7 @@ mod tests {
             let providers = wire["result"]["providers"].as_array().unwrap();
             assert_eq!(
                 providers.len(),
-                6 + usize::from(pumas_library::basalt_distribution::available()),
+                7 + usize::from(pumas_library::basalt_distribution::available()),
             );
             assert_eq!(providers[2]["provider"], "onnx_runtime");
             assert_eq!(providers[2]["app_id"], "onnx-runtime");
@@ -3285,7 +3413,8 @@ mod tests {
         let model_id = "llm/fixture/Exact Model";
         let model_dir = state.api.model_library().library_root().join(model_id);
         std::fs::create_dir_all(&model_dir).unwrap();
-        std::fs::write(model_dir.join("weights.gguf"), b"fixture").unwrap();
+        // A safetensors text model: Pumas keeps its settings for other apps.
+        std::fs::write(model_dir.join("weights.safetensors"), b"fixture").unwrap();
         let settings = vec![pumas_library::models::InferenceParamSchema {
             key: "temperature".into(),
             label: "Temperature".into(),
@@ -3293,6 +3422,8 @@ mod tests {
             default: json!({"nested":[0.25,null,"exact"]}),
             description: None,
             constraints: None,
+            blank_means: None,
+            runtimes: None,
         }];
         let metadata = pumas_library::models::ModelMetadata {
             model_id: Some(model_id.into()),
@@ -3328,6 +3459,7 @@ mod tests {
                     wire,
                     json!({"jsonrpc":"2.0","id":"inference-read","result":{
                         "success":true,"model_id":model_id,"inference_settings":settings,
+                        "applied_by_pumas":false,
                     }})
                 );
             } else {

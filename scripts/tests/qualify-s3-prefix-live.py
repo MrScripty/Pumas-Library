@@ -69,6 +69,11 @@ class Rpc:
             for name in list(env):
                 if name.startswith("AWS_"):
                     env.pop(name)
+        env.pop("PUMAS_GITHUB_TOKEN", None)
+        if os.name == "posix" and os.uname().sysname == "Linux":
+            # The product binary reads saved tokens from the OS keychain (ADR
+            # 0016); an unreachable session bus keeps it from the user's.
+            env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-qualification-bus"
         ready = queue.Queue()
         self.stderr = (root / "stderr.log").open("w")
         self.child = subprocess.Popen(

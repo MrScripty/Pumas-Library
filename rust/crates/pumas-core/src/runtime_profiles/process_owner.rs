@@ -5,12 +5,16 @@
 //! Each launch records its PID with an identity sidecar (see
 //! `platform::process_identity`). A PID file left by a crashed session is
 //! reclaimed only when its record proves the recorded process is gone; a live
-//! or unprovable record still blocks the launch, with a reason. On Linux the
-//! child leader is bound to its supervising worker thread with
-//! `PR_SET_PDEATHSIG`, so it does not outlive a crashed Pumas.
+//! or unprovable record still blocks the launch, with a reason. A child does
+//! not outlive a crashed Pumas: on Linux its leader is bound to its
+//! supervising worker thread with `PR_SET_PDEATHSIG`, on Windows its Job is
+//! kill-on-close, and on macOS a watcher in its process group ends the group
+//! (see `ManagedChild::spawn_bound_to_thread`).
 
 use super::router_model_operation::{OwnedRouterModelOperation, RouterModelState};
-use super::{RuntimeProfileLaunchSpec, RuntimeProfileOperationGuard};
+use super::{
+    RuntimeProfileLaunchSpec, RuntimeProfileOperationGuard, RuntimeProfileStatusPublisher,
+};
 use crate::models::{
     LaunchResponse, RuntimeEndpointUrl, RuntimeLifecycleState, RuntimeProfileId,
     RuntimeProfileStatus,
@@ -60,6 +64,9 @@ pub struct OwnedRuntimeProfileLaunchReceipt {
 pub(crate) struct RuntimeProfileProcessOwner {
     store_lifetime: crate::platform::store_lifetime::StoreLifetime,
     registry: Mutex<Registry>,
+    /// Where sessions push their own status transitions. Without one (unit
+    /// fixtures) the status is still read on demand through `statuses`.
+    status_publisher: Option<RuntimeProfileStatusPublisher>,
 }
 
 #[derive(Debug, Default)]
@@ -84,6 +91,33 @@ struct Session {
     state: Mutex<SessionState>,
     observer_stop: tokio::sync::watch::Sender<bool>,
     observer_terminal: tokio::sync::watch::Sender<Option<bool>>,
+    status_publisher: Option<RuntimeProfileStatusPublisher>,
+}
+
+impl Session {
+    /// Push the session's current status, so a process that exits or fails by
+    /// itself reaches update-stream subscribers without anyone reading status.
+    /// Called after the state lock is released: the journal lock is taken
+    /// before session locks when a snapshot overlays owned statuses.
+    fn publish_status(&self) {
+        let Some(publisher) = &self.status_publisher else {
+            return;
+        };
+        let Ok(status) = self.state.lock().map(|state| state.status.clone()) else {
+            tracing::warn!(
+                profile_id = self.spec.profile_id.as_str(),
+                "Runtime status not published: session poisoned"
+            );
+            return;
+        };
+        if let Err(error) = publisher.publish(status) {
+            tracing::warn!(
+                profile_id = self.spec.profile_id.as_str(),
+                %error,
+                "Runtime status not published"
+            );
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -136,29 +170,42 @@ fn failure(message: impl Into<String>) -> PumasError {
 /// Why this process owner does not launch a provider's binary profile on an
 /// operating system (`std::env::consts::OS`), if it does not.
 ///
-/// Every platform supervises the process tree it launches: a Linux process
-/// group whose leader dies with its supervising thread, a Windows
-/// kill-on-close Job that dies with Pumas, a macOS process group. What differs
-/// is what keeps a child from outliving a crashed Pumas, and which runtimes
-/// were qualified on top of that:
+/// Every platform supervises the process tree it launches and keeps it from
+/// outliving a crashed Pumas:
+///
+/// - on Linux, a process group whose leader dies with its supervising thread
+///   (`PR_SET_PDEATHSIG`);
+/// - on Windows, a kill-on-close Job that dies with Pumas;
+/// - on macOS, a process group with a member that ends the group when Pumas's
+///   end of its pipe closes.
+///
+/// On top of that, each runtime is qualified per platform:
 ///
 /// - Linux qualifies every binary runtime.
-/// - Windows qualifies the runtimes whose whole lifecycle rests on the Job
-///   (start, listener attribution from the Job's TCP table, stop and restart
-///   by terminating the Job): Torch, ONNX Runtime and trellis.cpp. llama.cpp
-///   router observation is Linux-only, and Ollama, llama.cpp and Basalt were
-///   not qualified there.
-/// - macOS has no kernel parent-death binding, so only the Pumas-owned Torch
-///   sidecar and ONNX host qualify: they watch their parent themselves.
+/// - Windows qualifies Torch, ONNX Runtime, trellis.cpp and llama.cpp. Their
+///   whole lifecycle rests on the Job: start, listener attribution from the
+///   Job's TCP table, and stop and restart by terminating the Job.
+/// - macOS qualifies Torch, ONNX Runtime and llama.cpp.
+///
+/// A refusal names the qualified runtimes. It also says whether the refused
+/// runtime is planned for that platform or out of scope there, and why.
 fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str) -> Option<String> {
     use crate::models::RuntimeProviderId as Provider;
     let (platform, qualified): (&str, &[Provider]) = match os {
         "linux" => return None,
         "windows" => (
             "Windows",
-            &[Provider::Torch, Provider::OnnxRuntime, Provider::TrellisCpp],
+            &[
+                Provider::Torch,
+                Provider::OnnxRuntime,
+                Provider::TrellisCpp,
+                Provider::LlamaCpp,
+            ],
         ),
-        "macos" => ("macOS", &[Provider::Torch, Provider::OnnxRuntime]),
+        "macos" => (
+            "macOS",
+            &[Provider::Torch, Provider::OnnxRuntime, Provider::LlamaCpp],
+        ),
         other => (other, &[]),
     };
     let name = |provider: Provider| match provider {
@@ -169,6 +216,7 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
         Provider::Basalt => "Basalt",
         Provider::TrellisCpp => "trellis.cpp",
         Provider::SdCpp => "stable-diffusion.cpp",
+        Provider::Strata => "Strata",
     };
     (!qualified.contains(&provider)).then(|| {
         let supported = if qualified.is_empty() {
@@ -180,11 +228,39 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        format!(
+        let mut reason = format!(
             "{} profiles cannot be launched as managed processes on {platform}; the managed \
              runtimes qualified there are: {supported}",
             name(provider)
-        )
+        );
+        if let Some(plan) = platform_plan(provider, os) {
+            reason.push_str(". ");
+            reason.push_str(plan);
+        }
+        reason
+    })
+}
+
+/// Whether a runtime refused on a platform is planned there or out of scope,
+/// and why. `None` on a platform Pumas does not support at all.
+fn platform_plan(provider: crate::models::RuntimeProviderId, os: &str) -> Option<&'static str> {
+    use crate::models::RuntimeProviderId as Provider;
+    Some(match (provider, os) {
+        (Provider::Ollama, "windows" | "macos") => {
+            "A managed Ollama is not planned there: run Ollama yourself and add it as an \
+             external profile"
+        }
+        (Provider::Basalt, "windows") => {
+            "Basalt is not yet qualified on Windows: Basalt publishes Windows x64 builds, but \
+             Pumas has not qualified them"
+        }
+        (Provider::Basalt, "macos") => {
+            "Basalt is out of scope on macOS: Basalt publishes no macOS build"
+        }
+        (Provider::TrellisCpp, "macos") => {
+            "trellis.cpp is out of scope on macOS: trellis.cpp publishes no macOS build"
+        }
+        _ => return None,
     })
 }
 
@@ -195,7 +271,16 @@ impl RuntimeProfileProcessOwner {
         Self {
             store_lifetime,
             registry: Mutex::default(),
+            status_publisher: None,
         }
+    }
+
+    pub(crate) fn with_status_publisher(
+        mut self,
+        publisher: RuntimeProfileStatusPublisher,
+    ) -> Self {
+        self.status_publisher = Some(publisher);
+        self
     }
 
     pub(crate) fn ensure_inactive(&self, profile_id: &RuntimeProfileId) -> Result<()> {
@@ -247,11 +332,11 @@ impl RuntimeProfileProcessOwner {
         model_path: Option<PathBuf>,
         context_size: Option<u32>,
         guard: RuntimeProfileOperationGuard,
-        #[cfg(target_os = "linux")] observer: Option<super::router_observer::RouterObserverContext>,
+        observer: Option<super::router_observer::RouterObserverContext>,
     ) -> Result<OwnedRuntimeProfileLaunchReceipt> {
         #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
         {
-            let _ = (config, spec, model_path, context_size, guard);
+            let _ = (config, spec, model_path, context_size, guard, observer);
             Err(failure(
                 "Owned binary runtime profiles are unsupported on this platform",
             ))
@@ -263,10 +348,7 @@ impl RuntimeProfileProcessOwner {
             if let Some(reason) = platform_launch_refusal(spec.provider, std::env::consts::OS) {
                 return Err(failure(reason));
             }
-            #[cfg(target_os = "linux")]
             let router_models = RouterModelState::for_spec(&spec);
-            #[cfg(not(target_os = "linux"))]
-            let router_models = None;
             let session = {
                 let mut registry = self
                     .registry
@@ -298,6 +380,7 @@ impl RuntimeProfileProcessOwner {
                     .ok_or_else(|| failure("Runtime generation exhausted"))?;
                 let session = Arc::new(Session {
                     store_lifetime: self.store_lifetime.clone(),
+                    status_publisher: self.status_publisher.clone(),
                     observer_stop: tokio::sync::watch::channel(false).0,
                     observer_terminal: tokio::sync::watch::channel(None).0,
                     generation: registry.generation,
@@ -344,7 +427,6 @@ impl RuntimeProfileProcessOwner {
                 armed: true,
             };
             // No await between registration, worker retention and gate release.
-            #[cfg(target_os = "linux")]
             if let Some(observer) = observer {
                 let mut state = session
                     .state
@@ -469,6 +551,25 @@ impl RuntimeProfileProcessOwner {
             .transpose()
     }
 
+    /// The slots the profile's current process was launched with per model,
+    /// and the endpoint it listens on; `None` when Pumas runs no process for
+    /// the profile.
+    pub(crate) fn launched_slots(
+        &self,
+        id: &RuntimeProfileId,
+    ) -> Result<Option<(Option<u32>, RuntimeEndpointUrl)>> {
+        let registry = self
+            .registry
+            .lock()
+            .map_err(|_| failure("Runtime process registry poisoned"))?;
+        Ok(registry.sessions.get(id).map(|session| {
+            (
+                session.spec.parallel_requests,
+                session.spec.endpoint_url.clone(),
+            )
+        }))
+    }
+
     pub(crate) fn owns_current_listener(
         &self,
         id: &RuntimeProfileId,
@@ -510,7 +611,6 @@ impl RuntimeProfileProcessOwner {
         .ok_or_else(|| failure("Runtime endpoint listener is not owned by the admitted child"))?
     }
 
-    #[cfg(target_os = "linux")]
     pub(crate) fn router_observation_preset(
         &self,
         id: &RuntimeProfileId,
@@ -779,6 +879,8 @@ async fn drain_session(session: &Session) -> Result<bool> {
                     .map_err(|_| failure("Runtime process session poisoned"))?;
                 state.observer_error = Some(format!("Router observer failed: {error}"));
                 state.status.state = RuntimeLifecycleState::Failed;
+                drop(state);
+                session.publish_status();
             }
         }
         let terminal_observer = {
@@ -808,6 +910,8 @@ async fn drain_session(session: &Session) -> Result<bool> {
                     .map_err(|_| failure("Runtime process session poisoned"))?;
                 state.observer_error = Some(format!("Terminal observer failed: {error}"));
                 state.status.state = RuntimeLifecycleState::Failed;
+                drop(state);
+                session.publish_status();
             }
         }
         let worker = {
@@ -828,6 +932,7 @@ async fn drain_session(session: &Session) -> Result<bool> {
                 .state
                 .lock()
                 .map_err(|_| failure("Runtime process session poisoned"))?;
+            let failed = outcome.is_err();
             if let Err(error) = outcome {
                 state.terminal = Some(Err(format!("Runtime worker failed: {error}")));
                 state.status.state = RuntimeLifecycleState::Failed;
@@ -835,6 +940,10 @@ async fn drain_session(session: &Session) -> Result<bool> {
                 session.observer_terminal.send_replace(Some(false));
             }
             state.joined = true;
+            drop(state);
+            if failed {
+                session.publish_status();
+            }
         }
         let completion = {
             let mut state = session
@@ -989,7 +1098,6 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
     let execution = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
         use std::io::Write;
         use std::process::{Command, Stdio};
-        #[cfg(target_os = "linux")]
         if let Some(models) = &session.router_models {
             RouterModelState::capture(models)?;
         }
@@ -1083,9 +1191,11 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
                 context_size: session.context_size,
             }));
         }
+        session.publish_status();
         drop(guard);
+        #[cfg(not(target_os = "linux"))]
+        let listener = child.as_ref().expect("owned child").listener_custody();
         loop {
-            #[cfg(target_os = "linux")]
             if let Some(models) = &session.router_models {
                 RouterModelState::process_pending(models, |receipt| {
                     if session.stop.load(Ordering::Acquire)
@@ -1099,14 +1209,22 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
                             "Managed runtime receipt is no longer current and running",
                         ));
                     }
-                    if crate::platform::linux_group::observe_exit(pid)
+                    #[cfg(target_os = "linux")]
+                    let exited = crate::platform::linux_group::observe_exit(pid)
                         .map_err(|e| failure(e.to_string()))?
-                        .is_some()
-                        || !crate::platform::runtime_listener::owns_listener(
-                            pid,
-                            &session.spec.endpoint_url,
-                        )
-                        .map_err(|e| {
+                        .is_some();
+                    #[cfg(target_os = "linux")]
+                    let owned = crate::platform::runtime_listener::owns_listener(
+                        pid,
+                        &session.spec.endpoint_url,
+                    );
+                    // An unreaped leader holds its PID; a dead one owns no listener.
+                    #[cfg(not(target_os = "linux"))]
+                    let exited = !crate::platform::process::is_process_alive(pid);
+                    #[cfg(not(target_os = "linux"))]
+                    let owned = listener.owns_listener(&session.spec.endpoint_url);
+                    if exited
+                        || !owned.map_err(|e| {
                             failure(format!("Runtime listener attribution unavailable: {e}"))
                         })?
                     {
@@ -1140,7 +1258,6 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
         state.status.state = RuntimeLifecycleState::Stopping;
     }
     session.observer_stop.send_replace(true);
-    #[cfg(target_os = "linux")]
     if let Some(models) = &session.router_models {
         RouterModelState::reject_pending(models);
     }
@@ -1195,6 +1312,9 @@ fn run_worker(session: &Session, config: BinaryLaunchConfig, guard: RuntimeProfi
             None => Ok(spawned),
         });
     }
+    // The terminal state (Failed for an exit nobody requested, Stopped after a
+    // requested stop) is pushed here, not discovered when status is next read.
+    session.publish_status();
 }
 
 #[cfg(all(
@@ -1245,10 +1365,12 @@ mod tests {
                 port: RuntimePort::parse(39123).unwrap(),
                 extra_args: vec![],
                 env_vars: HashMap::new(),
+                parallel_requests: None,
                 runtime_dir: root.to_path_buf(),
                 pid_file: root.join("runtime.pid"),
                 log_file: root.join("runtime.log"),
                 health_check_url: endpoint,
+                device: Default::default(),
             };
             let config = BinaryLaunchConfig {
                 tag: "fixture".into(),
@@ -1868,6 +1990,7 @@ mod tests {
             owner: Arc::downgrade(&fixture.owner),
             library,
             serving: serving.clone(),
+            liveness: Default::default(),
         };
 
         let (mut config, mut spec, guard) = listener_launch(&fixture, vacant_address());
@@ -2052,6 +2175,7 @@ mod tests {
             serving: Arc::new(ServingService::with_provider_registry(
                 crate::providers::ProviderRegistry::builtin(),
             )),
+            liveness: Default::default(),
         };
         session.state.lock().unwrap().terminal_observer = Some(observer.spawn_terminal(
             id.clone(),
@@ -2498,7 +2622,9 @@ mod tests {
                 device_id: None,
                 gpu_layers: None,
                 tensor_split: None,
+                cpu_moe_layers: None,
                 context_size: Some(8192),
+                parallel_requests: None,
                 keep_loaded: true,
                 model_alias: Some("pending".into()),
             },

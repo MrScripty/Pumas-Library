@@ -26,8 +26,8 @@ React renderer
 
 Renderer windows use context isolation and sandboxing. Do not enable direct
 Node access or add a generic IPC/RPC escape hatch. The executable RPC method
-and request registry is `src/rpc-method-registry.ts`; `src/ipc-validation.ts`
-applies it before dispatch.
+contract (request and reply decoders) is `src/rpc-method-registry.ts`;
+`src/ipc-validation.ts` applies it before dispatch.
 
 The preload exposes the whole desktop bridge to any document it runs in, so
 `src/window-security.ts` keeps every renderer on the bundled application
@@ -94,32 +94,70 @@ It does not confer filesystem or recovery authority.
 Request projections describe the canonical desktop outbound spelling accepted
 by Electron's registry and Rust. They do not promise every standalone Rust
 deserialization alias; methods still dispatched through the `Legacy` command
-remain outside the generated contract.
+remain outside the generated contract. A request may nest a type that a reply
+also carries (a runtime profile, a model route): Rust reads a defaulted field
+as optional but always writes it, so the request-side definition is exported as
+`<Name>Input` when the two differ.
 
-Main decodes a request with its exported declaration even when preload already
-did, because a renderer can bypass preload: credential (`set_hf_token`),
-import (`import_model`, `import_batch`), deletion (`delete_model_with_cascade`,
-`get_links_for_model`), the Torch runtime requests, HF download details,
-catalog search, notes/settings mutations and conversion setup. Methods Rust
-decodes as empty are `empty-record` in the registry. `torch_configure` has no
-exported declaration (`TorchServerConfig` lives in `pumas-app-manager`, which
-the inference-disabled contract export does not build), so `ipc-validation.ts`
-mirrors its complete shape by hand. The remaining
-shape-only methods (54 of 178, listed by probing `validateApiCallPayload` with
-an unknown field) accept any object until their Rust request types are
-exported. The status-telemetry, network and library pull snapshots decode with
-the declarations their push notification already uses; the runtime-profiles
-snapshot (`RuntimeProfilesSnapshotResponse`), serving status
-(`ServingStatusResponse`) and HuggingFace search (`HfModelSearchOutcome`) decode
-with their exported Rust declarations too.
+`src/rpc-method-registry.ts` is the renderer's RPC contract: one entry per
+method a preload bridge method calls, each with the decoder for its request
+and for its reply. Main refuses any other method, and a bridge method with no
+renderer caller is deleted together with its entry (the backend keeps the RPC
+method for its other consumers). Preload decodes the request before IPC and the
+reply before the renderer sees it; a value that fails either is a
+`DesktopContractError`, never a fallback value. Main decodes the request again,
+because a renderer can bypass preload. Methods that take no parameters decode
+with `EmptyParams`. Saved S3 sources use the closed Electron decoders in
+`src/s3-sources-contract.ts`; every other decoder is generated from the Rust
+export.
 
-`pnpm --dir electron run generate:desktop-contract` rebuilds that exporter and
-writes the one checked-in copy of the generated contract to
-`packages/desktop-contract/generated/` (the `@pumas/desktop-contract`
-workspace package): decoders as JavaScript with TypeScript declarations, and
-the standalone validators they call. `check:desktop-contract` regenerates from
-current Rust source and rejects any stale or extra artifact; CI runs that
-command. Normal UI builds do not invoke Cargo or fetch generator dependencies.
+There is no undecoded path: every registered method has both decoders, and
+the request and reply types are the ones the Rust handler reads and writes
+(producer fixtures in `desktop_contract_fixtures()` are checked by
+`test:desktop-contract-conformance`). `tests/rpc-contract-coverage.test.mjs`
+calls every registered method once through the compiled preload and, for each
+one, proves a malformed reply is refused without a retry; a new bridge method
+fails that test until it has a coverage entry (SF-01 in the
+[standards follow-ups](../docs/plans/standards-follow-ups-2026-12/issues.md)).
+
+The generated contract is build output and is never committed.
+`scripts/generate-desktop-contract.mjs` runs that exporter
+(`cargo run --locked --profile contract-export -p pumas-rpc
+--no-default-features --features export-contract`) and writes the contract to
+the ignored `packages/desktop-contract/generated/` directory (the
+`@pumas/desktop-contract` workspace package): decoders as JavaScript with
+TypeScript declarations, and the standalone validators they call. The
+`contract-export` profile builds into `rust/target/contract-export/`, so the
+inference-free exporter never replaces the development backend in
+`rust/target/debug/`. Beside the files, `desktop-contract.inputs.json` records
+the identity of the inputs (`rust/`, `rust-toolchain.toml`,
+`electron/contracts/`, the generator and `pnpm-lock.yaml`: their Git object
+ids plus any uncommitted diff and untracked files) and the hash of each file.
+
+Generation runs on its own: `pnpm install` runs it once (the package's
+`prepare` script), and every frontend and Electron script that reads the
+contract (`dev`, `build`, `lint`, `validate`, `check:types`, the test
+scripts, `watch`) first runs `ensure:desktop-contract`. That step does nothing
+when the recorded inputs match the working tree and the directory holds
+exactly the recorded files; otherwise it exports again. Editing Rust therefore
+costs one export per change, not one per script. The first export in a
+checkout compiles the exporter, so a Rust toolchain is required for any UI
+build. Without a Git repository, or while an untracked nested repository sits
+inside the inputs (Git does not report its contents), the inputs cannot be
+identified and every
+script exports. `pnpm --dir electron run generate:desktop-contract` always
+exports again.
+
+In CI, `build-frontend` generates the contract once and uploads it as the
+`generated-desktop-contract` artifact for the packaging jobs, whose clean
+checkouts match the recorded inputs on every platform, so they never compile
+the exporter. Install-time generation is skipped when `CI` is set. Those jobs
+set `PUMAS_DESKTOP_CONTRACT_REQUIRE_CURRENT=1`, which makes `ensure` and
+`check:desktop-contract` fail rather than export when the files are not
+current. `check:desktop-contract` exports the contract and generates it twice,
+once through a relocated dependency workspace, and fails unless the output is
+identical and contains no host path; if the generated directory is current for
+the checkout, its bytes must also equal the fresh output.
 
 The frontend imports the package directly. Electron imports it through
 `src/desktop-contract.ts`; `scripts/bundle-preload.mjs` replaces that module's
@@ -150,8 +188,9 @@ never dropped silently. Its reason, naming the failed rule and location, goes
 to `onError`, and the renderer reloads from the RPC snapshot. Decoders never
 put a field's value in a rejection reason. Transport loss reaches the same
 `onError`: main forwards each stream's "ended"/"failed" outcome on
-`<stream>:error` (an `UpdateStreamError`), and a refused subscription is
-reported there too.
+`<stream>:error` (an `UpdateStreamError`), and a refused subscribe or
+unsubscribe is reported there too. Who owns a subscription is described under
+[Sidecar and Events](#sidecar-and-events).
 
 The backend's startup diagnostic is the exception to closed declarations. Rust
 writes one `PUMAS_STARTUP_FAILURE=` line holding a `StartupFailureFrame`
@@ -161,9 +200,10 @@ schema is open: readers ignore unknown fields and treat an unknown `reason` as
 `backend-unavailable`. The detail reaches the recovery screen as the startup
 state's `detail`.
 
-Export/check uses `cargo --offline --locked` and cannot update dependency
-resolution. Provision missing locked Rust dependencies explicitly first with
-`cargo fetch --locked --manifest-path rust/Cargo.toml` (as CI does).
+The export uses `cargo run --locked` and cannot update dependency resolution.
+It may download missing crates pinned by `rust/Cargo.lock`, which Cargo checks
+against the lockfile's checksums, so a fresh clone needs no separate fetch.
+CI runs `cargo fetch --locked --manifest-path rust/Cargo.toml` first anyway.
 
 `test:desktop-contract-conformance` uses a private temporary producer fixture
 through `scripts/with-desktop-contract-fixtures.mjs`. The frontend's dedicated
@@ -206,13 +246,25 @@ The renderer shows no backend-consuming content until it has decoded the
 committed launcher-root state. Main reveals the window only after the frame
 for that state has been painted (`src/window-presentation.ts`). Main inserts a
 marker stylesheet, removes it once the renderer commits, and calls `show()`
-only after it captures a frame without the marker. This costs about one second
-before the first reveal. The owner accepted that cost on 2026-09-05 instead of
+only after it captures a frame without the marker. A hidden window's repaint
+request can produce no subscription frame, so while it waits main repeats the
+request every 100 ms together with a copy of the page's current surface
+(`capturePage` with `stayHidden`); a copy counts only for the step it was
+requested in, so one taken before the marker was seen never stands in for the
+proof. Only one copy is pending at a time: on a slow renderer the repaint
+request keeps repeating while the copy finishes. A copy still pending after
+three retries is abandoned for a new one (the wait doubles each time), so a
+copy that never settles cannot stall the reveal; a late copy still counts
+for its own step. This costs about one second before the first reveal. The owner accepted that cost on 2026-09-05 instead of
 revealing a frame that might be stale or blank. If the renderer has not
 committed by the presentation deadline, main tells it the visibility timed out.
 If it still has not committed after a further grace period, main ends the
 application as a fatal startup failure rather than showing a window it cannot
-vouch for.
+vouch for. The presentation deadline is the backend's readiness deadline
+(`BACKEND_READINESS_TIMEOUT_MS`, 30 seconds, which also bounds the startup
+health check) plus 15 seconds, so a slow or hung backend ends startup with
+its own reason ("did not finish starting within 30 seconds") before the
+watchdog can replace it with the reasonless bridge-unavailable screen.
 
 ## Sidecar and Events
 
@@ -220,6 +272,45 @@ Electron owns process lifecycle and forwards backend event streams to the
 renderer. It must make startup, ready, timeout, exit, and shutdown outcomes
 distinct. Events coordinate or invalidate cached state; they do not transfer
 durable ownership into Electron.
+
+Update-stream subscriptions are owned per window (`src/stream-subscriptions.ts`).
+Each `onXUpdate` in preload sends `<stream>:subscribe`, and its returned
+function sends `<stream>:unsubscribe`; main counts both against the sending
+window's webContents. This holds for all five streams, the model library
+included. A backend stream runs only while some window holds a subscription to
+it. An unsubscribe that the window does not hold is refused with its reason,
+and preload passes that reason to the subscription's `onError`. When a
+window's webContents is destroyed or its renderer process is gone, only that
+window's subscriptions are released, so a reopened window starts from zero.
+
+Within a window the subscriptions belong to the page (document) that made
+them. Both messages carry a page identity that preload generates once per
+document (128 random bits as 32 lowercase hexadecimal characters); a request
+without one is refused with its reason. When a full-page navigation commits
+(Electron's `did-navigate`: main frame, cross-document, such as a reload from
+the development reload keys, a Vite full reload, `location.reload()` or a
+crash-recovery reload), the previous page is retired and its subscriptions are
+released. The new page starts from zero; if it subscribes to nothing, the
+streams stay stopped. Hash and history navigations within the document
+(`did-navigate-in-page`) keep the page and its counts. A subscribe or
+unsubscribe from a retired page is refused with its reason, so a late message
+from the old document cannot release the new page's subscriptions. On
+Electron 45, `did-navigate` reaches main before any message from the new
+document, even one sent while its preload is evaluated, and messages the old
+document sends while it unloads arrive before it; releasing on `did-navigate`
+therefore never drops the new page's first subscription. Should a page the
+window has not seen subscribe without an observed commit, it is still taken
+as the newer page and the previous page is retired first.
+
+Transport loss never releases a subscription. If a stream ends or fails while
+the backend runs, every subscribed window gets `<stream>:error`, and the
+forwarder keeps running while the bridge reconnects it (from its cursor where
+the stream has one). If the backend exits, main stops every forwarder, tells
+each subscribed window on `<stream>:error`, and keeps the counts. Once a
+backend is ready again, including after a crash restart, each stream that
+still has subscribers starts afresh. If the backend does not return, the
+streams stay stopped with their counts held. The renderer resynchronizes from
+its RPC snapshot on every such error.
 
 A ready backend is health-checked every 30 seconds. Three consecutive failed
 checks mark it hung: Electron sends SIGTERM (SIGKILL after the force-wait on
@@ -253,7 +344,48 @@ npm run -w electron dev
 ```
 
 The direct development command expects a built renderer and an available
-sidecar. For the supported end-to-end workflow, use:
+sidecar.
+
+### GUI acceptance runs
+
+`pnpm --dir electron test:gui-acceptance` drives the built desktop entry
+(`electron/dist` with a built renderer beside it) with Playwright for Electron
+against a real `pumas-rpc`. It needs `pnpm --dir electron build` first and
+three inputs, as absolute paths: `PUMAS_GUI_ACCEPTANCE_BACKEND` (the `pumas-rpc` to run),
+`PUMAS_GUI_ACCEPTANCE_RENDERER` (a built renderer directory) and
+`PUMAS_GUI_ACCEPTANCE_VARIANT` (`default` or `library-only`, its build mode);
+`PUMAS_GUI_ACCEPTANCE_EVIDENCE` optionally keeps each scenario's probe
+timeline, Electron log and screenshot. A missing input fails the run.
+
+```bash
+pnpm --dir electron build
+PUMAS_GUI_ACCEPTANCE_BACKEND="$PWD/rust/target/release/pumas-rpc" \
+PUMAS_GUI_ACCEPTANCE_RENDERER="$PWD/frontend/dist" PUMAS_GUI_ACCEPTANCE_VARIANT=default \
+  xvfb-run -a pnpm --dir electron test:gui-acceptance
+```
+
+Every launch gets its own Electron user data, home and XDG directories (on
+Windows, `APPDATA` and `LOCALAPPDATA`), its own library registry
+(`PUMAS_REGISTRY_DB_PATH`) and a scratch library, so the run never touches
+your library, settings, registry or a running Pumas window. On Windows the
+backend still finds its Hugging Face token file through the system's known
+folder, which ignores `APPDATA`, so a local run there reads (never writes) a
+token you saved in Pumas. On Linux, run it under `xvfb-run` (or another X
+display of its own); it refuses a Wayland session. Chromium's sandbox stays
+on, so Ubuntu 24.04 needs unprivileged user namespaces
+(`sysctl kernel.apparmor_restrict_unprivileged_userns=0`), as CI sets.
+
+`gui-acceptance/main-probe.cjs` is loaded into main with Node's `-r` (so the
+installed package, which refuses `-r`, is out of scope). It records the
+window lifecycle and reveal barrier, and stands in at the operating-system
+boundary: `shell.openExternal` records the URL instead of opening a browser,
+the directory chooser returns a scratch library, `app.relaunch` is recorded
+and a fatal dialog is logged instead of blocking. Two scenarios inject a
+fault there: a backend that never becomes ready, and main never answering the
+renderer's startup-state request (the only way to reach the presentation
+watchdog now that it waits out the backend deadline). CI runs the suite in
+the candidate desktop jobs on Linux, macOS and Windows, for both renderer
+build modes; see [Development](../docs/DEVELOPMENT.md). For the supported end-to-end workflow, use:
 
 ```bash
 ./launcher.sh --build

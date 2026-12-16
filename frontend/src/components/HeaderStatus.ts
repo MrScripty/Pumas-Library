@@ -31,10 +31,42 @@ export interface InstallationProgress {
   log_path?: string | null;
 }
 
+/** The runtime install the title bar describes. */
+export interface HeaderInstallSource {
+  appId: string | null;
+  installingTag: string | null;
+  installationProgress: InstallationProgress | null;
+}
+
+/**
+ * The open engine's own install while it has one, else the first install
+ * the backend lists, so an install stays visible from every view. With
+ * neither, the open engine's (possibly finished) progress is kept.
+ */
+export function selectHeaderInstall(
+  selected: HeaderInstallSource,
+  listed: readonly { appId: string; tag: string; progress: InstallationProgress | null }[]
+): HeaderInstallSource {
+  const selectedActive = Boolean(
+    selected.installingTag || (selected.installationProgress && !selected.installationProgress.completed_at)
+  );
+  const first = listed[0];
+  if (selectedActive || !first) {
+    return selected;
+  }
+  return { appId: first.appId, installingTag: first.tag, installationProgress: first.progress };
+}
+
 export interface HeaderStatusInfo {
   icon: LucideIcon;
   spinning: boolean;
+  /** The status itself; a change is announced. */
   text: string;
+  /**
+   * Figures that change while it lasts (a percentage, a speed). Shown beside
+   * the text and readable on demand, but not announced at every update.
+   */
+  detail?: string;
 }
 
 function pluralize(count: number, singular: string): string {
@@ -55,16 +87,18 @@ function getCombinedDownloadStatus({
   activeModelDownloadCount,
   installationProgress,
   runtimePending = false,
+  runtimeInstallCount = 0,
 }: {
   appId?: string | null;
   activeModelDownload?: ActiveModelDownload | null;
   activeModelDownloadCount: number;
   installationProgress?: InstallationProgress | null;
   runtimePending?: boolean;
+  runtimeInstallCount?: number;
 }): HeaderStatusInfo | null {
   const runtimeActive = runtimePending || Boolean(installationProgress && !installationProgress.completed_at);
   const modelCount = activeModelDownload ? Math.max(activeModelDownloadCount, 1) : 0;
-  const runtimeCount = runtimeActive ? 1 : 0;
+  const runtimeCount = runtimeActive ? Math.max(runtimeInstallCount, 1) : 0;
 
   if (!runtimeActive) {
     return null;
@@ -84,16 +118,17 @@ function getCombinedDownloadStatus({
   const downloadPresentation = getInstallationDownloadPresentation(appId, installationProgress);
   const runtimeDownloadExpected = installationProgress?.download_active === true ||
     installationProgress?.stage === 'download';
-  const speedInfo = totalSpeed > 0 ? ` @ ${formatSpeed(totalSpeed)}` : '';
   const hasDownloadActivity =
     Boolean(activeModelDownload?.status === 'downloading') ||
     installationProgress?.stage === 'download' ||
     runtimeDownloadExpected ||
     totalSpeed > 0 ||
     downloadPresentation?.kind === 'measuring';
-  const visibleSpeedInfo = totalSpeed > 0
-    ? speedInfo
-    : downloadPresentation ? ` · ${downloadPresentation.label.toLowerCase()}` : '';
+  // A measured speed is a figure beside the status, not announced; without
+  // one, the runtime download's own state (such as measuring) is the status.
+  const presentationInfo = totalSpeed > 0 || !downloadPresentation
+    ? ''
+    : ` · ${downloadPresentation.label.toLowerCase()}`;
   const activityVerb = hasDownloadActivity
     ? 'Downloading'
     : installationProgress?.stage === 'resolving' ? 'Preparing' : 'Installing';
@@ -101,56 +136,58 @@ function getCombinedDownloadStatus({
   return {
     icon: Download,
     spinning: installationProgress?.stage === 'resolving',
-    text: `${activityVerb} ${joinDownloadParts(parts)}${visibleSpeedInfo}`,
+    text: `${activityVerb} ${joinDownloadParts(parts)}${presentationInfo}`,
+    ...(totalSpeed > 0 ? { detail: formatSpeed(totalSpeed) } : {}),
   };
 }
 
+/** The name the Library row shows, else the repository's last segment. */
 function getActiveDownloadName(activeModelDownload: ActiveModelDownload): string {
-  return activeModelDownload.repoId?.split('/').pop() || activeModelDownload.repoId || 'model';
+  return activeModelDownload.modelName
+    || activeModelDownload.repoId?.split('/').pop()
+    || activeModelDownload.repoId
+    || 'model';
 }
 
-function getActiveDownloadSpeed(activeModelDownload: ActiveModelDownload): string {
-  if (activeModelDownload.speed && activeModelDownload.speed > 0) {
-    return ` at ${formatSpeed(activeModelDownload.speed)}`;
-  }
-  return '';
+/** "18.3 MB/s" once the backend has measured a speed above zero, else null. */
+function getActiveDownloadSpeed(activeModelDownload: ActiveModelDownload): string | null {
+  const speed = activeModelDownload.speed;
+  return typeof speed === 'number' && Number.isFinite(speed) && speed > 0 ? formatSpeed(speed) : null;
 }
 
-function getActiveDownloadBytes(activeModelDownload: ActiveModelDownload, speedInfo: string): string {
-  if (
-    speedInfo ||
-    activeModelDownload.downloadedBytes === null ||
-    activeModelDownload.totalBytes === null
-  ) {
-    return '';
+/**
+ * How far one download has come: its percentage when the total is known,
+ * else the bytes that have arrived (never an invented 0%).
+ */
+function getActiveDownloadAmount(activeModelDownload: ActiveModelDownload): string | null {
+  if (activeModelDownload.totalBytes !== null && activeModelDownload.totalBytes > 0) {
+    return `${Math.max(0, Math.min(100, Math.round(activeModelDownload.progress * 100)))}%`;
   }
-
-  return ` · ${formatBytes(activeModelDownload.downloadedBytes)} / ${formatBytes(activeModelDownload.totalBytes)}`;
+  return activeModelDownload.downloadedBytes !== null
+    ? `${formatBytes(Math.max(0, activeModelDownload.downloadedBytes))} downloaded`
+    : null;
 }
 
 function getActiveDownloadStatus(
   activeModelDownload: ActiveModelDownload,
   activeModelDownloadCount: number
 ): HeaderStatusInfo {
-  if (activeModelDownload.status === 'downloading' && activeModelDownloadCount > 0) {
-    const modelLabel = activeModelDownloadCount === 1 ? 'model' : 'models';
-    return {
-      icon: Download,
-      spinning: false,
-      text: `Downloading ${activeModelDownloadCount} ${modelLabel}${getActiveDownloadSpeed(activeModelDownload)}`,
-    };
-  }
-
-  const progress = Math.max(0, Math.min(100, Math.round(activeModelDownload.progress * 100)));
   const modelName = getActiveDownloadName(activeModelDownload);
 
   if (activeModelDownload.status === 'downloading') {
-    const speedInfo = getActiveDownloadSpeed(activeModelDownload);
-    const bytesInfo = getActiveDownloadBytes(activeModelDownload, speedInfo);
+    // One download names its model and says how far it has come; several
+    // are counted. The speed is the backend's, summed over every active
+    // download, and absent until the backend has measured one.
+    const several = activeModelDownloadCount > 1;
+    const detail = [
+      several ? null : getActiveDownloadAmount(activeModelDownload),
+      getActiveDownloadSpeed(activeModelDownload),
+    ].filter((part): part is string => part !== null).join(' · ');
     return {
       icon: Download,
       spinning: false,
-      text: `Downloading ${modelName}${speedInfo} · ${progress}%${bytesInfo}`,
+      text: `Downloading ${several ? `${activeModelDownloadCount} models` : modelName}`,
+      ...(detail ? { detail } : {}),
     };
   }
 
@@ -186,10 +223,13 @@ export function getHeaderStatusInfo({
   installingTag,
   modelLibraryLoaded,
   networkAvailable,
+  runtimeInstallCount = 0,
 }: {
   appId?: string | null;
   activeModelDownload?: ActiveModelDownload | null;
   activeModelDownloadCount: number;
+  /** How many runtime installs the backend lists; the text counts them all. */
+  runtimeInstallCount?: number;
   /** Why the download list could not be read; null when it was read. */
   activeModelDownloadError?: string | null;
   installationProgress?: InstallationProgress | null;
@@ -204,18 +244,25 @@ export function getHeaderStatusInfo({
     activeModelDownloadCount,
     installationProgress,
     runtimePending: activity.active,
+    runtimeInstallCount,
   });
   if (activity.active && activeModelDownload && activeModelDownload.status !== 'downloading') {
     const modelStatus = getActiveDownloadStatus(activeModelDownload, activeModelDownloadCount);
     const downloadPresentation = appId === 'torch'
       ? getInstallationDownloadPresentation(appId, installationProgress)
       : null;
-    const downloadStatus = downloadPresentation
+    // A measured rate changes every update: it is a detail, not announced.
+    const measured = downloadPresentation?.kind === 'measured';
+    const downloadStatus = downloadPresentation && !measured
       ? ` · Torch download: ${downloadPresentation.label}`
       : '';
+    const detail = [modelStatus.detail, measured ? `Torch download ${downloadPresentation.label}` : null]
+      .filter(Boolean)
+      .join(' · ');
     return {
       ...modelStatus,
       text: `${modelStatus.text}${downloadStatus} · ${appId === 'torch' ? 'Torch ' : ''}runtime: ${activity.phase}`,
+      ...(detail ? { detail } : {}),
     };
   }
   const runtimeDownloadActive = installationProgress?.download_active === true ||

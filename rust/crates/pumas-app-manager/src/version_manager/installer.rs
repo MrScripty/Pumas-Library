@@ -2,8 +2,10 @@
 //!
 //! Handles downloading, extracting, and setting up new versions.
 
+mod llama_cpp_cuda;
 #[cfg(test)]
 mod native_archive_tests;
+mod native_links;
 mod onnx_cuda;
 mod onnx_cuda_availability;
 #[cfg(test)]
@@ -11,6 +13,7 @@ mod onnx_cuda_tests;
 mod onnx_runtime_wheels;
 mod python_index;
 mod sd_cpp;
+mod strata;
 mod torch;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod torch_tests;
@@ -25,6 +28,10 @@ pub(crate) use torch::TorchPublicationPause;
 pub(crate) use torch::TorchVersionsLock;
 pub(crate) use torch_wheels::TORCH_WHEEL_CONSUMER;
 
+/// Acquisition consumer scope that owns the CUDA library wheels a repair adds
+/// to an installed llama.cpp CUDA build.
+pub(crate) const LLAMA_CPP_CUDA_REPAIR_CONSUMER: &str = "runtime.llama.cpp.cuda-libraries";
+
 use crate::version_manager::progress::{InstallationProgressTracker, ProgressUpdate};
 use chrono::Utc;
 use futures::future::{BoxFuture, Shared};
@@ -38,6 +45,7 @@ use pumas_library::config::{AppId, InstallationConfig, PathsConfig};
 use pumas_library::metadata::{InstalledVersionMetadata, MetadataManager};
 use pumas_library::models::{InstallationProgress, InstallationStage};
 use pumas_library::network::{GitHubAsset, GitHubClient, GitHubRelease, RetryConfig};
+use pumas_library::sha256::{self, Sha256Digest};
 use pumas_library::{PumasError, Result};
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -161,12 +169,12 @@ struct NativeAttemptIdentity {
 }
 
 fn native_attempt_path(versions: &Path, tag: &str) -> PathBuf {
-    let digest = format!("{:x}", Sha256::digest(tag.as_bytes()));
+    let digest = Sha256Digest::of(tag.as_bytes()).to_string();
     versions.join(format!(".llama-attempt-{}.json", &digest[..24]))
 }
 
 fn native_workspace_path(versions: &Path, tag: &str, attempt: &str) -> PathBuf {
-    let digest = format!("{:x}", Sha256::digest(tag.as_bytes()));
+    let digest = Sha256Digest::of(tag.as_bytes()).to_string();
     versions.join(format!(".llama-install-{}-{attempt}", &digest[..24]))
 }
 
@@ -192,7 +200,7 @@ const NATIVE_CARRY_PREFIX: &str = ".native-carry-";
 
 /// Where finished downloads of a superseded attempt wait for the next one.
 fn native_carry_path(versions: &Path, tag: &str) -> PathBuf {
-    let digest = format!("{:x}", Sha256::digest(tag.as_bytes()));
+    let digest = Sha256Digest::of(tag.as_bytes()).to_string();
     versions.join(format!("{NATIVE_CARRY_PREFIX}{}", &digest[..24]))
 }
 
@@ -325,6 +333,65 @@ struct LiveNativeAttempt {
     finished: Vec<String>,
 }
 
+/// What an install does with the CUDA selection kept by its unfinished
+/// attempt.
+enum KeptCudaSelection {
+    /// Nothing usable was kept: resolve against the indexes as they are now.
+    Absent,
+    /// Resume the kept selection.
+    Resume(Box<onnx_cuda::CudaWheelSelection>),
+    /// A wheel the kept selection still needs is gone: resolve again without it.
+    Replace(onnx_cuda::VanishedWheel),
+}
+
+/// The repair of an installed llama.cpp CUDA build that lacks its CUDA
+/// libraries: where they go and which NVIDIA wheels provide them.
+pub(crate) struct LlamaCppCudaRepair {
+    version_dir: PathBuf,
+    binary_dir: PathBuf,
+    platform: python_index::WheelPlatform,
+    selection: onnx_cuda::CudaWheelSelection,
+}
+
+impl LlamaCppCudaRepair {
+    /// Bytes the repair downloads, as the package index lists them.
+    pub(crate) fn download_bytes(&self) -> u64 {
+        self.selection
+            .wheels
+            .iter()
+            .filter_map(|wheel| wheel.size)
+            .sum()
+    }
+
+    /// Each wheel the repair downloads: project, version, file and size.
+    pub(crate) fn packages(&self) -> Vec<CudaRepairPackage> {
+        self.selection
+            .wheels
+            .iter()
+            .map(|wheel| CudaRepairPackage {
+                project: wheel.project.clone(),
+                version: wheel.version.clone(),
+                file: wheel.filename.clone(),
+                size: wheel.size,
+            })
+            .collect()
+    }
+
+    /// The CUDA major version of the libraries.
+    pub(crate) fn cuda_major(&self) -> u32 {
+        self.selection.cuda_major
+    }
+}
+
+/// One NVIDIA wheel a CUDA repair downloads.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct CudaRepairPackage {
+    pub project: String,
+    pub version: String,
+    pub file: String,
+    pub size: Option<u64>,
+}
+
 const NATIVE_CLEANUP_STATUS_PREFIX: &str = "Installed output verified; ";
 
 pub(crate) fn has_native_cleanup_pending(progress: &InstallationProgress) -> bool {
@@ -348,6 +415,15 @@ pub(crate) enum NativeCleanupReport {
     DiagnosticPending {
         reason: String,
     },
+    /// Nothing is staged under the current root, but the root no longer
+    /// matches the identity the custody recorded. A legacy custody record
+    /// names its root by a device number, which a reboot can give to another
+    /// volume, so this happens without any change on disk. Nothing here can
+    /// be reclaimed and no retry changes the identities, so the outcome
+    /// settles with its reason instead of staying pending.
+    AbsentUnbound {
+        reason: String,
+    },
 }
 
 impl NativeCleanupReport {
@@ -357,12 +433,21 @@ impl NativeCleanupReport {
         }
     }
 
+    /// Gate for callers that go on to reuse, replace or remove what the
+    /// custody names. An unbound root is not proof of ownership, so it stays
+    /// a refusal here; only startup recovery settles it.
     pub(crate) fn into_result(self) -> Result<()> {
         match self {
             Self::Removed | Self::Absent => Ok(()),
             Self::Retained { reason } | Self::DiagnosticPending { reason } => {
                 Err(PumasError::InstallationFailed { message: reason })
             }
+            Self::AbsentUnbound { reason } => Err(PumasError::InstallationFailed {
+                message: format!(
+                    "Refusing to reuse or remove a native install whose recorded root \
+                     cannot be proven to be this one: {reason}"
+                ),
+            }),
         }
     }
 
@@ -377,6 +462,29 @@ impl NativeCleanupReport {
     }
 }
 
+/// The outcome of a cleanup whose recorded root identity no longer matches.
+/// Staging that is present stays retained for reconciliation: it is never
+/// removed under a root that cannot be proven to be the recorded one. Absent
+/// staging leaves nothing to reclaim here, whatever changed the identity, so
+/// the outcome settles with its reason. Staging left under a root that really
+/// moved is out of reach from here either way, and retrying cannot reach it.
+fn native_root_changed_report(staging: &Path, cause: &str) -> NativeCleanupReport {
+    match path_exists_sync(staging) {
+        Ok(false) => NativeCleanupReport::AbsentUnbound {
+            reason: format!(
+                "{cause}; no staging exists under the current root, so nothing here is left \
+                 to clean (the recorded root may have moved, or a legacy identity recorded \
+                 by device number may name another volume after a reboot)"
+            ),
+        },
+        Ok(true) => NativeCleanupReport::retained(format!(
+            "{cause}; staging at {} is kept for reconciliation",
+            staging.display()
+        )),
+        Err(error) => NativeCleanupReport::retained(format!("{cause}; {error}")),
+    }
+}
+
 fn cleanup_native_workspace_if_present(
     versions: &Path,
     identity: &NativeAttemptIdentity,
@@ -387,8 +495,9 @@ fn cleanup_native_workspace_if_present(
         match binding.matches_root(versions) {
             Ok(true) => {}
             Ok(false) => {
-                return NativeCleanupReport::retained(
-                    "Native staging root binding changed; reconciliation required",
+                return native_root_changed_report(
+                    &directory,
+                    "Native staging root binding changed",
                 )
             }
             Err(error) => return NativeCleanupReport::retained(error),
@@ -507,10 +616,7 @@ fn path_exists_sync(path: &Path) -> Result<bool> {
 }
 
 fn hash_metadata(metadata: &InstalledVersionMetadata) -> Result<String> {
-    Ok(format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(metadata)?)
-    ))
+    Ok(Sha256Digest::of(serde_json::to_vec(metadata)?).to_string())
 }
 
 fn metadata_matches(left: &InstalledVersionMetadata, right: &InstalledVersionMetadata) -> bool {
@@ -525,10 +631,7 @@ fn hash_regular_file(path: &Path) -> Result<String> {
             message: format!("Native receipt requires a regular file: {}", path.display()),
         });
     }
-    let mut file = File::open(path).map_err(|error| PumasError::io_with_path(error, path))?;
-    let mut digest = Sha256::new();
-    std::io::copy(&mut file, &mut digest).map_err(|error| PumasError::io_with_path(error, path))?;
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(sha256::digest_file(path)?.to_string())
 }
 
 fn hash_native_tree(root: &Path) -> Result<String> {
@@ -589,7 +692,7 @@ fn hash_native_tree(root: &Path) -> Result<String> {
             });
         }
     }
-    Ok(format!("{:x}", digest.finalize()))
+    Ok(Sha256Digest::from_bytes(digest.finalize().into()).to_string())
 }
 
 /// The runtimes installed from publisher-verified native release archives.
@@ -604,6 +707,7 @@ pub(crate) enum NativeRuntime {
     Basalt,
     TrellisCpp,
     SdCpp,
+    Strata,
 }
 
 impl NativeRuntime {
@@ -614,6 +718,7 @@ impl NativeRuntime {
             AppId::Basalt if pumas_library::basalt_distribution::available() => Ok(Self::Basalt),
             AppId::TrellisCpp => Ok(Self::TrellisCpp),
             AppId::SdCpp => Ok(Self::SdCpp),
+            AppId::Strata => Ok(Self::Strata),
             other => Err(PumasError::Config {
                 message: format!("{other} is not installed from a native release archive"),
             }),
@@ -627,6 +732,7 @@ impl NativeRuntime {
             Self::Basalt => "Basalt",
             Self::TrellisCpp => "trellis.cpp",
             Self::SdCpp => "stable-diffusion.cpp",
+            Self::Strata => "Strata",
         }
     }
 
@@ -639,6 +745,7 @@ impl NativeRuntime {
             Self::Basalt => "runtime.basalt",
             Self::TrellisCpp => "runtime.trellis-cpp",
             Self::SdCpp => "runtime.sd-cpp",
+            Self::Strata => "runtime.strata",
         }
     }
 
@@ -649,6 +756,7 @@ impl NativeRuntime {
             Self::Basalt => "basalt",
             Self::TrellisCpp => "trellis-cpp",
             Self::SdCpp => "sd-cpp",
+            Self::Strata => "strata",
         }
     }
 
@@ -663,6 +771,7 @@ impl NativeRuntime {
             Self::Basalt => pumas_library::basalt_distribution::ENTRY,
             Self::TrellisCpp => pumas_library::trellis_cpp_distribution::entry_relative_path(),
             Self::SdCpp => pumas_library::sd_cpp_distribution::entry_relative_path(),
+            Self::Strata => pumas_library::strata_distribution::LAUNCHER,
         }
     }
 }
@@ -1182,10 +1291,9 @@ impl ExpectedArchive {
                 message: format!("Archive is not a regular file: {}", path.display()),
             });
         }
-        let mut digest = Sha256::new();
-        let size = std::io::copy(file, &mut digest)
-            .map_err(|error| PumasError::io_with_path(error, path))?;
-        self.verify(&format!("{:x}", digest.finalize()), size)?;
+        let (size, digest) =
+            sha256::digest_reader(file).map_err(|error| PumasError::io_with_path(error, path))?;
+        self.verify(&digest.to_string(), size)?;
         file.seek(SeekFrom::Start(0))
             .map_err(|error| PumasError::io_with_path(error, path))?;
         Ok(())
@@ -1631,6 +1739,9 @@ pub struct VersionInstaller {
     shutdown_flag: Arc<AtomicBool>,
     github_client: Option<Arc<GitHubClient>>,
     acquisition_consumer: Option<Arc<AcquisitionConsumer>>,
+    /// The acquisition scope that downloads the CUDA libraries a repair adds
+    /// to an installed llama.cpp CUDA build.
+    cuda_repair_consumer: Option<Arc<AcquisitionConsumer>>,
     /// Where the CUDA libraries of ONNX Runtime CUDA builds are resolved
     /// from, and what the version listing knows about which builds install.
     cuda: Arc<CudaAvailability>,
@@ -1707,6 +1818,7 @@ impl VersionInstaller {
             shutdown_flag: Arc::new(AtomicBool::new(false)),
             github_client: None,
             acquisition_consumer: None,
+            cuda_repair_consumer: None,
             cuda: Arc::new(CudaAvailability::new(CudaWheelSources::official())),
             torch_control: Arc::new(TorchInstallControl::new()),
             torch_cleanup: Arc::new(TorchCleanupTasks::default()),
@@ -1814,6 +1926,14 @@ impl VersionInstaller {
         consumer: Option<Arc<AcquisitionConsumer>>,
     ) -> Self {
         self.acquisition_consumer = consumer;
+        self
+    }
+
+    pub(crate) fn with_cuda_repair_consumer(
+        mut self,
+        consumer: Option<Arc<AcquisitionConsumer>>,
+    ) -> Self {
+        self.cuda_repair_consumer = consumer;
         self
     }
 
@@ -1956,9 +2076,19 @@ impl VersionInstaller {
                         &versions_for_cleanup,
                         relative_workspace,
                     )?;
-                    if actual_workspace != expected_workspace {
+                    if actual_workspace.relative_target != expected_workspace.relative_target {
+                        // The record names other staging than this attempt's:
+                        // nothing here can say whether it remains.
                         return Ok(NativeCleanupReport::retained(
-                            "Native staging cleanup pending: workspace root changed",
+                            "Native staging cleanup pending: workspace target changed",
+                        ));
+                    }
+                    if actual_workspace.root_identity != expected_workspace.root_identity {
+                        // Same target, so the recorded staging is `workspace`
+                        // under the current root: probe that path.
+                        return Ok(native_root_changed_report(
+                            &workspace,
+                            "Native staging workspace root changed",
                         ));
                     }
                     Ok(cleanup_native_workspace_if_present(
@@ -2071,6 +2201,11 @@ impl VersionInstaller {
                     .await;
             }
         } else {
+            if let NativeCleanupReport::AbsentUnbound { reason } = report {
+                // Settled: the installed output is verified and nothing is
+                // staged here. Not an installation, so not progress.
+                warn!("{:?} {tag}: {reason}", self.app_id);
+            }
             let mut tracker = self.progress_tracker.write().await;
             if tracker.get_current_state().as_ref().is_some_and(|state| {
                 state.tag.as_deref() == Some(tag) && has_native_cleanup_pending(state)
@@ -2176,7 +2311,8 @@ impl VersionInstaller {
             | AppId::OnnxRuntime
             | AppId::Basalt
             | AppId::TrellisCpp
-            | AppId::SdCpp => self.install_native_archive(tag, release, progress_tx).await,
+            | AppId::SdCpp
+            | AppId::Strata => self.install_native_archive(tag, release, progress_tx).await,
             AppId::Torch => {
                 self.install_torch_runtime(tag, release, progress_tx, torch_selection)
                     .await
@@ -2352,6 +2488,11 @@ impl VersionInstaller {
             // `sd_cpp_download`.
             NativeRuntime::SdCpp => Err(PumasError::InstallationFailed {
                 message: "stable-diffusion.cpp builds are selected as a download set".into(),
+            }),
+            // Strata's packages are chosen from the release's update feed.
+            NativeRuntime::Strata => Err(PumasError::InstallationFailed {
+                message: "Strata's packages are chosen from its update feed, not one release asset"
+                    .into(),
             }),
         }
     }
@@ -2577,7 +2718,6 @@ impl VersionInstaller {
         live: Option<&LiveNativeAttempt>,
         from_wheel: bool,
     ) -> Result<Option<(onnx_cuda::CudaWheelSelection, Option<String>)>> {
-        use pumas_library::acquisition::AcquisitionPhase;
         use pumas_library::onnx_runtime_distribution as distribution;
         if runtime != NativeRuntime::OnnxRuntime {
             return Ok(None);
@@ -2601,8 +2741,408 @@ impl VersionInstaller {
             distribution::release_version(tag).ok_or_else(|| PumasError::InstallationFailed {
                 message: format!("ONNX Runtime release {tag} does not have a semantic version"),
             })?;
-        let mut replaced = None;
-        let mut excluded = std::collections::BTreeSet::new();
+        let (excluded, replaced) = match self
+            .kept_cuda_selection(tag, live, platform, cuda_major, from_wheel)
+            .await?
+        {
+            KeptCudaSelection::Resume(selection) => return Ok(Some((*selection, None))),
+            KeptCudaSelection::Replace(vanished) => (
+                std::collections::BTreeSet::from([vanished.filename]),
+                Some(vanished.reason),
+            ),
+            KeptCudaSelection::Absent => (std::collections::BTreeSet::new(), None),
+        };
+        // What an install finds also answers the version listing. A refusal
+        // names the listed builds that install instead. Resolution only reads
+        // package indexes, so a cancel or shutdown abandons it at once instead
+        // of waiting for slow requests.
+        let resolution = async {
+            match onnx_cuda::resolve_excluding(
+                self.cuda.sources(),
+                tag,
+                &release,
+                cuda_major,
+                platform,
+                &excluded,
+            )
+            .await
+            {
+                Ok(selection) => {
+                    self.cuda
+                        .record(tag, onnx_cuda_availability::CudaBuildOutcome::Installs);
+                    Ok(selection)
+                }
+                Err(error) => match onnx_cuda_availability::refusal_reason(&error) {
+                    None => Err(error),
+                    Some(reason) => {
+                        self.cuda.record(
+                            tag,
+                            onnx_cuda_availability::CudaBuildOutcome::Unavailable(reason.clone()),
+                        );
+                        Err(PumasError::InstallationFailed {
+                            message: self.cuda.explain(tag, &reason).await,
+                        })
+                    }
+                },
+            }
+        };
+        let selection = tokio::select! {
+            selection = resolution => selection?,
+            _ = super::wait_for_install_cancel(self.cancel_flag.clone()) => {
+                return Err(Self::cancellation_error());
+            }
+            _ = super::wait_for_install_cancel(self.shutdown_flag.clone()) => {
+                return Err(Self::cancellation_error());
+            }
+        };
+        info!(
+            "Selected the CUDA {cuda_major} libraries for {tag}: {}",
+            onnx_cuda::describe(&selection)
+        );
+        Ok(Some((selection, replaced)))
+    }
+
+    /// The NVIDIA CUDA library wheels a Linux llama.cpp CUDA build installs
+    /// with it (`asset_name` is its build archive), or `None` for every other
+    /// build, with the reason when a kept selection had to be replaced. A
+    /// retried install keeps the selection it started with, as for ONNX
+    /// Runtime. Windows CUDA builds take upstream's CUDA runtime archive
+    /// instead (see [`llama_cpp_cuda`]).
+    async fn llama_cpp_cuda_selection(
+        &self,
+        tag: &str,
+        asset_name: &str,
+        live: Option<&LiveNativeAttempt>,
+    ) -> Result<Option<(onnx_cuda::CudaWheelSelection, Option<String>)>> {
+        let Some(toolkit) = pumas_library::llama_cpp_distribution::cuda_toolkit(asset_name) else {
+            return Ok(None);
+        };
+        if !cfg!(target_os = "linux") {
+            return Ok(None);
+        }
+        let platform = python_index::WheelPlatform::cuda_host().ok_or_else(|| {
+            PumasError::InstallationFailed {
+                message: format!(
+                    "llama.cpp {tag} is a CUDA {toolkit} build. Pumas installs a CUDA build \
+                     with NVIDIA's CUDA libraries, whose wheels it takes for Linux x64 and \
+                     Windows x64 only, not {}-{}, and never loads the host's CUDA toolkit; \
+                     install the Vulkan or CPU build instead",
+                    std::env::consts::OS,
+                    std::env::consts::ARCH
+                ),
+            }
+        })?;
+        let (excluded, replaced) = match self
+            .kept_cuda_selection(tag, live, platform, toolkit.major, false)
+            .await?
+        {
+            KeptCudaSelection::Resume(selection) => return Ok(Some((*selection, None))),
+            KeptCudaSelection::Replace(vanished) => (
+                std::collections::BTreeSet::from([vanished.filename]),
+                Some(vanished.reason),
+            ),
+            KeptCudaSelection::Absent => (std::collections::BTreeSet::new(), None),
+        };
+        // Resolution only reads package indexes, so a cancel or shutdown
+        // abandons it at once instead of waiting for slow requests.
+        let selection = tokio::select! {
+            selection = llama_cpp_cuda::resolve(
+                self.cuda.sources(),
+                tag,
+                asset_name,
+                toolkit,
+                platform,
+                &excluded,
+            ) => selection?,
+            _ = super::wait_for_install_cancel(self.cancel_flag.clone()) => {
+                return Err(Self::cancellation_error());
+            }
+            _ = super::wait_for_install_cancel(self.shutdown_flag.clone()) => {
+                return Err(Self::cancellation_error());
+            }
+        };
+        info!(
+            "Selected the CUDA {} libraries for {tag}: {}",
+            toolkit.major,
+            onnx_cuda::describe(&selection)
+        );
+        Ok(Some((selection, replaced)))
+    }
+
+    /// The CUDA runtime archive upstream publishes beside the Windows llama.cpp
+    /// CUDA build `asset_name` of `release`, verified like the build itself:
+    /// its manifest and download URL. `None` for every other build.
+    async fn llama_cpp_windows_cuda_runtime(
+        &self,
+        tag: &str,
+        release: &GitHubRelease,
+        asset_name: &str,
+    ) -> Result<Option<(pumas_library::acquisition::ArtifactManifest, String)>> {
+        let Some(cudart) =
+            pumas_library::llama_cpp_distribution::windows_cudart_asset_name(asset_name)
+        else {
+            return Ok(None);
+        };
+        let github = self
+            .github_client
+            .as_ref()
+            .ok_or_else(|| PumasError::Config {
+                message: "llama.cpp requires the configured shared GitHub asset resolver".into(),
+            })?;
+        let publisher_tag = release.asset_release();
+        let selection = github
+            .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &cudart)
+            .await
+            .map_err(|error| PumasError::InstallationFailed {
+                message: format!(
+                    "llama.cpp {tag} is a CUDA build whose CUDA runtime DLLs upstream publishes \
+                     as {cudart}, which could not be verified: {error}. Pumas does not load the \
+                     host's CUDA toolkit"
+                ),
+            })?;
+        Ok(Some((
+            selection.manifest().clone(),
+            selection.download_url().to_owned(),
+        )))
+    }
+
+    /// What repairing the installed llama.cpp version `tag` would download:
+    /// the NVIDIA CUDA library wheels an installed Linux CUDA build lacks
+    /// because an earlier Pumas installed it without them. `None` when the
+    /// version needs no repair: it is not a CUDA build, or its libraries are
+    /// installed. Resolving reads the package index; nothing is downloaded.
+    ///
+    /// The CUDA major version comes from the `libcudart.so.N` the installed
+    /// backend links; the newest release of it is selected, as for a fresh
+    /// install.
+    pub(crate) async fn llama_cpp_cuda_repair_plan(
+        &self,
+        tag: &str,
+    ) -> Result<Option<LlamaCppCudaRepair>> {
+        if self.app_id != AppId::LlamaCpp || !cfg!(target_os = "linux") {
+            return Ok(None);
+        }
+        Self::validate_native_tag(tag)?;
+        let version_dir = self.versions_dir().join(tag);
+        let lookup_dir = version_dir.clone();
+        let lookup_tag = tag.to_owned();
+        let inspected = tokio::task::spawn_blocking(move || -> Result<Option<(PathBuf, u32)>> {
+            if !path_exists_sync(&lookup_dir)? {
+                return Err(PumasError::VersionNotFound { tag: lookup_tag });
+            }
+            if pumas_library::cuda_libraries::installed_cuda_library_dir(&lookup_dir).is_some() {
+                return Ok(None);
+            }
+            let Ok(binary_dir) = llama_cpp_cuda::backend_dir(&lookup_dir) else {
+                return Ok(None);
+            };
+            let major = llama_cpp_cuda::linked_cuda_major(&binary_dir)?.ok_or_else(|| {
+                PumasError::InstallationFailed {
+                    message: format!(
+                        "llama.cpp {lookup_tag} has a CUDA backend that links no CUDA runtime \
+                         (libcudart.so); Pumas cannot tell which CUDA libraries it needs. Remove \
+                         this version and install it again"
+                    ),
+                }
+            })?;
+            Ok(Some((binary_dir, major)))
+        })
+        .await
+        .map_err(|error| PumasError::Other(format!("CUDA repair inspection failed: {error}")))??;
+        let Some((binary_dir, major)) = inspected else {
+            return Ok(None);
+        };
+        let platform = python_index::WheelPlatform::cuda_host().ok_or_else(|| {
+            PumasError::InstallationFailed {
+                message: format!(
+                    "NVIDIA publishes the CUDA library wheels Pumas installs for Linux x64 \
+                     only, not {}",
+                    std::env::consts::ARCH
+                ),
+            }
+        })?;
+        let backend = binary_dir
+            .strip_prefix(&version_dir)
+            .unwrap_or(&binary_dir)
+            .join(pumas_library::llama_cpp_distribution::cuda_backend_library());
+        self.cuda.refresh();
+        let selection = llama_cpp_cuda::resolve(
+            self.cuda.sources(),
+            tag,
+            &backend.to_string_lossy(),
+            pumas_library::llama_cpp_distribution::CudaToolkit { major, minor: 0 },
+            platform,
+            &std::collections::BTreeSet::new(),
+        )
+        .await?;
+        Ok(Some(LlamaCppCudaRepair {
+            version_dir,
+            binary_dir,
+            platform,
+            selection,
+        }))
+    }
+
+    /// Download the CUDA libraries an installed llama.cpp CUDA build lacks and
+    /// add them to the version (see [`Self::llama_cpp_cuda_repair_plan`]).
+    /// The wheels are downloaded resumably and verified against their index
+    /// SHA-256 with the shared acquisition, and installed with the same
+    /// extraction, record and linked-library check as a fresh install. A
+    /// cancelled or failed repair leaves the version as it was; verified
+    /// wheels are kept so a retry does not download them again.
+    pub(crate) async fn repair_llama_cpp_cuda_libraries(&self, tag: &str) -> Result<()> {
+        let _attempt =
+            self.torch_attempt_lock
+                .try_lock()
+                .map_err(|_| PumasError::InstallationFailed {
+                    message: "A llama.cpp installation or repair is already active".into(),
+                })?;
+        let consumer = self
+            .cuda_repair_consumer
+            .clone()
+            .ok_or_else(|| PumasError::Config {
+                message: "llama.cpp CUDA repair requires the shared acquisition service".into(),
+            })?;
+        let repair = self.llama_cpp_cuda_repair_plan(tag).await?.ok_or_else(|| {
+            PumasError::InvalidParams {
+                message: format!(
+                    "llama.cpp {tag} needs no repair: it is not a Linux CUDA build, or its CUDA \
+                     libraries are installed"
+                ),
+            }
+        })?;
+        let log_dir = self.logs_dir();
+        let log_path = log_dir.join(format!(
+            "repair-llama-cpp-{}-{}.log",
+            self.slugify_tag(tag),
+            Utc::now().format("%Y%m%d-%H%M%S")
+        ));
+        // Beside the Torch wheel cache, outside the versions directory, whose
+        // entries are versions.
+        let wheel_root = self
+            .launcher_root
+            .join("launcher-data")
+            .join("cache")
+            .join("llama-cpp-cuda-wheels");
+        let prepared_root = wheel_root.clone();
+        tokio::task::spawn_blocking(move || {
+            std::fs::create_dir_all(&log_dir)
+                .map_err(|error| PumasError::io_with_path(error, &log_dir))?;
+            std::fs::create_dir_all(&prepared_root)
+                .map_err(|error| PumasError::io_with_path(error, &prepared_root))
+        })
+        .await
+        .map_err(|error| PumasError::Other(format!("CUDA repair setup failed: {error}")))??;
+        {
+            let mut tracker = self.progress_tracker.write().await;
+            tracker.start_installation(
+                tag,
+                Some(repair.download_bytes()),
+                None,
+                Some(log_path.to_string_lossy().as_ref()),
+            );
+        }
+        let client = torch_wheels::wheel_http_client(torch_wheels::WHEEL_TRANSFER_STALL_TIMEOUT)
+            .map_err(|error| PumasError::Network {
+                message: "Failed to create the CUDA library download client".into(),
+                cause: Some(error.to_string()),
+            })?;
+        let acquisition = torch_wheels::TorchWheelAcquisition {
+            consumer,
+            root: wheel_root,
+            // The version manager's install lock, held for the whole repair,
+            // serializes every writer of the wheel root.
+            lease: Arc::new(()),
+            cancel_flag: self.cancel_flag.clone(),
+            shutdown_flag: self.shutdown_flag.clone(),
+            progress: self.progress_tracker.clone(),
+            log_path,
+            client,
+            retry: AcquisitionRetryPolicy {
+                attempts: Some(InstallationConfig::DOWNLOAD_RETRY_ATTEMPTS),
+                elapsed: std::time::Duration::ZERO,
+                backoff: RetryConfig::new()
+                    .with_max_attempts(InstallationConfig::DOWNLOAD_RETRY_ATTEMPTS)
+                    .with_base_delay(std::time::Duration::from_secs(2)),
+            },
+        };
+        let wheels = repair
+            .selection
+            .wheels
+            .iter()
+            .map(|wheel| {
+                torch_wheels::LockedWheel::new(&wheel.project, &wheel.url, &wheel.sha256)
+                    .map_err(|reason| PumasError::InstallationFailed { message: reason })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let held = acquisition
+            .hold(
+                &format!("llama.cpp-cuda-repair:{tag}"),
+                wheels.clone(),
+                true,
+            )
+            .await?
+            .map_err(|reason| PumasError::InstallationFailed {
+                message: format!(
+                    "The CUDA libraries of llama.cpp {tag} cannot be downloaded: {reason}"
+                ),
+            })?;
+        let files: Vec<PathBuf> = wheels.iter().map(|wheel| held.file(wheel)).collect();
+        let LlamaCppCudaRepair {
+            version_dir,
+            binary_dir,
+            platform,
+            selection,
+        } = repair;
+        let installed = tokio::task::spawn_blocking(move || {
+            let opened = files
+                .iter()
+                .map(|path| File::open(path).map_err(|error| PumasError::io_with_path(error, path)))
+                .collect::<Result<Vec<_>>>()?;
+            llama_cpp_cuda::install_repaired_libraries(
+                opened,
+                &selection,
+                &version_dir,
+                &binary_dir,
+                platform,
+            )
+        })
+        .await
+        .map_err(|error| PumasError::Other(format!("CUDA repair installation failed: {error}")))
+        .and_then(|result| result);
+        let outcome = if installed.is_ok() {
+            torch_wheels::WheelUse::Consumed
+        } else {
+            torch_wheels::WheelUse::Retain
+        };
+        let finished = held.finish(outcome).await;
+        installed?;
+        finished?;
+        let mut tracker = self.progress_tracker.write().await;
+        tracker.update_stage(
+            InstallationStage::Setup,
+            100.0,
+            Some("CUDA libraries installed"),
+        );
+        tracker.complete_installation(true);
+        Ok(())
+    }
+
+    /// The CUDA selection kept with the unfinished attempt `live` of `tag`,
+    /// when it serves this install (`platform`, `cuda_major`; and a build
+    /// installed from its `onnxruntime-gpu` wheel only when it names that
+    /// wheel too). Only wheels the attempt does not hold in full yet are
+    /// checked against the index, and none when its download is already
+    /// complete; a retry that needs no download needs no network.
+    async fn kept_cuda_selection(
+        &self,
+        tag: &str,
+        live: Option<&LiveNativeAttempt>,
+        platform: python_index::WheelPlatform,
+        cuda_major: u32,
+        from_wheel: bool,
+    ) -> Result<KeptCudaSelection> {
+        use pumas_library::acquisition::AcquisitionPhase;
         if let Some((live, selection)) = live.and_then(|live| {
             live.selection
                 .as_ref()
@@ -2654,68 +3194,19 @@ impl VersionInstaller {
                     "Resuming the CUDA {cuda_major} libraries selected for {tag}: {}",
                     onnx_cuda::describe(selection)
                 );
-                return Ok(Some((selection.clone(), None)));
+                return Ok(KeptCudaSelection::Resume(Box::new(selection.clone())));
             };
             warn!(
                 "The CUDA {cuda_major} libraries selected for {tag} cannot be downloaded any \
                  more ({}); resolving them again",
                 vanished.reason
             );
-            excluded.insert(vanished.filename);
-            replaced = Some(vanished.reason);
-        } else {
-            // An install reads the indexes as they are now. (A replacement
-            // reuses the pages the check just read.)
-            self.cuda.refresh();
+            return Ok(KeptCudaSelection::Replace(vanished));
         }
-        // What an install finds also answers the version listing. A refusal
-        // names the listed builds that install instead. Resolution only reads
-        // package indexes, so a cancel or shutdown abandons it at once instead
-        // of waiting for slow requests.
-        let resolution = async {
-            match onnx_cuda::resolve_excluding(
-                self.cuda.sources(),
-                tag,
-                &release,
-                cuda_major,
-                platform,
-                &excluded,
-            )
-            .await
-            {
-                Ok(selection) => {
-                    self.cuda
-                        .record(tag, onnx_cuda_availability::CudaBuildOutcome::Installs);
-                    Ok(selection)
-                }
-                Err(error) => match onnx_cuda_availability::refusal_reason(&error) {
-                    None => Err(error),
-                    Some(reason) => {
-                        self.cuda.record(
-                            tag,
-                            onnx_cuda_availability::CudaBuildOutcome::Unavailable(reason.clone()),
-                        );
-                        Err(PumasError::InstallationFailed {
-                            message: self.cuda.explain(tag, &reason).await,
-                        })
-                    }
-                },
-            }
-        };
-        let selection = tokio::select! {
-            selection = resolution => selection?,
-            _ = super::wait_for_install_cancel(self.cancel_flag.clone()) => {
-                return Err(Self::cancellation_error());
-            }
-            _ = super::wait_for_install_cancel(self.shutdown_flag.clone()) => {
-                return Err(Self::cancellation_error());
-            }
-        };
-        info!(
-            "Selected the CUDA {cuda_major} libraries for {tag}: {}",
-            onnx_cuda::describe(&selection)
-        );
-        Ok(Some((selection, replaced)))
+        // An install reads the indexes as they are now. (A replacement
+        // reuses the pages the check just read.)
+        self.cuda.refresh();
+        Ok(KeptCudaSelection::Absent)
     }
 
     /// Replace the live attempt of `tag` when its retained download cannot
@@ -2847,6 +3338,9 @@ impl VersionInstaller {
             NativeRuntime::SdCpp => Err(PumasError::InstallationFailed {
                 message: "stable-diffusion.cpp builds are extracted as a download set".into(),
             }),
+            NativeRuntime::Strata => Err(PumasError::InstallationFailed {
+                message: "Strata is installed from its feed's packages, not one archive".into(),
+            }),
         }
     }
 
@@ -2907,16 +3401,31 @@ impl VersionInstaller {
             runtime == NativeRuntime::OnnxRuntime && onnx_runtime_wheels::is_wheel_release(release);
 
         // A CUDA build of ONNX Runtime brings its CUDA runtime and cuDNN
-        // libraries: they join the runtime in one verified download set.
-        let live = if runtime == NativeRuntime::OnnxRuntime {
+        // libraries, and a Linux CUDA build of llama.cpp its CUDA runtime and
+        // cuBLAS: they join the runtime in one verified download set.
+        let llama_cpp_cuda_asset = if runtime == NativeRuntime::LlamaCpp {
+            let asset = self.select_native_asset(runtime, tag, &release.assets)?;
+            pumas_library::llama_cpp_distribution::cuda_toolkit(&asset.name)
+                .map(|_| asset.name.clone())
+        } else {
+            None
+        };
+        let live = if runtime == NativeRuntime::OnnxRuntime || llama_cpp_cuda_asset.is_some() {
             self.live_native_attempt(&consumer, tag).await?
         } else {
             None
         };
-        let (cuda, replaced) = match self
-            .onnx_cuda_selection(runtime, tag, live.as_ref(), from_wheel)
-            .await?
-        {
+        let selected = match &llama_cpp_cuda_asset {
+            Some(asset_name) => {
+                self.llama_cpp_cuda_selection(tag, asset_name, live.as_ref())
+                    .await?
+            }
+            None => {
+                self.onnx_cuda_selection(runtime, tag, live.as_ref(), from_wheel)
+                    .await?
+            }
+        };
+        let (cuda, replaced) = match selected {
             Some((selection, replaced)) => (Some(selection), replaced),
             None => (None, None),
         };
@@ -2937,6 +3446,22 @@ impl VersionInstaller {
             )
         });
 
+        // Strata's download set is the packages its release's update feed
+        // names for this host.
+        let strata_download = if runtime == NativeRuntime::Strata {
+            let github = self
+                .github_client
+                .as_ref()
+                .ok_or_else(|| PumasError::Config {
+                    message: "Strata requires the configured shared GitHub asset resolver".into(),
+                })?;
+            Some(strata::download_set(release, github).await?)
+        } else {
+            None
+        };
+        let strata_plan = strata_download
+            .as_ref()
+            .map(|download| download.record.clone());
         let (runtime_manifest, download_url, asset_name, runtime_wheel) =
             if let Some(download) = &sd_cpp_download {
                 info!(
@@ -2952,6 +3477,20 @@ impl VersionInstaller {
                         .map(|source| source.url.clone())
                         .unwrap_or_default(),
                     download.build.label().to_owned(),
+                    None,
+                )
+            } else if let Some(download) = &strata_download {
+                info!(
+                    "Selected publisher-verified {runtime_name} packages from feed {}: Control {} \
+                     and {} engines",
+                    download.record.feed_sequence,
+                    download.record.control_version,
+                    download.record.engines.len()
+                );
+                (
+                    download.manifest.clone(),
+                    download.urls.first().cloned().unwrap_or_default(),
+                    "packages".to_owned(),
                     None,
                 )
             } else if from_wheel {
@@ -2982,11 +3521,10 @@ impl VersionInstaller {
                         ),
                     })?;
                 // GitHub discovery appends a runtime flavor to the upstream release
-                // tag. Resolve the publisher release, while retaining the full local tag.
-                let publisher_tag = release
-                    .tag_name
-                    .rsplit_once('+')
-                    .map_or(release.tag_name.as_str(), |(publisher, _)| publisher);
+                // tag, and a llama.cpp versioned release installs the assets of its
+                // build release. Resolve the release that publishes the asset, while
+                // retaining the full local tag.
+                let publisher_tag = release.asset_release();
                 let selection = github
                     .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &asset_name)
                     .await
@@ -3010,6 +3548,14 @@ impl VersionInstaller {
                     None,
                 )
             };
+        // A Windows llama.cpp CUDA build brings the CUDA runtime DLLs upstream
+        // publishes beside it.
+        let companion = if runtime == NativeRuntime::LlamaCpp && cfg!(windows) {
+            self.llama_cpp_windows_cuda_runtime(tag, release, &asset_name)
+                .await?
+        } else {
+            None
+        };
         let plain = |urls: Vec<String>| -> Vec<AcquisitionHttpSource> {
             urls.into_iter()
                 .map(|url| AcquisitionHttpSource {
@@ -3018,18 +3564,34 @@ impl VersionInstaller {
                 })
                 .collect()
         };
-        let (manifest, sources) = match (&cuda, sd_cpp_download) {
-            (_, Some(download)) => (runtime_manifest, download.sources),
-            (None, None) => (runtime_manifest, plain(vec![download_url.clone()])),
-            (Some(cuda), None) => (
-                onnx_cuda::composite_manifest(&runtime_manifest, cuda)?,
+        let (manifest, sources) = if let Some(download) = sd_cpp_download {
+            (runtime_manifest, download.sources)
+        } else if let Some(download) = strata_download {
+            (runtime_manifest, plain(download.urls))
+        } else if cuda.is_none() && companion.is_none() {
+            (runtime_manifest, plain(vec![download_url.clone()]))
+        } else {
+            let install_set = if runtime == NativeRuntime::LlamaCpp {
+                &llama_cpp_cuda::LLAMA_CPP_CUDA_SET
+            } else {
+                &onnx_cuda::ONNX_RUNTIME_CUDA_SET
+            };
+            let wheels = cuda.as_ref().map_or(&[][..], |cuda| cuda.wheels.as_slice());
+            let archives: Vec<&pumas_library::acquisition::ArtifactManifest> =
+                std::iter::once(&runtime_manifest)
+                    .chain(companion.as_ref().map(|(manifest, _)| manifest))
+                    .collect();
+            (
+                onnx_cuda::install_set_manifest(install_set, &archives, wheels)?,
                 plain(
                     std::iter::once(download_url.clone())
-                        .chain(cuda.wheels.iter().map(|wheel| wheel.url.clone()))
+                        .chain(companion.as_ref().map(|(_, url)| url.clone()))
+                        .chain(wheels.iter().map(|wheel| wheel.url.clone()))
                         .collect(),
                 ),
-            ),
+            )
         };
+        let companion_files = usize::from(companion.is_some());
         let total_size = manifest.total_bytes();
         self.check_cancelled()?;
 
@@ -3285,16 +3847,38 @@ impl VersionInstaller {
                                     sd_cpp_files.push(use_set.open_file(index).await?);
                                 }
                             }
+                            let mut strata_files = Vec::new();
+                            if let Some(record) = &strata_plan {
+                                for index in 1..=record.engines.len() {
+                                    strata_files.push(use_set.open_file(index).await?);
+                                }
+                            }
+                            let strata_for_install = strata_plan.clone();
+                            let companion = if companion_files > 0 {
+                                Some(use_set.open_file(1).await?)
+                            } else {
+                                None
+                            };
                             let mut cuda_wheels = Vec::new();
                             if let Some(cuda) = &cuda_for_prepare {
                                 for index in 0..cuda.wheels.len() {
-                                    cuda_wheels.push(use_set.open_file(index + 1).await?);
+                                    cuda_wheels.push(
+                                        use_set.open_file(index + 1 + companion_files).await?,
+                                    );
                                 }
                             }
                             let stage_for_extract = stage.clone();
                             let custody_for_extract = custody_for_prepare.clone();
                             let asset_name = asset_for_prepare.clone();
                             let cancel_for_extract = cancel_for_prepare.clone();
+                            let progress_for_engines = progress_for_prepare.clone();
+                            if runtime == NativeRuntime::Strata {
+                                progress_for_prepare.write().await.update_stage(
+                                    InstallationStage::Setup,
+                                    0.0,
+                                    Some("Installing Strata's engines"),
+                                );
+                            }
                             if runtime == NativeRuntime::Basalt {
                                 progress_for_prepare.write().await.update_stage(
                                     InstallationStage::Setup,
@@ -3324,6 +3908,33 @@ impl VersionInstaller {
                                                 &stage_for_extract,
                                             )?;
                                         }
+                                        _ if strata_for_install.is_some() => {
+                                            let record = strata_for_install
+                                                .as_ref()
+                                                .ok_or_else(|| PumasError::Other("Strata install plan absent".into()))?;
+                                            let mut files = vec![archive];
+                                            files.extend(strata_files);
+                                            let tracker = progress_for_engines.clone();
+                                            let progress = move |share: f32, item: &str| {
+                                                tracker.blocking_write().update_stage(
+                                                    InstallationStage::Setup,
+                                                    share,
+                                                    Some(item),
+                                                );
+                                            };
+                                            strata::install(
+                                                &stage_for_extract,
+                                                record,
+                                                files,
+                                                &strata::InstallContext {
+                                                    progress: &progress,
+                                                    cleanup: &cleanup_for_prepare,
+                                                    log_path: &log_for_prepare,
+                                                    cancel: &cancel_for_extract,
+                                                    shutdown: &shutdown_for_prepare,
+                                                },
+                                            )?;
+                                        }
                                         (Some(wheel), None) => {
                                             let platform = python_index::WheelPlatform::host()
                                                 .ok_or_else(|| PumasError::InstallationFailed {
@@ -3347,10 +3958,20 @@ impl VersionInstaller {
                                             &asset_name,
                                         )?,
                                     }
+                                    if let Some(companion) = companion {
+                                        let unpacked = stage_for_extract.join(".cuda-runtime");
+                                        std::fs::create_dir(&unpacked)
+                                            .map_err(|error| PumasError::io_with_path(error, &unpacked))?;
+                                        VersionInstaller::extract_zip_from(companion, &unpacked)?;
+                                        llama_cpp_cuda::place_windows_runtime(
+                                            &unpacked,
+                                            &llama_cpp_cuda::backend_dir(&stage_for_extract)?,
+                                        )?;
+                                    }
                                     if let Some(cuda) = &cuda_for_prepare {
                                         let platform = python_index::WheelPlatform::cuda_host()
                                             .ok_or_else(|| PumasError::InstallationFailed {
-                                                message: "ONNX Runtime CUDA libraries exist only for Linux x64 and Windows x64".into(),
+                                                message: format!("NVIDIA's CUDA library wheels for {runtime_name} exist only for Linux x64 and Windows x64"),
                                             })?;
                                         onnx_cuda::extract_libraries(
                                             cuda_wheels,
@@ -3358,6 +3979,15 @@ impl VersionInstaller {
                                             &stage_for_extract,
                                             platform,
                                         )?;
+                                        if runtime == NativeRuntime::LlamaCpp {
+                                            llama_cpp_cuda::check_linked_libraries(
+                                                &llama_cpp_cuda::backend_dir(&stage_for_extract)?,
+                                                &pumas_library::cuda_libraries::join_relative(
+                                                    &stage_for_extract,
+                                                    pumas_library::cuda_libraries::CUDA_LIBRARY_DIR,
+                                                ),
+                                            )?;
+                                        }
                                     }
                                     if runtime == NativeRuntime::Basalt {
                                         Self::prepare_basalt_python(
@@ -4147,7 +4777,12 @@ impl VersionInstaller {
                 message: "Extracted llama.cpp server is empty".into(),
             });
         }
-        let launch_binary = Self::install_llama_cpp_launch_binary(version_dir, &server_binary)?;
+        // A Linux CUDA build's wrapper searches the CUDA libraries Pumas
+        // installs with it, never the host's.
+        let cuda = cfg!(target_os = "linux")
+            && pumas_library::llama_cpp_distribution::cuda_toolkit(asset_name).is_some();
+        let launch_binary =
+            Self::install_llama_cpp_launch_binary(version_dir, &server_binary, cuda)?;
         Self::make_binary_executable(&launch_binary)?;
 
         info!(
@@ -4192,7 +4827,82 @@ impl VersionInstaller {
         Ok(())
     }
 
-    /// Create an archive-private environment before the native receipt is issued.
+    /// Run one install step as an owned child process: its output goes to the
+    /// install log, cancellation and shutdown stop it, and it is drained
+    /// before the step returns. No step has a fixed deadline: its length
+    /// depends on the host and the network. The child gets the owned-child
+    /// environment plus the variables the caller set on `command`. A failure
+    /// names the log's last line.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_owned_install_child(
+        mut command: std::process::Command,
+        cwd: &Path,
+        label: &str,
+        cleanup: &Arc<TorchCleanupTasks>,
+        log_path: &Path,
+        cancel: &AtomicBool,
+        shutdown: &AtomicBool,
+    ) -> Result<()> {
+        use pumas_library::platform::managed_child::ManagedChild;
+        use std::{process::Stdio, time::Duration};
+
+        let failure = |message: String| PumasError::InstallationFailed { message };
+        if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) {
+            return Err(Self::cancellation_error());
+        }
+        apply_owned_environment_keeping_requested(&mut command);
+        if let Some(parent) = log_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| PumasError::io_with_path(error, parent))?;
+        }
+        let log = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(log_path)
+            .map_err(|error| PumasError::io_with_path(error, log_path))?;
+        command
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(
+                log.try_clone()
+                    .map_err(|error| PumasError::io_with_path(error, log_path))?,
+            )
+            .stderr(log)
+            .env("PYTHONNOUSERSITE", "1")
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        let custody = cleanup.new_child_slot()?;
+        let mut child = ManagedChild::spawn_bound_to_thread(&mut command, custody.clone())
+            .map_err(|error| failure(format!("{label}: {error}")))?;
+        let status = loop {
+            if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) {
+                break None;
+            }
+            if let Some(status) = child
+                .observe_exit()
+                .map_err(|error| failure(format!("{label}: {error}")))?
+            {
+                break Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        child
+            .terminate_and_drain(Duration::from_secs(5))
+            .map_err(|error| failure(format!("{label}: child cleanup did not finish: {error}")))?;
+        match status {
+            Some(status) if status.success() => Ok(()),
+            Some(status) => Err(failure(match last_log_line(log_path) {
+                Some(line) => format!("{label} failed ({status}): {line}"),
+                None => format!("{label} failed ({status})"),
+            })),
+            None => Err(Self::cancellation_error()),
+        }
+    }
+
+    /// Create an archive-private environment before the native receipt is
+    /// issued: `stage/.venv` from the host's Python 3, with the server's
+    /// pinned requirements, binary wheels only. Neither step has a fixed
+    /// deadline: their time depends on the host and the network, and cancel
+    /// and shutdown stop them.
     fn prepare_basalt_python(
         stage: &Path,
         cleanup: &Arc<TorchCleanupTasks>,
@@ -4200,69 +4910,12 @@ impl VersionInstaller {
         cancel: &AtomicBool,
         shutdown: &AtomicBool,
     ) -> Result<()> {
-        use pumas_library::platform::managed_child::ManagedChild;
-        use std::{
-            process::{Command, Stdio},
-            time::{Duration, Instant},
-        };
+        use std::process::Command;
 
-        let failure = |message: String| PumasError::InstallationFailed { message };
-        let run = |mut command: Command, label: &str, budget: Duration| -> Result<()> {
-            if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) {
-                return Err(Self::cancellation_error());
-            }
-            pumas_library::platform::child_environment::apply_owned_child_environment(&mut command);
-            if let Some(parent) = log_path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|error| PumasError::io_with_path(error, parent))?;
-            }
-            let log = std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(log_path)
-                .map_err(|error| PumasError::io_with_path(error, log_path))?;
-            command
-                .current_dir(stage)
-                .stdin(Stdio::null())
-                .stdout(
-                    log.try_clone()
-                        .map_err(|error| PumasError::io_with_path(error, log_path))?,
-                )
-                .stderr(log)
-                .env("PYTHONNOUSERSITE", "1")
-                .env("PYTHONDONTWRITEBYTECODE", "1");
-            let custody = cleanup.new_child_slot()?;
-            let mut child = ManagedChild::spawn_bound_to_thread(&mut command, custody.clone())
-                .map_err(|error| failure(format!("{label}: {error}")))?;
-            let deadline = Instant::now() + budget;
-            let status = loop {
-                if cancel.load(Ordering::SeqCst)
-                    || shutdown.load(Ordering::SeqCst)
-                    || Instant::now() >= deadline
-                {
-                    break None;
-                }
-                if let Some(status) = child
-                    .observe_exit()
-                    .map_err(|error| failure(format!("{label}: {error}")))?
-                {
-                    break Some(status);
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            };
-            child
-                .terminate_and_drain(Duration::from_secs(5))
-                .map_err(|error| {
-                    failure(format!("{label}: child cleanup did not finish: {error}"))
-                })?;
-            match status {
-                Some(status) if status.success() => Ok(()),
-                Some(status) => Err(failure(format!("{label} failed ({status})"))),
-                None if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) => {
-                    Err(Self::cancellation_error())
-                }
-                None => Err(failure(format!("{label} timed out"))),
-            }
+        let run = |command: Command, label: &str| -> Result<()> {
+            Self::run_owned_install_child(
+                command, stage, label, cleanup, log_path, cancel, shutdown,
+            )
         };
         let environment = stage.join(".venv");
         let mut create = Command::new("python3");
@@ -4272,7 +4925,6 @@ impl VersionInstaller {
         run(
             create,
             "Creating the Basalt environment (requires Python 3 with venv)",
-            Duration::from_secs(60),
         )?;
         // CPython creates lib64 -> lib on 64-bit Linux. Its directory alias
         // cannot be part of a native receipt. Give pip a regular directory
@@ -4298,11 +4950,7 @@ impl VersionInstaller {
                 "-r",
             ])
             .arg(stage.join("requirements.txt"));
-        run(
-            install,
-            "Installing Basalt server dependencies",
-            Duration::from_secs(600),
-        )
+        run(install, "Installing Basalt server dependencies")
     }
 
     /// Move the contents of an archive's single top-level directory into `stage`.
@@ -4417,7 +5065,11 @@ impl VersionInstaller {
         Ok(())
     }
 
-    fn install_llama_cpp_launch_binary(version_dir: &Path, source: &Path) -> Result<PathBuf> {
+    fn install_llama_cpp_launch_binary(
+        version_dir: &Path,
+        source: &Path,
+        cuda: bool,
+    ) -> Result<PathBuf> {
         let binary_name = if cfg!(windows) {
             "llama-server.exe"
         } else {
@@ -4460,8 +5112,18 @@ impl VersionInstaller {
                     message: "llama.cpp binary is outside staged output".into(),
                 }
             })?;
+            // The version's own directories first; the inherited path last,
+            // since some hosts reach the driver only through it.
+            let library_path = if cuda {
+                format!(
+                    "\"$BINARY_DIR:$ROOT/{}${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\"",
+                    pumas_library::cuda_libraries::CUDA_LIBRARY_DIR
+                )
+            } else {
+                "\"$BINARY_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"".to_owned()
+            };
             let wrapper = format!(
-                "#!/bin/sh\nROOT=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd) || exit 1\nBINARY_DIR=\"$ROOT\"/{}\nexport LD_LIBRARY_PATH=\"$BINARY_DIR${{LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}}\"\nexec \"$BINARY_DIR/{}\" \"$@\"\n",
+                "#!/bin/sh\nROOT=$(CDPATH= cd -- \"$(dirname -- \"$0\")/..\" && pwd) || exit 1\nBINARY_DIR=\"$ROOT\"/{}\nexport LD_LIBRARY_PATH={library_path}\nexec \"$BINARY_DIR/{}\" \"$@\"\n",
                 shell_single_quote(&relative_dir.to_string_lossy()),
                 binary_file.to_string_lossy().replace('"', "\\\"")
             );
@@ -4480,6 +5142,9 @@ impl VersionInstaller {
 
         #[cfg(not(unix))]
         {
+            // Windows CUDA builds load their CUDA runtime DLLs from beside the
+            // archive's server, which launches use; no search path is set.
+            let _ = cuda;
             std::fs::copy(source, &final_path).map_err(|e| PumasError::Io {
                 message: format!(
                     "Failed to copy llama.cpp server binary into launch path: {}",
@@ -5034,7 +5699,10 @@ impl VersionInstaller {
             }
 
             self.check_cancelled()?;
-            Ok((downloaded, format!("{:x}", digest.finalize())))
+            Ok((
+                downloaded,
+                Sha256Digest::from_bytes(digest.finalize().into()).to_string(),
+            ))
         }
         .await;
 
@@ -5311,9 +5979,125 @@ fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 
+/// Apply the owned-child environment to `command`, then the variables the
+/// caller set on it (or removed from it) over that environment: an install
+/// step's own settings, such as the toolkit a build uses or the source
+/// fetch's config isolation, are kept, and nothing else of the host's is.
+fn apply_owned_environment_keeping_requested(command: &mut std::process::Command) {
+    let requested: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = command
+        .get_envs()
+        .map(|(name, value)| {
+            (
+                name.to_os_string(),
+                value.map(std::ffi::OsStr::to_os_string),
+            )
+        })
+        .collect();
+    pumas_library::platform::child_environment::apply_owned_child_environment(command);
+    for (name, value) in requested {
+        match value {
+            Some(value) => {
+                command.env(name, value);
+            }
+            None => {
+                command.env_remove(name);
+            }
+        }
+    }
+}
+
+/// The last non-empty line of an install log, bounded, for a failure's reason.
+fn last_log_line(log_path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL_BYTES: u64 = 8 * 1024;
+    const LINE_CHARS: usize = 400;
+    let mut file = File::open(log_path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(TAIL_BYTES)))
+        .ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    let text = String::from_utf8_lossy(&tail);
+    let line = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    Some(line.chars().take(LINE_CHARS).collect())
+}
+
+#[cfg(test)]
+mod owned_child_environment_tests {
+    use super::*;
+
+    #[test]
+    fn a_step_keeps_the_variables_its_caller_set() {
+        let mut command = std::process::Command::new("true");
+        command
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("CUDA_HOME", "/toolkit")
+            .env_remove("PATH");
+        apply_owned_environment_keeping_requested(&mut command);
+        let envs: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_os_string(),
+                    value.map(std::ffi::OsStr::to_os_string),
+                )
+            })
+            .collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("GIT_CONFIG_GLOBAL")),
+            Some(&Some("/dev/null".into()))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("CUDA_HOME")),
+            Some(&Some("/toolkit".into()))
+        );
+        // After the environment is cleared, a removed variable is simply absent.
+        assert!(!matches!(
+            envs.get(std::ffi::OsStr::new("PATH")),
+            Some(Some(_))
+        ));
+    }
+
+    #[test]
+    fn a_failure_names_the_last_line_of_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("install.log");
+        std::fs::write(&log, "configure\nnvcc fatal: unsupported GNU version\n\n").unwrap();
+        assert_eq!(
+            last_log_line(&log).as_deref(),
+            Some("nvcc fatal: unsupported GNU version")
+        );
+        assert_eq!(last_log_line(&dir.path().join("absent.log")), None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Native attempt, workspace and carry names are on disk across restarts;
+    /// their SHA-256 prefix must keep its exact text (`sha256sum` of `fixture`).
+    #[test]
+    fn native_install_paths_keep_their_persisted_digest_names() {
+        let versions = Path::new("versions");
+        let prefix = "f16d05ec6b29248d2c61adb1";
+        assert_eq!(
+            native_attempt_path(versions, "fixture"),
+            versions.join(format!(".llama-attempt-{prefix}.json"))
+        );
+        assert_eq!(
+            native_workspace_path(versions, "fixture", "a1"),
+            versions.join(format!(".llama-install-{prefix}-a1"))
+        );
+        assert_eq!(
+            native_carry_path(versions, "fixture"),
+            versions.join(format!(".native-carry-{prefix}"))
+        );
+    }
 
     #[tokio::test]
     async fn unconfigured_direct_llama_cpp_installer_rejects_before_native_mutation() {
@@ -5344,6 +6128,8 @@ mod tests {
             dependencies_size: None,
             unavailable_reason: None,
             install_availability: None,
+            target_commitish: None,
+            asset_release_tag: None,
         };
         let (progress, _updates) = mpsc::channel(1);
         let error = installer
@@ -5520,6 +6306,22 @@ mod tests {
                 retired
             };
             assert_eq!(std::fs::read(original.join("owned")).unwrap(), b"owned");
+            if replace_root {
+                // Nothing staged under the replacement root: the outcome
+                // settles without touching the record, and still refuses
+                // every caller that would reuse or remove the custody.
+                std::fs::remove_dir_all(&path).unwrap();
+                let attempt_file = native_attempt_path(&versions, "fixture");
+                let record_before = std::fs::read(&attempt_file).unwrap();
+                let lock = NativeVersionsLock::try_acquire(&versions).unwrap();
+                let report = cleanup_native_workspace_if_present(&versions, &record, lock);
+                assert!(matches!(report, NativeCleanupReport::AbsentUnbound { .. }));
+                assert!(report.pending_message().is_none());
+                assert_eq!(std::fs::read(&attempt_file).unwrap(), record_before);
+                let error = report.into_result().unwrap_err().to_string();
+                assert!(error.contains("Refusing"), "{error}");
+                assert!(!path.exists());
+            }
         }
         let root = tempfile::tempdir().unwrap();
         let first = NativeInstallWorkspace::create(root.path(), "missing").unwrap();
@@ -5673,6 +6475,26 @@ mod tests {
         assert!(NativeVersionsLock::try_acquire(root.path()).is_err());
         drop(workspace);
         drop(custody);
+    }
+
+    #[test]
+    fn an_unbound_root_settles_only_in_recovery_and_still_refuses_reuse() {
+        let root = tempfile::tempdir().unwrap();
+        let report = native_root_changed_report(&root.path().join("absent"), "root changed");
+        assert!(report.pending_message().is_none());
+        let error = report.into_result().unwrap_err().to_string();
+        assert!(error.contains("Refusing"), "{error}");
+        assert!(error.contains("root changed"), "{error}");
+
+        let staged = root.path().join("staged");
+        std::fs::create_dir(&staged).unwrap();
+        let report = native_root_changed_report(&staged, "root changed");
+        assert!(report
+            .pending_message()
+            .unwrap()
+            .contains("kept for reconciliation"));
+        assert!(report.into_result().is_err());
+        assert!(staged.is_dir());
     }
 
     #[test]
@@ -6020,7 +6842,8 @@ mod tests {
         std::fs::set_permissions(&source, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let launch_binary =
-            VersionInstaller::install_llama_cpp_launch_binary(&version_dir, &source).unwrap();
+            VersionInstaller::install_llama_cpp_launch_binary(&version_dir, &source, false)
+                .unwrap();
         VersionInstaller::make_binary_executable(&launch_binary).unwrap();
 
         assert_eq!(launch_binary, version_dir.join("bin/llama-server"));

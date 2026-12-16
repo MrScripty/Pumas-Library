@@ -54,6 +54,7 @@ mod hf_cache;
 mod identifier;
 mod importer;
 mod library;
+pub(crate) mod library_activity;
 mod link_registry;
 mod mapper;
 pub mod merge;
@@ -70,6 +71,7 @@ mod task_signature;
 pub mod test_support;
 mod types;
 pub mod voices;
+pub mod volumes;
 mod watcher;
 
 pub(crate) use artifact_identity::versioned_architecture_family_from_text;
@@ -85,14 +87,15 @@ pub use dependencies::{
     ModelDependencyRequirementsResolution, DEPENDENCY_CONTRACT_VERSION,
 };
 pub use directory_import::classify_import_path;
-pub(crate) use download_recovery::{
-    canonical_managed_model_dir, verify_download_recovery_ticket, DownloadDestinationRoot,
-    DownloadRecoveryDestination, DownloadRecoveryVerification, RecoveryDownloadAdmission,
-    RootExecutionGrant, VerifiedDownloadRecovery,
-};
 pub use download_recovery::{
-    issue_download_recovery_ticket, DownloadRecoveryModelId, DownloadRecoveryTicket,
-    DownloadRecoveryToken,
+    assess_download_recovery, issue_download_recovery_ticket, DownloadRecoveryAssessment,
+    DownloadRecoveryModelId, DownloadRecoveryTicket, DownloadRecoveryToken,
+    DownloadRecoveryUnavailable,
+};
+pub(crate) use download_recovery::{
+    canonical_managed_model_dir, library_id_at, verify_download_recovery_ticket,
+    DownloadDestinationRoot, DownloadRecoveryDestination, DownloadRecoveryVerification,
+    RecoveryDownloadAdmission, RootExecutionGrant, VerifiedDownloadRecovery,
 };
 pub use download_store::DownloadPersistence;
 pub(crate) use external_assets::get_diffusers_bundle_lookup_hints;
@@ -108,7 +111,7 @@ pub(crate) use hf::{
 };
 pub use hf::{
     AuxFilesCompleteCallback, AuxFilesCompleteInfo, DownloadCompletionCallback,
-    DownloadCompletionInfo, HfAuthStatus, HuggingFaceClient,
+    DownloadCompletionInfo, HfAuthStatus, HfLegacyTokenFile, HuggingFaceClient,
 };
 pub use hf_cache::{CacheStats, CachedRepoDetails, HfCacheConfig, HfSearchCache};
 pub use identifier::{extract_gguf_metadata, identify_model_type, ModelTypeInfo};
@@ -116,13 +119,15 @@ pub use identifier::{extract_gguf_metadata, identify_model_type, ModelTypeInfo};
 pub(crate) use importer::DownloadHints;
 #[cfg(feature = "s3")]
 pub(crate) use importer::StagedDownloadSpec;
-pub(crate) use importer::{apply_pipeline_task_semantics, TEMP_IMPORT_PREFIX};
+pub(crate) use importer::{apply_pipeline_task_semantics, SourceDeclarations, TEMP_IMPORT_PREFIX};
 pub use importer::{
     AcquiredGgufVisionSpec, AcquiredGgufVisionTask, InPlaceImportSpec, IncompleteShardRecovery,
     InterruptedDownload, MissingShardRange, ModelImporter, OrphanScanResult, ShardIndexDiscovery,
     ShardModelDiscovery, ShardRecoveryDiagnostic, ShardRecoveryDiagnosticKind,
     ShardRecoveryDiscovery, ShardSetDiscovery, ShardSetDiscoveryStatus,
 };
+#[cfg(test)]
+pub(crate) use library::is_weak_category_source;
 pub use library::license_status_unresolved;
 pub(crate) use library::MetadataRewrite;
 pub use library::{
@@ -155,16 +160,25 @@ pub use model_type_resolver::{
 pub use naming::normalize_name;
 #[cfg(test)]
 pub(crate) use package_facts::gguf::test_gguf_with_string_keys;
+#[cfg(test)]
+pub(crate) use package_facts::gguf::LayerBytes;
 pub(crate) use package_facts::gguf::{
-    gguf_declares_decision_head, gguf_package_has_ranking_head, gguf_serving_facts,
-    is_primary_gguf_name, probe_gguf_decision_head, GgufDecisionHeadProbe,
-    MAX_GGUF_METADATA_PREFIX_BYTES,
+    gguf_chat_template_thinking, gguf_declares_decision_head, gguf_package_has_ranking_head,
+    gguf_serving_facts, gguf_tensor_placement, is_primary_gguf_name, probe_gguf_decision_head,
+    GgufDecisionHeadProbe, GgufTensorPlacement, MAX_GGUF_METADATA_PREFIX_BYTES,
 };
 pub use read_only::PumasReadOnlyLibrary;
 pub use task_signature::{
     normalize_task_signature, NormalizedTaskSignature, TaskNormalizationStatus,
 };
 pub use types::*;
+pub use volumes::{
+    LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind,
+    LibraryVolumeState, LibraryVolumesReport, ModelMoveDirection, ModelMoveOutcome, ModelMovePhase,
+    ModelMoveStatus, ModelPlacement, ModelPlacementState, RegisterVolumeOutcome,
+    UnregisterVolumeOutcome, VolumeOfflineCategory, VolumeOfflineCode, VolumeRefusalCode,
+    LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
+};
 pub use watcher::{ChangeCallback, ModelLibraryWatcher};
 
 /// Model-file extensions recognized by library discovery, import and recovery.

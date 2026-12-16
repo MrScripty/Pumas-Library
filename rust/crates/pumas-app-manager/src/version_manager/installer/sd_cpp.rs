@@ -18,6 +18,7 @@ use pumas_library::acquisition::{
     RevisionStrength, Sha256Evidence,
 };
 use pumas_library::sd_cpp_distribution as distribution;
+use pumas_library::sha256::Sha256Digest;
 use pumas_library::{PumasError, Result};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -130,7 +131,7 @@ pub(super) fn archive_download(
             first.manifest().source().source_id(),
             ArtifactRevisionEvidence::new(
                 "pumas.sd_cpp.release_set.sha256",
-                format!("{:x}", set.finalize()),
+                Sha256Digest::from_bytes(set.finalize().into()).to_string(),
                 RevisionStrength::Weak,
             )
             .map_err(invalid)?,
@@ -414,7 +415,7 @@ async fn registry_get(
                 expected.size
             )));
         }
-        let actual = format!("{:x}", Sha256::digest(&body));
+        let actual = Sha256Digest::of(&body).to_string();
         if actual != digest_hex(expected.digest)? {
             return Err(refused(format!(
                 "The image document {url} does not match its digest {}",
@@ -595,7 +596,7 @@ pub(super) async fn image_download(
         format!("{registry}/{repository}"),
         ArtifactRevisionEvidence::new(
             "pumas.sd_cpp.cuda_set.sha256",
-            format!("{:x}", set.finalize()),
+            Sha256Digest::from_bytes(set.finalize().into()).to_string(),
             RevisionStrength::Weak,
         )
         .map_err(invalid)?,

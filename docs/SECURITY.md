@@ -21,7 +21,11 @@ maintainer explicitly announces otherwise.
   and concurrent requests. It also bounds open connections: each connection
   must send its request head within 30 seconds (which also bounds idle
   keep-alive), and beyond 256 open connections a new one receives a reasoned
-  `503` (`connection_capacity`) and is closed. Every pre-handler refusal
+  `503` (`connection_capacity`) and is closed. The `/v1/*` gateway bounds
+  its own in-flight requests apart from the desktop's; beyond that bound a
+  request receives `503` (`gateway_capacity`) with `Retry-After`. Idle
+  connections count against the shared connection bound until their header
+  timeout. Every pre-handler refusal
   (fence, shutdown, retention, route and method) carries
   `{"error":{"code","message"}}`.
 - The desktop launches `pumas-rpc` on `--port 0` with a fresh launch nonce in
@@ -57,6 +61,44 @@ maintainer explicitly announces otherwise.
   privileged inputs and must be validated at their receiving boundary.
 
 ## Sensitive Data
+
+### Secret storage
+
+Pumas persists secrets only in the OS keychain (Keychain on macOS, Credential
+Manager on Windows, a Secret Service such as GNOME Keyring or KWallet on
+Linux), through one store in `pumas_library::secret_store`
+([ADR 0016](adr/0016-one-secret-store.md)). It holds the Hugging Face token
+(`pumas-library.huggingface-token`), a saved GitHub API token
+(`pumas-library.github-token`) and S3 source credentials
+(`pumas-library.s3-source`). No secret is written to a file in plain text.
+Without a keychain, saving is refused with the reason and the alternatives
+(`HF_TOKEN` or the Hugging Face CLI login, `PUMAS_GITHUB_TOKEN`, AWS profiles
+or one-off S3 credentials); there is no plain-text fallback.
+
+Earlier versions wrote the Hugging Face token to `~/.config/pumas/hf_token`
+(0600). At startup Pumas moves that token into the keychain, reads it back and
+only then deletes the file. Saved tokens are read in the background after the
+backend is up, so a keychain unlock prompt never holds up startup; until then
+the file, `HF_TOKEN` or the CLI login is used. Resolution, saving and signing
+out are serialized across Pumas processes by an advisory lock on an empty
+file, `.hf_token.lock`, in the config directory. When the keychain is unavailable the file is left
+in place and still used, and `get_hf_auth_status` reports it with the reason
+(`legacy_token_file`). Pumas never writes that file again.
+
+Per-process secrets are not persisted in the store: the Torch sidecar and
+ONNX host tokens live in memory and in the child's environment for one
+backend generation, and local-client connection tokens are kept in the
+registry database row of the running instance (owner-only, 0600, removed on
+clean exit). A GitHub token, saved or from `PUMAS_GITHUB_TOKEN`, is sent only
+to `https://api.github.com`; a Hugging Face token only to Hugging Face hosts.
+
+Test builds never use the developer's keychain or token files: in a build
+with `cfg(test)` or the `isolated-secrets` feature (implied by `test-support`
+and enabled for `pumas-core`'s own integration tests) the default store
+reports no keychain and the Hugging Face client reads no token file or
+variable; tests supply an in-memory store.
+
+### Redaction
 
 Hugging Face tokens and other secrets must never appear in logs, errors, URLs,
 or diagnostics. `pumas-rpc` does not log request parameter values, including in

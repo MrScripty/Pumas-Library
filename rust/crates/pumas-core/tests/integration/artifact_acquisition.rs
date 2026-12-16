@@ -1,5 +1,6 @@
 //! Public construction/migration and shared-consumer regressions. All roots
 //! and HTTP endpoints are local temporary fixtures.
+use pumas_library::sha256::Sha256Digest;
 use pumas_library::{
     acquisition::{
         AcquisitionDemand, AcquisitionHttpRequest, AcquisitionHttpSource, AcquisitionRetryPolicy,
@@ -11,7 +12,6 @@ use pumas_library::{
     network::RetryConfig,
     PumasApi, PumasError, Result,
 };
-use sha2::{Digest, Sha256};
 use std::{future::pending, io::Read, path::Path, sync::Arc, time::Duration};
 
 fn fixture_source() -> ArtifactSourceIdentity {
@@ -333,7 +333,7 @@ async fn public_consumer_acquires_http_and_settles_its_receipt_under_shared_cust
     .unwrap();
 
     let bytes = b"verified native archive";
-    let digest = format!("{:x}", Sha256::digest(bytes));
+    let digest = Sha256Digest::of(bytes).to_string();
     let manifest = ArtifactManifest::new(
         ArtifactSourceIdentity::new(
             "fixture",

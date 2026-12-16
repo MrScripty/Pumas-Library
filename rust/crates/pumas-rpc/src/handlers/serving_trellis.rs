@@ -342,8 +342,14 @@ pub(crate) async fn log_tail(log: &Path) -> String {
 
 /// `GET /health` answers `ok`.
 pub(crate) async fn health_ok(state: &AppState, endpoint: &str) -> bool {
+    health_answer(state, endpoint).await == Some(true)
+}
+
+/// `None`: `/health` did not answer within [`HEALTH_TIMEOUT`]. `Some(ok)`: it
+/// answered, `ok` when the answer is `ok`.
+pub(crate) async fn health_answer(state: &AppState, endpoint: &str) -> Option<bool> {
     let url = format!("{}/health", endpoint.trim_end_matches('/'));
-    match state
+    let response = match state
         .trellis_runtimes
         .client(endpoint)
         .get(url)
@@ -351,12 +357,16 @@ pub(crate) async fn health_ok(state: &AppState, endpoint: &str) -> bool {
         .send()
         .await
     {
-        Ok(response) if response.status().is_success() => response
-            .bytes()
-            .await
-            .is_ok_and(|body| body.as_ref().trim_ascii() == b"ok"),
-        _ => false,
+        Ok(response) => response,
+        // Nothing listens there: an answer, not a busy server.
+        Err(error) if error.is_connect() && !error.is_timeout() => return Some(false),
+        Err(_) => return None,
+    };
+    if !response.status().is_success() {
+        return Some(false);
     }
+    let body = response.bytes().await.ok()?;
+    Some(body.as_ref().trim_ascii() == b"ok")
 }
 
 pub(super) async fn unserve_trellis_model(
@@ -426,7 +436,9 @@ pub(crate) async fn restart(
             device_id: served.device_id.clone(),
             gpu_layers: None,
             tensor_split: None,
+            cpu_moe_layers: None,
             context_size: None,
+            parallel_requests: None,
             keep_loaded: served.keep_loaded,
             model_alias: served.model_alias.clone(),
         },

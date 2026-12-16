@@ -187,6 +187,22 @@ impl InstallationProgress {
     }
 }
 
+/// Size information for a release.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct ReleaseSize {
+    /// The version tag
+    pub tag: String,
+    /// Size of the release archive in bytes
+    pub archive_size: u64,
+    /// Estimated size of dependencies in bytes (None if not calculated)
+    pub dependencies_size: Option<u64>,
+    /// Total estimated size (archive + dependencies)
+    pub total_size: u64,
+    /// Whether the size is an estimate vs. exact measurement
+    pub is_estimated: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

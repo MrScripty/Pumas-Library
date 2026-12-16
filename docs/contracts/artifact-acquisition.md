@@ -546,7 +546,8 @@ above; those remain unchanged.
   and `profile`) in `launcher-data/metadata/s3-sources.json`. A `keychain`
   source's access key, secret and session token are stored only in the OS
   keychain (Keychain on macOS, Credential Manager on Windows, Secret Service
-  over D-Bus on Linux, through the maintained `keyring` crate) under service
+  over D-Bus on Linux, through the shared secret store of
+  [ADR 0016](../adr/0016-one-secret-store.md)) under service
   `pumas-library.s3-source` and the source ID. Results report
   `has_stored_secret`, never the secret; the keychain's own error text is
   never forwarded. `list_s3_sources` also reports the keychain status. Every
@@ -705,6 +706,8 @@ consumer publication and cleanup are outside this transfer deadline. S3 keeps
 its existing positive-budget policy and diagnostics.
 
 Progress separates logical verified bytes from wire bytes, retries and unknown totals; preserve current UI-visible domain progress. A multi-file byte denominator is known only when every selected size is known and the checked sum is positive; a known-size subtotal is not the whole transfer. Bounded coalesced notifications have snapshot recovery and a reliable terminal/control path. Download 100% does not mean install complete. End-to-end cancellation follows the initiating domain's explicit action while retaining cleanup owners.
+
+A download's progress (`list_model_downloads`, `get_model_download_status`, the model-download update stream) carries `notices`: a list of non-fatal events, oldest first, as text for people. A notice never means the download failed (`error` does, with `status: error`); it is kept with the saved download across pause, resume and restart, and is reported beside an `error` when the download later fails. Today one event raises a notice: bytes already on disk for a file (a retained partial, or a truncated local copy seeded by an import) that were not the start of the published file, so they were discarded and the file was fetched whole. `notices` is always present (an empty list when there are none); consumers must ignore notices they do not recognise and must not parse their wording.
 
 Shutdown closes new admission, signals appropriate work, drains tracked async and blocking effects, publishes the true resumable/terminal disposition, then releases custody. Repeated shutdown shares the owned result. An elapsed deadline can produce incomplete shutdown, not fictional cleanup success.
 

@@ -33,6 +33,7 @@ const PROVIDER_IDS: Record<RuntimeProviderId, true> = {
   torch: true,
   trellis_cpp: true,
   sd_cpp: true,
+  strata: true,
   basalt: true,
 };
 const PROVIDERS = new Set<string>(Object.keys(PROVIDER_IDS));

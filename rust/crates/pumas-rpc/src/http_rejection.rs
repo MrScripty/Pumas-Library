@@ -41,6 +41,9 @@ pub(crate) enum HttpRejection {
     #[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
     GatewayCapacity {
         limit: usize,
+        /// What the full admission counts, such as "requests" or "artifact
+        /// transfers".
+        traffic: &'static str,
     },
 }
 
@@ -130,8 +133,8 @@ impl HttpRejection {
             Self::ConnectionCapacity { limit } => format!(
                 "This listener already has {limit} open connections; close one and try again."
             ),
-            Self::GatewayCapacity { limit } => format!(
-                "The model gateway is already serving {limit} requests; retry when one completes."
+            Self::GatewayCapacity { limit, traffic } => format!(
+                "The model gateway is already serving {limit} {traffic}; retry when one completes."
             ),
         }
     }
@@ -187,7 +190,10 @@ mod tests {
             HttpRejection::RouteNotFound,
             HttpRejection::MethodNotAllowed,
             HttpRejection::ConnectionCapacity { limit: 7 },
-            HttpRejection::GatewayCapacity { limit: 7 },
+            HttpRejection::GatewayCapacity {
+                limit: 7,
+                traffic: "requests",
+            },
         ];
         for rejection in all {
             let response = rejection.into_response();

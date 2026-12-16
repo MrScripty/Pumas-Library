@@ -67,6 +67,7 @@ impl ProviderBehavior {
         let messages = manifest.messages();
         Ok(Self {
             provider,
+            display_name: manifest.display_name.clone(),
             provider_modes,
             device_modes: manifest.placement.device_modes.clone(),
             local_artifact_formats: manifest.models.formats.clone(),

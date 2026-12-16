@@ -1213,6 +1213,8 @@ async fn models_list_says_a_torch_model_is_still_loading() {
         Some(TORCH_MODEL_LOADING),
         "{body}"
     );
+    // The image contract's code for a model that cannot take work yet.
+    assert_eq!(body["error"]["code"], "model_unavailable");
 }
 
 #[test]

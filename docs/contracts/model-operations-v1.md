@@ -129,10 +129,13 @@ others. `unavailable` has one entry per ID and profile, each with its own
 reason, so an ID served by several profiles may appear more than once.
 `unavailable` is absent when every loaded model is routable. Only when
 nothing can be routed while a router observation reconnects does the list
-answer `503` `endpoint_unavailable` with `Retry-After`. A request for a model
-its router cannot route now is refused `503` `endpoint_unavailable` with the
-same reason; it carries `Retry-After` only when retrying can help (not for an
-uncertain catalog, which needs its runtime profile restarted).
+answer `503` `endpoint_unavailable` with `Retry-After`. An OpenAI-compatible
+request for a model its llama.cpp router cannot route now is refused `503`
+`endpoint_unavailable` with the same reason; it carries `Retry-After` only
+while the router's observation reconnects (not for an uncertain catalog,
+which needs its runtime profile restarted). `/v1/capabilities` and
+`/v1/model-operations` refuse it `503` `capability_unavailable` with
+`<model> cannot be routed now: <the same reason>`, without `Retry-After`.
 
 `GET /v1/capabilities?model=<served-alias>&profile=<optional-exact-profile>`
 requires an explicitly selected serving identity. It returns

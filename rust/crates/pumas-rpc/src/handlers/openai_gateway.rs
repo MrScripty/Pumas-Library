@@ -1148,10 +1148,12 @@ async fn handle_image_generation(
         Err(TorchLiveCheckError::Handshake(TorchHandshakeFailure::Incompatible(_))) => {
             return super::openai_gateway_images::provider_error(&TorchImageError::BackendFailure);
         }
+        // The same `model_unavailable` code as an unready slot, with the
+        // reason that retrying can help.
         Err(TorchLiveCheckError::ModelLoading) => {
-            return openai_error_response_with_code(
+            return super::openai_gateway_images::error(
                 StatusCode::SERVICE_UNAVAILABLE,
-                ModelServeErrorCode::EndpointUnavailable,
+                "model_unavailable",
                 TORCH_MODEL_LOADING,
             );
         }

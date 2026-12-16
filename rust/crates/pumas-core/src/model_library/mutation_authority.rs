@@ -440,10 +440,25 @@ impl LibraryMutationAuthority {
         model_dir: &Path,
         context: crate::api::RuntimeTaskContext,
     ) -> Result<Arc<LibraryImportGuard>> {
+        self.protect_import_noting(model_dir, context, &CustodyRefusal::default())
+    }
+
+    /// [`Self::protect_import`], recording in `refusal` the import's target
+    /// when download custody, not a held root, refuses it.
+    pub(crate) fn protect_import_noting(
+        &self,
+        model_dir: &Path,
+        context: crate::api::RuntimeTaskContext,
+        refusal: &CustodyRefusal,
+    ) -> Result<Arc<LibraryImportGuard>> {
         let grant = Arc::new(self.root.try_acquire_execution_grant()?);
         let destination = self.root.resolve(model_dir)?;
         let identity = destination.persisted_identity()?;
-        self.require_no_download_custody(&[identity])?;
+        let target = [(
+            destination.library_model_id().to_string(),
+            model_dir.to_path_buf(),
+        )];
+        self.require_no_download_custody_noting(&[identity], &target, refusal)?;
         // Bind the existing directory now, rather than accepting a replacement
         // first encountered by a later metadata worker.
         destination.read_model_metadata()?;

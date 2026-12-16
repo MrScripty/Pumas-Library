@@ -5583,21 +5583,17 @@ impl ModelLibrary {
     ///
     /// The retained entry is re-indexed and metadata `model_id` is normalized to path.
     pub fn cleanup_duplicate_repo_entries(&self) -> Result<DuplicateRepoCleanupReport> {
-        let mut custody_held = Vec::new();
-        let report = self.cleanup_duplicate_repo_entries_noting(&mut custody_held)?;
-        if !custody_held.is_empty() {
-            return Err(PumasError::DownloadRootBusy);
-        }
-        Ok(report)
+        self.cleanup_duplicate_repo_entries_noting(None)
     }
 
-    /// [`Self::cleanup_duplicate_repo_entries`], leaving a group download
-    /// custody holds unresolved instead of failing the whole cleanup: its
-    /// targets are added to `custody_held`, to be cleaned up once that
-    /// custody ends. A held library root still fails the cleanup.
+    /// [`Self::cleanup_duplicate_repo_entries`]. Given `custody_held`, a
+    /// group download custody holds is left unresolved instead of failing
+    /// the cleanup there: its targets are added to `custody_held`, to be
+    /// cleaned up once that custody ends. A held library root still fails
+    /// the cleanup.
     pub(crate) fn cleanup_duplicate_repo_entries_noting(
         &self,
-        custody_held: &mut Vec<MutationTargets>,
+        mut custody_held: Option<&mut Vec<MutationTargets>>,
     ) -> Result<DuplicateRepoCleanupReport> {
         let authority = self.mutation_authority()?;
         let root_grant = Arc::new(authority.root().try_acquire_execution_grant()?);
@@ -5682,7 +5678,9 @@ impl ModelLibrary {
                     &refusal,
                 ) {
                     Ok(mutation) => mutation,
-                    Err(PumasError::DownloadRootBusy) if refusal.held_targets().is_some() => {
+                    Err(PumasError::DownloadRootBusy)
+                        if custody_held.is_some() && refusal.held_targets().is_some() =>
+                    {
                         tracing::debug!(
                             "Duplicate cleanup left {} copies of {} while download custody holds them",
                             entries.len(),
@@ -5690,7 +5688,9 @@ impl ModelLibrary {
                         );
                         report.unresolved_duplicate_dirs += entries.len() - 1;
                         report.unresolved_duplicate_groups += 1;
-                        custody_held.extend(refusal.held_targets());
+                        if let Some(held) = custody_held.as_mut() {
+                            held.extend(refusal.held_targets());
+                        }
                         continue;
                     }
                     Err(error) => return Err(error),

@@ -258,6 +258,9 @@ pub(crate) struct ReconciliationCoordinator {
     /// Replaces the backed-off recheck delays, so a test can exercise them.
     #[cfg(test)]
     custody_recheck_delay: StdMutex<Option<Duration>>,
+    /// Library (all-models) passes started, so a test can show none ran.
+    #[cfg(test)]
+    library_passes_started: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     cleanup_observer: StdMutex<Option<CleanupObserver>>,
 }
@@ -276,6 +279,8 @@ impl ReconciliationCoordinator {
             custody_checks: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             custody_recheck_delay: StdMutex::new(None),
+            #[cfg(test)]
+            library_passes_started: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             cleanup_observer: StdMutex::new(None),
         }
@@ -354,7 +359,12 @@ impl ReconciliationCoordinator {
             identity: identity.clone(),
         };
         match scope {
-            ReconcileScope::AllModels => state.all.active_run = Some(active_run),
+            ReconcileScope::AllModels => {
+                #[cfg(test)]
+                self.library_passes_started
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                state.all.active_run = Some(active_run);
+            }
             ReconcileScope::Model(model_id) => {
                 state.models.entry(model_id.clone()).or_default().active_run = Some(active_run);
             }
@@ -699,6 +709,12 @@ async fn execute_reconciliation(
             // The mutation authority refuses before acquiring a destructive
             // claim or changing bytes. Busy download custody is a deferred
             // observation, not an unverified mutation that poisons shutdown.
+            //
+            // Only a held root (or a user action waiting for it) should end
+            // a background pass here: a pass records each change download
+            // custody refuses and waits for that custody instead
+            // (`schedule_after_custody_change`). Custody refusing with the
+            // root free would make this wait end at once and rerun the pass.
             run.finish_failure().await;
             schedule_after_root_release(inputs);
             Ok(Vec::new())
@@ -925,14 +941,6 @@ fn schedule_after_custody_change(inputs: ReconciliationInputs, held: Vec<Mutatio
             // nothing while custody holds. Another process ending custody
             // sends no signal, so the wait also rechecks on a backed-off
             // timer.
-            let recheck = DESIRED_RETRY_DELAYS[rechecks.min(DESIRED_RETRY_DELAYS.len() - 1)];
-            #[cfg(test)]
-            let recheck = inputs
-                .reconciliation
-                .custody_recheck_delay
-                .lock()
-                .unwrap()
-                .unwrap_or(recheck);
             tokio::select! {
                 change = changed.changed() => {
                     if change.is_err() {
@@ -940,20 +948,57 @@ fn schedule_after_custody_change(inputs: ReconciliationInputs, held: Vec<Mutatio
                     }
                 }
                 () = inputs.reconciliation.custody_joined.notified() => {}
-                () = tokio::time::sleep(recheck) => rechecks += 1,
+                () = tokio::time::sleep(custody_recheck_delay(&inputs, rechecks)) => rechecks += 1,
             }
         }
-        // Ended before the follow-up is scheduled, so what that pass defers
-        // waits again; it reclassifies every deferral, released or not, as
-        // the whole library is dirty.
+        // Ended before the follow-up starts, so what that pass defers waits
+        // again; it reclassifies every deferral, released or not, as the
+        // whole library is dirty.
         drop(pending);
-        // As after the root's release, armed before anything can start the
-        // follow-up: should it be lost behind another run, the bounded
-        // desired-state retry runs it. The follow-up's success cancels it.
-        schedule_desired_retry(inputs.clone(), true);
         inputs.reconciliation.lock_state().all.dirty = true;
-        schedule_dirty_followup(inputs);
+        // Started here rather than left to the run in flight: a forced run
+        // (a lookup) that then fails starts no follow-up. While a run is in
+        // flight this tries again on the same backoff; once the library is
+        // clean, another pass has covered the deferrals.
+        let mut attempts = 0;
+        loop {
+            match inputs
+                .reconciliation
+                .try_start(&ReconcileScope::AllModels, ReconcileIntent::Opportunistic)
+                .await
+            {
+                StartOutcome::Started(run) => {
+                    drop(start_reconciliation_with_inputs(
+                        inputs,
+                        ReconcileScope::AllModels,
+                        "download-custody-ended",
+                        run,
+                    ));
+                    return;
+                }
+                StartOutcome::Clean => return,
+                StartOutcome::InFlight => {
+                    tokio::time::sleep(custody_recheck_delay(&inputs, attempts)).await;
+                    attempts += 1;
+                }
+            }
+        }
     });
+}
+
+/// The backed-off delay before the custody wait's `n`th timed retry.
+fn custody_recheck_delay(inputs: &ReconciliationInputs, n: usize) -> Duration {
+    let delay = DESIRED_RETRY_DELAYS[n.min(DESIRED_RETRY_DELAYS.len() - 1)];
+    #[cfg(test)]
+    let delay = inputs
+        .reconciliation
+        .custody_recheck_delay
+        .lock()
+        .unwrap()
+        .unwrap_or(delay);
+    #[cfg(not(test))]
+    let _ = inputs;
+    delay
 }
 
 /// One bounded wake re-enters the existing coordinator; it never executes
@@ -2012,7 +2057,28 @@ async fn reconcile_model_scope(
 
     // Directory exists but metadata is missing: attempt in-place adoption for this scope.
     let spec = infer_in_place_spec(model_dir.clone(), model_id);
-    let import_result = primary.model_importer.import_in_place(&spec).await?;
+    let refusal = CustodyRefusal::default();
+    let import_result = match primary
+        .model_importer
+        .import_in_place_noting(&spec, &refusal)
+        .await
+    {
+        Ok(import_result) => import_result,
+        // As for a reclassification above: a background pass waits for the
+        // custody to end, not for the root's release.
+        Err(PumasError::DownloadRootBusy) if defers_custody && refusal.held_targets().is_some() => {
+            tracing::debug!(
+                "Reconcile(model): download custody holds {}; adopted once that custody ends",
+                model_id
+            );
+            schedule_after_custody_change(
+                primary.clone(),
+                refusal.held_targets().into_iter().collect(),
+            );
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
     if !import_result.success {
         let message = import_result
             .error
@@ -2026,8 +2092,23 @@ async fn reconcile_model_scope(
 
     let mut changes = Vec::new();
     if let Some(adopted_id) = import_result.model_id {
-        if let Some(replacement) = primary.model_library.reclassify_model(&adopted_id).await? {
-            changes.push((adopted_id, replacement));
+        let refusal = CustodyRefusal::default();
+        match primary
+            .model_library
+            .reclassify_model_noting(&adopted_id, ReclassifyPlacement::KeepBucket, &refusal)
+            .await
+        {
+            Ok(Some(replacement)) => changes.push((adopted_id, replacement)),
+            Ok(None) => {}
+            Err(PumasError::DownloadRootBusy)
+                if defers_custody && refusal.held_targets().is_some() =>
+            {
+                schedule_after_custody_change(
+                    primary.clone(),
+                    refusal.held_targets().into_iter().collect(),
+                );
+            }
+            Err(error) => return Err(error),
         }
     }
     Ok(changes)
@@ -2046,7 +2127,14 @@ async fn run_scope(
 ) -> Result<Vec<(String, String)>> {
     match scope {
         ReconcileScope::AllModels => {
-            let orphan_result = primary.model_importer.adopt_orphans(false).await;
+            // An orphan download custody holds is adopted once that custody
+            // ends; the custody wait below covers it with the pass's other
+            // custody deferrals.
+            let mut orphan_custody_held = Vec::new();
+            let orphan_result = primary
+                .model_importer
+                .adopt_orphans_noting(false, &mut orphan_custody_held)
+                .await;
             if !orphan_result.errors.is_empty() {
                 tracing::warn!(
                     "Reconcile(all): orphan adoption had {} errors",
@@ -2089,7 +2177,7 @@ async fn run_scope(
                         }
                         let mut custody_held = Vec::new();
                         let result = library
-                            .cleanup_duplicate_repo_entries_noting(&mut custody_held)
+                            .cleanup_duplicate_repo_entries_noting(Some(&mut custody_held))
                             .map(|report| (report, custody_held));
                         #[cfg(test)]
                         if let Some(ref observer) = observer {
@@ -2123,6 +2211,7 @@ async fn run_scope(
                 .model_library
                 .reclassify_all_models_for_scan(yields)
                 .await?;
+            custody_held.extend(orphan_custody_held);
             custody_held.extend(cleanup_custody_held);
             if !reclassify.errors.is_empty() {
                 tracing::warn!(
@@ -2176,7 +2265,7 @@ async fn run_scope(
                     move || {
                         let mut custody_held = Vec::new();
                         library
-                            .cleanup_duplicate_repo_entries_noting(&mut custody_held)
+                            .cleanup_duplicate_repo_entries_noting(Some(&mut custody_held))
                             .map(|report| (report, custody_held))
                     }
                 })
@@ -2759,6 +2848,129 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_custody_wait_follow_up_outlasts_a_forced_run_that_fails() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let primary = api.primary();
+        let model_id = "llm/fixture/held";
+        let dir = stale_model_fixture(&api, model_id).await;
+        *primary.reconciliation.custody_recheck_delay.lock().unwrap() =
+            Some(Duration::from_millis(50));
+        // A forced run (a lookup) is in flight when custody ends.
+        let StartOutcome::Started(forced) = primary
+            .reconciliation
+            .try_start(&ReconcileScope::AllModels, ReconcileIntent::Forced)
+            .await
+        else {
+            panic!("the forced run starts");
+        };
+
+        // Custody already ended: the wait's first check finds it so and
+        // tries to start the follow-up, which the forced run turns away.
+        schedule_after_custody_change(
+            ReconciliationInputs::from(primary.as_ref()),
+            vec![vec![(model_id.into(), dir.clone())]],
+        );
+        custody_checks_reach(primary, 1).await;
+        // The forced run fails, which starts no follow-up of its own.
+        forced.finish_failure().await;
+        wait_until_reclassified(primary, &dir).await;
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
+    }
+
+    fn library_passes_started(primary: &PrimaryState) -> usize {
+        primary
+            .reconciliation
+            .library_passes_started
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// A folder of model files with no metadata, which a pass adopts.
+    fn orphan_fixture(primary: &PrimaryState, model_id: &str) -> PathBuf {
+        let dir = primary.model_library.library_root().join(model_id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let header = br#"{"weight":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#;
+        let bytes = [
+            (header.len() as u64).to_le_bytes().as_slice(),
+            header.as_slice(),
+            1.0_f32.to_le_bytes().as_slice(),
+        ]
+        .concat();
+        std::fs::write(dir.join("model.safetensors"), bytes).unwrap();
+        dir
+    }
+
+    async fn wait_until_adopted(dir: &Path) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !dir.join("metadata.json").exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the orphan is adopted once its download's custody ends");
+    }
+
+    #[tokio::test]
+    async fn an_orphan_its_download_holds_does_not_rerun_the_library_pass() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let primary = api.primary();
+        let model_id = "llm/fixture/orphan";
+        let dir = orphan_fixture(primary, model_id);
+        let authority = primary.model_library.mutation_authority().unwrap();
+        let transfer = authority.begin_transfer_into(model_id, &dir);
+
+        primary.reconciliation.mark_dirty_all().await;
+        assert!(
+            reconcile_on_demand(primary.as_ref(), ReconcileScope::AllModels, "test-orphan")
+                .await
+                .unwrap()
+        );
+        settle_scheduler(primary).await;
+        assert_settled_waiting_for_custody(primary);
+        assert!(!dir.join("metadata.json").exists());
+
+        authority.end_transfer(transfer);
+        wait_until_adopted(&dir).await;
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_model_scope_pass_on_an_orphan_its_download_holds_starts_no_library_pass() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let primary = api.primary();
+        let model_id = "llm/fixture/orphan";
+        let dir = orphan_fixture(primary, model_id);
+        let authority = primary.model_library.mutation_authority().unwrap();
+        let transfer = authority.begin_transfer_into(model_id, &dir);
+
+        primary.reconciliation.mark_dirty_model(model_id).await;
+        let passes = library_passes_started(primary);
+        assert!(reconcile_on_demand(
+            primary.as_ref(),
+            ReconcileScope::Model(model_id.into()),
+            "test-orphan-model"
+        )
+        .await
+        .unwrap());
+        // Before, the adoption's refusal took the busy branch, whose wait
+        // found the root free and started a full library pass at once.
+        settle_scheduler(primary).await;
+        assert_eq!(
+            library_passes_started(primary),
+            passes,
+            "no library pass ran"
+        );
+        assert_settled_waiting_for_custody(primary);
+        assert!(!dir.join("metadata.json").exists());
+
+        authority.end_transfer(transfer);
+        wait_until_adopted(&dir).await;
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_model_deferred_by_the_held_root_waits_for_its_release() {
         let temp = TempDir::new().unwrap();
         let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
@@ -2817,6 +3029,7 @@ mod tests {
         let transfer = authority.begin_transfer_into(model_id, &dir);
 
         primary.reconciliation.mark_dirty_model(model_id).await;
+        let passes = library_passes_started(primary);
         assert!(reconcile_on_demand(
             primary.as_ref(),
             ReconcileScope::Model(model_id.into()),
@@ -2825,6 +3038,11 @@ mod tests {
         .await
         .unwrap());
         settle_scheduler(primary).await;
+        assert_eq!(
+            library_passes_started(primary),
+            passes,
+            "no library pass ran"
+        );
         assert_settled_waiting_for_custody(primary);
         let record = primary.model_library.load_metadata(&dir).unwrap().unwrap();
         assert_eq!(record.subtype.as_deref(), Some("stale-subtype"));

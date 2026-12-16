@@ -2,6 +2,8 @@ use super::{
     InPlaceImportSpec, IncompleteShardRecovery, InterruptedDownload, ModelImporter,
     OrphanScanResult, ShardRecoveryDiscovery, TEMP_IMPORT_PREFIX,
 };
+use crate::error::PumasError;
+use crate::model_library::{CustodyRefusal, MutationTargets};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -23,6 +25,22 @@ impl ModelImporter {
             .await
     }
 
+    /// [`Self::adopt_orphans`], leaving an orphan download custody holds for
+    /// later instead of reporting it as an error: its target is added to
+    /// `custody_held`, to be adopted once that custody ends.
+    pub(crate) async fn adopt_orphans_noting(
+        &self,
+        compute_hashes: bool,
+        custody_held: &mut Vec<MutationTargets>,
+    ) -> OrphanScanResult {
+        let importer = self.clone();
+        let orphan_dirs = tokio::task::spawn_blocking(move || importer.orphan_candidates())
+            .await
+            .unwrap_or_default();
+        self.adopt_orphan_candidates_noting(orphan_dirs, compute_hashes, Some(custody_held))
+            .await
+    }
+
     pub(crate) fn orphan_candidates(&self) -> Vec<PathBuf> {
         self.find_orphan_dirs(self.library.library_root(), false)
     }
@@ -31,6 +49,16 @@ impl ModelImporter {
         &self,
         orphan_dirs: Vec<PathBuf>,
         compute_hashes: bool,
+    ) -> OrphanScanResult {
+        self.adopt_orphan_candidates_noting(orphan_dirs, compute_hashes, None)
+            .await
+    }
+
+    async fn adopt_orphan_candidates_noting(
+        &self,
+        orphan_dirs: Vec<PathBuf>,
+        compute_hashes: bool,
+        mut custody_held: Option<&mut Vec<MutationTargets>>,
     ) -> OrphanScanResult {
         let mut result = OrphanScanResult {
             orphans_found: orphan_dirs.len(),
@@ -75,7 +103,8 @@ impl ModelImporter {
                 source_unavailable: None,
             };
 
-            match self.import_in_place(&spec).await {
+            let refusal = CustodyRefusal::default();
+            match self.import_in_place_noting(&spec, &refusal).await {
                 Ok(import_result) => {
                     if import_result.success {
                         result.adopted += 1;
@@ -91,6 +120,17 @@ impl ModelImporter {
                                 .error
                                 .unwrap_or_else(|| "Unknown error".to_string()),
                         ));
+                    }
+                }
+                Err(PumasError::DownloadRootBusy)
+                    if custody_held.is_some() && refusal.held_targets().is_some() =>
+                {
+                    tracing::debug!(
+                        "Orphan {:?} left for adoption once download custody of it ends",
+                        orphan_dir
+                    );
+                    if let Some(held) = custody_held.as_mut() {
+                        held.extend(refusal.held_targets());
                     }
                 }
                 Err(err) => {

@@ -79,9 +79,9 @@ async fn selected(
         Ok(OpenAiServedModelLookup::Ambiguous { message, .. }) => {
             Err(Rejection::new(ErrorCode::AmbiguousModel, message))
         }
-        Ok(OpenAiServedModelLookup::Unavailable) => Err(Rejection::new(
+        Ok(OpenAiServedModelLookup::Unavailable(unroutable)) => Err(Rejection::new(
             ErrorCode::CapabilityUnavailable,
-            format!("serving status for {target} is unavailable"),
+            format!("{target} cannot be routed now: {}", unroutable.reason),
         )),
         Err(_) => Err(Rejection::new(
             ErrorCode::CapabilityUnavailable,
@@ -825,8 +825,11 @@ fn protocol_modalities(capability: Capability) -> (&'static [Modality], &'static
     }
 }
 
-#[cfg(test)]
-async fn descriptors(state: &AppState, served: &ServedModelStatus) -> Vec<CapabilityDescriptor> {
+/// The served model's capabilities, as `/v1/served-models` reports them.
+pub(super) async fn descriptors(
+    state: &AppState,
+    served: &ServedModelStatus,
+) -> Vec<CapabilityDescriptor> {
     describe(state, served).await.1
 }
 

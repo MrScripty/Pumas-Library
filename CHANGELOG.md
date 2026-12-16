@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A client of the OpenAI-compatible gateway can tell what is behind Pumas.
+  Every HTTP response carries `Server: Pumas/<version>`. Each `/v1/models`
+  entry adds `engine` (the runtime's name, such as `llama.cpp` or `ONNX
+  Runtime`, and its installed version when Pumas launched it, each at most
+  64 bytes), `capabilities` for every model (the OpenAI endpoints it can be
+  called through now: `chat`, `images`, `transcriptions`, `speech`),
+  `operations` (every other capability available now, such as
+  `text_embedding`, `rerank` or `mesh_generation`) and `context_length`.
+  Fields that are not known are omitted, and existing fields are unchanged;
+  a Torch entry keeps its earlier label (`image_generation` and so on) first
+  in `capabilities`. The names come from each provider's declaration and the
+  model's own capabilities, not from per-model code.
 - A saved GitHub API token (ADR 0016). **GitHub token** next to **Hugging Face
   sign-in** saves a token in the OS keychain to raise GitHub's rate limit for
   version listings; the additive RPC methods are `set_github_token`,
@@ -326,6 +338,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Gateway answers name the model the way the client did. A chat, completion
+  or embedding answer from a proxied runtime (llama.cpp, Ollama, Basalt)
+  carried the runtime's own name for the model, such as its library ID or file
+  path, in `model`; it now echoes the ID the request used and `/v1/models`
+  lists, as OpenAI-compatible servers do, in every streamed `data:` event too.
+  Only `model` changes; every other field keeps its bytes and order.
+- An image request naming a model that does not generate images (a llama.cpp
+  chat model, say) is refused 400 `unsupported_model` with
+  `model "<id>" does not generate images; it serves <what it serves>`. Before,
+  it got `invalid_request` "Unsupported or invalid image request fields" when
+  the request carried a field the image contract does not take, or
+  `endpoint_unavailable` naming the provider otherwise. That field refusal
+  now also names the field.
 - Basalt's install steps that run a child process (its server Python setup)
   no longer have fixed 60 s / 600 s deadlines: their length depends on the
   host and the network, and cancel and shutdown still stop them.
@@ -352,9 +377,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The OpenAI-compatible `/v1/*` routes bound their in-flight requests apart
   from the desktop's. Up to 123 gateway requests run at once (the 256 open
   connections less the desktop's own request, retention and event-stream
-  bounds); a streamed response counts until it ends. Beyond that a request gets 503
-  `gateway_capacity` with `Retry-After` at once. Before, each `/v1` route
-  queued its 65th concurrent request without saying so.
+  bounds); a streamed response or download counts until it ends. Inference
+  requests and artifact transfers (`/v1/artifacts*`) have separate bounds, so
+  slow artifact downloads never refuse inference and the other way round:
+  artifact transfers have half the headroom beyond a full set of 64
+  generations (29), inference the rest (94). Beyond its bound a request gets
+  503 `gateway_capacity` with `Retry-After` at once; the message says which
+  bound is full. Before, each `/v1` route queued its 65th concurrent request
+  without saying so.
 - A partial download in the model library now shows the same stopped
   progress bar as a paused download, in place of the "Partial download, 42%"
   warning: the percentage when the total is known, otherwise the bytes on
@@ -481,6 +511,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   no per-model code. A stable-diffusion.cpp runtime for FLUX models is
   proposed separately (#235).
 
+- Intel Mac runtime builds are no longer offered (ADR 0014): on macOS, Pumas
+  runtimes run on Apple Silicon only. ONNX Runtime no longer lists or installs
+  upstream's `osx-x86_64` build or its `osx-universal2` build on an Intel Mac
+  (Apple Silicon keeps `osx-universal2` as its fallback for older releases
+  without an `osx-arm64` build), and llama.cpp no longer offers its
+  `macos-x64` build. On an Intel Mac, listing or installing any managed
+  runtime is refused before any download with the reason "Intel Macs are not
+  supported: on macOS, Pumas runtimes run on Apple Silicon only" (error code
+  -32000, class `unavailable`). Builds on every other platform are unchanged.
+  Pumas ships only an Apple Silicon macOS package, so this affects source
+  builds only.
+
 ### Known limitations
 
 - The declaration-driven Nunchaku SVDQuant path is unit-tested and refuses
@@ -499,6 +541,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   only to that drain (under 0.1 s even beside the full test suite), not to
   building the server's TLS clients, which took over 7 s on a busy host
   (#275).
+- Debug builds of the backend no longer run within about 50 KB of a stack
+  overflow while serving a model. Unoptimized code reserves stack for every
+  handler future that a request dispatcher could build, so the two RPC
+  dispatchers held 1.48 MB of each 2 MiB worker stack under every request,
+  and the IPC dispatcher held 1 MB under every IPC call. Each dispatcher now
+  boxes the handler it calls, so its frame is 4 to 164 KB. A Torch serve in a
+  debug build needed about 1995 KiB of stack and now needs about 780 KiB.
+  Release builds are unaffected apart from one allocation per request.
 - The model gateway no longer drops a loaded model for a moment every 30
   seconds. A managed llama.cpp router sends nothing on its model event stream
   while no model changes state, and Pumas took that silence for a lost router:
@@ -511,6 +561,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   llama.cpp model properties, Torch slots, trellis.cpp `/health`) keeps that
   runtime session's last answer instead of removing the model's capabilities.
   Refusals while a router reconnects now carry `Retry-After`.
+- `GET /v1/models` keeps listing the models a request can reach when one
+  runtime is lost. Before, a single llama.cpp router whose observation was
+  reconnecting (or whose model state was uncertain) made the whole list
+  answer 503, hiding every healthy model. `data` still holds only routable
+  models; a loaded model that cannot be routed now is listed in the new
+  additive `unavailable` array with its `profiles`, `code` and a `reason`
+  (its router is reconnecting, its state needs a restart, or its Torch
+  runtime is not ready; before, a Torch model whose runtime was not ready was
+  dropped without a reason). The list still answers 503 with `Retry-After`
+  when nothing can be routed while a router reconnects. A request for such a
+  model is refused with the same reason. For a llama.cpp router the refusal
+  carries `Retry-After` only while its observation reconnects: an uncertain
+  router state needs a restart, so it no longer asks the client to retry. A
+  Torch model still loading is refused with "still loading; retry when it is
+  ready" instead of "serve the model again", without `Retry-After`, since
+  Pumas has no estimate of how long a load takes.
+- A llama.cpp router that answers a catalog reload late, because it is busy,
+  no longer makes its model state "uncertain" until a restart. When Pumas adds
+  a library model to the router's catalog and the reload goes unanswered, the
+  catalog reads `pending` and the loaded models stay routable; the reload is
+  settled by the router's next model list (current once it shows the new
+  catalog) and is never sent twice. Only a reload the router does not apply
+  within about 30 seconds, or answers with an unusable list, still leaves the
+  state uncertain.
+- A Torch status reply whose body breaks off in transport now counts as no
+  answer, as for the other runtimes, so the session's last answer stands in
+  for it instead of the model being refused.
 - Download speed shows again while a model downloads. A Library row with a
   known total reads "42% · 18.3 MB/s" (its progress bar says the same to
   assistive technology); paused, failed and queued rows keep their wording
@@ -1029,6 +1106,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the stack) and RUSTSEC-2026-0659 (a `bool` map key could produce a
   non-UTF-8 error message). Pumas parses untrusted JSON from model
   repositories and runtimes, and uses `RawValue`.
+- Compatible Rust dependency updates: `roxmltree` 0.21.3 rejects elements
+  with more than 65,535 attributes and removes quadratic parsing cases in the
+  S3 XML responses Pumas parses; `tokio` 1.54.2 handles panicking wakers
+  without corrupting the runtime; `hyper` 1.13.1 cancels a rejected HTTP/1
+  upgrade; `http` 1.6.0 rejects non-ASCII header strings. `core-foundation`
+  and `windows-core` each resolve to one version. The AWS SDK crates stay at
+  their current versions: every newer `aws-smithy-types` needs Rust 1.94.1,
+  and the repository builds with Rust 1.92.0.
 
 ## [0.8.2] - 2026-12-01
 

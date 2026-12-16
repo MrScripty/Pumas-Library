@@ -16,6 +16,7 @@ mod openai_gateway;
 mod openai_gateway_audio;
 #[cfg(feature = "inference-plugins")]
 mod openai_gateway_images;
+mod openai_gateway_model_echo;
 #[cfg(feature = "inference-plugins")]
 mod openai_gateway_onnx;
 #[cfg(feature = "inference-plugins")]
@@ -655,6 +656,25 @@ impl From<pumas_library::PumasError> for RpcDispatchError {
     }
 }
 
+/// One dispatch arm's future, boxed where it is made.
+type BoxedArm<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// Build one dispatch arm's future in this function's own frame and box it.
+///
+/// An unoptimized build gives each future an `async fn` builds its own stack
+/// slots, and every poll of that function reserves all of them. The two
+/// dispatchers below build one future per command, so their poll frames were
+/// 875 KB and 606 KB, and every request held both: a Torch serve then needed
+/// about 1995 KiB of a tokio worker's 2 MiB stack. Through this helper an arm
+/// costs its dispatcher a closure and a box pointer. Optimized builds reuse
+/// the slots, so this changes nothing there but one allocation per request.
+fn boxed<'a, F>(make: impl FnOnce() -> F) -> BoxedArm<'a, F::Output>
+where
+    F: std::future::Future + Send + 'a,
+{
+    Box::pin(make())
+}
+
 /// A request's future, boxed where it is made.
 type BoxedOutcome<'a> = std::pin::Pin<
     Box<dyn std::future::Future<Output = pumas_library::Result<RpcOutcome>> + Send + 'a>,
@@ -795,7 +815,7 @@ async fn dispatch_admitted_command(
             #[cfg(feature = "s3")]
             {
                 Ok(RpcOutcome::S3Sources(
-                    crate::s3_sources::dispatch(state, source_command).await,
+                    boxed(|| crate::s3_sources::dispatch(state, source_command)).await,
                 ))
             }
             #[cfg(not(feature = "s3"))]
@@ -809,7 +829,7 @@ async fn dispatch_admitted_command(
         RpcCommand::StartS3SourceImport { request } => {
             #[cfg(feature = "s3")]
             {
-                crate::s3_sources::start_import(state, *request)
+                boxed(|| crate::s3_sources::start_import(state, *request))
                     .await
                     .map(RpcOutcome::S3Import)
             }
@@ -935,7 +955,7 @@ async fn dispatch_admitted_command(
         RpcCommand::InspectPersistedS3Imports => {
             #[cfg(feature = "s3")]
             {
-                let value = state.api.inspect_persisted_s3_imports().await;
+                let value = boxed(|| state.api.inspect_persisted_s3_imports()).await;
                 Ok(RpcOutcome::S3PersistedImports(
                     serde_json::from_value(
                         serde_json::to_value(value).map_err(pumas_library::PumasError::from)?,
@@ -987,137 +1007,153 @@ async fn dispatch_admitted_command(
         }
         RpcCommand::HealthCheck => Ok(RpcOutcome::Health(HealthOutcome::ok())),
         RpcCommand::Shutdown => shutdown_result(state),
-        RpcCommand::GetStatus => status::get_status(state)
+        RpcCommand::GetStatus => boxed(|| status::get_status(state))
             .await
             .map(Box::new)
             .map(RpcOutcome::Status),
-        RpcCommand::GetDiskSpace => status::get_disk_space(state)
+        RpcCommand::GetDiskSpace => boxed(|| status::get_disk_space(state))
             .await
             .map(Box::new)
             .map(RpcOutcome::DiskSpace),
-        RpcCommand::GetSystemResources => status::get_system_resources(state)
+        RpcCommand::GetSystemResources => boxed(|| status::get_system_resources(state))
             .await
             .map(Box::new)
             .map(RpcOutcome::SystemResources),
-        RpcCommand::GetStatusTelemetrySnapshot => status::get_status_telemetry_snapshot(state)
-            .await
-            .map(Box::new)
-            .map(RpcOutcome::StatusTelemetry),
-        RpcCommand::GetLauncherVersion => status::get_launcher_version(state)
+        RpcCommand::GetStatusTelemetrySnapshot => {
+            boxed(|| status::get_status_telemetry_snapshot(state))
+                .await
+                .map(Box::new)
+                .map(RpcOutcome::StatusTelemetry)
+        }
+        RpcCommand::GetLauncherVersion => boxed(|| status::get_launcher_version(state))
             .await
             .map(Box::new)
             .map(RpcOutcome::LauncherVersion),
         RpcCommand::CheckLauncherUpdates { force_refresh } => {
-            status::check_launcher_updates(state, force_refresh)
+            boxed(|| status::check_launcher_updates(state, force_refresh))
                 .await
                 .map(Box::new)
                 .map(RpcOutcome::LauncherUpdateCheck)
         }
-        RpcCommand::ApplyLauncherUpdate => status::apply_launcher_update(state)
+        RpcCommand::ApplyLauncherUpdate => boxed(|| status::apply_launcher_update(state))
             .await
             .map(Box::new)
             .map(RpcOutcome::LauncherUpdateApply),
         RpcCommand::RestartLauncher => Ok(RpcOutcome::OperationStatus(
-            status::restart_launcher(state).await,
+            boxed(|| status::restart_launcher(state)).await,
         )),
-        RpcCommand::GetSandboxInfo => Ok(RpcOutcome::Sandbox(status::get_sandbox_info().await)),
-        RpcCommand::CheckGit => Ok(RpcOutcome::Git(Box::new(status::check_git(state).await))),
-        RpcCommand::GetNetworkStatus => Ok(RpcOutcome::Network(Box::new(
-            status::get_network_status(state).await,
+        RpcCommand::GetSandboxInfo => {
+            Ok(RpcOutcome::Sandbox(boxed(status::get_sandbox_info).await))
+        }
+        RpcCommand::CheckGit => Ok(RpcOutcome::Git(Box::new(
+            boxed(|| status::check_git(state)).await,
         ))),
-        RpcCommand::GetLibraryStatus => status::get_library_status(state)
+        RpcCommand::GetNetworkStatus => Ok(RpcOutcome::Network(Box::new(
+            boxed(|| status::get_network_status(state)).await,
+        ))),
+        RpcCommand::GetLibraryStatus => boxed(|| status::get_library_status(state))
             .await
             .map(Box::new)
             .map(RpcOutcome::Library),
         #[cfg(feature = "inference-plugins")]
         RpcCommand::GetAppStatus { app_id } => Ok(RpcOutcome::AppStatus(
-            status::get_app_status(state, &app_id).await,
+            boxed(|| status::get_app_status(state, &app_id)).await,
         )),
         RpcCommand::SetHfToken { token } => {
-            state.api.set_hf_token(token.expose()).await?;
+            boxed(|| state.api.set_hf_token(token.expose())).await?;
             Ok(RpcOutcome::HfTokenMutation(SuccessOutcome::new()))
         }
         RpcCommand::ClearHfToken => {
-            state.api.clear_hf_token().await?;
+            boxed(|| state.api.clear_hf_token()).await?;
             Ok(RpcOutcome::HfTokenMutation(SuccessOutcome::new()))
         }
         RpcCommand::SetGitHubToken { token } => {
-            state.api.set_github_token(token.expose()).await?;
+            boxed(|| state.api.set_github_token(token.expose())).await?;
             Ok(RpcOutcome::GitHubTokenMutation(SuccessOutcome::new()))
         }
         RpcCommand::ClearGitHubToken => {
-            state.api.clear_github_token().await?;
+            boxed(|| state.api.clear_github_token()).await?;
             Ok(RpcOutcome::GitHubTokenMutation(SuccessOutcome::new()))
         }
         RpcCommand::GetGitHubTokenStatus => {
-            let status = state.api.get_github_token_status().await?;
+            let status = boxed(|| state.api.get_github_token_status()).await?;
             Ok(RpcOutcome::GitHubToken(GitHubTokenOutcome::from(status)))
         }
         RpcCommand::GetHfAuthStatus => {
-            let status = state.api.get_hf_auth_status().await?;
+            let status = boxed(|| state.api.get_hf_auth_status()).await?;
             Ok(RpcOutcome::HfAuth(Box::new(HfAuthOutcome::from(status))))
         }
         RpcCommand::GetLinkHealth { version_tag } => {
-            links::get_link_health(state, version_tag.as_deref())
+            boxed(|| links::get_link_health(state, version_tag.as_deref()))
                 .await
                 .map(Box::new)
                 .map(RpcOutcome::LinkHealth)
         }
-        RpcCommand::CleanBrokenLinks => links::clean_broken_links(state)
+        RpcCommand::CleanBrokenLinks => boxed(|| links::clean_broken_links(state))
             .await
             .map(RpcOutcome::CleanBrokenLinks),
         RpcCommand::RemoveOrphanedLinks { version_tag } => {
-            links::remove_orphaned_links(state, &version_tag)
+            boxed(|| links::remove_orphaned_links(state, &version_tag))
                 .await
                 .map(RpcOutcome::RemoveOrphanedLinks)
         }
-        RpcCommand::GetLinksForModel { model_id } => links::get_links_for_model(state, &model_id)
-            .await
-            .map(Box::new)
-            .map(RpcOutcome::LinksForModel),
-        RpcCommand::ResolveModelDeclarations { model_id, repo_id } => state
-            .api
-            .resolve_model_declarations(&model_id, repo_id.as_deref())
-            .await
-            .map(crate::contract::ModelDeclarationsOutcome::new)
-            .map(RpcOutcome::ModelDeclarations),
+        RpcCommand::GetLinksForModel { model_id } => {
+            boxed(|| links::get_links_for_model(state, &model_id))
+                .await
+                .map(Box::new)
+                .map(RpcOutcome::LinksForModel)
+        }
+        RpcCommand::ResolveModelDeclarations { model_id, repo_id } => boxed(|| {
+            state
+                .api
+                .resolve_model_declarations(&model_id, repo_id.as_deref())
+        })
+        .await
+        .map(crate::contract::ModelDeclarationsOutcome::new)
+        .map(RpcOutcome::ModelDeclarations),
         // One boxed helper: each arm here adds stack to every request's frame.
         command @ (RpcCommand::SetModelComponents { .. }
         | RpcCommand::ClearModelComponents { .. }
         | RpcCommand::GetModelComponents { .. }) => {
-            dispatch_components_command(state, command).await
+            boxed(|| dispatch_components_command(state, command)).await
         }
-        RpcCommand::FinishRetainedImport { model_id } => state
-            .api
-            .finish_retained_import(&model_id)
-            .await
-            .map(crate::contract::FinishRetainedImportOutcome::new)
-            .map(RpcOutcome::FinishRetainedImport),
+        RpcCommand::FinishRetainedImport { model_id } => {
+            boxed(|| state.api.finish_retained_import(&model_id))
+                .await
+                .map(crate::contract::FinishRetainedImportOutcome::new)
+                .map(RpcOutcome::FinishRetainedImport)
+        }
         RpcCommand::DeleteModelWithCascade { model_id } => {
-            links::delete_model_with_cascade(state, &model_id)
+            boxed(|| links::delete_model_with_cascade(state, &model_id))
                 .await
                 .map(RpcOutcome::DeleteModel)
         }
-        RpcCommand::GetFileLinkCount { file_path } => links::get_file_link_count(file_path)
-            .await
-            .map(RpcOutcome::FileLinkCount),
-        RpcCommand::CheckFilesWritable { file_paths } => links::check_files_writable(file_paths)
-            .await
-            .map(Box::new)
-            .map(RpcOutcome::FilesWritable),
+        RpcCommand::GetFileLinkCount { file_path } => {
+            boxed(|| links::get_file_link_count(file_path))
+                .await
+                .map(RpcOutcome::FileLinkCount)
+        }
+        RpcCommand::CheckFilesWritable { file_paths } => {
+            boxed(|| links::check_files_writable(file_paths))
+                .await
+                .map(Box::new)
+                .map(RpcOutcome::FilesWritable)
+        }
         RpcCommand::SetModelLinkExclusion {
             model_id,
             app_id,
             excluded,
-        } => links::set_model_link_exclusion(state, &model_id, &app_id, excluded)
+        } => boxed(|| links::set_model_link_exclusion(state, &model_id, &app_id, excluded))
             .await
             .map(RpcOutcome::LinkExclusionMutation),
-        RpcCommand::GetLinkExclusions { app_id } => links::get_link_exclusions(state, &app_id)
-            .await
-            .map(Box::new)
-            .map(RpcOutcome::LinkExclusions),
+        RpcCommand::GetLinkExclusions { app_id } => {
+            boxed(|| links::get_link_exclusions(state, &app_id))
+                .await
+                .map(Box::new)
+                .map(RpcOutcome::LinkExclusions)
+        }
         RpcCommand::StartModelConversion { request } => {
-            conversion::start_model_conversion(state, request)
+            boxed(|| conversion::start_model_conversion(state, request))
                 .await
                 .map(RpcOutcome::ConversionStarted)
         }
@@ -1127,117 +1163,125 @@ async fn dispatch_admitted_command(
                 .map(RpcOutcome::ConversionProgress)
         }
         RpcCommand::CancelModelConversion { conversion_id } => {
-            conversion::cancel_model_conversion(state, &conversion_id)
+            boxed(|| conversion::cancel_model_conversion(state, &conversion_id))
                 .await
                 .map(RpcOutcome::ConversionCancelled)
         }
         RpcCommand::ListModelConversions => conversion::list_model_conversions(state)
             .map(Box::new)
             .map(RpcOutcome::ConversionList),
-        RpcCommand::CheckConversionEnvironment => conversion::check_conversion_environment(state)
-            .await
-            .map(RpcOutcome::ConversionEnvironment),
+        RpcCommand::CheckConversionEnvironment => {
+            boxed(|| conversion::check_conversion_environment(state))
+                .await
+                .map(RpcOutcome::ConversionEnvironment)
+        }
         RpcCommand::SetupConversionEnvironment => {
-            conversion::setup_conversion_environment(state).await?;
+            boxed(|| conversion::setup_conversion_environment(state)).await?;
             Ok(RpcOutcome::ConversionMutation(SuccessOutcome::new()))
         }
         RpcCommand::StartConversionSetup {
             expected_previous_operation_id,
-        } => conversion::start_conversion_setup(state, expected_previous_operation_id.as_deref())
-            .await
-            .map(RpcOutcome::ConversionSetupStarted),
+        } => boxed(|| {
+            conversion::start_conversion_setup(state, expected_previous_operation_id.as_deref())
+        })
+        .await
+        .map(RpcOutcome::ConversionSetupStarted),
         RpcCommand::GetConversionSetup => {
             conversion::get_conversion_setup(state).map(RpcOutcome::ConversionSetupStatus)
         }
         RpcCommand::StartBackendSetup {
             backend,
             expected_previous_operation_id,
-        } => conversion::start_backend_setup(
-            state,
-            backend,
-            expected_previous_operation_id.as_deref(),
-        )
+        } => boxed(|| {
+            conversion::start_backend_setup(
+                state,
+                backend,
+                expected_previous_operation_id.as_deref(),
+            )
+        })
         .await
         .map(RpcOutcome::ConversionSetupStarted),
         RpcCommand::GetBackendSetup { backend } => {
             conversion::get_backend_setup(state, backend).map(RpcOutcome::ConversionSetupStatus)
         }
-        RpcCommand::GetSupportedQuantTypes => conversion::get_supported_quant_types(state)
-            .await
-            .map(Box::new)
-            .map(RpcOutcome::SupportedQuantTypes),
-        RpcCommand::GetBackendStatus => conversion::get_backend_status(state)
+        RpcCommand::GetSupportedQuantTypes => {
+            boxed(|| conversion::get_supported_quant_types(state))
+                .await
+                .map(Box::new)
+                .map(RpcOutcome::SupportedQuantTypes)
+        }
+        RpcCommand::GetBackendStatus => boxed(|| conversion::get_backend_status(state))
             .await
             .map(Box::new)
             .map(RpcOutcome::BackendStatus),
         RpcCommand::SetupQuantizationBackend { backend } => {
-            conversion::setup_quantization_backend(state, backend).await?;
+            boxed(|| conversion::setup_quantization_backend(state, backend)).await?;
             Ok(RpcOutcome::ConversionMutation(SuccessOutcome::new()))
         }
-        RpcCommand::OpenPath { path } => process::open_path(state, path)
+        RpcCommand::OpenPath { path } => boxed(|| process::open_path(state, path))
             .await
             .map(RpcOutcome::OperationStatus),
-        RpcCommand::OpenUrl { url } => process::open_url(state, url)
+        RpcCommand::OpenUrl { url } => boxed(|| process::open_url(state, url))
             .await
             .map(RpcOutcome::OperationStatus),
         RpcCommand::DownloadModelFromHf { request } => {
-            models::download_model_from_hf(state, request)
+            boxed(|| models::download_model_from_hf(state, request))
                 .await
                 .map(RpcOutcome::DownloadStarted)
         }
         RpcCommand::StartModelDownloadFromHf { request } => {
-            models::start_model_download_from_hf(state, request)
+            boxed(|| models::start_model_download_from_hf(state, request))
                 .await
                 .map(RpcOutcome::DownloadStarted)
         }
         RpcCommand::GetModelDownloadStatus { download_id } => {
-            models::get_model_download_status(state, &download_id)
+            boxed(|| models::get_model_download_status(state, &download_id))
                 .await
                 .map(Box::new)
                 .map(RpcOutcome::DownloadStatus)
         }
         RpcCommand::CancelModelDownload { download_id } => {
-            models::cancel_model_download(state, &download_id)
+            boxed(|| models::cancel_model_download(state, &download_id))
                 .await
                 .map(RpcOutcome::DownloadMutation)
         }
         RpcCommand::PauseModelDownload { download_id } => {
-            models::pause_model_download(state, &download_id)
+            boxed(|| models::pause_model_download(state, &download_id))
                 .await
                 .map(RpcOutcome::DownloadMutation)
         }
         RpcCommand::ResumeModelDownload { download_id } => {
-            models::resume_model_download(state, &download_id)
+            boxed(|| models::resume_model_download(state, &download_id))
                 .await
                 .map(RpcOutcome::DownloadMutation)
         }
-        RpcCommand::InspectRetainedDownload { download_id } => state
-            .api
-            .inspect_retained_download(&download_id)
-            .await
-            .map(Box::new)
-            .map(RpcOutcome::DownloadLocation),
-        RpcCommand::ResolveRetainedDownload { request } => state
-            .api
-            .resolve_retained_download(request)
-            .await
-            .map(Box::new)
-            .map(RpcOutcome::DownloadLocation),
-        RpcCommand::ListModelDownloads => models::list_model_downloads(state)
+        RpcCommand::InspectRetainedDownload { download_id } => {
+            boxed(|| state.api.inspect_retained_download(&download_id))
+                .await
+                .map(Box::new)
+                .map(RpcOutcome::DownloadLocation)
+        }
+        RpcCommand::ResolveRetainedDownload { request } => {
+            boxed(|| state.api.resolve_retained_download(request))
+                .await
+                .map(Box::new)
+                .map(RpcOutcome::DownloadLocation)
+        }
+        RpcCommand::ListModelDownloads => boxed(|| models::list_model_downloads(state))
             .await
             .map(Box::new)
             .map(RpcOutcome::DownloadList),
         RpcCommand::ResumePartialDownload {
             model_id,
             recovery_token,
-        } => models::resume_partial_download(state, &model_id, &recovery_token)
+        } => boxed(|| models::resume_partial_download(state, &model_id, &recovery_token))
             .await
             .map(Box::new)
             .map(RpcOutcome::PartialDownload),
-        RpcCommand::LookupModel { model_id } => models::lookup_model(state, &model_id)
+        RpcCommand::LookupModel { model_id } => boxed(|| models::lookup_model(state, &model_id))
             .await
             .map(RpcOutcome::ModelLookup),
-        RpcCommand::GetModels => models::get_models(state)
+        RpcCommand::GetModels => boxed(|| models::get_models(state))
             .await
             .map(Box::new)
             .map(RpcOutcome::Models),
@@ -1245,16 +1289,14 @@ async fn dispatch_admitted_command(
             query,
             limit,
             offset,
-        } => models::search_models_fts(state, &query, limit, offset)
+        } => boxed(|| models::search_models_fts(state, &query, limit, offset))
             .await
             .map(Box::new)
             .map(RpcOutcome::CatalogSearch),
-        RpcCommand::RefreshModelIndex => models::refresh_model_index(state)
+        RpcCommand::RefreshModelIndex => boxed(|| models::refresh_model_index(state))
             .await
             .map(RpcOutcome::ModelIndexRefresh),
-        RpcCommand::ListLibraryVolumes => state
-            .api
-            .list_library_volumes()
+        RpcCommand::ListLibraryVolumes => boxed(|| state.api.list_library_volumes())
             .await
             .map(crate::contract::LibraryVolumesOutcome::new)
             .map(Box::new)
@@ -1263,105 +1305,111 @@ async fn dispatch_admitted_command(
             path,
             label,
             take_over,
-        } => state
-            .api
-            .register_library_volume(std::path::Path::new(&path), label, take_over)
-            .await
-            .map(crate::contract::RegisterLibraryVolumeOutcome::new)
-            .map(Box::new)
-            .map(RpcOutcome::RegisterLibraryVolume),
-        RpcCommand::UnregisterLibraryVolume { volume_id } => state
-            .api
-            .unregister_library_volume(&volume_id)
-            .await
-            .map(crate::contract::UnregisterLibraryVolumeOutcome::new)
-            .map(RpcOutcome::UnregisterLibraryVolume),
+        } => boxed(|| {
+            state
+                .api
+                .register_library_volume(std::path::Path::new(&path), label, take_over)
+        })
+        .await
+        .map(crate::contract::RegisterLibraryVolumeOutcome::new)
+        .map(Box::new)
+        .map(RpcOutcome::RegisterLibraryVolume),
+        RpcCommand::UnregisterLibraryVolume { volume_id } => {
+            boxed(|| state.api.unregister_library_volume(&volume_id))
+                .await
+                .map(crate::contract::UnregisterLibraryVolumeOutcome::new)
+                .map(RpcOutcome::UnregisterLibraryVolume)
+        }
         RpcCommand::MoveModelToVolume {
             model_id,
             volume_id,
-        } => state
-            .api
-            .move_model_to_volume(&model_id, &volume_id)
+        } => boxed(|| state.api.move_model_to_volume(&model_id, &volume_id))
             .await
             .map(crate::contract::ModelMoveRequestOutcome::new)
             .map(Box::new)
             .map(RpcOutcome::ModelMove),
-        RpcCommand::CancelModelMove { model_id } => state
-            .api
-            .cancel_model_move(&model_id)
-            .await
-            .map(crate::contract::ModelMoveRequestOutcome::new)
-            .map(Box::new)
-            .map(RpcOutcome::ModelMove),
-        RpcCommand::CheckLibraryConsistency => state
-            .api
-            .check_library_consistency()
+        RpcCommand::CancelModelMove { model_id } => {
+            boxed(|| state.api.cancel_model_move(&model_id))
+                .await
+                .map(crate::contract::ModelMoveRequestOutcome::new)
+                .map(Box::new)
+                .map(RpcOutcome::ModelMove)
+        }
+        RpcCommand::CheckLibraryConsistency => boxed(|| state.api.check_library_consistency())
             .await
             .map(Box::new)
             .map(RpcOutcome::LibraryConsistency),
-        RpcCommand::RepairLibraryConsistency { dry_run } => state
-            .api
-            .repair_library_consistency(dry_run)
-            .await
-            .map(Box::new)
-            .map(RpcOutcome::LibraryConsistency),
-        RpcCommand::IntentQueryModels { requirement } => intent::query_models(state, &requirement)
-            .await
-            .map(Box::new)
-            .map(RpcOutcome::IntentQueryModels),
-        RpcCommand::IntentGetModel { requirement } => intent::get_model(state, &requirement)
-            .await
-            .map(Box::new)
-            .map(RpcOutcome::IntentGetModel),
+        RpcCommand::RepairLibraryConsistency { dry_run } => {
+            boxed(|| state.api.repair_library_consistency(dry_run))
+                .await
+                .map(Box::new)
+                .map(RpcOutcome::LibraryConsistency)
+        }
+        RpcCommand::IntentQueryModels { requirement } => {
+            boxed(|| intent::query_models(state, &requirement))
+                .await
+                .map(Box::new)
+                .map(RpcOutcome::IntentQueryModels)
+        }
+        RpcCommand::IntentGetModel { requirement } => {
+            boxed(|| intent::get_model(state, &requirement))
+                .await
+                .map(Box::new)
+                .map(RpcOutcome::IntentGetModel)
+        }
         RpcCommand::IntentGetModelStatus { requirement } => {
-            intent::get_model_status(state, &requirement)
+            boxed(|| intent::get_model_status(state, &requirement))
                 .await
                 .map(Box::new)
                 .map(RpcOutcome::IntentGetModelStatus)
         }
-        RpcCommand::IntentEnsureModel { request } => intent::ensure_model(state, &request)
-            .await
-            .map(Box::new)
-            .map(RpcOutcome::IntentEnsureModel),
-        RpcCommand::IntentReleaseModel { reference } => intent::release_model(state, &reference)
-            .await
-            .map(RpcOutcome::IntentReleaseModel),
+        RpcCommand::IntentEnsureModel { request } => {
+            boxed(|| intent::ensure_model(state, &request))
+                .await
+                .map(Box::new)
+                .map(RpcOutcome::IntentEnsureModel)
+        }
+        RpcCommand::IntentReleaseModel { reference } => {
+            boxed(|| intent::release_model(state, &reference))
+                .await
+                .map(RpcOutcome::IntentReleaseModel)
+        }
         RpcCommand::IntentGetEnsureStatus { reference } => {
-            intent::get_ensure_status(state, &reference)
+            boxed(|| intent::get_ensure_status(state, &reference))
                 .await
                 .map(Box::new)
                 .map(RpcOutcome::IntentGetEnsureStatus)
         }
-        RpcCommand::IntentListDeclarations => intent::list_declarations(state)
+        RpcCommand::IntentListDeclarations => boxed(|| intent::list_declarations(state))
             .await
             .map(Box::new)
             .map(RpcOutcome::IntentListDeclarations),
         RpcCommand::GetHfDownloadDetails { repo_id, quants } => {
-            models::get_hf_download_details(state, &repo_id, &quants)
+            boxed(|| models::get_hf_download_details(state, &repo_id, &quants))
                 .await
                 .map(Box::new)
                 .map(RpcOutcome::HfDownloadDetails)
         }
         RpcCommand::UpdateInferenceSettings { model_id, settings } => {
-            models::update_inference_settings(state, &model_id, settings)
+            boxed(|| models::update_inference_settings(state, &model_id, settings))
                 .await
                 .map(RpcOutcome::UpdateInferenceSettings)
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::CheckVersionDependencies { app_id, tag } => {
-            versions::check_version_dependencies(state, &app_id, &tag)
+            boxed(|| versions::check_version_dependencies(state, &app_id, &tag))
                 .await
                 .map(RpcOutcome::CheckVersionDependencies)
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::GetReleaseDependencies { app_id, tag } => {
-            versions::get_release_dependencies(state, &app_id, &tag)
+            boxed(|| versions::get_release_dependencies(state, &app_id, &tag))
                 .await
                 .map(RpcOutcome::GetReleaseDependencies)
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::InstallVersionDependencies { app_id, tag } => {
-            versions::install_version_dependencies(state, &app_id, &tag)
+            boxed(|| versions::install_version_dependencies(state, &app_id, &tag))
                 .await
                 .map(RpcOutcome::InstallVersionDependencies)
         }
@@ -1370,38 +1418,37 @@ async fn dispatch_admitted_command(
             app_id,
             tag,
             preview_id,
-        } => versions::install_version(state, &app_id, &tag, preview_id.as_deref())
+        } => boxed(|| versions::install_version(state, &app_id, &tag, preview_id.as_deref()))
             .await
             .map(RpcOutcome::InstallVersion),
         #[cfg(feature = "inference-plugins")]
         RpcCommand::GetRuntimeProviders => Ok(RpcOutcome::RuntimeProviders(
-            runtime_profiles::get_runtime_providers(state).await,
+            boxed(|| runtime_profiles::get_runtime_providers(state)).await,
         )),
         #[cfg(feature = "inference-plugins")]
-        RpcCommand::ListRuntimeInstalls => versions::list_runtime_installs(state)
+        RpcCommand::ListRuntimeInstalls => boxed(|| versions::list_runtime_installs(state))
             .await
             .map(RpcOutcome::RuntimeInstalls),
         #[cfg(feature = "inference-plugins")]
-        RpcCommand::GetModelRunOptions { model_id, draft } => state
-            .api
-            .get_model_run_options_for_draft(&model_id, draft)
-            .await
-            .map(|options| {
-                RpcOutcome::ModelRunOptions(Box::new(crate::contract::ModelRunOptionsOutcome::new(
-                    options,
-                )))
-            }),
+        RpcCommand::GetModelRunOptions { model_id, draft } => {
+            boxed(|| state.api.get_model_run_options_for_draft(&model_id, draft))
+                .await
+                .map(|options| {
+                    RpcOutcome::ModelRunOptions(Box::new(
+                        crate::contract::ModelRunOptionsOutcome::new(options),
+                    ))
+                })
+        }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::GetTorchRuntimeOptions => {
-            let vm = require_version_manager(state, "torch").await?;
-            let options = vm.torch_runtime_options().await?;
+            let vm = boxed(|| require_version_manager(state, "torch")).await?;
+            let options = boxed(|| vm.torch_runtime_options()).await?;
             Ok(RpcOutcome::TorchRuntimeOptions(options.try_into()?))
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::GetTorchReleaseOptions { tag } => {
-            let vm = require_version_manager(state, "torch").await?;
-            let discovery = vm
-                .discover_torch_release_options(&tag)
+            let vm = boxed(|| require_version_manager(state, "torch")).await?;
+            let discovery = boxed(|| vm.discover_torch_release_options(&tag))
                 .await
                 .map_err(|error| {
                     warn!(%error, "Torch release-options discovery failed");
@@ -1421,36 +1468,35 @@ async fn dispatch_admitted_command(
             adapter,
             verified_versions,
         } => {
-            let vm = require_version_manager(state, "torch").await?;
-            let preview = vm
-                .preview_torch_runtime_with_verified_versions(
+            let vm = boxed(|| require_version_manager(state, "torch")).await?;
+            let preview = boxed(|| {
+                vm.preview_torch_runtime_with_verified_versions(
                     &tag,
                     &build,
                     &python,
                     &adapter,
                     verified_versions,
                 )
-                .await?;
+            })
+            .await?;
             Ok(RpcOutcome::TorchRuntimePreview(preview.try_into()?))
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::GetTorchRuntimeProbe { tag } => {
-            let vm = require_version_manager(state, "torch").await?;
-            let report = vm.torch_installed_probe_report(&tag).await?;
+            let vm = boxed(|| require_version_manager(state, "torch")).await?;
+            let report = boxed(|| vm.torch_installed_probe_report(&tag)).await?;
             Ok(RpcOutcome::TorchRuntimeProbe(report.into()))
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::TrialTorchRuntime { tag, profile_id } => {
-            versions::trial_torch_runtime(state, &tag, profile_id)
+            boxed(|| versions::trial_torch_runtime(state, &tag, profile_id))
                 .await
                 .map(RpcOutcome::TorchRuntimeTrial)
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::FindTorchAlternatives { tag, build, python } => {
-            let vm = require_version_manager(state, "torch").await?;
-            let discovery = vm
-                .discover_torch_alternatives(&tag, &build, &python)
-                .await?;
+            let vm = boxed(|| require_version_manager(state, "torch")).await?;
+            let discovery = boxed(|| vm.discover_torch_alternatives(&tag, &build, &python)).await?;
             Ok(RpcOutcome::TorchAlternatives(discovery.try_into()?))
         }
         #[cfg(feature = "inference-plugins")]
@@ -1458,10 +1504,12 @@ async fn dispatch_admitted_command(
             profile_id,
             generation,
         } => {
-            let stopped = state
-                .api
-                .stop_runtime_profile_if_generation(profile_id, generation)
-                .await?;
+            let stopped = boxed(|| {
+                state
+                    .api
+                    .stop_runtime_profile_if_generation(profile_id, generation)
+            })
+            .await?;
             Ok(RpcOutcome::RuntimeProfileGenerationStop(
                 crate::contract::StopRuntimeProfileGenerationOutcome {
                     success: true,
@@ -1471,132 +1519,134 @@ async fn dispatch_admitted_command(
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::SetDefaultVersion { app_id, tag } => {
-            versions::set_default_version(state, &app_id, tag.as_deref())
+            boxed(|| versions::set_default_version(state, &app_id, tag.as_deref()))
                 .await
                 .map(RpcOutcome::SetDefaultVersion)
         }
         RpcCommand::UpdateModelNotes { model_id, notes } => {
-            models::update_model_notes(state, &model_id, notes)
+            boxed(|| models::update_model_notes(state, &model_id, notes))
                 .await
                 .map(RpcOutcome::UpdateModelNotes)
         }
-        RpcCommand::SetModelCategory { model_id, category } => state
-            .api
-            .set_model_category(&model_id, category)
-            .await
-            .map(|recorded| {
-                RpcOutcome::ModelCategory(crate::contract::ModelCategoryOutcome::new(
-                    &model_id, recorded,
-                ))
-            }),
+        RpcCommand::SetModelCategory { model_id, category } => {
+            boxed(|| state.api.set_model_category(&model_id, category))
+                .await
+                .map(|recorded| {
+                    RpcOutcome::ModelCategory(crate::contract::ModelCategoryOutcome::new(
+                        &model_id, recorded,
+                    ))
+                })
+        }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::Legacy { method, params } if method == "get_version_status" => {
-            versions::get_version_status(state, &params)
+            boxed(|| versions::get_version_status(state, &params))
                 .await
                 .map(RpcOutcome::VersionStatus)
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::Legacy { method, params } if method == "get_version_info" => {
-            versions::get_version_info(state, &params)
+            boxed(|| versions::get_version_info(state, &params))
                 .await
                 .map(RpcOutcome::VersionInfo)
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::Legacy { method, params } if method == "cancel_installation" => {
-            versions::cancel_installation(state, &params)
+            boxed(|| versions::cancel_installation(state, &params))
                 .await
                 .map(RpcOutcome::CancelInstallation)
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::Legacy { method, params } if method == "remove_version" => {
-            versions::remove_version(state, &params)
+            boxed(|| versions::remove_version(state, &params))
                 .await
                 .map(RpcOutcome::RemoveVersion)
         }
         #[cfg(feature = "inference-plugins")]
-        RpcCommand::IsOllamaRunning => process::is_ollama_running(state)
+        RpcCommand::IsOllamaRunning => boxed(|| process::is_ollama_running(state))
             .await
             .map(RpcOutcome::RuntimeRunning),
         #[cfg(feature = "inference-plugins")]
-        RpcCommand::IsTorchRunning => process::is_torch_running(state)
+        RpcCommand::IsTorchRunning => boxed(|| process::is_torch_running(state))
             .await
             .map(RpcOutcome::RuntimeRunning),
         #[cfg(feature = "inference-plugins")]
-        RpcCommand::StopOllama => process::stop_ollama(state)
+        RpcCommand::StopOllama => boxed(|| process::stop_ollama(state))
             .await
             .map(RpcOutcome::RuntimeStop),
         #[cfg(feature = "inference-plugins")]
-        RpcCommand::StopTorch => process::stop_torch(state)
+        RpcCommand::StopTorch => boxed(|| process::stop_torch(state))
             .await
             .map(RpcOutcome::RuntimeStop),
         #[cfg(feature = "inference-plugins")]
-        RpcCommand::LaunchOllama => process::launch_ollama(state)
+        RpcCommand::LaunchOllama => boxed(|| process::launch_ollama(state))
             .await
             .map(RpcOutcome::RuntimeLaunch),
         #[cfg(feature = "inference-plugins")]
-        RpcCommand::LaunchTorch => process::launch_torch(state)
+        RpcCommand::LaunchTorch => boxed(|| process::launch_torch(state))
             .await
             .map(RpcOutcome::RuntimeLaunch),
         #[cfg(feature = "inference-plugins")]
-        RpcCommand::SwitchVersion { app_id, tag } => versions::switch_version(state, &app_id, &tag)
-            .await
-            .map(RpcOutcome::SwitchVersion),
+        RpcCommand::SwitchVersion { app_id, tag } => {
+            boxed(|| versions::switch_version(state, &app_id, &tag))
+                .await
+                .map(RpcOutcome::SwitchVersion)
+        }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::Legacy { method, params } if method == "get_installation_progress" => {
-            versions::get_installation_progress(state, &params)
+            boxed(|| versions::get_installation_progress(state, &params))
                 .await
                 .map(|value| RpcOutcome::InstallationProgress(Box::new(value)))
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::Legacy { method, params } if method == "validate_installations" => {
-            versions::validate_installations(state, &params)
+            boxed(|| versions::validate_installations(state, &params))
                 .await
                 .map(RpcOutcome::ValidateInstallations)
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::Legacy { method, params } if method == "get_available_versions" => {
-            versions::get_available_versions(state, &params)
+            boxed(|| versions::get_available_versions(state, &params))
                 .await
                 .map(RpcOutcome::AvailableVersions)
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::Legacy { method, params } if method == "get_github_cache_status" => {
-            versions::get_github_cache_status(state, &params)
+            boxed(|| versions::get_github_cache_status(state, &params))
                 .await
                 .map(RpcOutcome::GithubCacheStatus)
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::Legacy { method, params } if method == "get_installed_versions" => {
-            versions::get_installed_versions(state, &params)
+            boxed(|| versions::get_installed_versions(state, &params))
                 .await
                 .map(RpcOutcome::InstalledVersions)
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::Legacy { method, params } if method == "get_active_version" => {
-            versions::get_active_version(state, &params)
+            boxed(|| versions::get_active_version(state, &params))
                 .await
                 .map(RpcOutcome::SelectedVersion)
         }
         #[cfg(feature = "inference-plugins")]
         RpcCommand::Legacy { method, params } if method == "get_default_version" => {
-            versions::get_default_version(state, &params)
+            boxed(|| versions::get_default_version(state, &params))
                 .await
                 .map(RpcOutcome::SelectedVersion)
         }
         RpcCommand::Legacy { method, params } if method == "get_library_model_metadata" => {
-            models::get_library_model_metadata(state, &params)
+            boxed(|| models::get_library_model_metadata(state, &params))
                 .await
                 .map(Box::new)
                 .map(RpcOutcome::LibraryModelMetadata)
         }
         RpcCommand::Legacy { method, params } if method == "get_inference_settings" => {
-            models::get_inference_settings(state, &params)
+            boxed(|| models::get_inference_settings(state, &params))
                 .await
                 .map(Box::new)
                 .map(RpcOutcome::InferenceSettings)
         }
         RpcCommand::Legacy { method, params } => {
-            return dispatch_method(state, &method, &params)
+            return boxed(|| dispatch_method(state, &method, &params))
                 .await
                 .map(RpcOutcome::Legacy);
         }
@@ -1964,201 +2014,231 @@ async fn dispatch_method(
         // Local Runtime Profiles
         #[cfg(feature = "inference-plugins")]
         "get_runtime_profiles_snapshot" => {
-            runtime_profiles::get_runtime_profiles_snapshot(state, params).await
+            boxed(|| runtime_profiles::get_runtime_profiles_snapshot(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
         "list_runtime_profile_updates_since" => {
-            runtime_profiles::list_runtime_profile_updates_since(state, params).await
+            boxed(|| runtime_profiles::list_runtime_profile_updates_since(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
-        "upsert_runtime_profile" => runtime_profiles::upsert_runtime_profile(state, params).await,
+        "upsert_runtime_profile" => {
+            boxed(|| runtime_profiles::upsert_runtime_profile(state, params)).await
+        }
         #[cfg(feature = "inference-plugins")]
-        "delete_runtime_profile" => runtime_profiles::delete_runtime_profile(state, params).await,
+        "delete_runtime_profile" => {
+            boxed(|| runtime_profiles::delete_runtime_profile(state, params)).await
+        }
         #[cfg(feature = "inference-plugins")]
-        "set_model_runtime_route" => runtime_profiles::set_model_runtime_route(state, params).await,
+        "set_model_runtime_route" => {
+            boxed(|| runtime_profiles::set_model_runtime_route(state, params)).await
+        }
         #[cfg(feature = "inference-plugins")]
         "clear_model_runtime_route" => {
-            runtime_profiles::clear_model_runtime_route(state, params).await
+            boxed(|| runtime_profiles::clear_model_runtime_route(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
-        "launch_runtime_profile" => runtime_profiles::launch_runtime_profile(state, params).await,
+        "launch_runtime_profile" => {
+            boxed(|| runtime_profiles::launch_runtime_profile(state, params)).await
+        }
         #[cfg(feature = "inference-plugins")]
-        "stop_runtime_profile" => runtime_profiles::stop_runtime_profile(state, params).await,
+        "stop_runtime_profile" => {
+            boxed(|| runtime_profiles::stop_runtime_profile(state, params)).await
+        }
 
         // User-Directed Serving
         #[cfg(feature = "inference-plugins")]
-        "get_serving_status" => serving::get_serving_status(state, params).await,
+        "get_serving_status" => boxed(|| serving::get_serving_status(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "list_serving_status_updates_since" => {
-            serving::list_serving_status_updates_since(state, params).await
+            boxed(|| serving::list_serving_status_updates_since(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
         "validate_model_serving_config" => {
-            serving::validate_model_serving_config(state, params).await
+            boxed(|| serving::validate_model_serving_config(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
-        "serve_model" => serving::serve_model(state, params).await,
+        "serve_model" => boxed(|| serving::serve_model(state, params)).await,
         #[cfg(feature = "inference-plugins")]
-        "unserve_model" => serving::unserve_model(state, params).await,
+        "unserve_model" => boxed(|| serving::unserve_model(state, params)).await,
 
         // Version Management
         #[cfg(feature = "inference-plugins")]
-        "get_release_size_info" => versions::get_release_size_info(state, params).await,
+        "get_release_size_info" => boxed(|| versions::get_release_size_info(state, params)).await,
         #[cfg(feature = "inference-plugins")]
-        "get_release_size_breakdown" => versions::get_release_size_breakdown(state, params).await,
-        #[cfg(feature = "inference-plugins")]
-        "calculate_release_size" => versions::calculate_release_size(state, params).await,
-        #[cfg(feature = "inference-plugins")]
-        "calculate_all_release_sizes" => versions::calculate_all_release_sizes(state, params).await,
-        #[cfg(feature = "inference-plugins")]
-        "has_background_fetch_completed" => {
-            versions::has_background_fetch_completed(state, params).await
+        "get_release_size_breakdown" => {
+            boxed(|| versions::get_release_size_breakdown(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
-        "reset_background_fetch_flag" => versions::reset_background_fetch_flag(state, params).await,
+        "calculate_release_size" => boxed(|| versions::calculate_release_size(state, params)).await,
         #[cfg(feature = "inference-plugins")]
-        "get_version_repair" => versions::get_version_repair(state, params)
+        "calculate_all_release_sizes" => {
+            boxed(|| versions::calculate_all_release_sizes(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "has_background_fetch_completed" => {
+            boxed(|| versions::has_background_fetch_completed(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "reset_background_fetch_flag" => {
+            boxed(|| versions::reset_background_fetch_flag(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "get_version_repair" => boxed(|| versions::get_version_repair(state, params))
             .await
             .and_then(|outcome| Ok(serde_json::to_value(outcome)?)),
         #[cfg(feature = "inference-plugins")]
-        "repair_version" => versions::repair_version(state, params)
+        "repair_version" => boxed(|| versions::repair_version(state, params))
             .await
             .and_then(|outcome| Ok(serde_json::to_value(outcome)?)),
 
         // Model Library
-        "import_model" => models::import_model(state, params).await,
-        "search_hf_models" => models::search_hf_models(state, params).await,
-        "get_related_models" => models::get_related_models(state, params).await,
-        "import_batch" => models::import_batch(state, params).await,
+        "import_model" => boxed(|| models::import_model(state, params)).await,
+        "search_hf_models" => boxed(|| models::search_hf_models(state, params)).await,
+        "get_related_models" => boxed(|| models::get_related_models(state, params)).await,
+        "import_batch" => boxed(|| models::import_batch(state, params)).await,
         "import_external_diffusers_directory" => {
-            models::import_external_diffusers_directory(state, params).await
+            boxed(|| models::import_external_diffusers_directory(state, params)).await
         }
-        "classify_model_import_paths" => models::classify_model_import_paths(state, params).await,
-        "plan_model_import" => models::plan_model_import(state, params).await,
-        "start_source_import" => models::start_source_import(state, params).await,
-        "reidentify_imported_models" => models::reidentify_imported_models(state, params).await,
-        "get_source_lookup_status" => models::get_source_lookup_status(state, params).await,
-        "lookup_hf_metadata_for_file" => models::lookup_hf_metadata_for_file(state, params).await,
+        "classify_model_import_paths" => {
+            boxed(|| models::classify_model_import_paths(state, params)).await
+        }
+        "plan_model_import" => boxed(|| models::plan_model_import(state, params)).await,
+        "start_source_import" => boxed(|| models::start_source_import(state, params)).await,
+        "reidentify_imported_models" => {
+            boxed(|| models::reidentify_imported_models(state, params)).await
+        }
+        "get_source_lookup_status" => {
+            boxed(|| models::get_source_lookup_status(state, params)).await
+        }
+        "lookup_hf_metadata_for_file" => {
+            boxed(|| models::lookup_hf_metadata_for_file(state, params)).await
+        }
         "lookup_hf_metadata_for_bundle_directory" => {
-            models::lookup_hf_metadata_for_bundle_directory(state, params).await
+            boxed(|| models::lookup_hf_metadata_for_bundle_directory(state, params)).await
         }
-        "detect_sharded_sets" => models::detect_sharded_sets(state, params).await,
-        "validate_file_type" => models::validate_file_type(state, params).await,
-        "get_embedded_metadata" => models::get_embedded_metadata(state, params).await,
+        "detect_sharded_sets" => boxed(|| models::detect_sharded_sets(state, params)).await,
+        "validate_file_type" => boxed(|| models::validate_file_type(state, params)).await,
+        "get_embedded_metadata" => boxed(|| models::get_embedded_metadata(state, params)).await,
         "resolve_model_execution_descriptor" => {
-            models::resolve_model_execution_descriptor(state, params).await
+            boxed(|| models::resolve_model_execution_descriptor(state, params)).await
         }
         "resolve_model_artifact_load_target" => {
-            models::resolve_model_artifact_load_target(state, params).await
+            boxed(|| models::resolve_model_artifact_load_target(state, params)).await
         }
-        "resolve_model_package_facts" => models::resolve_model_package_facts(state, params).await,
+        "resolve_model_package_facts" => {
+            boxed(|| models::resolve_model_package_facts(state, params)).await
+        }
         "list_model_library_updates_since" => {
-            models::list_model_library_updates_since(state, params).await
+            boxed(|| models::list_model_library_updates_since(state, params)).await
         }
         "resolve_model_package_facts_summary" => {
-            models::resolve_model_package_facts_summary(state, params).await
+            boxed(|| models::resolve_model_package_facts_summary(state, params)).await
         }
         "model_package_facts_summary_snapshot" => {
-            models::model_package_facts_summary_snapshot(state, params).await
+            boxed(|| models::model_package_facts_summary_snapshot(state, params)).await
         }
-        "resolve_pumas_model_ref" => models::resolve_pumas_model_ref(state, params).await,
+        "resolve_pumas_model_ref" => boxed(|| models::resolve_pumas_model_ref(state, params)).await,
         "refetch_model_metadata_from_hf" => {
-            models::refetch_model_metadata_from_hf(state, params).await
+            boxed(|| models::refetch_model_metadata_from_hf(state, params)).await
         }
-        "get_model_documents" => models::get_model_documents(state, params).await,
+        "get_model_documents" => boxed(|| models::get_model_documents(state, params)).await,
         "backfill_model_companion_files" => {
-            models::backfill_model_companion_files(state, params).await
+            boxed(|| models::backfill_model_companion_files(state, params)).await
         }
         "backfill_library_companion_files" => {
-            models::backfill_library_companion_files(state, params).await
+            boxed(|| models::backfill_library_companion_files(state, params)).await
         }
-        "adopt_orphan_models" => models::adopt_orphan_models(state, params).await,
-        "import_model_in_place" => models::import_model_in_place(state, params).await,
-        "scan_shared_storage" => models::scan_shared_storage(state, params).await,
+        "adopt_orphan_models" => boxed(|| models::adopt_orphan_models(state, params)).await,
+        "import_model_in_place" => boxed(|| models::import_model_in_place(state, params)).await,
+        "scan_shared_storage" => boxed(|| models::scan_shared_storage(state, params)).await,
 
         // Inference Settings
         "resolve_model_dependency_requirements" => {
-            models::resolve_model_dependency_requirements(state, params).await
+            boxed(|| models::resolve_model_dependency_requirements(state, params)).await
         }
         "audit_dependency_pin_compliance" => {
-            models::audit_dependency_pin_compliance(state, params).await
+            boxed(|| models::audit_dependency_pin_compliance(state, params)).await
         }
-        "list_models_needing_review" => models::list_models_needing_review(state, params).await,
-        "submit_model_review" => models::submit_model_review(state, params).await,
-        "reset_model_review" => models::reset_model_review(state, params).await,
+        "list_models_needing_review" => {
+            boxed(|| models::list_models_needing_review(state, params)).await
+        }
+        "submit_model_review" => boxed(|| models::submit_model_review(state, params)).await,
+        "reset_model_review" => boxed(|| models::reset_model_review(state, params)).await,
         "generate_model_migration_dry_run_report" => {
-            models::generate_model_migration_dry_run_report(state, params).await
+            boxed(|| models::generate_model_migration_dry_run_report(state, params)).await
         }
-        "execute_model_migration" => models::execute_model_migration(state, params).await,
-        "list_model_migration_reports" => models::list_model_migration_reports(state, params).await,
+        "execute_model_migration" => boxed(|| models::execute_model_migration(state, params)).await,
+        "list_model_migration_reports" => {
+            boxed(|| models::list_model_migration_reports(state, params)).await
+        }
         "delete_model_migration_report" => {
-            models::delete_model_migration_report(state, params).await
+            boxed(|| models::delete_model_migration_report(state, params)).await
         }
         "prune_model_migration_reports" => {
-            models::prune_model_migration_reports(state, params).await
+            boxed(|| models::prune_model_migration_reports(state, params)).await
         }
 
         // Process Management
         #[cfg(feature = "inference-plugins")]
-        "open_active_install" => process::open_active_install(state, params).await,
+        "open_active_install" => boxed(|| process::open_active_install(state, params)).await,
 
         // Ollama Model Management
         #[cfg(feature = "inference-plugins")]
-        "ollama_list_models" => ollama::ollama_list_models(state, params).await,
+        "ollama_list_models" => boxed(|| ollama::ollama_list_models(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "ollama_list_models_for_profile" => {
-            ollama::ollama_list_models_for_profile(state, params).await
+            boxed(|| ollama::ollama_list_models_for_profile(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
-        "ollama_create_model" => ollama::ollama_create_model(state, params).await,
+        "ollama_create_model" => boxed(|| ollama::ollama_create_model(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "ollama_create_model_for_profile" => {
-            ollama::ollama_create_model_for_profile(state, params).await
+            boxed(|| ollama::ollama_create_model_for_profile(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
-        "ollama_delete_model" => ollama::ollama_delete_model(state, params).await,
+        "ollama_delete_model" => boxed(|| ollama::ollama_delete_model(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "ollama_delete_model_for_profile" => {
-            ollama::ollama_delete_model_for_profile(state, params).await
+            boxed(|| ollama::ollama_delete_model_for_profile(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
-        "ollama_load_model" => ollama::ollama_load_model(state, params).await,
+        "ollama_load_model" => boxed(|| ollama::ollama_load_model(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "ollama_load_model_for_profile" => {
-            ollama::ollama_load_model_for_profile(state, params).await
+            boxed(|| ollama::ollama_load_model_for_profile(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
-        "ollama_unload_model" => ollama::ollama_unload_model(state, params).await,
+        "ollama_unload_model" => boxed(|| ollama::ollama_unload_model(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "ollama_unload_model_for_profile" => {
-            ollama::ollama_unload_model_for_profile(state, params).await
+            boxed(|| ollama::ollama_unload_model_for_profile(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
-        "ollama_list_running" => ollama::ollama_list_running(state, params).await,
+        "ollama_list_running" => boxed(|| ollama::ollama_list_running(state, params)).await,
 
         // Torch Inference Server
         #[cfg(feature = "inference-plugins")]
-        "torch_list_slots" => torch::torch_list_slots(state, params).await,
+        "torch_list_slots" => boxed(|| torch::torch_list_slots(state, params)).await,
         #[cfg(feature = "inference-plugins")]
-        "torch_load_model" => torch::torch_load_model(state, params).await,
+        "torch_load_model" => boxed(|| torch::torch_load_model(state, params)).await,
         #[cfg(feature = "inference-plugins")]
-        "torch_unload_model" => torch::torch_unload_model(state, params).await,
+        "torch_unload_model" => boxed(|| torch::torch_unload_model(state, params)).await,
         #[cfg(feature = "inference-plugins")]
-        "torch_get_status" => torch::torch_get_status(state, params).await,
+        "torch_get_status" => boxed(|| torch::torch_get_status(state, params)).await,
         #[cfg(feature = "inference-plugins")]
-        "torch_list_devices" => torch::torch_list_devices(state, params).await,
+        "torch_list_devices" => boxed(|| torch::torch_list_devices(state, params)).await,
         #[cfg(feature = "inference-plugins")]
-        "torch_configure" => torch::torch_configure(state, params).await,
+        "torch_configure" => boxed(|| torch::torch_configure(state, params)).await,
 
         // Plugins
         #[cfg(feature = "inference-plugins")]
-        "get_plugins" => plugins::get_plugins(state, params).await,
+        "get_plugins" => boxed(|| plugins::get_plugins(state, params)).await,
         #[cfg(feature = "inference-plugins")]
-        "get_plugin" => plugins::get_plugin(state, params).await,
+        "get_plugin" => boxed(|| plugins::get_plugin(state, params)).await,
         #[cfg(feature = "inference-plugins")]
-        "call_plugin_endpoint" => plugins::call_plugin_endpoint(state, params).await,
+        "call_plugin_endpoint" => boxed(|| plugins::call_plugin_endpoint(state, params)).await,
         #[cfg(feature = "inference-plugins")]
-        "check_plugin_health" => plugins::check_plugin_health(state, params).await,
+        "check_plugin_health" => boxed(|| plugins::check_plugin_health(state, params)).await,
 
         // Unknown method
         _ => {
@@ -2194,6 +2274,44 @@ mod tests {
             error["message"] = json!(crate::contract::PublicError::invalid_params().message);
         }
         wire
+    }
+
+    /// Every request runs through both dispatchers, so their poll frames come
+    /// out of the stack its handler has. In an unoptimized build they took
+    /// 1.48 MB of a tokio worker's 2 MiB stack. An unknown method passes
+    /// through both and stops; that must fit in a quarter of a worker stack,
+    /// leaving the rest to handlers. (Overflowing aborts the test process
+    /// with "thread 'rpc-dispatch-stack-budget' has overflowed its stack".)
+    #[tokio::test]
+    async fn rpc_dispatch_leaves_the_worker_stack_to_the_handler() {
+        const DISPATCH_STACK_BUDGET: usize = 512 * 1024;
+        let temp = TempDir::new().unwrap();
+        let state = Arc::new(test_support::build_test_app_state(temp.path()).await);
+        let request = Bytes::from(
+            serde_json::to_vec(&json!({
+                "jsonrpc": "2.0", "id": "stack-budget", "method": "no_such_method",
+            }))
+            .unwrap(),
+        );
+        // The last reference stays here, so the state drops on the runtime.
+        let dispatched = state.clone();
+        let wire = std::thread::Builder::new()
+            .name("rpc-dispatch-stack-budget".into())
+            .stack_size(DISPATCH_STACK_BUDGET)
+            .spawn(move || {
+                futures::executor::block_on(async move {
+                    let response = handle_rpc(State(dispatched), request).await.into_response();
+                    let body = axum::body::to_bytes(response.into_body(), 65_536)
+                        .await
+                        .unwrap();
+                    serde_json::from_slice::<Value>(&body).unwrap()
+                })
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(wire["error"]["code"], json!(-32601), "{wire}");
+        drop(state);
     }
 
     #[tokio::test]

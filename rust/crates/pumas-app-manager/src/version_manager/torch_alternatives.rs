@@ -473,6 +473,7 @@ impl VersionManager {
                 "Torch alternatives require a Torch version manager",
             ));
         }
+        self.ensure_runtime_host_supported()?;
         let version = stable_version(selected_tag)
             .ok_or_else(|| unsupported_input("Select a stable upstream Torch tag"))?;
         let target = TorchHostTarget::current().ok_or_else(|| {
@@ -635,6 +636,7 @@ impl VersionManager {
                 "Torch release options require a Torch manager",
             ));
         }
+        self.ensure_runtime_host_supported()?;
         stable_release_version(tag)
             .ok_or_else(|| unsupported_input("Select a stable upstream Torch tag"))?;
         if TorchHostTarget::current().is_none() {

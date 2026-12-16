@@ -2,6 +2,7 @@
 
 use super::gateway_stream::{self, GenerationCancellation, GenerationTransport};
 use super::openai_gateway_onnx::handle_onnx_request;
+use crate::contract::model_operations::{Availability, Capability};
 use crate::contract::PublicError;
 use crate::http_transport::RequestDisconnect;
 use crate::provider_clients::ProviderHttp;
@@ -68,9 +69,25 @@ pub(crate) enum TorchLiveCheckError {
     Handshake(TorchHandshakeFailure),
     Slots,
     ModelNotReady,
+    /// The model's slot for this work is still loading.
+    ModelLoading,
     /// The sidecar gave no answer in time and there is no earlier answer of
     /// this session to stand in: it may be busy or unreachable.
     Unanswered,
+}
+
+impl TorchLiveCheckError {
+    /// The reason every request path refuses with when retrying can help (the
+    /// runtime is busy, or still loading the model), or `None` when the path
+    /// words the failure itself. One place, so no request path can tell a
+    /// loading model to be served again.
+    pub(crate) fn retry_reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Unanswered => Some(TORCH_UNANSWERED),
+            Self::ModelLoading => Some(TORCH_MODEL_LOADING),
+            Self::ProcessIdentity | Self::Handshake(_) | Self::Slots | Self::ModelNotReady => None,
+        }
+    }
 }
 
 fn torch_process_is_current(
@@ -203,18 +220,25 @@ pub(super) async fn live_torch_slot(
         if let Err(failure) = client.answer_runtime_check(work.capability()).await? {
             return Some(Err(TorchLiveCheckError::Handshake(failure)));
         }
-        let Ok(slots) = client.answer_slots().await? else {
+        let Ok(mut slots) = client.answer_slots().await? else {
             return Some(Err(TorchLiveCheckError::Slots));
         };
+        let this_work = |slot: &ModelSlot, state: SlotState| {
+            slot.model_name == model.model_id
+                && slot.state == state
+                && work.supports(slot.model_type.as_deref())
+        };
         Some(
-            slots
-                .into_iter()
-                .find(|slot| {
-                    slot.model_name == model.model_id
-                        && slot.state == SlotState::Ready
-                        && work.supports(slot.model_type.as_deref())
-                })
-                .ok_or(TorchLiveCheckError::ModelNotReady),
+            match slots
+                .iter()
+                .position(|slot| this_work(slot, SlotState::Ready))
+            {
+                Some(ready) => Ok(slots.swap_remove(ready)),
+                None if slots.iter().any(|slot| this_work(slot, SlotState::Loading)) => {
+                    Err(TorchLiveCheckError::ModelLoading)
+                }
+                None => Err(TorchLiveCheckError::ModelNotReady),
+            },
         )
     };
     let (observed, provenance) = match before.as_ref() {
@@ -317,27 +341,102 @@ pub(super) async fn observe_torch_work(
     model: &ServedModelStatus,
     model_type: Option<&str>,
 ) -> Option<(TorchWork, TorchClient)> {
-    let endpoint = model.endpoint_url.as_ref()?;
+    observe_torch_work_or_reason(state, model, model_type)
+        .await
+        .ok()
+}
+
+/// [`observe_torch_work`], or why no candidate work is ready.
+async fn observe_torch_work_or_reason(
+    state: &AppState,
+    model: &ServedModelStatus,
+    model_type: Option<&str>,
+) -> Result<(TorchWork, TorchClient), &'static str> {
+    let Some(endpoint) = model.endpoint_url.as_ref() else {
+        return Err("the Torch runtime for this model has no endpoint");
+    };
+    // Each work the model's type allows is tried; the most specific reason
+    // among their failures is reported.
+    let mut reason = (
+        0,
+        "the Torch runtime for this model is not ready; serve the model again",
+    );
     for work in torch_works_for(model_type) {
-        if let Ok(client) = check_live_torch_runtime(state, model, endpoint, *work).await {
-            return Some((*work, client));
+        match check_live_torch_runtime(state, model, endpoint, *work).await {
+            Ok(client) => return Ok((*work, client)),
+            Err(error) => {
+                // Ranks only: among equally specific reasons the first work's
+                // stands, whatever the wording.
+                let candidate = torch_unready_reason(&error);
+                if candidate.0 > reason.0 {
+                    reason = candidate;
+                }
+            }
         }
     }
-    None
+    Err(reason.1)
+}
+
+/// Why a request is refused when the Torch runtime did not answer its status
+/// check in time.
+pub(super) const TORCH_UNANSWERED: &str =
+    "the Torch runtime did not answer its status check in time; it may be busy, so retry shortly";
+
+/// Why a request for a Torch model whose slot is still loading is refused.
+pub(super) const TORCH_MODEL_LOADING: &str =
+    "the Torch runtime is still loading this model; retry when it is ready";
+
+/// Why a Torch model cannot be routed, ranked by how specific the reason
+/// is: a work the runtime does not offer says least about this model (another
+/// work may be its own), a failure of the runtime itself says most.
+fn torch_unready_reason(error: &TorchLiveCheckError) -> (u8, &'static str) {
+    match error {
+        TorchLiveCheckError::Handshake(TorchHandshakeFailure::Incompatible(
+            TorchCompatibilityError::MissingCapability { .. },
+        )) => (
+            1,
+            "the Torch runtime does not offer the work this model does; update the Torch runtime",
+        ),
+        TorchLiveCheckError::ModelNotReady => (
+            2,
+            "the Torch runtime has no ready slot for this model; serve the model again",
+        ),
+        TorchLiveCheckError::ModelLoading => (3, TORCH_MODEL_LOADING),
+        TorchLiveCheckError::Unanswered => (4, TORCH_UNANSWERED),
+        // Unreachable, or it refused its status check with an error status.
+        TorchLiveCheckError::Handshake(TorchHandshakeFailure::Unavailable(_)) => (
+            4,
+            "the Torch runtime could not be reached or refused its status check; retry shortly, or serve the model again if it stopped",
+        ),
+        TorchLiveCheckError::Handshake(TorchHandshakeFailure::Malformed(_)) => (
+            4,
+            "the Torch runtime's status answer could not be read; restart its runtime profile",
+        ),
+        TorchLiveCheckError::Slots => (
+            4,
+            "the Torch runtime refused its slot list or sent one that could not be read; restart its runtime profile",
+        ),
+        TorchLiveCheckError::Handshake(TorchHandshakeFailure::Incompatible(_)) => (
+            4,
+            "the Torch runtime is not compatible with this Pumas release; update the Torch runtime",
+        ),
+        TorchLiveCheckError::ProcessIdentity => (
+            5,
+            "the Torch runtime process changed or stopped; retry shortly",
+        ),
+    }
 }
 
 /// OpenAI-compatible served-model listing backed by Pumas serving status.
 pub async fn handle_openai_models(State(state): State<Arc<AppState>>) -> impl IntoResponse {
     match state.api.get_serving_status().await {
-        Ok(mut response) => {
-            let mut unavailable = Vec::new();
+        Ok(response) => {
             let mut works = std::collections::HashMap::new();
-            for model in response
-                .snapshot
-                .served_models
-                .iter()
-                .filter(|model| model.provider == RuntimeProviderId::Torch)
-            {
+            let mut torch_unready = Vec::new();
+            for model in response.snapshot.served_models.iter().filter(|model| {
+                model.provider == RuntimeProviderId::Torch
+                    && model.load_state == ServedModelLoadState::Loaded
+            }) {
                 let record = state
                     .api
                     .model_library()
@@ -346,17 +445,19 @@ pub async fn handle_openai_models(State(state): State<Arc<AppState>>) -> impl In
                     .ok()
                     .flatten();
                 let model_type = record.as_ref().map(|record| record.model_type.as_str());
-                match observe_torch_work(&state, model, model_type).await {
-                    Some((work, _)) => {
+                match observe_torch_work_or_reason(&state, model, model_type).await {
+                    Ok((work, _)) => {
                         works.insert(model.model_id.clone(), work);
                     }
-                    None => unavailable.push((model.model_id.clone(), model.profile_id.clone())),
+                    Err(reason) => torch_unready.push(UnroutableModel {
+                        model: model.clone(),
+                        reason,
+                    }),
                 }
             }
-            response.snapshot.served_models.retain(|model| {
-                !unavailable.contains(&(model.model_id.clone(), model.profile_id.clone()))
-            });
-            openai_models_snapshot_response_with(response.snapshot, &works)
+            let listed = partition_model_list(response.snapshot, torch_unready);
+            let facts = model_list_facts(&state, &listed.routable).await;
+            model_list_response(listed, &works, &facts)
         }
         Err(error) => openai_public_error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -365,60 +466,302 @@ pub async fn handle_openai_models(State(state): State<Arc<AppState>>) -> impl In
     }
 }
 
+/// A loaded model the gateway cannot route to now, and why.
+struct UnroutableModel {
+    model: ServedModelStatus,
+    reason: &'static str,
+}
+
+/// Why a router profile's models cannot be routed now, when they cannot.
+fn router_unroutable_reason(
+    profiles: &[pumas_library::models::RouterProfileSyncStatus],
+    id: &pumas_library::models::RuntimeProfileId,
+) -> Option<&'static str> {
+    use pumas_library::models::{RouterCatalogState, RouterObservationState};
+    let profile = profiles.iter().find(|profile| &profile.profile_id == id)?;
+    match (profile.observation_state, profile.catalog_state) {
+        (_, RouterCatalogState::Uncertain) => Some(
+            "the llama.cpp router's model state is uncertain; stop and restart its runtime profile",
+        ),
+        (RouterObservationState::Current, _) => None,
+        (RouterObservationState::Connecting, _) => {
+            Some("the llama.cpp router's model observation is connecting; retry shortly")
+        }
+        (RouterObservationState::Unavailable, _) => Some(
+            "the llama.cpp router's model observation is unavailable; retry after it reconnects",
+        ),
+    }
+}
+
 #[cfg(test)]
 fn openai_models_snapshot_response(snapshot: ServingStatusSnapshot) -> Response {
-    openai_models_snapshot_response_with(snapshot, &std::collections::HashMap::new())
+    model_list_response(
+        partition_model_list(snapshot, Vec::new()),
+        &std::collections::HashMap::new(),
+        &std::collections::HashMap::new(),
+    )
+}
+
+/// Loaded models split by whether a request can be routed to them now.
+struct ModelListPartition {
+    routable: Vec<ServedModelStatus>,
+    unroutable: Vec<UnroutableModel>,
+    /// A router observation is reconnecting (not merely uncertain).
+    router_reconnecting: bool,
+}
+
+fn partition_model_list(
+    snapshot: ServingStatusSnapshot,
+    torch_unready: Vec<UnroutableModel>,
+) -> ModelListPartition {
+    let mut unroutable = torch_unready;
+    let mut routable = Vec::new();
+    for model in snapshot.served_models {
+        if model.load_state != ServedModelLoadState::Loaded
+            || unroutable.iter().any(|unready| {
+                unready.model.model_id == model.model_id
+                    && unready.model.profile_id == model.profile_id
+            })
+        {
+            continue;
+        }
+        match router_unroutable_reason(&snapshot.router_profiles, &model.profile_id) {
+            Some(reason) => unroutable.push(UnroutableModel { model, reason }),
+            None => routable.push(model),
+        }
+    }
+    // An uncertain catalog needs a restart, not a retry; it is reported in
+    // `unavailable` (its observation is published as unavailable).
+    let router_reconnecting = snapshot.router_profiles.iter().any(|profile| {
+        profile.observation_state != pumas_library::models::RouterObservationState::Current
+            && profile.catalog_state != pumas_library::models::RouterCatalogState::Uncertain
+    });
+    ModelListPartition {
+        routable,
+        unroutable,
+        router_reconnecting,
+    }
+}
+
+/// What `/v1/models` reports about a routable model beyond its ID, read from
+/// the provider registry and the runtime's state; each part is `None` or
+/// empty when unknown.
+#[derive(Debug, Default, Clone)]
+struct ModelListFacts {
+    /// The runtime serving the model, as its provider behaviour names it.
+    engine_name: Option<String>,
+    /// The installed runtime version the serving instance was launched from.
+    engine_version: Option<String>,
+    /// The model's capabilities that are available now.
+    available: Vec<Capability>,
+}
+
+/// Facts keyed by library model ID and profile.
+type ModelListFactsByServing = std::collections::HashMap<(String, String), ModelListFacts>;
+
+async fn model_list_facts(
+    state: &AppState,
+    models: &[ServedModelStatus],
+) -> ModelListFactsByServing {
+    let versions: std::collections::HashMap<_, _> = state
+        .api
+        .get_runtime_profiles_snapshot()
+        .await
+        .map(|response| response.snapshot.statuses)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|status| Some((status.profile_id, status.runtime_version?)))
+        .collect();
+    // Models are described at once, so the list waits for the slowest one.
+    // No shorter deadline is laid over a model's own: each runtime probe is
+    // bounded by its budget and then answered from the session's last answer
+    // (`runtime_probes`), which a shorter cut would discard, so a busy
+    // runtime would lose its capabilities on every poll.
+    let described = futures::future::join_all(
+        models
+            .iter()
+            .map(|model| super::model_operations::descriptors(state, model)),
+    )
+    .await;
+    models
+        .iter()
+        .zip(described)
+        .map(|(model, descriptors)| {
+            (
+                (model.model_id.clone(), model.profile_id.as_str().to_owned()),
+                model_list_facts_for(&state.provider_registry, &versions, model, descriptors),
+            )
+        })
+        .collect()
+}
+
+/// One served model's facts: the engine its provider behaviour names, the
+/// version its profile's running instance launched from, and the
+/// capabilities its descriptors report available.
+fn model_list_facts_for(
+    registry: &ProviderRegistry,
+    versions: &std::collections::HashMap<pumas_library::models::RuntimeProfileId, String>,
+    model: &ServedModelStatus,
+    descriptors: Vec<crate::contract::model_operations::CapabilityDescriptor>,
+) -> ModelListFacts {
+    let engine_name = registry
+        .get(model.provider)
+        .map(|behavior| behavior.display_name.clone())
+        .filter(|name| !name.is_empty());
+    ModelListFacts {
+        engine_version: engine_name
+            .as_ref()
+            .and_then(|_| versions.get(&model.profile_id).cloned()),
+        engine_name,
+        available: descriptors
+            .into_iter()
+            .filter(|descriptor| matches!(descriptor.availability, Availability::Available))
+            .map(|descriptor| descriptor.capability)
+            .collect(),
+    }
 }
 
 /// The model list, labelling each Torch model with the work it was observed
 /// to do (image generation when unobserved).
-fn openai_models_snapshot_response_with(
-    snapshot: ServingStatusSnapshot,
+///
+/// `data` lists only models a request can be routed to now, as before, so an
+/// OpenAI client never selects a model that would be refused. A loaded model
+/// that cannot be routed now (its llama.cpp router's observation is not
+/// current, or its Torch runtime is not ready) is listed in the additive
+/// `unavailable` array with the reason instead. Only when no model can be
+/// listed and a router observation is reconnecting is the whole list refused,
+/// with `Retry-After`, so a client that reads only `data` retries rather than
+/// taking the list as empty.
+fn model_list_response(
+    listed: ModelListPartition,
     torch_works: &std::collections::HashMap<String, TorchWork>,
+    facts: &ModelListFactsByServing,
 ) -> Response {
-    if snapshot
-        .router_profiles
-        .iter()
-        .any(|profile| !profile.is_observation_current())
-    {
+    let ModelListPartition {
+        routable,
+        mut unroutable,
+        router_reconnecting,
+    } = listed;
+    if routable.is_empty() && router_reconnecting {
         return router_observation_unavailable(
             "Managed router model discovery is unavailable; retry after observation reconnects",
         );
     }
-    let mut served_models = snapshot.served_models;
-    served_models.retain(|model| {
-        model.load_state == ServedModelLoadState::Loaded
-            && router_profile_current(&snapshot.router_profiles, &model.profile_id)
+    let data = openai_model_entries(
+        routable,
+        |model| model,
+        |model, profile| {
+            let work = torch_works.get(&model.model_id).copied();
+            let model_facts = facts.get(&(model.model_id.clone(), profile.clone()));
+            let mut entry = openai_model_entry_with(model, work, model_facts);
+            entry["profiles"] = json!([profile]);
+            entry
+        },
+    );
+    let mut list = json!({
+        "object": "list",
+        "data": data
     });
-    served_models.sort_by(|left, right| {
+    if !unroutable.is_empty() {
+        // One entry per ID and profile: each serving has its own reason (one
+        // may need a restart, another only a retry).
+        unroutable.sort_by(|left, right| {
+            openai_model_id(&left.model)
+                .cmp(openai_model_id(&right.model))
+                .then_with(|| {
+                    left.model
+                        .profile_id
+                        .as_str()
+                        .cmp(right.model.profile_id.as_str())
+                })
+        });
+        unroutable.dedup_by(|right, left| {
+            openai_model_id(&left.model) == openai_model_id(&right.model)
+                && left.model.profile_id == right.model.profile_id
+        });
+        let unavailable = unroutable
+            .iter()
+            .map(|unroutable| {
+                json!({
+                    "id": openai_model_id(&unroutable.model),
+                    "profiles": [unroutable.model.profile_id.as_str()],
+                    "code": ModelServeErrorCode::EndpointUnavailable,
+                    "reason": unroutable.reason,
+                })
+            })
+            .collect();
+        list["unavailable"] = Value::Array(unavailable);
+    }
+    Json(list).into_response()
+}
+
+/// One entry per OpenAI model ID, sorted. OpenAI model IDs are unique: an
+/// alias served by several profiles appears once, with every profile listed;
+/// typed callers select one with `profile`. `entry` builds the entry from
+/// the first item of an ID (by profile) and its profile.
+fn openai_model_entries<T>(
+    mut items: Vec<T>,
+    model: impl Fn(&T) -> &ServedModelStatus,
+    mut entry: impl FnMut(T, String) -> Value,
+) -> Vec<Value> {
+    items.sort_by(|left, right| {
+        let (left, right) = (model(left), model(right));
         openai_model_id(left)
             .cmp(openai_model_id(right))
             .then_with(|| left.profile_id.as_str().cmp(right.profile_id.as_str()))
     });
-    // OpenAI model IDs are unique. An alias served by several profiles appears
-    // once, with every profile listed; typed callers select one with `profile`.
-    let mut data: Vec<Value> = Vec::new();
-    for model in served_models {
-        let profile = model.profile_id.as_str().to_owned();
-        match data.last_mut() {
-            Some(entry) if entry["id"] == openai_model_id(&model) => {
-                if let Some(profiles) = entry["profiles"].as_array_mut() {
+    let mut entries: Vec<Value> = Vec::new();
+    for item in items {
+        let profile = model(&item).profile_id.as_str().to_owned();
+        match entries.last_mut() {
+            Some(last) if last["id"] == openai_model_id(model(&item)) => {
+                let other = entry(item, profile.clone());
+                keep_facts_every_profile_shares(last, &other);
+                if let Some(profiles) = last["profiles"].as_array_mut() {
                     profiles.push(json!(profile));
                 }
             }
-            _ => {
-                let work = torch_works.get(&model.model_id).copied();
-                let mut entry = openai_model_entry_with(model, work);
-                entry["profiles"] = json!([profile]);
-                data.push(entry);
-            }
+            _ => entries.push(entry(item, profile)),
         }
     }
-    Json(json!({
-        "object": "list",
-        "data": data
-    }))
-    .into_response()
+    entries
+}
+
+/// One entry lists an ID served by several profiles; it states only what is
+/// true of all of them. An `engine` version, `context_length` or `engine`
+/// that differs is omitted, and `capabilities` and `operations` keep only the
+/// names every profile has (the field is omitted when none is shared).
+fn keep_facts_every_profile_shares(entry: &mut Value, other: &Value) {
+    let Some(entry) = entry.as_object_mut() else {
+        return;
+    };
+    if entry.get("engine").map(|engine| &engine["name"])
+        != other.get("engine").map(|engine| &engine["name"])
+    {
+        entry.remove("engine");
+    } else if let Some(engine) = entry.get_mut("engine").and_then(Value::as_object_mut) {
+        if engine.get("version") != other["engine"].get("version") {
+            engine.remove("version");
+        }
+    }
+    if entry.get("context_length") != other.get("context_length") {
+        entry.remove("context_length");
+    }
+    for key in ["capabilities", "operations"] {
+        let shared: Vec<Value> = match (entry.get(key), other.get(key)) {
+            (Some(Value::Array(mine)), Some(Value::Array(theirs))) => mine
+                .iter()
+                .filter(|name| theirs.contains(name))
+                .cloned()
+                .collect(),
+            _ => Vec::new(),
+        };
+        if shared.is_empty() {
+            entry.remove(key);
+        } else {
+            entry.insert(key.to_owned(), Value::Array(shared));
+        }
+    }
 }
 
 /// Typed correlation/admission bookkeeping, without a second transport owner.
@@ -488,17 +831,24 @@ pub(super) async fn dispatch_openai(
     };
 
     if policy.endpoint == OpenAiGatewayEndpoint::ImagesGenerations {
+        // A model that does not generate images is refused for that reason
+        // before the request's fields are checked against the image contract.
+        if let Some(model) = body.get("model").and_then(Value::as_str) {
+            if let Some(served) = served_model_that_makes_no_images(&state, model, profile).await {
+                return images_unsupported_by(&state, model, &served).await;
+            }
+        }
         let request = match super::openai_gateway_images::parse(&body) {
             Ok(request) => request,
             Err(message) => {
                 return super::openai_gateway_images::error(
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
-                    message,
+                    &message,
                 );
             }
         };
-        return handle_image_generation(&state, request_path, request, profile, admission).await;
+        return handle_image_generation(&state, request, profile, admission).await;
     }
 
     let Some(requested_model) = body
@@ -520,10 +870,8 @@ pub(super) async fn dispatch_openai(
                 format!("model is not served: {}", requested_model.as_str()),
             );
         }
-        Ok(OpenAiServedModelLookup::Unavailable) => {
-            return router_observation_unavailable(
-                "Selected router model observation is unavailable",
-            );
+        Ok(OpenAiServedModelLookup::Unavailable(target)) => {
+            return unroutable_target_response(target);
         }
         Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
             return openai_error_response_with_code(StatusCode::CONFLICT, code, message);
@@ -598,6 +946,12 @@ pub(super) async fn dispatch_openai(
         );
     };
 
+    // The provider answers with its own name for the model (which may differ
+    // from the ID it was sent); the client gets back the ID it asked for, as
+    // OpenAI-compatible servers echo it (see `openai_gateway_model_echo`).
+    // A typed operation (`admission`) reads the provider's own answer, whose
+    // `model` it checks against the served model, so it is left as is.
+    let echo_model = admission.is_none().then(|| requested_model.clone());
     if let Some(object) = body.as_object_mut() {
         object.insert(
             "model".to_string(),
@@ -772,15 +1126,16 @@ pub(super) async fn dispatch_openai(
                 response,
                 lifetime.expect("generation owns transport"),
                 OPENAI_GATEWAY_RESPONSE_BYTES,
+                echo_model.map(super::openai_gateway_model_echo::SseModelEcho::new),
             )
         }
         Ok(response) => match lifetime.as_mut() {
             Some(lifetime) => tokio::select! {
                 biased;
                 () = lifetime.cancelled() => openai_public_error_response(StatusCode::BAD_GATEWAY, PublicError::unavailable_because(GENERATION_CANCELLED)),
-                response = proxy_response(response) => response,
+                response = proxy_response(response, echo_model.as_deref()) => response,
             },
-            None => proxy_response(response).await,
+            None => proxy_response(response, echo_model.as_deref()).await,
         },
         Err(error) => openai_public_error_response(
             StatusCode::BAD_GATEWAY,
@@ -858,7 +1213,6 @@ pub(super) async fn generation_session_stop(
 /// projects its typed result into the public response shape.
 async fn handle_image_generation(
     state: &Arc<AppState>,
-    request_path: &str,
     request: super::openai_gateway_images::PublicImageGenerationRequest,
     profile: Option<&str>,
     admission: Option<&OperationAdmission<'_>>,
@@ -871,10 +1225,8 @@ async fn handle_image_generation(
                 format!("model is not served: {}", request.model.as_str()),
             );
         }
-        Ok(OpenAiServedModelLookup::Unavailable) => {
-            return router_observation_unavailable(
-                "Selected router model observation is unavailable",
-            );
+        Ok(OpenAiServedModelLookup::Unavailable(target)) => {
+            return unroutable_target_response(target);
         }
         Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
             return openai_error_response_with_code(StatusCode::CONFLICT, code, message);
@@ -887,20 +1239,8 @@ async fn handle_image_generation(
         }
     };
 
-    if !provider_supports_openai_gateway_endpoint(
-        served.provider,
-        OpenAiGatewayEndpoint::ImagesGenerations,
-        &state.provider_registry,
-    ) || served.provider != RuntimeProviderId::Torch
-    {
-        return openai_error_response_with_code(
-            StatusCode::BAD_REQUEST,
-            ModelServeErrorCode::EndpointUnavailable,
-            format!(
-                "provider {:?} does not support {request_path}",
-                served.provider
-            ),
-        );
+    if !generates_images(&served, &state.provider_registry) {
+        return images_unsupported_by(state, request.model.as_str(), &served).await;
     }
 
     let Some(endpoint) = served.endpoint_url.as_ref() else {
@@ -957,6 +1297,15 @@ async fn handle_image_generation(
         }
         Err(TorchLiveCheckError::Handshake(TorchHandshakeFailure::Incompatible(_))) => {
             return super::openai_gateway_images::provider_error(&TorchImageError::BackendFailure);
+        }
+        // The same `model_unavailable` code as an unready slot, with the
+        // reason that retrying can help.
+        Err(TorchLiveCheckError::ModelLoading) => {
+            return super::openai_gateway_images::error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "model_unavailable",
+                TORCH_MODEL_LOADING,
+            );
         }
         Err(TorchLiveCheckError::ModelNotReady) => {
             return super::openai_gateway_images::provider_error(
@@ -1182,21 +1531,107 @@ fn provider_supports_openai_gateway_endpoint(
 
 #[cfg(test)]
 fn openai_model_entry(model: ServedModelStatus) -> Value {
-    openai_model_entry_with(model, None)
+    openai_model_entry_with(model, None, None)
 }
 
-fn openai_model_entry_with(model: ServedModelStatus, torch_work: Option<TorchWork>) -> Value {
-    let torch = model.provider == RuntimeProviderId::Torch;
+/// Longest `engine` name or version reported, in bytes; consumers (such as
+/// ct-agent) drop longer values, so a longer one is omitted, not cut.
+const ENGINE_FIELD_MAX_BYTES: usize = 64;
+
+/// One `/v1/models` entry. Beyond OpenAI's fields it says what serves the
+/// model and what it can do, each field omitted when unknown:
+///
+/// - `engine`: `{"name", "version"}`, the runtime as its provider behaviour
+///   names it and the installed version the serving instance launched from,
+///   each at most [`ENGINE_FIELD_MAX_BYTES`];
+/// - `capabilities`: the OpenAI media and chat endpoints the model can be
+///   called through now (see [`openai_endpoint_name`]). A Torch model's
+///   entry keeps its earlier label, the work its slot does
+///   (`image_generation` and so on), first;
+/// - `operations`: every other capability available now, by its
+///   model-operations name, such as `text_embedding`, `rerank` or
+///   `mesh_generation`;
+/// - `context_length`: the context window, in tokens, the serving was
+///   launched with (`context_tokens` in `/v1/served-models`).
+fn openai_model_entry_with(
+    model: ServedModelStatus,
+    torch_work: Option<TorchWork>,
+    facts: Option<&ModelListFacts>,
+) -> Value {
+    let mut capabilities = Vec::new();
+    if model.provider == RuntimeProviderId::Torch {
+        capabilities.push(torch_work.unwrap_or(TorchWork::Image).label().to_owned());
+    }
+    let mut operations = Vec::new();
     let mut entry = json!({
         "id": model.model_alias.unwrap_or(model.model_id),
         "object": "model",
         "created": 0,
         "owned_by": "pumas"
     });
-    if torch {
-        entry["capabilities"] = json!([torch_work.unwrap_or(TorchWork::Image).label()]);
+    if let Some(facts) = facts {
+        let reportable = |value: &&String| value.len() <= ENGINE_FIELD_MAX_BYTES;
+        if let Some(name) = facts.engine_name.as_ref().filter(reportable) {
+            entry["engine"] = json!({ "name": name });
+            if let Some(version) = facts.engine_version.as_ref().filter(reportable) {
+                entry["engine"]["version"] = json!(version);
+            }
+        }
+        for capability in &facts.available {
+            match openai_endpoint_name(*capability) {
+                Some(endpoint) => {
+                    if !capabilities.iter().any(|name| name == endpoint) {
+                        capabilities.push(endpoint.to_owned());
+                    }
+                }
+                None => {
+                    let name = super::model_operations::enum_name(capability);
+                    // A Torch label already in `capabilities` is not repeated.
+                    if !name.is_empty()
+                        && !operations.contains(&name)
+                        && !capabilities.contains(&name)
+                    {
+                        operations.push(name);
+                    }
+                }
+            }
+        }
+    }
+    if !capabilities.is_empty() {
+        entry["capabilities"] = json!(capabilities);
+    }
+    if !operations.is_empty() {
+        entry["operations"] = json!(operations);
+    }
+    if let Some(context) = model.context_size {
+        entry["context_length"] = json!(context);
     }
     entry
+}
+
+/// The OpenAI endpoint a capability is called through on this gateway, by
+/// the short name OpenAI-compatible clients use for it (`chat` for
+/// `/v1/chat/completions`, `images` for `/v1/images/generations`,
+/// `transcriptions` and `speech` for `/v1/audio/*`), or `None` for every
+/// other capability, which `operations` lists. Whether a model has the
+/// capability now comes from its descriptors, which require the provider
+/// registry to support the endpoint. `videos` is not named: this gateway has
+/// no OpenAI video route, so video generation is an operation.
+fn openai_endpoint_name(capability: Capability) -> Option<&'static str> {
+    Some(match capability {
+        Capability::ChatGeneration | Capability::ImageToText => "chat",
+        Capability::ImageGeneration => "images",
+        Capability::AudioTranscription => "transcriptions",
+        Capability::SpeechGeneration => "speech",
+        Capability::TextGeneration
+        | Capability::TextEmbedding
+        | Capability::MultimodalEmbedding
+        | Capability::Rerank
+        | Capability::VideoGeneration
+        | Capability::MeshGeneration
+        | Capability::Decision
+        | Capability::AudioClassification => return None,
+    })
 }
 
 pub(super) fn provider_request_model_id(
@@ -1223,11 +1658,117 @@ fn openai_model_id(model: &ServedModelStatus) -> &str {
 pub(super) enum OpenAiServedModelLookup {
     Found(Box<ServedModelStatus>),
     NotFound,
-    Unavailable,
+    /// Served, but its llama.cpp router cannot route it now.
+    Unavailable(UnroutableTarget),
     Ambiguous {
         code: ModelServeErrorCode,
         message: String,
     },
+}
+
+/// Why a served model cannot be routed now, as `/v1/models` reports it, and
+/// whether retrying can help (an uncertain catalog needs a restart instead).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct UnroutableTarget {
+    pub(super) reason: &'static str,
+    pub(super) retryable: bool,
+}
+
+/// A request for a model that cannot be routed now: 503 with the same reason
+/// `/v1/models` gives, and `Retry-After` only when retrying can help.
+fn unroutable_target_response(target: UnroutableTarget) -> Response {
+    if target.retryable {
+        return router_observation_unavailable(target.reason);
+    }
+    openai_error_response_with_code(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ModelServeErrorCode::EndpointUnavailable,
+        target.reason,
+    )
+}
+
+/// Whether the served model's provider generates images through the gateway.
+fn generates_images(served: &ServedModelStatus, registry: &ProviderRegistry) -> bool {
+    provider_supports_openai_gateway_endpoint(
+        served.provider,
+        OpenAiGatewayEndpoint::ImagesGenerations,
+        registry,
+    ) && served.provider == RuntimeProviderId::Torch
+}
+
+/// The served model an image request names, when it does not generate images.
+/// A model its router cannot route now counts too, when none of its servings
+/// generates images: retrying could never make it, so it is refused for what
+/// it is rather than asked to retry.
+async fn served_model_that_makes_no_images(
+    state: &AppState,
+    requested: &str,
+    profile: Option<&str>,
+) -> Option<ServedModelStatus> {
+    let registry = &state.provider_registry;
+    match find_selected_served_model(state, requested, profile).await {
+        Ok(OpenAiServedModelLookup::Found(served)) => {
+            (!generates_images(&served, registry)).then_some(*served)
+        }
+        Ok(OpenAiServedModelLookup::Unavailable(_)) => {
+            let snapshot = state.api.get_serving_status().await.ok()?.snapshot;
+            let mut named = snapshot.served_models.into_iter().filter(|model| {
+                (model.model_id == requested || model.model_alias.as_deref() == Some(requested))
+                    && profile.is_none_or(|profile| model.profile_id.as_str() == profile)
+            });
+            let first = named.next()?;
+            let none_makes_images = !generates_images(&first, registry)
+                && named.all(|model| !generates_images(&model, registry));
+            none_makes_images.then_some(first)
+        }
+        _ => None,
+    }
+}
+
+/// An image request naming a model that does not generate images: 400
+/// `unsupported_model`, saying what the model serves instead (its endpoint
+/// names and other operations, as `/v1/models` lists them), when known.
+async fn images_unsupported_by(
+    state: &AppState,
+    requested: &str,
+    served: &ServedModelStatus,
+) -> Response {
+    let facts = model_list_facts(state, std::slice::from_ref(served)).await;
+    let serves = facts
+        .values()
+        .next()
+        .map(served_work_names)
+        .unwrap_or_default();
+    let message = if serves.is_empty() {
+        format!("model \"{requested}\" does not generate images")
+    } else {
+        format!(
+            "model \"{requested}\" does not generate images; it serves {}",
+            serves.join(", ")
+        )
+    };
+    super::openai_gateway_images::error(StatusCode::BAD_REQUEST, "unsupported_model", &message)
+}
+
+/// The work a model serves, by the names `/v1/models` uses: its OpenAI
+/// endpoint names first, then its other operations.
+fn served_work_names(facts: &ModelListFacts) -> Vec<String> {
+    let mut endpoints = Vec::new();
+    let mut operations = Vec::new();
+    for capability in &facts.available {
+        let (names, name) = match openai_endpoint_name(*capability) {
+            Some(endpoint) => (&mut endpoints, endpoint.to_owned()),
+            None => (
+                &mut operations,
+                super::model_operations::enum_name(capability),
+            ),
+        };
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    endpoints.extend(operations);
+    endpoints
 }
 
 /// Profile selection narrows the same alias-first resolver used by legacy routes.
@@ -1252,10 +1793,27 @@ fn resolve_openai_served_model(
     snapshot: ServingStatusSnapshot,
     requested_model: &str,
 ) -> OpenAiServedModelLookup {
-    let unavailable_target = snapshot.served_models.iter().any(|model| {
-        (model.model_id == requested_model || model.model_alias.as_deref() == Some(requested_model))
-            && !router_profile_current(&snapshot.router_profiles, &model.profile_id)
-    });
+    // Of the requested model's servings that cannot be routed now, report one
+    // retrying can help with when there is one.
+    let unavailable_target = snapshot
+        .served_models
+        .iter()
+        .filter(|model| {
+            model.model_id == requested_model
+                || model.model_alias.as_deref() == Some(requested_model)
+        })
+        .filter_map(|model| {
+            let reason = router_unroutable_reason(&snapshot.router_profiles, &model.profile_id)?;
+            let retryable = snapshot
+                .router_profiles
+                .iter()
+                .find(|profile| profile.profile_id == model.profile_id)
+                .is_none_or(|profile| {
+                    profile.catalog_state != pumas_library::models::RouterCatalogState::Uncertain
+                });
+            Some(UnroutableTarget { reason, retryable })
+        })
+        .max_by_key(|target| target.retryable);
     let loaded: Vec<ServedModelStatus> = snapshot
         .served_models
         .into_iter()
@@ -1300,10 +1858,9 @@ fn resolve_openai_served_model(
         };
     }
 
-    if unavailable_target {
-        OpenAiServedModelLookup::Unavailable
-    } else {
-        OpenAiServedModelLookup::NotFound
+    match unavailable_target {
+        Some(target) => OpenAiServedModelLookup::Unavailable(target),
+        None => OpenAiServedModelLookup::NotFound,
     }
 }
 
@@ -1315,7 +1872,9 @@ fn resolve_openai_served_model(
 /// outcome: this proxy never claims provider cleanup and never replays.
 /// Streaming bytes are progress information, not lease renewal; a connected
 /// generation may legitimately remain silent until completion.
-async fn proxy_response(response: reqwest::Response) -> Response {
+/// Buffer a provider answer into the public response. With `echo_model`, a
+/// successful JSON object answer's `model` becomes the ID the client requested.
+async fn proxy_response(response: reqwest::Response, echo_model: Option<&str>) -> Response {
     let status = response.status();
     if !status.is_success() {
         let reason = provider_error_reason(response).await;
@@ -1356,6 +1915,11 @@ async fn proxy_response(response: reqwest::Response) -> Response {
             );
         }
         bytes.extend_from_slice(&chunk);
+    }
+    if let Some(echoed) =
+        echo_model.and_then(|model| super::openai_gateway_model_echo::echo_in_json(&bytes, model))
+    {
+        bytes = echoed;
     }
     response_with_bytes(status, content_type, Bytes::from(bytes))
 }

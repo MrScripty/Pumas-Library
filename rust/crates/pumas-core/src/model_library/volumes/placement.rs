@@ -268,29 +268,78 @@ mod tests {
 
     const ID: &str = "6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f";
 
+    /// An absolute volume root in this platform's own form: a drive letter
+    /// on Windows, where `/media/...` has no drive and is not absolute.
+    fn second_drive() -> PathBuf {
+        if cfg!(windows) {
+            PathBuf::from(r"D:\second-drive")
+        } else {
+            PathBuf::from("/media/second-drive")
+        }
+    }
+
+    fn payloads(root: &Path) -> PathBuf {
+        root.join(VOLUME_STATE_DIR).join(PAYLOADS_DIR)
+    }
+
     #[test]
     fn placed_targets_parse_only_under_the_convention() {
-        let target = PathBuf::from(format!(
-            "/media/second-drive/{VOLUME_STATE_DIR}/{PAYLOADS_DIR}/{ID}/sub/model.gguf"
-        ));
+        let root = second_drive();
+        let relative = Path::new("sub").join("model.gguf");
+        let target = payloads(&root).join(ID).join(&relative);
         let placed = parse_placed_target(&target).unwrap();
-        assert_eq!(placed.volume_root, PathBuf::from("/media/second-drive"));
+        assert_eq!(placed.volume_root, root);
         assert_eq!(placed.payload_id, ID);
-        assert_eq!(placed.relative, PathBuf::from("sub/model.gguf"));
+        assert_eq!(placed.relative, relative);
         assert_eq!(placed.path(), target);
 
+        let root_payloads = payloads(&root);
         for rejected in [
-            format!("relative/{VOLUME_STATE_DIR}/{PAYLOADS_DIR}/{ID}/m.gguf"),
-            format!("/a/{VOLUME_STATE_DIR}/{PAYLOADS_DIR}/{ID}/../m.gguf"),
-            format!("/a/{VOLUME_STATE_DIR}/{PAYLOADS_DIR}/not-a-uuid/m.gguf"),
-            format!("/a/{VOLUME_STATE_DIR}/{PAYLOADS_DIR}/{ID}"),
-            format!("/a/{VOLUME_STATE_DIR}/staging/{ID}/m.gguf"),
-            "/etc/passwd".to_string(),
+            // Relative: no volume root at all.
+            payloads(Path::new("relative")).join(ID).join("m.gguf"),
+            // Rooted but driveless, and drive-relative: not absolute on
+            // Windows, and plain relative names elsewhere.
+            payloads(Path::new(r"\second-drive"))
+                .join(ID)
+                .join("m.gguf"),
+            payloads(Path::new(r"D:second-drive"))
+                .join(ID)
+                .join("m.gguf"),
+            root_payloads.join(ID).join("..").join("m.gguf"),
+            root_payloads.join("not-a-uuid").join("m.gguf"),
+            // The payload directory itself, with no file under it.
+            root_payloads.join(ID),
+            root.join(VOLUME_STATE_DIR)
+                .join("staging")
+                .join(ID)
+                .join("m.gguf"),
+            root.join("etc").join("passwd"),
         ] {
             assert!(
-                parse_placed_target(Path::new(&rejected)).is_none(),
-                "{rejected}"
+                parse_placed_target(&rejected).is_none(),
+                "{}",
+                rejected.display()
             );
+        }
+    }
+
+    /// Windows reads a link's target back verbatim (`\\?\D:\...`) once it
+    /// passes `MAX_PATH`, and a volume on a share is a UNC path; both still
+    /// parse, and the root keeps the form the link recorded.
+    #[cfg(windows)]
+    #[test]
+    fn placed_targets_parse_in_verbatim_and_unc_forms() {
+        for root in [
+            r"\\?\D:\second-drive",
+            r"\\server\share\second-drive",
+            r"\\?\UNC\server\share\second-drive",
+        ] {
+            let root = PathBuf::from(root);
+            let target = payloads(&root).join(ID).join("sub").join("model.gguf");
+            let placed = parse_placed_target(&target).unwrap();
+            assert_eq!(placed.volume_root, root);
+            assert_eq!(placed.relative, Path::new("sub").join("model.gguf"));
+            assert_eq!(placed.path(), target);
         }
     }
 

@@ -942,6 +942,9 @@ fn a_picked_file_serves_the_build_that_holds_it() {
         own_first_shard(&dir.join("ft-Q4.gguf")),
         dir.join("ft-Q4.gguf")
     );
+    // A name with characters of several bytes is read as it is.
+    let wide = dir.join("a-1234\u{e9}12345678.gguf");
+    assert_eq!(own_first_shard(&wide), wide);
     // A file no build holds is refused with the reason.
     let refusal = setup_plan(
         report(),

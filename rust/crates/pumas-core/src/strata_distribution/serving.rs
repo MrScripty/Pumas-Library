@@ -598,11 +598,6 @@ pub fn model_files(
     files
 }
 
-/// Setup's arguments for one model, after `setup.py --setup`: install it
-/// offline on `cards` ([`gpu_args`]), start nothing. Setup finds a build's
-/// files in `--gguf-dir`; the roles it also takes by name (`--gguf-file`,
-/// Strata's component slots) are passed as well, so files the scan found by
-/// content under other names are used.
 /// A build Strata has no pin for, installed as a custom build: the name
 /// setup shows for it and the first shard of its file set.
 #[derive(Debug, Clone, Copy)]
@@ -611,6 +606,11 @@ pub struct CustomBuild<'a> {
     pub first_shard: &'a Path,
 }
 
+/// Setup's arguments for one model, after `setup.py --setup`: install it
+/// offline on `cards` ([`gpu_args`]), start nothing. Setup finds a build's
+/// files in `--gguf-dir`; the roles it also takes by name (`--gguf-file`,
+/// Strata's component slots) are passed as well, so files the scan found by
+/// content under other names are used.
 pub fn setup_args(
     chosen: &ScanUse,
     files: &BTreeMap<String, PathBuf>,
@@ -700,8 +700,8 @@ type PrepareLocks =
 static PREPARE_LOCKS: std::sync::LazyLock<PrepareLocks> =
     std::sync::LazyLock::new(Default::default);
 
-/// One lock per model data folder: two launches of the same model prepare
-/// it once, the second waiting for the first.
+/// One lock per model data folder: one serve prepares a model's folder at a
+/// time; another serve of it is refused while it is held.
 pub(super) fn prepare_lock(data_dir: &Path) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     let mut locks = PREPARE_LOCKS
         .lock()
@@ -722,8 +722,8 @@ const LIBRARY_DATABASE: &str = "models.db";
 /// removed while that library is not there (an unmounted drive), and a
 /// folder of a model in another library is kept. A folder a launch is
 /// preparing is left alone: each removal holds that folder's lock, so no
-/// launch can start preparing it meanwhile. Each launch prunes, so prepared
-/// files (tens of GB) outlive their model until the next Strata launch.
+/// launch can start preparing it meanwhile. Each serve prunes, so prepared
+/// files (tens of GB) outlive their model until the next Strata serve.
 pub fn prune_model_data(home: &StrataHome, library_root: &Path) -> std::io::Result<Vec<PathBuf>> {
     if !library_root.join(LIBRARY_DATABASE).is_file() {
         return Ok(Vec::new());
@@ -901,6 +901,11 @@ pub(super) fn source_inputs(
     folder: &Path,
     declared: &[crate::model_library::components::ResolvedComponent],
 ) -> std::io::Result<String> {
+    // By its real path, so naming the same files through a declaration (a
+    // placed payload, which resolves to its volume) is the same input.
+    let folder = &folder
+        .canonicalize()
+        .unwrap_or_else(|_| folder.to_path_buf());
     let mut identity = Identity::default();
     identity.field(folder.as_os_str().as_encoded_bytes());
     let model_file = |path: &Path| {
@@ -1678,8 +1683,9 @@ pub(super) fn setup_plan(
                     report.refusal(folder)
                 } else {
                     format!(
-                        "Strata's scan found no build it can start that holds {}",
-                        target.display()
+                        "Strata's scan found no build it can start that holds {}: {}",
+                        target.display(),
+                        report.refusal(folder)
                     )
                 }
             })?;
@@ -1965,8 +1971,11 @@ pub(super) fn own_first_shard(file: &Path) -> PathBuf {
         return file.to_path_buf();
     }
     let at = bytes.len() - 14;
+    // Bytes throughout: the name may hold characters of several bytes, and
+    // only ASCII passes these checks, so the slices below fall on character
+    // boundaries.
     if bytes[at - 1] != b'-'
-        || &stem[at + 5..at + 9] != "-of-"
+        || &bytes[at + 5..at + 9] != b"-of-"
         || !digits(at..at + 5)
         || !digits(at + 9..at + 14)
     {

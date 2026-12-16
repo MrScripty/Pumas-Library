@@ -191,8 +191,12 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
      that file, but makes a custom build of every unpinned model file in the
      folder, planned from the first, so for a custom build Pumas names the
      picked file's own split set by its first shard, as setup itself takes a
-     picked file. A folder holding several builds therefore serves the one
-     the library names; a file no build holds is refused with the reason.
+     picked file. (That custom build's `--family` and `--model` are what
+     Strata planned from the folder's first model file, the same for every
+     quantization of one fine-tune; unrelated unpinned files belong in
+     packages of their own.) A folder holding several builds therefore
+     serves the one the library names; a file no build holds is refused
+     with the reason.
      Nothing Strata can start is refused with what the scan reported.
   2. Control's setup, `python/bin/python3 setup.py --setup --family F
      --model M --gguf-dir D --gguf-file ROLE=PATH ... [--gpu N | --gpus N,M]

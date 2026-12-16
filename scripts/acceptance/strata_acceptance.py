@@ -83,7 +83,14 @@ class Rpc:
     def __init__(self, root, label):
         self.root = root
         env = {**os.environ, "XDG_CONFIG_HOME": str(root / "config"),
+               "XDG_DATA_HOME": str(root / "data"), "XDG_STATE_HOME": str(root / "state"),
+               "XDG_CACHE_HOME": str(root / "cache"), "HOME": str(root / "home"),
                "PUMAS_REGISTRY_DB_PATH": str(root / "registry.db"), "APPDATA": str(root / "config")}
+        # The backend reads saved tokens from the OS keychain at startup: never the
+        # caller's Secret Service (ADR 0016).
+        if sys.platform.startswith("linux"):
+            env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-harness-bus"
+        (root / "home").mkdir(parents=True, exist_ok=True)
         self.log_path = root / f"rpc-strata-{label}.log"
         with self.log_path.open("wb") as log:
             self.process = subprocess.Popen([str(BINARY), "--launcher-root", str(root), "--port", "0"],

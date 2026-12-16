@@ -489,6 +489,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Debug builds of the backend no longer run within about 50 KB of a stack
+  overflow while serving a model. Unoptimized code reserves stack for every
+  handler future that a request dispatcher could build, so the two RPC
+  dispatchers held 1.48 MB of each 2 MiB worker stack under every request,
+  and the IPC dispatcher held 1 MB under every IPC call. Each dispatcher now
+  boxes the handler it calls, so its frame is 4 to 164 KB. A Torch serve in a
+  debug build needed about 1995 KiB of stack and now needs about 780 KiB.
+  Release builds are unaffected apart from one allocation per request.
 - The model gateway no longer drops a loaded model for a moment every 30
   seconds. A managed llama.cpp router sends nothing on its model event stream
   while no model changes state, and Pumas took that silence for a lost router:

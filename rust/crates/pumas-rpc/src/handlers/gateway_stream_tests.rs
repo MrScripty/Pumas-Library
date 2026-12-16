@@ -225,7 +225,8 @@ async fn controlled_stream_body(
         session_stop,
         _permit: permits.clone().try_acquire_owned().unwrap(),
     };
-    let body = gateway_stream::progressive_response(response, lifetime, max_bytes).into_body();
+    let body =
+        gateway_stream::progressive_response(response, lifetime, max_bytes, None).into_body();
     (body, permits, backend, release)
 }
 

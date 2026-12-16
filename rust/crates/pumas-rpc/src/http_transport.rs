@@ -25,6 +25,10 @@ use tokio::time::Instant;
 use tower::ServiceExt;
 
 const REQUEST_QUEUE_CAPACITY: usize = 64;
+/// The `Server` header on every response: an RFC 9110 product token, so a
+/// client can tell it is talking to Pumas and which release. A response
+/// proxied from a runtime carries it too; Pumas is the server it reached.
+pub(crate) const SERVER: &str = concat!("Pumas/", env!("CARGO_PKG_VERSION"));
 /// Open-connection bound. It covers the desktop's event streams, up to 64
 /// owner-retention bodies and 64 in-flight requests with room to spare; a
 /// connection beyond it is refused with a reason instead of being queued.
@@ -192,6 +196,11 @@ async fn serve_connection(
             if response.extensions().get::<ObservationStream>().is_some() {
                 responses.observations.fetch_add(1, Ordering::SeqCst);
             }
+            let mut response = response;
+            response.headers_mut().insert(
+                hyper::header::SERVER,
+                hyper::header::HeaderValue::from_static(SERVER),
+            );
             Ok::<_, Infallible>(response)
         }
     });
@@ -306,7 +315,7 @@ fn refuse_connection(socket: TcpStream, limit: usize) {
     let rejection = HttpRejection::ConnectionCapacity { limit };
     let body = rejection.body();
     let response = format!(
-        "HTTP/1.1 {} {}\r\ncontent-type: application/json\r\ncache-control: no-store\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
+        "HTTP/1.1 {} {}\r\nserver: {SERVER}\r\ncontent-type: application/json\r\ncache-control: no-store\r\nconnection: close\r\ncontent-length: {}\r\n\r\n{body}",
         rejection.status().as_u16(),
         rejection.status().canonical_reason().unwrap_or_default(),
         body.len()
@@ -841,6 +850,7 @@ mod tests {
         let reply = String::from_utf8(reply).unwrap();
         assert!(reply.starts_with("HTTP/1.1 503 "), "{reply}");
         assert!(reply.contains("cache-control: no-store"), "{reply}");
+        assert!(reply.contains(&format!("server: {SERVER}\r\n")), "{reply}");
         let body: serde_json::Value =
             serde_json::from_str(reply.split("\r\n\r\n").nth(1).unwrap()).unwrap();
         assert_eq!(body["error"]["code"], "connection_capacity");
@@ -870,6 +880,45 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(ok, "complete");
+        shutdown.request();
+        owner.await.unwrap().unwrap();
+    }
+
+    #[test]
+    fn server_header_is_the_pumas_product_token_and_release() {
+        // RFC 9110 `product = token ["/" product-version]`; clients match
+        // the product exactly.
+        let (product, version) = SERVER.split_once('/').unwrap();
+        assert_eq!(product, "Pumas");
+        assert_eq!(version, env!("CARGO_PKG_VERSION"));
+        assert!(!version.is_empty());
+        assert!(version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c)));
+    }
+
+    #[tokio::test]
+    async fn every_response_names_pumas_as_its_server() {
+        let app = Router::new().route(
+            "/proxied",
+            // A runtime's own `Server` header does not reach the client.
+            get(|| async { ([(hyper::header::SERVER, "llama.cpp")], "proxied") }),
+        );
+        let (address, shutdown, owner) = start(app).await;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        for path in ["/proxied", "/missing"] {
+            let response = client
+                .get(format!("http://{address}{path}"))
+                .send()
+                .await
+                .unwrap();
+            let servers: Vec<_> = response
+                .headers()
+                .get_all(reqwest::header::SERVER)
+                .iter()
+                .collect();
+            assert_eq!(servers, [SERVER], "{path}");
+        }
         shutdown.request();
         owner.await.unwrap().unwrap();
     }

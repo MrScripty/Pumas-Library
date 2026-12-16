@@ -212,7 +212,9 @@ operator authority and the hooks do not establish repository acceptance.
 
 The `Build` workflow runs on pull requests targeting every branch, pushes to
 `main`, `v*` tag pushes, and manual dispatches. Source quality and contract jobs
-run for every trigger. A *candidate run* is a `v*` tag push or a manual dispatch
+run for every trigger, except that a pull request runs only the jobs its
+changed paths can affect and skips the macOS legs unless asked
+([below](#pull-request-job-selection)). A *candidate run* is a `v*` tag push or a manual dispatch
 with `build_candidates=true` (which also requires `expected_source`): only
 candidate runs build optimized releases, packages, package smoke checks and the
 release candidate. Pull requests, pushes to `main` and ordinary manual
@@ -233,6 +235,7 @@ intended to decide a property.
 | `check-merge-conflict` at installed `pre-commit` | Selected text has no unresolved merge-marker pattern; the pinned scanner is the oracle. | Git already rejects unresolved index entries; this catches accidentally staged marker text. | Local/bypassable; supported local pre-commit environment. |
 | `check-json` at installed `pre-commit` | Selected strict-JSON files outside the declared frontend/`.vscode` exclusions parse; the pinned parser is the oracle. | Package/tool consumers also parse files they read; this supplies earlier staged-file diagnosis for the remaining scope. | Local/bypassable; supported local pre-commit environment. |
 | `detect-private-key` at installed `pre-commit` | Selected staged text has no key signature recognized by the pinned detector. | Low-cost defense for known signatures; it does not prove secret absence or safe diagnostics. | Local/bypassable; supported local pre-commit environment. |
+| Changed-path classification in `changes` (`scripts/ci/classify_changes.py`) | A pull request gets `code`, `rust` and `macos` from its changed paths since the merge base and its current labels, as [Pull request job selection](#pull-request-job-selection) states; every other trigger gets `true` for all three. `scripts/ci/test_classify_changes.py` in `lint-workflows` tests the rule against real scratch repositories. | Skips jobs only; it proves nothing about the skipped jobs' claims for that pull request, which the push to `main` then checks. | Workflow-blocking on Linux CI for every trigger: a classifier failure fails the run instead of choosing a scope. |
 | Actionlint in `lint-workflows` | GitHub workflow structure and expressions satisfy Actionlint's model; Actionlint is the independent parser/static oracle. | Deeper than generic YAML parsing for `.github/workflows`; does not execute jobs. | Workflow-blocking on Linux CI for every trigger. |
 | `check:dependency-ownership` in `lint-workflows` | Root owns no runtime/dev packages and each workspace declares the tool set the repository policy assigns it; manifests are inputs and the repository checker owns the mapping. | Package installation proves resolution, not declaration ownership. | Workflow-blocking, deterministic Node check on Linux CI; local on demand. |
 | `check:release-versions` in `lint-workflows` and release preparation | Root, frontend, Electron, and Rust workspace release versions are identical and version tags match them; their manifest values are the authoritative inputs. | Packaging may expose a mismatch later; this provides direct causal diagnosis before builds. | Workflow-blocking, deterministic Node check on Linux CI; locally required before release. |
@@ -246,8 +249,8 @@ intended to decide a property.
 | `test:launcher` in `build-frontend` and packaging jobs | Shared CLI parsing, closed platform selection, action delegation, package-manager invocation, wrapper delegation, and controlled max/grace/force/process-tree outcomes satisfy their Node and child-process assertions. | Release smoke traverses a real startup path; Linux execution does not prove Windows or macOS process behavior. | Workflow-blocking on Linux CI for every trigger; also on each packaging OS in candidate runs. |
 | Frontend default and library-only builds in `build-frontend` (`test:library-only`, `check-frontend-variant.mjs`) | The library-only Vitest suites pass; Vite emits both renderer bundles; the library-only bundle, built into its own directory, lacks string literals unique to the inference-plugin modules that its mode replaces, and the default bundle has them. The default bundle is the input to every Electron package job. | Does not prove renderer behavior. | Workflow-blocking on Linux CI for every trigger; the `frontend-dist` upload is candidate runs only. |
 | `dependency-audit` (`scripts/release/dependency-audit.mjs`) | `cargo-deny` (advisories and licenses, `rust/deny.toml`), `pnpm audit` and `pip-audit` find no unaccepted advisory in the gating scans listed in [Security](SECURITY.md#dependency-scans); results are the `current-vulnerability-results` artifact. | Attribution checks prove notices match the graph, not that it is free of advisories. Results depend on the advisory databases on the day of the scan. | Advisory (`continue-on-error`) on pull requests and pushes to `main`; blocking for version tags and `build_candidates` runs, where `release-candidate` also needs a passing review of the same commit. Linux CI. |
-| Torch Ruff, release-contract and unit tests in the `torch` shard of `torch-quality` | `torch-server`, `scripts/release` and `scripts/rust` satisfy Ruff lint and format; release-metadata and headless-owner unit tests pass; sidecar unit assertions pass with their declared fakes. | Does not prove ASGI, middleware, model loading, GPU, or inference in a resolved Torch environment. | Workflow-blocking on native Linux, Windows and macOS for every trigger. |
-| Native cargo tests in `torch-quality` (`scripts/rust/native_qualification.py`) | Focused `pumas-library`, `pumas-app-manager` and `pumas-rpc` tests for Torch selection, acquisition and import custody, retained-download reconciliation, registry ownership, process ownership, HTTP drainage and RPC shutdown pass on each host OS. Each filter matches at least one runnable test on that host. | Linux workspace tests overlap; these expose OS path, handle and process behavior on every trigger rather than only in candidate runs. Three shards per OS (`torch`, `default-features`, `inference-disabled`) run in parallel; each builds its cargo configurations once. On macOS and Windows the `default-features` shard also runs the release jobs' `-D warnings` platform check, so a cfg-specific warning fails the review instead of a candidate run. | Workflow-blocking on native Linux, Windows and macOS for every trigger. |
+| Torch Ruff, release-contract and unit tests in the `torch` shard of `torch-quality` | `torch-server`, `scripts/release` and `scripts/rust` satisfy Ruff lint and format; release-metadata and headless-owner unit tests pass; sidecar unit assertions pass with their declared fakes. | Does not prove ASGI, middleware, model loading, GPU, or inference in a resolved Torch environment. | Workflow-blocking on native Linux, Windows and macOS for every trigger; pull requests run macOS only when [selected](#pull-request-job-selection). |
+| Native cargo tests in `torch-quality` (`scripts/rust/native_qualification.py`) | Focused `pumas-library`, `pumas-app-manager` and `pumas-rpc` tests for Torch selection, acquisition and import custody, retained-download reconciliation, registry ownership, process ownership, HTTP drainage and RPC shutdown pass on each host OS. Each filter matches at least one runnable test on that host. | Linux workspace tests overlap; these expose OS path, handle and process behavior on every trigger rather than only in candidate runs. Three shards per OS (`torch`, `default-features`, `inference-disabled`) run in parallel; each builds its cargo configurations once. On macOS and Windows the `default-features` shard also runs the release jobs' `-D warnings` platform check, so a cfg-specific warning fails the review instead of a candidate run. | Workflow-blocking on native Linux, Windows and macOS for every trigger; pull requests run macOS only when [selected](#pull-request-job-selection). |
 | `review-inference-linux` | The exact review head builds through the strict inference producer, the extracted archive bundles no runtime and matches its authenticated build identity, its Pumas installs the newest stable `+cpu` ONNX Runtime through the version manager, and a deterministic untrained ONNX graph imports, loads, executes and unloads on a profile pinned to that version, with the loaded library observed in the installed version directory. | A review-only archive; it cannot satisfy the release inventory or qualify pretrained models or other OSes. The runtime version is resolved at run time and needs network access to GitHub. | Pull requests, pushes to `main` and ordinary manual dispatches, on Linux CI. |
 | `torch-native-e2e` | Through the real native RPC (`torch-managed-python-acceptance.py`): a CUDA selection on a host without an NVIDIA driver is refused with the driver's download page and starts no install (macOS refuses CUDA with its reason); managed Python and Torch CPU install from scratch; a small embedder downloaded through Pumas is served by the Torch sidecar and its embeddings rank a paraphrase above an unrelated sentence; after a restart it serves again; a damaged install refuses to start naming its repair, and removing and reinstalling it serves again. | Real-network install and serving evidence on CPU; not CUDA/MPS device execution (run locally with `--build cu130 --device gpu`) or image adapters, and `torch-server/tests_native` is not run (see [Security](SECURITY.md#dependency-scans)). The acceptance tooling runs on the exact CPython in `scripts/release/acceptance.python-version`, because its process-group runner uses `os.waitid`, which macOS CPython has only from 3.13. | Ordinary manual dispatches and `v*` tags (not `build_candidates` runs) on native Linux, Windows and macOS. |
 | Release target builds and tests in `build-rust`, `rust-release-tests` and `windows-release` | The non-Rustler workspace compiles warning-free and in release mode for each target, its tests pass under the `ci-test` profile, and the staged backend starts (`smoke-rpc.py`). Desktop packages do not bundle ONNX Runtime. | Linux debug tests overlap; runner-specific execution exposes OS behavior; startup is not inference. | Candidate runs only: Linux x64 and macOS arm64 build in `build-rust` and test in `rust-release-tests`, side by side; Windows x64 builds and tests in `windows-release`. |
@@ -267,6 +270,71 @@ names the built commit. It then attaches the files to the tag's **draft**
 GitHub release, creating the draft if needed. It never publishes, and it
 refuses to touch a release that is already published. See
 [Releasing](../RELEASING.md) for the remaining publication obligations.
+
+### Pull request job selection
+
+The first job, `changes` ("Classify changed paths"), runs
+`scripts/ci/classify_changes.py` on the paths a pull request changes since the
+merge base of its base and head, and on the pull request's current labels. It
+answers three questions; pushes to `main`, `v*` tags and manual dispatches
+(including `build_candidates`) get `true` for all three without diffing, so
+they run every job they ran before, macOS included.
+
+**`code`: is anything not documentation?** A path is documentation when it is
+under `docs/` or is a `*.md` file, with these exceptions, which always count as
+code:
+
+- anything under `.github/` or `scripts/`, Markdown included, because those
+  directories drive CI and releases;
+- Markdown inside a `test`, `tests`, `__tests__`, `fixtures`, `__fixtures__` or
+  `testdata` directory, because tests may read it (Pumas reads `README.md` as a
+  model card);
+- every other path: code, configuration, lockfiles and manifests;
+- an empty diff, which cannot prove anything.
+
+A rename counts both its old and its new path, so moving code into `docs/` is
+not docs-only. A docs-only pull request runs only `changes` and
+`lint-workflows` ("Workflow and release contracts"). The repository has no link
+or prose checker; the `lint-workflows` release tests include the check that
+generated notices are never committed under `docs/`.
+
+**`rust`: is any code path outside the frontend workspaces?** The frontend
+workspaces are `frontend/`, `electron/` and `packages/desktop-contract/`. A
+pull request whose code paths are all inside them skips `rust-quality`,
+`headless`, `torch-quality`, `llama-cpp-native-e2e` and
+`review-inference-linux`. It still runs `release-attribution`,
+`dependency-audit` and `build-frontend` (which builds the Rust contract
+export). Root manifests such as `package.json` and `pnpm-lock.yaml` are not
+frontend-only, so they run everything. A Rust-only pull request still runs
+`build-frontend`, because the desktop contract it checks is generated from the
+Rust export.
+
+**`macos`: do the macOS legs run?** The macOS legs of `torch-quality` and
+`llama-cpp-native-e2e` are the slowest to get a runner, so a pull request
+skips them unless one of these holds:
+
+- it carries the `ci:macos` label (add the label, then push or re-run all jobs
+  of the Build run: the label is read when `changes` runs, not from the event);
+- it changes `.github/workflows/`, `rust-toolchain.toml` or the platform layer
+  `rust/crates/pumas-core/src/platform/`;
+- it changes a code file whose name contains `macos` or `darwin` (for example
+  `scripts/launcher/platform-macos.mjs`).
+
+macOS packaging and release jobs never run on pull requests anyway. The push
+to `main` runs every macOS leg, and every candidate run builds and tests macOS
+before `release-candidate`, which needs all of them; no candidate job reads the
+`changes` outputs, so nothing ships without macOS.
+
+Every skipped job reports *skipped*. GitHub counts a skipped job as passing, so
+the Build run still concludes `success`. `draft-release.yml` reacts only to a
+successful `push` run on a `v*` tag, so a pull request's scope cannot start
+release work. If the classifier cannot answer, for example because git or the
+label lookup fails, `changes` fails and so does the run; it does not fall back
+to either answer. The job summary states the chosen scope and why.
+
+A new push to a pull request cancels that pull request's running Build
+(`concurrency` keyed on the workflow and pull request number). Pushes to
+`main`, tags and dispatches each get their own group and are never cancelled.
 
 ### Pending Higher-Fidelity Claims
 

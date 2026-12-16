@@ -86,6 +86,21 @@ impl Default for RouterLiveness {
     }
 }
 
+/// A catalog reload the router did not answer: the preset was replaced and
+/// `?reload=1` sent, but no answer arrived in time, as happens while the
+/// router is busy. Whether it was applied is decided by a later read of the
+/// router's model list (through the session's own listener): rows that match
+/// the replacement confirm it; rows that still match the previous preset mean
+/// it has not been applied yet, which is awaited for `lost_after` from the
+/// reload. Until then the operation stays held, so no other model operation
+/// starts, and the reload is never sent again.
+struct UnconfirmedReload {
+    operation: super::OwnedRouterModelOperation,
+    previous: Vec<u8>,
+    replacement: Vec<u8>,
+    sent: tokio::time::Instant,
+}
+
 #[derive(Clone)]
 pub(crate) struct RouterObserverContext {
     pub owner: Weak<RuntimeProfileProcessOwner>,
@@ -178,6 +193,7 @@ struct Observer {
     sync: RouterProfileSyncStatus,
     client: reqwest::Client,
     catalog_dirty: bool,
+    unconfirmed: Option<UnconfirmedReload>,
 }
 impl Observer {
     fn new(
@@ -202,6 +218,7 @@ impl Observer {
             sync,
             client,
             catalog_dirty: true,
+            unconfirmed: None,
         }
     }
     fn owner(&self) -> Result<Arc<RuntimeProfileProcessOwner>> {
@@ -232,6 +249,40 @@ impl Observer {
                 .publish_router_sync(receipt, &owner, self.sync.clone());
         }
     }
+    /// A reload still unconfirmed when its window has passed, while the
+    /// router answers no model read (it may still be heard on its event
+    /// stream), is not awaited longer: dropping its armed operation leaves
+    /// the model state uncertain, and the observation ends with the reason.
+    fn expire_unconfirmed_reload(&mut self) -> Result<()> {
+        let lost_after = self.context.liveness.lost_after;
+        if self
+            .unconfirmed
+            .as_ref()
+            .is_none_or(|reload| reload.sent.elapsed() < lost_after)
+        {
+            return Ok(());
+        }
+        self.unconfirmed = None;
+        self.sync.catalog_state = RouterCatalogState::Uncertain;
+        Err(error(&format!(
+            "Router did not apply its catalog reload within {}s",
+            lost_after.as_secs()
+        )))
+    }
+    /// After the observation ended: an unconfirmed reload whose window has
+    /// passed, or whose session is gone, can no longer be confirmed. Dropping
+    /// its armed operation leaves the router's model state uncertain, as an
+    /// unanswered reload always did. Otherwise it is kept for the reconnect's
+    /// first sample to settle.
+    fn abandon_unconfirmed_reload_after_loss(&mut self) {
+        let Some(reload) = &self.unconfirmed else {
+            return;
+        };
+        if reload.sent.elapsed() >= self.context.liveness.lost_after || self.current().is_err() {
+            self.unconfirmed = None;
+            self.sync.catalog_state = RouterCatalogState::Uncertain;
+        }
+    }
     async fn run(&mut self) {
         let mut library_events = self.context.library.subscribe_model_library_update_events();
         let mut serving_events = self.context.serving.subscribe_updates();
@@ -239,6 +290,7 @@ impl Observer {
             let result = self
                 .connected(&mut library_events, &mut serving_events)
                 .await;
+            self.abandon_unconfirmed_reload_after_loss();
             self.unavailable(
                 &result
                     .err()
@@ -328,7 +380,9 @@ impl Observer {
                             changed=true;
                         }
                     }
-                    if !changed && !sample_due {
+                    // A reload awaiting confirmation is read for at every
+                    // chunk, so stream chatter cannot defer its deadline.
+                    if !changed && !sample_due && self.unconfirmed.is_none() {
                         continue;
                     }
                     self.refresh(heard, liveness.lost_after).await?
@@ -345,6 +399,9 @@ impl Observer {
             next_probe = (now + liveness.probe_after)
                 .min(heard + liveness.lost_after)
                 .max(now);
+            if let Some(reload) = &self.unconfirmed {
+                next_probe = next_probe.min((reload.sent + liveness.lost_after).max(now));
+            }
         }
     }
     /// Sample the router's models and publish them (an unchanged sample
@@ -364,6 +421,7 @@ impl Observer {
             Sample::Published => return Ok(Refresh::Sampled),
             Sample::Unanswered(failure) => failure,
         };
+        self.expire_unconfirmed_reload()?;
         if heard.elapsed() >= lost_after {
             return Err(error(&format!(
                 "Router has not answered for {}s: {failure}",
@@ -396,17 +454,22 @@ impl Observer {
                 self.sync.catalog_state = RouterCatalogState::Uncertain;
                 return Err(error("Router model state is uncertain; restart required"));
             }
-            let rows = snapshot::decode(response, &preset, &self.spec, &receipt)?;
+            let rows = match self.unconfirmed.take() {
+                Some(reload) => self.settle_reload(reload, response, &receipt)?,
+                None => snapshot::decode(response, &preset, &self.spec, &receipt)?,
+            };
             if self.catalog_dirty && !busy && self.reconcile_catalog(&receipt).await? {
                 continue;
             }
             self.sync.observation_state = RouterObservationState::Current;
-            self.sync.catalog_state =
-                if self.sync.pending_model_ids.is_empty() && !self.catalog_dirty {
-                    RouterCatalogState::Current
-                } else {
-                    RouterCatalogState::Pending
-                };
+            self.sync.catalog_state = if self.sync.pending_model_ids.is_empty()
+                && !self.catalog_dirty
+                && self.unconfirmed.is_none()
+            {
+                RouterCatalogState::Current
+            } else {
+                RouterCatalogState::Pending
+            };
             self.sync.last_error = None;
             if self.context.serving.publish_router_observation(
                 &self.spec.profile_id,
@@ -467,26 +530,81 @@ impl Observer {
             self.catalog_dirty = false;
             return Ok(false);
         }
-        let result: Result<()> = async {
+        let sent = tokio::time::Instant::now();
+        // `Ok(Some(_))`: the router did not answer the reload.
+        let result: Result<Option<String>> = async {
             operation
-                .replace_preset(preset, replacement.clone())
+                .replace_preset(preset.clone(), replacement.clone())
                 .await?;
             operation.mark_mutating()?;
-            let value = self.read_models(true).await?;
-            snapshot::decode(value, &replacement, &self.spec, receipt)?;
-            Ok(())
+            match self.read_model_list(true).await {
+                Ok(value) => {
+                    snapshot::decode(value, &replacement, &self.spec, receipt)?;
+                    Ok(None)
+                }
+                Err(ReadFailure::Unanswered(failure)) => Ok(Some(failure)),
+                Err(ReadFailure::Answered(error)) => Err(error),
+            }
         }
         .await;
-        if let Err(err) = result {
-            self.sync.catalog_state = RouterCatalogState::Uncertain;
-            return Err(err);
-        }
-        operation.finish()?;
         self.catalog_dirty = false;
-        Ok(true)
+        match result {
+            Ok(None) => {
+                operation.finish()?;
+                Ok(true)
+            }
+            Ok(Some(failure)) => {
+                tracing::debug!(
+                    profile = self.spec.profile_id.as_str(),
+                    %failure,
+                    "busy llama.cpp router did not answer its catalog reload; awaiting confirmation"
+                );
+                self.unconfirmed = Some(UnconfirmedReload {
+                    operation,
+                    previous: preset,
+                    replacement,
+                    sent,
+                });
+                Ok(false)
+            }
+            Err(err) => {
+                self.sync.catalog_state = RouterCatalogState::Uncertain;
+                Err(err)
+            }
+        }
     }
-    async fn read_models(&self, reload: bool) -> Result<serde_json::Value> {
-        Ok(self.read_model_list(reload).await?)
+    /// Settle an unconfirmed reload from a read of the router's model list
+    /// and return the rows it describes (see [`UnconfirmedReload`]).
+    fn settle_reload(
+        &mut self,
+        reload: UnconfirmedReload,
+        response: serde_json::Value,
+        receipt: &OwnedRuntimeProfileObservation,
+    ) -> Result<Vec<ServedModelStatus>> {
+        if let Ok(rows) =
+            snapshot::decode(response.clone(), &reload.replacement, &self.spec, receipt)
+        {
+            reload.operation.finish()?;
+            return Ok(rows);
+        }
+        let lost_after = self.context.liveness.lost_after;
+        match snapshot::decode(response, &reload.previous, &self.spec, receipt) {
+            Ok(rows) if reload.sent.elapsed() < lost_after => {
+                self.unconfirmed = Some(reload);
+                Ok(rows)
+            }
+            outcome => {
+                // Dropping the armed operation records the uncertainty.
+                drop(reload);
+                self.sync.catalog_state = RouterCatalogState::Uncertain;
+                Err(outcome.err().unwrap_or_else(|| {
+                    error(&format!(
+                        "Router did not apply its catalog reload within {}s",
+                        lost_after.as_secs()
+                    ))
+                }))
+            }
+        }
     }
     async fn read_model_list(
         &self,

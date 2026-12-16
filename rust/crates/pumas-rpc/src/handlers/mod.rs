@@ -16,6 +16,7 @@ mod openai_gateway;
 mod openai_gateway_audio;
 #[cfg(feature = "inference-plugins")]
 mod openai_gateway_images;
+mod openai_gateway_model_echo;
 #[cfg(feature = "inference-plugins")]
 mod openai_gateway_onnx;
 #[cfg(feature = "inference-plugins")]

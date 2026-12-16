@@ -233,6 +233,11 @@ pub enum PumasError {
     #[error("Quantization environment not ready ({backend}): {message}")]
     QuantizationEnvNotReady { backend: String, message: String },
 
+    /// This host is outside the platforms the operation supports; the reason
+    /// says which and why (an Intel Mac for any managed runtime, ADR 0014).
+    #[error("{reason}")]
+    UnsupportedPlatform { reason: String },
+
     // Generic errors
     #[error("{0}")]
     Other(String),
@@ -313,7 +318,7 @@ impl PumasError {
     /// - -32603: Internal error
     ///
     /// Custom error codes (application-defined, -32000 to -32099):
-    /// - -32000: Network/connectivity error
+    /// - -32000: Network/connectivity error, or unavailable on this host
     /// - -32001: Version not found
     /// - -32002: Model not found
     /// - -32003: Installation failed
@@ -326,7 +331,8 @@ impl PumasError {
             | PumasError::AcquisitionCapacityExhausted { .. }
             | PumasError::Timeout(_)
             | PumasError::RateLimited { .. }
-            | PumasError::CircuitBreakerOpen { .. } => -32000,
+            | PumasError::CircuitBreakerOpen { .. }
+            | PumasError::UnsupportedPlatform { .. } => -32000,
 
             PumasError::VersionNotFound { .. } | PumasError::ReleaseNotFound { .. } => -32001,
 
@@ -635,6 +641,14 @@ mod tests {
             .to_rpc_error_code(),
             -32602
         );
+
+        // A host outside the supported platforms is unavailable -> -32000,
+        // and its message is the reason alone.
+        let unsupported = PumasError::UnsupportedPlatform {
+            reason: "Intel Macs are not supported".into(),
+        };
+        assert_eq!(unsupported.to_rpc_error_code(), -32000);
+        assert_eq!(unsupported.to_string(), "Intel Macs are not supported");
 
         // Internal errors -> -32603
         assert_eq!(

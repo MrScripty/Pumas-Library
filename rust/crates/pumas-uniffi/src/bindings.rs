@@ -216,6 +216,7 @@ impl From<pumas_library::PumasError> for FfiError {
             PumasError::SlotNotFound { slot_id } => FfiError::NotFound {
                 resource: format!("Model slot: {}", slot_id),
             },
+            PumasError::UnsupportedPlatform { reason } => FfiError::Config { message: reason },
             PumasError::DeviceNotAvailable { device } => FfiError::Config {
                 message: format!("Device not available: {}", device),
             },

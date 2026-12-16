@@ -481,6 +481,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   no per-model code. A stable-diffusion.cpp runtime for FLUX models is
   proposed separately (#235).
 
+- Intel Mac runtime builds are no longer offered (ADR 0014): on macOS, Pumas
+  runtimes run on Apple Silicon only. ONNX Runtime no longer lists or installs
+  upstream's `osx-x86_64` build or its `osx-universal2` build on an Intel Mac
+  (Apple Silicon keeps `osx-universal2` as its fallback for older releases
+  without an `osx-arm64` build), and llama.cpp no longer offers its
+  `macos-x64` build. On an Intel Mac, listing or installing any managed
+  runtime is refused before any download with the reason "Intel Macs are not
+  supported: on macOS, Pumas runtimes run on Apple Silicon only" (error code
+  -32000, class `unavailable`). Builds on every other platform are unchanged.
+  Pumas ships only an Apple Silicon macOS package, so this affects source
+  builds only.
+
 ### Known limitations
 
 - The declaration-driven Nunchaku SVDQuant path is unit-tested and refuses

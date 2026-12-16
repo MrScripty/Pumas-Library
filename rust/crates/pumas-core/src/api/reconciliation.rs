@@ -1819,6 +1819,19 @@ async fn reconcile_model_scope(
         }
         let replacement = match primary.model_library.reclassify_model(model_id).await {
             Ok(replacement) => replacement,
+            // With the root free, download custody of the model refused the
+            // change. The root's release does not end that custody, so the
+            // model waits for its download or recovery to end instead of
+            // arming a library pass after the release.
+            Err(PumasError::DownloadRootBusy)
+                if primary.model_library.refusal_left_root_free().await =>
+            {
+                tracing::debug!(
+                    "Reconcile(model): download custody holds {}; reclassified after its download or recovery ends",
+                    model_id
+                );
+                None
+            }
             Err(err) => {
                 let message = err.to_string();
                 if is_non_fatal_reclassify_error(&err) {
@@ -1960,13 +1973,25 @@ async fn run_scope(
                     reclassify.errors.len()
                 );
             }
-            // Only a deferral by the held root (or a user action waiting for
-            // it) is ended by the root's release. A model held by download
-            // custody (its paused download, say) waits for that download or
-            // recovery to end; waiting for a root nothing holds would rerun
-            // this pass at once, and again after every pass, for as long as
-            // the custody lasts.
-            if waits_for_root {
+            // A user action waiting for the library goes first: the cleanup
+            // is left to the pass that runs after the root's release.
+            let yields_to_user = yields
+                && !reclassify.deferred.is_empty()
+                && primary
+                    .model_library
+                    .mutation_authority()
+                    .is_ok_and(|authority| {
+                        crate::model_library::library_activity::should_yield_to_user(
+                            authority.root(),
+                        )
+                    });
+            // Only a held root or a waiting user action is ended by the
+            // root's release. A model held by download custody (its paused
+            // download, say) waits for that download or recovery to end;
+            // waiting for a root nothing holds would rerun this pass at
+            // once, and again after every pass, for as long as the custody
+            // lasts.
+            if waits_for_root || yields_to_user {
                 tracing::info!(
                     "Reconcile(all): {} model(s) deferred until the library root is released",
                     reclassify.deferred.len()
@@ -1979,18 +2004,6 @@ async fn run_scope(
                 );
             }
 
-            // A user action waiting for the library goes first: the cleanup
-            // is left to the after-release pass scheduled above.
-            let yields_to_user = yields
-                && waits_for_root
-                && primary
-                    .model_library
-                    .mutation_authority()
-                    .is_ok_and(|authority| {
-                        crate::model_library::library_activity::should_yield_to_user(
-                            authority.root(),
-                        )
-                    });
             if yields_to_user {
                 tracing::info!(
                     "Reconcile(all): duplicate cleanup deferred while a user action waits for the library root"
@@ -2395,6 +2408,72 @@ mod tests {
         assert_eq!(scan.result.deferred.len(), 1, "{:?}", scan.result.deferred);
         assert!(scan.waits_for_root, "{:?}", scan.result.deferred);
         drop(grant);
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_held_root_is_waited_for_even_while_custody_holds_the_model() {
+        // A download finalizer can hold the root while its quarantine or
+        // acquisition also holds models: the root's release ends the
+        // refusal, so the pass must still wait for it.
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let model_id = "llm/fixture/held";
+        let dir = stale_model_fixture(&api, model_id).await;
+        let authority = api.primary().model_library.mutation_authority().unwrap();
+        authority.begin_transfer_into(model_id, &dir);
+        let grant = authority.root().try_acquire_execution_grant().unwrap();
+
+        let scan = api
+            .primary()
+            .model_library
+            .reclassify_all_models_for_scan(true)
+            .await
+            .unwrap();
+        assert_eq!(scan.result.deferred.len(), 1, "{:?}", scan.result.deferred);
+        assert!(scan.waits_for_root, "{:?}", scan.result.deferred);
+        drop(grant);
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_model_scope_pass_on_a_model_its_download_holds_starts_no_library_pass() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let primary = api.primary();
+        let model_id = "llm/fixture/held";
+        let dir = stale_model_fixture(&api, model_id).await;
+        primary
+            .model_library
+            .mutation_authority()
+            .unwrap()
+            .begin_transfer_into(model_id, &dir);
+
+        primary.reconciliation.mark_dirty_model(model_id).await;
+        assert!(reconcile_on_demand(
+            primary.as_ref(),
+            ReconcileScope::Model(model_id.into()),
+            "test-held-model"
+        )
+        .await
+        .unwrap());
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            !primary
+                .reconciliation
+                .after_release_pending
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "the root's release does not end the download's custody"
+        );
+        {
+            let state = primary.reconciliation.lock_state();
+            assert!(!state.all.dirty, "no library pass is owed");
+            assert!(state.all.active_run.is_none(), "no library pass runs");
+        }
+        let record = primary.model_library.load_metadata(&dir).unwrap().unwrap();
+        assert_eq!(record.subtype.as_deref(), Some("stale-subtype"));
         api.primary().runtime_tasks.shutdown_owned().await.unwrap();
     }
 

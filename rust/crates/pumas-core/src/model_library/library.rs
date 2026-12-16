@@ -5458,18 +5458,18 @@ impl ModelLibrary {
                         result.changes.push((model_id, new_id));
                     }
                     Ok(None) => { /* unchanged */ }
-                    // Download custody refused the change. Custody of this
-                    // model's folder (a queued, paused or running download
-                    // into it, a download resolution awaiting confirmation,
-                    // or a quarantine) lasts until that download or recovery
+                    // A held library root defers the model until the root's
+                    // release. With the root free, download custody refused
+                    // the change instead: custody of the model's folder or
+                    // its relocation target (a queued, paused or running
+                    // download, a resolution awaiting confirmation) or a
+                    // quarantine. That lasts until the download or recovery
                     // ends: a finished download classifies its model from its
                     // files, and a later pass reclassifies the rest. The
-                    // library root's release does not end that custody, so
-                    // the scan does not wait for it. Any other model was
-                    // refused because a download holds the library root, and
-                    // is reclassified once the root is released.
+                    // root's release does not end it, so the scan does not
+                    // wait for that release.
                     Err(PumasError::DownloadRootBusy) => {
-                        if self.download_custody_holds(&model_id, model_dir).await {
+                        if self.refusal_left_root_free().await {
                             tracing::debug!(
                                 "Deferred reclassifying {}: download custody holds the model",
                                 model_id
@@ -5514,18 +5514,36 @@ impl ModelLibrary {
         })
     }
 
-    /// Whether download custody of `model_id`'s own folder, rather than a
-    /// held library root, refuses changes to it. Custody that cannot be read
-    /// counts as the root, so the model is retried after the root's release.
-    async fn download_custody_holds(&self, model_id: &str, model_dir: &Path) -> bool {
+    /// Called right after a change was refused with `DownloadRootBusy`:
+    /// whether the library root is free, so download custody (not a held
+    /// root) refused it and the root's release would not end the refusal.
+    ///
+    /// The root is free when its execution grant can be taken now and no
+    /// grant on it was released in this process while the check ran. A
+    /// holder that let the root go in the instant between the refusal and
+    /// the check is not seen: its model waits for the next pass. A root that
+    /// cannot be checked counts as held, so the change is retried after a
+    /// release.
+    pub(crate) async fn refusal_left_root_free(&self) -> bool {
         let Ok(authority) = self.mutation_authority() else {
             return false;
         };
-        let (model_id, model_dir) = (model_id.to_string(), model_dir.to_path_buf());
         self.store_lifetime
-            .spawn_blocking(move || authority.download_custody_holds(&model_id, &model_dir))
+            .spawn_blocking(move || {
+                let root = authority.root();
+                let released = root.release_signal();
+                let before = *released.borrow();
+                match root.try_acquire_execution_grant() {
+                    Ok(grant) => {
+                        let unchanged = *released.borrow() == before;
+                        drop(grant);
+                        unchanged
+                    }
+                    Err(_) => false,
+                }
+            })
             .await
-            .is_ok_and(|held| held.unwrap_or(false))
+            .unwrap_or(false)
     }
 
     /// Cleanup duplicate model directories that share the same repo_id.

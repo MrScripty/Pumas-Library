@@ -614,19 +614,6 @@ impl LibraryMutationAuthority {
             .collect()
     }
 
-    /// Whether download custody refuses changes to the model at `path`: its
-    /// folder is a queued, hidden or acquiring download destination or awaits
-    /// a download resolution, or a quarantine holds every model. Unlike a
-    /// held library root, that custody is not ended by the root's release.
-    pub(crate) fn download_custody_holds(&self, model_id: &str, path: &Path) -> Result<bool> {
-        let identities = self.validate_targets(&[(model_id.to_string(), path.to_path_buf())])?;
-        match self.require_no_download_custody(&identities) {
-            Ok(()) => Ok(false),
-            Err(PumasError::DownloadRootBusy) => Ok(true),
-            Err(error) => Err(error),
-        }
-    }
-
     fn require_no_download_custody(&self, targets: &[PersistedDestinationIdentity]) -> Result<()> {
         let (inventory, acquisitions) = self.downloads.load_import_custody_strict(None)?;
         let queued = inventory
@@ -1076,17 +1063,12 @@ mod tests {
         let targets = authority
             .validate_targets(&[("llm/family/model".into(), model.clone())])
             .unwrap();
-        assert!(!authority
-            .download_custody_holds("llm/family/model", &model)
-            .unwrap());
+        authority.require_no_download_custody(&targets).unwrap();
         let operation = authority.begin_transfer_into("llm/family/model", &model);
         assert!(matches!(
             authority.require_no_download_custody(&targets),
             Err(PumasError::DownloadRootBusy)
         ));
-        assert!(authority
-            .download_custody_holds("llm/family/model", &model)
-            .unwrap());
         downloads
             .acquisition_store()
             .update_acquisitions(|records| {

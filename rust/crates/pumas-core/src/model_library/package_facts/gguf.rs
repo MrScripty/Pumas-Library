@@ -32,7 +32,9 @@ const GGUF_READ_BUFFER_BYTES: usize = 64 * 1024;
 struct BufferedGguf<R> {
     inner: std::io::BufReader<R>,
     /// The logical read position, tracked here so that a relative seek needs
-    /// no system call to report it. The source starts at its beginning.
+    /// no system call to report it. The source starts at its beginning. A
+    /// failed seek can leave it unknown, so a reader is dropped on any error,
+    /// as every header walk here does.
     position: u64,
 }
 

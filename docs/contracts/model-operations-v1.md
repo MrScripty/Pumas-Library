@@ -119,7 +119,15 @@ stores them. Pumas downloads weights for its user and does not
 redistribute them; the terms are the publisher's, and the consumer decides
 whether its use complies. Consumers select models from this list instead of
 configuring aliases or profiles by hand. `/v1/models` remains the
-OpenAI-compatible list: each ID appears once, with its `profiles`.
+OpenAI-compatible list: each ID appears once, with its `profiles`, and
+`data` holds only models a request can be routed to now. A loaded model
+that cannot be routed now (its llama.cpp router's model observation is
+reconnecting or uncertain, or its Torch runtime is not ready) is left out of
+`data` and listed in the additive `unavailable` array as
+`{"id", "profiles", "code", "reason"}`, so one lost runtime never hides the
+others. `unavailable` is absent when every loaded model is routable. Only
+when nothing can be routed while a router observation reconnects does the
+list answer `503` `endpoint_unavailable` with `Retry-After`.
 
 `GET /v1/capabilities?model=<served-alias>&profile=<optional-exact-profile>`
 requires an explicitly selected serving identity. It returns

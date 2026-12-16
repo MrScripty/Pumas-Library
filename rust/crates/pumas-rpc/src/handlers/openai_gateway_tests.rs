@@ -884,29 +884,57 @@ async fn openai_proxy_rejects_ambiguous_embedding_alias() {
     );
 }
 
+fn router_sync(
+    profile: &str,
+    observation_state: pumas_library::models::RouterObservationState,
+    catalog_state: pumas_library::models::RouterCatalogState,
+) -> pumas_library::models::RouterProfileSyncStatus {
+    pumas_library::models::RouterProfileSyncStatus {
+        profile_id: RuntimeProfileId::parse(profile).unwrap(),
+        generation: 1,
+        observation_state,
+        catalog_state,
+        pending_model_ids: vec![],
+        last_error: Some("synthetic disconnect".into()),
+    }
+}
+
+async fn json_response(response: Response) -> (StatusCode, HeaderMap, Value) {
+    let status = response.status();
+    let headers = response.headers().clone();
+    let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    (status, headers, serde_json::from_slice(&body).unwrap())
+}
+
 #[tokio::test]
-async fn router_discovery_is_unavailable_while_independent_current_target_can_route() {
-    use pumas_library::models::{
-        RouterCatalogState, RouterObservationState, RouterProfileSyncStatus,
-    };
+async fn models_list_keeps_healthy_routes_and_reports_a_lost_routers_models_unavailable() {
+    use pumas_library::models::{RouterCatalogState, RouterObservationState};
     let mut value = snapshot(vec![
         loaded_status("stale", "router", Some("stale-alias")),
         loaded_status("healthy", "other", None),
     ]);
-    value.router_profiles.push(RouterProfileSyncStatus {
-        profile_id: RuntimeProfileId::parse("router").unwrap(),
-        generation: 1,
-        observation_state: RouterObservationState::Unavailable,
-        catalog_state: RouterCatalogState::Current,
-        pending_model_ids: vec![],
-        last_error: Some("synthetic disconnect".into()),
-    });
-    let response = openai_models_snapshot_response(value.clone());
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-    let body: Value =
-        serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap())
-            .unwrap();
-    assert_eq!(body["error"]["code"], "endpoint_unavailable");
+    value.router_profiles.push(router_sync(
+        "router",
+        RouterObservationState::Unavailable,
+        RouterCatalogState::Current,
+    ));
+    let (status, _, body) = json_response(openai_models_snapshot_response(value.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    // `data` keeps meaning "routable now": only the healthy model is in it.
+    assert_eq!(
+        body["data"],
+        json!([{"id":"healthy","object":"model","created":0,"owned_by":"pumas","profiles":["other"]}])
+    );
+    // The lost router's model is reported additively, with the reason.
+    assert_eq!(
+        body["unavailable"],
+        json!([{
+            "id": "stale-alias",
+            "profiles": ["router"],
+            "code": "endpoint_unavailable",
+            "reason": "the llama.cpp router's model observation is unavailable; retry after it reconnects",
+        }])
+    );
     assert_eq!(
         resolve_openai_served_model(value.clone(), "stale-alias"),
         OpenAiServedModelLookup::Unavailable
@@ -917,28 +945,64 @@ async fn router_discovery_is_unavailable_while_independent_current_target_can_ro
     ));
 }
 
-#[test]
-fn uncertain_catalog_with_current_observation_cannot_discover_or_route() {
-    use pumas_library::models::{
-        RouterCatalogState, RouterObservationState, RouterProfileSyncStatus,
-    };
+#[tokio::test]
+async fn models_list_without_problems_has_no_unavailable_field() {
+    use pumas_library::models::{RouterCatalogState, RouterObservationState};
+    let mut value = snapshot(vec![loaded_status("routed", "router", None)]);
+    value.router_profiles.push(router_sync(
+        "router",
+        RouterObservationState::Current,
+        RouterCatalogState::Pending,
+    ));
+    let (status, _, body) = json_response(openai_models_snapshot_response(value)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"][0]["id"], "routed");
+    assert!(body.get("unavailable").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn models_list_with_nothing_routable_while_a_router_reconnects_is_refused_with_retry_after() {
+    use pumas_library::models::{RouterCatalogState, RouterObservationState};
+    for observation in [
+        RouterObservationState::Connecting,
+        RouterObservationState::Unavailable,
+    ] {
+        let mut value = snapshot(vec![loaded_status("stale", "router", None)]);
+        value.router_profiles.push(router_sync(
+            "router",
+            observation,
+            RouterCatalogState::Current,
+        ));
+        let (status, headers, body) = json_response(openai_models_snapshot_response(value)).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{observation:?}");
+        assert_eq!(headers[header::RETRY_AFTER], "1");
+        assert_eq!(body["error"]["code"], "endpoint_unavailable");
+    }
+}
+
+#[tokio::test]
+async fn uncertain_catalog_with_current_observation_cannot_discover_or_route() {
+    use pumas_library::models::{RouterCatalogState, RouterObservationState};
     let mut value = snapshot(vec![loaded_status(
         "synthetic-model",
         "router",
         Some("synthetic-alias"),
     )]);
-    value.router_profiles.push(RouterProfileSyncStatus {
-        profile_id: RuntimeProfileId::parse("router").unwrap(),
-        generation: 1,
-        observation_state: RouterObservationState::Current,
-        catalog_state: RouterCatalogState::Uncertain,
-        pending_model_ids: Vec::new(),
-        last_error: None,
-    });
-    assert_eq!(
-        openai_models_snapshot_response(value.clone()).status(),
-        StatusCode::SERVICE_UNAVAILABLE
-    );
+    value.router_profiles.push(router_sync(
+        "router",
+        RouterObservationState::Current,
+        RouterCatalogState::Uncertain,
+    ));
+    // Retrying cannot help: the list answers, with the reason a restart is
+    // needed, instead of a 503 that asks the client to retry.
+    let (status, _, body) = json_response(openai_models_snapshot_response(value.clone())).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"], json!([]));
+    assert_eq!(body["unavailable"][0]["id"], "synthetic-alias");
+    assert!(body["unavailable"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("restart"));
     assert_eq!(
         resolve_openai_served_model(value, "synthetic-alias"),
         OpenAiServedModelLookup::Unavailable
@@ -1010,6 +1074,32 @@ async fn record_torch_image_model(state: &AppState, endpoint_url: &str) {
     model.provider = RuntimeProviderId::Torch;
     model.endpoint_url = Some(RuntimeEndpointUrl::parse(endpoint_url).unwrap());
     state.api.record_served_model(model).await.unwrap();
+}
+
+#[tokio::test]
+async fn models_list_reports_a_torch_model_whose_runtime_is_not_ready_with_the_reason() {
+    let (_temp, state) = gateway_test_state().await;
+    // Nothing listens at the Torch endpoint any more: a refused connection
+    // is an answer, so the model is reported unavailable at once.
+    let vacant = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", vacant.local_addr().unwrap());
+    drop(vacant);
+    record_torch_image_model(&state, &endpoint).await;
+    record_llama_served_model(&state, "http://127.0.0.1:9").await;
+    let (status, _, body) =
+        json_response(handle_openai_models(State(state)).await.into_response()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"].as_array().unwrap().len(), 1, "{body}");
+    assert_eq!(body["data"][0]["id"], "llama");
+    assert_eq!(
+        body["unavailable"],
+        json!([{
+            "id": "image",
+            "profiles": ["torch-profile"],
+            "code": "endpoint_unavailable",
+            "reason": "the Torch runtime for this model is not ready; serve the model again",
+        }])
+    );
 }
 
 const TORCH_PROTOCOL_3_HANDSHAKE: &str =

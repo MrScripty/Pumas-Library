@@ -25,12 +25,19 @@ project their outcomes.
   connection, must arrive within 30 seconds. Response streaming is not timed.
 - The OpenAI-compatible `/v1/*` routes have their own admission, apart from
   `/rpc` and the event streams: up to 123 gateway requests (the open
-  connections less what the desktop may hold) are in flight at once, each
-  until its response body, a stream included, is delivered. Beyond that a request gets a
-  reasoned 503 (`gateway_capacity`) with `Retry-After` at once; it is never
-  queued. A loaded model stays routable while its runtime is busy: runtime
-  probes that go unanswered keep the session's last answer, and a quiet
-  llama.cpp router is probed for liveness instead of being dropped.
+  connections less the desktop's `/rpc`, retention and event-stream bounds)
+  are in flight at once, each until its response body, a stream or download
+  included, is delivered. They are split so that neither kind starves the
+  other: artifact transfers (`/v1/artifacts*`) have half the headroom beyond
+  a full set of 64 generations (29), and inference requests the rest (94).
+  Beyond its bound a request gets a reasoned 503 (`gateway_capacity`) with
+  `Retry-After` at once; it is never queued. A loaded model stays routable
+  while its runtime is busy: runtime probes that go unanswered keep the
+  session's last answer, a quiet llama.cpp router is probed for liveness
+  instead of being dropped, and a catalog reload the busy router answers late
+  settles once its model list confirms it. `/v1/models` keeps listing the
+  routable models when one runtime is lost and reports the others, with the
+  reason, under `unavailable`.
 - A refusal issued before a route handler runs (generation fence, shutdown,
   unknown route or method, owner retention, transport) keeps its status and
   carries `{"error":{"code","message"}}` with `Cache-Control: no-store`; see

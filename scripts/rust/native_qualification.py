@@ -183,6 +183,12 @@ GROUPS = (
                 "a_change_the_router_does_not_announce_is_observed_after_the_quiet_interval",
                 LINUX,
             ),
+            # A catalog reload a busy router answers late settles without
+            # uncertainty.
+            f(
+                "a_reload_a_busy_router_answers_late_settles_once_its_model_list_confirms_it",
+                LINUX,
+            ),
             # Unix process groups and Windows Jobs share one test module; on
             # macOS a bound group ends with its supervisor, and its watcher
             # ends it once reparented even if the pipe is held open.

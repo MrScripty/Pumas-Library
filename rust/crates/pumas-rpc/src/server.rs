@@ -493,12 +493,13 @@ pub(crate) async fn start_server_with_startup(
         );
 
     // The desktop's routes keep their own per-route in-flight bound; the
-    // OpenAI-compatible gateway below has a separate admission, so neither's
-    // in-flight work can take the other's share of the listener.
+    // OpenAI-compatible gateway below has separate admissions, one for
+    // inference and one for artifact transfers, so no one kind of in-flight
+    // work can take another's share of the listener.
     let app = app.layer(ConcurrencyLimitLayer::new(MAX_IN_FLIGHT_RPC_REQUESTS));
 
     #[cfg(feature = "inference-plugins")]
-    let gateway = Router::new()
+    let inference = Router::new()
         .route("/v1/served-models", get(handle_served_models))
         .route("/v1/capabilities", get(handle_capabilities))
         .route("/v1/model-operations", post(handle_model_operations))
@@ -512,19 +513,17 @@ pub(crate) async fn start_server_with_startup(
             "/v1/audio/transcriptions",
             post(handle_audio_transcriptions),
         )
-        .route("/v1/audio/speech", post(handle_audio_speech))
+        .route("/v1/audio/speech", post(handle_audio_speech));
+    #[cfg(feature = "inference-plugins")]
+    let artifacts = Router::new()
         .route("/v1/artifacts", get(crate::handlers::handle_list_artifacts))
         .route(
             "/v1/artifacts/{id}",
             get(crate::handlers::handle_get_artifact)
                 .delete(crate::handlers::handle_delete_artifact),
-        )
-        .route_layer(axum::middleware::from_fn_with_state(
-            crate::gateway_admission::GatewayAdmission::new(
-                crate::gateway_admission::GATEWAY_IN_FLIGHT,
-            ),
-            crate::gateway_admission::admit_gateway_request,
-        ));
+        );
+    #[cfg(feature = "inference-plugins")]
+    let gateway = crate::gateway_admission::admitted(inference, artifacts);
     #[cfg(feature = "inference-plugins")]
     let app = app.merge(gateway);
 
@@ -2681,6 +2680,69 @@ mod tests {
         let addr = server.addr();
         assert!(addr.port() > 0);
         server.shutdown().await.unwrap();
+        server.shutdown().await.unwrap();
+    }
+
+    /// Through the real listener, admission and handler: one llama.cpp
+    /// router's observation is lost while another model is healthy.
+    #[cfg(feature = "inference-plugins")]
+    #[tokio::test]
+    async fn gateway_model_list_keeps_healthy_models_while_a_router_is_lost() {
+        use pumas_library::models::{
+            RouterCatalogState, RouterObservationState, RouterProfileSyncStatus, RuntimeDeviceMode,
+            RuntimeProfileId, RuntimeProviderId, ServedModelLoadState, ServedModelStatus,
+        };
+        let temp_dir = TempDir::new().unwrap();
+        let api = crate::handlers::test_support::build_test_api(temp_dir.path()).await;
+        for (model, profile) in [("router-model", "router"), ("healthy-model", "other")] {
+            api.record_served_model(ServedModelStatus {
+                model_id: model.into(),
+                model_alias: None,
+                provider: RuntimeProviderId::LlamaCpp,
+                profile_id: RuntimeProfileId::parse(profile).unwrap(),
+                load_state: ServedModelLoadState::Loaded,
+                device_mode: RuntimeDeviceMode::Auto,
+                device_id: None,
+                gpu_layers: None,
+                tensor_split: None,
+                context_size: None,
+                keep_loaded: false,
+                endpoint_url: None,
+                memory_bytes: None,
+                loaded_at: None,
+                last_error: None,
+            })
+            .await
+            .unwrap();
+        }
+        api.record_router_profile_sync_for_test(RouterProfileSyncStatus {
+            profile_id: RuntimeProfileId::parse("router").unwrap(),
+            generation: 1,
+            observation_state: RouterObservationState::Unavailable,
+            catalog_state: RouterCatalogState::Current,
+            pending_model_ids: vec![],
+            last_error: Some("Router has not answered for 30s".into()),
+        })
+        .unwrap();
+        let server = match start_test_server(api, temp_dir.path()).await {
+            Ok(server) => server,
+            Err(err) if is_socket_bind_permission_error(&err) => return,
+            Err(err) => panic!("gateway test server failed: {err:#}"),
+        };
+        let response = reqwest::get(format!("http://{}/v1/models", server.addr()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = response.json().await.unwrap();
+        let listed: Vec<_> = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, ["healthy-model"]);
+        assert_eq!(body["unavailable"][0]["id"], "router-model");
+        assert_eq!(body["unavailable"][0]["code"], "endpoint_unavailable");
         server.shutdown().await.unwrap();
     }
 

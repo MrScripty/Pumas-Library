@@ -352,9 +352,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The OpenAI-compatible `/v1/*` routes bound their in-flight requests apart
   from the desktop's. Up to 123 gateway requests run at once (the 256 open
   connections less the desktop's own request, retention and event-stream
-  bounds); a streamed response counts until it ends. Beyond that a request gets 503
-  `gateway_capacity` with `Retry-After` at once. Before, each `/v1` route
-  queued its 65th concurrent request without saying so.
+  bounds); a streamed response or download counts until it ends. Inference
+  requests and artifact transfers (`/v1/artifacts*`) have separate bounds, so
+  slow artifact downloads never refuse inference and the other way round:
+  artifact transfers have half the headroom beyond a full set of 64
+  generations (29), inference the rest (94). Beyond its bound a request gets
+  503 `gateway_capacity` with `Retry-After` at once; the message says which
+  bound is full. Before, each `/v1` route queued its 65th concurrent request
+  without saying so.
 - A partial download in the model library now shows the same stopped
   progress bar as a paused download, in place of the "Partial download, 42%"
   warning: the percentage when the total is known, otherwise the bytes on
@@ -501,6 +506,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   llama.cpp model properties, Torch slots, trellis.cpp `/health`) keeps that
   runtime session's last answer instead of removing the model's capabilities.
   Refusals while a router reconnects now carry `Retry-After`.
+- `GET /v1/models` keeps listing the models a request can reach when one
+  runtime is lost. Before, a single llama.cpp router whose observation was
+  reconnecting (or whose model state was uncertain) made the whole list
+  answer 503, hiding every healthy model. `data` still holds only routable
+  models; a loaded model that cannot be routed now is listed in the new
+  additive `unavailable` array with its `profiles`, `code` and a `reason`
+  (its router is reconnecting, its state needs a restart, or its Torch
+  runtime is not ready; before, a Torch model whose runtime was not ready was
+  dropped without a reason). The list still answers 503 with `Retry-After`
+  when nothing can be routed while a router reconnects.
+- A llama.cpp router that answers a catalog reload late, because it is busy,
+  no longer makes its model state "uncertain" until a restart. When Pumas adds
+  a library model to the router's catalog and the reload goes unanswered, the
+  catalog reads `pending` and the loaded models stay routable; the reload is
+  settled by the router's next model list (current once it shows the new
+  catalog) and is never sent twice. Only a reload the router does not apply
+  within about 30 seconds, or answers with an unusable list, still leaves the
+  state uncertain.
+- A Torch status reply whose body breaks off in transport now counts as no
+  answer, as for the other runtimes, so the session's last answer stands in
+  for it instead of the model being refused.
 - Download speed shows again while a model downloads. A Library row with a
   known total reads "42% · 18.3 MB/s" (its progress bar says the same to
   assistive technology); paused, failed and queued rows keep their wording

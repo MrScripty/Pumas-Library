@@ -125,11 +125,11 @@ pub(super) fn derive_managed_profile_launch_specs(
             Some(endpoint_url) => endpoint_url.clone(),
             None => endpoint_url_for_port(port)?,
         };
-        let runtime_dir = launcher_root
-            .join("launcher-data")
-            .join("runtime-profiles")
-            .join(&behavior.managed_runtime_path_segment)
-            .join(profile.profile_id.as_str());
+        let runtime_dir = managed_runtime_dir(
+            launcher_root,
+            &behavior.managed_runtime_path_segment,
+            &profile.profile_id,
+        );
         let launch_strategy = RuntimeProfileLaunchStrategy::for_profile(profile, behavior)?;
 
         specs.push(RuntimeProfileLaunchSpec {
@@ -277,7 +277,8 @@ fn profile_runtime_env_vars(
             RuntimeProfileBinaryLaunchKind::LlamaCppRouter
             | RuntimeProfileBinaryLaunchKind::LlamaCppDedicated
             | RuntimeProfileBinaryLaunchKind::BasaltServe
-            | RuntimeProfileBinaryLaunchKind::TrellisServe,
+            | RuntimeProfileBinaryLaunchKind::TrellisServe
+            | RuntimeProfileBinaryLaunchKind::StrataServe,
         )
         | RuntimeProfileLaunchStrategy::InProcessRuntime(_)
         | RuntimeProfileLaunchStrategy::ExternalOnly => {}
@@ -367,6 +368,17 @@ fn profile_runtime_extra_args(
             // serving mode: the server refuses to fall back to it.
             let mut args = runtime_listener_args(endpoint_url, port)?;
             args.push("--require-gpu".to_string());
+            Ok(args)
+        }
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::StrataServe,
+        ) => {
+            // `strata serve` runs Strata's API server and engine in the
+            // foreground. The run configuration and the ready file are added
+            // per model at launch; `--offline` keeps the server from fetching
+            // remote images or starting tool processes.
+            let mut args = vec!["serve".to_string(), "--offline".to_string()];
+            args.extend(runtime_listener_args(endpoint_url, port)?);
             Ok(args)
         }
         RuntimeProfileLaunchStrategy::InProcessRuntime(_) => Ok(Vec::new()),
@@ -1014,3 +1026,16 @@ mod onnx_host_tests {
 #[cfg(test)]
 #[path = "launch_specs_parallel_tests.rs"]
 mod parallel_request_tests;
+
+/// The directory a managed profile's process runs in, with its logs.
+pub fn managed_runtime_dir(
+    launcher_root: &std::path::Path,
+    provider_segment: &str,
+    profile_id: &crate::models::RuntimeProfileId,
+) -> std::path::PathBuf {
+    launcher_root
+        .join("launcher-data")
+        .join("runtime-profiles")
+        .join(provider_segment)
+        .join(profile_id.as_str())
+}

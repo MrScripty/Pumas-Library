@@ -272,7 +272,15 @@ fn version_process_blockers(
             if path.extension().is_some_and(|extension| extension == "pid") {
                 if let Some(reason) = runtime_process_blocker(&path) {
                     let name = path.file_name().unwrap_or_default().to_string_lossy();
-                    blockers.push(format!("the process recorded in {name} ({reason})"));
+                    // Strata's serves record a model preparation that runs
+                    // from the version this way.
+                    if name.starts_with("pumas-preparation-") {
+                        blockers.push(format!(
+                            "a model being prepared with this version ({name}: {reason})"
+                        ));
+                    } else {
+                        blockers.push(format!("the process recorded in {name} ({reason})"));
+                    }
                 }
             }
         }
@@ -313,6 +321,7 @@ fn active_version_path(root: &Path, app_id: AppId) -> PathBuf {
         AppId::OnnxRuntime => ".active-version-onnx-runtime",
         AppId::Basalt => ".active-version-basalt",
         AppId::TrellisCpp => ".active-version-trellis-cpp",
+        AppId::Strata => ".active-version-strata",
         AppId::Ollama | AppId::LlamaCpp => ".active-version",
     })
 }
@@ -7550,6 +7559,27 @@ mod tests {
         std::fs::write(&pid_file, "not-a-pid").unwrap();
         assert!(super::runtime_process_blocker(&pid_file)
             .is_some_and(|reason| reason.contains("invalid PID")));
+    }
+
+    #[test]
+    fn a_strata_model_being_prepared_blocks_its_version_removal() {
+        let root = TempDir::new().unwrap();
+        let version = root.path().join("strata-versions/v0.2.31");
+        std::fs::create_dir_all(&version).unwrap();
+        let profiles = root.path().join("profiles");
+        let record = pumas_library::strata_distribution::PreparationRecord::hold(&version).unwrap();
+        let blockers = super::version_process_blockers(&version, &profiles, "v0.2.31").unwrap();
+        assert_eq!(blockers.len(), 1, "{blockers:?}");
+        assert!(
+            blockers[0].contains("a model being prepared with this version"),
+            "{blockers:?}"
+        );
+        drop(record);
+        assert!(
+            super::version_process_blockers(&version, &profiles, "v0.2.31")
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[tokio::test]

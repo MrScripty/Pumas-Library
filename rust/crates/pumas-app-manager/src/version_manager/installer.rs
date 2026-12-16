@@ -12,6 +12,7 @@ mod onnx_cuda_availability;
 mod onnx_cuda_tests;
 mod onnx_runtime_wheels;
 mod python_index;
+mod strata;
 mod torch;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod torch_tests;
@@ -703,6 +704,7 @@ pub(crate) enum NativeRuntime {
     OnnxRuntime,
     Basalt,
     TrellisCpp,
+    Strata,
 }
 
 impl NativeRuntime {
@@ -712,6 +714,7 @@ impl NativeRuntime {
             AppId::OnnxRuntime => Ok(Self::OnnxRuntime),
             AppId::Basalt if pumas_library::basalt_distribution::available() => Ok(Self::Basalt),
             AppId::TrellisCpp => Ok(Self::TrellisCpp),
+            AppId::Strata => Ok(Self::Strata),
             other => Err(PumasError::Config {
                 message: format!("{other} is not installed from a native release archive"),
             }),
@@ -724,6 +727,7 @@ impl NativeRuntime {
             Self::OnnxRuntime => "ONNX Runtime",
             Self::Basalt => "Basalt",
             Self::TrellisCpp => "trellis.cpp",
+            Self::Strata => "Strata",
         }
     }
 
@@ -735,6 +739,7 @@ impl NativeRuntime {
             Self::OnnxRuntime => "runtime.onnx-runtime",
             Self::Basalt => "runtime.basalt",
             Self::TrellisCpp => "runtime.trellis-cpp",
+            Self::Strata => "runtime.strata",
         }
     }
 
@@ -744,6 +749,7 @@ impl NativeRuntime {
             Self::OnnxRuntime => "onnx-runtime",
             Self::Basalt => "basalt",
             Self::TrellisCpp => "trellis-cpp",
+            Self::Strata => "strata",
         }
     }
 
@@ -757,6 +763,7 @@ impl NativeRuntime {
             Self::OnnxRuntime => pumas_library::onnx_runtime_distribution::library_relative_path(),
             Self::Basalt => pumas_library::basalt_distribution::ENTRY,
             Self::TrellisCpp => pumas_library::trellis_cpp_distribution::entry_relative_path(),
+            Self::Strata => pumas_library::strata_distribution::LAUNCHER,
         }
     }
 }
@@ -2292,9 +2299,11 @@ impl VersionInstaller {
         super::validate_version_tag(tag)?;
         match self.app_id {
             AppId::Ollama => self.install_ollama_binary(tag, release, progress_tx).await,
-            AppId::LlamaCpp | AppId::OnnxRuntime | AppId::Basalt | AppId::TrellisCpp => {
-                self.install_native_archive(tag, release, progress_tx).await
-            }
+            AppId::LlamaCpp
+            | AppId::OnnxRuntime
+            | AppId::Basalt
+            | AppId::TrellisCpp
+            | AppId::Strata => self.install_native_archive(tag, release, progress_tx).await,
             AppId::Torch => {
                 self.install_torch_runtime(tag, release, progress_tx, torch_selection)
                     .await
@@ -2466,6 +2475,11 @@ impl VersionInstaller {
                 })
             }
             NativeRuntime::TrellisCpp => Self::select_trellis_cpp_asset(tag, assets),
+            // Strata's packages are chosen from the release's update feed.
+            NativeRuntime::Strata => Err(PumasError::InstallationFailed {
+                message: "Strata's packages are chosen from its update feed, not one release asset"
+                    .into(),
+            }),
         }
     }
 
@@ -3263,6 +3277,9 @@ impl VersionInstaller {
                 Self::validate_native_output(stage)
             }
             NativeRuntime::TrellisCpp => Self::extract_trellis_cpp_from(archive, stage, asset_name),
+            NativeRuntime::Strata => Err(PumasError::InstallationFailed {
+                message: "Strata is installed from its feed's packages, not one archive".into(),
+            }),
         }
     }
 
@@ -3352,61 +3369,92 @@ impl VersionInstaller {
             None => (None, None),
         };
 
-        let (runtime_manifest, download_url, asset_name, runtime_wheel) = if from_wheel {
-            let wheel = match &cuda {
-                Some(cuda) => onnx_runtime_wheels::cuda_runtime_wheel(cuda)?,
-                None => self.onnx_runtime_cpu_wheel(tag).await?,
-            };
-            info!(
-                "Selected index-verified {runtime_name} wheel: {} ({} bytes)",
-                wheel.filename,
-                wheel.size.unwrap_or_default()
-            );
-            (
-                onnx_runtime_wheels::wheel_manifest(&wheel)?,
-                wheel.url.clone(),
-                wheel.filename.clone(),
-                Some(wheel),
-            )
-        } else {
-            let asset = self.select_native_asset(runtime, tag, &release.assets)?;
-            let asset_name = asset.name.clone();
+        // Strata's download set is the packages its release's update feed
+        // names for this host.
+        let strata_download = if runtime == NativeRuntime::Strata {
             let github = self
                 .github_client
                 .as_ref()
                 .ok_or_else(|| PumasError::Config {
-                    message: format!(
-                        "{runtime_name} requires the configured shared GitHub asset resolver"
-                    ),
+                    message: "Strata requires the configured shared GitHub asset resolver".into(),
                 })?;
-            // GitHub discovery appends a runtime flavor to the upstream release
-            // tag, and a llama.cpp versioned release installs the assets of its
-            // build release. Resolve the release that publishes the asset, while
-            // retaining the full local tag.
-            let publisher_tag = release.asset_release();
-            let selection = github
-                .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &asset_name)
-                .await
-                .map_err(|error| PumasError::InstallationFailed {
-                    message: format!("Could not verify {runtime_name} release asset: {error}"),
-                })?;
-            let selected_file = selection.manifest().files().first().ok_or_else(|| {
-                PumasError::InstallationFailed {
-                    message: format!("Verified {runtime_name} release selection has no file"),
-                }
-            })?;
-            info!(
-                "Selected publisher-verified {runtime_name} asset: {} ({} bytes)",
-                asset_name,
-                selected_file.expected_size().unwrap_or_default()
-            );
-            (
-                selection.manifest().clone(),
-                selection.download_url().to_owned(),
-                asset_name,
-                None,
-            )
+            Some(strata::download_set(release, github).await?)
+        } else {
+            None
         };
+        let strata_plan = strata_download
+            .as_ref()
+            .map(|download| download.record.clone());
+        let (runtime_manifest, download_url, asset_name, runtime_wheel) =
+            if let Some(download) = &strata_download {
+                info!(
+                    "Selected publisher-verified {runtime_name} packages from feed {}: Control {} \
+                     and {} engines",
+                    download.record.feed_sequence,
+                    download.record.control_version,
+                    download.record.engines.len()
+                );
+                (
+                    download.manifest.clone(),
+                    download.urls.first().cloned().unwrap_or_default(),
+                    "packages".to_owned(),
+                    None,
+                )
+            } else if from_wheel {
+                let wheel = match &cuda {
+                    Some(cuda) => onnx_runtime_wheels::cuda_runtime_wheel(cuda)?,
+                    None => self.onnx_runtime_cpu_wheel(tag).await?,
+                };
+                info!(
+                    "Selected index-verified {runtime_name} wheel: {} ({} bytes)",
+                    wheel.filename,
+                    wheel.size.unwrap_or_default()
+                );
+                (
+                    onnx_runtime_wheels::wheel_manifest(&wheel)?,
+                    wheel.url.clone(),
+                    wheel.filename.clone(),
+                    Some(wheel),
+                )
+            } else {
+                let asset = self.select_native_asset(runtime, tag, &release.assets)?;
+                let asset_name = asset.name.clone();
+                let github = self
+                    .github_client
+                    .as_ref()
+                    .ok_or_else(|| PumasError::Config {
+                        message: format!(
+                            "{runtime_name} requires the configured shared GitHub asset resolver"
+                        ),
+                    })?;
+                // GitHub discovery appends a runtime flavor to the upstream release
+                // tag, and a llama.cpp versioned release installs the assets of its
+                // build release. Resolve the release that publishes the asset, while
+                // retaining the full local tag.
+                let publisher_tag = release.asset_release();
+                let selection = github
+                    .resolve_release_asset(self.app_id.github_repo(), publisher_tag, &asset_name)
+                    .await
+                    .map_err(|error| PumasError::InstallationFailed {
+                        message: format!("Could not verify {runtime_name} release asset: {error}"),
+                    })?;
+                let selected_file = selection.manifest().files().first().ok_or_else(|| {
+                    PumasError::InstallationFailed {
+                        message: format!("Verified {runtime_name} release selection has no file"),
+                    }
+                })?;
+                info!(
+                    "Selected publisher-verified {runtime_name} asset: {} ({} bytes)",
+                    asset_name,
+                    selected_file.expected_size().unwrap_or_default()
+                );
+                (
+                    selection.manifest().clone(),
+                    selection.download_url().to_owned(),
+                    asset_name,
+                    None,
+                )
+            };
         // A Windows llama.cpp CUDA build brings the CUDA runtime DLLs upstream
         // publishes beside it.
         let companion = if runtime == NativeRuntime::LlamaCpp && cfg!(windows) {
@@ -3415,7 +3463,9 @@ impl VersionInstaller {
         } else {
             None
         };
-        let (manifest, source_urls) = if cuda.is_none() && companion.is_none() {
+        let (manifest, source_urls) = if let Some(download) = strata_download {
+            (runtime_manifest, download.urls)
+        } else if cuda.is_none() && companion.is_none() {
             (runtime_manifest, vec![download_url.clone()])
         } else {
             let install_set = if runtime == NativeRuntime::LlamaCpp {
@@ -3686,6 +3736,13 @@ impl VersionInstaller {
                         Box::new(host),
                         move |use_set| async move {
                             let archive = use_set.open_file(0).await?;
+                            let mut strata_files = Vec::new();
+                            if let Some(record) = &strata_plan {
+                                for index in 1..=record.engines.len() {
+                                    strata_files.push(use_set.open_file(index).await?);
+                                }
+                            }
+                            let strata_for_install = strata_plan.clone();
                             let companion = if companion_files > 0 {
                                 Some(use_set.open_file(1).await?)
                             } else {
@@ -3703,6 +3760,14 @@ impl VersionInstaller {
                             let custody_for_extract = custody_for_prepare.clone();
                             let asset_name = asset_for_prepare.clone();
                             let cancel_for_extract = cancel_for_prepare.clone();
+                            let progress_for_engines = progress_for_prepare.clone();
+                            if runtime == NativeRuntime::Strata {
+                                progress_for_prepare.write().await.update_stage(
+                                    InstallationStage::Setup,
+                                    0.0,
+                                    Some("Installing Strata's engines"),
+                                );
+                            }
                             if runtime == NativeRuntime::Basalt {
                                 progress_for_prepare.write().await.update_stage(
                                     InstallationStage::Setup,
@@ -3721,6 +3786,33 @@ impl VersionInstaller {
                                     std::fs::create_dir(&stage_for_extract)
                                         .map_err(|error| PumasError::io_with_path(error, &stage_for_extract))?;
                                     match &runtime_wheel_for_prepare {
+                                        _ if strata_for_install.is_some() => {
+                                            let record = strata_for_install
+                                                .as_ref()
+                                                .ok_or_else(|| PumasError::Other("Strata install plan absent".into()))?;
+                                            let mut files = vec![archive];
+                                            files.extend(strata_files);
+                                            let tracker = progress_for_engines.clone();
+                                            let progress = move |share: f32, item: &str| {
+                                                tracker.blocking_write().update_stage(
+                                                    InstallationStage::Setup,
+                                                    share,
+                                                    Some(item),
+                                                );
+                                            };
+                                            strata::install(
+                                                &stage_for_extract,
+                                                record,
+                                                files,
+                                                &strata::InstallContext {
+                                                    progress: &progress,
+                                                    cleanup: &cleanup_for_prepare,
+                                                    log_path: &log_for_prepare,
+                                                    cancel: &cancel_for_extract,
+                                                    shutdown: &shutdown_for_prepare,
+                                                },
+                                            )?;
+                                        }
                                         Some(wheel) => {
                                             let platform = python_index::WheelPlatform::host()
                                                 .ok_or_else(|| PumasError::InstallationFailed {
@@ -4613,7 +4705,82 @@ impl VersionInstaller {
         Ok(())
     }
 
-    /// Create an archive-private environment before the native receipt is issued.
+    /// Run one install step as an owned child process: its output goes to the
+    /// install log, cancellation and shutdown stop it, and it is drained
+    /// before the step returns. No step has a fixed deadline: its length
+    /// depends on the host and the network. The child gets the owned-child
+    /// environment plus the variables the caller set on `command`. A failure
+    /// names the log's last line.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_owned_install_child(
+        mut command: std::process::Command,
+        cwd: &Path,
+        label: &str,
+        cleanup: &Arc<TorchCleanupTasks>,
+        log_path: &Path,
+        cancel: &AtomicBool,
+        shutdown: &AtomicBool,
+    ) -> Result<()> {
+        use pumas_library::platform::managed_child::ManagedChild;
+        use std::{process::Stdio, time::Duration};
+
+        let failure = |message: String| PumasError::InstallationFailed { message };
+        if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) {
+            return Err(Self::cancellation_error());
+        }
+        apply_owned_environment_keeping_requested(&mut command);
+        if let Some(parent) = log_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| PumasError::io_with_path(error, parent))?;
+        }
+        let log = std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(log_path)
+            .map_err(|error| PumasError::io_with_path(error, log_path))?;
+        command
+            .current_dir(cwd)
+            .stdin(Stdio::null())
+            .stdout(
+                log.try_clone()
+                    .map_err(|error| PumasError::io_with_path(error, log_path))?,
+            )
+            .stderr(log)
+            .env("PYTHONNOUSERSITE", "1")
+            .env("PYTHONDONTWRITEBYTECODE", "1");
+        let custody = cleanup.new_child_slot()?;
+        let mut child = ManagedChild::spawn_bound_to_thread(&mut command, custody.clone())
+            .map_err(|error| failure(format!("{label}: {error}")))?;
+        let status = loop {
+            if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) {
+                break None;
+            }
+            if let Some(status) = child
+                .observe_exit()
+                .map_err(|error| failure(format!("{label}: {error}")))?
+            {
+                break Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        child
+            .terminate_and_drain(Duration::from_secs(5))
+            .map_err(|error| failure(format!("{label}: child cleanup did not finish: {error}")))?;
+        match status {
+            Some(status) if status.success() => Ok(()),
+            Some(status) => Err(failure(match last_log_line(log_path) {
+                Some(line) => format!("{label} failed ({status}): {line}"),
+                None => format!("{label} failed ({status})"),
+            })),
+            None => Err(Self::cancellation_error()),
+        }
+    }
+
+    /// Create an archive-private environment before the native receipt is
+    /// issued: `stage/.venv` from the host's Python 3, with the server's
+    /// pinned requirements, binary wheels only. Neither step has a fixed
+    /// deadline: their time depends on the host and the network, and cancel
+    /// and shutdown stop them.
     fn prepare_basalt_python(
         stage: &Path,
         cleanup: &Arc<TorchCleanupTasks>,
@@ -4621,69 +4788,12 @@ impl VersionInstaller {
         cancel: &AtomicBool,
         shutdown: &AtomicBool,
     ) -> Result<()> {
-        use pumas_library::platform::managed_child::ManagedChild;
-        use std::{
-            process::{Command, Stdio},
-            time::{Duration, Instant},
-        };
+        use std::process::Command;
 
-        let failure = |message: String| PumasError::InstallationFailed { message };
-        let run = |mut command: Command, label: &str, budget: Duration| -> Result<()> {
-            if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) {
-                return Err(Self::cancellation_error());
-            }
-            pumas_library::platform::child_environment::apply_owned_child_environment(&mut command);
-            if let Some(parent) = log_path.parent() {
-                std::fs::create_dir_all(parent)
-                    .map_err(|error| PumasError::io_with_path(error, parent))?;
-            }
-            let log = std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(log_path)
-                .map_err(|error| PumasError::io_with_path(error, log_path))?;
-            command
-                .current_dir(stage)
-                .stdin(Stdio::null())
-                .stdout(
-                    log.try_clone()
-                        .map_err(|error| PumasError::io_with_path(error, log_path))?,
-                )
-                .stderr(log)
-                .env("PYTHONNOUSERSITE", "1")
-                .env("PYTHONDONTWRITEBYTECODE", "1");
-            let custody = cleanup.new_child_slot()?;
-            let mut child = ManagedChild::spawn_bound_to_thread(&mut command, custody.clone())
-                .map_err(|error| failure(format!("{label}: {error}")))?;
-            let deadline = Instant::now() + budget;
-            let status = loop {
-                if cancel.load(Ordering::SeqCst)
-                    || shutdown.load(Ordering::SeqCst)
-                    || Instant::now() >= deadline
-                {
-                    break None;
-                }
-                if let Some(status) = child
-                    .observe_exit()
-                    .map_err(|error| failure(format!("{label}: {error}")))?
-                {
-                    break Some(status);
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            };
-            child
-                .terminate_and_drain(Duration::from_secs(5))
-                .map_err(|error| {
-                    failure(format!("{label}: child cleanup did not finish: {error}"))
-                })?;
-            match status {
-                Some(status) if status.success() => Ok(()),
-                Some(status) => Err(failure(format!("{label} failed ({status})"))),
-                None if cancel.load(Ordering::SeqCst) || shutdown.load(Ordering::SeqCst) => {
-                    Err(Self::cancellation_error())
-                }
-                None => Err(failure(format!("{label} timed out"))),
-            }
+        let run = |command: Command, label: &str| -> Result<()> {
+            Self::run_owned_install_child(
+                command, stage, label, cleanup, log_path, cancel, shutdown,
+            )
         };
         let environment = stage.join(".venv");
         let mut create = Command::new("python3");
@@ -4693,7 +4803,6 @@ impl VersionInstaller {
         run(
             create,
             "Creating the Basalt environment (requires Python 3 with venv)",
-            Duration::from_secs(60),
         )?;
         // CPython creates lib64 -> lib on 64-bit Linux. Its directory alias
         // cannot be part of a native receipt. Give pip a regular directory
@@ -4719,11 +4828,7 @@ impl VersionInstaller {
                 "-r",
             ])
             .arg(stage.join("requirements.txt"));
-        run(
-            install,
-            "Installing Basalt server dependencies",
-            Duration::from_secs(600),
-        )
+        run(install, "Installing Basalt server dependencies")
     }
 
     /// Move the contents of an archive's single top-level directory into `stage`.
@@ -5750,6 +5855,102 @@ impl VersionInstaller {
 #[cfg(unix)]
 fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Apply the owned-child environment to `command`, then the variables the
+/// caller set on it (or removed from it) over that environment: an install
+/// step's own settings, such as the toolkit a build uses or the source
+/// fetch's config isolation, are kept, and nothing else of the host's is.
+fn apply_owned_environment_keeping_requested(command: &mut std::process::Command) {
+    let requested: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = command
+        .get_envs()
+        .map(|(name, value)| {
+            (
+                name.to_os_string(),
+                value.map(std::ffi::OsStr::to_os_string),
+            )
+        })
+        .collect();
+    pumas_library::platform::child_environment::apply_owned_child_environment(command);
+    for (name, value) in requested {
+        match value {
+            Some(value) => {
+                command.env(name, value);
+            }
+            None => {
+                command.env_remove(name);
+            }
+        }
+    }
+}
+
+/// The last non-empty line of an install log, bounded, for a failure's reason.
+fn last_log_line(log_path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL_BYTES: u64 = 8 * 1024;
+    const LINE_CHARS: usize = 400;
+    let mut file = File::open(log_path).ok()?;
+    let length = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(length.saturating_sub(TAIL_BYTES)))
+        .ok()?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail).ok()?;
+    let text = String::from_utf8_lossy(&tail);
+    let line = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())?;
+    Some(line.chars().take(LINE_CHARS).collect())
+}
+
+#[cfg(test)]
+mod owned_child_environment_tests {
+    use super::*;
+
+    #[test]
+    fn a_step_keeps_the_variables_its_caller_set() {
+        let mut command = std::process::Command::new("true");
+        command
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("CUDA_HOME", "/toolkit")
+            .env_remove("PATH");
+        apply_owned_environment_keeping_requested(&mut command);
+        let envs: std::collections::HashMap<_, _> = command
+            .get_envs()
+            .map(|(name, value)| {
+                (
+                    name.to_os_string(),
+                    value.map(std::ffi::OsStr::to_os_string),
+                )
+            })
+            .collect();
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("GIT_CONFIG_GLOBAL")),
+            Some(&Some("/dev/null".into()))
+        );
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("CUDA_HOME")),
+            Some(&Some("/toolkit".into()))
+        );
+        // After the environment is cleared, a removed variable is simply absent.
+        assert!(!matches!(
+            envs.get(std::ffi::OsStr::new("PATH")),
+            Some(Some(_))
+        ));
+    }
+
+    #[test]
+    fn a_failure_names_the_last_line_of_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("install.log");
+        std::fs::write(&log, "configure\nnvcc fatal: unsupported GNU version\n\n").unwrap();
+        assert_eq!(
+            last_log_line(&log).as_deref(),
+            Some("nvcc fatal: unsupported GNU version")
+        );
+        assert_eq!(last_log_line(&dir.path().join("absent.log")), None);
+    }
 }
 
 #[cfg(test)]

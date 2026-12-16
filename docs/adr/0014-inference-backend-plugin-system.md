@@ -384,7 +384,8 @@ Field rules:
   concatenation.
 - **Serve options.** `serveOptions` declares the extra typed options that a
   serve request may carry, with bounds and the arguments they emit. Strata's
-  `loop_passes`, which #236 adds to `ModelServingConfig`, is an example.
+  loop-adapter passes, which #236 once proposed as `loop_passes` in
+  `ModelServingConfig`, are an example.
   Typed fields already in `ModelServingConfig` keep their name and place.
   New options go in one additive `options` object. Pumas validates them
   against the manifest and refuses an undeclared option with its reason.
@@ -612,7 +613,7 @@ Field rules:
     record: the qualification table copied from `process_owner.rs`. The bar
     applies to variants added from this ADR on.
   - `planned` means the variant is listed with its reason and never chosen.
-  - Qualification evidence is recorded as evidence (`BUILD.json`,
+  - Qualification evidence is recorded as evidence (`STRATA.json`,
     `verified-runtimes.json`, the plugin's evidence record). It is never
     surfaced as a status label: no "not yet verified" tag on a plugin,
     backend or platform in the UI or the API (owner decision, 2026-12-14).
@@ -1286,7 +1287,7 @@ and the `*_distribution.rs` modules becomes five strategies driven by the
 manifest.
 
 Each release source names its strategy, so a plugin with several sources can
-use several. Strata, for example, would use an official release where one
+use several. A plugin could, for example, use an official release where one
 exists, and `source_build` only for what none publishes.
 
 | Strategy | Built from | Used by |
@@ -1294,13 +1295,13 @@ exists, and `source_build` only for what none publishes.
 | `native_archive` | The current native path: an asset glob per variant, the publisher's SHA-256, extraction, an entry check, `native_links` | llama.cpp, trellis.cpp, Basalt, ONNX Runtime from GitHub |
 | `python_index` | `python_index.rs`, `onnx_runtime_wheels.rs`, `torch_wheels.rs`: a PEP 691 index, PEP 658 metadata, wheel digests. It either extracts native libraries from wheels (no Python), or builds a managed venv installed with `--no-index --require-hashes` from verified files. For a wheel taken from a GitHub release asset, the root wheel is verified by the asset's API `digest` and its metadata is read from the verified file. A direct-URL dependency is taken only from a declared `directUrlOrigins` entry, with that release's API digest. The generic venv mode uses Pumas's managed CPython and installs the fully resolved, verified set with `--no-deps`, so a direct reference never triggers a fetch or a conflicting URL. It is new work; `torch.rs` builds its venv with Torch-specific resolution (`resolve_runtime.py`) today. | ONNX Runtime wheels, NVIDIA CUDA libraries, Torch, vLLM (its CPU wheels come from GitHub release assets), SGLang, MLX |
 | `oci_layer` | From #235: an image tag's config and layer by content digest, with the revision label checked | sd.cpp Linux CUDA |
-| `source_build` | From #236: a declared git ref listed at its head and fetched by commit. Host tools (`release.buildTools`) are checked first, the toolchain comes from verified wheels, and a `BUILD.json` record is kept. Allowed only when upstream publishes no binary for the needed capability. | Strata |
+| `source_build` | From #236's first draft: a declared git ref listed at its head and fetched by commit. Host tools (`release.buildTools`) are checked first, the toolchain comes from verified wheels, and a `BUILD.json` record is kept. Allowed only when upstream publishes no binary for the needed capability. | None yet. #236 now installs Strata's official release packages (`native_archive` with a feed-driven `variant_selection` hook) |
 | `pumas_release` | The installer for a `github_release` source on Pumas's own repository with a `tagPrefix` (section 9): `native_archive` extraction, with each release's protocols read from its `worker.json` asset, and the release selected by protocol compatibility instead of newest tag | ONNX host program, Torch worker |
 
 Some steps are shared options of any strategy rather than per-runtime code:
 `cudaLibraries`, #235's ELF `DT_NEEDED` and symbol-version checks, host-tool
 checks, and host driver checks. No strategy pins a version. Lists resolve
-current releases, and verified combinations are evidence (`BUILD.json`,
+current releases, and verified combinations are evidence (`STRATA.json`,
 `verified-runtimes.json`). The GPU driver, FFmpeg and build tools stay
 host-owned. They are detected and explained, never installed.
 
@@ -1356,10 +1357,10 @@ host-owned. They are detected and explained, never installed.
   `unsupported_placement`, as today.
 - **Launch preparation** is a declared `worker.prepare` step, in one of two
   forms:
-  - a derived per-model cache, such as Strata's pack in #236. It has a
-    command template, a cache key from the model file identity, an owned
-    child process, and a disposable cache at #236's `strata-packs` path,
-    pruned by #236's rules;
+  - a derived per-model cache, such as Strata's prepared files in #236. It
+    has a command template, a cache key from the model's package, an owned
+    child process, and a disposable cache under #236's Strata state
+    (`launcher-data/cache/strata/models`), pruned once its model is gone;
   - a pre-launch step that is Tier 3 code, such as Basalt's: a separate
     `--gpu-plan --gpu auto` run whose JSON gates the launch with a
     refusal, the `--engine-bin <path>` argument, and `LD_LIBRARY_PATH`
@@ -2013,10 +2014,11 @@ until downloads resume, because the owner has paused bandwidth.
   - `sd-server`'s `/sdcpp/v1/jobs` API, recipe catalog and progress are not
     OpenAI-shaped, so sd.cpp lands as Tier 3. Its `/v1/images/generations`
     route alone would not carry video, edits, progress or cancellation.
-- **#236 (Strata)** was approved on 2026-12-12. It serves chat on
-  `/v1/chat/completions` with `/health`. It becomes Tier 1 plus the
-  `source_build` strategy and a `prepare` step, the cheapest proof of phase
-  3.
+- **#236 (Strata)** was approved on 2026-12-12 and moved to Strata's
+  official releases on 2026-12-15. It serves chat on `/v1/chat/completions`
+  with `/health`. It becomes Tier 1 plus a release source whose packages the
+  release's update feed chooses (a `variant_selection` hook) and a `prepare`
+  step, the cheapest proof of phase 3.
 - Both add `api/components.rs` and `model_library/components.rs` with the
   same record shape, so #236 reconciles one vocabulary registry. This is a
   merge conflict, not a design conflict.
@@ -2632,7 +2634,7 @@ Notes:
 | Torch | 2 | The worker becomes a `worker-torch-v*` `pumas_release` artifact. Torch protocol 3 becomes Pumas provider protocol 4, over a private socket instead of a hash-derived TCP port (Windows variants keep `loopback_http` through their `transport` override while the named-pipe risk is open). `torch_works_for` and the `served.provider == Torch` checks become capability queries. The `torch_*` RPCs become shims. | Modality-set resolution (`resolve_runtime.py`), shipped in the worker archive and run by the Torch install strategy, and the host checks in `torch_alternatives.rs`, which become its `variant_selection` hook in phase 3 |
 | trellis.cpp | 3 | Launch, variants, the driver check, readiness (log line, health and weight files), and `restart_process` cancellation | The log-line progress parser, the GLB check (`model_operations/mesh/`), and `variant_selection` (ROCm on AMD, Vulkan otherwise, CUDA 13 or 12 by compute capability) |
 | sd.cpp (#235) | 3 | The `oci_layer` source, the ELF host-library check, variants and component slots | The job API (`/sdcpp/v1/jobs`), the recipe catalog, progress, and the `ExtraRule` component hook |
-| Strata (#236) | 1 | Launch, readiness (`readyFile`), `source_build` (with an official release where one exists), the `prepare` pack step (`strata-packs`), the `loop_passes` serve option, and `STRATA_NO_PRESET` in the manifest env | Nothing beyond the shared `source_build` and `prepare` steps |
+| Strata (#236) | 1 | Launch, readiness (`/health` reporting a loaded model and `/props?model=` answering), the official release source, the `prepare` step (`strata scan`, then Control's `setup.py --setup --no-start`, as ADR 0012 explains), and Strata's private state (`STRATA_SETTINGS_FILE`, `STRATA_PROFILE_DIR`, `STRATA_NO_ACQUIRE`) in the manifest env | `variant_selection` from the release's update feed, and the engine packages installed by Control's `components install-file` |
 
 **The `launcher-data/plugins` files.** Each existing JSON file becomes that
 plugin's full manifest in place. Its behavior sections come from the

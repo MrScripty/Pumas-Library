@@ -119,6 +119,11 @@ pub(super) async fn serve_validated(
         Some(ProviderServingAdapterKind::TrellisCppRuntime) => {
             super::serving_trellis::serve_trellis_model(state, request, operation).await
         }
+        Some(ProviderServingAdapterKind::StrataRuntime) => {
+            // Boxed where it is made: its future would otherwise grow every
+            // serve's stack frame.
+            super::serving_strata::boxed_serve_strata_model(state, request, operation).await
+        }
         None => {
             let error = serving_error(
                 ModelServeErrorCode::UnsupportedProvider,

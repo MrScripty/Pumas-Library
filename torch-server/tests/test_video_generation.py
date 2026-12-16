@@ -486,6 +486,7 @@ class FactDerivationTests(unittest.TestCase):
                 "default_width": 1280,
                 "default_height": 704,
                 "memory_policy": "model_cpu_offload",
+                "sampling_options": ["steps"],
             },
         )
         self.assertEqual(facts.default_steps, 50)
@@ -816,6 +817,7 @@ class AdapterGenerationTests(unittest.TestCase):
         )
         self.assertTrue(adapter.facts.accepts_image)
         self.assertFalse(facts().accepts_image)
+        self.assertEqual(adapter.facts.to_dict()["image_sampling_options"], ["guidance", "steps"])
         self.generate(adapter, threading.Event(), lambda *_: None, image="first frame")
         self.assertIs(self.ran, image)
         self.assertEqual(self.call["image"], "first frame")
@@ -834,6 +836,7 @@ class AdapterGenerationTests(unittest.TestCase):
             self.pipeline(), facts(), SimpleNamespace(type="cuda")
         )
         self.assertFalse(adapter.facts.accepts_image)
+        self.assertNotIn("image_sampling_options", adapter.facts.to_dict())
         with self.assertRaises(VideoRefusal):
             self.generate(adapter, threading.Event(), lambda *_: None, image="first frame")
 

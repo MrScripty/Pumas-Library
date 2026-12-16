@@ -39,7 +39,7 @@ import {
   validateExternalUrl,
 } from './ipc-validation';
 import { isIgnoredPackagedOverride, resolveBackendBinaryPath } from './backend-path';
-import { PythonBridge } from './python-bridge';
+import { BACKEND_READINESS_TIMEOUT_MS, PythonBridge } from './python-bridge';
 import { LibraryUpgradeCoordinator, runLibraryMetadataUpgrade } from './library-upgrade';
 import { StaleInstanceReleaseCoordinator, runStaleInstanceRelease } from './stale-instance-release';
 import { isS3ImportMethod, receiveS3ImportRpc } from './s3-import-rpc';
@@ -51,7 +51,6 @@ import {
   saveArtifact,
   suggestedArtifactName,
 } from './generated-artifacts';
-import { decodeRuntimeRunningOutcome } from './desktop-contract';
 import {
   LauncherRootRecoveryRequiredError,
   BackendInitializationRecoveryRequiredError,
@@ -73,6 +72,11 @@ import {
   type AppOriginPolicy,
   type GuardedWebContents,
 } from './window-security';
+import {
+  StreamSubscriptionOwner,
+  UPDATE_STREAMS,
+  type UpdateStream,
+} from './stream-subscriptions';
 import log from 'electron-log';
 
 // Configure logging
@@ -84,30 +88,18 @@ const WINDOW_WIDTH = 800;
 const WINDOW_HEIGHT = 1000;
 const MIN_WINDOW_WIDTH = 360;
 const MIN_WINDOW_HEIGHT = 400;
-const MODEL_LIBRARY_UPDATE_CHANNEL = 'model-library:update';
-const MODEL_LIBRARY_ERROR_CHANNEL = 'model-library:error';
-const MODEL_DOWNLOAD_UPDATE_CHANNEL = 'model-download:update';
-const MODEL_DOWNLOAD_ERROR_CHANNEL = 'model-download:error';
-const MODEL_DOWNLOAD_SUBSCRIBE_CHANNEL = 'model-download:subscribe';
-const MODEL_DOWNLOAD_UNSUBSCRIBE_CHANNEL = 'model-download:unsubscribe';
-const RUNTIME_PROFILE_UPDATE_CHANNEL = 'runtime-profile:update';
-const RUNTIME_PROFILE_ERROR_CHANNEL = 'runtime-profile:error';
-const RUNTIME_PROFILE_SUBSCRIBE_CHANNEL = 'runtime-profile:subscribe';
-const RUNTIME_PROFILE_UNSUBSCRIBE_CHANNEL = 'runtime-profile:unsubscribe';
-const SERVING_STATUS_UPDATE_CHANNEL = 'serving-status:update';
-const SERVING_STATUS_ERROR_CHANNEL = 'serving-status:error';
-const SERVING_STATUS_SUBSCRIBE_CHANNEL = 'serving-status:subscribe';
-const SERVING_STATUS_UNSUBSCRIBE_CHANNEL = 'serving-status:unsubscribe';
-const STATUS_TELEMETRY_UPDATE_CHANNEL = 'status-telemetry:update';
-const STATUS_TELEMETRY_ERROR_CHANNEL = 'status-telemetry:error';
-const STATUS_TELEMETRY_SUBSCRIBE_CHANNEL = 'status-telemetry:subscribe';
-const STATUS_TELEMETRY_UNSUBSCRIBE_CHANNEL = 'status-telemetry:unsubscribe';
 const LAUNCHER_ROOT_PRESENTATION_COMMITTED_CHANNEL =
   'launcher-root:presentation-committed';
 const LAUNCHER_ROOT_PRESENTATION_TIMEOUT_CHANNEL =
   'launcher-root:presentation-timeout';
 const DEV_SERVER_URL = 'http://127.0.0.1:3000';
-const WINDOW_PRESENTATION_DEADLINE_MS = 30_000;
+// The presentation watchdog is for a renderer that cannot commit. It runs
+// after the backend's own readiness deadline, plus time for the renderer to
+// commit and paint that outcome, so a slow or hung backend is shown as its
+// typed startup failure, not as a reasonless bridge-unavailable screen.
+const PRESENTATION_COMMIT_GRACE_MS = 15_000;
+const WINDOW_PRESENTATION_DEADLINE_MS =
+  BACKEND_READINESS_TIMEOUT_MS + PRESENTATION_COMMIT_GRACE_MS;
 const WINDOW_PRESENTATION_FALLBACK_GRACE_MS = 2_000;
 
 // Python sidecar bridge
@@ -153,11 +145,6 @@ async function openSelectedLibrary(launcherRoot: string, during: string) {
     readLibraryDisplayScope(launcherRoot));
   if (state.status !== 'ready') throw new Error('Library readiness unavailable.');
   launcherRootStartupState = state;
-  startModelLibraryUpdateForwarder();
-  startModelDownloadUpdateForwarder();
-  startRuntimeProfileUpdateForwarder();
-  startServingStatusUpdateForwarder();
-  startStatusTelemetryUpdateForwarder();
   return state;
 }
 
@@ -208,10 +195,43 @@ const selectLauncherRoot = createLauncherRootSelectionHandler({
     }, 100);
   },
 });
-let modelDownloadRendererSubscriptions = 0;
-let runtimeProfileRendererSubscriptions = 0;
-let servingStatusRendererSubscriptions = 0;
-let statusTelemetryRendererSubscriptions = 0;
+const bridgeStreamControls: Record<UpdateStream, {
+  start: (bridge: PythonBridge, onUpdate: (payload: unknown) => void, onLoss: (message: string) => void) => void;
+  stop: (bridge: PythonBridge) => void;
+}> = {
+  'model-library': {
+    start: (bridge, onUpdate, onLoss) => bridge.startModelLibraryUpdateStream(onUpdate, onLoss),
+    stop: (bridge) => bridge.stopModelLibraryUpdateStream(),
+  },
+  'model-download': {
+    start: (bridge, onUpdate, onLoss) => bridge.startModelDownloadUpdateStream(onUpdate, onLoss),
+    stop: (bridge) => bridge.stopModelDownloadUpdateStream(),
+  },
+  'runtime-profile': {
+    start: (bridge, onUpdate, onLoss) => bridge.startRuntimeProfileUpdateStream(onUpdate, onLoss),
+    stop: (bridge) => bridge.stopRuntimeProfileUpdateStream(),
+  },
+  'serving-status': {
+    start: (bridge, onUpdate, onLoss) => bridge.startServingStatusUpdateStream(onUpdate, onLoss),
+    stop: (bridge) => bridge.stopServingStatusUpdateStream(),
+  },
+  'status-telemetry': {
+    start: (bridge, onUpdate, onLoss) => bridge.startStatusTelemetryUpdateStream(onUpdate, onLoss),
+    stop: (bridge) => bridge.stopStatusTelemetryUpdateStream(),
+  },
+};
+
+/** Each renderer window owns its update-stream subscriptions (stream-subscriptions.ts). */
+const streamSubscriptions = new StreamSubscriptionOwner({
+  isAvailable: () => pythonBridge?.isRunning() ?? false,
+  start: (stream, onUpdate, onLoss) => {
+    if (!pythonBridge) throw new Error('Backend bridge not running');
+    bridgeStreamControls[stream].start(pythonBridge, onUpdate, onLoss);
+  },
+  stop: (stream) => {
+    if (pythonBridge) bridgeStreamControls[stream].stop(pythonBridge);
+  },
+}, log);
 let applicationExitCode = 0;
 let applicationCleanupStarted = false;
 
@@ -460,6 +480,22 @@ async function createWindow(): Promise<'shown' | 'fatal' | 'closed'> {
       }
       createdWindow.webContents.invalidate();
     },
+    capturePresentationFrame: (onFrame, onUnavailable) => {
+      if (createdWindow.webContents.isDestroyed()) {
+        onUnavailable();
+        return;
+      }
+      void createdWindow.webContents.capturePage(undefined, { stayHidden: true }).then(
+        (image) => {
+          if (image.isEmpty()) {
+            onUnavailable();
+            return;
+          }
+          onFrame(image);
+        },
+        onUnavailable
+      );
+    },
     frameContainsPresentationMarker: frameContainsWindowPresentationMarker,
     showWindow: () => {
       if (createdWindow.isDestroyed()) {
@@ -594,15 +630,8 @@ async function createWindow(): Promise<'shown' | 'fatal' | 'closed'> {
     if (mainWindow !== createdWindow) {
       return;
     }
-    // A closed renderer cannot unsubscribe; release all of its subscriptions.
-    modelDownloadRendererSubscriptions = 0;
-    servingStatusRendererSubscriptions = 0;
-    runtimeProfileRendererSubscriptions = 0;
-    statusTelemetryRendererSubscriptions = 0;
-    pythonBridge?.stopModelDownloadUpdateStream();
-    pythonBridge?.stopServingStatusUpdateStream();
-    pythonBridge?.stopRuntimeProfileUpdateStream();
-    pythonBridge?.stopStatusTelemetryUpdateStream();
+    // The window's stream subscriptions are released by their owner when its
+    // webContents is destroyed (and, per page, when a full-page navigation commits).
     mainWindow = null;
   });
 
@@ -639,15 +668,7 @@ function registerIPCHandlers(): void {
     if (!pythonBridge) {
       throw new Error('Python bridge not initialized');
     }
-    const response: unknown = await pythonBridge.call(request.method, request.params);
-    if (request.method === 'is_ollama_running' || request.method === 'is_torch_running') {
-      const decoded = decodeRuntimeRunningOutcome(response);
-      if (decoded.status !== 'valid') {
-        throw new Error(`Desktop contract ${decoded.status} for ${request.method}: ${decoded.message}`);
-      }
-      return decoded.value;
-    }
-    return response;
+    return await pythonBridge.call(request.method, request.params);
   });
 
   // Window control handlers
@@ -754,148 +775,19 @@ function registerIPCHandlers(): void {
     return nativeTheme.shouldUseDarkColors ? 'dark' : 'light';
   });
 
-  ipcMain.handle(STATUS_TELEMETRY_SUBSCRIBE_CHANNEL, (event) => {
-    requireApplicationSender(STATUS_TELEMETRY_SUBSCRIBE_CHANNEL, event);
-    statusTelemetryRendererSubscriptions += 1;
-    if (statusTelemetryRendererSubscriptions === 1) {
-      startStatusTelemetryUpdateForwarder();
-    }
-  });
-
-  ipcMain.handle(STATUS_TELEMETRY_UNSUBSCRIBE_CHANNEL, (event) => {
-    requireApplicationSender(STATUS_TELEMETRY_UNSUBSCRIBE_CHANNEL, event);
-    statusTelemetryRendererSubscriptions = Math.max(0, statusTelemetryRendererSubscriptions - 1);
-    if (statusTelemetryRendererSubscriptions === 0) {
-      pythonBridge?.stopStatusTelemetryUpdateStream();
-    }
-  });
-
-  ipcMain.handle(MODEL_DOWNLOAD_SUBSCRIBE_CHANNEL, (event) => {
-    requireApplicationSender(MODEL_DOWNLOAD_SUBSCRIBE_CHANNEL, event);
-    modelDownloadRendererSubscriptions += 1;
-    if (modelDownloadRendererSubscriptions === 1) {
-      startModelDownloadUpdateForwarder();
-    }
-  });
-
-  ipcMain.handle(MODEL_DOWNLOAD_UNSUBSCRIBE_CHANNEL, (event) => {
-    requireApplicationSender(MODEL_DOWNLOAD_UNSUBSCRIBE_CHANNEL, event);
-    modelDownloadRendererSubscriptions = Math.max(0, modelDownloadRendererSubscriptions - 1);
-    if (modelDownloadRendererSubscriptions === 0) {
-      pythonBridge?.stopModelDownloadUpdateStream();
-    }
-  });
-
-  ipcMain.handle(RUNTIME_PROFILE_SUBSCRIBE_CHANNEL, (event) => {
-    requireApplicationSender(RUNTIME_PROFILE_SUBSCRIBE_CHANNEL, event);
-    runtimeProfileRendererSubscriptions += 1;
-    if (runtimeProfileRendererSubscriptions === 1) {
-      startRuntimeProfileUpdateForwarder();
-    }
-  });
-
-  ipcMain.handle(RUNTIME_PROFILE_UNSUBSCRIBE_CHANNEL, (event) => {
-    requireApplicationSender(RUNTIME_PROFILE_UNSUBSCRIBE_CHANNEL, event);
-    runtimeProfileRendererSubscriptions = Math.max(0, runtimeProfileRendererSubscriptions - 1);
-    if (runtimeProfileRendererSubscriptions === 0) {
-      pythonBridge?.stopRuntimeProfileUpdateStream();
-    }
-  });
-
-  ipcMain.handle(SERVING_STATUS_SUBSCRIBE_CHANNEL, (event) => {
-    requireApplicationSender(SERVING_STATUS_SUBSCRIBE_CHANNEL, event);
-    servingStatusRendererSubscriptions += 1;
-    if (servingStatusRendererSubscriptions === 1) {
-      try {
-        startServingStatusUpdateForwarder();
-      } catch (error) {
-        servingStatusRendererSubscriptions = Math.max(0, servingStatusRendererSubscriptions - 1);
-        throw error;
-      }
-    }
-  });
-
-  ipcMain.handle(SERVING_STATUS_UNSUBSCRIBE_CHANNEL, (event) => {
-    requireApplicationSender(SERVING_STATUS_UNSUBSCRIBE_CHANNEL, event);
-    servingStatusRendererSubscriptions = Math.max(0, servingStatusRendererSubscriptions - 1);
-    if (servingStatusRendererSubscriptions === 0) {
-      pythonBridge?.stopServingStatusUpdateStream();
-    }
-  });
+  // Subscriptions are counted per sending window and page; see stream-subscriptions.ts.
+  for (const stream of UPDATE_STREAMS) {
+    ipcMain.handle(`${stream}:subscribe`, (event, page: unknown) => {
+      requireApplicationSender(`${stream}:subscribe`, event);
+      streamSubscriptions.subscribe(stream, event.sender, page);
+    });
+    ipcMain.handle(`${stream}:unsubscribe`, (event, page: unknown) => {
+      requireApplicationSender(`${stream}:unsubscribe`, event);
+      streamSubscriptions.unsubscribe(stream, event.sender, page);
+    });
+  }
 
   log.info('IPC handlers registered');
-}
-
-/** Send to the main window's renderer, if it still exists. */
-function sendToMainWindow(channel: string, payload: unknown): void {
-  const targetWindow = mainWindow;
-  if (!targetWindow || targetWindow.isDestroyed()) {
-    return;
-  }
-  targetWindow.webContents.send(channel, payload);
-}
-
-/**
- * Forward one update stream. Transport loss (stream ended or failed) goes to
- * its error channel so the renderer resynchronizes and can show the failure,
- * instead of reaching only the main-process log.
- */
-function streamForwarder(updateChannel: string, errorChannel: string) {
-  return [
-    (payload: unknown) => sendToMainWindow(updateChannel, payload),
-    // The renderer's UpdateStreamError contract bounds the message.
-    (message: string) => sendToMainWindow(errorChannel, { message: message.slice(0, 1024) }),
-  ] as const;
-}
-
-function startModelLibraryUpdateForwarder(): void {
-  if (!pythonBridge?.isRunning()) {
-    return;
-  }
-
-  pythonBridge.startModelLibraryUpdateStream(
-    ...streamForwarder(MODEL_LIBRARY_UPDATE_CHANNEL, MODEL_LIBRARY_ERROR_CHANNEL)
-  );
-}
-
-function startRuntimeProfileUpdateForwarder(): void {
-  if (!pythonBridge?.isRunning() || runtimeProfileRendererSubscriptions === 0) {
-    return;
-  }
-
-  pythonBridge.startRuntimeProfileUpdateStream(
-    ...streamForwarder(RUNTIME_PROFILE_UPDATE_CHANNEL, RUNTIME_PROFILE_ERROR_CHANNEL)
-  );
-}
-
-function startModelDownloadUpdateForwarder(): void {
-  if (!pythonBridge?.isRunning() || modelDownloadRendererSubscriptions === 0) {
-    return;
-  }
-
-  pythonBridge.startModelDownloadUpdateStream(
-    ...streamForwarder(MODEL_DOWNLOAD_UPDATE_CHANNEL, MODEL_DOWNLOAD_ERROR_CHANNEL)
-  );
-}
-
-function startStatusTelemetryUpdateForwarder(): void {
-  if (!pythonBridge?.isRunning() || statusTelemetryRendererSubscriptions === 0) {
-    return;
-  }
-
-  pythonBridge.startStatusTelemetryUpdateStream(
-    ...streamForwarder(STATUS_TELEMETRY_UPDATE_CHANNEL, STATUS_TELEMETRY_ERROR_CHANNEL)
-  );
-}
-
-function startServingStatusUpdateForwarder(): void {
-  if (!pythonBridge?.isRunning() || servingStatusRendererSubscriptions === 0) {
-    return;
-  }
-
-  pythonBridge.startServingStatusUpdateStream(
-    ...streamForwarder(SERVING_STATUS_UPDATE_CHANNEL, SERVING_STATUS_ERROR_CHANNEL)
-  );
 }
 
 /**
@@ -937,12 +829,21 @@ async function initializeBackend(): Promise<void> {
     const launcherRoot = launcherRootResolution.launcherRoot;
     log.info(`Resolved launcher root from ${launcherRootResolution.source}`);
 
-    pythonBridge = new PythonBridge({
+    const bridge: PythonBridge = new PythonBridge({
       port: 0,
       debug: isDebugLaunch(),
       rustBinaryPath,
       launcherRoot,
+      // Stream forwarders follow the live backend: stopped on its exit and
+      // restarted for current subscribers once it (or a restart) is ready.
+      onReady: () => {
+        if (pythonBridge === bridge) streamSubscriptions.backendReady();
+      },
+      onExit: (reason) => {
+        if (pythonBridge === bridge) streamSubscriptions.backendExited(reason);
+      },
     });
+    pythonBridge = bridge;
 
     libraryStartupSession = { resolution: launcherRootResolution, bridge: pythonBridge, rustBinaryPath };
     try {
@@ -956,11 +857,6 @@ async function initializeBackend(): Promise<void> {
       launcherRootResolution,
       readLibraryDisplayScope(launcherRoot)
     );
-    startModelLibraryUpdateForwarder();
-    startModelDownloadUpdateForwarder();
-    startRuntimeProfileUpdateForwarder();
-    startServingStatusUpdateForwarder();
-    startStatusTelemetryUpdateForwarder();
     log.info('Backend bridge initialized');
   })();
 

@@ -13,9 +13,10 @@ export type LauncherUpdateState = {
 };
 
 const NO_LAUNCHER_UPDATE: CheckLauncherUpdatesResponse = {
-  success: false,
+  branch: '',
   hasUpdate: false,
   currentCommit: '',
+  currentVersion: '',
   latestCommit: '',
   commitsBehind: 0,
   commits: [],
@@ -50,7 +51,10 @@ export function useLauncherUpdates() {
       await api.get_launcher_version();
 
       const updateResult = await api.check_launcher_updates(forceRefresh);
-      if (updateResult.success) {
+      // The reply has no success flag: a failed check carries its reason in `error`.
+      if (updateResult.error) {
+        logger.warn('Launcher update check failed', { reason: updateResult.error });
+      } else {
         setLauncherUpdateResult(updateResult);
       }
       return updateResult;

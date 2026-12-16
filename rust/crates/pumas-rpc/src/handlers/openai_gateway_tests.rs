@@ -95,6 +95,7 @@ async fn gateway_test_state_with_clients(
             pumas_app_manager::OllamaHttpClients::new().unwrap(),
         ),
         onnx_session_manager,
+        runtime_probes: Default::default(),
         trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
             reqwest::Client::new().into(),
             crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),
@@ -1730,3 +1731,6 @@ async fn image_client_disconnect_closes_backend_request() {
 
 #[path = "gateway_stream_tests.rs"]
 mod progressive;
+
+#[path = "openai_gateway_settings_tests.rs"]
+mod saved_settings;

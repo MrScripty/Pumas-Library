@@ -10,6 +10,7 @@ import {
   Link2,
   Pause,
   Play,
+  RefreshCw,
   Split,
   Star,
   TriangleAlert,
@@ -19,12 +20,19 @@ import type { ModelDeletionState } from '../hooks/useModelLibraryActions';
 import type { ModelInfo, RelatedModelsState } from '../types/apps';
 import type { ServedModelStatus } from '../types/api-serving';
 import { HoldToDeleteButton, Tooltip } from './ui';
-import { getLocalModelRowState, type LocalModelRowState } from './LocalModelRowState';
+import {
+  getLocalModelRowState,
+  type LocalModelRowState,
+  type PartialProgress,
+} from './LocalModelRowState';
 import { RelatedModelsPanel } from './RelatedModelsPanel';
 import { hueStyle } from './calm/EngineGlyph';
+import { EngineIcon } from './calm/EngineIcon';
 import { KindIcon, Modalities } from './calm/kinds';
 import { formatGb } from './calm/format';
-import type { ReactNode } from 'react';
+import { formatDownloadedBytes, formatSpeed } from '../utils/formatters';
+import { offlineHeadline, type ModelLocationView } from '../hooks/useLibraryVolumes';
+import { useId, type ReactNode } from 'react';
 
 /** How the library names an engine in a row badge. */
 export interface RowEngineInfo {
@@ -49,7 +57,11 @@ interface LocalModelRowProps {
   engineInfo: (provider: string) => RowEngineInfo;
   /** Rendered in place of the run button while the model is loaded. */
   stopControl?: ReactNode;
+  /** Where the model's files are when they are not wholly on the primary volume (ADR 0013). */
+  location?: ModelLocationView | null;
   onCancelDownload?: (downloadKey: string) => void;
+  /** Checks a partial download again: the backend reassesses it. */
+  onCheckRecoveryAgain?: (modelId: string) => void | Promise<void>;
   onDeleteModel?: (modelId: string) => void | Promise<void>;
   onConvertModel?: (model: ModelInfo) => void;
   onOpenMetadata: (modelId: string, modelName: string) => void;
@@ -118,18 +130,146 @@ function placementText(row: ServedModelStatus): string {
   }
 }
 
-/** ", 42%" for the bytes of the selected artifact already present; empty when unknown. */
-function partialPercent(model: ModelInfo): string {
-  const progress = model.downloadProgress;
-  if (typeof progress !== 'number' || !Number.isFinite(progress)) {
-    return '';
+/** A mark beside the progress whose tooltip lists a download's notices. */
+function DownloadNoticeMark({ notices }: { notices?: string[] }) {
+  if (!notices || notices.length === 0) {
+    return null;
   }
-  const bounded = Math.min(0.99, Math.max(0, progress));
-  return bounded > 0 && bounded < 0.01 ? ', <1%' : `, ${Math.round(bounded * 100)}%`;
+  return (
+    <Tooltip content={notices.join(' ')}>
+      <span className="note" aria-label={`${notices.length} download notice(s)`}>
+        <Info className="i xs" aria-hidden="true" />
+      </span>
+    </Tooltip>
+  );
+}
+
+/** "18.3 MB/s" once the backend has measured a speed above zero, else empty. */
+function downloadSpeedText(speed: number | undefined): string {
+  return typeof speed === 'number' && Number.isFinite(speed) && speed > 0 ? formatSpeed(speed) : '';
 }
 
 function downloadPercent(rowState: LocalModelRowState): number {
   return Math.round(rowState.ringDegrees / 3.6);
+}
+
+/** "42%", "<1%", "3.83 GB downloaded", or empty when the backend reports neither. */
+function partialProgressText(progress: PartialProgress): string {
+  switch (progress.kind) {
+    case 'percent':
+      return progress.belowOne ? '<1%' : `${progress.percent}%`;
+    case 'bytes':
+      return formatDownloadedBytes(progress.bytes);
+    case 'unknown':
+      return '';
+  }
+}
+
+/** "Resume partial download (42%)"; no number when the backend reports none. */
+function resumePartialLabel(progress: PartialProgress): string {
+  const text = partialProgressText(progress);
+  return text ? `Resume partial download (${text})` : 'Resume partial download';
+}
+
+/**
+ * A retained partial download: the stopped progress bar a paused download
+ * shows, with the backend's numbers only. Its reason is the tooltip; a
+ * partial the backend says cannot be resumed also carries a mark.
+ */
+function PartialDownloadStatus({ model, rowState }: { model: ModelInfo; rowState: LocalModelRowState }) {
+  const reasonId = useId();
+  const progress = rowState.partialProgress;
+  const text = partialProgressText(progress);
+  const spoken = progress.kind === 'percent' && progress.belowOne ? 'less than 1%' : text;
+  const label = [
+    spoken ? `Partial download, ${spoken}` : 'Partial download, progress unknown',
+    rowState.recoveryUnavailable ? 'cannot be resumed' : null,
+  ].filter(Boolean).join(', ');
+  const reason = rowState.partialError ?? 'Some expected files are missing.';
+  const percent = progress.kind === 'percent' ? progress.percent : undefined;
+  return (
+    // The reason is a sentence; it wraps so it stays within the window.
+    <Tooltip content={reason} className="partial" wraps>
+      <div className="prog paused">
+        <div
+          className="track"
+          role="progressbar"
+          aria-label={`${model.name} download`}
+          aria-describedby={reasonId}
+          aria-valuemin={percent === undefined ? undefined : 0}
+          aria-valuemax={percent === undefined ? undefined : 100}
+          aria-valuenow={percent}
+          aria-valuetext={label}
+        >
+          {percent !== undefined && <div className="fill" style={{ width: `${percent}%` }} />}
+        </div>
+        {/* The tooltip is for the pointer; the bar itself carries the reason.
+            Hidden, so it is heard once, as the bar's description. */}
+        <span id={reasonId} hidden>{reason}</span>
+        {text && <span>{text}</span>}
+        {rowState.recoveryUnavailable && (
+          // The reason is in the tooltip and the note under the row; the
+          // bar's own label already says it cannot be resumed.
+          <span className="warn" aria-hidden="true">
+            <TriangleAlert className="i xs" />
+          </span>
+        )}
+      </div>
+    </Tooltip>
+  );
+}
+
+/**
+ * "3.8 GB downloaded · 183.0 KB/s": what a download without a known total
+ * reports instead of a percentage, which would read 0% while bytes arrive.
+ */
+export function downloadedBytesLabel(model: ModelInfo, withSpeed: boolean): string {
+  return formatDownloadedBytes(model.downloadedBytes, withSpeed ? model.downloadSpeed : undefined);
+}
+
+/**
+ * A model whose storage needs attention: its files are moving to another
+ * library volume (with progress), or their volume is offline or a move
+ * stopped part way (with the backend's reason). Which volume a model is on
+ * is not shown in the list; its details say so.
+ */
+function LocationStatus({ model, location }: { model: ModelInfo; location: ModelLocationView }) {
+  if (location.state === 'moving' && location.move) {
+    const percent = location.move.percent;
+    const label = `Moving to ${location.move.targetLabel}, ${percent}%`;
+    return (
+      <div className="prog">
+        <div
+          className="track"
+          role="progressbar"
+          aria-label={`${model.name} move`}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={percent}
+          aria-valuetext={label}
+        >
+          <div className="fill" style={{ width: `${percent}%` }} />
+        </div>
+        <span>{`${percent}%`}</span>
+      </div>
+    );
+  }
+  if (location.state === 'offline' || location.state === 'interrupted') {
+    const text = location.state === 'offline' ? 'Offline' : 'Move interrupted';
+    const headline = location.state === 'offline'
+      ? offlineHeadline(location.volumeLabel, location.offlineCategory)
+      : `Move interrupted: ${location.volumeLabel}`;
+    const detail = `${headline}. ${location.reason ?? `${location.volumeLabel} is not available.`}`;
+    return (
+      <Tooltip content={detail}>
+        <span className="warn" aria-label={detail}>
+          <TriangleAlert className="i sm" aria-hidden="true" />
+          <span className="txt" aria-hidden="true">{text}</span>
+        </span>
+      </Tooltip>
+    );
+  }
+  return null;
 }
 
 function RowStatus({
@@ -139,6 +279,7 @@ function RowStatus({
   isLoading,
   isServingUnavailable,
   engineInfo,
+  location,
 }: {
   model: ModelInfo;
   rowState: LocalModelRowState;
@@ -146,19 +287,45 @@ function RowStatus({
   isLoading: boolean;
   isServingUnavailable: boolean;
   engineInfo: (provider: string) => RowEngineInfo;
+  location: ModelLocationView | null;
 }) {
   if (model.provenance === 'activity') {
     return <span className="note">Download activity · {model.downloadStatus}</span>;
   }
+  if (rowState.isDownloading && !rowState.isQueued && !rowState.hasKnownTotal) {
+    const stopped = rowState.isPaused || model.downloadStatus === 'error';
+    const bytes = downloadedBytesLabel(model, !stopped);
+    const label = model.downloadStatus === 'error'
+      ? `Failed · ${bytes}`
+      : rowState.isPaused
+        ? `Paused · ${bytes}`
+        : `Downloading · ${bytes}`;
+    return (
+      <div className={`prog${stopped ? ' paused' : ''}`}>
+        <div
+          className="track"
+          role="progressbar"
+          aria-label={`${model.name} download`}
+          aria-valuetext={label}
+        />
+        <span>{bytes}</span>
+        <DownloadNoticeMark notices={model.downloadNotices} />
+      </div>
+    );
+  }
   if (rowState.isDownloading) {
     const percent = downloadPercent(rowState);
+    const stopped = rowState.isQueued || rowState.isPaused || model.downloadStatus === 'error';
+    // The backend's measured speed, only while bytes arrive; none before its
+    // first measurement, and none for a stopped download.
+    const speed = stopped ? '' : downloadSpeedText(model.downloadSpeed);
     const label = rowState.isQueued
       ? 'Queued'
       : model.downloadStatus === 'error'
         ? `Failed at ${percent}%`
         : rowState.isPaused
           ? `Paused at ${percent}%`
-          : `Downloading, ${percent}%`;
+          : `Downloading, ${percent}%${speed ? `, ${speed}` : ''}`;
     return (
       <div className={`prog${rowState.isPaused || model.downloadStatus === 'error' ? ' paused' : ''}`}>
         <div
@@ -172,7 +339,8 @@ function RowStatus({
         >
           <div className="fill" style={{ width: `${percent}%` }} />
         </div>
-        <span>{rowState.isQueued ? 'Queued' : `${percent}%`}</span>
+        <span>{rowState.isQueued ? 'Queued' : `${percent}%${speed ? ` · ${speed}` : ''}`}</span>
+        <DownloadNoticeMark notices={model.downloadNotices} />
       </div>
     );
   }
@@ -187,14 +355,10 @@ function RowStatus({
     );
   }
   if (rowState.isPartialDownload) {
-    return (
-      <Tooltip content={rowState.partialError ?? 'Some expected files are missing.'}>
-        <span className="warn">
-          <TriangleAlert className="i sm" aria-hidden="true" />
-          <span className="txt">Partial download{partialPercent(model)}</span>
-        </span>
-      </Tooltip>
-    );
+    return <PartialDownloadStatus model={model} rowState={rowState} />;
+  }
+  if (location && location.state !== 'online') {
+    return <LocationStatus model={model} location={location} />;
   }
   if (servedStatus) {
     const engine = engineInfo(servedStatus.provider);
@@ -209,7 +373,7 @@ function RowStatus({
         <span className="badge" style={hueStyle(servedStatus.provider)}>
           <span className="sr">{text}</span>
           <span className="e">
-            <img src={engine.iconSrc} alt="" />
+            {engine.iconSrc && <EngineIcon src={engine.iconSrc} />}
             <span className="pip" />
           </span>
           <span className="where">{placementIcon(servedStatus)}</span>
@@ -260,7 +424,9 @@ export function LocalModelRow({
   starredModels,
   engineInfo,
   stopControl,
+  location = null,
   onCancelDownload,
+  onCheckRecoveryAgain,
   onDeleteModel,
   onConvertModel,
   onOpenMetadata,
@@ -332,10 +498,10 @@ export function LocalModelRow({
       <KindIcon category={model.category} />
       <span className="name">
         <span className="n1" title={model.name}>{model.name}</span>
-        <span className="n2">{subtitle || ' '}</span>
+        <span className="n2" title={subtitle || undefined}>{subtitle || ' '}</span>
       </span>
-      <span className="cell fmt">{format}</span>
-      <span className="cell quant">{model.quant ?? ''}</span>
+      <span className="cell fmt" title={format || undefined}>{format}</span>
+      <span className="cell quant" title={model.quant || undefined}>{model.quant ?? ''}</span>
       <span className="cell size">{model.size && model.provenance !== 'activity' ? formatGb(model.size) : ''}</span>
       <Modalities inputs={model.inputModalities ?? []} outputs={model.outputModalities ?? []} />
       <span className="status">
@@ -346,6 +512,7 @@ export function LocalModelRow({
           isLoading={isLoading}
           isServingUnavailable={isServingUnavailable}
           engineInfo={engineInfo}
+          location={location}
         />
       </span>
       {isReadOnly ? (
@@ -412,21 +579,37 @@ export function LocalModelRow({
                 </Act>
               )}
               {onDeleteModel && !isLoaded && (
+                // When the backend offers removal as the way out of a partial
+                // download it cannot resume, the action stays in view.
                 <HoldToDeleteButton
-                  className="act reveal hold"
+                  className={rowState.canRemovePartial ? 'act hold' : 'act reveal hold'}
                   onDelete={() => onDeleteModel(model.id)}
                   disabled={deletionState?.status === 'deleting'}
-                  tooltip="Hold to delete"
+                  tooltip={rowState.canRemovePartial ? 'Hold to remove this partial download' : 'Hold to delete'}
                 />
               )}
-              {(rowState.hasRetainedProgressRing || rowState.canRecoverPartial) && (
+              {rowState.canRetryRecovery && onCheckRecoveryAgain && (
+                // The backend names something the user can fix; this checks
+                // the download again once they have.
+                <Act
+                  label="Check again"
+                  onClick={() => {
+                    // Listing the models reports its own failures; a failed
+                    // check leaves the row as it was.
+                    Promise.resolve(onCheckRecoveryAgain(model.id)).catch(() => undefined);
+                  }}
+                >
+                  <RefreshCw className="i sm" aria-hidden="true" />
+                </Act>
+              )}
+              {(rowState.hasRetainedProgressRing || rowState.canRecoverPartial) && !rowState.recoveryUnavailable && (
                 <Act
                   label={
                     !rowState.canRecoverPartial || !onRecoverPartialDownload
                       ? (rowState.partialError ?? 'Partial download')
                       : rowState.isRecoveringPartial
                         ? 'Resuming partial download...'
-                        : `Resume partial download (${downloadPercent(rowState)}%)`
+                        : resumePartialLabel(rowState.partialProgress)
                   }
                   go
                   onClick={() => onRecoverPartialDownload?.(model)}
@@ -474,6 +657,12 @@ export function LocalModelRow({
       )}
       {!isReadOnly && rowState.partialError && !rowState.isDownloading && (
         <div className="row-extra note">{rowState.partialError}</div>
+      )}
+      {!isReadOnly && rowState.isDownloading && (model.downloadNotices?.length ?? 0) > 0 && (
+        // Non-fatal events of the download, such as a file fetched whole.
+        <ul className="row-extra note" aria-label={`${model.name} download notices`}>
+          {model.downloadNotices?.map((notice) => <li key={notice}>{notice}</li>)}
+        </ul>
       )}
       {!isReadOnly && deletionState?.status === 'error' && (
         <div role="alert" className="row-extra error">

@@ -10,7 +10,9 @@
 //! Eviction never removes an artifact a reader holds a lease on (a streamed
 //! `GET /v1/artifacts/{id}`, or the artifact a publish just produced), and
 //! never touches `.staging/`, which holds no artifacts.
-use serde::{Deserialize, Serialize};
+pub use crate::contract::generated_artifacts::{
+    Eviction, EvictionReason, LimitSource, RetentionView,
+};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -57,14 +59,6 @@ impl RetentionSettings {
             max_age_seconds: read(MAX_AGE_SETTING),
         }
     }
-}
-
-/// Where an active limit came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LimitSource {
-    Setting,
-    Default,
 }
 
 /// One retention limit.
@@ -216,39 +210,6 @@ impl RetentionPolicy {
             max_age_unavailable_reason,
         }
     }
-}
-
-/// The limits as `GET /v1/artifacts` reports them. A limit that is not in
-/// force has a null value and source and says why.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct RetentionView {
-    pub max_bytes: Option<u64>,
-    pub max_bytes_source: Option<LimitSource>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_bytes_unavailable_reason: Option<String>,
-    pub max_age_seconds: Option<u64>,
-    pub max_age_source: Option<LimitSource>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_age_unavailable_reason: Option<String>,
-}
-
-/// Which limit removed an artifact.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EvictionReason {
-    Age,
-    Size,
-}
-
-/// One eviction, as logged and recorded.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Eviction {
-    pub id: String,
-    pub media_type: String,
-    pub bytes: u64,
-    pub created_unix: u64,
-    pub evicted_unix: u64,
-    pub reason: EvictionReason,
 }
 
 /// What one eviction pass did.

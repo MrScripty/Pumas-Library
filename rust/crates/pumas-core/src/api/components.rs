@@ -1,4 +1,4 @@
-//! Record or clear a model's component declaration (ADR 0011).
+//! Record or clear a model's component declaration (ADR 0012).
 //!
 //! Setting a declaration validates it and finds every file it names, so a
 //! record that cannot load is refused with its reason instead of failing at the
@@ -46,7 +46,8 @@ impl PumasApi {
         let root = library.library_root().to_path_buf();
         let own = model_id.to_owned();
         let checked = components.clone();
-        tokio::task::spawn_blocking(move || checked.resolve(&root, &own))
+        let payload_roots = library.online_volume_payload_roots();
+        tokio::task::spawn_blocking(move || checked.resolve(&root, &own, &payload_roots))
             .await
             .map_err(|error| PumasError::Other(format!("component check failed: {error}")))?
             .map_err(|message| PumasError::InvalidParams { message })?;
@@ -54,7 +55,7 @@ impl PumasApi {
         let record = components.clone();
         library
             .update_metadata(&model_dir, move |metadata| {
-                metadata.components = Some(record);
+                metadata.components = Some(Box::new(record));
             })
             .await?;
         library.index_model_dir(&model_dir).await?;
@@ -97,7 +98,7 @@ impl PumasApi {
         let model_dir = library.library_root().join(model_id);
         Ok(library
             .load_metadata(&model_dir)?
-            .and_then(|metadata| metadata.components))
+            .and_then(|metadata| metadata.components.map(|components| *components)))
     }
 }
 
@@ -116,7 +117,7 @@ mod tests {
         let metadata = ModelMetadata {
             model_id: Some(model_id.into()),
             family: Some("acme".into()),
-            model_type: Some("diffusion".into()),
+            model_type: Some("llm".into()),
             cleaned_name: Some(model_id.rsplit('/').next().unwrap().into()),
             official_name: Some("Model".into()),
             ..Default::default()
@@ -125,20 +126,20 @@ mod tests {
         library.index_model_dir(&model_dir).await.unwrap();
     }
 
-    fn declaration(vae_model: &str, vae_file: &str) -> ModelComponents {
+    fn declaration(projector_model: &str, projector_file: &str) -> ModelComponents {
         ModelComponents {
-            runtime: "sd-cpp".into(),
-            recipe: Some("flux3-klein".into()),
+            runtime: "strata".into(),
+            recipe: None,
             slots: vec![
                 ComponentSlot {
-                    slot: "diffusion_model".into(),
+                    slot: "shard1".into(),
                     model_id: None,
-                    file: "klein.gguf".into(),
+                    file: "base.gguf".into(),
                 },
                 ComponentSlot {
-                    slot: "vae".into(),
-                    model_id: Some(vae_model.into()),
-                    file: vae_file.into(),
+                    slot: "mmproj".into(),
+                    model_id: Some(projector_model.into()),
+                    file: projector_file.into(),
                 },
             ],
         }
@@ -148,34 +149,38 @@ mod tests {
     async fn a_slot_names_a_library_model_not_any_directory() {
         let root = tempfile::tempdir().unwrap();
         let api = recovery_api_fixture(root.path(), None).await;
-        seed(&api, "diffusion/acme/klein", "klein.gguf").await;
-        seed(&api, "diffusion/acme/vae", "vae.safetensors").await;
+        seed(&api, "llm/acme/base", "base.gguf").await;
+        seed(&api, "llm/acme/projector", "mmproj.gguf").await;
         // The category directory holds the file, but is not a model.
         let refusal = api
             .set_model_components(
-                "diffusion/acme/klein",
-                declaration("diffusion", "acme/vae/vae.safetensors"),
+                "llm/acme/base",
+                declaration("llm", "acme/projector/mmproj.gguf"),
             )
             .await
             .unwrap_err();
         assert!(
             refusal
                 .to_string()
-                .contains("slot vae: diffusion is not a library model"),
+                .contains("slot mmproj: llm is not a library model"),
             "{refusal}"
         );
         let recorded = api
             .set_model_components(
-                "diffusion/acme/klein",
-                declaration("diffusion/acme/vae", "vae.safetensors"),
+                "llm/acme/base",
+                declaration("llm/acme/projector", "mmproj.gguf"),
             )
             .await
             .unwrap();
         assert_eq!(
-            api.get_model_components("diffusion/acme/klein")
-                .await
-                .unwrap(),
+            api.get_model_components("llm/acme/base").await.unwrap(),
             Some(recorded)
+        );
+        assert!(api.clear_model_components("llm/acme/base").await.unwrap());
+        assert!(!api.clear_model_components("llm/acme/base").await.unwrap());
+        assert_eq!(
+            api.get_model_components("llm/acme/base").await.unwrap(),
+            None
         );
     }
 }

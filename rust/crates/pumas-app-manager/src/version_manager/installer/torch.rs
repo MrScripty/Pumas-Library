@@ -7,7 +7,6 @@ use crate::torch_client::{
 };
 use fs2::FileExt;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -810,6 +809,8 @@ mod cross_process_recovery_tests {
             dependencies_size: None,
             unavailable_reason: None,
             install_availability: None,
+            target_commitish: None,
+            asset_release_tag: None,
         };
         let (progress_tx, _progress_rx) = mpsc::channel(4);
         installer
@@ -1281,7 +1282,7 @@ fn torch_wheel_selection(
 ) -> String {
     let version_choice = verified_constraints.map_or_else(
         || "current".to_owned(),
-        |constraints| format!("verified-{:x}", Sha256::digest(constraints.as_bytes())),
+        |constraints| format!("verified-{}", Sha256Digest::of(constraints.as_bytes())),
     );
     let extras = if extras.is_empty() {
         "general".to_owned()
@@ -1771,12 +1772,9 @@ pub(crate) fn validate_staged_files(target: &Path, manifest: &StagedFilesManifes
         // Content, not size: a same-size substitution must be refused too.
         let mut file = std::fs::File::open(entry.path())
             .map_err(|_| failed("Cannot read Torch staged package file"))?;
-        let mut digest = Sha256::new();
-        let size = std::io::copy(&mut file, &mut digest)
+        let (size, digest) = sha256::digest_reader(&mut file)
             .map_err(|_| failed("Cannot read Torch staged package file"))?;
-        if size != item.size
-            || !format!("{:x}", digest.finalize()).eq_ignore_ascii_case(&item.sha256)
-        {
+        if size != item.size || item.sha256.parse::<Sha256Digest>() != Ok(digest) {
             return Err(failed(format!(
                 "Torch staged file differs from its manifest: {name}"
             )));
@@ -2204,10 +2202,9 @@ impl VersionInstaller {
             })
             .await?;
         self.check_cancelled()?;
-        let interpreter_hash = format!(
-            "{:x}",
-            Sha256::digest(std::fs::read(&managed_python.executable).map_err(PumasError::from)?)
-        );
+        let interpreter_hash =
+            Sha256Digest::of(std::fs::read(&managed_python.executable).map_err(PumasError::from)?)
+                .to_string();
 
         // The runtime holds only the interpreter environment, its packages and
         // their records. The resolver and probe run from this Pumas's sidecar,
@@ -3426,7 +3423,7 @@ mod managed_python_provenance_tests {
         let manifest = StagedFilesManifest {
             files: vec![StagedFile {
                 path: "verified.pth".into(),
-                sha256: format!("{:x}", Sha256::digest(contents.as_bytes())),
+                sha256: Sha256Digest::of(contents.as_bytes()).to_string(),
                 size: contents.len() as u64,
             }],
         };
@@ -3659,7 +3656,7 @@ mod managed_python_provenance_tests {
         let manifest = StagedFilesManifest {
             files: vec![StagedFile {
                 path: "selected.py".into(),
-                sha256: format!("{:x}", Sha256::digest(bytes)),
+                sha256: Sha256Digest::of(bytes).to_string(),
                 size: bytes.len() as u64,
             }],
         };
@@ -3834,7 +3831,7 @@ mod managed_python_provenance_tests {
         let manifest = StagedFilesManifest {
             files: vec![StagedFile {
                 path: "member.py".into(),
-                sha256: format!("{:x}", Sha256::digest(contents)),
+                sha256: Sha256Digest::of(contents).to_string(),
                 size: contents.len() as u64,
             }],
         };

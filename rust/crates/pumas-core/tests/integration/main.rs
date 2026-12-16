@@ -35,3 +35,4 @@ mod s3_model_bridge;
 mod s3_model_workflow;
 mod s3_reader;
 mod s3_sharded_cohort;
+mod secret_isolation;

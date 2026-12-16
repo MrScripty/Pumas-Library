@@ -515,6 +515,45 @@ and removes the directories it empties. `set_model_category(model_id,
 Some(category))` records a person's choice, which every later re-detection
 keeps; `None` clears it and re-detects; `unknown` is refused as a choice.
 
+### Library volumes
+
+`register_library_volume(path, label)` records a directory on another
+filesystem as a library volume, marks it with `.pumas-volume/volume.json`, and
+finds it again by its filesystem UUID. `move_model_to_volume(model_id,
+volume_id)` moves a model's weight files there (`"primary"` moves them to the
+primary volume) in the background: copy, read back and hash, switch each file
+with one rename under the library lock, then remove the old copy. Each moved
+file is a symbolic link to `<volume>/.pumas-volume/payloads/<payload id>/…`;
+payload walkers count such a *placed payload* as present even while its volume
+is offline, and reconciliation, duplicate cleanup and broken-link cleanup never
+remove it. `list_library_volumes` reports volumes, placements, moves and
+`issues` (cleanup waiting for a volume, unreadable journals, placed bytes
+nothing links to). A move stopped part way is finished or undone by recovery
+at startup or when its volume returns. A placed payload is removed only
+when no link in the library points into it. A volume belongs to one library;
+`register_library_volume(path, label, take_over)` adopts a volume of a library
+that cannot be checked only with `take_over`, and never one its owner still
+uses. See [ADR 0013](../../../docs/adr/0013-library-volumes.md).
+
+### Secrets
+
+`secret_store` is the one place Pumas persists a secret: the OS keychain,
+under `pumas-library.<kind>` (Hugging Face token, GitHub API token, S3 source
+credentials). Values are `Secret`s, which format as `<redacted>` and zero on
+drop. Without a keychain a save is refused with the reason and the
+alternatives; nothing falls back to a file. The plain-text
+`~/.config/pumas/hf_token` of earlier versions is moved into the keychain at
+startup. Test builds (`cfg(test)` or the `isolated-secrets` feature, which
+`test-support` implies and this crate's integration tests enable) default to
+an in-memory store that reports no keychain;
+`PumasApiBuilder::with_secret_store` supplies another. Examples run with
+`cargo run --example` are built with dev-dependencies, so they are test
+builds too: they read no saved token, `HF_TOKEN` or Hugging Face CLI login. Feature unification does the same to binaries built by
+`cargo test` or with `--all-features` (for example `target/debug/pumas-rpc`
+after `cargo test --workspace`): such a backend logs that it is a test build
+and refuses to save secrets. Build the backend on its own to run it. See
+[ADR 0016](../../../docs/adr/0016-one-secret-store.md).
+
 ### Files, index and downloads
 
 Import, resumable download, finalization, repair, migration, and deletion must

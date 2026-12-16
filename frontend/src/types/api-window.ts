@@ -1,16 +1,13 @@
+import type { OperationStatusOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
 
 // ============================================================================
 // Utility Types
 // ============================================================================
 
-export interface OpenPathResponse extends BaseResponse {
-  // Empty body on success
-}
+export type OpenPathResponse = OperationStatusOutcome;
 
-export interface OpenActiveInstallResponse extends BaseResponse {
-  // Empty body on success
-}
+export type OpenActiveInstallResponse = OperationStatusOutcome;
 
 export interface OpenUrlResponse extends BaseResponse {
   // Empty body on success

@@ -11,7 +11,7 @@
 pub mod activity;
 mod circuit_breaker;
 mod client;
-mod github;
+pub(crate) mod github;
 mod manager;
 mod retry;
 mod web_source;

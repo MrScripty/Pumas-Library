@@ -12,7 +12,9 @@ fn run(registry: &Path, arguments: &[&str]) -> Output {
     let temporary = tempfile::tempdir().unwrap();
     let out = temporary.path().join("stdout");
     let err = temporary.path().join("stderr");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_pumas-rpc"))
+    let mut command = Command::new(crate::rpc_binary());
+    crate::isolate_secrets_std(&mut command, temporary.path());
+    let mut child = command
         .args(arguments)
         .env("PUMAS_REGISTRY_DB_PATH", registry)
         .env("ORT_SKIP_DOWNLOAD", "1")

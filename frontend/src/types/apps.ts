@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
-import type { CatalogRecoveryIdentity } from '@pumas/desktop-contract';
+import type { CatalogRecoveryIdentity, CatalogRecoveryUnavailable } from '@pumas/desktop-contract';
 
 export type AppStatus = 'idle' | 'running' | 'installing' | 'error';
 export type AppIconState = 'running' | 'offline' | 'uninstalled' | 'error' | 'starting' | 'stopping';
@@ -25,6 +25,8 @@ export interface ModelInfo {
   /** Cached rows are display-only and cannot authorize model actions. */
   provenance?: 'catalog' | 'cached' | 'activity';
   recovery?: CatalogRecoveryIdentity;
+  /** Why a partial download cannot be resumed, and what can be done instead. */
+  recoveryUnavailable?: CatalogRecoveryUnavailable;
   id: string;
   name: string;
   /** What the model is used for; see utils/modelCategories. */
@@ -54,6 +56,12 @@ export interface ModelInfo {
   downloadSelectedArtifactId?: string | null;
   downloadArtifactId?: string | null;
   downloadTotalBytes?: number;
+  /** Bytes already transferred, known even when the total is not. */
+  downloadedBytes?: number;
+  /** Current transfer speed in bytes per second. */
+  downloadSpeed?: number;
+  /** Non-fatal events the download reported, such as a file fetched whole. */
+  downloadNotices?: string[];
   wasDequantized?: boolean;
   convertedFrom?: string;
   repoId?: string;

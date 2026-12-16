@@ -11,7 +11,9 @@ use std::io;
 use std::sync::{Arc, OnceLock};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
-const ACTIVE_GENERATIONS: usize = 64;
+/// Generations the gateway runs at once across all runtimes; the gateway's
+/// HTTP admission (`gateway_admission`) is sized from it.
+pub(crate) const ACTIVE_GENERATIONS: usize = 64;
 
 #[cfg(test)]
 tokio::task_local! {

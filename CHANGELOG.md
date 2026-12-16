@@ -9,23 +9,144 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A saved GitHub API token (ADR 0016). **GitHub token** next to **Hugging Face
+  sign-in** saves a token in the OS keychain to raise GitHub's rate limit for
+  version listings; the additive RPC methods are `set_github_token`,
+  `clear_github_token` and `get_github_token_status` (`token_source`
+  `env_var`, `env_var_unusable`, `pumas_keychain` or none; `saved_token`;
+  `token_store`). `PUMAS_GITHUB_TOKEN` still wins when set, even when its
+  value is unusable (requests are then anonymous). The token is sent only to the
+  GitHub API. Without a keychain, saving is refused with the reason.
+
+- Parallel requests: Pumas now sets how many requests a runtime serves at once
+  for a model, its slots, and reports them, so agent clients such as OpenCode
+  can send several requests at once
+  ([Parallel requests](docs/runtimes/parallel-requests.md)).
+  - **Requests at once** appears in the run panel for a dedicated llama.cpp
+    run. It appears on presets for the llama.cpp router, managed Ollama
+    (`OLLAMA_NUM_PARALLEL`) and Basalt (`--parallel`, 1 to 8).
+  - The text, default and context per request come from the backend.
+  - A context length set for a dedicated llama.cpp run is now each request's
+    own: `--ctx-size context × N --no-kv-unified`. Before, llama.cpp's 4
+    automatic slots shared it, and concurrent requests that outgrew it all
+    failed.
+  - The default is up to 4 slots (llama.cpp's own automatic choice), as many
+    as fit beside the model in free memory. The memory estimate counts their
+    KV cache, except for sliding-window models, whose full-context figure is
+    only an upper bound.
+  - A count, the run's or its preset's, that does not fit is refused before
+    launch with the memory it needs and how many fit. So are counts above
+    llama.cpp's 256 slots.
+  - Ollama and Basalt keep their own default of 1 (for Ollama, unless Pumas
+    was started with `OLLAMA_NUM_PARALLEL`). The router keeps 4 shared slots.
+  - `get_serving_status` reports each served model's `request_capacity`: the
+    slots, the busy count, the context per request and the source. These are
+    read from llama.cpp's and Basalt's `/slots` where they answer.
+  - Additive API fields: `ModelServingConfig.parallel_requests`,
+    `RuntimeSchedulerSettings.parallel_requests`, an optional draft on
+    `get_model_run_options` with a `parallel_requests` plan and
+    `context_bytes` per placement, and `preset_parallel_requests` on provider
+    descriptors.
+
+- Library volumes: the library can keep model files on more than one drive
+  (ADR 0013). Register a folder on another filesystem under **Library
+  maintenance → Library volumes**, then use **Move to …** in a model's details
+  to move its weight files to that volume or back to the main volume, which
+  holds the library's records. The model list stays one library: a row is
+  marked only when its volume is offline or a move runs or stopped part way.
+  The model keeps its ID, records, links and runtime routes: each moved file is
+  replaced by a symbolic link to its verified copy, so apps and runtimes reach
+  the model through the paths they already use. Moves copy, re-read and hash
+  the copy, switch each file with one rename under the library lock, then
+  remove the old copy; a move stopped part way is finished or undone at the
+  next start. A volume is found by its filesystem identity, and while it is
+  unplugged or unmounted its models stay listed as **Offline** ("Offline:
+  <volume> isn't connected") with the reason. They are never deleted or
+  forgotten, and they come back when the volume returns. Moves refuse, with
+  the reason, too little free space, files with other hard links, unfinished
+  downloads and offline volumes. A model whose files are on an offline volume
+  can still be deleted; its copy there is removed when the volume is connected
+  again. Files on an additional volume are removed only when no model links to
+  them, and leftovers are listed under Library volumes with their path and
+  size. If the volume registry is lost, adding the folder again restores the
+  volume under its own ID. A copied library sees the original's volume offline
+  and cannot take it over while the original still uses it; when the original
+  cannot be checked, adding the folder is refused with the reason and can be
+  confirmed as a take-over.
+  Additive RPC methods: `list_library_volumes`, `register_library_volume`,
+  `unregister_library_volume`, `move_model_to_volume` and
+  `cancel_model_move`; a volume's `kind` is `primary` or `additional`.
+
+- llama.cpp expert offload for mixture-of-experts models. When a GGUF whose
+  own header declares experts (`<arch>.expert_count`) does not fit in the free
+  GPU memory, a GPU or hybrid llama.cpp launch now keeps every layer on the GPU
+  and moves only the routed expert weights of the first N layers to system
+  memory (`--n-cpu-moe N`), which generates much faster than moving whole
+  layers. N is chosen at each launch from the model's tensor table, the KV
+  cache and compute buffers, and the memory free at that moment on the one GPU
+  llama.cpp will see (the profile's device, or the only visible GPU); with
+  several visible GPUs and no split, llama.cpp places the experts itself. The
+  choice is in the launch log. A GPU placement that cannot fit even with every
+  expert in system memory is refused with the memory it needs and the free
+  memory of the GPU measured; a hybrid placement then leaves whole-layer
+  placement to llama.cpp. A profile's device id now also sets
+  `CUDA_DEVICE_ORDER=PCI_BUS_ID`, so CUDA numbers GPUs as nvidia-smi does. The
+  device margin, minimum fitted context and physical batch are the values in
+  the launch arguments, else the profile's (new optional `fit_target_mib`,
+  `fit_min_context` and `ubatch_size`, in the profile editor too; a zero
+  batch or context counts as unset), else the installed llama.cpp build's
+  own defaults from its `--help`, and are passed to llama.cpp explicitly
+  (`--fit-target`, `--fit-ctx`, `--ubatch-size`) so both size the placement
+  with the same values; a build without them keeps its own placement. The new
+  optional `cpu_moe_layers` on a runtime profile's device settings (and on a
+  serve request's config, and in the profile editor) fixes N instead. A
+  profile that sets its own number of GPU layers keeps layer offload. A GGUF
+  header with an out-of-range block index, block count or alignment is
+  refused, and its attention sizes cannot overflow the estimate.
+- Importing a truncated copy of a published file completes it instead of
+  downloading the whole file again. Planned against the repository it is
+  claimed from (`plan_model_import` with `repo_id`), the file is listed
+  `truncated` with the bytes reused from disk and the bytes to fetch
+  (`reused_bytes`, `fetch_bytes`, and "N GB on disk reused, M GB to fetch"
+  in the plan's reasons). Consent covers only the rest. The import resumes
+  the download after the local bytes (a copy of them; the original is never
+  touched), and the published SHA-256 checks the assembled file. If the local
+  bytes were not the file's start, they are discarded and the file is
+  fetched whole, with the reason as a notice on the download.
+- Download progress carries `notices`: non-fatal events, such as a file
+  whose bytes on disk were not its start being fetched whole. A notice is
+  never a failure (that is `error`), it is kept with the saved download
+  across pause, resume and restart, and the library row shows it.
+- Strata from its official releases (ADR 0012): the versions list shows
+  `Niko1221/Strata`'s releases, and an install reads the release's update
+  feed, downloads its headless Control package and every engine package that
+  fits this computer's GPU and driver (each checked against GitHub's
+  published SHA-256 and the feed's), and has Strata's own
+  `components install-file` check each engine's signature and files. Nothing
+  is compiled. One Strata server per model serves chat through the gateway,
+  streaming the experts that do not fit in VRAM or RAM from the model files;
+  Strata identifies the model from its files and prepares it at the first
+  serve, offline.
+- Multi-component models: a model records which file fills each of its
+  runtime's component slots (`set_model_components`, `get_model_components`,
+  `clear_model_components`), from its own package or from another library
+  model, so a shared component is stored once. A runtime plugin registers its
+  slot vocabulary; the record is checked when it is set and resolved again at
+  every launch, and a missing package or file is named.
 - stable-diffusion.cpp as a managed runtime (ADR 0011): install upstream's
   current builds (Linux CUDA from upstream's container image with NVIDIA's
   CUDA 12 wheels, Vulkan, ROCm and CPU zips; Windows CUDA 12 with its runtime, Vulkan, ROCm and CPU; macOS
   Metal), with a refusal naming the library and versions when the host's C or
   C++ runtime or NVIDIA driver is too old or a build would load a library it
-  does not ship, and serve one `sd-server` per model.
-- Multi-component models: a model records which file fills each of its
-  runtime's component slots (`set_model_components`, `get_model_components`,
-  `clear_model_components`), from its own package or from another library
-  model, so a shared VAE or text encoder is stored once. Serving checks the
-  record against the runtime's own recipe and names any missing slot.
+  does not ship, and serve one `sd-server` per model. Its plugin registers
+  its recipe slots as component slots (`runtime: "sd-cpp"` with a `recipe`),
+  so a shared VAE or text encoder is stored once; serving checks the record
+  against the runtime's own recipe and names any missing slot.
 - `image_generation` accepts a `prompt` with one reference image for models
   whose runtime declares editing, and stable-diffusion.cpp video models
   generate text-to-video and image-to-video clips with sound when they declare
   an audio VAE; the descriptor then lists `audio` among the outputs. The
   desktop "Try it" panel offers image generation and editing.
-
 - Speech output: the new `speech_generation` capability turns text into
   audio (`pcm_s16le` or `pcm_f32le`, with its sample rate in the result).
   llama.cpp models that declare speech output, such as LFM3-Audio and
@@ -136,6 +257,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `/v1/served-models` and `/v1/capabilities` report the license the library
   records for each model. It serves on Linux and Windows (upstream's
   Windows zips); on macOS it is refused with the reason.
+- llama.cpp runs as a managed runtime on Windows (x64) and macOS (Apple
+  silicon), in both dedicated and router mode, as it does on Linux. Pumas
+  installs upstream's current release:
+  - on Windows, the CPU, Vulkan, ROCm, CUDA 12, CUDA 13 or SYCL zip;
+  - on macOS, the arm64 build, listed as `+metal` because it runs on Metal.
+
+  Pumas starts, restarts and stops the server, and serves through it. On
+  macOS, a watcher in the server's process group ends the group if Pumas
+  crashes, so no `llama-server` is left running. Windows uses its
+  kill-on-close Job for this. Model and projector paths, and the paths in the
+  router's preset, reach the server in plain form, never as `\\?\` paths.
+  Ollama and Basalt are still not launched there; their refusals now say why.
 - Choosing a CUDA build of Torch on a computer whose NVIDIA driver is missing
   or too old is refused before anything downloads, with the reason (the CUDA
   version the build needs and what the driver supports) and NVIDIA's driver
@@ -207,6 +340,88 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Basalt's install steps that run a child process (its server Python setup)
+  no longer have fixed 60 s / 600 s deadlines: their length depends on the
+  host and the network, and cancel and shutdown still stop them.
+- One secret store for all of Pumas (ADR 0016): the Hugging Face token, a
+  saved GitHub token and S3 source credentials are kept only in the OS
+  keychain (`pumas-library.<kind>`), never in a plain-text file. The Hugging
+  Face token is resolved from the Pumas keychain entry, then `HF_TOKEN`, then
+  the Hugging Face CLI login (now found where `huggingface_hub` keeps it,
+  honouring `HF_TOKEN_PATH`, `HF_HOME` and `XDG_CACHE_HOME`); `token_source` gains `pumas_keychain` for a
+  token Pumas saved, and `pumas_config` now means only the plain-text file of
+  an earlier Pumas that could not be moved into the keychain yet.
+  `get_hf_auth_status` gains the additive fields `token_store` (whether a
+  token can be saved here, with the reason when not), `legacy_token_file`
+  and `pumas_token_saved` (whether signing out removes a token Pumas keeps,
+  even one Hugging Face rejects).
+  Without a keychain, `set_hf_token` is refused with the reason and the
+  alternatives (`HF_TOKEN`, `hf auth login`) instead of writing a file. S3
+  saved sources keep their keychain entries unchanged. On macOS and Windows a
+  keychain error (for example a cancelled prompt), and on Linux an operation
+  the reachable Secret Service fails or refuses, is now refused as "the OS
+  keychain could not complete the request" instead of "no OS keychain is
+  available", and a platform without keychain support is refused as having
+  no OS keychain.
+- The OpenAI-compatible `/v1/*` routes bound their in-flight requests apart
+  from the desktop's. Up to 123 gateway requests run at once (the 256 open
+  connections less the desktop's own request, retention and event-stream
+  bounds); a streamed response counts until it ends. Beyond that a request gets 503
+  `gateway_capacity` with `Retry-After` at once. Before, each `/v1` route
+  queued its 65th concurrent request without saying so.
+- A partial download in the model library now shows the same stopped
+  progress bar as a paused download, in place of the "Partial download, 42%"
+  warning: the percentage when the total is known, otherwise the bytes on
+  disk, otherwise a bar with no number. Hovering it shows the reason, and a
+  partial that cannot be resumed is marked beside the bar. The model catalog
+  reports a partial artifact's bytes on disk additively as
+  `artifact.downloadedBytes`.
+- Saved inference settings now apply on every runtime Pumas serves, not only
+  Basalt: llama.cpp and Ollama (GGUF text and vision-language models) and
+  Torch (diffusers text-to-image and video). A value the request sets always
+  wins; a blank saved value leaves the runtime's or model's own default. A
+  Thinking Level is offered when the model's GGUF chat template reads
+  `enable_thinking` or `reasoning_effort`, with the levels the template
+  takes. Min P, presence penalty and frequency penalty are new settings. The
+  editor shows the schema the backend returns, with the runtimes that receive
+  each setting and the reason a runtime does not; GPU layers and context
+  length are set only as run options. `get_inference_settings` adds
+  `applied_by_pumas` and, for applied settings, `blank_means` and `runtimes`
+  (additive). `update_inference_settings` on a model whose settings Pumas
+  applies refuses, with the setting and reason, duplicates and values outside
+  a setting's range or choices; it accepts settings as
+  `get_inference_settings` returns them. Keys the model's runtimes do not
+  take (such as an old `gpu_layers`) are stored for other apps, as before
+  (Basalt previously refused them), removed by submitting them with a null
+  value,
+  listed by `get_inference_settings` as received by no runtime, and not
+  applied. A save replaces only the settings it submits. Values import wrote before this release are read as
+  blank, and a stored value a setting cannot take is shown blank and kept
+  until a value is saved for that setting. Other
+  stored values, such as a top P of 0.95, now reach the runtime. The Torch
+  sidecar advertises `image_sampling`; video slots report `sampling_options`.
+  See [Saved inference settings](docs/runtimes/inference-settings.md).
+- The Library header is one row. The filter chips became one **Filter**
+  popover (All, Running, Downloading and each model kind, with counts); the
+  filter in effect shows as a small chip that clears it. **Import** is one
+  menu with **From files…** and **From S3…**. The header's **Find models**
+  button is gone, since the rail already has it. **Library maintenance** moved
+  from the bottom of the list to its own page, opened from the wrench on the
+  Library header. Ollama, llama.cpp and ONNX Runtime show their own marks in
+  the rail, drawn in the theme's text colour.
+
+- Linking a model into an app no longer silently copies the whole file when
+  neither a symbolic link nor a hard link works across filesystems: the link
+  is refused with the reason. A model whose files are on another library
+  volume is only linked by symbolic link.
+
+- A runtime install or repair started while another of the same runtime runs
+  is now refused at once, with a reason naming what runs (or that it is
+  stopping after a cancel request), instead of waiting behind it. This holds
+  for every client of `install_version` and `repair_version`. The desktop
+  lists runtime installs in progress with the downloads (the new additive
+  `list_runtime_installs` RPC), so an install stays visible after navigating
+  away or reloading.
 - Torch image generation is generic: any Diffusers image package loads from
   what it declares (its `model_index.json` pipeline and component classes,
   each component's `quantization_config`, its weight variant and its pipeline
@@ -259,6 +474,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `reidentify_imported_models` re-identifies existing imported records in
   place, from their recorded digests and original file names. It is a dry
   run unless asked otherwise and applies only byte-confirmed sources.
+- The desktop contract (`@pumas/desktop-contract`: the generated wire types,
+  decoders and validators the frontend and Electron share) is generated during
+  each build from the `pumas-rpc` export and `electron/contracts/`, and ships
+  inside the desktop bundles as before. The repository no longer carries the
+  generated files. `pnpm install` generates them, and every frontend and
+  Electron build, lint, typecheck and test script regenerates them when their
+  inputs have changed, so UI builds now need the Rust toolchain. CI generates
+  the contract once and the packaging jobs on Linux, Windows and macOS reuse
+  those files. `check:desktop-contract` now checks that generation is
+  deterministic and free of host paths instead of comparing a committed copy.
+- Updated `sha2` to 0.11. SHA-256 values in library metadata, install
+  records, cache and workspace names and API fields keep their exact
+  lowercase hex text, so existing data reads the same.
 
 ### Removed
 
@@ -275,11 +503,255 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The model gateway no longer drops a loaded model for a moment every 30
+  seconds. A managed llama.cpp router sends nothing on its model event stream
+  while no model changes state, and Pumas took that silence for a lost router:
+  `/v1/models` and requests for the router's models were refused with 503
+  until it reconnected, so agents such as OpenCode failed mid-task. Pumas now
+  asks a quiet router whether it still answers and drops it only when it has
+  not answered for about 30 seconds, when it refuses or answers with an
+  unusable model list, or when its process or listener is gone. While a
+  runtime is busy generating, an unanswered status probe (Basalt `/health`,
+  llama.cpp model properties, Torch slots, trellis.cpp `/health`) keeps that
+  runtime session's last answer instead of removing the model's capabilities.
+  Refusals while a router reconnects now carry `Retry-After`.
+- Download speed shows again while a model downloads. A Library row with a
+  known total reads "42% · 18.3 MB/s" (its progress bar says the same to
+  assistive technology); paused, failed and queued rows keep their wording
+  with no speed. The title bar names a single download as its Library row
+  does, with its percentage and speed ("Downloading FLUX.3 · 42% · 18.3
+  MB/s"), and counts several with their summed speed. The figures sit beside
+  the title bar's status, outside its live region, so a screen reader is not
+  interrupted every second. The speed is the backend's, measured over a
+  moving five-second window of bytes received now: a resumed, retried or
+  restored download no longer reports its retained bytes as received (it read
+  hundreds of MB/s for a 20 MB/s source after a resume), files already on
+  disk do not count, and a download reports none while it verifies a file it
+  received, waits to retry, is pausing or has completed. Before the first
+  second of bytes, and again for a second after such a pause, no speed is
+  shown.
+- Resuming a paused download no longer fails with "A download or another
+  operation is using this model library" while a library scan, companion file
+  backfill or metadata change is running. Pausing a download starts a library
+  scan, so a Resume clicked soon after a pause usually met one. Resume now
+  waits for that work to finish (up to 20 seconds in all), and a library scan
+  or companion file backfill gives way to it between changes (a backfill
+  that then cannot place a model's files while the resumed download runs
+  reports that model as busy, for a later run). The download continues from
+  the bytes it already has, under the same acquisition. When the library is
+  still busy after that wait, the refusal names the work using the library
+  ("Could not resume FLUX.3: a library scan is still using the model
+  library. Try again when it finishes.") or says that another Pumas process
+  holds it. A resume sent while the pause is still settling now waits for
+  the pause. When there is nothing to resume, the answer says why ("still
+  pausing", "already downloading", "already finished", "was cancelled")
+  instead of "Download not found", and carries a `reason_code`. A
+  Library-row resume refused by a busy library says the library is busy.
+  Errors from backend calls in the desktop app now show only the backend's
+  reason, without Electron's "Error invoking remote method 'api:call':
+  Error:" prefix. For Rust consumers: `PumasError` gains the
+  `LibraryRootHeld` variant (RPC code -32011, as `DownloadRootBusy`), and a
+  refused Library-row resume (`resume_partial_download`) no longer reports a
+  `download_id` or `status`, as the RPC contract already required.
+- A partial download pinned to an upstream commit can be resumed from the
+  Library after its tracked download is gone (for example, after it was
+  cancelled). Before, such a row was stuck on "Resume is unavailable until
+  current recovery information is available." with nothing to do. Resume
+  restarts the download in the model's folder from its recorded repository,
+  commit and files, as it already did for downloads from `main`; it never
+  switches to a newer upstream version. A resumed download keeps the artifact
+  identity (such as its quantization) that its folder recorded, for `main`
+  downloads too, instead of being renamed to a file group, and keeps the
+  recorded model card, release date, download URL, task tag and Hugging Face
+  evidence and license of the same repository and version.
+- A partial download that cannot be resumed says why, with a reason code and a
+  message from the library: no recorded repository or files, an unknown source
+  version, files its source no longer publishes at that version, files moved
+  to another library drive, another download tracked for or using the same
+  folder, a repository or version the source does not find, an unconfirmed or
+  unreadable library folder, a missing, linked or moved model folder, linked
+  files, or a folder Pumas cannot read. When the folder is a plain folder in
+  the library and the download cannot be resumed as it is, the row keeps its
+  remove action in view (files moved to another library drive included, since
+  an unfinished download cannot be moved back); otherwise it says what to fix
+  and offers **Check again**, which reassesses the download. `get_models`
+  reports this additively as `artifact.recoveryUnavailable` (`reasonCode`,
+  `message`, `actions`: `remove` or `retry`) on partial rows that have no
+  `artifact.recovery`, and a refused `resume_partial_download` now returns the
+  same message as its `error`, with the same reason as `recovery_unavailable`.
+  The Library then lists the models again, and a reason found only when
+  resuming stays on the row (in place of its Resume) until its ticket changes
+  or the user checks again. `reason_code: recovery_context_stale` now means
+  only that the ticket itself is out of date; refusals it used to cover (files
+  no longer published, another tracked download, a busy folder) answer
+  `recovery_unavailable` with their reason. Recovery tickets issued before
+  this release read as stale once; the next library refresh issues current
+  ones.
+- The run panel's context length reads correctly for long-context models and
+  can be typed. Token counts use M for mebi-token multiples, so a model trained
+  on 1,048,576 tokens shows "1M" instead of "1024K". The step's heading and
+  the slider's spoken value give the exact count, such as
+  "1M tokens (1,048,576)" or "100,000 tokens"; the engine page shows a served
+  context as "1M" or "100,000", and a scale label is never an approximation
+  (a 1,000,000-token model's top stop reads "1,000,000"). A
+  token field beside the slider takes an exact count, moves the slider to the
+  nearest stop and runs with the typed count; it replaces the "Exact context"
+  field under More settings. A value that is not a whole positive count is
+  refused with the reason, and a count past the model's trained context gets a
+  warning saying so rather than a clamp. The slider still ends at the model's
+  own trained context and labels a readable subset of its stops. Editing the
+  context right after a preset was chosen could be lost when the panel
+  initialised its settings; that no longer happens.
+- A native runtime installed before volume identities were reboot-stable
+  (an older llama.cpp build, for example) no longer reappears as an
+  installation at every startup. Its custody record names the versions
+  folder by a device number, which a reboot can give to another drive, so
+  startup recovery found the folder "changed" and kept reporting a staging
+  cleanup that could never run. Whenever a recorded root no longer matches
+  (for this reason or because the root really moved) and nothing is staged
+  under the current root, recovery now settles: the version reads as
+  installed, and the reason is logged once per startup instead of being
+  published as installation progress. Staging that is present is still kept
+  for reconciliation and reported. When the version's own install-attempt
+  record binds a root that no longer matches, removing or reinstalling it is
+  still refused, now with a reason that says so.
+- The installation progress file (`launcher-data/cache/installation-state.json`)
+  is replaced whole through a temporary file and a rename, and every
+  tracker that shares it writes in the order its snapshots were taken, so an
+  older snapshot never replaces a newer one. Its writes used to run detached
+  and could overlap, so a shorter record could land over a longer one and
+  leave a torn file. A torn or unreadable file, and temporary files left
+  behind by a process that stopped mid-write (untouched for a minute), are
+  removed at startup with a warning. A failed write is logged and never fails
+  the install step that changed the progress. Download progress that is still
+  in flight reaches the file at most once a second.
+- The model library's columns line up across rows and groups at every window
+  width: every row shares one column template, a row's modalities cell no
+  longer shifts the cells after it when that column is hidden, and cells that
+  truncate show their full text on hover.
+
+- The version manager lists every stable llama.cpp release. llama.cpp now
+  publishes stable `vX.Y.Z` releases beside its daily `bNNNNN` builds; a
+  stable release carries no binaries of its own, only the name of the build
+  it was made from. Pumas read one page of releases, which the daily builds
+  fill, so it listed at most one or two stable versions. It now finds the
+  stable releases from the repository's `v*` tags and pairs each with the
+  build of the commit its tag points at; a stable release that cannot be
+  fetched or paired is listed with the reason. What each tag led to is kept
+  between refreshes, so after the first a refresh costs two GitHub API calls
+  and a few rechecks, which come due spread over a day or two. A rate-limit
+  refusal stops the lookups and keeps what was found; with nothing cached,
+  what was found is listed with the reason instead of nothing. Release
+  listings now record a schema version per repository, so a llama.cpp
+  listing written before this change is refreshed at once and installs as
+  before while it is served. The lookups stop short of the GitHub API
+  requests the other runtimes' listings need before the limit resets (a
+  recheck they cannot make lists what was found before), and a
+  build pointer that cannot be paired is remembered with its reason until
+  its recheck. After an install or removal the version manager reads its
+  listing again from the cache, so the new-version indicator follows the
+  installed versions. Which releases the version manager offers
+  (the newest patch of each minor version, and pre-releases only when asked
+  for), which is the latest stable release, and whether it is newer than the
+  installed versions are now decided by the backend and reported in each
+  listed release's new `offer` (`offered`, `prerelease` or `superseded`),
+  `latestStable` and `newerThanInstalled` fields; the install dialog gains a
+  "Show pre-releases" option, so a daily build can still be installed.
+  Installed versions are always listed.
+- Closing the library on Windows could hang another thread forever. When the
+  model-library watcher stopped, it closed its directory handle before the
+  last change notification was handled. That notification then re-armed a
+  directory watch on the closed handle number, which Windows may already have
+  given to another thread's open directory. The re-armed watch blocked that
+  directory until something changed in it, so listing or closing it on the
+  other thread never returned. The watcher's file-notification library is
+  now notify 9. It waits for the pending notification before closing the
+  handle. This was the S3 acquisition test hang on Windows (#274).
+- llama.cpp CUDA builds bring their own CUDA libraries. Upstream's archives
+  link the CUDA runtime and cuBLAS but ship neither, so a Linux CUDA build
+  loaded whatever CUDA toolkit the host had installed, and on a host without
+  one its CUDA backend silently failed to load and llama.cpp ran on the CPU.
+  On Linux, installing a CUDA build now also installs the newest CUDA runtime
+  and cuBLAS wheels NVIDIA publishes for the build's CUDA major version (at
+  least the toolkit the build was compiled with, read from its asset name),
+  and the NVIDIA wheels they require, into `cuda/lib` of the version with a
+  record of what was installed. Every CUDA toolkit library (`libcu*`,
+  `libnv*`, `libnccl*`, apart from the driver's own) that a file of the build
+  or of those libraries links is checked to be there, and an install that
+  would miss one is refused with its name; a damaged library is refused by
+  name too. The server's library path starts with its own directory and those
+  libraries, then the path Pumas inherited, which some hosts need to reach the
+  driver. On Windows, the CUDA build installs with the
+  `cudart-llama-bin-win-cuda-*` archive upstream publishes beside it, whose
+  DLLs go next to the server, and the import tables of every DLL and
+  executable there are checked the same way, so no CUDA DLL resolves from the
+  host's `PATH`.
+- A Linux llama.cpp CUDA build installed by an earlier Pumas can be repaired
+  in place. The engine's versions show each version that needs a repair, why,
+  and a Repair button with its download size; it downloads NVIDIA's CUDA
+  runtime and cuBLAS into the version with the same verification, record and
+  check as a fresh install, and shows its progress. Until it is repaired,
+  launching it is refused with a reason that names the repair; Pumas never
+  downloads at launch. The JSON-RPC methods `get_version_repair` and
+  `repair_version` (additive) do the same for other clients.
+- llama.cpp's versioned releases (`v1.1.1`) are listed and install. Upstream
+  publishes them without binaries, made from the same commit as one build
+  release (`b12977`). Pumas used to drop them from the version list because
+  they had no archive. Each is now listed in every build its commit's build
+  release publishes (`v1.1.1+cuda-12`), and installs that release's archives.
+  When that build release is older than the listed pages, it is fetched by the
+  tag the versioned release's `nightly-tag.txt` names. A versioned release
+  whose build release cannot be found is listed with the reason it cannot
+  install, and so is one made from a branch or with no build for this
+  platform. The version manager offers the newest patch of each build
+  (`+cuda-12`, `+cpu`) separately, compares versions without the build part,
+  and never lets a release that cannot install hide an older one that can or
+  become the "new version". Build releases are listed as before.
+- The launcher update notice now appears when a newer release exists. The
+  desktop checked a `success` field the update-check reply never had, so the
+  notice never showed.
+- The desktop decodes every backend reply it uses, and the request it sends,
+  with the declaration exported from the Rust type, and refuses a reply that
+  does not match with a reason instead of passing it on. Bridge methods the
+  desktop no longer calls were removed from the renderer; the backend RPC
+  methods remain.
+- A managed runtime that exits or crashes by itself now shows as stopped after
+  an error straight away. Its session pushes the terminal state (and its
+  start) as a runtime-profile `status_changed` event, so the desktop updates
+  from the backend instead of only noticing when status is next read.
 - Releasing a library's store lease (on Linux and macOS) frees it at once. A
   child process started at the same moment by another thread kept the lock
   until its exec, so the next owner, or the confirmation step of
   `--release-stale-instance`, could be refused as if a Pumas process still
   held the library.
+- Desktop startup with a slow or hung backend now ends on "Library could not
+  start" with the reason ("The library backend did not finish starting within
+  30 seconds") instead of the reasonless "Desktop bridge unavailable" screen,
+  or a guess that another app was using the library. The window's
+  presentation watchdog now waits out the backend's readiness deadline, and
+  that deadline also bounds the startup health check.
+- The desktop window sometimes stayed hidden at startup until its watchdog
+  fired and then showed "Desktop bridge unavailable" (or, rarely, quit with a
+  startup error): a repaint request during the first-frame check could
+  produce no frame. While it waits, the check now repeats the request with a
+  copy of the page's current surface.
+- Quitting while the backend is still starting, or after it never became
+  ready, no longer sends a shutdown request to `127.0.0.1:80`; the desktop
+  closes the backend's stdin, its own shutdown signal. On Windows the quit
+  used to wait 30 seconds and then force-kill the backend.
+- A model download shows how far it has come. Its total was unknown
+  whenever one selected file was stored as a plain Git file (a README,
+  license, config or index beside the weights), so explicit-filename and
+  GGUF quant downloads read 0% while gigabytes arrived. The total now counts
+  the size the pinned repository publishes for every selected file, and it
+  is known before the transfer starts. A download admitted without a total
+  (by an earlier release) gets it when it resumes or restarts. How each
+  file is verified is unchanged.
+- Without a known total, the download reports no percentage
+  (`progress: null`) instead of 0%. The library row and the header show the
+  bytes downloaded and the speed instead ("3.83 GB downloaded ·
+  183.0 KB/s"), and the search row's ring waits instead of sitting empty,
+  with the bytes and speed on its button.
 - Version lists from GitHub (Torch, llama.cpp, Ollama, trellis.cpp, Basalt,
   the ONNX Runtime fallback, and the launcher's update check) no longer fail
   on a slow connection. A request used to be abandoned after 15 seconds
@@ -317,6 +789,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   downloads and S3 finalization pick the primary file the same way: a safe
   format (safetensors, GGUF, ONNX, Basalt) before a pickle-based one, then
   the largest.
+- A copied import that names its Hugging Face repository (`import_model`
+  or `import_models_batch` with `repo_id`, over the API or IPC) is
+  classified and recorded as a download of that repository: Pumas reads the
+  repository's task tag and evidence (once per repository in a batch) and
+  classifies the files with them, so placement, category, `pipeline_tag`,
+  task and modalities agree with the download. `ilintar/trellis2-gguf` was
+  recorded as an `llm` with an unknown task; it is now an image-to-3D
+  `diffusion` model. The repository's card, license, date and URL are
+  recorded too, a copied diffusers folder included. An in-place import that
+  names its repository without its declarations takes them from the Hub the
+  same way, over the API and IPC. A copied folder is classified by the same
+  rules as a staged download, after it has been vetted (links and anything
+  but regular files are refused before any of it is read). When the Hub
+  cannot be read, the import is classified from its files, stays marked for
+  the online lookup, and records the reason as the review reason
+  `source-declarations-unavailable: …` in the import's own write (copied
+  and in-place alike).
+- `refetch_model_metadata_from_hf` records the repository's task tag and
+  evidence and re-detects the model from its files with them, in one write,
+  so the task follows (it left `image-to-3d` models with an unknown task).
+  A refetch is not a confirmation: a person's chosen category is kept, and
+  when only weak evidence (a fallback or a lone task tag) gives another
+  category, the record keeps its category and asks for a person's choice
+  with a `needs-confirmation: …` review reason (`set_model_category`). Only
+  strong evidence changes the category; a person's choice or strong
+  evidence drops the request. Before, the listing's kind alone set it.
 - A full-repository download includes weights the repository commits as
   plain Git files instead of LFS (a small model's `model.safetensors`, for
   example). They were left out, so such a package was recorded with its
@@ -515,6 +1013,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- The plain-text Hugging Face token of earlier versions
+  (`~/.config/pumas/hf_token`) is moved into the OS keychain at startup, in
+  the background so that a keychain unlock prompt never holds up the backend:
+  stored, read back and verified, then the file is deleted. A run killed part
+  way finishes the move at the next start. When the keychain is unavailable
+  the file is kept, still used, and reported in the auth status and the
+  Hugging Face dialog with the reason; Pumas never writes it again.
 - `install_version` refuses a version tag that is not one directory name
   (`../x`, `..`, an absolute path, a `/` or `\` separator, or an empty tag)
   with a `tag` validation error before it looks up the release or writes
@@ -522,6 +1027,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   admits the install and in the installer that all runtimes share. Before,
   only removal, dependency and launch checked the tag at that level, and
   each installer relied on its own check.
+- `serde_json` is now at least 1.0.157, which fixes RUSTSEC-2026-0649
+  (deserializing `RawValue` from a map skipped JSON validation),
+  RUSTSEC-2026-0650 (parsing a `Value` from untrusted input could overflow
+  the stack) and RUSTSEC-2026-0659 (a `bool` map key could produce a
+  non-UTF-8 error message). Pumas parses untrusted JSON from model
+  repositories and runtimes, and uses `RawValue`.
 
 ## [0.8.2] - 2026-12-01
 

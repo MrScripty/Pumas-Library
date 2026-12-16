@@ -4,11 +4,11 @@ use super::parse_params;
 use super::serving_llama_cpp::{serve_llama_cpp_model, unserve_llama_cpp_model};
 use super::serving_ollama::{serve_ollama_model, unserve_ollama_model};
 use super::serving_onnx::{serve_onnx_model, unserve_onnx_model};
+use crate::contract::{ServeModelParams, UnserveModelParams, ValidateModelServingConfigParams};
 use crate::server::AppState;
 use pumas_library::models::{
     ModelServeError, ModelServeErrorCode, RuntimeProviderId, ServeModelRequest, ServeModelResponse,
-    ServingEndpointMode, ServingStatusResponse, ServingStatusSnapshot, UnserveModelRequest,
-    UnserveModelResponse,
+    ServingEndpointMode, ServingStatusResponse, ServingStatusSnapshot, UnserveModelResponse,
 };
 use pumas_library::{
     ProviderGatewayAliasPolicy, ProviderServingAdapterKind, ProviderUnloadBehavior,
@@ -17,27 +17,24 @@ use serde::Deserialize;
 use serde_json::Value;
 
 #[derive(Debug, Deserialize)]
-struct ValidateModelServingConfigParams {
-    request: ServeModelRequest,
-}
-
-#[derive(Debug, Deserialize)]
-struct ServeModelParams {
-    request: ServeModelRequest,
-}
-
-#[derive(Debug, Deserialize)]
-struct UnserveModelParams {
-    request: UnserveModelRequest,
-}
-
-#[derive(Debug, Deserialize)]
 struct ListServingStatusUpdatesSinceParams {
     cursor: Option<String>,
 }
 
 pub async fn get_serving_status(state: &AppState, _params: &Value) -> pumas_library::Result<Value> {
-    let response = decorate_serving_status_response(state, state.api.get_serving_status().await?);
+    let mut response =
+        decorate_serving_status_response(state, state.api.get_serving_status().await?);
+    // Read on request only: update events and the gateway's own snapshot
+    // reads skip the runtimes' `/slots`. Capacity is extra detail: a status
+    // read never fails on it.
+    response.request_capacity = state
+        .api
+        .served_request_capacity(&response.snapshot.served_models)
+        .await
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "Served request capacity is unreadable");
+            Vec::new()
+        });
     Ok(serde_json::to_value(response)?)
 }
 
@@ -123,11 +120,14 @@ pub(super) async fn serve_validated(
             super::serving_trellis::serve_trellis_model(state, request, operation).await
         }
         Some(ProviderServingAdapterKind::SdCppRuntime) => {
-            // Boxed: its future would otherwise grow every serve's stack frame.
-            Box::pin(super::serving_sd_cpp::serve_sd_cpp_model(
-                state, request, operation,
-            ))
-            .await
+            // Boxed where it is made: its future would otherwise grow every
+            // serve's stack frame.
+            super::serving_sd_cpp::boxed_serve_sd_cpp_model(state, request, operation).await
+        }
+        Some(ProviderServingAdapterKind::StrataRuntime) => {
+            // Boxed where it is made: its future would otherwise grow every
+            // serve's stack frame.
+            super::serving_strata::boxed_serve_strata_model(state, request, operation).await
         }
         None => {
             let error = serving_error(

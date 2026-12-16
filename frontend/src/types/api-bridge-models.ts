@@ -1,26 +1,21 @@
 import type { DownloadLocationReport, DownloadResolutionRequest } from '@pumas/desktop-contract';
+import type { RefetchModelMetadataOutcome } from '@pumas/desktop-contract';
+import type { LibraryVolumesOutcome, ModelMoveRequestOutcome, RegisterLibraryVolumeOutcome, UnregisterLibraryVolumeOutcome } from '@pumas/desktop-contract';
 import type { S3TransferRetryParams, S3TransferRetryState, S3PersistedImportsWire, S3DiscoveryParams, S3AuthenticatedDiscoveryParams, S3DiscoveryOutcome } from '@pumas/desktop-contract';
 import type { S3BundleImportParams, S3AuthenticatedBundleImportParams, S3BundleImportObservation, S3ImportParams, S3AuthenticatedImportParams, S3ImportOutcome, S3ImportCancelOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
 import type { S3SourceConfig, S3SourceImportParams, S3SourceSecret, S3SourcesOutcome } from './api-s3-sources';
 import type { CompanionBackfillReport, ModelDocumentsResponse } from './api-companion-files';
 import type {
-  CheckFilesWritableResponse,
   DetectShardedSetsResponse,
   EmbeddedMetadataResponse,
-  ExternalDiffusersImportSpec,
-  FileLinkCountResponse,
   FileTypeValidationResponse,
   FTSSearchResponse,
-  GetLibraryStatusResponse,
   HFMetadataLookupResponse,
   ImportBatchResponse,
   ImportPathClassification,
   LibraryModelMetadataResponse,
-  ModelExecutionDescriptor,
-  ModelImportResult,
   ModelImportSpec,
-  NetworkStatusResponse,
   PlanModelImportResponse,
   SourceLookupStatusResponse,
   SourceImportRequest,
@@ -28,12 +23,12 @@ import type {
 } from './api-import';
 import type {
   GetHFDownloadDetailsResponse,
+  GitHubTokenStatusResponse,
   HfAuthStatusResponse,
   InferenceParamSchema,
   InferenceSettingsResponse,
   ListModelDownloadsResponse,
   ModelDownloadResponse,
-  ModelDownloadStatusResponse,
   ModelsResponse,
   RelatedModelsResponse,
   ResumePartialDownloadResponse,
@@ -44,10 +39,6 @@ import type {
   SetModelCategoryResponse,
 } from './api-models';
 import type {
-  ModelLibraryUpdateFeed,
-  ModelPackageFactsSummaryResult,
-  ModelPackageFactsSummarySnapshot,
-  PumasModelRef,
   ResolvedModelPackageFacts,
 } from './api-package-facts';
 
@@ -100,18 +91,6 @@ export interface DesktopBridgeModelAPI {
     quant?: string | null,
     filenames?: string[] | null
   ): Promise<ModelDownloadResponse>;
-  download_model_from_hf(
-    repoId: string,
-    family: string,
-    officialName: string,
-    modelType?: string | null,
-    pipelineTag?: string | null,
-    releaseDate?: string | null,
-    downloadUrl?: string | null,
-    quant?: string | null,
-    filenames?: string[] | null
-  ): Promise<ModelDownloadResponse>;
-  get_model_download_status(downloadId: string): Promise<ModelDownloadStatusResponse>;
   cancel_model_download(downloadId: string): Promise<BaseResponse>;
   pause_model_download(downloadId: string): Promise<BaseResponse>;
   resume_model_download(downloadId: string): Promise<BaseResponse>;
@@ -122,6 +101,11 @@ export interface DesktopBridgeModelAPI {
   set_hf_token(token: string): Promise<BaseResponse>;
   clear_hf_token(): Promise<BaseResponse>;
   get_hf_auth_status(): Promise<HfAuthStatusResponse>;
+
+  // GitHub API token (raises the release-listing rate limit)
+  set_github_token(token: string): Promise<BaseResponse>;
+  clear_github_token(): Promise<BaseResponse>;
+  get_github_token_status(): Promise<GitHubTokenStatusResponse>;
 
   // Inference Settings
   /**
@@ -156,56 +140,44 @@ export interface DesktopBridgeModelAPI {
     category: string | null
   ): Promise<SetModelCategoryResponse>;
 
+  /** The library's volumes, models whose files are on other volumes, and moves (ADR 0013). */
+  list_library_volumes(): Promise<LibraryVolumesOutcome>;
+
+  /** Register a directory on another filesystem as a library volume. */
+  register_library_volume(
+    path: string,
+    label?: string | null,
+    takeOver?: boolean
+  ): Promise<RegisterLibraryVolumeOutcome>;
+
+  /** Remove a volume registration; refused while a model uses it. */
+  unregister_library_volume(volumeId: string): Promise<UnregisterLibraryVolumeOutcome>;
+
+  /** Start moving a model's weights to a volume (`primary` for the primary volume). */
+  move_model_to_volume(modelId: string, volumeId: string): Promise<ModelMoveRequestOutcome>;
+
+  /** Cancel a running move before it switches. */
+  cancel_model_move(modelId: string): Promise<ModelMoveRequestOutcome>;
+
   /**
    * Get metadata for a library model (both stored and embedded)
    */
   get_library_model_metadata(modelId: string): Promise<LibraryModelMetadataResponse>;
 
-  /**
-   * Resolve a runtime execution descriptor for a model.
-   */
-  resolve_model_execution_descriptor(modelId: string): Promise<ModelExecutionDescriptor>;
 
   /**
    * Resolve package facts for a model on demand.
    */
   resolve_model_package_facts(modelId: string): Promise<ResolvedModelPackageFacts>;
 
-  /**
-   * List model-library updates after an optional producer cursor.
-   */
-  list_model_library_updates_since(
-    cursor?: string | null,
-    limit?: number
-  ): Promise<ModelLibraryUpdateFeed>;
 
-  /**
-   * Resolve a compact package-facts summary for a single model.
-   */
-  resolve_model_package_facts_summary(modelId: string): Promise<ModelPackageFactsSummaryResult>;
 
-  /**
-   * Return a bounded startup snapshot of cached package-facts summaries.
-   */
-  model_package_facts_summary_snapshot(
-    limit?: number,
-    offset?: number
-  ): Promise<ModelPackageFactsSummarySnapshot>;
 
-  /**
-   * Resolve a canonical model id or legacy local path into a Pumas model ref.
-   */
-  resolve_pumas_model_ref(input: string): Promise<PumasModelRef>;
 
   /**
    * Refetch model metadata from HuggingFace
    */
-  refetch_model_metadata_from_hf(modelId: string): Promise<{
-    success: boolean;
-    model_id: string;
-    metadata: Record<string, unknown> | null;
-    error?: string;
-  }>;
+  refetch_model_metadata_from_hf(modelId: string): Promise<RefetchModelMetadataOutcome>;
 
   /**
    * Read the model card, license documents and code stored with a model.
@@ -240,12 +212,6 @@ export interface DesktopBridgeModelAPI {
    */
   import_batch(importSpecs: ModelImportSpec[]): Promise<ImportBatchResponse>;
 
-  /**
-   * Register an external diffusers directory without copying its contents.
-   */
-  import_external_diffusers_directory(
-    spec: ExternalDiffusersImportSpec
-  ): Promise<ModelImportResult>;
 
   /**
    * Classify proposed import paths before any persistence side effects occur.
@@ -281,10 +247,6 @@ export interface DesktopBridgeModelAPI {
     claims?: Record<string, string>
   ): Promise<unknown>;
 
-  /**
-   * Get network status including circuit breaker state
-   */
-  get_network_status(): Promise<NetworkStatusResponse>;
 
   // ========================================
   // Model Import (Phase 2)
@@ -319,18 +281,6 @@ export interface DesktopBridgeModelAPI {
    */
   get_embedded_metadata(filePath: string): Promise<EmbeddedMetadataResponse>;
 
-  /**
-   * Get current library status including indexing state
-   */
-  get_library_status(): Promise<GetLibraryStatusResponse>;
 
-  /**
-   * Get number of hard links for a file (NTFS detection)
-   */
-  get_file_link_count(filePath: string): Promise<FileLinkCountResponse>;
 
-  /**
-   * Check if files can be safely deleted
-   */
-  check_files_writable(filePaths: string[]): Promise<CheckFilesWritableResponse>;
 }

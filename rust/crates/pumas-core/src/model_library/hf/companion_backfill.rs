@@ -19,6 +19,7 @@ use crate::acquisition::{
 use crate::model_library::artifact_identity::DownloadRevision;
 use crate::model_library::companion_files::{classify, git_blob_oid, CompanionKind};
 use crate::models::{CompanionBackfillReason, CompanionRevisionBinding};
+use crate::sha256::{self, Sha256Digest};
 use crate::{PumasError, Result};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -909,10 +910,9 @@ fn verify_file(file: &std::path::Path, planned: &PlannedCompanion) -> Result<()>
             }
         }
         CompanionDigest::LfsSha256(expected) => {
-            let mut hasher = Sha256::new();
             let mut opened = opened;
-            std::io::copy(&mut opened, &mut hasher)?;
-            if !hex::encode(hasher.finalize()).eq_ignore_ascii_case(expected) {
+            let (_, actual) = sha256::digest_reader(&mut opened)?;
+            if expected.parse::<Sha256Digest>() != Ok(actual) {
                 return Err(integrity_mismatch(&planned.path, "SHA-256"));
             }
         }

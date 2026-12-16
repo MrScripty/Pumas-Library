@@ -1,12 +1,12 @@
-//! Component declarations of multi-component models (ADR 0011).
+//! Component declarations of multi-component models (ADR 0011, ADR 0012).
 //!
-//! A model whose runtime loads several files (a diffusion transformer, a text
-//! encoder, a VAE, an audio VAE) declares which file fills each of its
-//! runtime's component slots. A slot's file lives in the model's own package or
-//! in another library model's package, so a shared component (a VAE several
-//! models use) is stored once. The slot names are the runtime's own vocabulary
-//! (stable-diffusion.cpp's recipe slots); Pumas holds no per-model rule about
-//! which files a model needs.
+//! A model whose runtime loads several files (the weights, a separate table,
+//! a vision projector, or a diffusion model's text encoder and VAE) declares which
+//! file fills each of its runtime's component slots. A slot's file lives in the
+//! model's own package or in another library model's package, so a shared
+//! component is stored once. The slot names are the runtime's own vocabulary,
+//! which its plugin registers in [`RUNTIME_SLOTS`]; Pumas holds no per-model
+//! rule about which files a model needs.
 //!
 //! The record is validated when it is set and resolved again at every launch:
 //! the library may have moved or removed a package since. Every file must stay
@@ -17,22 +17,19 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// The runtime whose component slots a declaration uses.
-pub const SD_CPP_RUNTIME: &str = "sd-cpp";
-
-/// The bound on one text field of a declaration (a path or a model id).
-const MAX_TEXT_BYTES: usize = 1024;
-
-/// Which file fills each component slot of a model's runtime.
+/// Which file fills each component slot of a model's runtime. Stored in the
+/// model's metadata, so a record with fields a later version adds still
+/// loads (this version drops them when it rewrites the record); a request
+/// that sets one is read strictly ([`ModelComponents::from_request`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelComponents {
-    /// The runtime whose slot vocabulary the declaration uses (`sd-cpp`).
+    /// The runtime whose slot vocabulary the declaration uses (`sd-cpp`,
+    /// `strata`).
     pub runtime: String,
     /// The runtime's recipe the model follows, for runtimes that have recipes
-    /// (a stable-diffusion.cpp recipe id such as `flux3-klein` or
-    /// `ltx25-dev`). Whether it is required is the runtime's rule.
+    /// (a diffusion runtime's model family). Whether it is required, allowed
+    /// or refused is the runtime's rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recipe: Option<String>,
     /// One entry per filled slot.
@@ -41,10 +38,9 @@ pub struct ModelComponents {
 
 /// One filled component slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ComponentSlot {
-    /// The runtime's slot id (`diffusion_model`, `llm`, `vae`, `audio_vae`).
+    /// The runtime's slot id (`diffusion_model`, `vae`, `shard1`, `mmproj`).
     pub slot: String,
     /// The library model whose package holds the file; absent for the
     /// declaring model's own package.
@@ -63,12 +59,14 @@ pub struct ResolvedComponent {
 }
 
 fn check_text(field: &str, value: &str) -> Result<(), String> {
-    if value.trim().is_empty()
-        || value.len() > MAX_TEXT_BYTES
-        || value.chars().any(char::is_control)
-    {
+    // No length bound of Pumas's own on a path or a model id: the request's
+    // size is bounded where it is read, and the file system refuses a path
+    // too long for it, with the reason, when the declaration is resolved.
+    // (A recipe id is an identifier of the runtime's vocabulary, checked on
+    // its own.)
+    if value.trim().is_empty() || value.chars().any(char::is_control) {
         return Err(format!(
-            "{field} must be 1-{MAX_TEXT_BYTES} bytes without control characters"
+            "{field} must not be empty or contain control characters"
         ));
     }
     Ok(())
@@ -105,23 +103,12 @@ fn recipe_id(value: &str) -> Result<(), String> {
     }
 }
 
-/// What a slot's file is to the runtime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SlotRole {
-    /// Model weights the runtime loads as part of the model.
-    Weights,
-    /// An adapter applied to other weights; its package is not a model the
-    /// runtime serves alone.
-    Adapter,
-}
-
 /// One slot of a runtime's vocabulary.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlotSpec {
     pub id: &'static str,
     /// Every declaration for the runtime fills it.
     pub required: bool,
-    pub role: SlotRole,
     /// The runtime's command-line option that loads the slot's file, for
     /// runtimes launched with one option per component. Slots that share an
     /// option are alternative names for one component: a declaration fills at
@@ -160,72 +147,69 @@ impl RuntimeSlots {
     }
 }
 
-const fn sd_cpp(id: &'static str, option: &'static str) -> SlotSpec {
-    SlotSpec {
-        id,
-        required: false,
-        role: SlotRole::Weights,
-        option: Some(option),
-    }
-}
-
-/// stable-diffusion.cpp's recipe slots (its server's slot table) with the
-/// `sd-server` option that loads each; upstream's server documents the
-/// correspondence. Which slots are required depends on the recipe, which the
-/// running server checks when the model is served.
-const SD_CPP_SLOTS: &[SlotSpec] = &[
-    sd_cpp("model", "--model"),
-    sd_cpp("diffusion_model", "--diffusion-model"),
-    sd_cpp("high_noise_diffusion_model", "--high-noise-diffusion-model"),
-    sd_cpp("uncond_diffusion_model", "--uncond-diffusion-model"),
-    sd_cpp("clip_l", "--clip_l"),
-    sd_cpp("clip_g", "--clip_g"),
-    sd_cpp("t5xxl", "--t5xxl"),
-    sd_cpp("llm", "--llm"),
-    sd_cpp("llm_vision", "--llm_vision"),
-    sd_cpp("audio_encoder", "--audio-encoder"),
-    sd_cpp("embeddings_connectors", "--embeddings-connectors"),
-    sd_cpp("clip_vision", "--clip_vision"),
-    sd_cpp("vae", "--vae"),
-    sd_cpp("audio_vae", "--audio-vae"),
-    sd_cpp("tae", "--tae"),
-    sd_cpp("taesd", "--tae"),
-    sd_cpp("tokenizer", "--tokenizer"),
-    sd_cpp("control_net", "--control-net"),
-];
-
-/// stable-diffusion.cpp loads no model without a main model slot.
-fn sd_cpp_extra(components: &ModelComponents) -> Result<(), String> {
-    if components
-        .slots
-        .iter()
-        .any(|slot| matches!(slot.slot.as_str(), "diffusion_model" | "model"))
-    {
-        Ok(())
-    } else {
-        Err(
-            "a declaration fills the diffusion_model or model slot: stable-diffusion.cpp \
-             loads no model without one"
-                .to_string(),
-        )
-    }
-}
-
 /// The runtimes that load multi-component models, with their vocabularies.
-pub const RUNTIME_SLOTS: &[RuntimeSlots] = &[RuntimeSlots {
-    runtime: SD_CPP_RUNTIME,
-    label: "stable-diffusion.cpp",
-    recipe: RecipeRule::Required,
-    slots: SD_CPP_SLOTS,
-    extra: Some(sd_cpp_extra),
-}];
+pub const RUNTIME_SLOTS: &[RuntimeSlots] = &[
+    RuntimeSlots {
+        runtime: crate::sd_cpp_distribution::COMPONENTS_RUNTIME,
+        label: "stable-diffusion.cpp",
+        recipe: RecipeRule::Required,
+        slots: crate::sd_cpp_distribution::COMPONENT_SLOTS,
+        extra: Some(crate::sd_cpp_distribution::components_rule),
+    },
+    RuntimeSlots {
+        runtime: crate::strata_distribution::COMPONENTS_RUNTIME,
+        label: "Strata",
+        recipe: RecipeRule::Absent,
+        slots: crate::strata_distribution::COMPONENT_SLOTS,
+        extra: None,
+    },
+];
 
 /// The vocabulary of `runtime`, when a plugin registered one.
 pub fn runtime_slots(runtime: &str) -> Option<&'static RuntimeSlots> {
     RUNTIME_SLOTS.iter().find(|entry| entry.runtime == runtime)
 }
 
+/// The strict form of a declaration in a request: an unknown field is a
+/// mistake the caller hears about, not one silently dropped.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestedComponents {
+    runtime: String,
+    #[serde(default)]
+    recipe: Option<String>,
+    slots: Vec<RequestedSlot>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestedSlot {
+    slot: String,
+    #[serde(default)]
+    model_id: Option<String>,
+    file: String,
+}
+
 impl ModelComponents {
+    /// Read a declaration from a request, refusing fields it does not have.
+    pub fn from_request(value: serde_json::Value) -> Result<Self, String> {
+        let requested: RequestedComponents =
+            serde_json::from_value(value).map_err(|error| format!("components: {error}"))?;
+        Ok(Self {
+            runtime: requested.runtime,
+            recipe: requested.recipe,
+            slots: requested
+                .slots
+                .into_iter()
+                .map(|slot| ComponentSlot {
+                    slot: slot.slot,
+                    model_id: slot.model_id,
+                    file: slot.file,
+                })
+                .collect(),
+        })
+    }
+
     /// Check the record: a runtime with a registered vocabulary, its recipe
     /// rule, distinct slots that runtime loads (every required one filled),
     /// each naming a relative file, and the runtime's own further rules.
@@ -241,6 +225,11 @@ impl ModelComponents {
                     .join(", ")
             )
         })?;
+        self.validate_against(vocabulary)
+    }
+
+    /// Check the record against one runtime's vocabulary.
+    fn validate_against(&self, vocabulary: &RuntimeSlots) -> Result<(), String> {
         match (vocabulary.recipe, self.recipe.as_deref()) {
             (RecipeRule::Required, None) => {
                 return Err(format!(
@@ -303,11 +292,14 @@ impl ModelComponents {
 
     /// Find every slot's file under the library root. `own_model_id` is the
     /// declaring model. A file must be a regular file inside its package after
-    /// symlinks are resolved.
+    /// symlinks are resolved, or a payload the library placed on one of its
+    /// volumes that is online, whose payload folders are `payload_roots`
+    /// (`ModelLibrary::online_volume_payload_roots`).
     pub fn resolve(
         &self,
         library_root: &Path,
         own_model_id: &str,
+        payload_roots: &[PathBuf],
     ) -> Result<Vec<ResolvedComponent>, String> {
         self.validate()?;
         let root = library_root
@@ -330,21 +322,14 @@ impl ModelComponents {
                         slot.slot
                     ));
                 }
-                let file = package
-                    .join(relative_path("file", &slot.file)?)
-                    .canonicalize()
-                    .map_err(|_| {
-                        format!(
-                            "slot {}: {} is missing from library model {owner}",
-                            slot.slot, slot.file
-                        )
-                    })?;
-                if !file.starts_with(&package) {
-                    return Err(format!(
-                        "slot {}: {} resolves outside library model {owner}",
-                        slot.slot, slot.file
-                    ));
-                }
+                let file =
+                    package_file(&package, &relative_path("file", &slot.file)?, payload_roots)
+                        .map_err(|reason| {
+                            format!(
+                                "slot {}: {} {reason} library model {owner}",
+                                slot.slot, slot.file
+                            )
+                        })?;
                 let metadata = std::fs::metadata(&file)
                     .map_err(|error| format!("slot {}: {}: {error}", slot.slot, slot.file))?;
                 if !metadata.is_file() {
@@ -399,6 +384,67 @@ impl ModelComponents {
     }
 }
 
+/// The file at `relative` in the canonical `package`, resolved. A file the
+/// library placed on another volume is a link out of the package by design
+/// (the placed-payload convention of `volumes::placement`), and resolves to
+/// its payload when that payload is on a library volume that is online
+/// (`payload_roots`) and stays in its own payload folder; any other path
+/// that leaves the package is refused. The error completes
+/// "<file> ... library model <id>".
+fn package_file(
+    package: &Path,
+    relative: &Path,
+    payload_roots: &[PathBuf],
+) -> Result<PathBuf, String> {
+    let link = package.join(relative);
+    let folder = link
+        .parent()
+        .and_then(|parent| parent.canonicalize().ok())
+        .ok_or_else(|| "is missing from".to_string())?;
+    if !folder.starts_with(package) {
+        return Err("resolves outside".into());
+    }
+    if let Some(placed) = super::volumes::placement::placed_payload(&link) {
+        let away = || {
+            format!(
+                "is on library volume {}, which is not available, in",
+                placed.volume_root.display()
+            )
+        };
+        let on_volume = payload_roots.iter().any(|root| {
+            super::volumes::placement::same_path(
+                root,
+                &super::volumes::placement::payloads_root(&placed.volume_root),
+            )
+        });
+        if !on_volume {
+            return Err(away());
+        }
+        let payload = placed.payload_dir().canonicalize().map_err(|_| away())?;
+        let file = placed.path().canonicalize().map_err(|_| away())?;
+        if !file.starts_with(&payload) {
+            return Err("resolves outside its library volume payload, from".into());
+        }
+        return Ok(file);
+    }
+    let file = link
+        .canonicalize()
+        .map_err(|_| "is missing from".to_string())?;
+    if !file.starts_with(package) {
+        return Err("resolves outside".into());
+    }
+    Ok(file)
+}
+
+/// The component declaration recorded in a model's index metadata, when it
+/// has a readable one.
+pub fn declared_in(metadata: &serde_json::Value) -> Option<ModelComponents> {
+    metadata
+        .get("components")
+        .filter(|value| !value.is_null())
+        .and_then(|value| serde_json::from_value(value.clone()).ok())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -411,9 +457,278 @@ mod tests {
         }
     }
 
+    const BASE: &str = "llm/qwen/flash";
+    /// A vision projector another library model's package holds.
+    const PROJECTOR: &str = "llm/qwen/vision-projector";
+
+    fn declared() -> ModelComponents {
+        ModelComponents {
+            runtime: "strata".into(),
+            recipe: None,
+            slots: vec![
+                slot("shard1", None, "Q4/model-00001-of-00002.gguf"),
+                slot("mmproj", Some(PROJECTOR), "mmproj-F16.gguf"),
+            ],
+        }
+    }
+
+    fn library() -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        for (dir, file) in [
+            (BASE, "Q4/model-00001-of-00002.gguf"),
+            (PROJECTOR, "mmproj-F16.gguf"),
+        ] {
+            let path = root.path().join(dir).join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, b"weights").unwrap();
+        }
+        root
+    }
+
+    /// A vocabulary with two names for one component, as runtimes that load
+    /// one option under several slot names have.
+    const SHARED: &[SlotSpec] = &[
+        SlotSpec {
+            id: "main",
+            required: true,
+            option: Some("--model"),
+        },
+        SlotSpec {
+            id: "tae",
+            required: false,
+            option: Some("--tae"),
+        },
+        SlotSpec {
+            id: "taesd",
+            required: false,
+            option: Some("--tae"),
+        },
+    ];
+
+    #[test]
+    fn a_declaration_resolves_its_own_and_referenced_files() {
+        let root = library();
+        let resolved = declared().resolve(root.path(), BASE, &[]).unwrap();
+        let slots: Vec<_> = resolved.iter().map(|c| c.slot.as_str()).collect();
+        assert_eq!(slots, ["shard1", "mmproj"]);
+        assert!(resolved[1]
+            .path
+            .ends_with("llm/qwen/vision-projector/mmproj-F16.gguf"));
+        assert_eq!(resolved[0].bytes, 7);
+        assert_eq!(declared().referenced_models(), [PROJECTOR]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_placed_on_another_library_volume_resolves_to_its_payload() {
+        let root = library();
+        let volume = tempfile::tempdir().unwrap();
+        let payload = volume
+            .path()
+            .join(".pumas-volume/payloads/5f0e2b8c-3d5a-4c1e-9f7b-2a6d8e4c1b3a/Q4");
+        std::fs::create_dir_all(&payload).unwrap();
+        std::fs::write(payload.join("model-00001-of-00002.gguf"), b"placed").unwrap();
+        let link = root.path().join(BASE).join("Q4/model-00001-of-00002.gguf");
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(payload.join("model-00001-of-00002.gguf"), &link).unwrap();
+        let online = [crate::model_library::volumes::placement::payloads_root(
+            volume.path(),
+        )];
+        let resolved = declared().resolve(root.path(), BASE, &online).unwrap();
+        assert_eq!(resolved[0].bytes, 6);
+        assert!(resolved[0]
+            .path
+            .starts_with(volume.path().canonicalize().unwrap()));
+
+        // The same link into a folder that is no library volume is refused.
+        let refusal = declared().resolve(root.path(), BASE, &[]).unwrap_err();
+        assert!(refusal.contains("is on library volume"), "{refusal}");
+
+        // A payload whose file leads out of its own payload folder is refused.
+        let outside = volume.path().join("outside.gguf");
+        std::fs::write(&outside, b"x").unwrap();
+        std::fs::remove_file(payload.join("model-00001-of-00002.gguf")).unwrap();
+        std::os::unix::fs::symlink(&outside, payload.join("model-00001-of-00002.gguf")).unwrap();
+        let refusal = declared().resolve(root.path(), BASE, &online).unwrap_err();
+        assert!(
+            refusal.contains("outside its library volume payload"),
+            "{refusal}"
+        );
+
+        // The volume is away: the reason names it.
+        std::fs::remove_dir_all(volume.path().join(".pumas-volume")).unwrap();
+        let refusal = declared().resolve(root.path(), BASE, &online).unwrap_err();
+        assert!(refusal.contains("is on library volume"), "{refusal}");
+
+        // Any other link out of the package is refused.
+        let elsewhere = volume.path().join("elsewhere.gguf");
+        std::fs::write(&elsewhere, b"x").unwrap();
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+        let refusal = declared().resolve(root.path(), BASE, &[]).unwrap_err();
+        assert!(
+            refusal.contains("resolves outside library model"),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn every_registered_slot_option_is_a_long_option() {
+        for vocabulary in RUNTIME_SLOTS {
+            for slot in vocabulary.slots {
+                assert!(
+                    slot.option.is_none_or(|option| option.starts_with("--")),
+                    "{} {}",
+                    vocabulary.runtime,
+                    slot.id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn alternative_names_of_one_component_are_filled_once() {
+        let vocabulary = RuntimeSlots {
+            runtime: "test",
+            label: "Test",
+            recipe: RecipeRule::Absent,
+            slots: SHARED,
+            extra: None,
+        };
+        let mut both = ModelComponents {
+            runtime: "test".into(),
+            recipe: None,
+            slots: vec![slot("main", None, "m.gguf"), slot("tae", None, "t.gguf")],
+        };
+        assert!(both.validate_against(&vocabulary).is_ok());
+        both.slots.push(slot("taesd", None, "taesd.safetensors"));
+        let refusal = both.validate_against(&vocabulary).unwrap_err();
+        assert!(
+            refusal.contains("tae and taesd") && refusal.contains("--tae"),
+            "{refusal}"
+        );
+    }
+
+    #[test]
+    fn a_slot_its_runtime_loads_without_an_option_has_no_launch_argument() {
+        // Strata takes its files by role (`--gguf-file shard1=PATH`), not one
+        // option per slot.
+        let resolved = vec![ResolvedComponent {
+            slot: "shard1".into(),
+            path: "/m/a.gguf".into(),
+            bytes: 1,
+        }];
+        let refusal = declared().launch_args(&resolved).unwrap_err();
+        assert!(refusal.contains("no Strata launch option"), "{refusal}");
+    }
+
+    #[test]
+    fn malformed_records_are_refused_with_the_reason() {
+        let mut record = declared();
+        record.runtime = "torch".into();
+        assert!(record
+            .validate()
+            .unwrap_err()
+            .contains("runtimes with slots are sd-cpp, strata"));
+        let mut record = declared();
+        record.recipe = Some("flux3-klein".into());
+        assert!(record.validate().unwrap_err().contains("name no recipe"));
+        let mut record = declared();
+        record.slots.push(slot("shard1", None, "other.gguf"));
+        assert!(record.validate().unwrap_err().contains("more than once"));
+        let mut record = declared();
+        record.slots[1].slot = "loop_adapter".into();
+        assert!(record
+            .validate()
+            .unwrap_err()
+            .contains("not a Strata component slot"));
+        let mut record = declared();
+        record.slots.remove(0);
+        assert!(record.validate().unwrap_err().contains("shard1 slot"));
+        let mut record = declared();
+        record.slots.clear();
+        assert!(record.validate().unwrap_err().contains("at least one slot"));
+        for bad in ["../x.gguf", "/etc/passwd", "a/../../b", "dir\\file", ""] {
+            let mut record = declared();
+            record.slots[0].file = bad.into();
+            assert!(record.validate().is_err(), "{bad}");
+        }
+        let mut record = declared();
+        record.slots[1].model_id = Some("../outside".into());
+        assert!(record.validate().is_err());
+        let refusal = ModelComponents::from_request(serde_json::json!({
+            "runtime": "strata", "slots": [], "extra": 1
+        }))
+        .unwrap_err();
+        assert!(refusal.contains("extra"), "{refusal}");
+        assert!(ModelComponents::from_request(serde_json::json!({
+            "runtime": "strata", "slots": [{"slot": "shard1", "file": "m.gguf", "x": 1}]
+        }))
+        .is_err());
+        assert_eq!(
+            ModelComponents::from_request(serde_json::to_value(declared()).unwrap()),
+            Ok(declared())
+        );
+        // A stored record keeps loading when a later version adds a field.
+        let stored: ModelComponents = serde_json::from_value(serde_json::json!({
+            "runtime": "strata", "later": true,
+            "slots": [{"slot": "shard1", "file": "m.gguf", "later": 1}]
+        }))
+        .unwrap();
+        assert_eq!(stored.slots[0].file, "m.gguf");
+    }
+
+    #[test]
+    fn missing_packages_and_files_are_named() {
+        let root = library();
+        let mut record = declared();
+        record.slots[1].model_id = Some("llm/qwen/absent".into());
+        let error = record.resolve(root.path(), BASE, &[]).unwrap_err();
+        assert!(
+            error.contains("mmproj") && error.contains("not in the library"),
+            "{error}"
+        );
+        let mut record = declared();
+        record.slots[1].file = "missing.gguf".into();
+        let error = record.resolve(root.path(), BASE, &[]).unwrap_err();
+        assert!(
+            error.contains("missing from library model llm/qwen/vision-projector"),
+            "{error}"
+        );
+        let mut record = declared();
+        record.slots[0].file = "Q4".into();
+        let error = record.resolve(root.path(), BASE, &[]).unwrap_err();
+        assert!(error.contains("not a file"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlink_out_of_the_package_is_refused() {
+        let root = library();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret.gguf"), b"x").unwrap();
+        let base = root.path().join(BASE);
+        std::os::unix::fs::symlink(outside.path().join("secret.gguf"), base.join("escape.gguf"))
+            .unwrap();
+        // A sibling package is outside the declaring package too.
+        std::os::unix::fs::symlink(
+            root.path().join(PROJECTOR).join("mmproj-F16.gguf"),
+            base.join("sibling.gguf"),
+        )
+        .unwrap();
+        for file in ["escape.gguf", "sibling.gguf"] {
+            let mut record = declared();
+            record.slots[0].file = file.into();
+            let error = record.resolve(root.path(), BASE, &[]).unwrap_err();
+            assert!(error.contains("outside library model"), "{file}: {error}");
+        }
+    }
+
+    /// A stable-diffusion.cpp declaration: the diffusion model in its own
+    /// package, the text encoder and VAE in packages other models share.
     fn klein() -> ModelComponents {
         ModelComponents {
-            runtime: SD_CPP_RUNTIME.into(),
+            runtime: crate::sd_cpp_distribution::COMPONENTS_RUNTIME.into(),
             recipe: Some("flux3-klein".into()),
             slots: vec![
                 slot("diffusion_model", None, "flux-3-image-klein-Q8_0.gguf"),
@@ -431,7 +746,8 @@ mod tests {
         }
     }
 
-    fn library() -> tempfile::TempDir {
+    #[test]
+    fn an_sd_cpp_declaration_resolves_and_launches_by_slot_option() {
         let root = tempfile::tempdir().unwrap();
         for (dir, file) in [
             ("diffusion/flux3/klein", "flux-3-image-klein-Q8_0.gguf"),
@@ -443,96 +759,39 @@ mod tests {
         ] {
             let path = root.path().join(dir).join(file);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, b"weights").unwrap();
+            std::fs::write(path, b"weights").unwrap();
         }
-        root
-    }
-
-    #[test]
-    fn a_declaration_resolves_its_own_and_referenced_files() {
-        let root = library();
         let resolved = klein()
-            .resolve(root.path(), "diffusion/flux3/klein")
+            .resolve(root.path(), "diffusion/flux3/klein", &[])
             .unwrap();
         let slots: Vec<_> = resolved.iter().map(|c| c.slot.as_str()).collect();
         assert_eq!(slots, ["diffusion_model", "llm", "vae"]);
-        assert!(resolved[2]
-            .path
-            .ends_with("diffusion/flux2/vae/split_files/vae/flux2-vae.safetensors"));
-        assert_eq!(resolved[0].bytes, 7);
         assert_eq!(
             klein().referenced_models(),
             ["diffusion/flux2/vae", "vlm/qwen3vl/qwen3-vl-4b"]
         );
-    }
+        let args = klein().launch_args(&resolved).unwrap();
+        assert_eq!(args[0], "--diffusion-model");
+        assert_eq!(args[2], "--llm");
+        assert_eq!(args[4], "--vae");
+        assert!(args[5].ends_with("split_files/vae/flux2-vae.safetensors"));
 
-    #[test]
-    fn every_sd_cpp_slot_has_its_runtime_option() {
-        for slot in SD_CPP_SLOTS {
-            assert!(
-                slot.option.is_some_and(|option| option.starts_with("--")),
-                "{}",
-                slot.id
-            );
-        }
-    }
-
-    #[test]
-    fn alternative_names_of_one_component_are_filled_once() {
+        // tae and taesd are two names for one sd-server option.
         let mut both = klein();
         both.slots.push(slot("tae", None, "tae.safetensors"));
         assert!(both.validate().is_ok());
         both.slots.push(slot("taesd", None, "taesd.safetensors"));
-        let refusal = both.validate().unwrap_err();
-        assert!(
-            refusal.contains("tae and taesd") && refusal.contains("--tae"),
-            "{refusal}"
-        );
+        assert!(both.validate().unwrap_err().contains("tae and taesd"));
     }
 
     #[test]
-    fn launch_arguments_follow_the_slot_options() {
-        let components = klein();
-        let resolved = vec![
-            ResolvedComponent {
-                slot: "diffusion_model".into(),
-                path: "/m/a.gguf".into(),
-                bytes: 1,
-            },
-            ResolvedComponent {
-                slot: "taesd".into(),
-                path: "/m/t.safetensors".into(),
-                bytes: 1,
-            },
-        ];
-        assert_eq!(
-            components.launch_args(&resolved).unwrap(),
-            [
-                "--diffusion-model",
-                "/m/a.gguf",
-                "--tae",
-                "/m/t.safetensors"
-            ]
-        );
-    }
-
-    #[test]
-    fn malformed_records_are_refused_with_the_reason() {
-        let mut record = klein();
-        record.runtime = "torch".into();
-        assert!(record
-            .validate()
-            .unwrap_err()
-            .contains("runtimes with slots are sd-cpp"));
+    fn malformed_sd_cpp_records_are_refused_with_the_reason() {
         let mut record = klein();
         record.recipe = None;
         assert!(record.validate().unwrap_err().contains("names the recipe"));
         let mut record = klein();
         record.recipe = Some("flux 3".into());
         assert!(record.validate().unwrap_err().contains("recipe"));
-        let mut record = klein();
-        record.slots.push(slot("vae", None, "other.safetensors"));
-        assert!(record.validate().unwrap_err().contains("more than once"));
         let mut record = klein();
         record.slots[1].slot = "ip_adapter".into();
         assert!(record
@@ -542,74 +801,15 @@ mod tests {
         let mut record = klein();
         record.slots.remove(0);
         assert!(record.validate().unwrap_err().contains("diffusion_model"));
-        for bad in ["../x.gguf", "/etc/passwd", "a/../../b", "dir\\file", ""] {
-            let mut record = klein();
-            record.slots[0].file = bad.into();
-            assert!(record.validate().is_err(), "{bad}");
-        }
-        let mut record = klein();
-        record.slots[1].model_id = Some("../outside".into());
-        assert!(record.validate().is_err());
-        let record: Result<ModelComponents, _> = serde_json::from_value(serde_json::json!({
-            "runtime": "sd-cpp", "recipe": "x", "slots": [], "extra": 1
-        }));
-        assert!(record.is_err());
     }
 
     #[test]
-    fn missing_packages_and_files_are_named() {
-        let root = library();
-        let mut record = klein();
-        record.slots[1].model_id = Some("vlm/qwen3vl/absent".into());
-        let error = record
-            .resolve(root.path(), "diffusion/flux3/klein")
-            .unwrap_err();
-        assert!(
-            error.contains("llm") && error.contains("not in the library"),
-            "{error}"
+    fn a_recorded_declaration_is_read_from_the_metadata() {
+        let metadata = serde_json::json!({ "components": declared() });
+        assert_eq!(declared_in(&metadata), Some(declared()));
+        assert_eq!(
+            declared_in(&serde_json::json!({ "components": null })),
+            None
         );
-        let mut record = klein();
-        record.slots[2].file = "split_files/vae/missing.safetensors".into();
-        let error = record
-            .resolve(root.path(), "diffusion/flux3/klein")
-            .unwrap_err();
-        assert!(
-            error.contains("missing from library model diffusion/flux2/vae"),
-            "{error}"
-        );
-        let mut record = klein();
-        record.slots[2].file = "split_files/vae".into();
-        let error = record
-            .resolve(root.path(), "diffusion/flux3/klein")
-            .unwrap_err();
-        assert!(error.contains("not a file"), "{error}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_symlink_out_of_the_package_is_refused() {
-        let root = library();
-        let outside = tempfile::tempdir().unwrap();
-        std::fs::write(outside.path().join("secret.gguf"), b"x").unwrap();
-        std::os::unix::fs::symlink(
-            outside.path().join("secret.gguf"),
-            root.path().join("diffusion/flux3/klein/escape.gguf"),
-        )
-        .unwrap();
-        // A sibling package is outside the declaring package too.
-        std::os::unix::fs::symlink(
-            root.path()
-                .join("vlm/qwen3vl/qwen3-vl-4b/Qwen3VL-4B-Instruct-Q8_0.gguf"),
-            root.path().join("diffusion/flux3/klein/sibling.gguf"),
-        )
-        .unwrap();
-        for file in ["escape.gguf", "sibling.gguf"] {
-            let mut record = klein();
-            record.slots[0].file = file.into();
-            let error = record
-                .resolve(root.path(), "diffusion/flux3/klein")
-                .unwrap_err();
-            assert!(error.contains("outside library model"), "{file}: {error}");
-        }
     }
 }

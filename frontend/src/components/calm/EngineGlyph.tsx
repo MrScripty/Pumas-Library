@@ -1,4 +1,5 @@
 import { useState, type CSSProperties } from 'react';
+import { EngineIcon } from './EngineIcon';
 
 /** What the ring says about an engine. */
 export type EngineState = 'missing' | 'stopped' | 'starting' | 'running' | 'error';
@@ -63,7 +64,7 @@ export function EngineGlyph({
       style={hueStyle(provider)}
       aria-hidden="true"
     >
-      {showImage && <img src={iconSrc ?? undefined} alt="" onError={() => setImageFailed(true)} />}
+      {showImage && iconSrc && <EngineIcon src={iconSrc} onError={() => setImageFailed(true)} />}
       <span className="mono-glyph">{label.slice(0, 1).toUpperCase()}</span>
       <svg className="engine-ring" viewBox="0 0 40 40">
         <circle className="engine-ring-base" cx={C} cy={C} r={R} />

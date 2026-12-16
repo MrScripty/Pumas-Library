@@ -5,19 +5,17 @@ import {
   decodeInstallationProgressOutcome,
   decodeTorchRuntimePreviewOutcome,
 } from '@pumas/desktop-contract';
-import type { TorchReleaseOptionsOutcome, TorchRuntimeOptions, TorchRuntimePreviewOutcome, TorchRuntimePreviewRequest, TorchVerifiedRuntime } from '../types/torch-install';
+import type { TorchRuntimeOptions, TorchRuntimePreviewOutcome, TorchRuntimePreviewRequest, TorchVerifiedRuntime } from '../types/torch-install';
 
 type ReadySelection = Extract<TorchRuntimePreviewOutcome, { status: 'ready' }>;
 
 const getOptions = vi.fn<() => Promise<TorchRuntimeOptions>>();
-const getReleaseOptions = vi.fn<(tag: string) => Promise<TorchReleaseOptionsOutcome>>();
 const getSelection = vi.fn<(request: TorchRuntimePreviewRequest) => Promise<TorchRuntimePreviewOutcome>>();
 const openUrl = vi.fn<(url: string) => Promise<unknown>>();
 
 vi.mock('../api/adapter', () => ({
   api: {
     get_torch_runtime_options: () => getOptions(),
-    get_torch_release_options: (tag: string) => getReleaseOptions(tag),
     preview_torch_runtime: (request: TorchRuntimePreviewRequest) => getSelection(request),
     open_url: (url: string) => openUrl(url),
   },
@@ -107,7 +105,6 @@ describe('TorchInstallPreview', () => {
     expect(screen.getByRole('button', { name: 'Install Torch' })).toBeDisabled();
     expect(screen.getByText(/Package and Python resolution, wheel downloads, and installation happen within the install task/)).toBeInTheDocument();
     expect(await readyInstallButton()).toBeEnabled();
-    expect(getReleaseOptions).not.toHaveBeenCalled();
     expect(getSelection).not.toHaveBeenCalled();
     expect(screen.queryByRole('button', { name: 'Check selected combination' })).not.toBeInTheDocument();
     expect(screen.getByText('Advanced setup').closest('details')).not.toHaveAttribute('open');
@@ -121,21 +118,6 @@ describe('TorchInstallPreview', () => {
     getOptions.mockResolvedValue({ ...options, modalities: ['text', 'image', 'audio', 'video'] });
     render(<TorchInstallPreview tag="v2.14.0" onBack={vi.fn()} onInstall={vi.fn()} />);
     expect(await screen.findByText(/Every install includes text, image, audio, video support/)).toBeInTheDocument();
-  });
-
-  it.each(['inconclusive', 'none'] as const)('allows installation when release discovery would be %s', async (status) => {
-    getReleaseOptions.mockResolvedValue({
-      tag: 'v2.14.0', status, completeScan: false, checkedChannels: [], combinations: [],
-      issues: [], detectedGpuVendors: [], driverStatus: { nvidia: 'not_present', amd: 'not_present' },
-      recommended: null, recommendationNote: null,
-    });
-    const onInstall = vi.fn();
-    render(<TorchInstallPreview tag="v2.14.0" onBack={vi.fn()} onInstall={onInstall} />);
-
-    fireEvent.click(await readyInstallButton());
-    await waitFor(() => expect(onInstall).toHaveBeenCalledWith('selection-token'));
-    expect(getReleaseOptions).not.toHaveBeenCalled();
-    expect(getSelection).toHaveBeenCalledWith({ tag: 'v2.14.0', build: 'auto', python: 'auto', extras: [] });
   });
 
   it('offers the Nunchaku extra only for the release its wheel was built for and applies its selection', async () => {
@@ -239,7 +221,6 @@ describe('TorchInstallPreview', () => {
     fireEvent.click(await readyInstallButton());
     await waitFor(() => expect(onInstall).toHaveBeenCalledWith('selection-token'));
     expect(getSelection).toHaveBeenCalledWith({ tag: 'v2.14.0', build: 'cu130', python: 'auto', extras: [] });
-    expect(getReleaseOptions).not.toHaveBeenCalled();
   });
 
   it('offers a tested combination as a shortcut that still resolves current packages', async () => {

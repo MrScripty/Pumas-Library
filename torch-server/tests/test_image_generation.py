@@ -113,7 +113,9 @@ class StableDiffusionLike:
         generator=None,
         callback_on_step_end=None,
     ):
-        self.seen.update(width=width, height=height, steps=num_inference_steps)
+        self.seen.update(
+            width=width, height=height, steps=num_inference_steps, guidance=guidance_scale
+        )
         return SimpleNamespace(images=[FakeImage((width, height))])
 
     def maybe_free_model_hooks(self):
@@ -211,6 +213,16 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(image.box, (0, 4, 1920, 1084))
         self.assertTrue(seen["freed"])
 
+    def test_saved_steps_and_guidance_reach_the_pipeline(self):
+        seen = {}
+        adapter = DiffusersImageAdapter(StableDiffusionLike(seen), SimpleNamespace(type="cpu"))
+        self.assertTrue(adapter.accepts_guidance)
+        adapter.generate("test", 64, 64, 7, threading.Event(), steps=12, guidance=3.5)
+        self.assertEqual((seen["steps"], seen["guidance"]), (12, 3.5))
+        # Omitted, the pipeline's own defaults apply.
+        adapter.generate("test", 64, 64, 7, threading.Event())
+        self.assertEqual((seen["steps"], seen["guidance"]), (50, 7.5))
+
     def test_a_pipeline_without_guidance_reports_none_applied(self):
         class Distilled:
             image_processor = None
@@ -228,6 +240,9 @@ class AdapterTests(unittest.TestCase):
 
         adapter = DiffusersImageAdapter(Distilled(), SimpleNamespace(type="cpu"))
         self.assertEqual((adapter.steps, adapter.guidance), (4, 0.0))
+        self.assertFalse(adapter.accepts_guidance)
+        with self.assertRaisesRegex(ValueError, "no guidance_scale"):
+            adapter.generate("test", 64, 64, 7, threading.Event(), guidance=2.0)
         # No declared granularity: the requested size is passed through.
         self.assertEqual(adapter.dimension_multiple, 1)
 

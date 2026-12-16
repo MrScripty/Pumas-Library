@@ -46,7 +46,6 @@ function installActualPreload(
   initialDownloads: unknown = fixture['download_list'],
   healthOutcomes: unknown[] = [],
   picker: () => Promise<unknown> = async () => { throw new ValidationError('No picker fixture', 'producer-fixtures'); },
-  conversionResponse: unknown = fixture['conversion_missing'],
   setupResponse: unknown = fixture['conversion_setup_idle'],
   hfReads?: { models: RemoteModelInfo[]; details: unknown },
   inferenceRead: unknown = fixture['inference_settings'],
@@ -58,18 +57,14 @@ function installActualPreload(
   selectedVersion: () => unknown = () => fixture['selected_version'],
   versionStatus: () => unknown = () => fixture['version_status'],
   versionInfo: () => unknown = () => fixture['version_info_installed'],
-  validationResult: () => unknown = () => fixture['validate_installations_populated'],
   installationProgress: () => unknown = () => fixture['installation_progress_populated'],
   cancellationResult: () => unknown = () => fixture['cancel_installation_true'],
   removalResult: () => unknown = () => fixture['remove_version_true'],
   switchResult: () => unknown = () => fixture['switch_version_true'],
   defaultResult: () => unknown = () => fixture['set_default_version_true'],
   installResult: () => unknown = () => fixture['install_version_started'],
-  checkVersionDependenciesResult: () => unknown = () => fixture['check_version_dependencies_populated'],
-  getReleaseDependenciesResult: () => unknown = () => fixture['get_release_dependencies_populated'],
-  installVersionDependenciesResult: () => unknown = () => fixture['install_version_dependencies_true'],
   runtimeLaunchResult: () => unknown = () => fixture['runtime_launch_not_ready'],
-  runtimeStopResult: () => unknown = () => fixture['runtime_stop_true'],
+  runtimeStopResult: () => unknown = () => fixture['runtime_stop_true']
 ) {
   const requests: Array<{ method: string; params: unknown }> = [];
   const module = { exports: {} };
@@ -90,7 +85,8 @@ function installActualPreload(
       invoke: async (channel: string, method: string, params: unknown) => {
         if (channel === 'dialog:openFile') return picker();
         if (channel === 'launcher-root:presentation-committed') return undefined;
-        if (channel === 'model-download:subscribe' || channel === 'model-download:unsubscribe') return undefined;
+        // Main counts every update-stream subscription per window.
+        if (/^[a-z-]+:(un)?subscribe$/.test(channel)) return undefined;
         expect(channel).toBe('api:call');
         const requestParams: unknown = JSON.parse(JSON.stringify(params));
         requests.push({ method, params: requestParams });
@@ -99,16 +95,12 @@ function installActualPreload(
         if (method === 'get_github_cache_status') return githubCacheStatus();
         if (method === 'get_version_status') return versionStatus();
         if (method === 'get_version_info') return versionInfo();
-        if (method === 'validate_installations') return validationResult();
         if (method === 'get_installation_progress') return installationProgress();
         if (method === 'cancel_installation') return cancellationResult();
         if (method === 'remove_version') return removalResult();
         if (method === 'switch_version') return switchResult();
         if (method === 'set_default_version') return defaultResult();
         if (method === 'install_version') return installResult();
-        if (method === 'check_version_dependencies') return checkVersionDependenciesResult();
-        if (method === 'get_release_dependencies') return getReleaseDependenciesResult();
-        if (method === 'install_version_dependencies') return installVersionDependenciesResult();
         if (method === 'launch_ollama' || method === 'launch_torch') return runtimeLaunchResult();
         if (method === 'stop_ollama' || method === 'stop_torch') return runtimeStopResult();
         if (method === 'get_installed_versions') return installedVersions();
@@ -122,14 +114,10 @@ function installActualPreload(
         if (method === 'get_library_model_metadata') return metadataRead;
         if (method === 'search_hf_models' && hfReads) return { success: true, models: hfReads.models };
         if (method === 'get_hf_download_details' && hfReads) return hfReads.details;
-        if (method === 'get_conversion_progress') return conversionResponse;
         if (['get_conversion_setup', 'start_conversion_setup', 'get_backend_setup', 'start_backend_setup'].includes(method)) return setupResponse;
         if (method === 'list_model_conversions') return fixture['conversion_list'];
         const conversionOperations: Record<string, unknown> = {
           start_model_conversion: fixture['conversion_started'],
-          setup_conversion_environment: fixture['conversion_setup_success'],
-          setup_quantization_backend: fixture['conversion_setup_success'],
-          get_supported_quant_types: fixture['conversion_quant_types'],
           get_backend_status: fixture['conversion_backend_status'],
         };
         if (Object.hasOwn(conversionOperations, method)) return conversionOperations[method];
@@ -154,7 +142,7 @@ function installActualPreload(
     webUtils: { getPathForFile: () => '' },
   };
   runInNewContext(preload, {
-    exports: module.exports, module,
+    exports: module.exports, module, crypto: globalThis.crypto,
     require: (name: string) => {
       expect(name).toBe('electron');
       return electron;
@@ -209,19 +197,16 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
   it('projects validated runtime-launch outcomes into the active process hook', async () => {
     let response: unknown = fixture['runtime_launch_not_ready'];
     let stopResponse: unknown = fixture['runtime_stop_true'];
-    const requests = installActualPreload(
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined,
       undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, () => {
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => {
         if (response instanceof Error) throw response;
         return response;
       },
       () => {
         if (stopResponse instanceof Error) throw stopResponse;
         return stopResponse;
-      },
-    );
+      });
     const { result, rerender } = renderHook(
       ({ isRunning }: { isRunning: boolean }) => useOllamaProcess(isRunning),
       { initialProps: { isRunning: false } },
@@ -286,180 +271,17 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     expect(requests.filter(request => request.method === 'stop_ollama')).toHaveLength(4);
   });
 
-  it('composes validated selection and launch outcomes without retry', async () => {
-    let switchResponse: unknown = fixture['switch_version_true'];
-    let launchResponse: unknown = fixture['runtime_launch_not_ready'];
-    const requests = installActualPreload(
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, () => switchResponse,
-      undefined, undefined, undefined, undefined, undefined, () => {
-        if (launchResponse instanceof Error) throw launchResponse;
-        return launchResponse;
-      },
-    );
-    const bridge = window.electronAPI;
-    if (!bridge) throw new ValidationError('Preload did not expose its bridge.', 'preload');
-
-    expect(await bridge.launch_app('ollama', ' vλ.1 ')).toEqual(launchResponse);
-    expect(requests.slice(-2)).toEqual([
-      { method: 'switch_version', params: { tag: ' vλ.1 ', app_id: 'ollama' } },
-      { method: 'launch_ollama', params: {} },
-    ]);
-
-    switchResponse = fixture['switch_version_false'];
-    expect(await bridge.launch_version('v2', undefined, 'ollama')).toEqual({
-      success: false, error: 'Failed to switch ollama to v2',
-    });
-    expect(requests.filter(request => request.method === 'launch_ollama')).toHaveLength(1);
-
-    switchResponse = { success: true, error: 'invented' };
-    await expect(bridge.launch_app('ollama', 'v3'))
-      .rejects.toMatchObject({ name: 'DesktopContractError' });
-    expect(requests.filter(request => request.method === 'launch_ollama')).toHaveLength(1);
-
-    const before = requests.length;
-    await expect(bridge.launch_app('ollama', null as never)).rejects.toThrow('Desktop contract invalid');
-    expect(requests.length).toBe(before);
-
-    switchResponse = fixture['switch_version_true'];
-    launchResponse = { success: true, ready: null };
-    await expect(bridge.launch_app('ollama', 'v4'))
-      .rejects.toMatchObject({ name: 'DesktopContractError' });
-    launchResponse = new Error('runtime launch transport unavailable');
-    await expect(bridge.launch_app('ollama', 'v5'))
-      .rejects.toThrow('runtime launch transport unavailable');
-    expect(requests.filter(request => request.method === 'switch_version')).toHaveLength(5);
-    expect(requests.filter(request => request.method === 'launch_ollama')).toHaveLength(3);
-  });
-
-
-  it('exposes dependency-check reports through the generated preload contract', async () => {
-    let response: unknown = fixture['check_version_dependencies_populated'];
-    const requests = installActualPreload(
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      () => {
-        if (response instanceof Error) throw response;
-        return response;
-      },
-    );
-    const bridge = window.electronAPI;
-    if (!bridge) throw new ValidationError('Preload did not expose its bridge.', 'preload');
-
-    expect(await bridge.check_version_dependencies(' vλ.1 ', 'ollama')).toEqual(response);
-    expect(requests.at(-1)).toEqual({
-      method: 'check_version_dependencies',
-      params: { tag: ' vλ.1 ', app_id: 'ollama' },
-    });
-
-    response = {
-      success: true,
-      dependencies: { installed: ['torch'], missing: [], requirementsFile: null },
-      extra: true,
-    };
-    await expect(bridge.check_version_dependencies('v1', 'ollama'))
-      .rejects.toMatchObject({ name: 'DesktopContractError' });
-
-    response = new Error('dependency transport unavailable');
-    await expect(bridge.check_version_dependencies('v1', 'ollama'))
-      .rejects.toThrow('dependency transport unavailable');
-
-    const before = requests.length;
-    expect(() => bridge.check_version_dependencies('v1', undefined as never))
-      .toThrow('Desktop contract invalid');
-    expect(requests.length).toBe(before);
-    expect(requests.filter(request => request.method === 'check_version_dependencies')).toHaveLength(3);
-  });
-
-  it('exposes release dependencies through the generated preload contract', async () => {
-    let response: unknown = fixture['get_release_dependencies_populated'];
-    const requests = installActualPreload(
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, () => {
-        if (response instanceof Error) throw response;
-        return response;
-      },
-    );
-    const bridge = window.electronAPI;
-    if (!bridge) throw new ValidationError('Preload did not expose its bridge.', 'preload');
-
-    expect(await bridge.get_release_dependencies(' vλ.1 ', 'ollama')).toEqual(response);
-    expect(requests.at(-1)).toEqual({
-      method: 'get_release_dependencies',
-      params: { tag: ' vλ.1 ', app_id: 'ollama' },
-    });
-
-    response = fixture['get_release_dependencies_empty'];
-    expect(await bridge.get_release_dependencies('missing', 'ollama')).toEqual(response);
-
-    response = { success: true, dependencies: ['torch'], extra: true };
-    await expect(bridge.get_release_dependencies('v1', 'ollama'))
-      .rejects.toMatchObject({ name: 'DesktopContractError' });
-
-    response = new Error('dependency transport unavailable');
-    await expect(bridge.get_release_dependencies('v1', 'ollama'))
-      .rejects.toThrow('dependency transport unavailable');
-
-    const before = requests.length;
-    expect(() => bridge.get_release_dependencies('v1', undefined as never))
-      .toThrow('Desktop contract invalid');
-    expect(requests.length).toBe(before);
-    expect(requests.filter(request => request.method === 'get_release_dependencies')).toHaveLength(4);
-  });
-
-  it('exposes dependency-installation confirmations without automatic retry', async () => {
-    let response: unknown = fixture['install_version_dependencies_true'];
-    const requests = installActualPreload(
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, () => {
-        if (response instanceof Error) throw response;
-        return response;
-      },
-    );
-    const bridge = window.electronAPI;
-    if (!bridge) throw new ValidationError('Preload did not expose its bridge.', 'preload');
-
-    expect(await bridge.install_version_dependencies(' vλ.1 ', 'ollama')).toEqual(response);
-    expect(requests.at(-1)).toEqual({
-      method: 'install_version_dependencies',
-      params: { tag: ' vλ.1 ', app_id: 'ollama' },
-    });
-
-    response = fixture['install_version_dependencies_false'];
-    expect(await bridge.install_version_dependencies('v1', 'ollama')).toEqual(response);
-
-    response = { success: true, error: 'invented' };
-    await expect(bridge.install_version_dependencies('v1', 'ollama'))
-      .rejects.toMatchObject({ name: 'DesktopContractError' });
-
-    response = new Error('dependency installation transport unavailable');
-    await expect(bridge.install_version_dependencies('v1', 'ollama'))
-      .rejects.toThrow('dependency installation transport unavailable');
-
-    const before = requests.length;
-    expect(() => bridge.install_version_dependencies('v1', undefined as never))
-      .toThrow('Desktop contract invalid');
-    expect(requests.length).toBe(before);
-    expect(requests.filter(request => request.method === 'install_version_dependencies')).toHaveLength(4);
-  });
 
   it('starts installation polling only after a validated producer confirmation', async () => {
     let response: unknown = fixture['install_version_started'];
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined,
       undefined, undefined, () => {
         if (response instanceof Error) throw response;
         return response;
       });
     const onRefreshVersions = vi.fn();
-    const { result } = renderHook(() => useInstallationManager({
+    const { result, unmount } = renderHook(() => useInstallationManager({
       appId: 'ollama', availableVersions: [], onRefreshVersions,
     }));
 
@@ -488,14 +310,47 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     expect(requests.filter(request => request.method === 'install_version')).toHaveLength(4);
     expect(requests.filter(request => request.method === 'get_installation_progress')).toHaveLength(1);
     expect(onRefreshVersions).not.toHaveBeenCalled();
-    expect(result.current.installingTag).toBeNull();
+    // Refused starts leave the install the producer reported running followed.
+    // They asked for another version than the one running, so they took the
+    // ask-first path.
+    const running = fixture['installation_progress_populated'] as { tag: string };
+    expect(running.tag).not.toBe('fixture-version');
+    expect(result.current.installingTag).toBe(running.tag);
+    expect(result.current.installationProgress?.tag).toBe(running.tag);
+
+    // With nothing followed, a refused start is taken back and never polled.
+    // The first hook goes first, so its poll timer cannot add a request.
+    unmount();
+    const idle = renderHook(() => useInstallationManager({
+      appId: 'ollama', availableVersions: [], onRefreshVersions,
+    }));
+    const refused: [unknown, Record<string, unknown> | string][] = [
+      [fixture['install_version_no_manager'], {
+        name: 'APIError', endpoint: 'install_version',
+        message: 'Version manager not initialized for app: unregistered-runtime',
+      }],
+      [{ success: true }, { name: 'DesktopContractError' }],
+      [new Error('transport unavailable'), 'transport unavailable'],
+    ];
+    for (const [reply, rejection] of refused) {
+      response = reply;
+      await act(async () => {
+        const start = expect(idle.result.current.installVersion('fixture-version')).rejects;
+        await (typeof rejection === 'string' ? start.toThrow(rejection) : start.toMatchObject(rejection));
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+      expect(idle.result.current.installingTag).toBeNull();
+      expect(idle.result.current.installationProgress).toBeNull();
+    }
+    expect(requests.filter(request => request.method === 'install_version')).toHaveLength(7);
+    expect(requests.filter(request => request.method === 'get_installation_progress')).toHaveLength(1);
+    expect(onRefreshVersions).not.toHaveBeenCalled();
   });
 
   it('validates default selection before applying actual hook state without retry', async () => {
     let response: unknown = fixture['set_default_version_true'];
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined,
       undefined, () => response);
     const { result } = renderHook(() => useVersionFetching({ appId: 'ollama' }));
 
@@ -517,9 +372,8 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
 
   it('consumes exact switch confirmations and never retries malformed mutation replies', async () => {
     let response: unknown = fixture['switch_version_true'];
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, undefined,
       () => response);
     const onRefreshVersions = vi.fn().mockResolvedValue(undefined);
     const { result } = renderHook(() => useInstallationManager({
@@ -543,9 +397,8 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
 
   it('consumes exact removal confirmations and never retries malformed mutation replies', async () => {
     let response: unknown = fixture['remove_version_true'];
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, undefined, () => response);
     const onRefreshVersions = vi.fn().mockResolvedValue(undefined);
     const { result } = renderHook(() => useInstallationManager({
       appId: 'ollama', availableVersions: [], onRefreshVersions,
@@ -568,9 +421,8 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
 
   it('consumes exact cancellation confirmations without retrying the mutation', async () => {
     let response: unknown = fixture['cancel_installation_true'];
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, () => response);
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, undefined, () => response);
     const { result } = renderHook(() => useInstallationManager({
       appId: 'ollama', availableVersions: [], onRefreshVersions: vi.fn(),
     }));
@@ -590,9 +442,8 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
 
   it('validates installation progress and projects actual camelCase facts once for UI state', async () => {
     let response: unknown = fixture['installation_progress_success'];
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, undefined, undefined, () => response);
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+      undefined, undefined, undefined, undefined, () => response);
     const bridge = window.electronAPI;
     if (!bridge) throw new ValidationError('Desktop bridge was not installed.', 'producer-fixtures');
 
@@ -611,22 +462,9 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     expect(requests.filter(request => request.method === 'get_installation_progress')).toHaveLength(2);
   });
 
-  it('exposes exact installation-validation results and rejects malformed replies without retrying', async () => {
-    let response: unknown = fixture['validate_installations_populated'];
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
-    const bridge = window.electronAPI;
-    if (!bridge) throw new ValidationError('Desktop bridge was not installed.', 'producer-fixtures');
-
-    await expect(bridge.validate_installations('ollama')).resolves.toEqual(response);
-    expect(requests.at(-1)?.params).toEqual({ app_id: 'ollama' });
-    response = { success: true, result: response };
-    await expect(bridge.validate_installations('ollama')).rejects.toMatchObject({ name: 'DesktopContractError' });
-    expect(requests.filter(request => request.method === 'validate_installations')).toHaveLength(2);
-  });
-
   it('returns exact version info and rejects malformed replies without retrying', async () => {
     let response: unknown = fixture['version_info_installed'];
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
     const { result } = renderHook(() => useInstallationAccess({ isEnabled: true, resolvedAppId: 'ollama' }));
 
     await expect(result.current.getVersionInfo(' vλ.1 ')).resolves.toEqual({
@@ -640,7 +478,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
 
   it('retains comprehensive status and default selection on malformed replies without retrying', async () => {
     let response: unknown = fixture['version_status'];
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
     const { result } = renderHook(() => useVersionFetching({ appId: 'ollama', trackAvailableVersions: false }));
     await act(async () => { await result.current.fetchVersionStatus(); });
     const accepted = result.current.versionStatus;
@@ -662,7 +500,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
 
   it.each(['active', 'default'] as const)('preserves the %s selection on invalid replies and maps explicit empty absence', async (kind) => {
     let response: unknown = fixture['selected_version'];
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
     const { result } = renderHook(() => useVersionFetching({ appId: 'ollama', trackAvailableVersions: false }));
     const fetch = () => kind === 'active' ? result.current.fetchActiveVersion() : result.current.fetchDefaultVersion();
     const selection = () => kind === 'active' ? result.current.activeVersion : result.current.defaultVersion;
@@ -682,7 +520,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
 
   it('keeps exact installed tags and retains the last list when preload rejects malformed data', async () => {
     let response: unknown = fixture['installed_versions'];
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
     const { result } = renderHook(() => useVersionFetching({ appId: 'ollama', trackAvailableVersions: false }));
     await act(async () => { await result.current.fetchInstalledVersions(); });
     expect(result.current.installedVersions).toEqual([' vλ.1 ', 'v2', 'v2', '']);
@@ -702,7 +540,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     let unmount: (() => void) | undefined;
     try {
       let response: unknown = fixture['github_cache_status_populated'];
-      const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
+      const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
       const hook = renderHook(() => useAvailableVersionState({ isEnabled: true, resolvedAppId: 'ollama', trackAvailableVersions: true }));
       unmount = hook.unmount;
       await act(async () => { await vi.advanceTimersByTimeAsync(0); });
@@ -725,7 +563,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
 
   it('consumes producer releases and rate limits without reading absent versions or dropping valid rows', async () => {
     let response: unknown = fixture['available_versions'];
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, () => response);
     const { result } = renderHook(() => useAvailableVersionState({ isEnabled: true, resolvedAppId: 'ollama', trackAvailableVersions: false }));
     await act(async () => { await result.current.fetchAvailableVersions(false); });
     const initial = result.current.availableVersions;
@@ -783,7 +621,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
       if (kind === 'wrong-model') return { success: true, model_id: 'other', notes: 'wrong notes' };
       return { success: true, model_id: 'llm/Exact Model', notes: 42 };
     };
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { notes: response });
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { notes: response });
     render(<ModelMetadataModal modelId="llm/Exact Model" modelName="Notes fixture" onClose={() => undefined} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Notes' }));
     const editor = await screen.findByRole('textbox');
@@ -801,7 +639,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
       if (kind === 'transport') throw new ValidationError('private transport detail', 'producer-fixtures');
       return kind === 'wrong-model' ? { success: true, model_id: 'other' } : { success: 'true', model_id: 'llm/Exact Model' };
     };
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { settings: response });
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { settings: response });
     render(<ModelMetadataModal modelId="llm/Exact Model" modelName="Settings fixture" onClose={() => undefined} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Inference' }));
     const numeric = screen.getAllByRole('spinbutton')[0];
@@ -835,7 +673,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
   });
 
   it('renders actual metadata payloads and all manifest states through bundled preload', async () => {
-    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
       fixture['library_model_metadata']);
     render(<ModelMetadataModal modelId="llm/Exact Model" modelName="Metadata fixture" onClose={() => undefined} />);
     expect(await screen.findByText('exact')).toBeInTheDocument();
@@ -853,7 +691,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
   });
 
   it('renders decoded GGUF objects without coercing a structured URL into a link', async () => {
-    installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
       fixture['library_model_metadata_gguf']);
     render(<ModelMetadataModal modelId="llm/Exact Model" modelName="GGUF fixture" onClose={() => undefined} />);
     expect(await screen.findByText('Exact GGUF')).toBeInTheDocument();
@@ -866,7 +704,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     const metadata = kind === 'invalid-shape'
       ? { success: true, model_id: 'llm/Exact Model', stored_metadata: [] }
       : { success: true, model_id: 'different-model', stored_metadata: { name: 'Wrong content' } };
-    installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, metadata);
+    installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined, metadata);
     render(<ModelMetadataModal modelId="llm/Exact Model" modelName="Metadata fixture" onClose={() => undefined} />);
     expect(await screen.findByText('Failed to load metadata')).toBeInTheDocument();
     expect(screen.queryByText('Wrong content')).not.toBeInTheDocument();
@@ -896,7 +734,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
   });
 
   it('shows malformed producer settings as unavailable without an editable empty list', async () => {
-    installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, undefined,
       { success: true, model_id: 'llm/Exact Model', inference_settings: [{ key: 'incomplete' }] });
     render(<ModelMetadataModal modelId="llm/Exact Model" modelName="Fixture" onClose={() => undefined} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Inference' }));
@@ -925,7 +763,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
       url: 'https://huggingface.co/fixture/model', downloadOptions: [],
     });
     const requests = installActualPreload(undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, { models: [model], details: produced });
+      undefined, undefined, { models: [model], details: produced });
     const { result } = renderHook(() => useRemoteModelSearch({ enabled: true, searchQuery: 'fixture', debounceMs: 0 }));
     await waitFor(() => expect(result.current.results).toHaveLength(1));
     await act(async () => { await result.current.hydrateModelDetails(model); });
@@ -943,7 +781,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
       url: 'https://huggingface.co/fixture/model', totalSizeBytes: null, downloadOptions: [],
     });
     installActualPreload(undefined, undefined, undefined, undefined,
-      undefined, undefined, undefined, { models: [model], details: {
+      undefined, undefined, { models: [model], details: {
         success: true, details: { repoId: model.repoId,
           downloadOptions: [{ quant: 'Q4_K_M', sizeBytes: -1 }], totalSizeBytes: null },
       } });
@@ -958,7 +796,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     const snapshots = fixture['conversion_setup_started'];
     if (!Array.isArray(snapshots)) throw new ValidationError('Missing setup snapshots', 'producer-fixtures');
     for (const snapshot of snapshots) {
-      const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, snapshot);
+      const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, snapshot);
       const bridge = window.electronAPI;
       if (!bridge) throw new ValidationError('Missing preload bridge', 'producer-fixtures');
       const started = await bridge.start_conversion_setup();
@@ -982,7 +820,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     if (!Array.isArray(snapshots)) throw new ValidationError('Missing setup snapshots', 'producer-fixtures');
     for (const backend of ['python_conversion', 'llama_cpp', 'nvfp4', 'sherry'] as const) {
       for (const snapshot of snapshots) {
-        const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, snapshot);
+        const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, snapshot);
         const bridge = window.electronAPI;
         if (!bridge) throw new ValidationError('Missing compiled bridge', 'producer-fixtures');
         const started = await bridge.start_backend_setup(backend);
@@ -1002,7 +840,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
 
   it('rejects malformed setup state before exposing it to typed consumers', async () => {
     const malformed = {success:true,setup:{operationId:'2e038924-e0e3-4266-95ef-f7a02997b7b6',status:'failed',error:null}};
-    installActualPreload(undefined, undefined, undefined, undefined, undefined, undefined, malformed);
+    installActualPreload(undefined, undefined, undefined, undefined, undefined, malformed);
     await expect(window.electronAPI?.get_conversion_setup()).rejects.toMatchObject({status:'invalid'});
     await expect(window.electronAPI?.start_conversion_setup()).rejects.toMatchObject({status:'invalid'});
   });
@@ -1017,35 +855,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     expect(requests[1]).toEqual({method:'start_model_conversion',params:{model_id:'llm/example/model',direction:'gguf_to_safetensors'}});
     expect((await bridge.cancel_model_conversion('missing')).cancelled).toBe(false);
     expect((await bridge.check_conversion_environment()).ready).toBe(false);
-    expect(await bridge.setup_conversion_environment()).toEqual(fixture['conversion_setup_success']);
-    expect(await bridge.get_supported_quant_types()).toEqual(fixture['conversion_quant_types']);
     expect(await bridge.get_backend_status()).toEqual(fixture['conversion_backend_status']);
-    expect(await bridge.setup_quantization_backend('llama_cpp')).toEqual(fixture['conversion_setup_success']);
-    expect(requests.at(-1)).toEqual({method:'setup_quantization_backend',params:{backend:'llama_cpp'}});
-  });
-  it('exposes canonical conversion progress to typed renderer callers without a GUI-owned conversion service', async () => {
-    const source = fixture['conversion_progress'];
-    if (!Array.isArray(source)) throw new ValidationError('Missing conversion fixture', 'producer-fixtures');
-    const cases: unknown[] = source;
-    for (const response of cases) {
-      if (!isFixtureRecord(response) || !isFixtureRecord(response['progress'])) throw new ValidationError('Invalid progress fixture', 'producer-fixtures');
-      const expected = response['progress'];
-      const requests = installActualPreload(undefined, undefined, undefined, undefined, undefined, response);
-      const bridge = window.electronAPI;
-      if (!bridge) throw new ValidationError('Missing preload bridge', 'producer-fixtures');
-      const result = await bridge.get_conversion_progress(String(expected['conversionId']));
-      expect(result).toEqual(response);
-      expect(result.progress?.conversionId).toBe(expected['conversionId']);
-      expect(result.progress?.pipelineStepLabel).toBeNull();
-      expect(requests[0]).toEqual({method:'get_conversion_progress',params:{conversion_id:expected['conversionId']}});
-    }
-    installActualPreload();
-    const bridge = window.electronAPI;
-    if (!bridge) throw new ValidationError('Missing preload bridge', 'producer-fixtures');
-    expect(await bridge.get_conversion_progress('not-found')).toEqual({success:true,progress:null});
-    expect(await bridge.list_model_conversions()).toEqual(fixture['conversion_list']);
-    installActualPreload(undefined, undefined, undefined, undefined, undefined, {success:true,progress:{conversion_id:'old-shape'}});
-    await expect(window.electronAPI?.get_conversion_progress('id')).rejects.toMatchObject({status:'invalid'});
   });
   it('preserves native selection, cancellation and failure through the actual preload into picker state', async () => {
     const paths = ['/models/ e\u0301.gguf', '/models/ e\u0301.gguf'];
@@ -1081,7 +891,10 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ready'));
     expect(screen.getByText('complete', { exact: true })).toBeVisible();
     expect(screen.getByText('partial', { exact: true })).toBeVisible();
-    expect(screen.getByText('Partial download, 50%')).toBeVisible();
+    const partialBar = screen.getByRole('progressbar', { name: 'partial download' });
+    expect(partialBar).toHaveAttribute('aria-valuenow', '50');
+    expect(partialBar).toHaveAttribute('aria-valuetext', 'Partial download, 50%');
+    expect(screen.getByText('50%')).toBeVisible();
     expect(screen.getAllByText('Damaged file')).toHaveLength(2);
     expect(screen.getByRole('button', { name: 'Show related models' })).toBeEnabled();
     const resume = screen.getByRole('button', { name: 'Resume partial download (50%)' });
@@ -1135,7 +948,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     render(<LauncherRootRecoveryProvider><Library onStarted={onStarted} /></LauncherRootRecoveryProvider>);
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ready'));
     fireEvent.click(screen.getByRole('button', { name: 'Resume partial download (50%)' }));
-    await waitFor(() => expect(screen.getAllByText('The partial download could not be resumed.')
+    await waitFor(() => expect(screen.getAllByText('The model library is busy. Try again shortly.')
       .find((element) => element.closest('.row-extra'))).toBeVisible());
     expect(onStarted).not.toHaveBeenCalled();
     expect(requests.find((request) => request.method === 'resume_partial_download')?.params)

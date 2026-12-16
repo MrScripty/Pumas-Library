@@ -30,6 +30,7 @@ tokio = { workspace = true, features = ["rt-multi-thread", "sync", "net", "macro
 axum = { workspace = true, features = ["multipart"] }
 # Own HTTP/1 connection shutdown; these versions already exist in Cargo.lock.
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+http-body = "1"
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 tower = { workspace = true, features = ["limit", "util"] }
 tower-http = { workspace = true }

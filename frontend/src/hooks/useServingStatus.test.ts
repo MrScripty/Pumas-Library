@@ -4,11 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const {
   getElectronAPIMock,
   getServingStatusMock,
-  listServingStatusUpdatesSinceMock,
 } = vi.hoisted(() => ({
   getElectronAPIMock: vi.fn(),
   getServingStatusMock: vi.fn(),
-  listServingStatusUpdatesSinceMock: vi.fn(),
 }));
 
 vi.mock('../api/adapter', () => ({
@@ -59,7 +57,6 @@ describe('useServingStatus', () => {
     });
     getElectronAPIMock.mockReturnValue({
       get_serving_status: getServingStatusMock,
-      list_serving_status_updates_since: listServingStatusUpdatesSinceMock,
       onServingStatusUpdate: vi.fn((
         callback: (feed: ServingStatusUpdateFeed) => void,
         onError?: (message: string) => void
@@ -83,7 +80,6 @@ describe('useServingStatus', () => {
     await flushMicrotasks();
 
     expect(getServingStatusMock).toHaveBeenCalledTimes(1);
-    expect(listServingStatusUpdatesSinceMock).not.toHaveBeenCalled();
     expect(setIntervalSpy).not.toHaveBeenCalled();
     expect(result.current.cursor).toBe('serving:1');
 
@@ -375,7 +371,6 @@ describe('useServingStatus', () => {
     });
 
     expect(getServingStatusMock).toHaveBeenCalledTimes(2);
-    expect(listServingStatusUpdatesSinceMock).not.toHaveBeenCalled();
     expect(result.current.cursor).toBe('serving:2');
   });
 
@@ -390,7 +385,6 @@ describe('useServingStatus', () => {
     });
 
     expect(result.current.error).toBe('Serving-status stream failed: connection refused');
-    expect(listServingStatusUpdatesSinceMock).not.toHaveBeenCalled();
     expect(setIntervalSpy).not.toHaveBeenCalled();
     setIntervalSpy.mockRestore();
   });
@@ -425,14 +419,12 @@ describe('useServingStatus', () => {
     const setIntervalSpy = vi.spyOn(global, 'setInterval');
     getElectronAPIMock.mockReturnValue({
       get_serving_status: getServingStatusMock,
-      list_serving_status_updates_since: listServingStatusUpdatesSinceMock,
     });
 
     const { result } = renderHook(() => useServingStatus());
     await flushMicrotasks();
 
     expect(result.current.error).toBe('Serving status push subscription unavailable');
-    expect(listServingStatusUpdatesSinceMock).not.toHaveBeenCalled();
     expect(setIntervalSpy).not.toHaveBeenCalled();
     setIntervalSpy.mockRestore();
   });

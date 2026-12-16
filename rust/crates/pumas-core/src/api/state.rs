@@ -203,6 +203,8 @@ pub(crate) struct PrimaryState {
     pub(crate) system_utils: Arc<system::SystemUtils>,
     pub(crate) model_library: Arc<model_library::ModelLibrary>,
     pub(crate) hf_client: Option<Arc<model_library::HuggingFaceClient>>,
+    /// The one store of secrets kept between sessions (ADR 0016).
+    pub(crate) secret_store: crate::secret_store::SecretStore,
     pub(crate) acquisition: Arc<crate::acquisition::AcquisitionService>,
     pub(crate) intent_service: Arc<crate::intent::IntentService>,
     pub(crate) model_importer: model_library::ModelImporter,
@@ -399,7 +401,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid import spec: {e}"),
                         }
                     })?;
-                let result = self.model_importer.import(&spec).await?;
+                let result = super::models::import_copy(self, &spec).await?;
                 Ok(serde_json::to_value(result)?)
             }
             "import_models_batch" => {
@@ -409,7 +411,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid import specs: {e}"),
                         }
                     })?;
-                let result = self.model_importer.batch_import(specs, None).await;
+                let result = super::models::import_copies(self, specs).await;
                 Ok(serde_json::to_value(result)?)
             }
             "rebuild_model_index" => {
@@ -946,17 +948,13 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 Ok(serde_json::to_value(result)?)
             }
             "import_model_in_place" => {
-                let mut spec: model_library::InPlaceImportSpec =
+                let spec: model_library::InPlaceImportSpec =
                     serde_json::from_value(params["spec"].clone()).map_err(|e| {
                         PumasError::InvalidParams {
                             message: format!("Invalid in-place import spec: {e}"),
                         }
                     })?;
-                spec.model_dir = crate::api::models::validate_existing_local_directory_path(
-                    spec.model_dir.to_string_lossy().as_ref(),
-                )
-                .await?;
-                let result = self.model_importer.import_in_place(&spec).await?;
+                let result = super::models::import_in_place_with_source(self, &spec).await?;
                 Ok(serde_json::to_value(result)?)
             }
             "adopt_orphan_models" => {
@@ -1598,6 +1596,7 @@ impl PrimaryState {
             model_library: library,
             acquisition,
             hf_client: None,
+            secret_store: crate::secret_store::SecretStore::platform_default(),
             runtime_tasks: tasks,
             reconciliation: Arc::new(ReconciliationCoordinator::new(
                 Duration::ZERO,

@@ -75,6 +75,11 @@ pub(crate) struct DownloadSeed {
     /// The file is published outside LFS; `sha256` was computed from a local
     /// copy whose size and Git blob id equal the published ones.
     pub attested: bool,
+    /// The local copy is a prefix of the published file (`size` bytes of
+    /// it). It seeds the download's partial file, and the download resumes
+    /// after it; `sha256` is the published digest the complete file must
+    /// have, checked when the rest has arrived.
+    pub partial: bool,
 }
 
 /// Name the operation and path on an I/O error that has none, so a refusal
@@ -152,13 +157,20 @@ fn place_download_seeds(
     let stage_path = stage.display_path().to_path_buf();
     let copied = (|| -> Result<()> {
         for seed in seeds {
-            let staged_path = stage_path.join(&seed.repo_path);
+            // A prefix seeds the partial file the download resumes.
+            let staged_name = if seed.partial {
+                format!("{}.part", seed.repo_path)
+            } else {
+                seed.repo_path.clone()
+            };
+            let staged_path = stage_path.join(&staged_name);
             let mut input = std::fs::File::open(&seed.local_path)
                 .map_err(|error| seed_io("open the local copy", &seed.local_path, error))?;
             let mut output = stage
-                .create_import_file(&seed.repo_path)
+                .create_import_file(&staged_name)
                 .map_err(|error| seed_io("create the staged seed file", &staged_path, error))?;
             let mut hasher = Sha256::new();
+            let mut copied = 0_u64;
             let mut buffer = vec![0_u8; 8 * 1024 * 1024];
             loop {
                 let read = input
@@ -168,6 +180,7 @@ fn place_download_seeds(
                     break;
                 }
                 hasher.update(&buffer[..read]);
+                copied += read as u64;
                 output
                     .write_all(&buffer[..read])
                     .map_err(|error| seed_io("write the staged seed file", &staged_path, error))?;
@@ -178,6 +191,21 @@ fn place_download_seeds(
             // Close both files now, before the stage is renamed or removed.
             drop(output);
             drop(input);
+            if seed.partial {
+                // Its digest is checked when the rest has arrived; here it
+                // must still be the prefix the plan measured.
+                if copied != seed.size {
+                    return Err(PumasError::Validation {
+                        field: "import.source".into(),
+                        message: format!(
+                            "{} changed since the plan ({copied} bytes, planned {}); plan again",
+                            seed.local_path.display(),
+                            seed.size
+                        ),
+                    });
+                }
+                continue;
+            }
             let actual = hex::encode(hasher.finalize());
             if !actual.eq_ignore_ascii_case(&seed.sha256) {
                 return Err(PumasError::HashMismatch {
@@ -947,6 +975,14 @@ impl PumasApi {
     }
 
     /// Resume a paused or errored HuggingFace download.
+    ///
+    /// While other library work holds the library root, this waits up to
+    /// about 20 seconds for it, then fails with
+    /// [`PumasError::LibraryRootHeld`](crate::PumasError::LibraryRootHeld)
+    /// naming the holder. A download that is not known while the library root
+    /// is busy, or whose destination is on another library volume whose root
+    /// is busy, still fails at once with [`PumasError::DownloadRootBusy`](crate::PumasError::DownloadRootBusy).
+    /// `Ok(false)` means there was nothing to resume.
     pub async fn resume_hf_download(&self, download_id: &str) -> Result<bool> {
         self.try_primary()?;
         super::state_hf::resume_hf_download(self.primary(), download_id).await
@@ -1172,8 +1208,8 @@ impl PumasApi {
                     )
                     .await
                 {
-                    Ok(Some(model_dir)) => model_dir,
-                    Ok(None) => return Ok(partial_download_unavailable("recovery_unavailable")),
+                    Ok(Ok(model_dir)) => model_dir,
+                    Ok(Err(reason)) => return Ok(recovery_unavailable_action(reason)),
                     Err(error) => return Ok(partial_download_error(&error)),
                 };
                 let context = match client.protect_download_mutation(&context).await {
@@ -1218,8 +1254,8 @@ impl PumasApi {
                     model_library::DownloadRecoveryVerification::Complete => {
                         return Ok(partial_download_unavailable("model_not_partial"));
                     }
-                    model_library::DownloadRecoveryVerification::Unavailable => {
-                        return Ok(partial_download_unavailable("recovery_unavailable"));
+                    model_library::DownloadRecoveryVerification::Unavailable(reason) => {
+                        return Ok(recovery_unavailable_action(reason));
                     }
                     model_library::DownloadRecoveryVerification::Stale => {
                         return Ok(partial_download_unavailable("recovery_context_stale"));
@@ -1279,12 +1315,34 @@ impl PumasApi {
                             message: Some("tracked download was cancelled".to_string()),
                         })
                     }
-                    model_library::RecoveryDownloadAdmission::ContextMismatch
-                    | model_library::RecoveryDownloadAdmission::BoundFilesUnavailable => {
-                        Ok(partial_download_unavailable("recovery_context_stale"))
+                    // The ticket itself was current; another operation holds the
+                    // folder (a tracked download being admitted, a reservation,
+                    // or a racing recovery). A fresh ticket would meet it again
+                    // until it settles.
+                    model_library::RecoveryDownloadAdmission::ContextMismatch => {
+                        Ok(recovery_unavailable_action(
+                            model_library::DownloadRecoveryUnavailable::DownloadFolderBusy,
+                        ))
                     }
-                    model_library::RecoveryDownloadAdmission::CapabilityUnavailable => {
-                        Ok(partial_download_unavailable("recovery_unavailable"))
+                    model_library::RecoveryDownloadAdmission::SourceNotFound => {
+                        Ok(recovery_unavailable_action(
+                            model_library::DownloadRecoveryUnavailable::SourceUnreachable,
+                        ))
+                    }
+                    model_library::RecoveryDownloadAdmission::TrackedElsewhere => {
+                        Ok(recovery_unavailable_action(
+                            model_library::DownloadRecoveryUnavailable::DownloadTrackedElsewhere,
+                        ))
+                    }
+                    // The source no longer publishes the recorded files at the
+                    // recorded revision: a fresh ticket would fail the same way.
+                    model_library::RecoveryDownloadAdmission::BoundFilesUnavailable => {
+                        Ok(recovery_unavailable_action(
+                            model_library::DownloadRecoveryUnavailable::FilesNotPublished,
+                        ))
+                    }
+                    model_library::RecoveryDownloadAdmission::CapabilityUnavailable(reason) => {
+                        Ok(recovery_unavailable_action(reason))
                     }
                 }
             })
@@ -1383,13 +1441,15 @@ impl PumasApi {
                                     )),
                                         });
                                     }
+                                    // A failed resume admitted nothing: it is
+                                    // reported as a refusal, not as tracked work.
                                     Err(err) => {
                                         let reason_code =
                                             partial_download_reason_code(&err).to_string();
                                         return Ok(models::PartialDownloadAction {
                                             action: "none".to_string(),
-                                            download_id: Some(download_id),
-                                            status: Some(status),
+                                            download_id: None,
+                                            status: None,
                                             reason_code: Some(reason_code),
                                             message: Some(err.to_string()),
                                         });
@@ -1468,7 +1528,12 @@ impl PumasApi {
     /// Returns the updated metadata on success.
     pub async fn refetch_metadata_from_hf(&self, model_id: &str) -> Result<models::ModelMetadata> {
         self.try_primary()?;
-        super::state_hf::refetch_metadata_from_hf(self.primary(), model_id).await
+        // Boxed: the refetch re-detects the model, a large future.
+        Box::pin(super::state_hf::refetch_metadata_from_hf(
+            self.primary(),
+            model_id,
+        ))
+        .await
     }
 
     /// Look up HuggingFace metadata for a local file. A byte-confirmed source
@@ -1602,9 +1667,10 @@ impl PumasApi {
     // HuggingFace Authentication
     // ========================================
 
-    /// Set the HuggingFace authentication token.
+    /// Save the HuggingFace authentication token in the OS keychain and use it.
     ///
-    /// Persists to disk and updates the in-memory token for immediate use.
+    /// Refused with the reason when no keychain is available; the token is
+    /// never written to a file (ADR 0016).
     pub async fn set_hf_token(&self, token: &str) -> Result<()> {
         self.try_primary()?;
         if let Some(ref client) = self.primary().hf_client {
@@ -1616,9 +1682,10 @@ impl PumasApi {
         }
     }
 
-    /// Clear the HuggingFace authentication token.
+    /// Clear the HuggingFace authentication token Pumas keeps.
     ///
-    /// Removes the persisted token file and clears the in-memory value.
+    /// Removes the keychain entry and any plain-text token file of an earlier
+    /// Pumas; `HF_TOKEN` and the Hugging Face CLI login remain in use.
     pub async fn clear_hf_token(&self) -> Result<()> {
         self.try_primary()?;
         if let Some(ref client) = self.primary().hf_client {
@@ -1643,6 +1710,9 @@ impl PumasApi {
                 authenticated: false,
                 username: None,
                 token_source: None,
+                token_store: None,
+                pumas_token_saved: false,
+                legacy_token_file: None,
             })
         }
     }
@@ -2033,7 +2103,7 @@ pub(crate) fn partial_download_reason_code(err: &PumasError) -> &'static str {
         PumasError::NotFound { .. } => "dest_dir_missing",
         PumasError::ModelNotFound { .. } => "repo_not_found",
         PumasError::RateLimited { .. } => "rate_limited",
-        PumasError::DownloadRootBusy => "download_root_busy",
+        PumasError::DownloadRootBusy | PumasError::LibraryRootHeld { .. } => "download_root_busy",
         PumasError::AcquisitionCapacityExhausted { .. } => "acquisition_capacity_exhausted",
         PumasError::PermissionDenied(_) => "permission_denied",
         PumasError::Network { message, .. } if message.contains("404 Not Found") => {
@@ -2058,6 +2128,16 @@ fn partial_download_unavailable(reason_code: &str) -> models::PartialDownloadAct
         reason_code: Some(reason_code.to_string()),
         message: Some("The partial download recovery context is unavailable.".to_string()),
     }
+}
+
+/// A refused recovery: the reason code stays the contract's, and the message
+/// says what is wrong and what the user can do.
+fn recovery_unavailable_action(
+    reason: model_library::DownloadRecoveryUnavailable,
+) -> models::PartialDownloadAction {
+    let mut action = partial_download_unavailable("recovery_unavailable");
+    action.message = Some(reason.message().to_string());
+    action
 }
 
 fn partial_download_error(error: &PumasError) -> models::PartialDownloadAction {
@@ -2165,12 +2245,12 @@ pub(super) mod tests {
 
     #[tokio::test]
     async fn public_hf_download_pins_default_main_before_metadata_tree_and_payload() {
-        use sha2::Digest;
+        use crate::sha256::Sha256Digest;
         use tokio::sync::oneshot;
 
         const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
         let payload = b"pinned fixture payload";
-        let payload_sha256 = format!("{:x}", sha2::Sha256::digest(payload));
+        let payload_sha256 = Sha256Digest::of(payload).to_string();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let (payload_started, payload_request) = oneshot::channel();
@@ -4151,20 +4231,15 @@ pub(super) mod tests {
         assert!(partial.downloaded_bytes.unwrap() > weight_payload.len() as u64);
         assert_eq!(partial.total_bytes, None);
         assert_eq!(partial.eta_seconds, None);
-        let partial_fraction = partial
-            .progress
-            .expect("public progress fraction is present");
-        assert!(partial_fraction.is_finite() && (0.0..=1.0).contains(&partial_fraction));
+        // No total, no invented fraction: the bytes say how far it is.
+        assert_eq!(partial.progress, None);
         let partial_json = serde_json::to_value(&partial).unwrap();
         assert_eq!(partial_json["downloadId"], download_id);
         assert_eq!(partial_json["status"], "downloading");
         assert_eq!(partial_json["downloadedBytes"], PROGRESS_CHUNK as u64);
         assert_eq!(partial_json["totalBytes"], serde_json::Value::Null);
         assert_eq!(partial_json["etaSeconds"], serde_json::Value::Null);
-        assert_eq!(
-            partial_json["progress"],
-            serde_json::json!(partial_fraction)
-        );
+        assert_eq!(partial_json["progress"], serde_json::Value::Null);
 
         let destination = library.library_root().join(&library_model_id);
         let (import_started_tx, import_started_rx) = oneshot::channel();
@@ -4216,10 +4291,7 @@ pub(super) mod tests {
         assert_eq!(at_import.downloaded_bytes, Some(full_bytes));
         assert_eq!(at_import.total_bytes, None);
         assert_eq!(at_import.eta_seconds, None);
-        let import_fraction = at_import
-            .progress
-            .expect("public progress fraction remains present during import");
-        assert!(import_fraction.is_finite() && (0.0..=1.0).contains(&import_fraction));
+        assert_eq!(at_import.progress, None, "no total, no invented fraction");
         assert_eq!(
             std::fs::read(destination.join("config.json")).unwrap(),
             auxiliary_payload
@@ -4630,6 +4702,7 @@ pub(super) mod tests {
             model_library: library,
             acquisition: client.acquisition.clone(),
             hf_client: Some(client),
+            secret_store: crate::secret_store::SecretStore::platform_default(),
             intent_service,
             runtime_tasks: tasks.clone(),
             reconciliation: Arc::new(ReconciliationCoordinator::new(
@@ -4750,6 +4823,100 @@ pub(super) mod tests {
             .list_downloads()
             .await
             .is_empty());
+    }
+
+    #[tokio::test]
+    async fn ticket_recovery_reports_a_source_that_does_not_find_the_repository() {
+        // Removed (404), and private or removed for this sign-in (401 with the
+        // Hub's error code).
+        for answer in [
+            &b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"[..],
+            &b"HTTP/1.1 401 Unauthorized\r\nx-error-code: RepoNotFound\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"[..],
+        ] {
+            ticket_recovery_reports_unreachable_source(answer).await;
+        }
+    }
+
+    async fn ticket_recovery_reports_unreachable_source(answer: &'static [u8]) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let root = tempfile::TempDir::new().unwrap();
+        // The source answers every request the same way.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut header = Vec::new();
+                while !header.ends_with(b"\r\n\r\n") && header.len() < 8192 {
+                    match socket.read_u8().await {
+                        Ok(byte) => header.push(byte),
+                        Err(_) => break,
+                    }
+                }
+                let _ = socket.write_all(answer).await;
+            }
+        });
+        let api = recovery_api_fixture(root.path(), Some(format!("http://{address}"))).await;
+        let (model_id, token, _) = indexed_partial_ticket(&api).await;
+
+        let result = api
+            .resume_partial_download_with_ticket(&model_id, &token)
+            .await
+            .unwrap();
+        assert_eq!(result.action, "none");
+        assert_eq!(result.reason_code.as_deref(), Some("recovery_unavailable"));
+        assert_eq!(
+            result.message.as_deref(),
+            Some(model_library::DownloadRecoveryUnavailable::SourceUnreachable.message())
+        );
+        assert!(result.download_id.is_none());
+        assert!(api.list_hf_downloads().await.unwrap().is_empty());
+        // The answer is a reasoned refusal, not a failed effect.
+        api.shutdown_downloads().await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn ticket_recovery_reports_files_its_source_no_longer_publishes() {
+        let root = tempfile::TempDir::new().unwrap();
+        // A closed port: nothing may be fetched.
+        let api = recovery_api_fixture(root.path(), Some("http://127.0.0.1:9".into())).await;
+        let (model_id, token, _) = indexed_partial_ticket(&api).await;
+        let tree = model_library::RepoFileTree {
+            repo_id: "acme/model".into(),
+            lfs_files: vec![model_library::LfsFileInfo {
+                filename: "renamed.gguf".into(),
+                size: 12,
+                sha256: "a".repeat(64),
+            }],
+            regular_files: Vec::new(),
+            regular_file_details: None,
+            cached_at: chrono::Utc::now().to_rfc3339(),
+            last_modified: None,
+            cache_version: crate::model_library::REPO_FILE_TREE_VERSION,
+        };
+        std::fs::write(
+            root.path().join("cache/hf_acme_model_files.json"),
+            serde_json::to_vec(&tree).unwrap(),
+        )
+        .unwrap();
+
+        let result = api
+            .resume_partial_download_with_ticket(&model_id, &token)
+            .await
+            .unwrap();
+        assert_eq!(result.action, "none");
+        assert_eq!(result.reason_code.as_deref(), Some("recovery_unavailable"));
+        assert_eq!(
+            result.message.as_deref(),
+            Some(model_library::DownloadRecoveryUnavailable::FilesNotPublished.message())
+        );
+        assert!(result.download_id.is_none());
+        assert!(api.list_hf_downloads().await.unwrap().is_empty());
+        api.shutdown_downloads().await.unwrap();
     }
 
     #[tokio::test]

@@ -23,12 +23,12 @@ test('retry and inspection are registered and validate closed requests at the pr
     {files:[]},{credentials:{access_key_id:'fixture-key',secret_access_key:''}},
     {credentials:{access_key_id:'fixture-key',secret_access_key:'fixture-secret',profile:'saved'}}]) {
     assert.throws(()=>validateApiCallPayload('retry_s3_model_transfer',{operation_id:id,credentials:null,...patch}),
-      error=>error.message==='Invalid S3 retry parameters');
+      error=>error.message.startsWith('Invalid API params for method: retry_s3_model_transfer:')&&!error.message.includes('fixture-secret'));
   }
   assert.throws(()=>validateApiCallPayload('get_s3_transfer_retry',{operation_id:id,credentials:{}}));
-  for (const empty of [undefined,null,{}]) assert.deepEqual(JSON.parse(JSON.stringify(validateApiCallPayload('inspect_persisted_s3_imports',empty).params)),{});
-  for (const invalid of [[],{operation_id:id},{retry:true},{[Symbol('hidden')]:true}]) {
-    assert.throws(()=>validateApiCallPayload('inspect_persisted_s3_imports',invalid),/Invalid S3 inspection parameters/);
+  for (const empty of [undefined,{}]) assert.deepEqual(JSON.parse(JSON.stringify(validateApiCallPayload('inspect_persisted_s3_imports',empty).params)),{});
+  for (const invalid of [null,[],{operation_id:id},{retry:true},{[Symbol('hidden')]:true}]) {
+    assert.throws(()=>validateApiCallPayload('inspect_persisted_s3_imports',invalid),/Invalid API params for method: inspect_persisted_s3_imports:/);
   }
 });
 test('retry receiving boundary exposes only closed identity/availability and original import outcomes',()=>{

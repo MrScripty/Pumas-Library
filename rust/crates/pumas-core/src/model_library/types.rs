@@ -291,6 +291,7 @@ impl std::fmt::Display for ModelFamily {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct HfMetadataResult {
     /// HuggingFace repository ID (e.g., "TheBloke/Llama-2-7B-GGUF")
     pub repo_id: String,

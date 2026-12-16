@@ -123,7 +123,7 @@ fn wheel_set(wheels: &[LockedWheel]) -> std::result::Result<(String, ArtifactMan
         .map(|wheel| format!("{}\0{}\n", wheel.filename, wheel.sha256))
         .collect();
     entries.sort();
-    let digest = format!("{:x}", Sha256::digest(entries.concat().as_bytes()));
+    let digest = Sha256Digest::of(entries.concat().as_bytes()).to_string();
     let key = format!("{WHEEL_SET_PREFIX}{}", &digest[..WHEEL_SET_DIGEST_CHARS]);
     let invalid = |error: pumas_library::acquisition::ManifestValidationError| {
         format!("the wheel set is not a valid acquisition selection: {error}")
@@ -177,7 +177,7 @@ fn parse_demand_operation(operation: &str) -> Option<(&str, &str, u64)> {
 /// A short stable identity for an install selection (release, build, Python,
 /// dependency profile, platform and wheel role), as recorded in demands.
 pub(super) fn selection_scope(selection: &str) -> String {
-    format!("{:x}", Sha256::digest(selection.as_bytes()))[..16].to_owned()
+    Sha256Digest::of(selection.as_bytes()).to_string()[..16].to_owned()
 }
 
 fn is_unfinished(record: &AcquisitionRecord) -> bool {

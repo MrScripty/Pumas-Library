@@ -21,7 +21,7 @@ use pumas_app_manager::torch_client::{
     TorchClient, TorchOperationError, VideoGenerationFacts, VideoGenerationRequest,
     VideoGenerationResult,
 };
-use pumas_library::models::ServedModelStatus;
+use pumas_library::models::{saved_f64, saved_u32, InferenceParamSchema, ServedModelStatus};
 use std::{convert::Infallible, sync::Arc};
 
 /// The prompt bound the generation adapters enforce, in characters.
@@ -41,9 +41,13 @@ struct Prepared {
 }
 
 /// Check a resolved request against the loaded pipeline's declarations.
+///
+/// Options the request omits take the model's saved settings, then the
+/// pipeline's declared defaults; a stated option always wins.
 fn prepare(
     request: &OperationRequest,
     facts: &VideoGenerationFacts,
+    saved: &[InferenceParamSchema],
 ) -> Result<(Prepared, Option<(ImageEncoding, String)>), Rejection> {
     let OperationOptions::VideoGeneration {
         width,
@@ -108,9 +112,38 @@ fn prepare(
             "frames must be 1 more than a multiple of {frame_step} for this model; got {frames}"
         )));
     }
-    let fps = fps.or(facts.default_fps).ok_or_else(|| {
-        Rejection::invalid("this model declares no frame rate; supply options.fps")
-    })?;
+    let fps = fps
+        .or_else(|| saved_u32(saved, "fps"))
+        .or(facts.default_fps)
+        .ok_or_else(|| {
+            Rejection::invalid("this model declares no frame rate; supply options.fps")
+        })?;
+    // A saved option the pipeline does not take is refused here, naming the
+    // saved setting: the request never stated it.
+    let declared = match (&image, &facts.image_sampling_options) {
+        (Some(_), Some(options)) => Some(options),
+        _ => facts.sampling_options.as_ref(),
+    };
+    let takes = |option: &str| declared.is_none_or(|options| options.iter().any(|o| o == option));
+    let seed = seed.or_else(|| saved_u32(saved, "seed"));
+    let steps = match steps {
+        Some(steps) => Some(steps),
+        None => saved_option(
+            saved_u32(saved, "num_inference_steps"),
+            takes("steps"),
+            "num_inference_steps",
+            "Inference Steps",
+        )?,
+    };
+    let guidance = match guidance {
+        Some(guidance) => Some(guidance),
+        None => saved_option(
+            saved_f64(saved, "guidance_scale"),
+            takes("guidance"),
+            "guidance_scale",
+            "Guidance Scale",
+        )?,
+    };
     Ok((
         Prepared {
             prompt,
@@ -125,6 +158,22 @@ fn prepare(
         },
         image,
     ))
+}
+
+/// A saved sampling value, refused with the saved setting's name when the
+/// pipeline takes no such parameter.
+fn saved_option<T>(
+    value: Option<T>,
+    taken: bool,
+    parameter: &str,
+    label: &str,
+) -> Result<Option<T>, Rejection> {
+    match value {
+        Some(_) if !taken => Err(Rejection::invalid(format!(
+            "this model's pipeline takes no {parameter}; clear the model's saved {label}"
+        ))),
+        value => Ok(value),
+    }
 }
 
 /// The public outcome of a sidecar failure, and whether it was admitted.
@@ -254,24 +303,36 @@ pub(super) async fn dispatch_video(
         return unavailable("the served video model has no Torch endpoint");
     };
     // Recheck process identity, capability and the ready slot right before
-    // admission; the same URL may belong to a replacement process.
-    let client: TorchClient =
-        match openai_gateway::check_live_torch_runtime(&state, served, endpoint, TorchWork::Video)
-            .await
-        {
-            Ok(client) => client,
+    // admission; the same URL may belong to a replacement process. While the
+    // sidecar is busy, the slot is this session's last answer.
+    let (client, slot): (TorchClient, _) =
+        match openai_gateway::live_torch_slot(&state, served, endpoint, TorchWork::Video).await {
+            Ok(found) => found,
+            Err(openai_gateway::TorchLiveCheckError::Unanswered) => {
+                return unavailable(
+                    "the Torch runtime did not answer its status check in time; it may be busy, \
+                     so retry shortly",
+                )
+            }
             Err(_) => return unavailable("the video model is not loaded in its Torch runtime"),
         };
-    let facts = match client.list_slots().await.ok().and_then(|slots| {
-        slots
-            .into_iter()
-            .find(|slot| slot.model_name == served.model_id)
-            .and_then(|slot| slot.generation)
-    }) {
-        Some(facts) => facts,
-        None => return unavailable("the video model's slot declares no generation facts"),
+    let Some(facts) = slot.generation else {
+        return unavailable("the video model's slot declares no generation facts");
     };
-    let (mut prepared, image) = match prepare(&request, &facts) {
+    let saved = match state
+        .api
+        .get_applied_inference_settings(&served.model_id)
+        .await
+    {
+        Ok(saved) => saved,
+        // Video generation served requests before it took saved settings;
+        // an unreadable record leaves the request unchanged.
+        Err(error) => {
+            tracing::warn!("Sending no saved settings for {}: {error}", served.model_id);
+            Vec::new()
+        }
+    };
+    let (mut prepared, image) = match prepare(&request, &facts, &saved) {
         Ok(prepared) => prepared,
         Err(rejection) => return reject(id, rejection),
     };
@@ -479,6 +540,8 @@ mod tests {
             default_width: Some(1280),
             default_height: Some(704),
             memory_policy: "model_cpu_offload".into(),
+            sampling_options: None,
+            image_sampling_options: None,
         }
     }
 
@@ -509,8 +572,12 @@ mod tests {
         let text = OperationInput::Text {
             text: "a kingfisher".into(),
         };
-        let (prepared, image) =
-            prepare(&request(text.clone(), 49, None), &facts(false, Some(24))).unwrap();
+        let (prepared, image) = prepare(
+            &request(text.clone(), 49, None),
+            &facts(false, Some(24)),
+            &[],
+        )
+        .unwrap();
         assert_eq!(
             (prepared.frames, prepared.fps, image.is_none()),
             (49, 24, true)
@@ -522,11 +589,12 @@ mod tests {
         let reason = |result: Result<_, Rejection>| result.map(|_| ()).unwrap_err().message;
         assert!(reason(prepare(
             &request(text.clone(), 48, Some(16)),
-            &facts(false, None)
+            &facts(false, None),
+            &[]
         ))
         .contains("1 more than a multiple of 4"));
         assert!(
-            reason(prepare(&request(text, 49, None), &facts(false, None)))
+            reason(prepare(&request(text, 49, None), &facts(false, None), &[]))
                 .contains("declares no frame rate")
         );
         let with_image = OperationInput::Prompt {
@@ -541,12 +609,88 @@ mod tests {
         let refused = prepare(
             &request(with_image.clone(), 49, Some(16)),
             &facts(false, None),
+            &[],
         )
         .map(|_| ())
         .unwrap_err();
         assert_eq!(refused.code, ErrorCode::UnsupportedModality);
-        let (_, image) = prepare(&request(with_image, 49, Some(16)), &facts(true, None)).unwrap();
+        let (_, image) =
+            prepare(&request(with_image, 49, Some(16)), &facts(true, None), &[]).unwrap();
         assert!(image.is_some());
+    }
+
+    #[test]
+    fn saved_settings_fill_omitted_options_and_stated_options_win() {
+        let saved: Vec<InferenceParamSchema> = pumas_library::models::InferenceSurface::TorchVideo
+            .settings()
+            .into_iter()
+            .map(|mut setting| {
+                setting.default = match setting.key.as_str() {
+                    "num_inference_steps" => serde_json::json!(30),
+                    "guidance_scale" => serde_json::json!(5.0),
+                    "seed" => serde_json::json!(9),
+                    "fps" => serde_json::json!(12),
+                    _ => serde_json::Value::Null,
+                };
+                setting
+            })
+            .collect();
+        let text = OperationInput::Text {
+            text: "a kingfisher".into(),
+        };
+        // The fixture request states seed 1, 8 steps and guidance 3.5.
+        let (stated, _) = prepare(
+            &request(text.clone(), 49, Some(16)),
+            &facts(false, Some(24)),
+            &saved,
+        )
+        .unwrap();
+        assert_eq!(
+            (stated.seed, stated.steps, stated.guidance, stated.fps),
+            (Some(1), Some(8), Some(3.5), 16)
+        );
+        let mut omitted = request(text, 49, None);
+        omitted.options = OperationOptions::VideoGeneration {
+            width: 832,
+            height: 480,
+            frames: 49,
+            fps: None,
+            seed: None,
+            steps: None,
+            guidance: None,
+        };
+        let (filled, _) = prepare(&omitted, &facts(false, Some(24)), &saved).unwrap();
+        assert_eq!(
+            (filled.seed, filled.steps, filled.guidance, filled.fps),
+            (Some(9), Some(30), Some(5.0), 12)
+        );
+        // Saved blanks leave the pipeline's own defaults.
+        let (blank, _) = prepare(&omitted, &facts(false, Some(24)), &[]).unwrap();
+        assert_eq!(
+            (blank.seed, blank.steps, blank.guidance, blank.fps),
+            (None, None, None, 24)
+        );
+        // A saved guidance the pipeline does not take is refused, naming
+        // the saved setting; a pipeline that takes it receives it.
+        let steps_only = VideoGenerationFacts {
+            sampling_options: Some(vec!["steps".into()]),
+            ..facts(false, Some(24))
+        };
+        let Err(refused) = prepare(&omitted, &steps_only, &saved) else {
+            panic!("a saved guidance the pipeline does not take is refused");
+        };
+        assert!(
+            format!("{refused:?}").contains("saved Guidance Scale"),
+            "{refused:?}"
+        );
+        let both = VideoGenerationFacts {
+            sampling_options: Some(vec!["guidance".into(), "steps".into()]),
+            ..facts(false, Some(24))
+        };
+        assert_eq!(
+            prepare(&omitted, &both, &saved).unwrap().0.guidance,
+            Some(5.0)
+        );
     }
 
     #[test]

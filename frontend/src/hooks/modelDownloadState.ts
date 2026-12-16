@@ -2,7 +2,8 @@ export interface DownloadStatus {
   downloadId: string;
   libraryModelId?: string | null;
   status: 'queued' | 'downloading' | 'pausing' | 'paused' | 'cancelling' | 'completed' | 'cancelled' | 'error';
-  progress: number;
+  /** Fraction of a known total; absent while the total is unknown. */
+  progress?: number;
   repoId?: string;
   selectedArtifactId?: string | null;
   artifactId?: string | null;
@@ -16,6 +17,8 @@ export interface DownloadStatus {
   retryLimit?: number;
   retrying?: boolean;
   nextRetryDelaySeconds?: number;
+  /** Non-fatal events the backend reports; never a failure. */
+  notices?: string[];
 }
 
 const TRACKED_STATUSES = ['queued', 'downloading', 'pausing', 'paused', 'cancelling', 'error'] as const;
@@ -54,6 +57,7 @@ interface ModelDownloadStatusPayload {
   retrying?: boolean;
   nextRetryDelaySeconds?: number;
   error?: string;
+  notices?: string[];
 }
 
 interface RepoDownloadCandidate extends RepoDownloadSelection {
@@ -99,8 +103,8 @@ function shouldReplaceSelection(current: DownloadStatus, candidate: DownloadStat
     return candidateBytes > currentBytes;
   }
 
-  const currentProgress = current.progress;
-  const candidateProgress = candidate.progress;
+  const currentProgress = current.progress ?? 0;
+  const candidateProgress = candidate.progress ?? 0;
   return candidateProgress > currentProgress;
 }
 
@@ -119,7 +123,7 @@ function toRepoDownloadCandidate(
       downloadId: download.downloadId,
       libraryModelId: download.libraryModelId,
       status,
-      progress: typeof download.progress === 'number' ? download.progress : 0,
+      progress: optionalNumber(download.progress),
       repoId: download.repoId,
       selectedArtifactId: download.selectedArtifactId,
       artifactId: download.artifactId,
@@ -133,6 +137,9 @@ function toRepoDownloadCandidate(
       retryLimit: optionalNumber(download.retryLimit),
       retrying: typeof download.retrying === 'boolean' ? download.retrying : undefined,
       nextRetryDelaySeconds: optionalNumber(download.nextRetryDelaySeconds),
+      notices: Array.isArray(download.notices) && download.notices.length > 0
+        ? download.notices.filter((notice): notice is string => typeof notice === 'string')
+        : undefined,
     },
     error: download.error,
   };

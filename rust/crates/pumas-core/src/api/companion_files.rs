@@ -60,6 +60,13 @@ impl PumasApi {
             model_id.to_string(),
         )
         .await;
+        // A dry run changes nothing, so it never holds the library root.
+        let _activity = (!dry_run).then(|| {
+            crate::model_library::library_activity::begin_on(
+                crate::model_library::library_activity::LibraryActivity::CompanionBackfill,
+                &primary.model_library,
+            )
+        });
         let report = execute(&primary.model_library, planned, dry_run).await;
         Ok(CompanionBackfillReport::from_models(dry_run, vec![report]))
     }
@@ -109,6 +116,13 @@ impl PumasApi {
                 (!plan.files.is_empty()).then(|| companion_plan_key(&planned.report.model_id, plan))
             })
             .collect::<BTreeSet<_>>();
+        // A dry run changes nothing, so it never holds the library root.
+        let _activity = (!dry_run).then(|| {
+            crate::model_library::library_activity::begin_on(
+                crate::model_library::library_activity::LibraryActivity::CompanionBackfill,
+                &primary.model_library,
+            )
+        });
         let mut reports = Vec::with_capacity(plans.len());
         for planned in plans {
             reports.push(execute(&primary.model_library, planned, dry_run).await);
@@ -882,7 +896,14 @@ async fn acquire_root_grant(
     let mut released = root.release_signal();
     let mut attempts = 0_u32;
     loop {
-        match root.try_acquire_execution_grant() {
+        // A user action waiting for the library takes it first; the backfill
+        // waits as it does for any other holder.
+        let attempt = if crate::model_library::library_activity::should_yield_to_user(root) {
+            Err(PumasError::DownloadRootBusy)
+        } else {
+            root.try_acquire_execution_grant()
+        };
+        match attempt {
             Err(PumasError::DownloadRootBusy) => {}
             other => return (other, (attempts > 0).then(|| started.elapsed())),
         }
@@ -932,7 +953,7 @@ async fn fetch_and_record(
         PumasError::DownloadRootBusy => (
             CompanionBackfillReason::ModelBusy,
             format!(
-                "Another library change still held the library after waiting {:.1} s; the verified files stay staged and the next run places them",
+                "The library was still in use by another change or a waiting resume after {:.1} s; the verified files stay staged and the next run places them",
                 waited.unwrap_or_default().as_secs_f64()
             ),
         ),
@@ -1076,6 +1097,29 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn placement_gives_the_root_to_a_user_action_waiting_for_it() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = DownloadDestinationRoot::open(temp.path()).unwrap();
+        let wait = RootWait {
+            max_attempts: 2,
+            max_elapsed: std::time::Duration::ZERO,
+            backoff: crate::network::RetryConfig::new()
+                .with_max_attempts(2)
+                .with_base_delay(std::time::Duration::from_millis(1)),
+        };
+        let waiting = crate::model_library::library_activity::user_action_waiting(&root);
+        let (yielded, _) = acquire_root_grant(&root, &wait).await;
+        assert!(
+            matches!(yielded, Err(PumasError::DownloadRootBusy)),
+            "a free root is left to the waiting user action"
+        );
+        drop(waiting);
+        let (taken, waited) = acquire_root_grant(&root, &wait).await;
+        assert!(taken.is_ok());
+        assert_eq!(waited, None);
     }
 }
 

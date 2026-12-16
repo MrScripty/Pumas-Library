@@ -108,13 +108,35 @@ GROUPS = (
             # passes it, and refuses a path outside them.
             f("runtime_profiles::launch_specs::torch_tests::torch_model_roots_admit"),
             f("runtime_profiles::launch_specs::torch_tests::joined_model_roots"),
-            # A trellis.cpp profile's process tree starts, owns its listener,
-            # restarts and stops with nothing left running (Unix process
-            # groups, Windows Jobs); macOS refuses it with the reason.
+            # trellis.cpp and llama.cpp (dedicated and router) profiles'
+            # process trees start, own their listener, restart and stop with
+            # nothing left running (Unix process groups, Windows Jobs); a
+            # router commits a preset edit through its owning worker, and
+            # refuses one once its server has exited; macOS refuses
+            # trellis.cpp with the reason.
             f("runtime_profiles::process_owner::platform_tests::"),
+            # A router preset replaced by rename (NTFS creation-time
+            # tunnelling included) or edited in place is detected.
+            f("router_model_operation::tests::preset_version_detects_replacement_and_edit"),
+            # Today's upstream Windows and macOS llama.cpp archives list as
+            # the builds Pumas installs.
+            f("network::github::tests::llama_cpp_windows_and_macos_listings"),
             # The trellis.cpp restart policy reads process and host memory.
             f("system::memory::tests"),
             f("trellis_cpp_distribution::tests"),
+            # Library volumes (ADR 0013): filesystem facts (FAT, network,
+            # read-only), the symbolic-link probe, links replacing files in
+            # one rename (Windows file symbolic links), native libraries
+            # kept on the primary volume, and a model moved to a volume and
+            # back with each refusal proven before any copy.
+            f("model_library::volumes::filesystem::tests"),
+            f("model_library::volumes::journal::tests::links_replace_files_in_one_rename"),
+            f("model_library::volumes::placement::tests::onnx_directories_move_whole"),
+            f("model_library::volumes::placement::tests::volume_roots_match_links"),
+            f("windows_folders_on_one_volume_are_one_filesystem", WINDOWS),
+            # Interrupted moves at every phase and their recovery (Unix).
+            f("model_library::library::volume_moves::volume_moves_tests::", UNIX),
+            f("model_library::library::volume_moves::volume_platform_tests::"),
         ),
         test_args=("--nocapture",),
     ),
@@ -151,17 +173,43 @@ GROUPS = (
                 "owned_sse_observes_external_load_unload_reconnect_and_drains_before_replacement",
                 LINUX,
             ),
-            f("silent_sse_expires_its_lease_and_retains_rows_without_gateway_authority", LINUX),
-            # Unix process groups and Windows Jobs share one test module.
+            # A quiet or busy router stays current; one unheard for its lease
+            # is lost (formerly silent_sse_expires_its_lease_...).
+            f("router_unheard_for_the_lease_retains_rows_without_gateway_authority", LINUX),
+            f("silent_sse_of_an_answering_router_keeps_the_observation_current", LINUX),
+            f("unanswered_reads_inside_the_lease_keep_the_router_current", LINUX),
+            f("a_change_announced_while_the_router_is_busy_is_sampled_once_it_answers", LINUX),
+            f(
+                "a_change_the_router_does_not_announce_is_observed_after_the_quiet_interval",
+                LINUX,
+            ),
+            # Unix process groups and Windows Jobs share one test module; on
+            # macOS a bound group ends with its supervisor, and its watcher
+            # ends it once reparented even if the pipe is held open.
             f("platform::managed_child"),
-            # Binary profile launches through the API: Linux spawns them,
-            # Windows and macOS refuse unqualified providers with the
-            # platform's reason. These otherwise run only in release jobs.
+            # Binary profile launches through the API: llama.cpp spawns on
+            # every host, and Windows and macOS refuse an unqualified provider
+            # (Ollama) with the platform's reason.
             f("api_tests::test_launch_runtime_profile_reports_profile_scoped_failure"),
             f("api_tests::test_launch_llama_cpp_router_profile_reports_profile_scoped_failure"),
             f("api_tests::test_launch_llama_cpp_dedicated_profile_requires_model_binding"),
         ),
         test_args=("--nocapture",),
+    ),
+    Group(
+        "inference-disabled",
+        "S3 acquisition",
+        "pumas-library",
+        ("--test", "integration"),
+        (
+            # Linux runs these in the headless job. Publication, cold reconcile
+            # and stage cleanup rename and reopen files, so Windows handle and
+            # path semantics need their own run on every pull request. They
+            # run in parallel, as in the release job: the #274 hang needed one
+            # API's watcher to stop while another test was reading a directory.
+            f("s3_acquisition::", WINDOWS),
+        ),
+        features=("--no-default-features", "--features", "s3"),
     ),
     Group(
         "inference-disabled",

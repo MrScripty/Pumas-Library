@@ -23,6 +23,23 @@ export interface VersionRelease {
    * install (ONNX Runtime CUDA builds); null for every other build.
    */
   installAvailability?: 'checking' | 'available' | 'unavailable' | 'unknown' | null;
+  /**
+   * Whether the version manager offers this release, as the backend decides
+   * over the listing: `offered`; `prerelease`, offered when the user asks for
+   * pre-releases; or `superseded` by a newer patch. Absent only for an
+   * installed version the listing does not carry.
+   */
+  offer?: import('@pumas/desktop-contract').ReleaseOffer;
+  /**
+   * Whether this is the newest stable release that installs here, as the
+   * backend decides over the listing.
+   */
+  latestStable?: boolean;
+  /**
+   * Set on the latest stable release when it is newer than every installed
+   * version, as the backend compares them.
+   */
+  newerThanInstalled?: boolean;
 }
 
 export type VersionStatus = import('@pumas/desktop-contract').VersionStatusOutcome['status'];

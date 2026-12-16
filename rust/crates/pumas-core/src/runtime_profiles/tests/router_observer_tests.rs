@@ -1,7 +1,7 @@
 //! Synthetic child-owned HTTP/SSE fixture: no model execution or live services.
 use super::*;
 use crate::models::{RouterObservationState, ServedModelLoadState};
-use crate::runtime_profiles::router_observer::RouterObserverContext;
+use crate::runtime_profiles::router_observer::{RouterLiveness, RouterObserverContext};
 use crate::serving::ServingService;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -26,9 +26,13 @@ fn http_fixture_entry() {
                 loop {
                     let current = std::fs::read(root.join("snapshot.json")).unwrap_or_default();
                     if current != previous {
-                        if stream
-                            .write_all(b"data: {\"model\":\"model/a\",\"event\":\"status\"}\n\n")
-                            .is_err()
+                        // `mute_events`: a change the router does not announce.
+                        if !root.join("mute_events").exists()
+                            && stream
+                                .write_all(
+                                    b"data: {\"model\":\"model/a\",\"event\":\"status\"}\n\n",
+                                )
+                                .is_err()
                         {
                             return;
                         }
@@ -275,6 +279,18 @@ async fn start_reusing(
     RuntimeProfileId,
     OwnedRuntimeProfileObservation,
 ) {
+    start_with(fixture, shared, Default::default()).await
+}
+async fn start_with(
+    fixture: &Fixture,
+    shared: Option<Arc<ServingService>>,
+    liveness: RouterLiveness,
+) -> (
+    Arc<ServingService>,
+    Arc<crate::model_library::ModelLibrary>,
+    RuntimeProfileId,
+    OwnedRuntimeProfileObservation,
+) {
     let (serving, library, config, spec, guard) = setup(fixture).await;
     let serving = shared.unwrap_or(serving);
     let id = spec.profile_id.clone();
@@ -290,6 +306,7 @@ async fn start_reusing(
                 owner: Arc::downgrade(&fixture.owner),
                 library: library.clone(),
                 serving: serving.clone(),
+                liveness,
             }),
         )
         .await
@@ -297,6 +314,25 @@ async fn start_reusing(
         .observation
         .unwrap();
     (serving, library, id, receipt)
+}
+
+/// Observe the profile's observation state every few milliseconds for `span`
+/// and return every state seen.
+async fn states_during(
+    serving: &ServingService,
+    span: Duration,
+) -> std::collections::BTreeSet<String> {
+    let mut seen = std::collections::BTreeSet::new();
+    let until = tokio::time::Instant::now() + span;
+    while tokio::time::Instant::now() < until {
+        let snapshot = serving.status().await.snapshot;
+        seen.insert(format!(
+            "{:?}",
+            snapshot.router_profiles[0].observation_state
+        ));
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    seen
 }
 
 #[tokio::test]
@@ -364,25 +400,162 @@ async fn owned_sse_observes_external_load_unload_reconnect_and_drains_before_rep
         .is_none());
 }
 
+/// Short liveness windows for the synthetic router. As in production, a read
+/// times out well inside the lease, so several unanswered reads can happen
+/// before the router is declared lost.
+const TEST_LIVENESS: RouterLiveness = RouterLiveness {
+    probe_after: Duration::from_millis(100),
+    lost_after: Duration::from_millis(3000),
+    read_budget: Duration::from_millis(200),
+};
+
 #[tokio::test]
-async fn silent_sse_expires_its_lease_and_retains_rows_without_gateway_authority() {
+async fn silent_sse_of_an_answering_router_keeps_the_observation_current() {
+    // llama-server's /models/sse is silent while no model changes state. A
+    // router that still answers its model list stays routable however long
+    // the stream is quiet: many probe intervals and leases pass here.
     let fixture = Fixture::new();
-    let (serving, _library, id, _receipt) = start(&fixture).await;
-    wait_snapshot(&serving, |s| s.endpoint.model_count == 1).await;
-    // Let the initial SSE event and snapshot publication wake drain before
-    // advancing only the async observer lease; the synthetic child stays alive.
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(31)).await;
-    tokio::task::yield_now().await;
-    let expired = serving.status().await.snapshot;
-    tokio::time::resume();
+    let (serving, _library, id, _receipt) = start_with(&fixture, None, TEST_LIVENESS).await;
+    wait_snapshot(&serving, |s| {
+        s.endpoint.model_count == 1
+            && s.router_profiles[0].observation_state == RouterObservationState::Current
+    })
+    .await;
+    let seen = states_during(&serving, TEST_LIVENESS.lost_after * 3).await;
+    assert_eq!(seen, ["Current".to_string()].into());
+    assert_eq!(serving.status().await.snapshot.endpoint.model_count, 1);
+    fixture.owner.stop(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_change_the_router_does_not_announce_is_observed_after_the_quiet_interval() {
+    let fixture = Fixture::new();
+    let (serving, _library, id, _receipt) = start_with(&fixture, None, TEST_LIVENESS).await;
+    wait_snapshot(&serving, |s| {
+        s.served_models
+            .first()
+            .is_some_and(|m| m.load_state == ServedModelLoadState::Loaded)
+            && s.router_profiles[0].observation_state == RouterObservationState::Current
+    })
+    .await;
+    // Let the samples that start-up events ask for settle first.
+    tokio::time::sleep(TEST_LIVENESS.probe_after * 5).await;
+    let root = fixture.root.path();
+    std::fs::write(root.join("mute_events"), b"").unwrap();
+    publish(root, response("unloaded"));
+    // No SSE event announces it; the sample taken after `probe_after` of
+    // silence does.
+    let corrected = wait_snapshot(&serving, |s| s.served_models.is_empty()).await;
     assert_eq!(
-        expired.router_profiles[0].observation_state,
-        RouterObservationState::Unavailable
+        corrected.router_profiles[0].observation_state,
+        RouterObservationState::Current
     );
+    fixture.owner.stop(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn unanswered_reads_inside_the_lease_keep_the_router_current() {
+    let fixture = Fixture::new();
+    let (serving, _library, id, _receipt) = start_with(&fixture, None, TEST_LIVENESS).await;
+    wait_snapshot(&serving, |s| {
+        s.endpoint.model_count == 1
+            && s.router_profiles[0].observation_state == RouterObservationState::Current
+    })
+    .await;
+    // The next probe's model read stalls, as a busy router's might.
+    let root = fixture.root.path();
+    std::fs::write(root.join("hold_snapshot"), b"").unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !root.join("snapshot_started").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the observer should probe the quiet router");
+    // Several reads time out (each after `read_budget`) while the router is
+    // busy, but it was heard within the lease: it stays current throughout.
+    let seen = states_during(&serving, TEST_LIVENESS.lost_after / 2).await;
+    assert_eq!(seen, ["Current".to_string()].into());
+    // It answers again: still current, no flap.
+    std::fs::remove_file(root.join("hold_snapshot")).unwrap();
+    std::fs::write(root.join("release_snapshot"), b"").unwrap();
+    let seen = states_during(&serving, TEST_LIVENESS.lost_after * 2).await;
+    assert_eq!(seen, ["Current".to_string()].into());
+    fixture.owner.stop(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_change_announced_while_the_router_is_busy_is_sampled_once_it_answers() {
+    let fixture = Fixture::new();
+    let (serving, _library, id, _receipt) = start_with(&fixture, None, TEST_LIVENESS).await;
+    wait_snapshot(&serving, |s| {
+        s.served_models
+            .first()
+            .is_some_and(|m| m.load_state == ServedModelLoadState::Loaded)
+            && s.router_profiles[0].observation_state == RouterObservationState::Current
+    })
+    .await;
+    let root = fixture.root.path();
+    std::fs::write(root.join("hold_snapshot"), b"").unwrap();
+    // The SSE event arrives, but the sample it asks for is held.
+    publish(root, response("loading"));
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !root.join("snapshot_started").exists() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the observer should sample after the change event");
+    // The sample times out (more than one `read_budget`) and is owed.
+    let seen = states_during(&serving, TEST_LIVENESS.lost_after / 2).await;
+    assert_eq!(seen, ["Current".to_string()].into());
+    assert_eq!(
+        serving.status().await.snapshot.served_models[0].load_state,
+        ServedModelLoadState::Loaded
+    );
+    std::fs::remove_file(root.join("hold_snapshot")).unwrap();
+    std::fs::write(root.join("release_snapshot"), b"").unwrap();
+    // The owed sample is taken once the router answers again.
+    let sampled = wait_snapshot(&serving, |s| {
+        s.served_models
+            .first()
+            .is_some_and(|m| m.load_state == ServedModelLoadState::Loading)
+    })
+    .await;
+    assert_eq!(
+        sampled.router_profiles[0].observation_state,
+        RouterObservationState::Current
+    );
+    fixture.owner.stop(&id).await.unwrap();
+}
+
+#[tokio::test]
+async fn router_unheard_for_the_lease_retains_rows_without_gateway_authority() {
+    let fixture = Fixture::new();
+    let (serving, _library, id, _receipt) = start_with(&fixture, None, TEST_LIVENESS).await;
+    wait_snapshot(&serving, |s| {
+        s.endpoint.model_count == 1
+            && s.router_profiles[0].observation_state == RouterObservationState::Current
+    })
+    .await;
+    // The live child stops answering its model list altogether.
+    let root = fixture.root.path();
+    std::fs::write(root.join("hold_snapshot"), b"").unwrap();
+    let expired = wait_snapshot(&serving, |s| {
+        s.router_profiles[0].observation_state == RouterObservationState::Unavailable
+    })
+    .await;
     assert_eq!(expired.endpoint.model_count, 0);
     assert_eq!(expired.served_models.len(), 1);
+    let reason = expired.router_profiles[0].last_error.clone();
+    assert!(
+        reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("has not answered")),
+        "{reason:?}"
+    );
+    std::fs::remove_file(root.join("hold_snapshot")).unwrap();
+    std::fs::write(root.join("release_snapshot"), b"").unwrap();
     wait_snapshot(&serving, |s| {
         s.router_profiles[0].observation_state == RouterObservationState::Current
     })
@@ -402,6 +575,7 @@ async fn cancelled_launch_waiter_keeps_observer_and_gated_read_cannot_escape_sto
         owner: Arc::downgrade(&owner),
         library,
         serving: serving.clone(),
+        liveness: Default::default(),
     };
     let launch = tokio::spawn(async move {
         owner
@@ -472,6 +646,7 @@ async fn already_stopped_observer_subscription_does_not_wait_for_another_change(
         owner: Arc::downgrade(&fixture.owner),
         library,
         serving,
+        liveness: Default::default(),
     }
     .spawn(spec, receipt.generation, receiver, terminal);
     tokio::time::timeout(Duration::from_secs(1), task)
@@ -504,6 +679,7 @@ async fn router_terminal_update_error_is_returned() {
         owner: Arc::downgrade(&fixture.owner),
         library,
         serving,
+        liveness: Default::default(),
     }
     .spawn(spec, receipt.generation, stop, terminal);
 

@@ -25,8 +25,9 @@ export function getInstallationDownloadPresentation(
   if (
     progress.download_measurement_available !== false &&
     progress.download_active !== false &&
-    progress.download_speed !== null &&
-    progress.download_speed !== undefined
+    typeof progress.download_speed === 'number' &&
+    // A rate of zero is not a measurement to show; it reads as measuring.
+    progress.download_speed > 0
   ) {
     return { kind: 'measured', label: formatSpeed(progress.download_speed) };
   }

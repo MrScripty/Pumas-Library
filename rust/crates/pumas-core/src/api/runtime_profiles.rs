@@ -325,6 +325,54 @@ impl PumasApi {
         .await
     }
 
+    /// Prepare `model_id` for Strata with the installed version at
+    /// `version_dir`, ahead of its launch on `profile_id`: the scan and setup
+    /// can take minutes, so they run without the runtime's lifecycle lease,
+    /// and the launch reuses what they prepared, on the profile's own
+    /// device, as the launch does. `context_size` is the context the request asks
+    /// for, which setup plans memory for. `record` keeps the version from
+    /// being removed meanwhile: take it under the lifecycle lease. Keep the
+    /// returned hold until the launch has returned: no other serve prepares
+    /// the model's folder again in between, and the launch reuses it without
+    /// waiting.
+    pub async fn prepare_strata_model(
+        &self,
+        version_dir: &Path,
+        record: std::sync::Arc<crate::strata_distribution::PreparationRecord>,
+        profile_id: RuntimeProfileId,
+        model_id: &str,
+        context_size: Option<u32>,
+    ) -> Result<Option<crate::strata_distribution::PreparedReservation>> {
+        self.try_primary()?;
+        let primary = self.primary();
+        // A profile that still runs a process would refuse the launch after
+        // the preparation, which could rewrite files its server reads.
+        primary
+            .runtime_profile_service
+            .process_owner
+            .ensure_inactive(&profile_id)?;
+        let spec = primary
+            .runtime_profile_service
+            .managed_profile_launch_spec(profile_id)
+            .await?;
+        let device = crate::strata_distribution::launch_device(&spec.device);
+        let (source, home) =
+            super::state_runtime_profiles::strata_model_source(primary, model_id).await?;
+        let plan = crate::strata_distribution::Plan {
+            device: device.as_deref(),
+            context: context_size,
+        };
+        crate::strata_distribution::prepare_model(
+            version_dir,
+            source,
+            &home,
+            plan,
+            crate::strata_distribution::Preparation::Prepare(record),
+        )
+        .await
+        .map(|prepared| prepared.reservation)
+    }
+
     /// Launch and return the immutable identity admitted by this exact call.
     pub async fn launch_runtime_profile_for_model_with_receipt(
         &self,
@@ -342,6 +390,32 @@ impl PumasApi {
             version_dir,
             model_id.map(ToOwned::to_owned),
             overrides,
+            None,
+        )
+        .await
+    }
+
+    /// Launch like [`Self::launch_runtime_profile_for_model_with_receipt`],
+    /// with the slots the run sets for a runtime that takes them per run (a
+    /// dedicated llama.cpp process); `None` lets the preset or Pumas choose.
+    pub async fn launch_runtime_profile_for_model_with_slots(
+        &self,
+        profile_id: RuntimeProfileId,
+        tag: &str,
+        version_dir: &Path,
+        model_id: Option<&str>,
+        overrides: Option<RuntimeProfileLaunchOverrides>,
+        parallel_requests: Option<u32>,
+    ) -> Result<crate::runtime_profiles::OwnedRuntimeProfileLaunchReceipt> {
+        self.try_primary()?;
+        super::state_runtime_profiles::launch_runtime_profile_with_receipt(
+            self.primary(),
+            profile_id,
+            tag,
+            version_dir,
+            model_id.map(ToOwned::to_owned),
+            overrides,
+            parallel_requests,
         )
         .await
     }

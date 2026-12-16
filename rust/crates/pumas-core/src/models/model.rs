@@ -191,7 +191,9 @@ pub struct InferenceParamSchema {
     pub label: String,
     /// Data type of this parameter.
     pub param_type: ParamType,
-    /// Default value for this parameter.
+    /// The value requests use when they omit this parameter. On settings
+    /// Pumas applies this is the saved value, and null leaves the runtime's
+    /// or model's own default in place.
     pub default: serde_json::Value,
     /// Optional description / tooltip.
     #[serde(default)]
@@ -199,6 +201,38 @@ pub struct InferenceParamSchema {
     /// Optional numeric/enum constraints.
     #[serde(default)]
     pub constraints: Option<ParamConstraints>,
+    /// What leaving the value blank means (for example "Model default").
+    /// Present when a blank value is valid and is not sent to the runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blank_means: Option<String>,
+    /// How each serving runtime treats a saved value. Present only on
+    /// settings Pumas applies; absent on settings stored for other apps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtimes: Option<Vec<InferenceSettingRuntime>>,
+}
+
+/// Whether one serving runtime applies a saved inference setting.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct InferenceSettingRuntime {
+    pub provider: super::RuntimeProviderId,
+    /// True when Pumas sends a saved value to this runtime.
+    pub applied: bool,
+    /// Why the runtime does not apply the setting. Present when not applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<InferenceSettingRefusal>,
+    /// A reason when not applied, or a qualification when applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Stable reasons a runtime does not apply a saved setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum InferenceSettingRefusal {
+    /// The API Pumas uses for this runtime has no field for the setting.
+    NotAcceptedByRuntime,
 }
 
 /// Reference to a dependency binding row for this model.
@@ -235,6 +269,7 @@ pub struct MetadataArtifactRef {
 
 /// Ownership/storage classification for a model asset.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum StorageKind {
@@ -248,6 +283,7 @@ pub enum StorageKind {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum BundleFormat {
     /// Directory rooted by `model_index.json` for diffusers pipelines.
     DiffusersDirectory,
@@ -325,6 +361,7 @@ impl ModelMetadata {
 
 /// Current validation health of an external asset reference.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum AssetValidationState {
@@ -338,6 +375,7 @@ pub enum AssetValidationState {
 
 /// Current-state validation finding for an external asset.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct AssetValidationError {
@@ -442,6 +480,11 @@ pub struct ModelMetadata {
     pub model_card: Option<HashMap<String, serde_json::Value>>,
     #[serde(default, deserialize_with = "deserialize_inference_settings")]
     pub inference_settings: Option<Vec<InferenceParamSchema>>,
+    /// Revision of the stored `inference_settings` for settings Pumas
+    /// applies. Absent on settings written before Pumas applied them, whose
+    /// import-time placeholder values are not choices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inference_settings_revision: Option<u32>,
     #[serde(default)]
     pub compatible_apps: Option<Vec<String>>,
     #[serde(default)]
@@ -483,9 +526,11 @@ pub struct ModelMetadata {
     pub sentence_transformers:
         Option<crate::model_library::declarations::SentenceTransformersDeclarations>,
     /// Which file fills each of the model's runtime component slots, for
-    /// models a runtime loads from several files (ADR 0011).
+    /// models a runtime loads from several files (ADR 0011, ADR 0012). Boxed: metadata
+    /// is held in many request frames, and the box keeps it one pointer
+    /// larger, not a whole declaration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub components: Option<crate::model_library::components::ModelComponents>,
+    pub components: Option<Box<crate::model_library::components::ModelComponents>>,
     // Download provenance
     /// HuggingFace repository ID (e.g. "TheBloke/Llama-2-7B-GGUF").
     #[serde(default)]
@@ -848,6 +893,13 @@ pub struct ModelDownloadProgress {
     pub next_retry_delay_seconds: Option<f64>,
     #[serde(default)]
     pub error: Option<String>,
+    /// Non-fatal events the user should know about, oldest first: a file
+    /// whose bytes on disk were not its start was fetched whole, for
+    /// example. They never mean the download failed (`error` does), and
+    /// they are kept with the saved download across pause, resume and
+    /// restart.
+    #[serde(default)]
+    pub notices: Vec<String>,
 }
 
 impl ModelDownloadProgress {
@@ -903,6 +955,7 @@ pub struct PartialDownloadAction {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum SecurityTier {
     Safe,
     Unknown,
@@ -988,6 +1041,7 @@ pub struct ExternalDiffusersImportSpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelImportResult {
     pub path: String,
     pub success: bool,
@@ -1006,6 +1060,7 @@ pub struct ModelImportResult {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum ImportPathClassificationKind {
     SingleFile,
     SingleBundle,
@@ -1019,6 +1074,7 @@ pub enum ImportPathClassificationKind {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub enum ImportPathCandidateKind {
     FileModel,
     DirectoryModel,
@@ -1029,6 +1085,7 @@ pub enum ImportPathCandidateKind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ImportPathCandidate {
     pub path: String,
     pub kind: ImportPathCandidateKind,
@@ -1049,6 +1106,7 @@ pub struct ImportPathCandidate {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ImportPathClassification {
     pub path: String,
     pub kind: ImportPathClassificationKind,
@@ -1209,6 +1267,7 @@ mod tests {
                     retrying: None,
                     next_retry_delay_seconds: None,
                     error: None,
+                    notices: Vec::new(),
                 }],
             },
             stale_cursor: false,

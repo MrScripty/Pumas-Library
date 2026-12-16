@@ -35,7 +35,18 @@ const READY_LINE: &str = "listening on: http://";
 /// and backend initialization.
 const READINESS_BUDGET: Duration = Duration::from_secs(90);
 
-pub(super) async fn serve_sd_cpp_model(
+/// [`serve_sd_cpp_model`]'s future, boxed in this function's own frame so
+/// that the serve dispatch, which every serve uses, holds only the box.
+pub(super) fn boxed_serve_sd_cpp_model<'a>(
+    state: &'a AppState,
+    request: ServeModelRequest,
+    operation: &'a pumas_library::serving::ServingLoadOperation,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = pumas_library::Result<Value>> + Send + 'a>>
+{
+    Box::pin(serve_sd_cpp_model(state, request, operation))
+}
+
+async fn serve_sd_cpp_model(
     state: &AppState,
     request: ServeModelRequest,
     operation: &pumas_library::serving::ServingLoadOperation,
@@ -245,7 +256,7 @@ async fn served_facts(
     key: &str,
     declared: &pumas_library::model_library::components::ModelComponents,
 ) -> Result<ServedFacts, String> {
-    use pumas_library::model_library::components::SD_CPP_RUNTIME;
+    use pumas_library::sd_cpp_distribution::COMPONENTS_RUNTIME as SD_CPP_RUNTIME;
     if declared.runtime != SD_CPP_RUNTIME {
         return Err(format!(
             "the model's components are declared for runtime {:?}, not stable-diffusion.cpp \

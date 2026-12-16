@@ -1535,6 +1535,9 @@ impl AcquisitionService {
                 }),
                 response = source.open(context, &operation.record.manifest, file_index, resume, continuation.as_ref(), transfer_deadline) => response,
             };
+            // Reported once a whole body is in, before it is synced and its
+            // bytes are hashed: no bytes arrive while that runs.
+            let mut finished: Result<()> = Ok(());
             let outcome = match response {
                 Ok(mut response) => {
                     let resource = std::mem::take(&mut response.resource);
@@ -1604,6 +1607,14 @@ impl AcquisitionService {
                         }
                         _ => stream.await,
                     };
+                    // Outside the transfer deadline. An error is returned in
+                    // the complete arm, after the sync and prefix check.
+                    if matches!(outcome, Ok(HttpBodyOutcome::Complete { .. }))
+                        && !host.cancel_requested()
+                        && !host.pause_requested_now()
+                    {
+                        finished = host.body_finished().await;
+                    }
                     if sink.file.is_none() {
                         // A source deadline can cancel the write waiter. Join the
                         // registered descriptor effect before any retry truncates it.
@@ -1664,6 +1675,7 @@ impl AcquisitionService {
                     if host.pause_requested_now() {
                         return Err(PumasError::DownloadPaused);
                     }
+                    finished?;
                     return self
                         .publish_acquired_part(
                             context,
@@ -3384,6 +3396,8 @@ mod tests {
     struct RecordingHost {
         retry_notifications: Arc<Mutex<Vec<Option<String>>>>,
         progress_bytes: Arc<Mutex<Vec<u64>>>,
+        /// The progress count when each body was reported finished.
+        finished_bodies: Arc<Mutex<Vec<usize>>>,
     }
 
     struct AbortOnDrop<T> {
@@ -3434,6 +3448,11 @@ mod tests {
         }
         async fn record_progress(&mut self, bytes: u64) -> Result<()> {
             self.progress_bytes.lock().unwrap().push(bytes);
+            Ok(())
+        }
+        async fn body_finished(&mut self) -> Result<()> {
+            let progress = self.progress_bytes.lock().unwrap().len();
+            self.finished_bodies.lock().unwrap().push(progress);
             Ok(())
         }
     }
@@ -6453,6 +6472,12 @@ mod tests {
             .unwrap()
             .iter()
             .all(|bytes| *bytes <= 4));
+        // The one whole body is reported finished after its last progress, so
+        // a speed is not left standing while the file is verified.
+        assert_eq!(
+            *host.finished_bodies.lock().unwrap(),
+            vec![host.progress_bytes.lock().unwrap().len()]
+        );
 
         let final_records = store.acquisitions().unwrap();
         assert_eq!(final_records.len(), 1);

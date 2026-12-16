@@ -1,6 +1,9 @@
-import { readFile, readdir, writeFile, mkdir } from 'node:fs/promises';
+import { readFile, readdir, writeFile, mkdir, mkdtemp, rm, rename, stat, symlink } from 'node:fs/promises';
+import { readFileSync, statSync } from 'node:fs';
 import { fileURLToPath, URL } from 'node:url';
-import { resolve, dirname } from 'node:path';
+import { resolve, join, dirname, basename } from 'node:path';
+import { tmpdir } from 'node:os';
+import { setTimeout as delay } from 'node:timers/promises';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -59,11 +62,11 @@ function addWireRefinements(ajv) {
   }});
   ajv.addKeyword({keyword:'pumasCatalogRow', type:'object', schemaType:'boolean', code(context) {
     const {data} = context;
-    context.fail(_`${data}.integrity?.state === "duplicate" && (!Array.isArray(${data}.integrity.otherModelIds) || ${data}.integrity.count !== ${data}.integrity.otherModelIds.length + 1 || ${data}.integrity.count < 2 || ${data}.integrity.otherModelIds.includes(${data}.id) || new Set(${data}.integrity.otherModelIds).size !== ${data}.integrity.otherModelIds.length)`);
+    context.fail(_`${data}.integrity?.state === "duplicate" && (!Array.isArray(${data}.integrity.otherModelIds) || ${data}.integrity.count !== ${data}.integrity.otherModelIds.length + 1 || ${data}.integrity.count < 2 || ${data}.integrity.otherModelIds.includes(${data}.id) || new Set(${data}.integrity.otherModelIds).size !== ${data}.integrity.otherModelIds.length) || (${data}.artifact?.state === "partial" && (${data}.artifact.recovery === undefined) === (${data}.artifact.recoveryUnavailable === undefined))`);
   }});
   ajv.addKeyword({keyword:'pumasPartialOutcome', type:'object', schemaType:'boolean', code(context) {
     const {data} = context;
-    context.fail(_`!(((${data}.action === "resume" || ${data}.action === "recover") && ${data}.success === true && typeof ${data}.download_id === "string" && ${data}.download_id.length > 0 && ${data}.status === "queued" && ${data}.reason_code === null && ${data}.error === null) || (${data}.action === "attach" && ${data}.success === true && typeof ${data}.download_id === "string" && ${data}.download_id.length > 0 && ["queued","downloading","pausing","cancelling"].includes(${data}.status) && ${data}.reason_code === null && ${data}.error === null) || (${data}.action === "none" && ${data}.success === false && typeof ${data}.error === "string" && ((${data}.download_id === null && ${data}.status === null && !["already_completed","already_cancelled","resume_rejected"].includes(${data}.reason_code) && ${data}.reason_code !== null) || (typeof ${data}.download_id === "string" && ${data}.download_id.length > 0 && ((${data}.status === "completed" && ${data}.reason_code === "already_completed") || (${data}.status === "cancelled" && ${data}.reason_code === "already_cancelled") || (["paused","error"].includes(${data}.status) && ${data}.reason_code === "resume_rejected"))))))`);
+    context.fail(_`!(((${data}.action === "resume" || ${data}.action === "recover") && ${data}.success === true && typeof ${data}.download_id === "string" && ${data}.download_id.length > 0 && ${data}.status === "queued" && ${data}.reason_code === null && ${data}.error === null) || (${data}.action === "attach" && ${data}.success === true && typeof ${data}.download_id === "string" && ${data}.download_id.length > 0 && ["queued","downloading","pausing","cancelling"].includes(${data}.status) && ${data}.reason_code === null && ${data}.error === null) || (${data}.action === "none" && ${data}.success === false && typeof ${data}.error === "string" && ((${data}.download_id === null && ${data}.status === null && !["already_completed","already_cancelled","resume_rejected"].includes(${data}.reason_code) && ${data}.reason_code !== null) || (typeof ${data}.download_id === "string" && ${data}.download_id.length > 0 && ((${data}.status === "completed" && ${data}.reason_code === "already_completed") || (${data}.status === "cancelled" && ${data}.reason_code === "already_cancelled") || (["paused","error"].includes(${data}.status) && ${data}.reason_code === "resume_rejected")))))) || (${data}.recovery_unavailable !== undefined && !(${data}.success === false && ${data}.reason_code === "recovery_unavailable" && ${data}.error === ${data}.recovery_unavailable?.message))`);
   }});
 }
 
@@ -163,7 +166,8 @@ export async function generate(contract, { runtimeRoot = resolve(root, 'electron
   }
   // Give bundled AJV helpers stable virtual names. Physical package locations
   // may point into another worktree or a package-manager store through symlinks.
-  // Neither those paths nor the invocation directory belong in checked-in output.
+  // Neither those paths nor the invocation directory belong in the output,
+  // which every checkout and platform must reproduce byte for byte.
   const runtimeRequire = createRequire(resolve(runtimeRoot, 'package.json'));
   const runtimePlugin = {
     name: 'portable-contract-runtime',
@@ -252,41 +256,256 @@ ${wrappers}\n`;
 /** Directory of the shared workspace package both desktop consumers import. */
 export const generatedDirectory = resolve(root, 'packages/desktop-contract/generated');
 
+/**
+ * Records which inputs produced the files beside it. It is not hidden so CI
+ * artifact uploads carry it with the files it describes.
+ */
+export const inputsRecordName = 'desktop-contract.inputs.json';
+const inputsRecordFormat = 'pumas-desktop-contract-inputs-2';
+
+/**
+ * Repository paths whose content determines the generated files: the Rust
+ * export (every crate, Cargo.lock and the toolchain), the Electron-owned
+ * schemas, this generator, and the locked AJV and esbuild versions.
+ */
+export const generationInputs = ['rust', 'rust-toolchain.toml', 'electron/contracts', 'electron/scripts/generate-desktop-contract.mjs', 'pnpm-lock.yaml'];
+
+/**
+ * Set in CI jobs that must use the contract generated earlier in the run:
+ * there, `--ensure` and `--check` fail instead of exporting again when the
+ * generated directory is not current for the checkout.
+ */
+export const requireCurrentVariable = 'PUMAS_DESKTOP_CONTRACT_REQUIRE_CURRENT';
+
+const sha256 = content => createHash('sha256').update(content).digest('hex');
+
+/**
+ * Identity of the generation inputs, or null when it cannot be established
+ * (no Git repository or a missing input), which always means "export again".
+ * It combines the committed Git object ids with any uncommitted change to the
+ * inputs (the binary diff against HEAD and the bytes of untracked files), so
+ * a dirty tree is recorded too and regenerates only when it changes again.
+ * Git object ids do not depend on checkout line endings, so a clean Windows
+ * or macOS checkout of a commit agrees with the Linux job that generated the
+ * files.
+ */
+export function inputFingerprint(repository = root) {
+  const run = args => spawnSync('git', ['-C', repository, ...args], {
+    maxBuffer:512*1024*1024, env:{...process.env, GIT_OPTIONAL_LOCKS:'0'},
+  });
+  const succeeded = result => !result.error && result.status === 0;
+  const committed = run(['rev-parse', ...generationInputs.map(input => `HEAD:${input}`)]);
+  const changed = run(['diff', '--no-ext-diff', '--no-textconv', '--no-color', '--binary', '--full-index', 'HEAD', '--', ...generationInputs]);
+  const untracked = run(['ls-files', '-z', '--others', '--exclude-standard', '--', ...generationInputs]);
+  if (![committed, changed, untracked].every(succeeded)) return null;
+  const hash = createHash('sha256').update(`${inputsRecordFormat}\n`).update(committed.stdout).update('\0').update(changed.stdout);
+  for (const name of untracked.stdout.toString('utf8').split('\0').filter(Boolean).sort()) {
+    let content;
+    try {
+      // A symbolic link is hashed by the bytes it resolves to, which is what
+      // the build reads. Git lists an untracked nested repository as a single
+      // directory entry whose contents it does not report, so its identity is
+      // unknown and the contract is exported every time.
+      const path = join(repository, name);
+      if (!statSync(path).isFile()) return null;
+      content = readFileSync(path);
+    } catch {
+      return null;
+    }
+    hash.update(`\0${name}\0${sha256(content)}`);
+  }
+  return hash.digest('hex');
+}
+
+/** Rename, retrying briefly where Windows reports a target held open by a scanner. */
+async function renameInto(source, target) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await rename(source, target);
+    } catch (error) {
+      if (attempt >= 5 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
+      await delay(100 * (attempt + 1));
+    }
+  }
+}
+
+/**
+ * Whether `directory` holds exactly the output recorded for `inputs`: the
+ * record names these inputs, every recorded file still has its recorded
+ * bytes, and nothing else is there.
+ */
+export async function isCurrent(directory, inputs) {
+  if (inputs === null) return false;
+  let record;
+  try {
+    record = JSON.parse(await readFile(join(directory, inputsRecordName), 'utf8'));
+  } catch {
+    return false;
+  }
+  if (record?.format !== inputsRecordFormat || record.inputs !== inputs) return false;
+  const names = Object.keys(record.outputs ?? {}).sort();
+  if (names.length === 0) return false;
+  const present = (await readdir(directory)).filter(name => name !== inputsRecordName).sort();
+  if (JSON.stringify(present) !== JSON.stringify(names)) return false;
+  for (const name of names) {
+    const text = await readFile(join(directory, name), 'utf8').catch(() => null);
+    if (text === null || sha256(text) !== record.outputs[name]) return false;
+  }
+  return true;
+}
+
+/**
+ * Write generated files, then their inputs record, and remove anything else.
+ * The record is removed first, and each file is written in a private staging
+ * directory beside `directory` (same volume) and renamed into place, so an
+ * interrupted or concurrent write never leaves a partial file, a stray
+ * temporary file, or files that claim to be current. Unchanged files are not
+ * rewritten, which keeps file watchers quiet.
+ */
+export async function writeGenerated(directory, files, inputs) {
+  await mkdir(directory, {recursive:true});
+  await rm(join(directory, inputsRecordName), {force:true});
+  // A writer interrupted before its cleanup leaves its staging directory;
+  // one untouched for an hour has no live writer.
+  const stagingPrefix = `${basename(directory)}.staging-`;
+  for (const name of await readdir(dirname(directory))) {
+    if (!name.startsWith(stagingPrefix)) continue;
+    const entry = await stat(join(dirname(directory), name)).catch(() => null);
+    if (entry && Date.now() - entry.mtimeMs > 60 * 60 * 1000) await rm(join(dirname(directory), name), {recursive:true, force:true});
+  }
+  const staging = await mkdtemp(join(dirname(directory), stagingPrefix));
+  try {
+    const replace = async (name, content) => {
+      const path = join(directory, name);
+      if (await readFile(path, 'utf8').catch(() => null) === content) return;
+      await writeFile(join(staging, name), content);
+      await renameInto(join(staging, name), path);
+    };
+    for (const [name, content] of Object.entries(files)) await replace(name, content);
+    for (const name of await readdir(directory)) {
+      if (!Object.hasOwn(files, name)) await rm(join(directory, name), {recursive:true, force:true});
+    }
+    const outputs = Object.fromEntries(Object.entries(files).map(([name, content]) => [name, sha256(content)]));
+    await replace(inputsRecordName, `${JSON.stringify({format:inputsRecordFormat, inputs, outputs}, null, 2)}\n`);
+  } finally {
+    await rm(staging, {recursive:true, force:true});
+  }
+}
+
+/**
+ * Run the pumas-rpc contract exporter and return its standard output. The
+ * `contract-export` profile keeps this inference-free build out of
+ * target/debug, where it would replace the development backend.
+ */
+function exportFromBackend(flag) {
+  process.stderr.write(`desktop contract: running the pumas-rpc exporter (${flag}); the first run compiles it\n`);
+  const exported = spawnSync('cargo', ['run','--locked','--profile','contract-export','-p','pumas-rpc','--no-default-features','--features','export-contract','--',flag], {
+    cwd:resolve(root,'rust'), encoding:'utf8', maxBuffer:32*1024*1024, stdio:['ignore','pipe','inherit'],
+  });
+  if (exported.error?.code === 'ENOENT') throw new Error('Generating the desktop contract requires cargo (see rust-toolchain.toml).');
+  if (exported.error) throw exported.error;
+  if (exported.status !== 0) throw new Error(`The pumas-rpc ${flag} run failed with exit status ${exported.status}.`);
+  return exported.stdout;
+}
+
+/** The backend export merged with the Electron-owned declarations. */
+export async function loadContract(raw) {
+  return mergeOwnedContracts(JSON.parse(raw ?? exportFromBackend('--export-desktop-contract')), await electronOwnedContracts());
+}
+
+/**
+ * Generate unless the directory already holds the output of the current
+ * inputs. Inputs are fingerprinted before and after the export, so an edit
+ * made while it runs leaves the result unrecorded rather than wrongly current.
+ * With `requireCurrent`, a directory that is not current is an error.
+ */
+export async function ensureGenerated({repository = root, directory = generatedDirectory, load = () => loadContract(), requireCurrent = false} = {}) {
+  const before = inputFingerprint(repository);
+  if (await isCurrent(directory, before)) return 'current';
+  if (requireCurrent) throw new Error(`${directory} is not the contract generated for this checkout, and ${requireCurrentVariable} forbids exporting it again here.`);
+  const files = await generate(await load());
+  await writeGenerated(directory, files, before === inputFingerprint(repository) ? before : null);
+  return 'generated';
+}
+
+/**
+ * Generation must not depend on where dependencies are installed or where the
+ * repository is checked out: CI generates once on Linux and every platform's
+ * desktop build ships those bytes. Generate the real contract twice, once
+ * through a relocated dependency workspace, and require identical output with
+ * no host path in it. When the generated directory is current for this
+ * checkout, its bytes must equal the fresh generation; with `requireCurrent`
+ * it must be current.
+ */
+export async function checkDeterministic(contract, {repository = root, directory = generatedDirectory, requireCurrent = false} = {}) {
+  const expected = await generate(contract);
+  const workspace = await mkdtemp(join(tmpdir(), 'pumas-contract-check-'));
+  try {
+    await mkdir(join(workspace, 'node_modules'));
+    await symlink(fileURLToPath(new URL('../node_modules/ajv', import.meta.url)), join(workspace, 'node_modules/ajv'), 'junction');
+    const relocated = await generate(contract, {runtimeRoot:workspace});
+    for (const [name, text] of Object.entries(expected)) {
+      if (relocated[name] !== text) throw new Error(`Generated ${name} depends on the dependency install location.`);
+      for (const hostPath of [repository.replace(/[\\/]+$/, ''), workspace, 'node_modules/']) {
+        if (text.includes(hostPath)) throw new Error(`Generated ${name} contains the host path ${JSON.stringify(hostPath)}.`);
+      }
+    }
+  } finally {
+    await rm(workspace, {recursive:true, force:true});
+  }
+  if (await isCurrent(directory, inputFingerprint(repository))) {
+    for (const [name, text] of Object.entries(expected)) {
+      if (await readFile(join(directory, name), 'utf8') !== text) throw new Error(`${join(directory, name)} claims to be current but differs from a fresh generation.`);
+    }
+  } else if (requireCurrent) {
+    throw new Error(`${directory} is not the contract generated for this checkout.`);
+  }
+}
+
+/** CI sets CI to a non-empty value; "false" and "0" mean it is not CI. */
+function underCi() {
+  const value = (process.env.CI ?? '').trim().toLowerCase();
+  return value !== '' && value !== 'false' && value !== '0';
+}
+
 async function main() {
   const args = process.argv.slice(2);
+  const requireCurrent = process.env[requireCurrentVariable] === '1';
   const fixtureIndex = args.indexOf('--fixtures');
   if (fixtureIndex !== -1) {
     const output = args[fixtureIndex + 1];
     if (!output) throw new Error('Missing fixture output path');
-    const exported = spawnSync('cargo', ['run','--offline','--locked','-p','pumas-rpc','--no-default-features','--features','export-contract','--','--export-desktop-fixtures'], {cwd:resolve(root,'rust'), encoding:'utf8', maxBuffer:32*1024*1024});
-    if (exported.status !== 0) throw new Error(`Fixture export failed: ${exported.stderr}`);
-    JSON.parse(exported.stdout);
-    await writeFile(output, exported.stdout, {flag:'wx', mode:0o600});
+    const exported = exportFromBackend('--export-desktop-fixtures');
+    JSON.parse(exported);
+    await writeFile(output, exported, {flag:'wx', mode:0o600});
     return;
   }
   const schemaIndex = args.indexOf('--schema');
-  let raw;
-  if (schemaIndex !== -1) raw = await readFile(args[schemaIndex+1], 'utf8');
-  else {
-    const exported = spawnSync('cargo', ['run','--offline','--locked','-p','pumas-rpc','--no-default-features','--features','export-contract','--','--export-desktop-contract'], {cwd:resolve(root,'rust'), encoding:'utf8', maxBuffer:32*1024*1024});
-    if (exported.status !== 0) throw new Error(`Contract export failed: ${exported.stderr}`);
-    raw = exported.stdout;
-  }
-  const files = await generate(mergeOwnedContracts(JSON.parse(raw), await electronOwnedContracts()));
+  const schema = schemaIndex === -1 ? undefined : await readFile(args[schemaIndex + 1], 'utf8');
   if (args.includes('--check')) {
-    const present = (await readdir(generatedDirectory).catch(() => [])).sort();
-    const expected = Object.keys(files).sort();
-    if (JSON.stringify(present) !== JSON.stringify(expected)) throw new Error(`Generated contract files ${JSON.stringify(present)} differ from ${JSON.stringify(expected)} in ${generatedDirectory}`);
+    await checkDeterministic(await loadContract(schema), {requireCurrent});
+    process.stderr.write('desktop contract: generation is deterministic and free of host paths\n');
+    return;
   }
-  for (const [name, content] of Object.entries(files)) {
-    const path = resolve(generatedDirectory, name);
-    if (args.includes('--check')) {
-      if (await readFile(path,'utf8') !== content) throw new Error(`Stale generated contract: ${path}`);
-    } else {
-      await mkdir(dirname(path),{recursive:true});
-      await writeFile(path,content);
+  if (schema !== undefined) {
+    // A supplied export is not tied to this checkout, so nothing is recorded as current.
+    await writeGenerated(generatedDirectory, await generate(await loadContract(schema)), null);
+    return;
+  }
+  if (args.includes('--ensure')) {
+    // Install-time generation is a local convenience. CI generates in the job
+    // that owns it and hands the files to later jobs as an artifact.
+    if (args.includes('--skip-under-ci') && underCi()) {
+      process.stderr.write('desktop contract: not generated at install under CI; the build job generates it\n');
+      return;
     }
+    const state = await ensureGenerated({requireCurrent});
+    process.stderr.write(`desktop contract: ${state === 'current' ? 'already current for this checkout' : `generated in ${generatedDirectory}`}\n`);
+    return;
   }
+  const before = inputFingerprint();
+  const files = await generate(await loadContract());
+  await writeGenerated(generatedDirectory, files, before === inputFingerprint() ? before : null);
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) await main();

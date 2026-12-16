@@ -423,6 +423,7 @@ class DiffusersImageAdapter:
             raise ModelLoadRefusal(f"{name} declares no default num_inference_steps")
         # A pipeline whose call takes no guidance scale applies no
         # classifier-free guidance, which the result reports as 0.0.
+        self.accepts_guidance = "guidance_scale" in parameters
         guidance = _default(parameters, "guidance_scale")
         self.guidance = (
             float(guidance)
@@ -433,8 +434,24 @@ class DiffusersImageAdapter:
             CPU_MEMORY_POLICY if getattr(device, "type", None) == "cpu" else MEMORY_POLICY
         )
 
-    def generate(self, prompt: str, width: int, height: int, seed: int, cancel: threading.Event):
+    def generate(
+        self,
+        prompt: str,
+        width: int,
+        height: int,
+        seed: int,
+        cancel: threading.Event,
+        steps: int | None = None,
+        guidance: float | None = None,
+    ):
+        """Generate one image; ``steps``/``guidance`` omitted use the pipeline's defaults."""
         import torch
+
+        if guidance is not None and not self.accepts_guidance:
+            raise ValueError("this pipeline takes no guidance_scale")
+        sampling = {"num_inference_steps": steps if steps is not None else self.steps}
+        if guidance is not None:
+            sampling["guidance_scale"] = guidance
 
         def checkpoint(_pipeline, _step, _timestep, callback_kwargs):
             if cancel.is_set():
@@ -453,7 +470,7 @@ class DiffusersImageAdapter:
                     prompt=prompt,
                     width=pipeline_width,
                     height=pipeline_height,
-                    num_inference_steps=self.steps,
+                    **sampling,
                     generator=torch.Generator(device="cpu").manual_seed(seed),
                     callback_on_step_end=checkpoint,
                 ).images[0]

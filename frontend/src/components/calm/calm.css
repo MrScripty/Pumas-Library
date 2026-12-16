@@ -71,7 +71,11 @@
 .calm .search input { flex: 1; min-width: 0; border: 0; background: none; outline: none; color: var(--text); }
 .calm .search input::placeholder { color: var(--text-3); }
 .calm .search kbd { font-family: inherit; font-size: 11px; padding: 0 5px; border: 1px solid var(--rule); border-radius: 4px; color: var(--text-3); }
-.calm .title-status { flex: 1 1 0; color: var(--text-3); font-size: 12.5px; display: flex; align-items: center; gap: 6px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.calm .title-status { flex: 1 1 0; color: var(--text-3); font-size: 12.5px; display: flex; align-items: center; gap: 0.28em; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.calm .title-status-text { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.calm .title-status-text .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The figures keep their room; a long name gives way first. */
+.calm .title-status-detail { flex: none; font-variant-numeric: tabular-nums; }
 .calm .title-status.warn { color: var(--warn); }
 .calm .title-status.error { color: var(--error); }
 .calm .title-end { margin-left: auto; display: flex; align-items: center; gap: 4px; }
@@ -118,15 +122,21 @@
    Left arc = system memory share, right arc = GPU memory share. */
 .calm .engine { position: relative; width: 40px; height: 40px; display: grid; place-items: center; }
 .calm .engine img { width: 28px; height: 28px; border-radius: 50%; object-fit: cover; }
+/* A single-colour engine mark, painted in the text colour through its icon as a mask. */
+.calm .engine-mark {
+  display: block; width: 28px; height: 28px; background-color: var(--text);
+  mask-position: center; mask-repeat: no-repeat; mask-size: contain;
+  -webkit-mask-position: center; -webkit-mask-repeat: no-repeat; -webkit-mask-size: contain;
+}
 .calm .engine .mono-glyph { display: none; width: 28px; height: 28px; border-radius: 50%; place-items: center; font-weight: 700; font-size: 12px; color: var(--on-hue); background: var(--hue); }
 .calm .engine.noimg img { display: none; }
 .calm .engine.noimg .mono-glyph { display: grid; }
 .calm .engine svg.engine-ring { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
 .calm .engine .engine-ring-base { fill: none; stroke: var(--rule); stroke-width: 1.5; }
 .calm .engine .engine-ring-arc { fill: none; stroke: var(--hue); stroke-width: 3; stroke-linecap: round; }
-.calm .engine[data-state="missing"] img, .calm .engine[data-state="missing"] .mono-glyph { opacity: 0.4; filter: grayscale(1); }
+.calm .engine[data-state="missing"] img, .calm .engine[data-state="missing"] .engine-mark, .calm .engine[data-state="missing"] .mono-glyph { opacity: 0.4; filter: grayscale(1); }
 .calm .engine[data-state="missing"] .engine-ring-base { stroke-dasharray: 2.5 3.2; stroke: var(--text-3); }
-.calm .engine[data-state="stopped"] img { opacity: 0.75; filter: grayscale(0.6); }
+.calm .engine[data-state="stopped"] img, .calm .engine[data-state="stopped"] .engine-mark { opacity: 0.75; filter: grayscale(0.6); }
 .calm .engine[data-state="running"] .engine-ring-base { stroke: var(--hue); stroke-opacity: 0.45; }
 .calm .engine[data-state="starting"] .engine-ring-base { stroke: var(--hue); stroke-dasharray: 6 4; animation: calm-spin 2.4s linear infinite; transform-origin: 50% 50%; }
 .calm .pip {
@@ -171,11 +181,55 @@
 .calm .chip .n { color: var(--text-3); font-size: 12px; }
 .calm .chip .live { width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
 
+/* Icon-only header buttons: square, named by aria-label and a tooltip. */
+.calm .btn.icon { width: 32px; padding: 0; justify-content: center; }
+.calm .view-head .btn.back { height: 26px; padding: 0 8px; margin: 0 0 6px -8px; color: var(--text-3); }
+.calm .view-head h1[tabindex="-1"]:focus { outline: none; }
+
+/* The filter in effect: one removable chip beside the Filter control. */
+.calm .chip.active-filter { height: 32px; background: var(--shelf-2); border-color: var(--rule); color: var(--text); padding: 0 9px 0 10px; }
+.calm .chip.active-filter:hover { border-color: var(--text-3); }
+
+/* Header popovers (Filter, Import): a quiet floating list under their button. */
+.calm .menu-anchor { position: relative; display: inline-flex; }
+.calm .menu {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 30; min-width: 220px; max-height: min(70vh, 520px); overflow-y: auto;
+  padding: 6px; border-radius: 12px; border: 1px solid var(--rule); background: var(--shelf); box-shadow: var(--shadow);
+}
+.calm .menu:focus { outline: none; }
+.calm .menu-group + .menu-group { margin-top: 4px; padding-top: 4px; border-top: 1px solid var(--rule-soft); }
+.calm .menu-h { margin: 4px 10px 4px; color: var(--text-3); font-size: 11.5px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.calm .menu-item {
+  display: flex; align-items: center; gap: 9px; width: 100%; height: 32px; padding: 0 10px; border-radius: 8px;
+  color: var(--text-2); text-align: left; white-space: nowrap;
+}
+.calm .menu-item:hover:not(:disabled) { background: var(--shelf-2); color: var(--text); }
+.calm .menu-item:disabled { opacity: 0.45; }
+.calm .menu-item .t { flex: 1; }
+.calm .menu-item .n { color: var(--text-3); font-size: 12px; }
+.calm .menu-item .tick { visibility: hidden; }
+.calm .menu-item[aria-pressed="true"] { color: var(--text); background: var(--shelf-2); }
+.calm .menu-item[aria-pressed="true"] .tick { visibility: visible; }
+.calm .menu-item .live { width: 7px; height: 7px; margin: 0 4px; border-radius: 50%; background: var(--ok); }
+
 /* Library rows */
 .calm .lib-group { margin-bottom: 22px; }
 .calm .lib-group-h { display: flex; align-items: baseline; gap: 8px; padding: 0 12px 6px; color: var(--text-2); font-weight: 600; font-size: 13px; margin: 0; }
 .calm .lib-group-h .n { color: var(--text-3); font-weight: 400; }
 .calm .rows { border-top: 1px solid var(--rule-soft); list-style: none; margin: 0; padding: 0; }
+/* The list owns the one column template. Groups, lists and rows take it
+   through subgrid, so an auto-sized track (the actions) is sized once for
+   every row rather than per row. A subgridded row's padding lands in its
+   edge tracks, so the list's first track is the row's first track plus the
+   row's 10px left padding (the auto last track grows by itself). */
+.calm .lib-list {
+  --cols: 40px 26px minmax(160px, 1fr) 84px 74px 64px 66px minmax(150px, 190px) auto;
+  display: grid; grid-template-columns: var(--cols); column-gap: 8px;
+}
+.calm .lib-list > .lib-group,
+.calm .lib-list .rows { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; }
+.calm .lib-list .lib-group-h { grid-column: 1 / -1; }
+.calm .lib-list .row { grid-column: 1 / -1; grid-template-columns: subgrid; }
 .calm .row {
   --cols: 30px 26px minmax(160px, 1fr) 84px 74px 64px 66px minmax(150px, 190px) auto;
   position: relative;
@@ -201,28 +255,35 @@
 .calm button.name:hover .n1 { text-decoration: underline; text-underline-offset: 3px; }
 .calm .cell { color: var(--text-2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .calm .cell.fmt { font-weight: 600; font-size: 11.5px; letter-spacing: 0.03em; color: var(--text-3); }
-.calm .mods { display: flex; align-items: center; gap: 2px; color: var(--text-3); }
+.calm .mods { display: flex; align-items: center; gap: 2px; color: var(--text-3); min-width: 0; }
+.calm .mods-icons { display: flex; align-items: center; gap: 2px; }
 .calm .mods .plus { display: flex; align-items: center; }
 .calm .mods .plus svg + svg { margin-left: -4px; }
 .calm .mods .to { opacity: 0.6; display: flex; }
 .calm .mods .more { font-size: 11px; margin-left: 2px; }
 
 .calm .status { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
+.calm .status > * { min-width: 0; max-width: 100%; }
+.calm .status .txt { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .calm .badge {
   display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 9px 0 4px; border-radius: 13px;
   background: color-mix(in srgb, var(--hue) 14%, transparent); color: var(--text); white-space: nowrap;
 }
 .calm .badge .e { position: relative; width: 18px; height: 18px; display: grid; place-items: center; }
 .calm .badge .e img { width: 18px; height: 18px; border-radius: 50%; }
+.calm .badge .e .engine-mark { width: 18px; height: 18px; }
 .calm .badge .e .pip { width: 9px; height: 9px; right: -2px; bottom: -2px; border-width: 1.5px; border-color: var(--shelf); }
 .calm .badge .where { color: var(--text-2); display: inline-flex; }
 .calm .badge.loading { background: var(--shelf-2); color: var(--text-2); }
 .calm .status .warn { color: var(--warn); display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .calm .status .err { color: var(--error); display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
 .calm .prog { display: flex; align-items: center; gap: 8px; width: 100%; color: var(--text-2); }
+.calm .prog > span { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .calm .prog .track { flex: 1; height: 4px; border-radius: 2px; background: var(--shelf-3); overflow: hidden; }
 .calm .prog .fill { height: 100%; background: var(--text-2); border-radius: 2px; transition: width 0.6s linear; }
 .calm .prog.paused .fill { background: var(--text-3); }
+/* A partial download's bar sits in its tooltip's wrapper; it still fills the cell. */
+.calm .status .partial { width: 100%; min-width: 0; }
 
 .calm .actions { display: flex; justify-content: flex-end; gap: 2px; align-items: center; }
 .calm .act > svg { width: 15px; height: 15px; }
@@ -292,9 +353,25 @@
 .calm .verdict.unknown svg { color: var(--text-3); }
 .calm .verdict .fix { margin-left: auto; text-decoration: underline; text-underline-offset: 3px; color: var(--text); white-space: nowrap; }
 
-.calm .ctx input[type=range] { width: 100%; accent-color: var(--hue); }
-.calm .ctx-scale { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--text-3); padding: 0 2px; }
+.calm .ctx-row { display: grid; grid-template-columns: 1fr 112px; gap: 12px; align-items: start; }
+.calm .ctx-track { min-width: 0; }
+.calm .ctx input[type=range] { width: 100%; margin: 0; height: 32px; accent-color: var(--hue); }
+/* Labels sit under their slider stops: the thumb (about 16px) travels the
+   track width less its own width, so a stop at fraction --at is centred there. */
+.calm .ctx-scale { position: relative; height: 16px; font-size: 11.5px; color: var(--text-3); }
+.calm .ctx-scale span {
+  position: absolute; top: 0; white-space: nowrap;
+  left: calc(8px + (100% - 16px) * var(--at)); transform: translateX(-50%);
+}
+.calm .ctx-scale span[data-edge="start"] { left: 0; transform: none; }
+.calm .ctx-scale span[data-edge="end"] { left: auto; right: 0; transform: none; }
 .calm .ctx-scale span[data-current="true"] { color: var(--text); font-weight: 600; }
+.calm .ctx-tokens { font-variant-numeric: tabular-nums; text-align: right; }
+.calm .ctx-tokens[aria-invalid="true"] { border-color: var(--error); }
+.calm .ctx-issue { display: flex; gap: 8px; align-items: flex-start; margin: 8px 0 0; font-size: 12.5px; }
+.calm .ctx-issue svg { flex: none; margin-top: 1px; }
+.calm .ctx-issue.err { color: var(--error); }
+.calm .ctx-issue.warn { color: var(--warn); }
 
 .calm details.adv { margin-top: 18px; border-top: 1px solid var(--rule-soft); padding-top: 12px; }
 .calm details.adv summary { list-style: none; display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text-2); }
@@ -371,7 +448,7 @@
 /* Engine page */
 .calm .p-head { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
 .calm .p-head .engine { width: 56px; height: 56px; }
-.calm .p-head .engine img, .calm .p-head .engine .mono-glyph { width: 40px; height: 40px; }
+.calm .p-head .engine img, .calm .p-head .engine .engine-mark, .calm .p-head .engine .mono-glyph { width: 40px; height: 40px; }
 .calm .p-head h1 { margin: 0; font-size: 24px; font-weight: 600; }
 .calm .p-head .state { display: flex; align-items: center; gap: 7px; color: var(--text-2); }
 .calm .p-head .state i { width: 8px; height: 8px; border-radius: 50%; background: var(--text-3); }
@@ -394,7 +471,7 @@
 .calm .li .meta span { display: inline-flex; align-items: center; gap: 4px; }
 .calm .empty { max-width: 460px; margin: 9vh auto 0; text-align: center; }
 .calm .empty .engine { margin: 0 auto 16px; width: 72px; height: 72px; }
-.calm .empty .engine img, .calm .empty .engine .mono-glyph { width: 52px; height: 52px; }
+.calm .empty .engine img, .calm .empty .engine .engine-mark, .calm .empty .engine .mono-glyph { width: 52px; height: 52px; }
 .calm .empty h1 { font-size: 22px; margin: 0 0 6px; font-weight: 600; }
 .calm .empty p { color: var(--text-2); margin: 0 0 18px; }
 .calm .panel { border: 1px solid var(--rule-soft); border-radius: 12px; padding: 14px; }
@@ -448,12 +525,14 @@
 /* Narrow windows: words fold away, symbols stay. */
 @media (max-width: 1180px) {
   .calm .row { --cols: 30px 26px minmax(140px, 1fr) 84px 74px 64px minmax(130px, 170px) auto; }
+  .calm .lib-list { --cols: 40px 26px minmax(140px, 1fr) 84px 74px 64px minmax(130px, 170px) auto; }
   .calm .row .mods { display: none; }
 }
 @media (max-width: 980px) {
   .calm .drawer:not(.embedded) { position: absolute; inset: 0 0 0 auto; width: min(400px, 100%); z-index: 20; box-shadow: var(--shadow); }
   .calm .gateway .label { display: none; }
   .calm .row { --cols: 30px 26px minmax(120px, 1fr) 64px minmax(110px, 150px) auto; }
+  .calm .lib-list { --cols: 40px 26px minmax(120px, 1fr) 64px minmax(110px, 150px) auto; }
   .calm .row .fmt, .calm .row .quant { display: none; }
 }
 @media (max-width: 720px) {
@@ -465,6 +544,7 @@
   .calm .view { padding: 18px 16px 32px; }
   .calm .chip .w { display: none; }
   .calm .row { --cols: 28px minmax(0, 1fr) auto auto; column-gap: 6px; }
+  .calm .lib-list { --cols: 38px minmax(0, 1fr) auto auto; column-gap: 6px; }
   .calm .row .kind, .calm .row .size { display: none; }
   .calm .row .status .txt { display: none; }
   .calm .band { grid-template-columns: 1fr; gap: 8px; padding: 10px 16px; }

@@ -28,6 +28,9 @@ function fixture(name) {
   mkdirSync(config);
   const env = { ...process.env, XDG_CONFIG_HOME: config, PUMAS_CONFIG_DIR: config, APPDATA: config };
   for (const key of ['PUMAS_LAUNCHER_ROOT', 'PUMAS_RPC_BINARY', 'ELECTRON_RUN_AS_NODE', 'PUMAS_RELEASE_SMOKE']) delete env[key];
+  // The backend reads saved tokens from the OS keychain at startup: never the
+  // caller's Secret Service (ADR 0016).
+  if (process.platform === 'linux') env.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/nonexistent/pumas-harness-bus';
   return { root, config, env };
 }
 function backups(root) {

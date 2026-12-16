@@ -11,15 +11,22 @@ import type {
 const {
   isApiAvailableMock,
   useInstallationManagerMock,
+  useRuntimeInstallsMock,
   useVersionFetchingMock,
 } = vi.hoisted(() => ({
   isApiAvailableMock: vi.fn<() => boolean>(),
   useInstallationManagerMock: vi.fn(),
+  useRuntimeInstallsMock: vi.fn(),
   useVersionFetchingMock: vi.fn(),
 }));
 
 vi.mock('../api/adapter', () => ({
   isAPIAvailable: isApiAvailableMock,
+}));
+
+vi.mock('./useRuntimeInstalls', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./useRuntimeInstalls')>()),
+  useRuntimeInstalls: useRuntimeInstallsMock,
 }));
 
 vi.mock('./useVersionFetching', () => ({
@@ -107,6 +114,7 @@ describe('useVersions', () => {
       fetchAvailableVersions: vi.fn().mockResolvedValue(undefined),
       setDefaultVersion: vi.fn().mockResolvedValue(undefined),
     });
+    useRuntimeInstallsMock.mockReturnValue({ installs: [], loaded: true, error: null });
     useInstallationManagerMock.mockReturnValue({
       installingTag: null,
       installationProgress,
@@ -162,6 +170,21 @@ describe('useVersions', () => {
     expect(refreshAllMock).toHaveBeenCalledTimes(1);
   });
 
+  it('hands the manager the install the backend lists for its app only', () => {
+    const torchInstall = { appId: 'torch', tag: 'v2.0.0', progress: null };
+    useRuntimeInstallsMock.mockReturnValue({
+      installs: [{ appId: 'llama-cpp', tag: 'b1', progress: null }, torchInstall],
+      loaded: true,
+      error: null,
+    });
+
+    renderHook(() => useVersions({ appId: 'torch' }));
+
+    expect(useInstallationManagerMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({ appId: 'torch', activeInstall: torchInstall })
+    );
+  });
+
   it('projects installation identity only from the installation manager', () => {
     useInstallationManagerMock.mockReturnValue({
       installingTag: 'v2.0.0',
@@ -185,6 +208,7 @@ describe('useVersions', () => {
     const fetchInstalledVersions = vi.fn().mockResolvedValue(undefined);
     const fetchActiveVersion = vi.fn().mockResolvedValue(undefined);
     const fetchVersionStatus = vi.fn().mockResolvedValue(undefined);
+    const fetchAvailableVersions = vi.fn().mockResolvedValue(undefined);
     let capturedOnRefreshVersions: (() => Promise<void>) | undefined;
 
     useVersionFetchingMock.mockReturnValue({
@@ -202,7 +226,7 @@ describe('useVersions', () => {
       fetchActiveVersion,
       fetchVersionStatus,
       refreshAll: vi.fn().mockResolvedValue(undefined),
-      fetchAvailableVersions: vi.fn().mockResolvedValue(undefined),
+      fetchAvailableVersions,
       setDefaultVersion: vi.fn().mockResolvedValue(undefined),
     });
 
@@ -231,5 +255,16 @@ describe('useVersions', () => {
     expect(fetchInstalledVersions).toHaveBeenCalledTimes(1);
     expect(fetchActiveVersion).toHaveBeenCalledTimes(1);
     expect(fetchVersionStatus).toHaveBeenCalledTimes(1);
+    // The listing is read again, from its cache, so the backend's
+    // new-version comparison follows the installed versions.
+    expect(fetchAvailableVersions).toHaveBeenCalledWith(false);
+
+    // A view that does not track the listing does not read it.
+    fetchAvailableVersions.mockClear();
+    renderHook(() => useVersions({ appId: 'torch', trackAvailableVersions: false }));
+    await act(async () => {
+      await capturedOnRefreshVersions?.();
+    });
+    expect(fetchAvailableVersions).not.toHaveBeenCalled();
   });
 });

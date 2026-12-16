@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import urllib.request
@@ -71,6 +72,12 @@ def qualify(binary: Path, parent: Path):
         log = root / "rpc.log"
         environment = {**os.environ, "XDG_CONFIG_HOME": str(root / "config"), "APPDATA": str(root / "config"),
                        "PUMAS_REGISTRY_DB_PATH": str(root / "registry.db")}
+        # The backend reads saved tokens from the OS keychain at startup: never the
+        # caller's Secret Service (ADR 0016).
+        if sys.platform.startswith("linux"):
+            environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-harness-bus"
+        if sys.platform == "darwin":  # dirs::config_dir() there ignores XDG_CONFIG_HOME
+            environment["HOME"] = str(root / "home")
         with log.open("wb") as output:
             process = subprocess.Popen([str(binary), "--launcher-root", str(root), "--port", "0"],
                                        cwd=root, env=environment, stdout=output, stderr=subprocess.STDOUT)

@@ -22,7 +22,12 @@ export function profileToDraft(profile: RuntimeProfileConfig): RuntimeProfileDra
     device_mode: profile.device.mode,
     device_id: profile.device.device_id ?? '',
     gpu_layers: profile.device.gpu_layers?.toString() ?? '',
+    cpu_moe_layers: profile.device.cpu_moe_layers?.toString() ?? '',
+    fit_target_mib: profile.device.fit_target_mib?.toString() ?? '',
+    fit_min_context: profile.device.fit_min_context?.toString() ?? '',
+    ubatch_size: profile.device.ubatch_size?.toString() ?? '',
     runtime_version: profile.runtime_version ?? '',
+    parallel_requests: profile.scheduler.parallel_requests?.toString() ?? '',
   };
 }
 
@@ -42,7 +47,12 @@ export function newProfileDraft(providerInfo: RuntimeProviderInfo): RuntimeProfi
     device_mode: providerInfo.device_modes[0] ?? 'auto',
     device_id: '',
     gpu_layers: '',
+    cpu_moe_layers: '',
+    fit_target_mib: '',
+    fit_min_context: '',
+    ubatch_size: '',
     runtime_version: '',
+    parallel_requests: '',
   };
 }
 
@@ -71,14 +81,40 @@ export function draftToProfile(
       device_id: keepsDeviceId ? draft.device_id.trim() || null : null,
       gpu_layers: keepsGpuLayers ? parseLlamaCppGpuLayers(draft) : null,
       tensor_split: null,
+      cpu_moe_layers: keepsGpuLayers ? optionalCount(draft.cpu_moe_layers) : null,
+      fit_target_mib: keepsGpuLayers ? optionalCount(draft.fit_target_mib) : null,
+      fit_min_context: keepsGpuLayers ? optionalCount(draft.fit_min_context) : null,
+      ubatch_size: keepsGpuLayers ? optionalCount(draft.ubatch_size) : null,
     },
     scheduler: {
       auto_load: true,
       max_concurrent_models: null,
       keep_alive_seconds: null,
+      parallel_requests: presetParallelRequests(draft, providerInfo)
+        ? optionalCount(draft.parallel_requests)
+        : null,
     },
     runtime_version: draftRuntimeVersion(draft),
   };
+}
+
+/**
+ * The parallel-requests setting the backend offers for the draft's mode, for
+ * a preset Pumas launches; absent where that runtime takes none.
+ */
+export function presetParallelRequests(
+  draft: Pick<RuntimeProfileDraft, 'provider_mode' | 'management_mode'>,
+  providerInfo: RuntimeProviderInfo | undefined
+) {
+  if (draft.management_mode !== 'managed') {
+    return undefined;
+  }
+  return providerInfo?.preset_parallel_requests.find((entry) => entry.provider_mode === draft.provider_mode);
+}
+
+// An optional non-negative count field: empty leaves the value unset.
+function optionalCount(value: string): number | null {
+  return value.trim() ? Number.parseInt(value, 10) : null;
 }
 
 // A pin applies only to profiles Pumas launches; external profiles and an

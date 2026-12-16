@@ -30,7 +30,9 @@ function candidateBinary(): string {
   // an unconfigured CI environment variable or substituting a mock producer.
   const built = spawnSync('cargo', [
     'build', '--locked', '--offline', '--manifest-path', resolve('../rust/Cargo.toml'),
-    '-p', 'pumas-rpc', '--no-default-features', '--features', 's3', '--message-format=json',
+    // A test build: it never reads the OS keychain or real token files.
+    '-p', 'pumas-rpc', '--no-default-features', '--features', 's3,pumas-library/isolated-secrets',
+    '--message-format=json',
   ], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
   if (built.error || built.status !== 0) {
     throw new ValidationError(`Native S3 RPC build failed: ${built.error?.message ?? built.stderr}`, 'rpc-fixture');
@@ -190,8 +192,15 @@ async function fixture(files: Files, stall = false) {
   const address = source.address();
   if (!address || typeof address === 'string') throw new ValidationError('Missing fixture source address');
   const endpoint = `https://localhost:${address.port}`;
+  // Never the caller's keychain, tokens or home; a product build refuses to start.
+  const env: NodeJS.ProcessEnv = {
+    ...process.env, XDG_CONFIG_HOME: resolve(root, 'config'), HOME: resolve(root, 'home'),
+    SSL_CERT_FILE: resolve(tls, 'localhost.pem'), PUMAS_TEST_REQUIRE_ISOLATED_SECRETS: '1',
+  };
+  for (const key of ['HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN', 'HUGGINGFACE_HUB_TOKEN', 'PUMAS_GITHUB_TOKEN']) delete env[key];
+  if (process.platform === 'linux') env['DBUS_SESSION_BUS_ADDRESS'] = 'unix:path=/nonexistent/pumas-conformance-bus';
   const child: ChildProcess = spawn(binary, ['--launcher-root', root, '--port', '0'], {
-    env: { ...process.env, XDG_CONFIG_HOME: resolve(root, 'config'), SSL_CERT_FILE: resolve(tls, 'localhost.pem') },
+    env,
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let stderr = ''; child.stderr?.on('data', chunk => { stderr += String(chunk); });

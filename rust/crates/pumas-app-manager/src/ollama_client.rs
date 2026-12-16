@@ -11,8 +11,9 @@
 
 use futures::stream;
 use pumas_library::config::AppId;
+use pumas_library::sha256::Sha256Digest;
 use pumas_library::{PumasError, Result};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::Path;
@@ -89,14 +90,7 @@ async fn error_reason(response: reqwest::Response) -> String {
     reason
 }
 
-/// A model registered in Ollama, as returned by `GET /api/tags`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OllamaModel {
-    pub name: String,
-    pub size: u64,
-    pub digest: String,
-    pub modified_at: String,
-}
+pub use pumas_library::models::OllamaModel;
 
 /// Response from `GET /api/tags`.
 #[derive(Debug, Deserialize)]
@@ -104,16 +98,7 @@ struct TagsResponse {
     models: Option<Vec<OllamaModel>>,
 }
 
-/// A model currently loaded in Ollama memory, as returned by `GET /api/ps`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RunningModel {
-    pub name: String,
-    pub size: u64,
-    pub digest: String,
-    #[serde(default)]
-    pub size_vram: u64,
-    pub expires_at: String,
-}
+pub use pumas_library::models::OllamaRunningModel as RunningModel;
 
 /// Response from `GET /api/ps`.
 #[derive(Debug, Deserialize)]
@@ -538,6 +523,36 @@ impl OllamaClient {
         Ok(())
     }
 
+    /// What Ollama reports a model can do (`completion`, `thinking`, ...).
+    ///
+    /// An Ollama that reports no capabilities for the model yields an empty
+    /// list, so callers treat every capability as absent.
+    pub async fn model_capabilities(&self, name: &str) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct ShowResponse {
+            #[serde(default)]
+            capabilities: Option<Vec<String>>,
+        }
+        let url = format!("{}/api/show", self.base_url);
+        let response = self
+            .client
+            .post(&url)
+            .json(&serde_json::json!({ "model": name }))
+            .send()
+            .await
+            .map_err(|e| net_err(format!("Failed to connect to Ollama at {}: {}", url, e)))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = error_reason(response).await;
+            return Err(net_err(format!("Ollama API returned {}: {}", status, body)));
+        }
+        let show: ShowResponse = response
+            .json()
+            .await
+            .map_err(|e| net_err(format!("Failed to parse Ollama show response: {}", e)))?;
+        Ok(show.capabilities.unwrap_or_default())
+    }
+
     /// List models currently loaded in Ollama's memory.
     pub async fn list_running_models(&self) -> Result<Vec<RunningModel>> {
         let url = format!("{}/api/ps", self.base_url);
@@ -611,7 +626,7 @@ async fn compute_sha256_async(path: &Path) -> Result<String> {
             }
             hasher.update(&buffer[..n]);
         }
-        let hash = format!("{:x}", hasher.finalize());
+        let hash = Sha256Digest::from_bytes(hasher.finalize().into()).to_string();
         Ok(hash)
     })
     .await

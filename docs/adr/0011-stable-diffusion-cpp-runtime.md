@@ -12,7 +12,9 @@ Affected boundaries: the `sd-cpp` app and its installer
 (`pumas-core/src/sd_cpp_distribution.rs`,
 `pumas-app-manager/src/version_manager/installer/sd_cpp.rs`), the `sd_cpp`
 provider and `sd_serve` mode (`providers/mod.rs`, `runtime_profiles`), model
-metadata (`components`, `model_library/components.rs`) and its RPC methods
+metadata (`components`, `model_library/components.rs`, shared with Strata's
+slots of [ADR 0012](0012-strata-runtime.md); the sd-cpp slot table is
+`sd_cpp_distribution::COMPONENT_SLOTS`) and its RPC methods
 (`set_model_components`, `get_model_components`, `clear_model_components`),
 the serving adapter (`pumas-rpc/src/handlers/serving_sd_cpp.rs`,
 `sd_cpp_runtime.rs`), and the typed model operations
@@ -95,8 +97,9 @@ which component slots a model has and what it can do (its built-in
   does not have, leaves a required slot empty, or fills none of an
   alternative group (`required_any`, such as VAE or TAE).
 - **Every file is resolved at every launch** and must stay inside its package
-  after symlinks are resolved; a missing package or file is named in the
-  refusal.
+  after symlinks are resolved, or be the payload the library placed on one of
+  its volumes that is online ([ADR 0013](0013-library-volumes.md)); a missing
+  package or file, or a volume that is away, is named in the refusal.
 
 ### Serving and operations
 

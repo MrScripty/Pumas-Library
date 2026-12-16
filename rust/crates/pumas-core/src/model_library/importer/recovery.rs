@@ -72,6 +72,7 @@ impl ModelImporter {
                 download_url: None,
                 model_card_json: None,
                 license_status: None,
+                source_unavailable: None,
             };
 
             match self.import_in_place(&spec).await {
@@ -181,6 +182,9 @@ impl ModelImporter {
             .min_depth(1)
             .max_depth(3)
             .into_iter()
+            // Hidden directories are Pumas's own state (library volume
+            // staging among them), never downloads.
+            .filter_entry(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
             .filter_map(|entry| entry.ok())
         {
             if !entry.file_type().is_dir() {
@@ -298,12 +302,10 @@ impl ModelImporter {
             .min_depth(1)
             .max_depth(3)
             .into_iter()
+            // Hidden directories (temporary imports, library volume staging)
+            // are Pumas's own state, never orphaned models.
             .filter_entry(|entry| {
-                !entry.file_type().is_dir()
-                    || !entry
-                        .file_name()
-                        .to_string_lossy()
-                        .starts_with(TEMP_IMPORT_PREFIX)
+                !entry.file_type().is_dir() || !entry.file_name().to_string_lossy().starts_with('.')
             })
             .filter_map(|entry| entry.ok())
         {

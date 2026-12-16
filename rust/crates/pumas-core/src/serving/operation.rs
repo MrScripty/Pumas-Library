@@ -66,7 +66,6 @@ impl ServingState {
         snapshot
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) fn reserves_target(&self, row: &ServedModelStatus) -> bool {
         self.pending
             .iter()
@@ -75,7 +74,6 @@ impl ServingState {
 
     /// A fresh provider observation supersedes a settled, known failure only.
     /// Active and uncertain receipts remain owned by their original invocation.
-    #[cfg(target_os = "linux")]
     pub(super) fn retire_settled_failure(&mut self, row: &ServedModelStatus) {
         self.pending
             .retain(|load| load.reserves_target() || !same_target(&load.status, row));
@@ -350,7 +348,9 @@ mod tests {
                 device_id: None,
                 gpu_layers: None,
                 tensor_split: None,
+                cpu_moe_layers: None,
                 context_size: Some(18000),
+                parallel_requests: None,
                 keep_loaded: true,
                 model_alias: Some(alias.into()),
             },

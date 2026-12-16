@@ -21,7 +21,7 @@ use crate::models::{
     ImportIngestMode, ImportPackagePlan, ModelImportPlan, ModelImportPlanItem, ModelMetadata,
     PlannedFileVerification, PlannedPackageFile, PlannedPackageFileState, RecordedSourceLookup,
     ReidentificationItem, ReidentificationReport, SourceIdentification, SourceIdentificationStatus,
-    SourceImportRequest, SourceImportStarted, SourceLookupRecord,
+    SourceImportRequest, SourceImportStarted, SourceLookupRecord, SourceMatchKind,
 };
 use crate::PumasApi;
 use std::collections::BTreeMap;
@@ -32,6 +32,10 @@ use std::sync::Arc;
 struct PlannedImport {
     plan: ModelImportPlan,
     prepared: Option<PreparedIntentDownload>,
+    /// The repository the package plan downloads from: the confirmed source,
+    /// or the repository the caller claimed when it publishes every local
+    /// weight file whole or as the full file of a truncated local copy.
+    source_repo: Option<String>,
 }
 
 fn hf_client(api: &PumasApi) -> Result<Arc<HuggingFaceClient>> {
@@ -192,7 +196,34 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
         reasons: Vec::new(),
         identification,
     };
-    let Some(source) = plan.identification.source.clone() else {
+    // A claimed repository whose published files are the whole of every
+    // local weight file, some of them truncated copies, is planned as the
+    // download those copies were part of: the truncated bytes are resumed,
+    // and the complete file is verified against its published SHA-256.
+    let claimed_truncated = plan
+        .identification
+        .source
+        .is_none()
+        .then_some(item.repo_id.as_deref())
+        .flatten()
+        .and_then(|claim| {
+            plan.identification.candidates.iter().find(|candidate| {
+                candidate.repo_id.eq_ignore_ascii_case(claim)
+                    && candidate.match_kind == SourceMatchKind::Truncated
+            })
+        })
+        .cloned();
+    if let Some(candidate) = &claimed_truncated {
+        plan.reasons.push(format!(
+            "{} is the claimed source: it publishes every local weight file, {} of them as the \
+             complete file of a truncated local copy. The local bytes are resumed, and the \
+             complete file is verified against its published SHA-256; a file whose local \
+             bytes are not its start is fetched whole",
+            candidate.repo_id,
+            candidate.truncated_files.len()
+        ));
+    }
+    let Some(source) = plan.identification.source.clone().or(claimed_truncated) else {
         plan.reasons.push(match plan.identification.status {
             SourceIdentificationStatus::Ambiguous => {
                 "Several repositories publish these bytes; choose one and plan again with its repo_id"
@@ -207,6 +238,7 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
         return Ok(PlannedImport {
             plan,
             prepared: None,
+            source_repo: None,
         });
     };
     let Some(commit) = source.revision.clone() else {
@@ -215,6 +247,7 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
         return Ok(PlannedImport {
             plan,
             prepared: None,
+            source_repo: None,
         });
     };
     let revision = DownloadRevision::from_commit(&commit).map_err(|_| PumasError::Validation {
@@ -223,10 +256,18 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
     })?;
     // The request names the matched weights; a download adds the shard
     // indexes they need, as it does for a user's selection.
+    // The files a truncated copy is part of are requested too: their local
+    // bytes are resumed.
     let requested = source
         .matched_files
         .iter()
         .map(|file| file.repo_path.clone())
+        .chain(
+            source
+                .truncated_files
+                .iter()
+                .map(|file| file.repo_path.clone()),
+        )
         .filter(|path| !model_library::is_weight_index(path))
         .collect::<Vec<_>>();
     let mut prepared =
@@ -283,6 +324,7 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
             return Ok(PlannedImport {
                 plan,
                 prepared: None,
+                source_repo: None,
             });
         }
     };
@@ -309,6 +351,7 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
             return Ok(PlannedImport {
                 plan,
                 prepared: None,
+                source_repo: None,
             });
         }
     };
@@ -343,8 +386,13 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
                 state: PlannedPackageFileState::Local,
                 local_path: Some(matched.local_path.clone()),
                 verification: Some(verification_of(matched)),
+                reused_bytes: Some(matched.size),
+                fetch_bytes: Some(0),
             }
-        } else if let Some(shortfall) = truncated {
+        } else if let Some(shortfall) = truncated.filter(|_| file.sha256.is_some()) {
+            // Only an LFS file's bytes are resumed: its published SHA-256
+            // verifies the assembled file. The prefix itself cannot be
+            // checked before the rest arrives.
             PlannedPackageFile {
                 repo_path: file.filename.clone(),
                 size: file.size,
@@ -352,37 +400,58 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
                 state: PlannedPackageFileState::Truncated,
                 local_path: Some(shortfall.local_path.clone()),
                 verification: None,
+                reused_bytes: Some(shortfall.local_size),
+                fetch_bytes: Some(
+                    shortfall
+                        .published_size
+                        .saturating_sub(shortfall.local_size),
+                ),
             }
         } else if let Some(copy) =
             verified_local_copy(&plan.identification, &file.filename, file, regular).await?
         {
+            let size = file.size.or(regular.map(|published| published.size));
             PlannedPackageFile {
                 repo_path: file.filename.clone(),
-                size: file.size.or(regular.map(|published| published.size)),
+                size,
                 sha256: Some(copy.sha256),
                 state: PlannedPackageFileState::Local,
                 local_path: Some(copy.path),
                 verification: Some(copy.verification),
+                reused_bytes: size,
+                fetch_bytes: Some(0),
             }
         } else {
+            let size = file.size.or(regular.map(|published| published.size));
             PlannedPackageFile {
                 repo_path: file.filename.clone(),
-                size: file.size.or(regular.map(|published| published.size)),
+                size,
                 sha256: file.sha256.clone(),
                 state: PlannedPackageFileState::Missing,
                 local_path: None,
                 verification: None,
+                reused_bytes: Some(0),
+                fetch_bytes: size,
             }
         };
+        if planned.state == PlannedPackageFileState::Truncated {
+            plan.reasons.push(format!(
+                "{}: {} on disk reused, {} to fetch",
+                planned.repo_path,
+                display_bytes(planned.reused_bytes.unwrap_or(0)),
+                display_bytes(planned.fetch_bytes.unwrap_or(0))
+            ));
+        }
         files.push(planned);
     }
     let missing = files
         .iter()
         .filter(|file| file.state != PlannedPackageFileState::Local)
         .collect::<Vec<_>>();
-    let missing_bytes = missing
-        .iter()
-        .try_fold(0_u64, |total, file| file.size.map(|size| total + size));
+    // Only what is not on disk is fetched: the rest of a truncated file.
+    let missing_bytes = missing.iter().try_fold(0_u64, |total, file| {
+        file.fetch_bytes.map(|size| total + size)
+    });
     let model_id = prepared.model_ref().model_id.clone();
     let existing_model_id = library.index().get(&model_id)?.map(|record| record.id);
     let destination = library.build_artifact_model_path(
@@ -413,7 +482,24 @@ async fn plan_path(api: &PumasApi, item: &ModelImportPlanItem) -> Result<Planned
     Ok(PlannedImport {
         plan,
         prepared: Some(prepared),
+        source_repo: Some(source.repo_id),
     })
+}
+
+/// "3.8 GB": a byte count for people, in the plan's reasons.
+fn display_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
 }
 
 /// A verified local copy of one selected file.
@@ -731,10 +817,10 @@ impl PumasApi {
             message,
         };
         let plan = planned.plan;
-        plan.identification
-            .source
+        planned
+            .source_repo
             .as_ref()
-            .filter(|source| source.repo_id.eq_ignore_ascii_case(&request.repo_id))
+            .filter(|source| source.eq_ignore_ascii_case(&request.repo_id))
             .ok_or_else(|| {
                 refuse(format!(
                     "{} is not the confirmed source of {}: {}",
@@ -773,15 +859,26 @@ impl PumasApi {
         let seeds = package
             .files
             .iter()
-            .filter(|file| file.state == PlannedPackageFileState::Local)
-            .filter_map(|file| {
-                Some(DownloadSeed {
+            .filter_map(|file| match file.state {
+                PlannedPackageFileState::Local => Some(DownloadSeed {
                     repo_path: file.repo_path.clone(),
                     local_path: PathBuf::from(file.local_path.as_ref()?),
                     sha256: file.sha256.clone()?,
                     size: file.size?,
                     attested: file.verification == Some(PlannedFileVerification::GitBlobOid),
-                })
+                    partial: false,
+                }),
+                // The local bytes seed the download's partial file; the
+                // download resumes after them and verifies the whole file.
+                PlannedPackageFileState::Truncated => Some(DownloadSeed {
+                    repo_path: file.repo_path.clone(),
+                    local_path: PathBuf::from(file.local_path.as_ref()?),
+                    sha256: file.sha256.clone()?,
+                    size: file.reused_bytes?,
+                    attested: false,
+                    partial: true,
+                }),
+                PlannedPackageFileState::Missing => None,
             })
             .collect::<Vec<_>>();
         let expected = prepared.model_ref().clone();

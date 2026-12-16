@@ -81,9 +81,23 @@ impl NetworkConfig {
     /// Large runtime repos such as llama.cpp publish enough releases that
     /// walking every page can leave the install page spinner-bound. The first
     /// page provides the current install choices while keeping UI fetches
-    /// bounded.
+    /// bounded. llama.cpp's page spans about a week of daily pre-release
+    /// builds, so its older stable releases are found by tag instead (see
+    /// `network::github` tags); Torch walks its whole listing.
     pub const GITHUB_RELEASES_MAX_PAGES: u32 = 1;
     pub const GITHUB_RELEASES_TTL: Duration = Duration::from_secs(3600);
+    /// GitHub API requests one listing keeps in flight when it looks up
+    /// releases one by one (llama.cpp's stable releases by tag). Small, far
+    /// below GitHub's limit of 100 concurrent requests, to overlap
+    /// round-trips without tripping its secondary rate limits.
+    pub const GITHUB_API_REQUEST_CONCURRENCY: usize = 4;
+    /// How long a llama.cpp stable release looked up by its tag, the finding
+    /// that a tag has no release, or the build release a tag leads to, is
+    /// reused before it is looked up again: GitHub can publish a release for
+    /// a tag later, or change or delete one. Each tag comes due between this
+    /// and twice this, so the rechecks spread over refreshes. The commit a
+    /// tag points at is reused for as long as the tag points at it.
+    pub const GITHUB_TAG_RELEASE_RECHECK: Duration = Duration::from_secs(24 * 3600);
     /// Maximum retry attempts for HuggingFace model downloads.
     ///
     /// `0` means unlimited attempts (bounded by `HF_DOWNLOAD_MAX_RETRY_ELAPSED`).
@@ -212,9 +226,24 @@ pub enum AppId {
     /// stable-diffusion.cpp (`sd-server`), the managed native runtime that
     /// serves multi-component image and video models (ADR 0011).
     SdCpp,
+    /// Strata, installed from its official releases: the headless Control
+    /// package and the engines that fit this host (ADR 0012).
+    Strata,
 }
 
 impl AppId {
+    /// Every app.
+    pub const ALL: [AppId; 8] = [
+        AppId::Ollama,
+        AppId::LlamaCpp,
+        AppId::Torch,
+        AppId::OnnxRuntime,
+        AppId::Basalt,
+        AppId::TrellisCpp,
+        AppId::Strata,
+        AppId::SdCpp,
+    ];
+
     /// Return the lowercase string identifier for this runtime.
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -225,6 +254,7 @@ impl AppId {
             AppId::Basalt => "basalt",
             AppId::TrellisCpp => "trellis-cpp",
             AppId::SdCpp => "sd-cpp",
+            AppId::Strata => "strata",
         }
     }
 
@@ -241,7 +271,12 @@ impl AppId {
     pub fn uses_native_archive_installer(&self) -> bool {
         matches!(
             self,
-            AppId::LlamaCpp | AppId::OnnxRuntime | AppId::Basalt | AppId::TrellisCpp | AppId::SdCpp
+            AppId::LlamaCpp
+                | AppId::OnnxRuntime
+                | AppId::Basalt
+                | AppId::TrellisCpp
+                | AppId::SdCpp
+                | AppId::Strata
         )
     }
 
@@ -255,6 +290,7 @@ impl AppId {
             AppId::Basalt => "jesdga95/basalt",
             AppId::TrellisCpp => "pwilkin/trellis.cpp",
             AppId::SdCpp => "leejet/stable-diffusion.cpp",
+            AppId::Strata => crate::strata_distribution::REPO,
         }
     }
 
@@ -268,6 +304,7 @@ impl AppId {
             AppId::Basalt => "basalt-versions",
             AppId::TrellisCpp => "trellis-cpp-versions",
             AppId::SdCpp => "sd-cpp-versions",
+            AppId::Strata => "strata-versions",
         }
     }
 
@@ -278,7 +315,7 @@ impl AppId {
             AppId::LlamaCpp => 18080,
             AppId::Torch => 8400,
             // Managed profiles allocate their ports; no fixed server port.
-            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::SdCpp => 0,
+            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::SdCpp | AppId::Strata => 0,
             AppId::Basalt => 18091,
         }
     }
@@ -289,7 +326,7 @@ impl AppId {
             AppId::Ollama => "http://127.0.0.1:11434",
             AppId::LlamaCpp => "http://127.0.0.1:18080",
             AppId::Torch => "http://127.0.0.1:8400",
-            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::SdCpp => "",
+            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::SdCpp | AppId::Strata => "",
             AppId::Basalt => "http://127.0.0.1:18091",
         }
     }
@@ -305,6 +342,7 @@ impl AppId {
             "basalt" => Some(AppId::Basalt),
             "trellis-cpp" | "trelliscpp" | "trellis.cpp" | "trellis_cpp" => Some(AppId::TrellisCpp),
             "sd-cpp" | "sdcpp" | "sd.cpp" | "sd_cpp" | "stable-diffusion.cpp" => Some(AppId::SdCpp),
+            "strata" => Some(AppId::Strata),
             _ => None,
         }
     }
@@ -321,6 +359,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn all_lists_every_app() {
+        // A new app stops this match from compiling: give it the next
+        // position, and list it in `ALL` there.
+        let position = |app: AppId| match app {
+            AppId::Ollama => 0,
+            AppId::LlamaCpp => 1,
+            AppId::Torch => 2,
+            AppId::OnnxRuntime => 3,
+            AppId::Basalt => 4,
+            AppId::TrellisCpp => 5,
+            AppId::Strata => 6,
+            AppId::SdCpp => 7,
+        };
+        for (index, app) in AppId::ALL.into_iter().enumerate() {
+            assert_eq!(position(app), index, "{app:?}");
+        }
+    }
+
+    #[test]
     fn test_app_id_roundtrip() {
         for app_id in [
             AppId::Ollama,
@@ -329,6 +386,7 @@ mod tests {
             AppId::OnnxRuntime,
             AppId::TrellisCpp,
             AppId::SdCpp,
+            AppId::Strata,
         ] {
             let s = app_id.as_str();
             let parsed = AppId::from_str(s).expect("Should parse");
@@ -372,6 +430,16 @@ mod tests {
         assert_eq!(AppId::SdCpp.versions_dir_name(), "sd-cpp-versions");
         assert_eq!(AppId::from_str("stable-diffusion.cpp"), Some(AppId::SdCpp));
         assert_eq!(AppId::SdCpp.default_port(), 0);
+    }
+
+    #[test]
+    fn strata_is_a_managed_release_install() {
+        assert!(AppId::Strata.has_version_manager());
+        assert!(AppId::Strata.uses_native_archive_installer());
+        assert_eq!(AppId::Strata.github_repo(), "Niko1221/Strata");
+        assert_eq!(AppId::Strata.versions_dir_name(), "strata-versions");
+        assert_eq!(AppId::from_str("Strata"), Some(AppId::Strata));
+        assert_eq!(AppId::Strata.default_port(), 0);
     }
 
     #[test]

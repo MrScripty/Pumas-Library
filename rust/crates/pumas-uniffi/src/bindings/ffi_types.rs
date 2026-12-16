@@ -778,6 +778,10 @@ impl From<FfiInferenceParamSchema> for pumas_library::models::InferenceParamSche
             constraints: s
                 .constraints
                 .map(pumas_library::models::ParamConstraints::from),
+            // Runtime declarations are derived from the backend surface on every
+            // read; a submitted schema does not carry them.
+            blank_means: None,
+            runtimes: None,
         }
     }
 }

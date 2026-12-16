@@ -25,11 +25,11 @@ describe('catalog projection', () => {
   it('preserves partial progress and exact ticket separately from integrity', () => {
     const recovery = { recoveryToken: `v1:${'a'.repeat(64)}`, repoId: 'org/example', selectedArtifactFiles: ['weights.gguf'] };
     const model = projectCatalogModel(catalog({
-      artifact: { state: 'partial', downloadProgressFraction: 0.42, reasons: ['part_file_present'], recovery },
+      artifact: { state: 'partial', downloadProgressFraction: 0.42, downloadedBytes: 1720, reasons: ['part_file_present'], recovery },
       integrity: { state: 'duplicate', count: 2, otherModelIds: ['llm/other'] },
     }));
     expect(model).toMatchObject({
-      isPartialDownload: true, downloadProgress: 0.42, recovery, hasIntegrityIssue: true,
+      isPartialDownload: true, downloadProgress: 0.42, downloadedBytes: 1720, recovery, hasIntegrityIssue: true,
       integrityIssueMessage: 'Duplicate artifact entries detected (2 paths). Run library reconciliation.',
     });
   });
@@ -39,6 +39,7 @@ describe('catalog projection', () => {
       format: 'onnx', artifact: { state: 'partial', reasons: ['expected_files_missing'] },
     }));
     expect(model.downloadProgress).toBeUndefined();
+    expect(model.downloadedBytes).toBeUndefined();
     expect(model.recovery).toBeUndefined();
     expect(model.primaryFormat).toBeUndefined();
   });

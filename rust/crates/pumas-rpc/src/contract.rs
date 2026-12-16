@@ -15,8 +15,9 @@ use pumas_library::{
         QuantOption,
     },
     model_library::{
-        issue_download_recovery_ticket, DownloadLocationReport, DownloadRecoveryModelId,
-        DownloadRecoveryTicket, DownloadRecoveryToken, DownloadResolutionRequest,
+        assess_download_recovery, DownloadLocationReport, DownloadRecoveryAssessment,
+        DownloadRecoveryModelId, DownloadRecoveryTicket, DownloadRecoveryToken,
+        DownloadRecoveryUnavailable, DownloadResolutionRequest,
     },
     models::{
         BaseResponse, CleanBrokenLinksResponse, DeleteModelResponse, DiskSpaceResponse,
@@ -37,6 +38,22 @@ use std::path::Path;
 #[cfg_attr(not(feature = "s3"), allow(dead_code))]
 mod s3;
 pub(crate) use s3::*;
+mod model_import;
+pub(crate) use model_import::*;
+// Wire types of plugin-gated handlers, ungated for the contract export.
+#[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
+#[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
+mod desktop_runtime;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
+pub(crate) use desktop_runtime::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
+#[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
+pub(crate) mod generated_artifacts;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
+#[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
+pub(crate) mod model_operations;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod runtime_installs;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod runtime_providers;
 #[cfg_attr(not(feature = "s3"), allow(dead_code))]
@@ -49,6 +66,10 @@ mod s3_sources;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod torch_runtime;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod version_repair;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+pub(crate) use runtime_installs::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use runtime_providers::*;
 pub(crate) use s3_discovery::*;
 pub(crate) use s3_persisted::*;
@@ -56,6 +77,12 @@ pub(crate) use s3_prefix::*;
 pub(crate) use s3_sources::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use torch_runtime::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+pub(crate) use version_repair::*;
+mod model_library;
+pub(crate) use model_library::*;
+mod library_volumes;
+pub(crate) use library_volumes::*;
 
 const MAX_METHOD_BYTES: usize = 128;
 const MAX_IDENTIFIER_BYTES: usize = 4 * 1024;
@@ -378,8 +405,11 @@ pub(crate) enum RpcCommand {
     #[cfg(feature = "inference-plugins")]
     GetRuntimeProviders,
     #[cfg(feature = "inference-plugins")]
+    ListRuntimeInstalls,
+    #[cfg(feature = "inference-plugins")]
     GetModelRunOptions {
         model_id: String,
+        draft: pumas_library::serving::RunOptionsDraft,
     },
     #[cfg(feature = "inference-plugins")]
     GetTorchRuntimeOptions,
@@ -445,6 +475,11 @@ pub(crate) enum RpcCommand {
     },
     ClearHfToken,
     GetHfAuthStatus,
+    SetGitHubToken {
+        token: SecretToken,
+    },
+    ClearGitHubToken,
+    GetGitHubTokenStatus,
     GetLinkHealth {
         version_tag: Option<String>,
     },
@@ -464,7 +499,9 @@ pub(crate) enum RpcCommand {
     },
     SetModelComponents {
         model_id: String,
-        components: pumas_library::model_library::components::ModelComponents,
+        // Boxed, as the other large payloads: the size of this enum is
+        // stack in every request's dispatch frame.
+        components: Box<pumas_library::model_library::components::ModelComponents>,
     },
     ClearModelComponents {
         model_id: String,
@@ -585,6 +622,23 @@ pub(crate) enum RpcCommand {
     RepairLibraryConsistency {
         dry_run: bool,
     },
+    /// Volumes, where each model's payload is, and moves (ADR 0013).
+    ListLibraryVolumes,
+    RegisterLibraryVolume {
+        path: String,
+        label: Option<String>,
+        take_over: bool,
+    },
+    UnregisterLibraryVolume {
+        volume_id: String,
+    },
+    MoveModelToVolume {
+        model_id: String,
+        volume_id: String,
+    },
+    CancelModelMove {
+        model_id: String,
+    },
     IntentQueryModels {
         requirement: ModelRequirement,
     },
@@ -658,6 +712,8 @@ impl RpcCommand {
             #[cfg(feature = "inference-plugins")]
             Self::GetRuntimeProviders => "get_runtime_providers",
             #[cfg(feature = "inference-plugins")]
+            Self::ListRuntimeInstalls => "list_runtime_installs",
+            #[cfg(feature = "inference-plugins")]
             Self::GetModelRunOptions { .. } => "get_model_run_options",
             #[cfg(feature = "inference-plugins")]
             Self::GetTorchRuntimeOptions => "get_torch_runtime_options",
@@ -698,6 +754,9 @@ impl RpcCommand {
             Self::SetHfToken { .. } => "set_hf_token",
             Self::ClearHfToken => "clear_hf_token",
             Self::GetHfAuthStatus => "get_hf_auth_status",
+            Self::SetGitHubToken { .. } => "set_github_token",
+            Self::ClearGitHubToken => "clear_github_token",
+            Self::GetGitHubTokenStatus => "get_github_token_status",
             Self::GetLinkHealth { .. } => "get_link_health",
             Self::CleanBrokenLinks => "clean_broken_links",
             Self::RemoveOrphanedLinks { .. } => "remove_orphaned_links",
@@ -747,6 +806,11 @@ impl RpcCommand {
             Self::RefreshModelIndex => "refresh_model_index",
             Self::CheckLibraryConsistency => "check_library_consistency",
             Self::RepairLibraryConsistency { .. } => "repair_library_consistency",
+            Self::ListLibraryVolumes => "list_library_volumes",
+            Self::RegisterLibraryVolume { .. } => "register_library_volume",
+            Self::UnregisterLibraryVolume { .. } => "unregister_library_volume",
+            Self::MoveModelToVolume { .. } => "move_model_to_volume",
+            Self::CancelModelMove { .. } => "cancel_model_move",
             Self::IntentQueryModels { .. } => "intent_query_models",
             Self::IntentGetModel { .. } => "intent_get_model",
             Self::IntentGetModelStatus { .. } => "intent_get_model_status",
@@ -831,6 +895,8 @@ pub(crate) enum RpcOutcome {
     #[cfg(feature = "inference-plugins")]
     RuntimeProviders(RuntimeProvidersOutcome),
     #[cfg(feature = "inference-plugins")]
+    RuntimeInstalls(RuntimeInstallsOutcome),
+    #[cfg(feature = "inference-plugins")]
     ModelRunOptions(Box<ModelRunOptionsOutcome>),
     #[cfg(feature = "inference-plugins")]
     TorchRuntimeOptions(TorchRuntimeOptionsOutcome),
@@ -854,13 +920,15 @@ pub(crate) enum RpcOutcome {
     InstallVersionDependencies(InstallVersionDependenciesOutcome),
     HfTokenMutation(SuccessOutcome),
     HfAuth(Box<HfAuthOutcome>),
+    GitHubTokenMutation(SuccessOutcome),
+    GitHubToken(GitHubTokenOutcome),
     LinkHealth(Box<LinkHealthOutcome>),
     CleanBrokenLinks(CleanBrokenLinksResponse),
     RemoveOrphanedLinks(RemoveOrphanedLinksOutcome),
     LinksForModel(Box<LinksForModelResponse>),
     DeleteModel(DeleteModelResponse),
     ModelDeclarations(ModelDeclarationsOutcome),
-    ModelComponents(ModelComponentsOutcome),
+    ModelComponents(Box<ModelComponentsOutcome>),
     ClearedModelComponents(ClearedModelComponentsOutcome),
     FinishRetainedImport(FinishRetainedImportOutcome),
     FileLinkCount(FileLinkCountOutcome),
@@ -894,6 +962,10 @@ pub(crate) enum RpcOutcome {
     LibraryModelMetadata(Box<LibraryModelMetadataOutcome>),
     ModelIndexRefresh(ModelIndexRefreshOutcome),
     LibraryConsistency(Box<pumas_library::model_library::LibraryConsistencyReport>),
+    LibraryVolumes(Box<LibraryVolumesOutcome>),
+    RegisterLibraryVolume(Box<RegisterLibraryVolumeOutcome>),
+    UnregisterLibraryVolume(UnregisterLibraryVolumeOutcome),
+    ModelMove(Box<ModelMoveRequestOutcome>),
     IntentQueryModels(Box<QueryModelsOutcome>),
     IntentGetModel(Box<ObservedModelState>),
     IntentGetModelStatus(Box<ObservedModelState>),
@@ -969,6 +1041,8 @@ impl RpcOutcome {
             #[cfg(feature = "inference-plugins")]
             Self::RuntimeProviders(value) => serde_json::to_value(value),
             #[cfg(feature = "inference-plugins")]
+            Self::RuntimeInstalls(value) => serde_json::to_value(value),
+            #[cfg(feature = "inference-plugins")]
             Self::ModelRunOptions(value) => serde_json::to_value(value),
             #[cfg(feature = "inference-plugins")]
             Self::TorchRuntimeOptions(value) => serde_json::to_value(value),
@@ -992,6 +1066,8 @@ impl RpcOutcome {
             Self::InstallVersionDependencies(value) => serde_json::to_value(value),
             Self::HfTokenMutation(value) => serde_json::to_value(value),
             Self::HfAuth(value) => serde_json::to_value(value),
+            Self::GitHubTokenMutation(value) => serde_json::to_value(value),
+            Self::GitHubToken(value) => serde_json::to_value(value),
             Self::LinkHealth(value) => serde_json::to_value(value),
             Self::CleanBrokenLinks(value) => serde_json::to_value(value),
             Self::RemoveOrphanedLinks(value) => serde_json::to_value(value),
@@ -1032,6 +1108,10 @@ impl RpcOutcome {
             Self::LibraryModelMetadata(value) => serde_json::to_value(value),
             Self::ModelIndexRefresh(value) => serde_json::to_value(value),
             Self::LibraryConsistency(value) => serde_json::to_value(value),
+            Self::LibraryVolumes(value) => serde_json::to_value(value),
+            Self::RegisterLibraryVolume(value) => serde_json::to_value(value),
+            Self::UnregisterLibraryVolume(value) => serde_json::to_value(value),
+            Self::ModelMove(value) => serde_json::to_value(value),
             Self::IntentQueryModels(value) => serde_json::to_value(value),
             Self::IntentGetModel(value) => serde_json::to_value(value),
             Self::IntentGetModelStatus(value) => serde_json::to_value(value),
@@ -1106,6 +1186,7 @@ impl ShutdownOutcome {
 }
 
 #[derive(Serialize, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct LauncherVersionOutcome {
     success: bool,
@@ -1121,7 +1202,11 @@ impl LauncherVersionOutcome {
     }
 }
 
+/// The outcome of an operation with no result value (`open_path`,
+/// `open_url`, `open_active_install`, `restart_launcher`): success, or the
+/// reason it failed.
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct OperationStatusOutcome {
     success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1140,6 +1225,15 @@ impl OperationStatusOutcome {
         Self {
             success: false,
             error: Some(Cow::Borrowed("The requested operation failed.")),
+        }
+    }
+
+    /// Failed, with the public reason.
+    #[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
+    pub(crate) fn failed_because(reason: impl Into<Cow<'static, str>>) -> Self {
+        Self {
+            success: false,
+            error: Some(reason.into()),
         }
     }
 }
@@ -1227,11 +1321,22 @@ impl HfModelSearchOutcome {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct HfAuthOutcome {
+    #[cfg_attr(feature = "export-contract", schemars(extend("const" = true)))]
     success: bool,
     authenticated: bool,
     username: Option<String>,
+    /// `pumas_keychain`, `env_var`, `hf_cache`, or `pumas_config` (a
+    /// plain-text file of an earlier Pumas that could not be migrated).
     token_source: Option<String>,
+    /// Whether a token can be saved on this host; null without an HF client.
+    token_store: Option<SecretStoreStatusWire>,
+    /// A plain-text token file of an earlier Pumas still on disk, and why.
+    legacy_token_file: Option<LegacyTokenFileWire>,
+    /// Whether Pumas keeps a token that signing out removes, whether or not
+    /// Hugging Face accepts it.
+    pumas_token_saved: bool,
 }
 
 impl From<HfAuthStatus> for HfAuthOutcome {
@@ -1241,11 +1346,69 @@ impl From<HfAuthStatus> for HfAuthOutcome {
             authenticated: status.authenticated,
             username: status.username,
             token_source: status.token_source,
+            token_store: status.token_store.map(SecretStoreStatusWire::from),
+            legacy_token_file: status.legacy_token_file.map(|file| LegacyTokenFileWire {
+                path: file.path,
+                reason: file.reason,
+            }),
+            pumas_token_saved: status.pumas_token_saved,
+        }
+    }
+}
+
+/// Whether secrets can be saved in the OS keychain, with the reason when not.
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum SecretStoreStatusWire {
+    Available,
+    Unavailable { reason: String },
+}
+
+impl From<pumas_library::secret_store::SecretStoreStatus> for SecretStoreStatusWire {
+    fn from(status: pumas_library::secret_store::SecretStoreStatus) -> Self {
+        match status {
+            pumas_library::secret_store::SecretStoreStatus::Available => Self::Available,
+            pumas_library::secret_store::SecretStoreStatus::Unavailable { reason } => {
+                Self::Unavailable { reason }
+            }
         }
     }
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct LegacyTokenFileWire {
+    path: String,
+    reason: String,
+}
+
+/// Where the GitHub API token comes from, and whether one can be saved.
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct GitHubTokenOutcome {
+    #[cfg_attr(feature = "export-contract", schemars(extend("const" = true)))]
+    success: bool,
+    /// `env_var` (`PUMAS_GITHUB_TOKEN`), `env_var_unusable` (set but not a
+    /// usable token: requests are anonymous), `pumas_keychain`, or none.
+    token_source: Option<String>,
+    saved_token: bool,
+    token_store: SecretStoreStatusWire,
+}
+
+impl From<pumas_library::GitHubTokenStatus> for GitHubTokenOutcome {
+    fn from(status: pumas_library::GitHubTokenStatus) -> Self {
+        Self {
+            success: true,
+            token_source: status.token_source,
+            saved_token: status.saved_token,
+            token_store: status.token_store.into(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct RemoveOrphanedLinksOutcome {
     success: bool,
     removed: usize,
@@ -1290,6 +1453,7 @@ impl RemoveOrphanedLinksOutcome {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct FileLinkCountOutcome {
     success: bool,
     count: u64,
@@ -1305,6 +1469,7 @@ impl FileLinkCountOutcome {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct FilesWritableOutcome {
     success: bool,
     results: Vec<FileWritableOutcome>,
@@ -1320,6 +1485,7 @@ impl FilesWritableOutcome {
 }
 
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct FileWritableOutcome {
     path: String,
     writable: bool,
@@ -1376,7 +1542,7 @@ impl ModelDeclarationsOutcome {
     }
 }
 
-/// A model's component declaration (ADR 0011), absent when it has none.
+/// A model's component declaration (ADR 0011, ADR 0012), absent when it has none.
 #[derive(Serialize)]
 pub(crate) struct ModelComponentsOutcome {
     success: bool,
@@ -1782,6 +1948,8 @@ struct DownloadProgressOutcome {
     retrying: Option<bool>,
     next_retry_delay_seconds: Option<f64>,
     error: Option<Cow<'static, str>>,
+    /// Non-fatal events, oldest first; never a failure (`error` is).
+    notices: Vec<String>,
 }
 
 /// Private, closed diagnostics; no domain values or messages reach logs or wire.
@@ -1853,6 +2021,11 @@ impl DownloadProgressOutcome {
             error: progress
                 .error
                 .map(|error| Cow::Owned(crate::public_text::public_reason(&error))),
+            notices: progress
+                .notices
+                .iter()
+                .map(|notice| crate::public_text::public_reason(notice))
+                .collect(),
         })
     }
 }
@@ -1872,6 +2045,13 @@ pub(crate) struct DownloadMutationOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
     error: Option<Cow<'static, str>>,
+    /// Why a resume found nothing to resume, beside its `error` sentence:
+    /// `download_not_found`, `download_pausing`, `download_active`,
+    /// `download_completed`, `download_cancelled` or `download_not_resumable`.
+    /// Consumers ignore codes they do not know.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
+    reason_code: Option<&'static str>,
 }
 
 impl DownloadMutationOutcome {
@@ -1883,6 +2063,72 @@ impl DownloadMutationOutcome {
             } else {
                 Some(Cow::Borrowed("Download not found"))
             },
+            reason_code: None,
+        }
+    }
+
+    /// A resume that found nothing to resume, when the download's state
+    /// could not be read to say why.
+    pub(crate) const fn not_resumed_unread() -> Self {
+        Self {
+            success: false,
+            error: Some(Cow::Borrowed(
+                "The download could not be resumed in its current state.",
+            )),
+            reason_code: Some("download_not_resumable"),
+        }
+    }
+
+    /// A resume that found nothing to resume, saying why from the
+    /// download's state when it answered.
+    pub(crate) fn not_resumed(progress: Option<&ModelDownloadProgress>) -> Self {
+        let Some(progress) = progress else {
+            return Self {
+                success: false,
+                error: Some(Cow::Borrowed("Download not found")),
+                reason_code: Some("download_not_found"),
+            };
+        };
+        let name = [progress.model_name.as_deref(), progress.repo_id.as_deref()]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|name| !name.is_empty())
+            .unwrap_or("The download");
+        let name = crate::public_text::public_reason(name);
+        let (reason_code, error) = match progress.status {
+            DownloadStatus::Pausing => (
+                "download_pausing",
+                format!("{name} is still pausing. Resume it once it shows as paused."),
+            ),
+            DownloadStatus::Queued => (
+                "download_active",
+                format!("{name} is already queued to download."),
+            ),
+            DownloadStatus::Downloading => {
+                ("download_active", format!("{name} is already downloading."))
+            }
+            DownloadStatus::Completed => (
+                "download_completed",
+                format!("{name} has already finished downloading."),
+            ),
+            DownloadStatus::Cancelling => (
+                "download_cancelled",
+                format!("{name} is being cancelled. Start the download again to fetch it."),
+            ),
+            DownloadStatus::Cancelled => (
+                "download_cancelled",
+                format!("{name} was cancelled. Start the download again to fetch it."),
+            ),
+            DownloadStatus::Paused | DownloadStatus::Error => (
+                "download_not_resumable",
+                format!("{name} could not be resumed in its current state."),
+            ),
+        };
+        Self {
+            success: false,
+            error: Some(Cow::Owned(error)),
+            reason_code: Some(reason_code),
         }
     }
 }
@@ -3076,6 +3322,9 @@ fn available_versions_fixture() -> Vec<pumas_library::models::VersionReleaseInfo
             installing: Some(false),
             unavailable_reason: None,
             install_availability: None,
+            offer: pumas_library::models::ReleaseOffer::Offered,
+            latest_stable: true,
+            newer_than_installed: true,
         },
         VersionReleaseInfo {
             tag_name: "v2".into(),
@@ -3093,6 +3342,9 @@ fn available_versions_fixture() -> Vec<pumas_library::models::VersionReleaseInfo
                 "No CUDA 12 metadata. Builds that install instead: v1.29.0+cuda12 installs.".into(),
             ),
             install_availability: Some(pumas_library::models::InstallAvailability::Unavailable),
+            offer: pumas_library::models::ReleaseOffer::Prerelease,
+            latest_stable: false,
+            newer_than_installed: false,
         },
     ]
 }
@@ -3212,6 +3464,11 @@ pub(crate) struct InferenceSettingsOutcome {
     success: bool,
     model_id: String,
     inference_settings: Vec<pumas_library::models::InferenceParamSchema>,
+    /// True when Pumas applies these settings to the runtimes serving the
+    /// model: the schema is fixed and each setting says how every runtime
+    /// receives it. False when Pumas stores them for other apps without
+    /// applying them: the schema may be extended.
+    applied_by_pumas: bool,
 }
 
 #[derive(Serialize)]
@@ -3339,8 +3596,12 @@ mod metadata_mutation_outcome_tests {
 impl InferenceSettingsOutcome {
     pub(crate) fn new(
         model_id: String,
-        inference_settings: Vec<pumas_library::models::InferenceParamSchema>,
+        view: pumas_library::models::InferenceSettingsView,
     ) -> Result<Self, PumasError> {
+        let pumas_library::models::InferenceSettingsView {
+            settings: inference_settings,
+            applied_by_pumas,
+        } = view;
         for setting in &inference_settings {
             if !desktop_json_representable(&setting.default)
                 || setting.constraints.as_ref().is_some_and(|constraints| {
@@ -3362,6 +3623,7 @@ impl InferenceSettingsOutcome {
             success: true,
             model_id,
             inference_settings,
+            applied_by_pumas,
         })
     }
 }
@@ -3532,8 +3794,33 @@ fn inference_settings_fixture() -> Vec<pumas_library::models::InferenceParamSche
             allowed_values: (index == 2)
                 .then(|| vec![Value::Null, serde_json::json!({"nested":[1,false]})]),
         }),
+        blank_means: None,
+        runtimes: None,
     })
     .collect()
+}
+
+#[cfg(any(test, feature = "export-contract"))]
+fn inference_settings_view(
+    settings: Vec<pumas_library::models::InferenceParamSchema>,
+    applied_by_pumas: bool,
+) -> pumas_library::models::InferenceSettingsView {
+    pumas_library::models::InferenceSettingsView {
+        settings,
+        applied_by_pumas,
+    }
+}
+
+/// Settings Pumas applies: a GGUF text model whose chat template toggles
+/// thinking, with one saved value.
+#[cfg(any(test, feature = "export-contract"))]
+fn applied_inference_settings_fixture() -> Vec<pumas_library::models::InferenceParamSchema> {
+    let surface = pumas_library::models::InferenceSurface::GgufText {
+        thinking: pumas_library::models::ChatTemplateThinking::from_template("enable_thinking"),
+    };
+    let mut settings = surface.settings();
+    settings[1].default = serde_json::json!(0.6);
+    settings
 }
 
 #[cfg(test)]
@@ -3541,18 +3828,89 @@ mod inference_settings_tests {
     use super::*;
 
     #[test]
+    fn applied_settings_declare_blank_meaning_and_each_runtime() {
+        let value = serde_json::to_value(
+            InferenceSettingsOutcome::new(
+                "model".into(),
+                inference_settings_view(applied_inference_settings_fixture(), true),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["applied_by_pumas"], true);
+        let top_k = value["inference_settings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|setting| setting["key"] == "top_k")
+            .unwrap();
+        assert_eq!(top_k["blank_means"], "Model default");
+        assert_eq!(
+            top_k["runtimes"],
+            serde_json::json!([
+                {"provider": "llama_cpp", "applied": true},
+                {
+                    "provider": "ollama",
+                    "applied": false,
+                    "refusal": "not_accepted_by_runtime",
+                    "note": "Ollama's OpenAI-compatible endpoint, which Pumas uses, has no field for this setting"
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn settings_read_back_can_be_submitted_as_they_are() {
+        let read = serde_json::to_value(
+            InferenceSettingsOutcome::new(
+                "model".into(),
+                inference_settings_view(applied_inference_settings_fixture(), true),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        let params = serde_json::json!({
+            "model_id": "model",
+            "settings": read["inference_settings"],
+        });
+        let parsed = parse_params::<UpdateInferenceSettingsParams>(Some(&params))
+            .expect("descriptors read back are accepted");
+        let settings = parsed
+            .settings
+            .into_iter()
+            .map(InferenceSettingInput::into_core)
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(!settings.is_empty());
+        // Derived on read, never stored from input.
+        assert!(settings
+            .iter()
+            .all(|setting| setting.blank_means.is_none() && setting.runtimes.is_none()));
+    }
+
+    #[test]
     fn inference_settings_projection_preserves_emitted_fields_and_core_json() {
         let settings = inference_settings_fixture();
-        let expected = serde_json::json!({"success":true,"model_id":" Exact model ","inference_settings":settings});
+        let expected = serde_json::json!({"success":true,"model_id":" Exact model ","inference_settings":settings,"applied_by_pumas":false});
         let outcome = RpcOutcome::InferenceSettings(Box::new(
-            InferenceSettingsOutcome::new(" Exact model ".into(), settings).unwrap(),
+            InferenceSettingsOutcome::new(
+                " Exact model ".into(),
+                inference_settings_view(settings, false),
+            )
+            .unwrap(),
         ));
         assert!(!outcome.uses_response_wrapper());
         assert_eq!(outcome.into_value().unwrap(), expected);
         assert_eq!(
-            serde_json::to_value(InferenceSettingsOutcome::new("empty".into(), vec![]).unwrap())
-                .unwrap(),
-            serde_json::json!({"success":true,"model_id":"empty","inference_settings":[]})
+            serde_json::to_value(
+                InferenceSettingsOutcome::new(
+                    "empty".into(),
+                    inference_settings_view(vec![], false)
+                )
+                .unwrap()
+            )
+            .unwrap(),
+            serde_json::json!({"success":true,"model_id":"empty","inference_settings":[],"applied_by_pumas":false})
         );
     }
 
@@ -3565,16 +3923,25 @@ mod inference_settings_tests {
         ] {
             let mut settings = inference_settings_fixture();
             settings[0].default = serde_json::json!({"nested":[number.clone()]});
-            assert!(InferenceSettingsOutcome::new("model".into(), settings).is_err());
+            assert!(InferenceSettingsOutcome::new(
+                "model".into(),
+                inference_settings_view(settings, false)
+            )
+            .is_err());
             let mut settings = inference_settings_fixture();
             settings[1].constraints.as_mut().unwrap().allowed_values =
                 Some(vec![serde_json::json!([number])]);
-            assert!(InferenceSettingsOutcome::new("model".into(), settings).is_err());
+            assert!(InferenceSettingsOutcome::new(
+                "model".into(),
+                inference_settings_view(settings, false)
+            )
+            .is_err());
         }
         let mut settings = inference_settings_fixture();
         settings[0].default =
             serde_json::json!([-(MAX_JS_SAFE_INTEGER as i64), MAX_JS_SAFE_INTEGER, 0.125]);
-        InferenceSettingsOutcome::new("model".into(), settings).unwrap();
+        InferenceSettingsOutcome::new("model".into(), inference_settings_view(settings, false))
+            .unwrap();
     }
 
     #[test]
@@ -3588,14 +3955,19 @@ mod inference_settings_tests {
                 } else {
                     constraints.max = Some(number);
                 }
-                assert!(InferenceSettingsOutcome::new("model".into(), settings).is_err());
+                assert!(InferenceSettingsOutcome::new(
+                    "model".into(),
+                    inference_settings_view(settings, false)
+                )
+                .is_err());
             }
         }
         let mut settings = inference_settings_fixture();
         let constraints = settings[1].constraints.as_mut().unwrap();
         constraints.min = Some(f64::MAX);
         constraints.max = Some(-f64::MAX);
-        InferenceSettingsOutcome::new("model".into(), settings).unwrap();
+        InferenceSettingsOutcome::new("model".into(), inference_settings_view(settings, false))
+            .unwrap();
     }
 }
 
@@ -3806,6 +4178,14 @@ enum CatalogArtifactState {
         )]
         #[cfg_attr(feature = "export-contract", schemars(with = "f64"))]
         download_progress_fraction: Option<f64>,
+        /// Bytes already on disk: the expected files and the `.part` files
+        /// standing in for them, or the whole model folder's payload when
+        /// no files are expected. Reported whether or not the total is
+        /// known (`downloadProgressFraction` is absent when it is not), and
+        /// absent only from a record written without the count.
+        #[serde(rename = "downloadedBytes", skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "export-contract", schemars(with = "u64"))]
+        downloaded_bytes: Option<u64>,
         reasons: Vec<CatalogPartialReason>,
         #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(
@@ -3813,7 +4193,135 @@ enum CatalogArtifactState {
             schemars(with = "CatalogRecoveryIdentity")
         )]
         recovery: Option<CatalogRecoveryIdentity>,
+        /// Present exactly when `recovery` is absent: why this partial
+        /// download cannot be resumed and what the user can do instead.
+        #[serde(
+            rename = "recoveryUnavailable",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[cfg_attr(
+            feature = "export-contract",
+            schemars(with = "CatalogRecoveryUnavailable")
+        )]
+        recovery_unavailable: Option<Box<CatalogRecoveryUnavailable>>,
     },
+}
+
+/// Why a partial download has no recovery ticket, with what can be done.
+/// `reasonCode` and `actions` may gain values in later releases. The desktop
+/// decoder is generated from these lists at build time and ships with the
+/// backend, so it accepts exactly these values; other consumers should treat
+/// an unknown reason as "cannot be resumed", show `message`, and ignore an
+/// unknown action.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+struct CatalogRecoveryUnavailable {
+    /// The library's own stable code (`DownloadRecoveryUnavailable::code`).
+    #[cfg_attr(
+        feature = "export-contract",
+        schemars(with = "CatalogRecoveryUnavailableReason")
+    )]
+    reason_code: &'static str,
+    /// What is wrong and what the user can do, for display.
+    message: String,
+    /// The actions the library offers for this partial download.
+    actions: Vec<CatalogPartialAction>,
+}
+
+/// The wire vocabulary of `reasonCode`, for the exported schema. A test
+/// keeps it equal to the library's `DownloadRecoveryUnavailable::ALL` codes.
+/// Its values are only described, never built, outside that test.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[allow(dead_code)]
+enum CatalogRecoveryUnavailableReason {
+    SourceNotRecorded,
+    FilesNotRecorded,
+    RevisionNotRecognized,
+    FilesNotPublished,
+    FilesOnAnotherDrive,
+    DownloadTrackedElsewhere,
+    DownloadFolderBusy,
+    SourceUnreachable,
+    LibraryNotConfirmed,
+    LibraryUnreadable,
+    DestinationNotManaged,
+    DestinationUnsafe,
+    DestinationUnreadable,
+}
+
+#[cfg(test)]
+impl CatalogRecoveryUnavailableReason {
+    const ALL: [Self; 13] = [
+        Self::SourceNotRecorded,
+        Self::FilesNotRecorded,
+        Self::RevisionNotRecognized,
+        Self::FilesNotPublished,
+        Self::FilesOnAnotherDrive,
+        Self::DownloadTrackedElsewhere,
+        Self::DownloadFolderBusy,
+        Self::SourceUnreachable,
+        Self::LibraryNotConfirmed,
+        Self::LibraryUnreadable,
+        Self::DestinationNotManaged,
+        Self::DestinationUnsafe,
+        Self::DestinationUnreadable,
+    ];
+}
+
+/// An action the library offers for a partial download.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+enum CatalogPartialAction {
+    /// Delete the partial model with `delete_model`.
+    Remove,
+    /// Fix what `message` names, then list the models again with
+    /// `get_models`, which assesses the partial download afresh.
+    Retry,
+}
+
+impl From<DownloadRecoveryUnavailable> for CatalogRecoveryUnavailable {
+    fn from(reason: DownloadRecoveryUnavailable) -> Self {
+        Self {
+            reason_code: reason.code(),
+            message: reason.message().to_string(),
+            // Removal is offered only for a plain folder at its place in the
+            // library; a state the user can fix offers checking again.
+            actions: [
+                reason
+                    .offers_removal()
+                    .then_some(CatalogPartialAction::Remove),
+                reason.offers_retry().then_some(CatalogPartialAction::Retry),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        }
+    }
+}
+
+/// The recovery half of a catalog row's artifact state.
+enum CatalogRecovery {
+    NotPartial,
+    Available(CatalogRecoveryIdentity),
+    Unavailable(CatalogRecoveryUnavailable),
+}
+
+impl From<DownloadRecoveryAssessment> for CatalogRecovery {
+    fn from(assessment: DownloadRecoveryAssessment) -> Self {
+        match assessment {
+            DownloadRecoveryAssessment::NotPartial => Self::NotPartial,
+            DownloadRecoveryAssessment::Available(ticket) => Self::Available(ticket.into()),
+            DownloadRecoveryAssessment::Unavailable(reason) => Self::Unavailable(reason.into()),
+            // A case this projection does not know carries no recovery facts;
+            // a partial row then fails the catalog's one-of rule and is listed
+            // as unavailable with that reason instead of a guessed state.
+            _ => Self::NotPartial,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -3867,7 +4375,7 @@ enum CatalogIntegrityState {
 impl CatalogModel {
     fn from_record(
         record: ModelRecord,
-        recovery: Option<DownloadRecoveryTicket>,
+        recovery: DownloadRecoveryAssessment,
     ) -> Result<Self, PumasError> {
         let model_id = required_record_text(&record.id, "id")?;
         if model_id != record.id {
@@ -3908,11 +4416,8 @@ impl CatalogModel {
                 invalid_catalog_record(&model_id, "related availability is not boolean")
             })?,
         };
-        let artifact = catalog_artifact_state(
-            metadata,
-            &model_id,
-            recovery.map(CatalogRecoveryIdentity::from),
-        )?;
+        let artifact =
+            catalog_artifact_state(metadata, &model_id, CatalogRecovery::from(recovery))?;
         let integrity = catalog_integrity_state(metadata, &model_id)?;
         let input_modalities = catalog_modalities(metadata, "input_modalities", &model_id)?;
         let output_modalities = catalog_modalities(metadata, "output_modalities", &model_id)?;
@@ -4099,7 +4604,7 @@ fn dependency_count(metadata: &Map<String, Value>, model_id: &str) -> Result<u32
 fn catalog_artifact_state(
     metadata: &Map<String, Value>,
     model_id: &str,
-    recovery: Option<CatalogRecoveryIdentity>,
+    recovery: CatalogRecovery,
 ) -> Result<CatalogArtifactState, PumasError> {
     let incomplete = required_metadata_bool(metadata, "download_incomplete", model_id)?;
     let has_part_files = required_metadata_bool(metadata, "download_has_part_files", model_id)?;
@@ -4108,6 +4613,9 @@ fn catalog_artifact_state(
     let progress = optional_progress_fraction(metadata, model_id)?;
 
     if incomplete {
+        // A record without the count is listed with the count omitted; a
+        // malformed count is refused like any other malformed field.
+        let downloaded_bytes = optional_js_safe_u64(metadata, "downloaded_size_bytes", model_id)?;
         if progress.is_some_and(|value| value >= 1.0) {
             return Err(invalid_catalog_record(
                 model_id,
@@ -4127,10 +4635,22 @@ fn catalog_artifact_state(
                 "partial artifact has no partial reason",
             ));
         }
+        let (recovery, recovery_unavailable) = match recovery {
+            CatalogRecovery::Available(identity) => (Some(identity), None),
+            CatalogRecovery::Unavailable(unavailable) => (None, Some(Box::new(unavailable))),
+            CatalogRecovery::NotPartial => {
+                return Err(invalid_catalog_record(
+                    model_id,
+                    "partial artifact has no recovery assessment",
+                ));
+            }
+        };
         Ok(CatalogArtifactState::Partial {
             download_progress_fraction: progress,
+            downloaded_bytes,
             reasons,
             recovery,
+            recovery_unavailable,
         })
     } else {
         Ok(CatalogArtifactState::Complete)
@@ -4233,7 +4753,7 @@ impl ModelsOutcome {
         for record in records {
             let model_id = record.id.clone();
             let diagnosis = recorded_diagnosis(&record.metadata);
-            let projected = issue_download_recovery_ticket(library_root, &record)
+            let projected = assess_download_recovery(library_root, &record)
                 .and_then(|recovery| CatalogModel::from_record(record, recovery))
                 .and_then(|catalog_model| {
                     if catalog_model.id != model_id {
@@ -4378,6 +4898,14 @@ pub(crate) struct PartialDownloadOutcome {
     status: Option<DownloadStatus>,
     reason_code: Option<PartialDownloadReason>,
     error: Option<Cow<'static, str>>,
+    /// Why a refused resume (`reason_code: recovery_unavailable`) cannot
+    /// proceed and what can be done, as on a catalog row. Absent otherwise.
+    /// Its message is this outcome's `error`. The object is the catalog row's
+    /// `recoveryUnavailable` shape, so its keys are camelCase (`reasonCode`)
+    /// while this outcome's own fields are snake_case.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "export-contract", schemars(default))]
+    recovery_unavailable: Option<CatalogRecoveryUnavailable>,
 }
 
 impl TryFrom<PartialDownloadAction> for PartialDownloadOutcome {
@@ -4456,14 +4984,36 @@ impl TryFrom<PartialDownloadAction> for PartialDownloadOutcome {
             return Err(invalid_domain_outcome("partial download outcome"));
         }
 
+        // Free-form detail can carry paths or upstream errors, so only the
+        // library's own recovery reasons pass through to the caller. The
+        // library sets exactly one of its fixed reason texts on such a
+        // refusal, which identifies the reason.
+        let reason = (!success
+            && matches!(
+                reason_code,
+                Some(PartialDownloadReason::RecoveryUnavailable)
+            ))
+        .then(|| {
+            DownloadRecoveryUnavailable::ALL
+                .iter()
+                .copied()
+                .find(|reason| action.message.as_deref() == Some(reason.message()))
+        })
+        .flatten();
+        let error = (!success).then(|| {
+            Cow::Borrowed(reason.map_or(
+                "The partial download could not be resumed.",
+                DownloadRecoveryUnavailable::message,
+            ))
+        });
         Ok(Self {
             success,
             action: action_name,
             download_id,
             status: action.status,
             reason_code,
-            error: (!success)
-                .then_some(Cow::Borrowed("The partial download could not be resumed.")),
+            error,
+            recovery_unavailable: reason.map(CatalogRecoveryUnavailable::from),
         })
     }
 }
@@ -6764,6 +7314,15 @@ struct InferenceSettingInput {
     description: Option<String>,
     #[serde(default, deserialize_with = "inference_constraints_object")]
     constraints: Option<InferenceConstraintsInput>,
+    /// Read-only: derived from the model's surface on every read. Accepted
+    /// so settings read back can be submitted as they are, then ignored.
+    #[serde(default)]
+    #[allow(dead_code)]
+    blank_means: Option<String>,
+    /// Read-only, like `blank_means`.
+    #[serde(default)]
+    #[allow(dead_code)]
+    runtimes: Option<Vec<pumas_library::models::InferenceSettingRuntime>>,
 }
 
 fn inference_setting_objects<'de, D: serde::Deserializer<'de>>(
@@ -6967,6 +7526,9 @@ impl InferenceSettingInput {
                     allowed_values: constraints.allowed_values,
                 }
             }),
+            // Derived from the backend surface on read; never submitted.
+            blank_means: None,
+            runtimes: None,
         })
     }
 }
@@ -7012,7 +7574,9 @@ fn hf_download_details_requests() -> Vec<(Value, bool)> {
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 struct RuntimeLaunchParams {}
 
+/// `check_launcher_updates` request. `force_refresh` bypasses the cached check.
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct CheckLauncherUpdatesParams {
     #[serde(default, alias = "forceRefresh")]
@@ -7036,12 +7600,21 @@ struct SetHfTokenParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+struct SetGitHubTokenParams {
+    token: String,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 struct GetLinkHealthParams {
     #[serde(default, alias = "versionTag")]
     version_tag: Option<String>,
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct VersionTagParams {
     #[serde(alias = "versionTag")]
@@ -7056,12 +7629,33 @@ struct ModelIdParams {
     model_id: String,
 }
 
+/// `get_model_run_options` request: the model, and optionally the run being
+/// set up, so the answer covers its context and parallel requests. Every
+/// draft field is optional; a request naming only the model is unchanged.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
+struct ModelRunOptionsParams {
+    #[serde(alias = "modelId")]
+    model_id: String,
+    #[serde(default)]
+    profile_id: Option<pumas_library::models::RuntimeProfileId>,
+    #[serde(default)]
+    device_mode: Option<pumas_library::models::RuntimeDeviceMode>,
+    #[serde(default)]
+    context_size: Option<u32>,
+    #[serde(default)]
+    parallel_requests: Option<u32>,
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SetModelComponentsParams {
     #[serde(alias = "modelId")]
     model_id: String,
-    components: pumas_library::model_library::components::ModelComponents,
+    /// Read strictly by `ModelComponents::from_request`.
+    components: Value,
 }
 
 #[derive(Deserialize)]
@@ -7074,6 +7668,7 @@ struct ResolveModelDeclarationsParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct FilePathParams {
     #[serde(alias = "filePath")]
@@ -7081,6 +7676,7 @@ struct FilePathParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct FilePathsParams {
     #[serde(alias = "filePaths")]
@@ -7088,6 +7684,7 @@ struct FilePathsParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct SetModelLinkExclusionParams {
     #[serde(alias = "modelId")]
@@ -7099,6 +7696,7 @@ struct SetModelLinkExclusionParams {
 }
 
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct AppIdParams {
     #[serde(alias = "appId")]
@@ -7107,6 +7705,7 @@ struct AppIdParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 struct StartModelConversionParams {
     #[serde(alias = "modelId")]
     model_id: String,
@@ -7123,6 +7722,7 @@ struct StartModelConversionParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 struct ConversionIdParams {
     #[serde(alias = "conversionId")]
     conversion_id: String,
@@ -7213,7 +7813,9 @@ struct SetupQuantizationBackendParams {
     backend: String,
 }
 
+/// `open_path` request: an existing local path to open in the file manager.
 #[derive(Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct OpenPathParams {
     path: String,
@@ -7227,6 +7829,7 @@ struct OpenUrlParams {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 struct DownloadModelFromHfParams {
     #[serde(alias = "repoId")]
     repo_id: String,
@@ -7566,6 +8169,13 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         }),
         "clear_hf_token" => empty().map(|()| RpcCommand::ClearHfToken),
         "get_hf_auth_status" => empty().map(|()| RpcCommand::GetHfAuthStatus),
+        "set_github_token" => parse_params::<SetGitHubTokenParams>(params).and_then(|params| {
+            validate_bounded_non_empty("token", params.token, MAX_CREDENTIAL_BYTES)
+                .map(SecretToken)
+                .map(|token| RpcCommand::SetGitHubToken { token })
+        }),
+        "clear_github_token" => empty().map(|()| RpcCommand::ClearGitHubToken),
+        "get_github_token_status" => empty().map(|()| RpcCommand::GetGitHubTokenStatus),
         "get_link_health" => parse_params::<GetLinkHealthParams>(params).and_then(|params| {
             params
                 .version_tag
@@ -7586,13 +8196,17 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             parse_params::<SetModelComponentsParams>(params).and_then(|params| {
                 let model_id =
                     validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)?;
-                params
-                    .components
+                let components =
+                    pumas_library::model_library::components::ModelComponents::from_request(
+                        params.components,
+                    )
+                    .map_err(PublicError::invalid_params_because)?;
+                components
                     .validate()
                     .map_err(PublicError::invalid_params_because)?;
                 Ok(RpcCommand::SetModelComponents {
                     model_id,
-                    components: params.components,
+                    components: Box::new(components),
                 })
             })
         }
@@ -7878,10 +8492,20 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         #[cfg(feature = "inference-plugins")]
         "get_runtime_providers" => empty().map(|()| RpcCommand::GetRuntimeProviders),
         #[cfg(feature = "inference-plugins")]
-        "get_model_run_options" => parse_params::<ModelIdParams>(params).and_then(|params| {
-            validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
-                .map(|model_id| RpcCommand::GetModelRunOptions { model_id })
-        }),
+        "list_runtime_installs" => empty().map(|()| RpcCommand::ListRuntimeInstalls),
+        #[cfg(feature = "inference-plugins")]
+        "get_model_run_options" => {
+            parse_params::<ModelRunOptionsParams>(params).and_then(|params| {
+                let draft = pumas_library::serving::RunOptionsDraft {
+                    profile_id: params.profile_id,
+                    device_mode: params.device_mode,
+                    context_size: params.context_size,
+                    parallel_requests: params.parallel_requests,
+                };
+                validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
+                    .map(|model_id| RpcCommand::GetModelRunOptions { model_id, draft })
+            })
+        }
         #[cfg(feature = "inference-plugins")]
         "get_torch_runtime_options" => empty().map(|()| RpcCommand::GetTorchRuntimeOptions),
         #[cfg(feature = "inference-plugins")]
@@ -8018,6 +8642,47 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         }),
         "refresh_model_index" => empty().map(|()| RpcCommand::RefreshModelIndex),
         "check_library_consistency" => empty().map(|()| RpcCommand::CheckLibraryConsistency),
+        "list_library_volumes" => empty().map(|()| RpcCommand::ListLibraryVolumes),
+        "register_library_volume" => {
+            parse_params::<RegisterLibraryVolumeParams>(params).and_then(|params| {
+                let path = validate_bounded_non_empty("path", params.path, MAX_IDENTIFIER_BYTES)?;
+                let label = params
+                    .label
+                    .filter(|label| !label.trim().is_empty())
+                    .map(|label| validate_bounded_non_empty("label", label, MAX_IDENTIFIER_BYTES))
+                    .transpose()?;
+                Ok(RpcCommand::RegisterLibraryVolume {
+                    path,
+                    label,
+                    take_over: params.take_over,
+                })
+            })
+        }
+        "unregister_library_volume" => {
+            parse_params::<LibraryVolumeIdParams>(params).and_then(|params| {
+                validate_bounded_non_empty("volume_id", params.volume_id, MAX_IDENTIFIER_BYTES)
+                    .map(|volume_id| RpcCommand::UnregisterLibraryVolume { volume_id })
+            })
+        }
+        "move_model_to_volume" => {
+            parse_params::<MoveModelToVolumeParams>(params).and_then(|params| {
+                let model_id =
+                    validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)?;
+                let volume_id = validate_bounded_non_empty(
+                    "volume_id",
+                    params.volume_id,
+                    MAX_IDENTIFIER_BYTES,
+                )?;
+                Ok(RpcCommand::MoveModelToVolume {
+                    model_id,
+                    volume_id,
+                })
+            })
+        }
+        "cancel_model_move" => parse_params::<CancelModelMoveParams>(params).and_then(|params| {
+            validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
+                .map(|model_id| RpcCommand::CancelModelMove { model_id })
+        }),
         "repair_library_consistency" => parse_params::<RepairLibraryConsistencyParams>(params)
             .and_then(|params| {
                 // A repair moves models and changes their IDs: it is never
@@ -8532,6 +9197,17 @@ mod tests {
             "Model index refresh is already in progress"
         );
 
+        let held = PublicError::from(&PumasError::LibraryRootHeld {
+            refused: "Could not resume FLUX.3".into(),
+            holder: "a library scan".into(),
+        });
+        assert_eq!(held.code, -32011);
+        assert_eq!(held.class, PublicErrorClass::Conflict);
+        assert_eq!(
+            held.message,
+            "Could not resume FLUX.3: a library scan is still using the model library. Try again when it finishes."
+        );
+
         let root_busy = PublicError::from(&PumasError::DownloadRootBusy);
         assert_eq!(root_busy.code, -32011);
         assert_eq!(root_busy.class, PublicErrorClass::Conflict);
@@ -8720,6 +9396,16 @@ mod tests {
             authenticated: false,
             username: None,
             token_source: None,
+            token_store: Some(
+                pumas_library::secret_store::SecretStoreStatus::Unavailable {
+                    reason: "no OS keychain".into(),
+                },
+            ),
+            legacy_token_file: Some(pumas_library::model_library::HfLegacyTokenFile {
+                path: "/home/user/.config/pumas/hf_token".into(),
+                reason: "kept".into(),
+            }),
+            pumas_token_saved: true,
         })));
         assert_eq!(
             auth.into_value().unwrap(),
@@ -8728,6 +9414,28 @@ mod tests {
                 "authenticated": false,
                 "username": null,
                 "token_source": null,
+                "token_store": {"status": "unavailable", "reason": "no OS keychain"},
+                "legacy_token_file": {
+                    "path": "/home/user/.config/pumas/hf_token",
+                    "reason": "kept",
+                },
+                "pumas_token_saved": true,
+            })
+        );
+
+        let github =
+            RpcOutcome::GitHubToken(GitHubTokenOutcome::from(pumas_library::GitHubTokenStatus {
+                token_source: Some("pumas_keychain".into()),
+                saved_token: true,
+                token_store: pumas_library::secret_store::SecretStoreStatus::Available,
+            }));
+        assert_eq!(
+            github.into_value().unwrap(),
+            json!({
+                "success": true,
+                "token_source": "pumas_keychain",
+                "saved_token": true,
+                "token_store": {"status": "available"},
             })
         );
 
@@ -9354,6 +10062,80 @@ mod tests {
         assert!(PartialDownloadOutcome::try_from(tracked).is_err());
     }
 
+    /// The wire reason codes are exactly the library's, with its messages and
+    /// removal offers.
+    #[test]
+    fn catalog_recovery_reasons_match_the_library_vocabulary() {
+        let schema = CatalogRecoveryUnavailableReason::ALL
+            .iter()
+            .map(|reason| serde_json::to_value(reason).unwrap())
+            .collect::<Vec<_>>();
+        let library = DownloadRecoveryUnavailable::ALL
+            .iter()
+            .map(|reason| json!(reason.code()))
+            .collect::<Vec<_>>();
+        assert_eq!(schema, library);
+        for reason in DownloadRecoveryUnavailable::ALL.iter().copied() {
+            let value = serde_json::to_value(CatalogRecoveryUnavailable::from(reason)).unwrap();
+            assert_eq!(value["reasonCode"], reason.code());
+            assert_eq!(value["message"], reason.message());
+            assert_eq!(
+                value["actions"],
+                if reason.offers_removal() {
+                    json!(["remove"])
+                } else {
+                    json!(["retry"])
+                }
+            );
+        }
+    }
+
+    /// A ticket refused because its download cannot be resumed carries the
+    /// library's own reason; any other detail stays private.
+    #[test]
+    fn unavailable_recovery_outcome_carries_only_the_library_reason() {
+        let outcome = |reason_code: &str, message: String| {
+            RpcOutcome::PartialDownload(Box::new(
+                PartialDownloadAction {
+                    action: "none".into(),
+                    download_id: None,
+                    status: None,
+                    reason_code: Some(reason_code.into()),
+                    message: Some(message),
+                }
+                .try_into()
+                .unwrap(),
+            ))
+            .into_value()
+            .unwrap()
+        };
+        for reason in DownloadRecoveryUnavailable::ALL.iter().copied() {
+            let value = outcome("recovery_unavailable", reason.message().to_string());
+            assert_eq!(value["reason_code"], "recovery_unavailable");
+            assert_eq!(value["error"], reason.message());
+            // The refusal names its reason and actions, as a catalog row does.
+            assert_eq!(
+                value["recovery_unavailable"],
+                serde_json::to_value(CatalogRecoveryUnavailable::from(reason)).unwrap()
+            );
+        }
+        let generic = "The partial download could not be resumed.";
+        let private = outcome(
+            "recovery_unavailable",
+            format!("directory not found: {PRIVATE_PATH}"),
+        );
+        assert_eq!(private["error"], generic);
+        assert!(private.get("recovery_unavailable").is_none());
+        let stale = outcome(
+            "recovery_context_stale",
+            DownloadRecoveryUnavailable::DestinationUnsafe
+                .message()
+                .to_string(),
+        );
+        assert_eq!(stale["error"], generic);
+        assert!(stale.get("recovery_unavailable").is_none());
+    }
+
     #[test]
     fn download_commands_enforce_exact_bounded_params_before_dispatch() {
         let unknown_field = admission_error(&request(
@@ -9540,6 +10322,7 @@ mod tests {
             retrying: None,
             next_retry_delay_seconds: None,
             error: Some(format!("credential {SECRET} failed at {PRIVATE_PATH}")),
+            notices: Vec::new(),
         };
         let encoded = RpcOutcome::DownloadStatus(Box::new(
             DownloadStatusOutcome::new(Some(progress.clone())).unwrap(),
@@ -9736,6 +10519,84 @@ mod tests {
     }
 
     #[test]
+    fn a_resume_with_nothing_to_resume_says_why_with_a_reason_code() {
+        let progress = |status| {
+            serde_json::from_value::<ModelDownloadProgress>(json!({
+                "downloadId": "resume-fixture", "repoId": "acme/flux",
+                "modelName": "FLUX.3", "status": status,
+            }))
+            .unwrap()
+        };
+        let encoded = |outcome: DownloadMutationOutcome| serde_json::to_value(outcome).unwrap();
+        assert_eq!(
+            encoded(DownloadMutationOutcome::not_resumed(None)),
+            json!({"success": false, "error": "Download not found", "reason_code": "download_not_found"})
+        );
+        for (status, reason_code, error) in [
+            (
+                "pausing",
+                "download_pausing",
+                "FLUX.3 is still pausing. Resume it once it shows as paused.",
+            ),
+            (
+                "downloading",
+                "download_active",
+                "FLUX.3 is already downloading.",
+            ),
+            (
+                "queued",
+                "download_active",
+                "FLUX.3 is already queued to download.",
+            ),
+            (
+                "completed",
+                "download_completed",
+                "FLUX.3 has already finished downloading.",
+            ),
+            (
+                "cancelling",
+                "download_cancelled",
+                "FLUX.3 is being cancelled. Start the download again to fetch it.",
+            ),
+            (
+                "cancelled",
+                "download_cancelled",
+                "FLUX.3 was cancelled. Start the download again to fetch it.",
+            ),
+            (
+                "paused",
+                "download_not_resumable",
+                "FLUX.3 could not be resumed in its current state.",
+            ),
+        ] {
+            assert_eq!(
+                encoded(DownloadMutationOutcome::not_resumed(Some(&progress(
+                    status
+                )))),
+                json!({"success": false, "error": error, "reason_code": reason_code}),
+                "{status}"
+            );
+        }
+        assert_eq!(
+            encoded(DownloadMutationOutcome::not_resumed_unread()),
+            json!({
+                "success": false,
+                "error": "The download could not be resumed in its current state.",
+                "reason_code": "download_not_resumable",
+            })
+        );
+        // The reason code is additive: success and the older refusal carry none.
+        assert_eq!(
+            encoded(DownloadMutationOutcome::completed(true)),
+            json!({"success": true})
+        );
+        assert_eq!(
+            encoded(DownloadMutationOutcome::completed(false)),
+            json!({"success": false, "error": "Download not found"})
+        );
+    }
+
+    #[test]
     fn download_progress_rejects_unrepresentable_numeric_evidence() {
         let valid = || {
             serde_json::from_value::<ModelDownloadProgress>(json!({
@@ -9801,6 +10662,77 @@ mod tests {
             assert!(DownloadListOutcome::new(vec![progress(Some(invalid))]).is_err());
             assert!(project_download_notification(&notification(progress(Some(invalid)))).is_err());
         }
+    }
+
+    #[test]
+    fn library_volume_commands_decode_exactly_and_refusals_stay_in_band() {
+        let decode = |method: &str, params: Option<Value>| {
+            AdmittedRpcRequest::decode(&request(method, params))
+                .unwrap()
+                .command
+        };
+        assert!(matches!(
+            decode("list_library_volumes", None),
+            RpcCommand::ListLibraryVolumes
+        ));
+        assert!(matches!(
+            decode(
+                "register_library_volume",
+                Some(json!({"path": " /media/second-drive ", "label": "  "}))
+            ),
+            RpcCommand::RegisterLibraryVolume { path, label: None, take_over: false } if path == "/media/second-drive"
+        ));
+        assert!(matches!(
+            decode(
+                "move_model_to_volume",
+                Some(json!({"model_id": "llm/a/b", "volume_id": "primary"}))
+            ),
+            RpcCommand::MoveModelToVolume { model_id, volume_id }
+                if model_id == "llm/a/b" && volume_id == "primary"
+        ));
+        assert!(matches!(
+            decode("cancel_model_move", Some(json!({"model_id": "llm/a/b"}))),
+            RpcCommand::CancelModelMove { .. }
+        ));
+        assert!(matches!(
+            decode("unregister_library_volume", Some(json!({"volume_id": "v"}))),
+            RpcCommand::UnregisterLibraryVolume { .. }
+        ));
+        for (method, params) in [
+            ("list_library_volumes", json!({"unexpected": true})),
+            ("register_library_volume", json!({})),
+            ("register_library_volume", json!({"path": "  "})),
+            ("register_library_volume", json!({"path": "/a", "extra": 1})),
+            ("unregister_library_volume", json!({"volume_id": ""})),
+            ("move_model_to_volume", json!({"model_id": "llm/a/b"})),
+            (
+                "move_model_to_volume",
+                json!({"model_id": " ", "volume_id": "v"}),
+            ),
+            ("cancel_model_move", json!({})),
+        ] {
+            let error = admission_error(&request(method, Some(params)));
+            assert_invalid_params(&error.error);
+        }
+
+        use pumas_library::model_library::{ModelMoveOutcome, VolumeRefusalCode};
+        let refused =
+            serde_json::to_value(ModelMoveRequestOutcome::new(ModelMoveOutcome::Refused {
+                code: VolumeRefusalCode::InsufficientSpace,
+                reason: "Second drive has 1.0 GiB free; the move needs 2.0 GiB".into(),
+            }))
+            .unwrap();
+        assert_eq!(
+            refused,
+            json!({
+                "success": false,
+                "result": {
+                    "outcome": "refused",
+                    "code": "insufficient_space",
+                    "reason": "Second drive has 1.0 GiB free; the move needs 2.0 GiB"
+                }
+            })
+        );
     }
 
     #[test]
@@ -9882,6 +10814,7 @@ mod tests {
                 "download_has_part_files": true,
                 "download_missing_expected_files": 1,
                 "download_progress": 0.42,
+                "downloaded_size_bytes": 1720,
                 "repo_id": "acme/model",
                 "selected_artifact_id": "acme/model::Q4_K_M",
                 "selected_artifact_files": ["weights-2.gguf", "weights-1.gguf"],
@@ -9936,6 +10869,7 @@ mod tests {
                         "artifact": {
                             "state": "partial",
                             "downloadProgressFraction": 0.42,
+                            "downloadedBytes": 1720,
                             "reasons": ["part_file_present", "expected_files_missing"],
                             "recovery": {
                                 "recoveryToken": recovery_token,
@@ -10182,6 +11116,28 @@ mod tests {
                 }),
             ),
             (
+                "partial-unsafe-downloaded-bytes",
+                json!({
+                    "dependency_bindings": [],
+                    "download_incomplete": true,
+                    "download_has_part_files": true,
+                    "download_missing_expected_files": 0,
+                    "download_progress": null,
+                    "downloaded_size_bytes": 9_007_199_254_740_992_u64
+                }),
+            ),
+            (
+                "partial-wrong-downloaded-bytes",
+                json!({
+                    "dependency_bindings": [],
+                    "download_incomplete": true,
+                    "download_has_part_files": true,
+                    "download_missing_expected_files": 0,
+                    "download_progress": null,
+                    "downloaded_size_bytes": "5"
+                }),
+            ),
+            (
                 "unsafe-selected-file",
                 json!({
                     "dependency_bindings": [],
@@ -10216,6 +11172,50 @@ mod tests {
                 "invalid catalog record must be left out with its reason"
             );
         }
+    }
+
+    /// A partial download reports the bytes it has on disk whether or not its
+    /// total is known; a record without the count leaves it out.
+    #[test]
+    fn model_catalog_reports_partial_bytes_with_or_without_a_known_total() {
+        let partial = |id: &str, progress: Value, bytes: Option<u64>| {
+            let mut metadata = json!({
+                "dependency_bindings": [],
+                "download_incomplete": true,
+                "download_has_part_files": true,
+                "download_missing_expected_files": 0,
+                "download_progress": progress
+            });
+            if let Some(bytes) = bytes {
+                metadata["downloaded_size_bytes"] = bytes.into();
+            }
+            catalog_record(id, metadata)
+        };
+        let outcome = managed_models_outcome(vec![
+            partial("llm/acme/known-total", json!(0.25), Some(1024)),
+            partial("llm/acme/unknown-total", Value::Null, Some(4_000_000_000)),
+            partial("llm/acme/nothing-known", Value::Null, None),
+        ])
+        .unwrap();
+        let value = RpcOutcome::Models(Box::new(outcome)).into_value().unwrap();
+        let artifact = |id: &str| value["models"][id]["artifact"].clone();
+
+        assert_eq!(
+            artifact("llm/acme/known-total")["downloadProgressFraction"],
+            0.25
+        );
+        assert_eq!(artifact("llm/acme/known-total")["downloadedBytes"], 1024);
+        assert!(artifact("llm/acme/unknown-total")
+            .get("downloadProgressFraction")
+            .is_none());
+        assert_eq!(
+            artifact("llm/acme/unknown-total")["downloadedBytes"],
+            4_000_000_000_u64
+        );
+        let nothing = artifact("llm/acme/nothing-known");
+        assert_eq!(nothing["state"], "partial");
+        assert!(nothing.get("downloadProgressFraction").is_none());
+        assert!(nothing.get("downloadedBytes").is_none());
     }
 
     #[test]
@@ -10277,7 +11277,7 @@ mod tests {
     }
 
     #[test]
-    fn model_catalog_keeps_filesystem_ineligible_partial_rows_without_recovery() {
+    fn model_catalog_explains_partial_rows_it_cannot_resume() {
         let temp = tempfile::TempDir::new().unwrap();
         let root = temp.path().join("library");
         let outside = temp.path().join("outside/llm/acme/model");
@@ -10307,7 +11307,12 @@ mod tests {
             json!({
                 "state": "partial",
                 "downloadProgressFraction": 0.5,
-                "reasons": ["part_file_present", "expected_files_missing"]
+                "reasons": ["part_file_present", "expected_files_missing"],
+                "recoveryUnavailable": {
+                    "reasonCode": "destination_not_managed",
+                    "message": DownloadRecoveryUnavailable::DestinationNotManaged.message(),
+                    "actions": ["retry"]
+                }
             })
         );
 
@@ -10325,7 +11330,10 @@ mod tests {
                 "selected_artifact_files": ["weights.gguf"]
             }),
         );
-        no_provenance.path = managed_dir.display().to_string();
+        no_provenance.path = std::fs::canonicalize(&managed_dir)
+            .unwrap()
+            .display()
+            .to_string();
         let value = RpcOutcome::Models(Box::new(
             ModelsOutcome::from_records(vec![no_provenance], &root).unwrap(),
         ))
@@ -10336,9 +11344,68 @@ mod tests {
             json!({
                 "state": "partial",
                 "downloadProgressFraction": 0.5,
-                "reasons": ["part_file_present", "expected_files_missing"]
+                "reasons": ["part_file_present", "expected_files_missing"],
+                "recoveryUnavailable": {
+                    "reasonCode": "source_not_recorded",
+                    "message": DownloadRecoveryUnavailable::SourceNotRecorded.message(),
+                    "actions": ["remove"]
+                }
             })
         );
+    }
+
+    /// A partial download pinned to a commit whose tracked download record
+    /// is gone gets a ticket bound to that commit.
+    #[test]
+    fn model_catalog_offers_recovery_for_a_pinned_partial_without_a_tracked_download() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let root = temp.path().join("library");
+        let id = "vlm/acme/example__q4_k__revision_8da1bfa3";
+        let model_dir = root.join(id);
+        std::fs::create_dir_all(&model_dir).unwrap();
+        std::fs::write(model_dir.join("LICENSE"), b"license").unwrap();
+        std::fs::write(model_dir.join("README.md"), b"readme").unwrap();
+        let mut record = catalog_record(
+            id,
+            json!({
+                "dependency_bindings": [],
+                "download_incomplete": true,
+                "download_has_part_files": false,
+                "download_missing_expected_files": 1,
+                "download_progress": null,
+                "repo_id": "Acme/Example-Chat-GGUF",
+                "upstream_revision": "8da1bfa3bfd1a7c5f2533f4b758f2400047d980c",
+                "expected_files": [
+                    "LICENSE", "README.md", "Example-Chat-Q4_K.gguf"
+                ],
+                "selected_artifact_id": "example__q4_k__revision_8da1bfa3",
+                "selected_artifact_files": [
+                    "Example-Chat-Q4_K.gguf", "LICENSE", "README.md"
+                ],
+                "selected_artifact_quant": "q4_k",
+                "files": null,
+                "import_state": null,
+                "validation_state": null
+            }),
+        );
+        record.path = std::fs::canonicalize(&model_dir)
+            .unwrap()
+            .display()
+            .to_string();
+        let value = RpcOutcome::Models(Box::new(
+            ModelsOutcome::from_records(vec![record], &root).unwrap(),
+        ))
+        .into_value()
+        .unwrap();
+        let artifact = &value["models"][id]["artifact"];
+        assert_eq!(artifact["state"], "partial", "{value}");
+        assert_eq!(artifact["reasons"], json!(["expected_files_missing"]));
+        assert!(artifact.get("recoveryUnavailable").is_none());
+        assert_eq!(artifact["recovery"]["repoId"], "Acme/Example-Chat-GGUF");
+        assert!(DownloadRecoveryToken::parse(
+            artifact["recovery"]["recoveryToken"].as_str().unwrap()
+        )
+        .is_some());
     }
 
     #[test]

@@ -186,6 +186,8 @@ fn cached_release(tag: &str) -> GitHubRelease {
         dependencies_size: None,
         unavailable_reason: None,
         install_availability: None,
+        target_commitish: None,
+        asset_release_tag: None,
     }
 }
 

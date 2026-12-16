@@ -250,7 +250,9 @@ describe('S3SavedSourcesPanel', () => {
   it('stops observing when unmounted', async () => {
     const view = render(<S3SavedSourcesPanel />);
     fireEvent.click(screen.getByRole('button', { name: /Saved S3 sources/ }));
-    await screen.findByText(/OS keychain/);
+    // Wait for the loaded source list before freezing timers; the static
+    // keychain note renders before the list resolves.
+    await screen.findByRole('button', { name: 'Import from Public models' });
     vi.useFakeTimers();
     bridge.startImport.mockImplementation((request) =>
       Promise.resolve({ status: 'running', operation_id: (request as { operation_id: string }).operation_id, progress: { phase: 'pending', downloaded_for_current_file: '0' } })

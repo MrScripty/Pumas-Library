@@ -4,16 +4,18 @@
 mod launch_specs;
 #[path = "runtime_profiles/launch_strategy.rs"]
 mod launch_strategy;
+pub(crate) mod llama_cpp_placement;
+pub(crate) use launch_specs::llama_cpp_cpu_moe_layers_arg;
 #[path = "runtime_profiles/mmproj.rs"]
 pub(crate) mod mmproj;
 #[path = "runtime_profiles/process_owner.rs"]
 mod process_owner;
 #[path = "runtime_profiles/router_model_operation.rs"]
 mod router_model_operation;
-#[cfg(target_os = "linux")]
 #[path = "runtime_profiles/router_observer.rs"]
 pub(crate) mod router_observer;
 pub use router_model_operation::OwnedRouterModelOperation;
+pub use router_observer::ROUTER_OBSERVATION_RETRY_AFTER;
 #[path = "runtime_profiles/route_config.rs"]
 mod route_config;
 #[path = "runtime_profiles/torch_sidecar.rs"]
@@ -47,7 +49,7 @@ use launch_specs::derive_managed_profile_launch_specs;
 #[cfg(feature = "onnx-runtime")]
 pub(crate) use launch_specs::onnx_host_executable;
 pub use launch_specs::{
-    generated_artifacts_dir, new_generated_artifact_id, onnx_device_mode_arg,
+    generated_artifacts_dir, managed_runtime_dir, new_generated_artifact_id, onnx_device_mode_arg,
     parse_onnx_device_mode, register_onnx_host_executable, torch_api_token,
     GENERATED_ARTIFACTS_DIR_NAME, GENERATED_ARTIFACTS_STAGING_DIR_NAME, TORCH_API_TOKEN_HEADER,
     TORCH_OUTPUT_ROOT_ENV,
@@ -121,6 +123,7 @@ impl RuntimeProviderAdapters {
             Arc::new(TorchRuntimeProviderAdapter),
             Arc::new(TrellisCppRuntimeProviderAdapter),
             Arc::new(SdCppRuntimeProviderAdapter),
+            Arc::new(StrataRuntimeProviderAdapter),
         ];
         if crate::basalt_distribution::available() {
             adapters.push(Arc::new(BasaltRuntimeProviderAdapter));
@@ -338,17 +341,22 @@ impl LlamaCppServingMode {
 }
 
 fn build_llama_cpp_router_preset_ini(entries: &[LlamaCppRouterCatalogEntry]) -> Result<String> {
+    // The router gets the plain form of each path: a canonical Windows path is
+    // verbatim (`\\?\`), which llama-server need not accept.
+    let plain = |path: &Path| {
+        crate::platform::child_process_path(path)
+            .to_string_lossy()
+            .into_owned()
+    };
     let mut output = String::from("version = 1\n\n[*]\nload-on-startup = false\n\n");
     for entry in entries {
         output.push('[');
         output.push_str(&sanitize_llama_cpp_preset_section(&entry.model_id));
         output.push_str("]\nmodel = ");
-        output.push_str(&sanitize_llama_cpp_preset_value(
-            entry.model_path.to_string_lossy().as_ref(),
-        ));
+        output.push_str(&sanitize_llama_cpp_preset_value(&plain(&entry.model_path)));
         if let Some(projector) = mmproj::resolve_sibling_mmproj(&entry.model_path)? {
             output.push_str("\nmmproj = ");
-            output.push_str(&projector.to_string_lossy());
+            output.push_str(&sanitize_llama_cpp_preset_value(&plain(&projector)));
         }
         output.push_str("\nalias = ");
         output.push_str(&sanitize_llama_cpp_preset_value(&entry.alias));
@@ -516,6 +524,40 @@ impl RuntimeProviderAdapter for SdCppRuntimeProviderAdapter {
     }
 }
 
+pub struct StrataRuntimeProviderAdapter;
+
+#[async_trait]
+impl RuntimeProviderAdapter for StrataRuntimeProviderAdapter {
+    fn provider(&self) -> RuntimeProviderId {
+        RuntimeProviderId::Strata
+    }
+    fn capabilities(&self) -> RuntimeProviderCapabilities {
+        RuntimeProviderCapabilities::from_behavior(&ProviderBehavior::strata())
+    }
+    async fn validate_profile(&self, profile: &RuntimeProfileConfig) -> Result<()> {
+        if profile.provider != RuntimeProviderId::Strata
+            || profile.provider_mode != RuntimeProviderMode::StrataServe
+            || profile.management_mode != RuntimeManagementMode::Managed
+        {
+            return Err(PumasError::InvalidParams {
+                message: "Strata requires a managed strata_serve profile".to_string(),
+            });
+        }
+        // Strata's engines run on a GPU; Auto means its default GPU.
+        let modes = ProviderBehavior::strata().device_modes;
+        let mode = profile.device.mode;
+        if mode != RuntimeDeviceMode::Auto && !modes.contains(&mode) {
+            return Err(PumasError::InvalidParams {
+                message: format!(
+                    "Strata's engines run on a GPU, so a profile cannot use device mode {mode:?}; \
+                     use one of {modes:?}"
+                ),
+            });
+        }
+        Ok(())
+    }
+}
+
 pub struct OnnxRuntimeProviderAdapter;
 
 #[async_trait]
@@ -598,7 +640,7 @@ pub struct RuntimeProfileService {
     provider_adapters: RuntimeProviderAdapters,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeProfileLaunchSpec {
     pub profile_id: RuntimeProfileId,
     pub provider: RuntimeProviderId,
@@ -608,10 +650,15 @@ pub struct RuntimeProfileLaunchSpec {
     pub port: RuntimePort,
     pub extra_args: Vec<String>,
     pub env_vars: HashMap<String, String>,
+    /// Requests the runtime serves at once per model, as launched (see
+    /// `serving::parallel_requests`); `None` where Pumas does not set them.
+    pub parallel_requests: Option<u32>,
     pub runtime_dir: PathBuf,
     pub pid_file: PathBuf,
     pub log_file: PathBuf,
     pub health_check_url: RuntimeEndpointUrl,
+    /// The profile's device placement the arguments were built from.
+    pub device: RuntimeDeviceSettings,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -668,17 +715,34 @@ impl RuntimeProfileService {
             provider_registry,
             provider_adapters,
         }
+        .with_owned_status_publication()
+    }
+
+    /// Owned sessions publish their own status transitions, including an exit
+    /// nobody asked for, through this service's journal and update stream.
+    fn with_owned_status_publication(mut self) -> Self {
+        self.process_owner = Arc::new(
+            process_owner::RuntimeProfileProcessOwner::with_store_lifetime(
+                self.store_lifetime.clone(),
+            )
+            .with_status_publisher(self.status_publisher()),
+        );
+        self
+    }
+
+    fn status_publisher(&self) -> RuntimeProfileStatusPublisher {
+        RuntimeProfileStatusPublisher {
+            journal: self.event_journal.clone(),
+            updates: self.updates.clone(),
+        }
     }
 
     pub(crate) fn with_store_lifetime(
         mut self,
         lifetime: crate::platform::store_lifetime::StoreLifetime,
     ) -> Self {
-        self.process_owner = Arc::new(
-            process_owner::RuntimeProfileProcessOwner::with_store_lifetime(lifetime.clone()),
-        );
         self.store_lifetime = lifetime;
-        self
+        self.with_owned_status_publication()
     }
 
     pub async fn snapshot(&self) -> Result<RuntimeProfilesSnapshotResponse> {
@@ -1311,12 +1375,38 @@ impl RuntimeProfileService {
         &self,
         status: RuntimeProfileStatus,
     ) -> Result<Option<RuntimeProfileEvent>> {
-        let mut journal = self.event_journal.write().map_err(|_| {
+        self.status_publisher().publish(status)
+    }
+
+    fn publish_feed(&self, feed: RuntimeProfileUpdateFeed) {
+        let _ = self.updates.send(feed);
+    }
+}
+
+/// Records a runtime profile status in the event journal and pushes the
+/// resulting `StatusChanged` event on the update stream. An unchanged status
+/// records nothing and pushes nothing.
+#[derive(Debug, Clone)]
+pub(crate) struct RuntimeProfileStatusPublisher {
+    journal: Arc<RwLock<RuntimeProfileEventJournal>>,
+    updates: broadcast::Sender<RuntimeProfileUpdateFeed>,
+}
+
+impl RuntimeProfileStatusPublisher {
+    pub(crate) fn publish(
+        &self,
+        status: RuntimeProfileStatus,
+    ) -> Result<Option<RuntimeProfileEvent>> {
+        // The send stays under the journal lock so pushed cursors keep journal
+        // order; a broadcast send never blocks.
+        let mut journal = self.journal.write().map_err(|_| {
             PumasError::Other("Failed to acquire runtime profile event journal lock".to_string())
         })?;
         let event = journal.record_status(status);
         if let Some(event) = event.clone() {
-            self.publish_feed(RuntimeProfileUpdateFeed {
+            // A send fails only when no subscriber exists; the journal keeps
+            // the event for the next `list_runtime_profile_updates_since`.
+            let _ = self.updates.send(RuntimeProfileUpdateFeed {
                 cursor: event.cursor.clone(),
                 events: vec![event],
                 stale_cursor: false,
@@ -1324,10 +1414,6 @@ impl RuntimeProfileService {
             });
         }
         Ok(event)
-    }
-
-    fn publish_feed(&self, feed: RuntimeProfileUpdateFeed) {
-        let _ = self.updates.send(feed);
     }
 }
 
@@ -1547,6 +1633,16 @@ fn validate_profile_provider_behavior(
         });
     }
 
+    if let Some(slots) = profile.scheduler.parallel_requests {
+        let runtime = crate::serving::parallel_requests::SlotRuntime::of_profile(
+            profile,
+            behavior.serving_adapter_kind,
+        );
+        if let Some(message) = crate::serving::parallel_requests::preset_refusal(runtime, slots) {
+            return Err(PumasError::InvalidParams { message });
+        }
+    }
+
     Ok(())
 }
 
@@ -1623,6 +1719,33 @@ mod tests {
             .await;
 
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn strata_profiles_refuse_device_modes_its_engine_cannot_run() {
+        let mut profile = managed_llama_cpp_profile("strata-gpu");
+        profile.provider = RuntimeProviderId::Strata;
+        profile.provider_mode = RuntimeProviderMode::StrataServe;
+        for mode in [
+            RuntimeDeviceMode::Auto,
+            RuntimeDeviceMode::Gpu,
+            RuntimeDeviceMode::SpecificDevice,
+        ] {
+            profile.device.mode = mode;
+            assert!(StrataRuntimeProviderAdapter
+                .validate_profile(&profile)
+                .await
+                .is_ok());
+        }
+        for mode in [RuntimeDeviceMode::Cpu, RuntimeDeviceMode::Hybrid] {
+            profile.device.mode = mode;
+            let error = StrataRuntimeProviderAdapter
+                .validate_profile(&profile)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("run on a GPU"), "{error}");
+        }
     }
 
     fn managed_llama_cpp_profile(profile_id: &str) -> RuntimeProfileConfig {
@@ -1902,11 +2025,19 @@ mod tests {
         let catalog = generate_llama_cpp_router_catalog(library.clone())
             .await
             .unwrap();
-        assert!(catalog.preset_ini.contains(&format!(
-            "\nmodel = {}\nmmproj = {}\n",
-            model_path.display(),
-            projector.display()
-        )));
+        // The library root is canonical, which on Windows is a verbatim
+        // (`\\?\`) path; the preset gives llama-server the plain form.
+        let plain = |path: &Path| crate::platform::child_process_path(path);
+        assert!(
+            catalog.preset_ini.contains(&format!(
+                "\nmodel = {}\nmmproj = {}\n",
+                plain(&model_path).display(),
+                plain(&projector).display()
+            )),
+            "{}",
+            catalog.preset_ini
+        );
+        assert!(!catalog.preset_ini.contains(r"\\?\"));
         std::fs::write(directory.join("mmproj-F16.gguf"), b"other").unwrap();
         assert!(generate_llama_cpp_router_catalog(library)
             .await
@@ -2504,6 +2635,14 @@ mod tests {
                 .map(String::as_str),
             Some("1")
         );
+        // Device 1 is counted in PCI bus order, as nvidia-smi counts it.
+        assert_eq!(
+            gpu_spec
+                .env_vars
+                .get("CUDA_DEVICE_ORDER")
+                .map(String::as_str),
+            Some("PCI_BUS_ID")
+        );
         assert_eq!(
             gpu_spec
                 .env_vars
@@ -2527,6 +2666,30 @@ mod tests {
         assert!(error.contains("runtime profile port collision: 11434"));
         assert!(error.contains("ollama-default"));
         assert!(error.contains("leave the port blank"));
+    }
+
+    #[tokio::test]
+    async fn parallel_requests_are_refused_where_pumas_cannot_set_them() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let service = runtime_profile_service(temp_dir.path());
+
+        let mut router = managed_llama_cpp_profile("llama-router");
+        router.scheduler.parallel_requests = Some(0);
+        let error = service.upsert_profile(router.clone()).await.unwrap_err();
+        assert!(error.to_string().contains("at least 1"), "{error}");
+        router.scheduler.parallel_requests = Some(6);
+        service.upsert_profile(router).await.unwrap();
+
+        // An ONNX host takes no slot setting from a preset.
+        let mut onnx = managed_onnx_runtime_profile("onnx-slots");
+        onnx.scheduler.parallel_requests = Some(2);
+        let error = service.upsert_profile(onnx).await.unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("does not take a parallel-requests"),
+            "{error}"
+        );
     }
 
     #[tokio::test]
@@ -2621,6 +2784,10 @@ mod tests {
                 "35".to_string(),
                 "--tensor-split".to_string(),
                 "3,1".to_string(),
+                // The router's slots, explicit (see `serving::parallel_requests`).
+                "--parallel".to_string(),
+                "4".to_string(),
+                "--kv-unified".to_string(),
             ]
         );
         assert_eq!(
@@ -2700,6 +2867,203 @@ mod tests {
         drop(guard);
         let next = service.begin_profile_operation(profile_id);
         assert!(next.is_ok());
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    async fn launch_sleeping_fixture(
+        service: &RuntimeProfileService,
+        root: &Path,
+        profile_id: &RuntimeProfileId,
+    ) -> u32 {
+        let spec = service
+            .managed_profile_launch_spec(profile_id.clone())
+            .await
+            .unwrap();
+        let config = crate::process::BinaryLaunchConfig {
+            tag: "fixture".into(),
+            version_dir: root.to_path_buf(),
+            binary_path: PathBuf::from("/bin/sh"),
+            command: None,
+            extra_args: vec!["-c".into(), "exec sleep 30".into()],
+            env_vars: HashMap::new(),
+            pid_file: spec.pid_file.clone(),
+            log_file: Some(spec.log_file.clone()),
+            ready_timeout: Duration::ZERO,
+            health_check_url: None,
+        };
+        let guard = service.begin_profile_operation(profile_id.clone()).unwrap();
+        let receipt = service
+            .process_owner
+            .launch(config, spec, None, None, guard)
+            .await
+            .unwrap();
+        receipt.observation.unwrap().pid.unwrap()
+    }
+
+    /// The next pushed feed, which must be one `StatusChanged` for `profile_id`.
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    async fn next_status_change(
+        updates: &mut broadcast::Receiver<RuntimeProfileUpdateFeed>,
+        profile_id: &RuntimeProfileId,
+    ) -> RuntimeProfileUpdateFeed {
+        let feed = tokio::time::timeout(Duration::from_secs(10), updates.recv())
+            .await
+            .expect("a status change is pushed without a status read")
+            .unwrap();
+        assert_eq!(feed.events.len(), 1);
+        assert_eq!(
+            feed.events[0].event_kind,
+            RuntimeProfileEventKind::StatusChanged
+        );
+        assert_eq!(feed.events[0].profile_id.as_ref(), Some(profile_id));
+        feed
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    async fn profile_status(
+        service: &RuntimeProfileService,
+        profile_id: &RuntimeProfileId,
+    ) -> RuntimeProfileStatus {
+        service
+            .snapshot()
+            .await
+            .unwrap()
+            .snapshot
+            .statuses
+            .into_iter()
+            .find(|status| &status.profile_id == profile_id)
+            .unwrap()
+    }
+
+    /// Nothing else is pushed within a settle window.
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    async fn assert_no_further_push(updates: &mut broadcast::Receiver<RuntimeProfileUpdateFeed>) {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(matches!(
+            updates.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    fn kill_process(pid: u32) {
+        let killed = std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .unwrap();
+        assert!(killed.success());
+    }
+
+    /// SF-03: a managed child that dies without a stop request pushes its
+    /// terminal state on the update stream; nobody has to read status first.
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    #[tokio::test]
+    async fn killed_managed_child_publishes_failed_terminal_state() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let service = runtime_profile_service(temp_dir.path());
+        let profile_id = RuntimeProfileId::parse("ollama-default").unwrap();
+        // Align the event journal with the seeded configuration's cursor.
+        service.snapshot().await.unwrap();
+        let mut updates = service.subscribe_updates();
+        let pid = launch_sleeping_fixture(&service, temp_dir.path(), &profile_id).await;
+
+        next_status_change(&mut updates, &profile_id).await;
+        let running = service.snapshot().await.unwrap().snapshot;
+        let status = profile_status(&service, &profile_id).await;
+        assert_eq!(status.state, RuntimeLifecycleState::Running);
+        assert_eq!(status.pid, Some(pid));
+
+        kill_process(pid);
+
+        // The push carries the cursor of the terminal state's journal entry.
+        let terminal = next_status_change(&mut updates, &profile_id).await;
+        let snapshot = service.snapshot().await.unwrap().snapshot;
+        assert_eq!(snapshot.cursor, terminal.cursor);
+        let status = profile_status(&service, &profile_id).await;
+        assert_eq!(status.state, RuntimeLifecycleState::Failed);
+        assert!(status
+            .last_error
+            .as_deref()
+            .is_some_and(|error| error.contains("Managed runtime exited")));
+        let feed = service
+            .list_updates_since(Some(running.cursor.as_str()))
+            .await
+            .unwrap()
+            .feed;
+        assert_eq!(feed.events.len(), 1);
+        assert_eq!(feed.cursor, terminal.cursor);
+    }
+
+    /// SF-03: a requested stop publishes exactly one terminal `Stopped`, with
+    /// no error and no intermediate `Stopping` push.
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    #[tokio::test]
+    async fn requested_stop_publishes_exactly_one_stopped_state() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let service = runtime_profile_service(temp_dir.path());
+        let profile_id = RuntimeProfileId::parse("ollama-default").unwrap();
+        service.snapshot().await.unwrap();
+        let mut updates = service.subscribe_updates();
+        launch_sleeping_fixture(&service, temp_dir.path(), &profile_id).await;
+        next_status_change(&mut updates, &profile_id).await;
+
+        assert!(service.process_owner.stop(&profile_id).await.unwrap());
+
+        let terminal = next_status_change(&mut updates, &profile_id).await;
+        assert_no_further_push(&mut updates).await;
+        let snapshot = service.snapshot().await.unwrap().snapshot;
+        assert_eq!(snapshot.cursor, terminal.cursor);
+        let status = profile_status(&service, &profile_id).await;
+        assert_eq!(status.state, RuntimeLifecycleState::Stopped);
+        assert_eq!(status.last_error, None);
+        assert_eq!(status.pid, None);
+    }
+
+    /// SF-03: after a crash, a relaunch pushes in order Running, Failed,
+    /// Running: the crashed session's terminal push always precedes the new
+    /// session's, because a relaunch is admitted only after the old worker
+    /// (and its final publish) has been joined.
+    #[cfg(all(target_os = "linux", not(target_env = "uclibc")))]
+    #[tokio::test]
+    async fn crash_then_relaunch_publishes_running_failed_running_in_order() {
+        let temp_dir = tempfile::TempDir::new().unwrap();
+        let service = runtime_profile_service(temp_dir.path());
+        let profile_id = RuntimeProfileId::parse("ollama-default").unwrap();
+        service.snapshot().await.unwrap();
+        let mut updates = service.subscribe_updates();
+        let mut observed = Vec::new();
+
+        let first = launch_sleeping_fixture(&service, temp_dir.path(), &profile_id).await;
+        next_status_change(&mut updates, &profile_id).await;
+        observed.push(profile_status(&service, &profile_id).await.state);
+
+        kill_process(first);
+        next_status_change(&mut updates, &profile_id).await;
+        observed.push(profile_status(&service, &profile_id).await.state);
+
+        // Draining the crashed session reports its failure and publishes
+        // nothing new: the terminal state was already pushed.
+        assert!(service.process_owner.stop(&profile_id).await.is_err());
+        assert_no_further_push(&mut updates).await;
+
+        let second = launch_sleeping_fixture(&service, temp_dir.path(), &profile_id).await;
+        assert_ne!(second, first);
+        next_status_change(&mut updates, &profile_id).await;
+        let relaunched = profile_status(&service, &profile_id).await;
+        observed.push(relaunched.state);
+        assert_eq!(relaunched.pid, Some(second));
+        assert_eq!(relaunched.last_error, None);
+
+        assert_eq!(
+            observed,
+            vec![
+                RuntimeLifecycleState::Running,
+                RuntimeLifecycleState::Failed,
+                RuntimeLifecycleState::Running,
+            ]
+        );
+        assert_no_further_push(&mut updates).await;
+        assert!(service.process_owner.stop(&profile_id).await.unwrap());
     }
 
     #[tokio::test]

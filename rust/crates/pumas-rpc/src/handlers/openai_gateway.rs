@@ -15,8 +15,8 @@ use axum::{
 };
 use futures::StreamExt;
 use pumas_app_manager::{
-    SlotState, TorchClient, TorchCompatibilityError, TorchHandshakeFailure, TorchImageError,
-    GENERATION_CONNECT_TIMEOUT,
+    ModelSlot, SlotState, TorchClient, TorchCompatibilityError, TorchHandshakeFailure,
+    TorchImageError, GENERATION_CONNECT_TIMEOUT,
 };
 use pumas_library::models::{
     ModelServeErrorCode, RuntimeEndpointUrl, RuntimeLifecycleState, RuntimeProviderId,
@@ -62,12 +62,15 @@ pub(super) fn generation_http_client() -> &'static ProviderHttp {
     })
 }
 
-#[derive(Debug)]
-pub(super) enum TorchLiveCheckError {
+#[derive(Clone, Debug)]
+pub(crate) enum TorchLiveCheckError {
     ProcessIdentity,
     Handshake(TorchHandshakeFailure),
     Slots,
     ModelNotReady,
+    /// The sidecar gave no answer in time and there is no earlier answer of
+    /// this session to stand in: it may be busy or unreachable.
+    Unanswered,
 }
 
 fn torch_process_is_current(
@@ -149,6 +152,16 @@ impl TorchWork {
     }
 }
 
+/// How long one Torch status read (handshake and slots) may take. Without an
+/// earlier answer it may take as long as the two direct reads would; once the
+/// session has answered, a read that takes longer than the short budget uses
+/// that answer. A sidecar that can answer does so in milliseconds, and a
+/// `/v1/models` listing waits on this, so the repeated budget stays short.
+const TORCH_PROBE_BUDGET: super::runtime_probes::ProbeBudget = super::runtime_probes::ProbeBudget {
+    first: Duration::from_secs(2 * pumas_app_manager::torch_client::API_TIMEOUT.as_secs()),
+    again: Duration::from_secs(2),
+};
+
 /// Observe one compatible, ready Torch runtime without crossing a process
 /// replacement. The process observation, protocol/capability handshake and
 /// ready-slot check remain distinct facts, but all must describe one current
@@ -159,6 +172,18 @@ pub(super) async fn check_live_torch_runtime(
     endpoint: &RuntimeEndpointUrl,
     work: TorchWork,
 ) -> Result<TorchClient, TorchLiveCheckError> {
+    live_torch_slot(state, model, endpoint, work)
+        .await
+        .map(|(client, _)| client)
+}
+
+/// [`check_live_torch_runtime`], with the ready slot it found.
+pub(super) async fn live_torch_slot(
+    state: &AppState,
+    model: &ServedModelStatus,
+    endpoint: &RuntimeEndpointUrl,
+    work: TorchWork,
+) -> Result<(TorchClient, ModelSlot), TorchLiveCheckError> {
     let before = state
         .api
         .observe_owned_runtime_profile(&model.profile_id)
@@ -168,21 +193,63 @@ pub(super) async fn check_live_torch_runtime(
     }
 
     let client = TorchClient::for_owned_sidecar(endpoint.as_str());
-    client
-        .check_runtime(work.capability())
-        .await
-        .map_err(TorchLiveCheckError::Handshake)?;
-    let slots = client
-        .list_slots()
-        .await
-        .map_err(|_| TorchLiveCheckError::Slots)?;
-    if !slots.iter().any(|slot| {
-        slot.model_name == model.model_id
-            && slot.state == SlotState::Ready
-            && work.supports(slot.model_type.as_deref())
-    }) {
-        return Err(TorchLiveCheckError::ModelNotReady);
-    }
+    // A sidecar busy generating may answer its status reads late or not at
+    // all; that is not a lost model. The process and listener observations
+    // around this read decide whether the session is gone, so a read that gets
+    // no answer keeps this session's last answer. Answers (an incompatible or
+    // failing handshake, a refused or unreadable slot list, a slot that is not
+    // ready) are never replaced.
+    let probe = async {
+        if let Err(failure) = client.answer_runtime_check(work.capability()).await? {
+            return Some(Err(TorchLiveCheckError::Handshake(failure)));
+        }
+        let Ok(slots) = client.answer_slots().await? else {
+            return Some(Err(TorchLiveCheckError::Slots));
+        };
+        Some(
+            slots
+                .into_iter()
+                .find(|slot| {
+                    slot.model_name == model.model_id
+                        && slot.state == SlotState::Ready
+                        && work.supports(slot.model_type.as_deref())
+                })
+                .ok_or(TorchLiveCheckError::ModelNotReady),
+        )
+    };
+    let (observed, provenance) = match before.as_ref() {
+        Some(session) => {
+            // An answer describes the model as served with these settings; a
+            // reload with other settings is asked again.
+            let key = super::runtime_probes::ProbeKey::new(
+                &model.profile_id,
+                session,
+                format!(
+                    "{}:{}@{}",
+                    model.model_id,
+                    work.label(),
+                    super::runtime_probes::served_settings(model)
+                ),
+            );
+            state
+                .runtime_probes
+                .torch
+                .answer(key, TORCH_PROBE_BUDGET, probe)
+                .await
+                .ok_or(TorchLiveCheckError::Unanswered)?
+        }
+        // No owned session to remember answers for (only unit fixtures get
+        // here; see `torch_process_is_current`): ask directly.
+        None => (
+            tokio::time::timeout(TORCH_PROBE_BUDGET.first, probe)
+                .await
+                .ok()
+                .flatten()
+                .ok_or(TorchLiveCheckError::Unanswered)?,
+            super::runtime_probes::Provenance::Answered,
+        ),
+    };
+    let slot = observed?;
 
     let after = state
         .api
@@ -191,7 +258,19 @@ pub(super) async fn check_live_torch_runtime(
     if !torch_process_is_stable(before.as_ref(), after.as_ref(), endpoint) {
         return Err(TorchLiveCheckError::ProcessIdentity);
     }
-    Ok(client)
+    // An answer this call did not get stands only while the session still
+    // owns its listener.
+    if provenance != super::runtime_probes::Provenance::Answered
+        && !before.as_ref().is_some_and(|session| {
+            state
+                .api
+                .owned_runtime_profile_has_listener(&model.profile_id, session)
+                .unwrap_or(false)
+        })
+    {
+        return Err(TorchLiveCheckError::ProcessIdentity);
+    }
+    Ok((client, slot))
 }
 
 /// What a ready video pipeline slot declares, observed through the same live
@@ -201,15 +280,12 @@ pub(super) async fn torch_video_facts(
     model: &ServedModelStatus,
 ) -> Option<pumas_app_manager::torch_client::VideoGenerationFacts> {
     let endpoint = model.endpoint_url.as_ref()?;
-    let client = check_live_torch_runtime(state, model, endpoint, TorchWork::Video)
-        .await
-        .ok()?;
-    client
-        .list_slots()
+    // The slot the live check found (or, while the sidecar is busy, its last
+    // answer), so a busy runtime keeps its declared video facts.
+    live_torch_slot(state, model, endpoint, TorchWork::Video)
         .await
         .ok()?
-        .into_iter()
-        .find(|slot| slot.model_name == model.model_id && slot.state == SlotState::Ready)?
+        .1
         .generation
 }
 
@@ -305,9 +381,7 @@ fn openai_models_snapshot_response_with(
         .iter()
         .any(|profile| !profile.is_observation_current())
     {
-        return openai_error_response_with_code(
-            StatusCode::SERVICE_UNAVAILABLE,
-            ModelServeErrorCode::EndpointUnavailable,
+        return router_observation_unavailable(
             "Managed router model discovery is unavailable; retry after observation reconnects",
         );
     }
@@ -447,9 +521,7 @@ pub(super) async fn dispatch_openai(
             );
         }
         Ok(OpenAiServedModelLookup::Unavailable) => {
-            return openai_error_response_with_code(
-                StatusCode::SERVICE_UNAVAILABLE,
-                ModelServeErrorCode::EndpointUnavailable,
+            return router_observation_unavailable(
                 "Selected router model observation is unavailable",
             );
         }
@@ -533,27 +605,19 @@ pub(super) async fn dispatch_openai(
         );
     }
 
-    if served.provider == RuntimeProviderId::Basalt {
-        if let Err(error) =
-            super::serving_basalt::apply_inference_defaults(&state, &served, &mut body).await
-        {
-            return openai_public_error_response(
-                StatusCode::BAD_REQUEST,
-                PublicError::from(&error),
-            );
-        }
+    if let Err(error) = apply_saved_settings(&state, &served, policy.endpoint, &mut body).await {
+        let status = match error {
+            pumas_library::PumasError::InvalidParams { .. } => StatusCode::BAD_REQUEST,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        return openai_public_error_response(status, PublicError::from(&error));
     }
 
     let target_url = format!("{}{}", endpoint.as_str().trim_end_matches('/'), path.path());
     let mut lifetime = if policy.generation {
         let permit = match gateway_stream::try_admit() {
             Ok(permit) => permit,
-            Err(()) => {
-                return openai_error_response(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "Generation capacity is occupied",
-                )
-            }
+            Err(()) => return generation_capacity_occupied(),
         };
         let session_stop = match generation_session_stop(&state, &served).await {
             Ok(stop) => stop,
@@ -808,9 +872,7 @@ async fn handle_image_generation(
             );
         }
         Ok(OpenAiServedModelLookup::Unavailable) => {
-            return openai_error_response_with_code(
-                StatusCode::SERVICE_UNAVAILABLE,
-                ModelServeErrorCode::EndpointUnavailable,
+            return router_observation_unavailable(
                 "Selected router model observation is unavailable",
             );
         }
@@ -849,6 +911,20 @@ async fn handle_image_generation(
     };
     debug_assert_eq!(request.n, 1);
     debug_assert_eq!(request.response_format, "b64_json");
+    // Image generation served requests before it took saved settings; an
+    // unreadable record leaves the request unchanged, as for llama.cpp.
+    let saved = match state
+        .api
+        .get_applied_inference_settings(&served.model_id)
+        .await
+    {
+        Ok(saved) => saved,
+        Err(error) => {
+            tracing::warn!("Sending no saved settings for {}: {error}", served.model_id);
+            Vec::new()
+        }
+    };
+    let (seed, sampling) = super::openai_gateway_images::saved_sampling(request.seed, &saved);
 
     // Recheck process identity, protocol/capability and the ready image slot
     // immediately before admission. Endpoint equality alone is insufficient:
@@ -862,7 +938,8 @@ async fn handle_image_generation(
                 "Torch process ownership changed before admission; retry the request",
             );
         }
-        Err(TorchLiveCheckError::Handshake(TorchHandshakeFailure::Unavailable(_))) => {
+        Err(TorchLiveCheckError::Handshake(TorchHandshakeFailure::Unavailable(_)))
+        | Err(TorchLiveCheckError::Unanswered) => {
             return super::openai_gateway_images::provider_error(&TorchImageError::Transport);
         }
         Err(TorchLiveCheckError::Handshake(TorchHandshakeFailure::Malformed(_)))
@@ -887,6 +964,19 @@ async fn handle_image_generation(
             );
         }
     };
+    // A sidecar from before saved sampling refuses the fields: say so,
+    // rather than let it fail the request without a reason.
+    if !sampling.is_empty() {
+        match torch_client.handshake().await {
+            Ok(handshake)
+                if handshake.has_capability(pumas_app_manager::TORCH_IMAGE_SAMPLING_CAPABILITY) => {
+            }
+            Ok(_) => return super::openai_gateway_images::sampling_not_taken_by_runtime(),
+            Err(_) => {
+                return super::openai_gateway_images::provider_error(&TorchImageError::Transport)
+            }
+        }
+    }
     // Bind admission to the current process/profile identity: when serving
     // state moved to another endpoint while we handshook, the observation is
     // stale and the request is not admitted against the old process.
@@ -923,12 +1013,98 @@ async fn handle_image_generation(
             request.prompt.as_str(),
             request.width,
             request.height,
-            request.seed,
+            seed,
+            sampling,
         )
         .await
     {
         Ok(result) => super::openai_gateway_images::success(&result),
         Err(error) => super::openai_gateway_images::provider_error(&error),
+    }
+}
+
+/// Merge the model's saved settings into a generation request for the
+/// runtime serving it. A value the request states explicitly wins; a saved
+/// blank leaves the runtime's or model's own default.
+async fn apply_saved_settings(
+    state: &AppState,
+    served: &ServedModelStatus,
+    endpoint: OpenAiGatewayEndpoint,
+    body: &mut Value,
+) -> pumas_library::Result<()> {
+    use pumas_library::models::{GenerationDialect, GenerationRoute};
+    let route = match endpoint {
+        OpenAiGatewayEndpoint::ChatCompletions => GenerationRoute::Chat,
+        OpenAiGatewayEndpoint::Completions => GenerationRoute::Completion,
+        _ => return Ok(()),
+    };
+    if !matches!(
+        served.provider,
+        RuntimeProviderId::Basalt | RuntimeProviderId::LlamaCpp | RuntimeProviderId::Ollama
+    ) {
+        return Ok(());
+    }
+    if !body.is_object() {
+        return Err(pumas_library::PumasError::InvalidParams {
+            message: "Generation options must be a JSON object".into(),
+        });
+    }
+    let saved = match state
+        .api
+        .get_applied_inference_settings(&served.model_id)
+        .await
+    {
+        Ok(saved) => saved,
+        // Basalt has always refused a request whose saved settings cannot
+        // be read. llama.cpp and Ollama served requests before they took
+        // saved settings; an unreadable record leaves them unchanged.
+        Err(error) if served.provider != RuntimeProviderId::Basalt => {
+            tracing::warn!("Sending no saved settings for {}: {error}", served.model_id);
+            return Ok(());
+        }
+        Err(error) => return Err(error),
+    };
+    let dialect = match served.provider {
+        RuntimeProviderId::Basalt => GenerationDialect::Basalt,
+        RuntimeProviderId::LlamaCpp => GenerationDialect::LlamaCpp,
+        _ => GenerationDialect::Ollama {
+            thinks: route == GenerationRoute::Chat
+                && body.as_object().is_some_and(|options| {
+                    pumas_library::models::ollama_thinking_effort_pending(&saved, options)
+                })
+                && ollama_reports_thinking(state, served, body).await,
+        },
+    };
+    if let Some(options) = body.as_object_mut() {
+        pumas_library::models::apply_saved_generation_settings(dialect, route, &saved, options);
+    }
+    Ok(())
+}
+
+/// Whether Ollama reports that the requested model can think. Ollama refuses
+/// a thinking effort for a model without that capability, so a saved effort
+/// is sent only when it is reported. An Ollama that cannot be
+/// asked is taken not to report it; the reason is logged.
+async fn ollama_reports_thinking(
+    state: &AppState,
+    served: &ServedModelStatus,
+    body: &Value,
+) -> bool {
+    let Some(model) = body.get("model").and_then(Value::as_str) else {
+        return false;
+    };
+    let client = state
+        .ollama_client_factory
+        .client(served.endpoint_url.as_ref().map(|url| url.as_str()));
+    match client.model_capabilities(model).await {
+        Ok(capabilities) => capabilities.iter().any(|name| name == "thinking"),
+        Err(error) => {
+            tracing::warn!(
+                "Sending no saved thinking level to Ollama for {}: {error}",
+                served.model_id
+            );
+            false
+        }
     }
 }
 
@@ -1206,6 +1382,38 @@ pub(crate) fn openai_error_response_with_code(
     message: impl Into<String>,
 ) -> Response {
     openai_error_response_body(status, message, Some(code))
+}
+
+/// A managed llama.cpp router's model observation is reconnecting: refuse with
+/// the reason and the observer's reconnect cadence as `Retry-After`, so a
+/// client retries instead of treating the loaded model as gone.
+fn router_observation_unavailable(message: &'static str) -> Response {
+    let mut response = openai_error_response_with_code(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ModelServeErrorCode::EndpointUnavailable,
+        message,
+    );
+    let seconds = pumas_library::runtime_profiles::ROUTER_OBSERVATION_RETRY_AFTER
+        .as_secs()
+        .max(1);
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
+    response
+}
+
+/// Every generation slot is in use. One frees as soon as any running
+/// generation completes, so the smallest whole-second `Retry-After` applies.
+fn generation_capacity_occupied() -> Response {
+    let mut response = openai_error_response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Generation capacity is occupied; retry when a running generation completes",
+    );
+    response.headers_mut().insert(
+        header::RETRY_AFTER,
+        HeaderValue::from(crate::gateway_admission::GATEWAY_RETRY_AFTER_SECONDS),
+    );
+    response
 }
 
 /// Upper bound for reading a provider's own error reason.

@@ -40,6 +40,7 @@ async fn serving_test_state() -> (TempDir, AppState) {
                 pumas_app_manager::OllamaHttpClients::new().unwrap(),
             ),
             onnx_session_manager,
+            runtime_probes: Default::default(),
             trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
                 reqwest::Client::new().into(),
                 crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),
@@ -61,7 +62,9 @@ fn onnx_serving_request() -> ServeModelRequest {
             device_id: None,
             gpu_layers: None,
             tensor_split: None,
+            cpu_moe_layers: None,
             context_size: None,
+            parallel_requests: None,
             keep_loaded: true,
             model_alias: Some("public-nomic".to_string()),
         },

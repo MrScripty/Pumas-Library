@@ -45,6 +45,10 @@ export interface PythonBridgeOptions {
   shutdownForceWaitMs?: number;
   /** Timer controller for lifecycle testing */
   timerController?: PythonBridgeTimerController;
+  /** Called each time a backend process becomes ready, including after a crash restart. */
+  onReady?: () => void;
+  /** Called when the live backend process exits, with a bounded description. */
+  onExit?: (reason: string) => void;
 }
 
 interface RPCError {
@@ -58,6 +62,11 @@ interface RPCResponse {
   error?: RPCError | string;
 }
 
+/**
+ * A starting backend must announce readiness and answer its health check
+ * within this long, or startup fails with a typed reason.
+ */
+export const BACKEND_READINESS_TIMEOUT_MS = 30_000;
 /** Health checks run this long after the previous one settles. */
 export const HEALTH_CHECK_INTERVAL_MS = 30_000;
 /**
@@ -73,9 +82,7 @@ export function rpcRequestTimeoutMs(method: string): number {
   // and several wheel previews before the RPC returns any bytes. Allow these
   // operations 15 minutes while keeping a finite HTTP socket deadline.
   if (method === 'get_torch_runtime_options'
-    || method === 'get_torch_release_options'
-    || method === 'preview_torch_runtime'
-    || method === 'find_torch_alternatives') return 900_000;
+    || method === 'preview_torch_runtime') return 900_000;
   if (method === 'trial_torch_runtime') return 90_000;
   // A typed model operation runs as long as its generation or transcription
   // does; the backend ends it when this socket closes, so the deadline only
@@ -402,8 +409,9 @@ export class BackendReadyReader {
 }
 
 export class PythonBridge {
-  private options: Required<Omit<PythonBridgeOptions, 'timerController'>>;
+  private options: Required<Omit<PythonBridgeOptions, 'timerController' | 'onReady' | 'onExit'>>;
   private timerController: PythonBridgeTimerController;
+  private readonly lifecycleObserver: Pick<PythonBridgeOptions, 'onReady' | 'onExit'>;
   private process: ChildProcess | null = null;
   // Releasing the live slot does not discard the previous owner's cleanup receipt.
   private terminalExit: { child: ChildProcess; outcome: BackendExit } | null = null;
@@ -433,7 +441,8 @@ export class PythonBridge {
   private statusTelemetryUpdateStream: NamedSseStreamOwner;
 
   constructor(options: PythonBridgeOptions) {
-    const { timerController, ...runtimeOptions } = options;
+    const { timerController, onReady, onExit, ...runtimeOptions } = options;
+    this.lifecycleObserver = { onReady, onExit };
     this.options = {
       autoRestart: true,
       maxRestarts: 3,
@@ -627,6 +636,7 @@ export class PythonBridge {
       if (!wasReady) {
         for (const cancel of [...this.pendingRpcCalls]) cancel();
       }
+      this.lifecycleObserver.onExit?.(`the backend exited (code=${code}, signal=${signal})`);
 
       // Continue an admitted runtime-recovery chain even if its replacement
       // fails before readiness. Initial startup refusals never begin this chain.
@@ -675,6 +685,7 @@ export class PythonBridge {
     this.resumeListeningUpdateStreams();
 
     log.info(`${backendLabel} backend bridge started successfully`);
+    this.lifecycleObserver.onReady?.();
   }
 
   /**
@@ -683,38 +694,47 @@ export class PythonBridge {
   private async waitForReady(
     closedBeforeReady: Promise<never>,
     announced: Promise<number>,
-    timeout: number = 30000,
+    timeout: number = BACKEND_READINESS_TIMEOUT_MS,
   ): Promise<void> {
     const startTime = Date.now();
+    // The user sees this reason on the recovery screen, so it says what
+    // happened rather than guessing at a cause.
+    const notReady = () => new BackendStartupError(
+      'backend-unavailable',
+      `The library backend did not finish starting within ${Math.round(timeout / 1000)} seconds.`
+    );
+    // One deadline bounds the whole startup, a hung health request included,
+    // so main can order its presentation watchdog after it.
     let deadline: BridgeTimer | undefined;
+    const expired = new Promise<never>((_resolve, reject) => {
+      deadline = this.timerController.setTimeout(() => reject(notReady()), timeout);
+    });
+    void expired.catch(() => {});
     try {
       // The bound port comes only from our child's own readiness line.
-      this.port = await Promise.race([announced, closedBeforeReady, new Promise<never>((_resolve, reject) => {
-        deadline = this.timerController.setTimeout(
-          () => reject(new Error('RPC server did not report readiness within timeout')), timeout);
-      })]);
+      this.port = await Promise.race([announced, closedBeforeReady, expired]);
+      log.info(`Backend bridge listening on port ${this.port}`);
+
+      while (Date.now() - startTime < timeout) {
+        if (this.isShuttingDown || !this.process) {
+          if (!this.isShuttingDown) await closedBeforeReady;
+          throw new Error('Backend bridge stopped during startup');
+        }
+        try {
+          const healthy = await Promise.race([this.healthCheck(), closedBeforeReady, expired]);
+          if (healthy) {
+            return;
+          }
+        } catch (error) {
+          if (error instanceof BackendStartupError) throw error;
+        }
+        await Promise.race([this.delay(100, closedBeforeReady), expired]);
+      }
+
+      throw notReady();
     } finally {
       if (deadline !== undefined) this.timerController.clearTimeout(deadline);
     }
-    log.info(`Backend bridge listening on port ${this.port}`);
-
-    while (Date.now() - startTime < timeout) {
-      if (this.isShuttingDown || !this.process) {
-        if (!this.isShuttingDown) await closedBeforeReady;
-        throw new Error('Backend bridge stopped during startup');
-      }
-      try {
-        const healthy = await Promise.race([this.healthCheck(), closedBeforeReady]);
-        if (healthy) {
-          return;
-        }
-      } catch (error) {
-        if (error instanceof BackendStartupError) throw error;
-      }
-      await this.delay(100, closedBeforeReady);
-    }
-
-    throw new Error('RPC server failed to start within timeout');
   }
 
   /**
@@ -885,27 +905,34 @@ export class PythonBridge {
         return;
       }
       if (!exit) {
-        const acknowledgement = this.call('shutdown', {}).then((result) => {
-          // Coordinated internal RPC contract: no managed-process completion counts.
-          if (!result || typeof result !== 'object' || Array.isArray(result)
-            || !('status' in result) || result.status !== 'shutting_down'
-            || Object.keys(result).length !== 1) {
-            throw new Error('Invalid backend shutdown acknowledgement');
-          }
-          return 'acknowledged' as const;
-        }).catch((error: unknown) => {
-          log.warn('Backend shutdown RPC unavailable:', error);
-          return 'rpc-failed' as const;
-        });
+        // A backend that never announced its port cannot be asked; port 0
+        // would send the request to whatever listens on the default HTTP port.
+        const acknowledgement = this.port === 0
+          ? Promise.resolve('rpc-failed' as const)
+          : this.call('shutdown', {}).then((result) => {
+            // Coordinated internal RPC contract: no managed-process completion counts.
+            if (!result || typeof result !== 'object' || Array.isArray(result)
+              || !('status' in result) || result.status !== 'shutting_down'
+              || Object.keys(result).length !== 1) {
+              throw new Error('Invalid backend shutdown acknowledgement');
+            }
+            return 'acknowledged' as const;
+          }).catch((error: unknown) => {
+            log.warn('Backend shutdown RPC unavailable:', error);
+            return 'rpc-failed' as const;
+          });
         const first = await Promise.race([exited, graceExpired, acknowledgement]);
-        // Unix SIGTERM is a second graceful request. On Windows kill() terminates
-        // the process, so leave the remaining grace for an already accepted RPC.
-        if (first === 'rpc-failed' && !exit && !this.failedStarts.has(child)
-          && process.platform !== 'win32') {
-          try {
-            if (!child.kill('SIGTERM')) signalFailure = new Error('SIGTERM was not delivered');
-          } catch (error) {
-            signalFailure = error;
+        // Without an accepted RPC, closing stdin is the backend's own shutdown
+        // request (--exit-on-stdin-eof) on every platform; it is the only one
+        // on Windows, where kill() terminates. Unix SIGTERM is a second one.
+        if (first === 'rpc-failed' && !exit && !this.failedStarts.has(child)) {
+          child.stdin?.end();
+          if (process.platform !== 'win32') {
+            try {
+              if (!child.kill('SIGTERM')) signalFailure = new Error('SIGTERM was not delivered');
+            } catch (error) {
+              signalFailure = error;
+            }
           }
         }
         if (!exit && first !== 'expired') await Promise.race([exited, graceExpired]);
@@ -1104,7 +1131,6 @@ export class PythonBridge {
     if (!this.process) {
       throw new Error('Backend bridge not running');
     }
-
     return new Promise((resolve, reject) => {
       const requestId = Date.now();
       let requestBody = JSON.stringify({

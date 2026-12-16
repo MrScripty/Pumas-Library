@@ -31,6 +31,7 @@ interface ModelMetadataModalContentProps {
   executionFactsLoading: boolean;
   expandedFieldKeys: Set<string>;
   inferenceSettings: InferenceParamSchema[];
+  settingsAppliedByPumas: boolean;
   inferenceSettingsError: string | null;
   modelId: string;
   modelName: string;
@@ -94,6 +95,7 @@ export function ModelMetadataModalContent({
   executionFactsLoading,
   expandedFieldKeys,
   inferenceSettings,
+  settingsAppliedByPumas,
   inferenceSettingsError,
   modelId,
   modelName,
@@ -193,7 +195,7 @@ export function ModelMetadataModalContent({
             saveError={saveError}
             saveSuccess={saveSuccess}
             saving={saving}
-            schemaEditable={!primaryFile?.toLowerCase().endsWith('.basalt')}
+            appliedByPumas={settingsAppliedByPumas}
             onAddParam={onAddParam}
             onNewParamChange={onNewParamChange}
             onParamDefaultChange={onParamDefaultChange}
@@ -213,7 +215,7 @@ export function ModelMetadataModalContent({
           </div>
         ) : executionFacts ? (
           <ModelMetadataGrid
-            metadata={executionFacts as unknown as Record<string, unknown>}
+            metadata={executionFacts}
             isGguf={false}
             sourceKey={activeSource}
             showAllFields={true}

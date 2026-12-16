@@ -5,22 +5,16 @@ const {
   getAvailableVersionsMock,
   getGithubCacheStatusMock,
   isApiAvailableMock,
-  resetBackgroundFetchFlagMock,
-  shouldUpdateUiFromBackgroundFetchMock,
 } = vi.hoisted(() => ({
   getAvailableVersionsMock: vi.fn(),
   getGithubCacheStatusMock: vi.fn(),
   isApiAvailableMock: vi.fn<() => boolean>(),
-  resetBackgroundFetchFlagMock: vi.fn(),
-  shouldUpdateUiFromBackgroundFetchMock: vi.fn(),
 }));
 
 vi.mock('../api/adapter', () => ({
   api: {
     get_available_versions: getAvailableVersionsMock,
     get_github_cache_status: getGithubCacheStatusMock,
-    reset_background_fetch_flag: resetBackgroundFetchFlagMock,
-    should_update_ui_from_background_fetch: shouldUpdateUiFromBackgroundFetchMock,
   },
   isAPIAvailable: isApiAvailableMock,
 }));
@@ -64,8 +58,6 @@ describe('useAvailableVersionState', () => {
       last_fetched: null,
       releases_count: null,
     });
-    shouldUpdateUiFromBackgroundFetchMock.mockResolvedValue(false);
-    resetBackgroundFetchFlagMock.mockResolvedValue({ success: true });
   });
 
   afterEach(() => {
@@ -120,26 +112,6 @@ describe('useAvailableVersionState', () => {
 
     expect(result.current.isRateLimited).toBe(true);
     expect(result.current.rateLimitRetryAfter).toBe(120);
-  });
-
-  it('does not run the discontinued native-app background refresh path', async () => {
-    shouldUpdateUiFromBackgroundFetchMock
-      .mockResolvedValueOnce(true)
-      .mockResolvedValue(false);
-
-    renderHook(() => useAvailableVersionState({
-      isEnabled: true,
-      resolvedAppId: 'ollama',
-      trackAvailableVersions: true,
-    }));
-
-    await act(async () => {
-      vi.advanceTimersByTime(2000);
-    });
-
-    expect(getGithubCacheStatusMock).toHaveBeenCalledWith('ollama');
-    expect(shouldUpdateUiFromBackgroundFetchMock).not.toHaveBeenCalled();
-    expect(resetBackgroundFetchFlagMock).not.toHaveBeenCalled();
   });
 
   it('preserves exact producer strings and maps nullable presentation fields', async () => {

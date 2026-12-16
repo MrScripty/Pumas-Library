@@ -52,6 +52,8 @@ async fn main() -> pumas_library::Result<()> {
         dependencies_size: None,
         unavailable_reason: None,
         install_availability: None,
+        target_commitish: None,
+        asset_release_tag: None,
     };
     let (tx, mut rx) = mpsc::channel(32);
     let install = installer.install_version(&release.tag_name, &release, tx);

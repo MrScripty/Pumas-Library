@@ -1,12 +1,11 @@
 /**
  * Typed model operations and generated artifacts, as the desktop reads them.
  *
- * The backend (`pumas-rpc` `handlers/model_operations/types.rs` and
- * `handlers/artifacts.rs`) owns these envelopes; they reach the renderer
- * through the unvalidated JSON-RPC path, so each reply is decoded here before
- * use. Decoders accept additive fields they do not know (the contract grows
- * additively) and reject wrong types. An error envelope keeps the backend's
- * `code` and reason verbatim.
+ * The backend (`pumas-rpc` `contract/model_operations.rs` and
+ * `contract/generated_artifacts.rs`) declares these envelopes, and preload
+ * decodes each JSON-RPC reply with the generated declaration. The decoders
+ * here project a reply for the views and reject wrong types. An error
+ * envelope keeps the backend's `code` and reason verbatim.
  */
 
 export type Decoded<T> = { ok: true; value: T } | { ok: false; message: string };

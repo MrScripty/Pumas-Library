@@ -28,7 +28,7 @@ const REQUEST_QUEUE_CAPACITY: usize = 64;
 /// Open-connection bound. It covers the desktop's event streams, up to 64
 /// owner-retention bodies and 64 in-flight requests with room to spare; a
 /// connection beyond it is refused with a reason instead of being queued.
-const MAX_OPEN_CONNECTIONS: usize = 256;
+pub(crate) const MAX_OPEN_CONNECTIONS: usize = 256;
 /// Time a connection may take to send a request head, including while it is
 /// idle between keep-alive requests. Response streaming is not limited.
 const HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);

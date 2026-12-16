@@ -335,9 +335,24 @@ test('runtime-provider discovery decodes producer descriptors and rejects malfor
   const onnx = fixtures.runtime_providers.providers.find((entry) => entry.provider === 'onnx_runtime');
   assert.equal(onnx.app_id, 'onnx-runtime');
   assert.ok(onnx.device_modes.includes('gpu'));
+  // Names, mode labels and engine images come from the plugin manifests.
+  assert.equal(onnx.display_name, 'ONNX Runtime');
+  assert.equal(onnx.engine_image, 'onnx-runtime-icon.svg');
+  assert.deepEqual(onnx.provider_mode_labels, [{ provider_mode: 'onnx_serve', label: 'Serve' }]);
+  for (const provider of fixtures.runtime_providers.providers) {
+    assert.deepEqual(provider.provider_mode_labels.map((entry) => entry.provider_mode), provider.provider_modes);
+  }
+  const trellis = fixtures.runtime_providers.providers.find((entry) => entry.provider === 'trellis_cpp');
+  assert.equal(Object.hasOwn(trellis, 'engine_image'), false);
+  // A plugin names a dark-theme image only when its mark needs one.
+  assert.equal(Object.hasOwn(onnx, 'engine_image_dark'), false);
+  const strata = fixtures.runtime_providers.providers.find((entry) => entry.provider === 'strata');
+  assert.equal(strata.engine_image, 'strata-icon.svg');
+  assert.equal(strata.engine_image_dark, 'strata-icon-dark.svg');
   const [first] = fixtures.runtime_providers.providers;
   for (const patch of [{ provider: 'unknown_runtime' }, { app_id: 42 }, { version_managed: 'yes' },
-    { device_modes: ['warp_drive'] }, { provider_modes: null }, { extra: true }]) {
+    { device_modes: ['warp_drive'] }, { provider_modes: null }, { extra: true }, { display_name: null },
+    { engine_image: 7 }, { engine_image_dark: false }, { provider_mode_labels: [{ provider_mode: 'warp_drive', label: 'Warp' }] }]) {
     const providers = [{ ...first, ...patch }];
     assert.equal(contract.decodeRuntimeProvidersOutcome({ ...fixtures.runtime_providers, providers }).status, 'invalid');
   }

@@ -106,6 +106,7 @@ function installActualPreload(
         if (method === 'get_installed_versions') return installedVersions();
         if (method === 'get_active_version' || method === 'get_default_version') return selectedVersion();
         if (method === 'get_inference_settings') return inferenceRead;
+        if (method === 'get_runtime_providers') return fixture['runtime_providers'];
         if (method === 'update_inference_settings') return mutationResponses.settings ? mutationResponses.settings() : fixture['update_inference_settings'];
         if (method === 'update_model_notes' && mutationResponses.notes) return mutationResponses.notes();
         if (method === 'update_model_notes' && typeof params === 'object' && params !== null && 'notes' in params) {

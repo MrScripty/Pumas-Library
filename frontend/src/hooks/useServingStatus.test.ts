@@ -105,6 +105,29 @@ describe('useServingStatus', () => {
     expect(result.current.endpoint?.endpoint_url).toBe('http://127.0.0.1:11434/v1');
   });
 
+  it('admits a provider the renderer has never heard of and rejects a row naming none', async () => {
+    // The desktop contract decoder owns which ids exist; the renderer keeps no list.
+    const rows = [{ model_id: 'llm/new', profile_id: 'new', provider: 'future_engine', load_state: 'loaded' }];
+    getServingStatusMock.mockResolvedValueOnce({
+      success: true,
+      snapshot: { ...createSnapshot('serving:new-provider'), served_models: rows },
+    });
+    const admitted = renderHook(() => useServingStatus());
+    await flushMicrotasks();
+    expect(admitted.result.current.controlObservation).toEqual({ kind: 'known', rows });
+    admitted.unmount();
+
+    getServingStatusMock.mockResolvedValueOnce({
+      success: true,
+      snapshot: { ...createSnapshot('serving:no-provider'), served_models: [{ ...rows[0], provider: '' }] },
+    });
+    const rejected = renderHook(() => useServingStatus());
+    await flushMicrotasks();
+    expect(rejected.result.current.controlObservation).toEqual({
+      kind: 'unavailable', message: 'Serving status response was malformed',
+    });
+  });
+
   it('keeps a healthy profile authoritative while another profile is unavailable', () => {
     const rows = [
       { model_id: 'models/healthy', profile_id: 'healthy', provider: 'llama_cpp', load_state: 'loaded' },

@@ -14,7 +14,6 @@ import {
   profileToDraft,
 } from './RuntimeProfileSettingsDraft';
 import {
-  providerLabel,
   RuntimeProfileEditor,
   RuntimeProfileList,
   type RuntimeProfileDraft,
@@ -52,7 +51,7 @@ export function RuntimeProfileSettingsSection({ provider }: RuntimeProfileSettin
           <span>
             {error
               ? `Runtime provider details unavailable: ${error}`
-              : `${providerLabel(provider)} is not a runtime provider of this backend.`}
+              : `${provider} is not a runtime provider of this backend.`}
           </span>
           <button
             type="button"
@@ -312,6 +311,7 @@ function RuntimeProfileSettingsBody({ providerInfo }: { providerInfo: RuntimePro
 
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(180px,240px)_1fr] gap-3">
         <RuntimeProfileList
+          providerInfo={providerInfo}
           profiles={providerProfiles}
           statuses={providerStatuses}
           selectedProfileId={selectedProfileId}

@@ -1,7 +1,25 @@
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { resetRuntimeProvidersForTests } from '../hooks/useRuntimeProviders';
+import { TEST_RUNTIME_PROVIDERS, testRuntimeProvidersResponse } from '../test/runtimeProviders';
 import type { InferenceParamSchema } from '../types/api';
+import type { RuntimeProvidersResponse } from '../types/api-runtime-profiles';
 import { ModelInferenceSettingsEditor } from './ModelInferenceSettingsEditor';
+
+const { getRuntimeProvidersMock } = vi.hoisted(() => ({
+  getRuntimeProvidersMock: vi.fn<() => Promise<RuntimeProvidersResponse>>(),
+}));
+
+vi.mock('../api/adapter', () => {
+  const bridge = { get_runtime_providers: getRuntimeProvidersMock };
+  return { api: bridge, getElectronAPI: () => bridge, isAPIAvailable: () => true };
+});
+
+beforeEach(() => {
+  resetRuntimeProvidersForTests();
+  getRuntimeProvidersMock.mockReset();
+  getRuntimeProvidersMock.mockResolvedValue(testRuntimeProvidersResponse());
+});
 
 function renderEditor(settings: InferenceParamSchema[], appliedByPumas = true) {
   render(
@@ -24,7 +42,7 @@ function renderEditor(settings: InferenceParamSchema[], appliedByPumas = true) {
 }
 
 describe('ModelInferenceSettingsEditor', () => {
-  it('shows each runtime the backend declares, with its reason when a setting is not sent', () => {
+  it('shows each runtime the backend declares, with its reason when a setting is not sent', async () => {
     renderEditor([
       {
         key: 'top_k',
@@ -63,7 +81,8 @@ describe('ModelInferenceSettingsEditor', () => {
 
     const topK = screen.getByRole('spinbutton', { name: /Top K/ });
     expect(topK).toHaveAttribute('placeholder', 'Model default');
-    expect(screen.getByText('Sent to llama.cpp')).toBeInTheDocument();
+    // Runtime names are the ones the backend's provider registry gives.
+    expect(await screen.findByText('Sent to llama.cpp')).toBeInTheDocument();
     expect(screen.getByText('Not sent to Ollama: Ollama has no field for this setting')).toBeInTheDocument();
     // Runtimes sharing a note share one line.
     expect(screen.getByText('llama.cpp and Ollama: Chat requests only')).toBeInTheDocument();
@@ -81,7 +100,28 @@ describe('ModelInferenceSettingsEditor', () => {
     expect(screen.getByRole('button', { name: /Add Parameter/ })).toBeInTheDocument();
   });
 
-  it('lets a setting stored for other apps be removed beside applied ones', () => {
+  it('names a runtime as the backend renames it, and one it does not describe by its id', async () => {
+    getRuntimeProvidersMock.mockResolvedValue(testRuntimeProvidersResponse(
+      TEST_RUNTIME_PROVIDERS.map((entry) =>
+        entry.provider === 'llama_cpp' ? { ...entry, display_name: 'llama.cpp server' } : entry),
+    ));
+    renderEditor([
+      {
+        key: 'top_p',
+        label: 'Top P',
+        param_type: 'Number',
+        default: null,
+        runtimes: [
+          { provider: 'llama_cpp', applied: true },
+          { provider: 'strata', applied: true },
+        ],
+      },
+    ]);
+
+    expect(await screen.findByText('Sent to llama.cpp server and strata')).toBeInTheDocument();
+  });
+
+  it('lets a setting stored for other apps be removed beside applied ones', async () => {
     renderEditor([
       {
         key: 'temperature',
@@ -107,7 +147,7 @@ describe('ModelInferenceSettingsEditor', () => {
       },
     ]);
 
-    expect(screen.getByText('Not sent to llama.cpp: Stored for other apps; Pumas does not send it'))
+    expect(await screen.findByText('Not sent to llama.cpp: Stored for other apps; Pumas does not send it'))
       .toBeInTheDocument();
     expect(screen.getAllByTitle('Remove parameter')).toHaveLength(1);
   });

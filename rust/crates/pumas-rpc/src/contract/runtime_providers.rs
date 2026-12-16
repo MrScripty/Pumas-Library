@@ -35,6 +35,10 @@ pub(crate) struct RuntimeProviderDescriptor {
     /// `torch-icon.svg`. Absent: the desktop draws a monogram.
     #[serde(skip_serializing_if = "Option::is_none")]
     engine_image: Option<String>,
+    /// The engine image drawn on a dark background, when the plugin's mark
+    /// needs one. Absent: the desktop shows `engine_image` on both themes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engine_image_dark: Option<String>,
     /// What the desktop shows for each provider mode, in `provider_modes`
     /// order.
     provider_mode_labels: Vec<ProviderModeLabel>,
@@ -104,6 +108,7 @@ impl RuntimeProviderDescriptor {
                 .map(|plugin| plugin.description().to_string())
                 .unwrap_or_default(),
             engine_image: plugin.and_then(|plugin| plugin.presentation().engine_image),
+            engine_image_dark: plugin.and_then(|plugin| plugin.presentation().engine_image_dark),
             provider_mode_labels: behavior
                 .provider_modes
                 .iter()

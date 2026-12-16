@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - `get_runtime_providers` gains `display_name`, `description`,
     `engine_image` (when the plugin ships one) and `provider_mode_labels`
     for each provider, so the desktop needs no label or icon tables.
+  - A manifest may name a second image for the dark theme
+    (`presentation.engineImageDark`, sent as `engine_image_dark`), for a
+    mark whose colours suit only a light background. Strata now shows its
+    own mark (MIT, from the Strata project) in place of its monogram, with
+    one image per theme.
 
 - A client of the OpenAI-compatible gateway can tell what is behind Pumas.
   Every HTTP response carries `Server: Pumas/<version>`. Each `/v1/models`
@@ -379,6 +384,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - When a compiled-in manifest is refused, `get_plugin`,
     `check_plugin_health` and `call_plugin_endpoint` report the plugin as
     unavailable with the manifest's reason, not just as not found.
+  - The desktop takes provider names, mode labels and engine images from the
+    backend (`get_runtime_providers`) instead of its own tables. The engine
+    images look as before, apart from Strata's new mark; a provider the
+    backend gives no image keeps its monogram. The library-only build has no provider registry, so its
+    inference-settings notes name runtimes by id (`llama_cpp`).
 - Torch qualification is now recorded as evidence, not shown as a status
   label (ADR 0014, phase 1). The `qualification` field of
   `preview_torch_runtime`'s preview and of each `installed` runtime in

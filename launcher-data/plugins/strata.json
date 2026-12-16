@@ -61,7 +61,7 @@
     "controls": {"context_size": {}}
   },
 
-  "presentation": {"sidebarPriority": 25, "enabledByDefault": true},
+  "presentation": {"sidebarPriority": 25, "enabledByDefault": true, "engineImage": "strata-icon.svg", "engineImageDark": "strata-icon-dark.svg"},
 
   "legacy": {
     "githubRepo": "Niko1221/Strata",

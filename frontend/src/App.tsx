@@ -16,7 +16,6 @@ import { TitleBar } from './components/calm/TitleBar';
 import { Toasts, useToasts } from './components/calm/Toasts';
 import { projectEngines, type Engine } from './components/calm/engines';
 import type { CalmView, LibraryFilter } from './components/calm/navigation';
-import { useEnginePlugins } from './components/calm/useEnginePlugins';
 import { useThemePreference } from './components/calm/useThemePreference';
 import { useStatus } from './hooks/useStatus';
 import { useDiskSpace } from './hooks/useDiskSpace';
@@ -87,7 +86,6 @@ export default function InferencePluginsApp() {
   const servingStatus = useServingStatus();
   const { providers } = useRuntimeProviders();
   const { installs: runtimeInstalls, error: runtimeInstallsError } = useRuntimeInstalls();
-  const plugins = useEnginePlugins();
 
   const selectedProvider = view.kind === 'engine' ? view.provider : null;
   const selectedAppId = selectedProvider
@@ -133,21 +131,21 @@ export default function InferencePluginsApp() {
     () =>
       projectEngines({
         providers: providers ?? [],
-        plugins,
         profiles: runtimeProfiles.profiles,
         statuses: runtimeProfiles.statuses,
         servedModels: servingStatus.servedModels,
         installedVersionsByAppId,
         legacyIconStates,
+        theme: theme.resolved,
       }),
     [
       installedVersionsByAppId,
       legacyIconStates,
-      plugins,
       providers,
       runtimeProfiles.profiles,
       runtimeProfiles.statuses,
       servingStatus.servedModels,
+      theme.resolved,
     ]
   );
   const engineByProvider = useMemo(() => new Map(engines.map((engine) => [engine.provider, engine])), [engines]);

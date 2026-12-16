@@ -5405,21 +5405,26 @@ impl ModelLibrary {
     /// Scans every model, re-detects its type from file content, and moves
     /// any misclassified models to the correct directory.
     pub async fn reclassify_all_models(&self) -> Result<ReclassifyResult> {
-        self.reclassify_all_models_yielding(false).await
+        Ok(self.reclassify_all_models_yielding(false).await?.result)
     }
 
-    /// [`Self::reclassify_all_models`] for a library scan, which gives way to
-    /// a user action waiting for the library root: the models it has not
-    /// reached are deferred, and the scan's after-release pass reclassifies
-    /// them.
-    pub(crate) async fn reclassify_all_models_for_scan(&self) -> Result<ReclassifyResult> {
-        self.reclassify_all_models_yielding(true).await
+    /// [`Self::reclassify_all_models`] for a library pass, reporting whether a
+    /// model it deferred waits for the library root's release. With `yields`
+    /// (a background scan) it gives way to a user action waiting for the
+    /// library root: the models it has not reached are deferred, and the
+    /// scan's after-release pass reclassifies them.
+    pub(crate) async fn reclassify_all_models_for_scan(
+        &self,
+        yields: bool,
+    ) -> Result<ScanReclassification> {
+        self.reclassify_all_models_yielding(yields).await
     }
 
-    async fn reclassify_all_models_yielding(&self, yields: bool) -> Result<ReclassifyResult> {
+    async fn reclassify_all_models_yielding(&self, yields: bool) -> Result<ScanReclassification> {
         tracing::info!("Reclassifying all models in library");
 
         let mut result = ReclassifyResult::default();
+        let mut waits_for_root = false;
         // Collect model_dirs first to avoid iterator invalidation during moves
         let model_dirs = collect_model_dirs_async(self.clone()).await?;
         result.total = model_dirs.len();
@@ -5444,6 +5449,7 @@ impl ModelLibrary {
                         "A user action is waiting for the library root; reclassified after it"
                             .to_string(),
                     ));
+                    waits_for_root = true;
                     continue;
                 }
                 match self.reclassify_model(&model_id).await {
@@ -5452,19 +5458,39 @@ impl ModelLibrary {
                         result.changes.push((model_id, new_id));
                     }
                     Ok(None) => { /* unchanged */ }
-                    // A running download holds the library root. Its model is
-                    // classified from its files when the download finishes,
-                    // and any other model is retried by the next pass.
+                    // Download custody refused the change. Custody of this
+                    // model's folder (a queued, paused or running download
+                    // into it, a download resolution awaiting confirmation,
+                    // or a quarantine) lasts until that download or recovery
+                    // ends: a finished download classifies its model from its
+                    // files, and a later pass reclassifies the rest. The
+                    // library root's release does not end that custody, so
+                    // the scan does not wait for it. Any other model was
+                    // refused because a download holds the library root, and
+                    // is reclassified once the root is released.
                     Err(PumasError::DownloadRootBusy) => {
-                        tracing::info!(
-                            "Deferred reclassifying {}: a download holds the library root",
-                            model_id
-                        );
-                        result.deferred.push((
-                            model_id,
-                            "A download holds the library root; reclassified after it finishes"
-                                .to_string(),
-                        ));
+                        if self.download_custody_holds(&model_id, model_dir).await {
+                            tracing::debug!(
+                                "Deferred reclassifying {}: download custody holds the model",
+                                model_id
+                            );
+                            result.deferred.push((
+                                model_id,
+                                "Download custody holds the model; reclassified after its download or recovery ends"
+                                    .to_string(),
+                            ));
+                        } else {
+                            tracing::info!(
+                                "Deferred reclassifying {}: a download holds the library root",
+                                model_id
+                            );
+                            result.deferred.push((
+                                model_id,
+                                "A download holds the library root; reclassified after it finishes"
+                                    .to_string(),
+                            ));
+                            waits_for_root = true;
+                        }
                     }
                     Err(e) => {
                         tracing::warn!("Failed to reclassify {}: {}", model_id, e);
@@ -5482,7 +5508,24 @@ impl ModelLibrary {
             result.errors.len()
         );
 
-        Ok(result)
+        Ok(ScanReclassification {
+            result,
+            waits_for_root,
+        })
+    }
+
+    /// Whether download custody of `model_id`'s own folder, rather than a
+    /// held library root, refuses changes to it. Custody that cannot be read
+    /// counts as the root, so the model is retried after the root's release.
+    async fn download_custody_holds(&self, model_id: &str, model_dir: &Path) -> bool {
+        let Ok(authority) = self.mutation_authority() else {
+            return false;
+        };
+        let (model_id, model_dir) = (model_id.to_string(), model_dir.to_path_buf());
+        self.store_lifetime
+            .spawn_blocking(move || authority.download_custody_holds(&model_id, &model_dir))
+            .await
+            .is_ok_and(|held| held.unwrap_or(false))
     }
 
     /// Cleanup duplicate model directories that share the same repo_id.
@@ -6328,6 +6371,18 @@ fn runtime_binding_expectation(
             SD_TURBO_BACKEND_KEY,
         ),
     }
+}
+
+/// A library scan's reclassification, and whether a model it deferred waits
+/// for the library root's release.
+#[derive(Debug, Default)]
+pub(crate) struct ScanReclassification {
+    pub(crate) result: ReclassifyResult,
+    /// A model was deferred because the library root was held or a user
+    /// action was waiting for it. Models deferred only by their own
+    /// download's custody leave this false: the root's release does not end
+    /// that custody.
+    pub(crate) waits_for_root: bool,
 }
 
 /// Result of a library-wide reclassification operation.

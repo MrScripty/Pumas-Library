@@ -577,7 +577,12 @@ async fn a_library_scan_defers_its_changes_while_a_user_action_waits_for_the_roo
             .filter(|(_, reason)| reason.starts_with("A user action is waiting"))
             .count()
     };
-    let yielded = library.reclassify_all_models_for_scan().await.unwrap();
+    let yielded = library.reclassify_all_models_for_scan(true).await.unwrap();
+    assert!(
+        yielded.waits_for_root,
+        "the scan waits for the user's action"
+    );
+    let yielded = yielded.result;
     assert!(yielded.total > 0);
     assert_eq!(
         (yielded.reclassified, yielded_to_user(&yielded.deferred)),
@@ -595,7 +600,11 @@ async fn a_library_scan_defers_its_changes_while_a_user_action_waits_for_the_roo
     drop(waiting);
     // A scan the completion started may still hold the root and defer models
     // for itself; none is deferred for the user any more.
-    let next_pass = library.reclassify_all_models_for_scan().await.unwrap();
+    let next_pass = library
+        .reclassify_all_models_for_scan(true)
+        .await
+        .unwrap()
+        .result;
     assert_eq!(
         yielded_to_user(&next_pass.deferred),
         0,

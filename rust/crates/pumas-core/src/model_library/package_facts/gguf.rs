@@ -17,8 +17,59 @@ pub(crate) fn gguf_package_evidence(
     path: &Path,
     companion_artifacts: &[String],
 ) -> Result<GgufPackageEvidence> {
-    let mut file = File::open(path).map_err(|err| PumasError::io_with_path(err, path))?;
-    read_gguf_package_evidence(&mut file, path, companion_artifacts)
+    let file = File::open(path).map_err(|err| PumasError::io_with_path(err, path))?;
+    read_gguf_package_evidence(&mut BufferedGguf::new(file), path, companion_artifacts)
+}
+
+/// Read buffer for walking a GGUF header. A header is a run of small fields
+/// (key lengths, type tags, tokenizer strings, tensor-index entries), so
+/// reading the file directly costs one system call per field: millions for a
+/// large tokenizer or tensor index.
+const GGUF_READ_BUFFER_BYTES: usize = 64 * 1024;
+
+/// A GGUF file read through a buffer. Skips that land inside the buffer move
+/// within it instead of discarding it, as [`std::io::BufReader::seek`] does.
+struct BufferedGguf<R> {
+    inner: std::io::BufReader<R>,
+    /// The logical read position, tracked here so that a relative seek needs
+    /// no system call to report it. The source starts at its beginning.
+    position: u64,
+}
+
+impl<R: Read + Seek> BufferedGguf<R> {
+    fn new(source: R) -> Self {
+        Self {
+            inner: std::io::BufReader::with_capacity(GGUF_READ_BUFFER_BYTES, source),
+            position: 0,
+        }
+    }
+}
+
+impl<R: Read> Read for BufferedGguf<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.position += read as u64;
+        Ok(read)
+    }
+}
+
+impl<R: Seek> Seek for BufferedGguf<R> {
+    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+        match position {
+            SeekFrom::Current(offset) => {
+                let target = self.position.checked_add_signed(offset).ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "seek before the start of the GGUF file",
+                    )
+                })?;
+                self.inner.seek_relative(offset)?;
+                self.position = target;
+            }
+            absolute => self.position = self.inner.seek(absolute)?,
+        }
+        Ok(self.position)
+    }
 }
 
 /// GGUF facts that decide how llama.cpp must serve a model.
@@ -43,8 +94,8 @@ const RANKING_HEAD_TENSOR: &str = "cls.output.weight";
 
 /// Serving facts from a GGUF header and tensor index, when readable.
 pub(crate) fn gguf_serving_facts(path: &Path) -> Option<GgufServingFacts> {
-    let mut file = File::open(path).ok()?;
-    read_gguf_serving_facts(&mut file).ok()
+    let file = File::open(path).ok()?;
+    read_gguf_serving_facts(&mut BufferedGguf::new(file)).ok()
 }
 
 /// The thinking controls a GGUF's `tokenizer.chat_template` reads.
@@ -70,7 +121,7 @@ pub(crate) fn gguf_chat_template_thinking(
             path.display()
         ),
     };
-    let mut file = File::open(path).map_err(|err| unreadable(&err))?;
+    let file = File::open(path).map_err(|err| unreadable(&err))?;
     let metadata = file.metadata().map_err(|err| unreadable(&err))?;
     let identity = (metadata.len(), metadata.modified().ok());
     let cache = READ.get_or_init(Default::default);
@@ -79,7 +130,8 @@ pub(crate) fn gguf_chat_template_thinking(
             return Ok(thinking);
         }
     }
-    let thinking = read_gguf_chat_template_thinking(&mut file).map_err(|err| unreadable(&err))?;
+    let thinking = read_gguf_chat_template_thinking(&mut BufferedGguf::new(file))
+        .map_err(|err| unreadable(&err))?;
     if let Ok(mut read) = cache.lock() {
         read.insert(path.to_path_buf(), (identity, thinking));
     }
@@ -264,8 +316,8 @@ pub(crate) enum GgufDecisionHeadProbe {
 /// a readable GGUF. Classification after download uses this; the download
 /// preflight reads the same keys from a remote header prefix.
 pub(crate) fn gguf_declares_decision_head(path: &Path) -> Option<bool> {
-    let mut file = File::open(path).ok()?;
-    read_gguf_decision_head(&mut file).ok()
+    let file = File::open(path).ok()?;
+    read_gguf_decision_head(&mut BufferedGguf::new(file)).ok()
 }
 
 /// Read the decision-head evidence from the first bytes of a GGUF.
@@ -939,6 +991,78 @@ mod tests {
             !serving_facts(gguf_with(&[kv_bool("qwen35.attention.causal", true)], &[])).non_causal
         );
         assert!(read_gguf_serving_facts(&mut std::io::Cursor::new(b"NOPE".repeat(6))).is_err());
+    }
+
+    /// A source that counts the reads and seeks that reach it.
+    struct CountingSource {
+        inner: std::io::Cursor<Vec<u8>>,
+        calls: std::rc::Rc<std::cell::Cell<usize>>,
+    }
+
+    impl Read for CountingSource {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.calls.set(self.calls.get() + 1);
+            self.inner.read(buf)
+        }
+    }
+
+    impl Seek for CountingSource {
+        fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
+            self.calls.set(self.calls.get() + 1);
+            self.inner.seek(position)
+        }
+    }
+
+    #[test]
+    fn a_header_is_walked_through_the_buffer_not_field_by_field() {
+        // A tokenizer array and tensor index of tens of thousands of small
+        // fields, with the ranking head last: every field is read or skipped.
+        let tokens = (0..20_000)
+            .map(|token| format!("tok{token}"))
+            .collect::<Vec<_>>();
+        let mut vocabulary = kv_header("tokenizer.ggml.tokens", 9);
+        vocabulary.extend_from_slice(&8_u32.to_le_bytes());
+        vocabulary.extend_from_slice(&(tokens.len() as u64).to_le_bytes());
+        for token in &tokens {
+            write_string(&mut vocabulary, token);
+        }
+        let mut tensors = (0..10_000)
+            .map(|tensor| format!("blk.{tensor}.weight"))
+            .collect::<Vec<_>>();
+        tensors.push(RANKING_HEAD_TENSOR.to_string());
+        let names = tensors.iter().map(String::as_str).collect::<Vec<_>>();
+        let bytes = gguf_with(&[kv_u32("qwen3.context_length", 40960), vocabulary], &names);
+        let expected = serving_facts(bytes.clone());
+        assert!(expected.ranking_head);
+
+        let calls = std::rc::Rc::new(std::cell::Cell::new(0));
+        let mut source = BufferedGguf::new(CountingSource {
+            inner: std::io::Cursor::new(bytes.clone()),
+            calls: calls.clone(),
+        });
+        assert_eq!(read_gguf_serving_facts(&mut source).unwrap(), expected);
+        let fields = tokens.len() * 2 + tensors.len() * 3;
+        assert!(
+            calls.get() * 100 < fields,
+            "{} reads and seeks reached the file for {fields} fields",
+            calls.get()
+        );
+
+        // Skips across and within the buffer keep the reported position.
+        let mut source = BufferedGguf::new(std::io::Cursor::new(bytes.clone()));
+        let mut magic = [0_u8; 4];
+        source.read_exact(&mut magic).unwrap();
+        assert_eq!(source.seek(SeekFrom::Current(10)).unwrap(), 14);
+        let far = i64::try_from(GGUF_READ_BUFFER_BYTES * 2).unwrap();
+        assert_eq!(
+            source.seek(SeekFrom::Current(far)).unwrap(),
+            14 + far as u64
+        );
+        let mut byte = [0_u8; 1];
+        source.read_exact(&mut byte).unwrap();
+        assert_eq!(byte[0], bytes[14 + far as usize]);
+        assert_eq!(source.seek(SeekFrom::Current(-1)).unwrap(), 14 + far as u64);
+        assert!(source.seek(SeekFrom::Current(-(15 + far))).is_err());
     }
 
     #[test]

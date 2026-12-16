@@ -1947,32 +1947,42 @@ async fn run_scope(
                 );
             }
 
-            let reclassify = if yields {
-                primary
-                    .model_library
-                    .reclassify_all_models_for_scan()
-                    .await?
-            } else {
-                primary.model_library.reclassify_all_models().await?
-            };
+            let crate::model_library::ScanReclassification {
+                result: reclassify,
+                waits_for_root,
+            } = primary
+                .model_library
+                .reclassify_all_models_for_scan(yields)
+                .await?;
             if !reclassify.errors.is_empty() {
                 tracing::warn!(
                     "Reconcile(all): reclassify had {} errors",
                     reclassify.errors.len()
                 );
             }
-            if !reclassify.deferred.is_empty() {
+            // Only a deferral by the held root (or a user action waiting for
+            // it) is ended by the root's release. A model held by download
+            // custody (its paused download, say) waits for that download or
+            // recovery to end; waiting for a root nothing holds would rerun
+            // this pass at once, and again after every pass, for as long as
+            // the custody lasts.
+            if waits_for_root {
                 tracing::info!(
                     "Reconcile(all): {} model(s) deferred until the library root is released",
                     reclassify.deferred.len()
                 );
                 schedule_after_root_release(primary.clone());
+            } else if !reclassify.deferred.is_empty() {
+                tracing::info!(
+                    "Reconcile(all): {} model(s) deferred while download custody holds them",
+                    reclassify.deferred.len()
+                );
             }
 
             // A user action waiting for the library goes first: the cleanup
             // is left to the after-release pass scheduled above.
             let yields_to_user = yields
-                && !reclassify.deferred.is_empty()
+                && waits_for_root
                 && primary
                     .model_library
                     .mutation_authority()
@@ -2275,6 +2285,117 @@ mod tests {
         api.primary().runtime_tasks.shutdown_owned().await.unwrap();
         assert!(!pending(), "shutdown ends the waiting pass");
         drop(grant);
+    }
+
+    /// A model whose recorded subtype its files contradict, so a library pass
+    /// plans a metadata write for it.
+    async fn stale_model_fixture(api: &crate::PumasApi, model_id: &str) -> std::path::PathBuf {
+        let dir = api.primary().model_library.library_root().join(model_id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let header = br#"{"weight":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#;
+        let bytes = [
+            (header.len() as u64).to_le_bytes().as_slice(),
+            header.as_slice(),
+            1.0_f32.to_le_bytes().as_slice(),
+        ]
+        .concat();
+        std::fs::write(dir.join("weights.safetensors"), bytes).unwrap();
+        let metadata = crate::models::ModelMetadata {
+            schema_version: Some(1),
+            model_id: Some(model_id.into()),
+            model_type: Some(model_id.split('/').next().unwrap().into()),
+            family: Some("fixture".into()),
+            official_name: Some("held".into()),
+            cleaned_name: Some("held".into()),
+            subtype: Some("stale-subtype".into()),
+            ..Default::default()
+        };
+        api.primary()
+            .model_library
+            .save_metadata(&dir, &metadata)
+            .await
+            .unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_model_its_download_holds_does_not_rerun_the_library_pass() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let primary = api.primary();
+        let model_id = "llm/fixture/held";
+        let dir = stale_model_fixture(&api, model_id).await;
+        let authority = primary.model_library.mutation_authority().unwrap();
+        // A paused or running download into the model's own folder.
+        authority.begin_transfer_into(model_id, &dir);
+
+        let scan = primary
+            .model_library
+            .reclassify_all_models_for_scan(true)
+            .await
+            .unwrap();
+        assert_eq!(scan.result.deferred.len(), 1, "{:?}", scan.result.deferred);
+        assert!(
+            scan.result.deferred[0]
+                .1
+                .starts_with("Download custody holds the model"),
+            "{:?}",
+            scan.result.deferred
+        );
+        assert!(
+            !scan.waits_for_root,
+            "the library root's release does not end the download's custody"
+        );
+
+        primary.reconciliation.mark_dirty_all().await;
+        assert!(
+            reconcile_on_demand(primary.as_ref(), ReconcileScope::AllModels, "test-held")
+                .await
+                .unwrap()
+        );
+        // The pass is settled: nothing waits for a root no one holds, and no
+        // follow-up pass is owed or running, however long the scheduler
+        // runs. Before the fix the waiting pass found the root free at once,
+        // marked the library dirty and started the next full pass, forever.
+        for _ in 0..64 {
+            tokio::task::yield_now().await;
+        }
+        assert!(!primary
+            .reconciliation
+            .after_release_pending
+            .load(std::sync::atomic::Ordering::SeqCst));
+        {
+            let state = primary.reconciliation.lock_state();
+            assert!(!state.all.dirty, "no follow-up pass is owed");
+            assert!(state.all.active_run.is_none(), "no follow-up pass runs");
+            assert!(state
+                .models
+                .values()
+                .all(|model| !model.dirty && model.active_run.is_none()));
+        }
+        let record = primary.model_library.load_metadata(&dir).unwrap().unwrap();
+        assert_eq!(record.subtype.as_deref(), Some("stale-subtype"));
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_model_deferred_by_the_held_root_waits_for_its_release() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        stale_model_fixture(&api, "llm/fixture/held").await;
+        let authority = api.primary().model_library.mutation_authority().unwrap();
+        let grant = authority.root().try_acquire_execution_grant().unwrap();
+
+        let scan = api
+            .primary()
+            .model_library
+            .reclassify_all_models_for_scan(true)
+            .await
+            .unwrap();
+        assert_eq!(scan.result.deferred.len(), 1, "{:?}", scan.result.deferred);
+        assert!(scan.waits_for_root, "{:?}", scan.result.deferred);
+        drop(grant);
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
     }
 
     #[tokio::test]

@@ -614,6 +614,19 @@ impl LibraryMutationAuthority {
             .collect()
     }
 
+    /// Whether download custody refuses changes to the model at `path`: its
+    /// folder is a queued, hidden or acquiring download destination or awaits
+    /// a download resolution, or a quarantine holds every model. Unlike a
+    /// held library root, that custody is not ended by the root's release.
+    pub(crate) fn download_custody_holds(&self, model_id: &str, path: &Path) -> Result<bool> {
+        let identities = self.validate_targets(&[(model_id.to_string(), path.to_path_buf())])?;
+        match self.require_no_download_custody(&identities) {
+            Ok(()) => Ok(false),
+            Err(PumasError::DownloadRootBusy) => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
     fn require_no_download_custody(&self, targets: &[PersistedDestinationIdentity]) -> Result<()> {
         let (inventory, acquisitions) = self.downloads.load_import_custody_strict(None)?;
         let queued = inventory
@@ -925,6 +938,67 @@ pub(crate) fn owned_mutation_outcome<T>(result: Result<T>) -> Result<Result<T>> 
 }
 
 #[cfg(test)]
+impl LibraryMutationAuthority {
+    /// Record a download transferring into `model_id`'s folder, so the folder
+    /// is in download custody until the returned acquisition settles.
+    pub(crate) fn begin_transfer_into(&self, model_id: &str, path: &Path) -> Uuid {
+        use crate::acquisition::{
+            AcquisitionDemand, AcquisitionPhase, AcquisitionRecord, ArtifactFile, ArtifactManifest,
+            ArtifactRevisionEvidence, ArtifactSourceIdentity, FileVerificationRequirement,
+            RevisionStrength, WorkspaceIdentity,
+        };
+        let target = self
+            .validate_targets(&[(model_id.to_string(), path.to_path_buf())])
+            .unwrap()
+            .remove(0);
+        let operation = Uuid::new_v4();
+        let record = AcquisitionRecord {
+            id: operation,
+            demand: AcquisitionDemand {
+                consumer: "fixture.consumer".into(),
+                operation: "retained-demand".into(),
+            },
+            manifest: ArtifactManifest::new(
+                ArtifactSourceIdentity::new(
+                    "fixture",
+                    "object",
+                    ArtifactRevisionEvidence::new(
+                        "fixture.revision",
+                        "v1",
+                        RevisionStrength::Immutable,
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+                vec![ArtifactFile::new(
+                    "weights.gguf",
+                    "weights",
+                    Some(4),
+                    None,
+                    FileVerificationRequirement::SizeAndImmutableRevision,
+                )
+                .unwrap()],
+            )
+            .unwrap(),
+            workspace: WorkspaceIdentity {
+                root_identity: target.library_root,
+                relative_target: target.relative_target,
+            },
+            phase: AcquisitionPhase::Transferring,
+            files: Vec::new(),
+        };
+        self.downloads
+            .acquisition_store()
+            .update_acquisitions(|records| {
+                records.insert(operation, record);
+                Ok(())
+            })
+            .unwrap();
+        operation
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[tokio::test]
     async fn completion_waits_for_cancellation_rollback() {
@@ -986,11 +1060,7 @@ mod tests {
 
     #[tokio::test]
     async fn canonical_acquisition_custody_blocks_model_mutation_until_withdrawal() {
-        use crate::acquisition::{
-            AcquisitionDemand, AcquisitionPhase, AcquisitionRecord, ArtifactFile, ArtifactManifest,
-            ArtifactRevisionEvidence, ArtifactSourceIdentity, FileVerificationRequirement,
-            RevisionStrength, WorkspaceIdentity,
-        };
+        use crate::acquisition::AcquisitionPhase;
         let temp = tempfile::TempDir::new().unwrap();
         let library_root = temp.path().join("library");
         let model = library_root.join("llm/family/model");
@@ -1004,55 +1074,19 @@ mod tests {
         )
         .unwrap();
         let targets = authority
-            .validate_targets(&[("llm/family/model".into(), model)])
+            .validate_targets(&[("llm/family/model".into(), model.clone())])
             .unwrap();
-        let operation = Uuid::new_v4();
-        let record = AcquisitionRecord {
-            id: operation,
-            demand: AcquisitionDemand {
-                consumer: "fixture.consumer".into(),
-                operation: "retained-demand".into(),
-            },
-            manifest: ArtifactManifest::new(
-                ArtifactSourceIdentity::new(
-                    "fixture",
-                    "object",
-                    ArtifactRevisionEvidence::new(
-                        "fixture.revision",
-                        "v1",
-                        RevisionStrength::Immutable,
-                    )
-                    .unwrap(),
-                )
-                .unwrap(),
-                vec![ArtifactFile::new(
-                    "weights.gguf",
-                    "weights",
-                    Some(4),
-                    None,
-                    FileVerificationRequirement::SizeAndImmutableRevision,
-                )
-                .unwrap()],
-            )
-            .unwrap(),
-            workspace: WorkspaceIdentity {
-                root_identity: targets[0].library_root.clone(),
-                relative_target: targets[0].relative_target.clone(),
-            },
-            phase: AcquisitionPhase::Transferring,
-            files: Vec::new(),
-        };
-        downloads
-            .acquisition_store()
-            .update_acquisitions(|records| {
-                records.insert(operation, record);
-                Ok(())
-            })
-            .unwrap();
+        assert!(!authority
+            .download_custody_holds("llm/family/model", &model)
+            .unwrap());
+        let operation = authority.begin_transfer_into("llm/family/model", &model);
         assert!(matches!(
             authority.require_no_download_custody(&targets),
             Err(PumasError::DownloadRootBusy)
         ));
+        assert!(authority
+            .download_custody_holds("llm/family/model", &model)
+            .unwrap());
         downloads
             .acquisition_store()
             .update_acquisitions(|records| {

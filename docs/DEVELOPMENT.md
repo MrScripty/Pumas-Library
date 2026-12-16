@@ -337,3 +337,5 @@ qualifies actual RPC and reopen using tiny authored fixtures. The companion
 requires that helper's authored marker and uses the actual renderer/preload/IPC/RPC
 in the normal Electron sandbox. Qualify display/session and process isolation;
 never direct these helpers at a real library.
+
+<!-- Throwaway docs-only CI probe for PR 321; never merged. -->

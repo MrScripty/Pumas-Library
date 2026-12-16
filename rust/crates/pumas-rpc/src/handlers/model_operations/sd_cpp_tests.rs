@@ -346,10 +346,77 @@ async fn image_generation(
         prepared,
         store: store(&state),
         staged: None,
-        max_job_bytes,
+        job_bound: JobBound {
+            bytes: max_job_bytes,
+            from_store: true,
+        },
         events,
     };
     (generation, state, received)
+}
+
+#[test]
+fn a_malformed_or_oversized_runtime_answer_keeps_its_reason() {
+    let Failure::Report(malformed, admitted) = runtime_failure(
+        RuntimeError::Malformed("expected value at line 1".into()),
+        true,
+    ) else {
+        panic!("a malformed answer is reported");
+    };
+    assert!(admitted);
+    assert_eq!(malformed.code, ErrorCode::InvalidProviderResult);
+    assert!(
+        malformed.message.contains("expected value at line 1"),
+        "{}",
+        malformed.message
+    );
+    let Failure::Report(oversized, _) = runtime_failure(RuntimeError::TooLarge(1 << 20), true)
+    else {
+        panic!("an oversized answer is reported");
+    };
+    assert_eq!(oversized.code, ErrorCode::InvalidProviderResult);
+    assert!(
+        oversized.message.contains("1048576"),
+        "{}",
+        oversized.message
+    );
+}
+
+#[test]
+fn an_oversized_result_names_the_bound_that_applied() {
+    let store = JobBound::of(Some(3 * 1024));
+    assert_eq!(
+        store,
+        JobBound {
+            bytes: 4 * 1024 + (1 << 20),
+            from_store: true
+        }
+    );
+    let Failure::Report(refusal, _) = store.refusal() else {
+        panic!("an oversized result is reported");
+    };
+    assert_eq!(refusal.code, ErrorCode::RequestLimit);
+    assert!(
+        refusal
+            .message
+            .contains(crate::artifacts::retention::MAX_BYTES_SETTING),
+        "{}",
+        refusal.message
+    );
+    // No store limit: the adapter's own bound, said as such.
+    let unlimited = JobBound::of(None);
+    assert_eq!(unlimited.bytes, DEFAULT_MAX_JOB_BYTES);
+    let Failure::Report(refusal, _) = unlimited.refusal() else {
+        panic!("an oversized result is reported");
+    };
+    assert!(
+        refusal.message.contains("sets no size limit")
+            && !refusal
+                .message
+                .contains(crate::artifacts::retention::MAX_BYTES_SETTING),
+        "{}",
+        refusal.message
+    );
 }
 
 fn generating() -> serde_json::Value {
@@ -423,6 +490,8 @@ async fn a_result_past_the_byte_bound_is_refused_naming_the_setting_and_discards
         .await
         .unwrap();
     assert!(!staging.exists(), "the staged output is discarded");
+    // The job it gave up on is cancelled in the runtime.
+    assert_eq!(*cancels.lock().unwrap(), ["job-1"]);
     let StreamEvent::Failed { error, .. } = received.recv().await.unwrap() else {
         panic!("an oversized result is refused");
     };
@@ -434,5 +503,4 @@ async fn a_result_past_the_byte_bound_is_refused_naming_the_setting_and_discards
         "{}",
         error.message
     );
-    assert!(cancels.lock().unwrap().is_empty());
 }

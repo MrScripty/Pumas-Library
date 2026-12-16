@@ -470,6 +470,16 @@ async fn prepare_runtime_profile_launch_spec(
                          set_model_components before serving it"
                     ),
                 })?;
+            if components.runtime != crate::sd_cpp_distribution::COMPONENTS_RUNTIME {
+                return Err(PumasError::InvalidParams {
+                    message: format!(
+                        "{model_id}'s components are declared for runtime {:?}, not \
+                         stable-diffusion.cpp ({})",
+                        components.runtime,
+                        crate::sd_cpp_distribution::COMPONENTS_RUNTIME
+                    ),
+                });
+            }
             // Resolved from the library at every launch: a package may have
             // moved or been removed since the declaration was recorded.
             crate::api::components::check_referenced_models(library, &components).await?;
@@ -542,16 +552,16 @@ async fn prepare_runtime_profile_launch_spec(
                 .map_err(|err| PumasError::io_with_path(err, &key_file))?;
             launch_spec.extra_args.extend([
                 "--model-dir".to_string(),
-                scratch.join("models").to_string_lossy().into_owned(),
+                child_path_arg(&scratch.join("models"))?,
                 "--output-dir".to_string(),
-                scratch.join("output").to_string_lossy().into_owned(),
+                child_path_arg(&scratch.join("output"))?,
                 "--dgl-dir".to_string(),
-                scratch.join("dgl").to_string_lossy().into_owned(),
+                child_path_arg(&scratch.join("dgl"))?,
                 "--no-media-view".to_string(),
                 "--api-key-file".to_string(),
-                key_file.to_string_lossy().into_owned(),
+                child_path_arg(&key_file)?,
             ]);
-            let scratch = scratch.to_string_lossy().into_owned();
+            let scratch = child_path_arg(&scratch)?;
             for variable in ["TMPDIR", "TMP", "TEMP"] {
                 launch_spec
                     .env_vars
@@ -789,6 +799,20 @@ async fn llama_cpp_fit_defaults(
         cache.insert(binary, (modified, defaults.clone()));
     }
     Ok(defaults)
+}
+
+/// `path` as a launched runtime takes it: without a Windows verbatim prefix,
+/// and refused when it is not Unicode, since it cannot be passed on unchanged.
+fn child_path_arg(path: &Path) -> std::result::Result<String, PumasError> {
+    crate::platform::child_process_path(path)
+        .into_os_string()
+        .into_string()
+        .map_err(|_| PumasError::InvalidParams {
+            message: format!(
+                "{} is not a Unicode path, so it cannot be passed to the runtime unchanged",
+                path.display()
+            ),
+        })
 }
 
 /// The GPUs a launched runtime will see, read now, in its device order; or
@@ -1989,6 +2013,19 @@ mod tests {
         .unwrap();
         assert_eq!(args, ["--n-gpu-layers", "-1"]);
         assert!(decision.contains("no GPU memory reading"), "{decision}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_path_that_is_not_unicode_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        assert_eq!(
+            child_path_arg(Path::new("/profiles/sd/work")).unwrap(),
+            "/profiles/sd/work"
+        );
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/profiles/\xffsd/work"));
+        let refusal = child_path_arg(path).unwrap_err().to_string();
+        assert!(refusal.contains("not a Unicode path"), "{refusal}");
     }
 
     #[test]

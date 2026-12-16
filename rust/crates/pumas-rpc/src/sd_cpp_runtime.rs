@@ -378,13 +378,16 @@ impl SdCppRuntimes {
         max_bytes: usize,
     ) -> Result<Job, RuntimeError> {
         let url = format!("{}/sdcpp/v1/jobs/{job}", endpoint.trim_end_matches('/'));
-        let response = self
-            .client(endpoint)
-            .get(url)
-            .bearer_auth(key)
-            .send()
-            .await
-            .map_err(|_| RuntimeError::Transport)?;
+        // The response must start within the control timeout; a completed
+        // job's body may be large, so only a stall in it times out
+        // (`decode`), not its whole transfer.
+        let response = tokio::time::timeout(
+            CONTROL_TIMEOUT,
+            self.client(endpoint).get(url).bearer_auth(key).send(),
+        )
+        .await
+        .map_err(|_| RuntimeError::Transport)?
+        .map_err(|_| RuntimeError::Transport)?;
         decode(response, max_bytes).await
     }
 
@@ -453,9 +456,9 @@ async fn decode<T: for<'de> Deserialize<'de>>(
     }
     let mut body = Vec::new();
     let mut response = response;
-    while let Some(chunk) = response
-        .chunk()
+    while let Some(chunk) = tokio::time::timeout(CONTROL_TIMEOUT, response.chunk())
         .await
+        .map_err(|_| RuntimeError::Transport)?
         .map_err(|_| RuntimeError::Transport)?
     {
         if body.len() + chunk.len() > max_bytes {

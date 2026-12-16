@@ -182,17 +182,30 @@ async fn serve_sd_cpp_model(
     // longer apply. A refused launch (such as a profile still serving
     // another model) leaves that model's facts in place.
     state.sd_cpp_runtimes.forget(&request.config.profile_id);
-    let stop = || {
-        state
-            .api
-            .stop_runtime_profile(request.config.profile_id.clone())
+    // Cleanup after a failed start stops the process launched here, by its
+    // generation, and says when it could not.
+    let generation = owned.as_ref().map(|owned| owned.generation);
+    let stop = || async {
+        let profile = request.config.profile_id.clone();
+        let stopped = match generation {
+            Some(generation) => {
+                state
+                    .api
+                    .stop_runtime_profile_if_generation(profile, generation)
+                    .await
+            }
+            None => state.api.stop_runtime_profile(profile).await,
+        };
+        if let Err(error) = stopped {
+            tracing::warn!(%error, "could not stop stable-diffusion.cpp after a failed start");
+        }
     };
     let ready = await_readiness(state, &request.config.profile_id, owned.as_ref(), &endpoint).await;
     let (owned, key) = match ready {
         Ok(ready) => ready,
         Err(message) => {
             // A process that never became ready is not left running.
-            let _ = stop().await;
+            stop().await;
             let error = refuse(ModelServeErrorCode::ProviderLoadFailed, message);
             return non_critical_failure_response(state, error).await;
         }
@@ -201,7 +214,7 @@ async fn serve_sd_cpp_model(
     {
         Ok(facts) => facts,
         Err(message) => {
-            let _ = stop().await;
+            stop().await;
             let error = refuse(ModelServeErrorCode::ModelNotExecutable, message);
             return non_critical_failure_response(state, error).await;
         }

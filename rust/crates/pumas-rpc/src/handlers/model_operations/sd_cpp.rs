@@ -28,7 +28,8 @@ use std::{convert::Infallible, sync::Arc, time::Duration};
 const POLL: Duration = Duration::from_millis(500);
 /// The prompt bound the generation adapters enforce, in characters.
 const MAX_PROMPT_CHARACTERS: usize = 4000;
-/// The bound on a job document when the store declares no size limit.
+/// The bound on a job document when the store declares no size limit: the
+/// encoded result is read into memory whole before it is decoded.
 const DEFAULT_MAX_JOB_BYTES: usize = 2 * 1024 * 1024 * 1024;
 const PNG_SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
 /// The container Pumas asks for: `sd-server` writes WebM itself, with its
@@ -472,9 +473,7 @@ pub(super) async fn dispatch(
         prepared,
         store,
         staged,
-        max_job_bytes: max_bytes
-            .and_then(|bytes| usize::try_from(bytes / 3 * 4 + (1 << 20)).ok())
-            .unwrap_or(DEFAULT_MAX_JOB_BYTES),
+        job_bound: JobBound::of(max_bytes),
         events,
     };
     // The task owns the job until its terminal state, including the cancel
@@ -567,8 +566,59 @@ struct Generation {
     prepared: Prepared,
     store: ArtifactStore,
     staged: Option<(String, std::path::PathBuf)>,
-    max_job_bytes: usize,
+    job_bound: JobBound,
     events: tokio::sync::mpsc::UnboundedSender<StreamEvent>,
+}
+
+/// The byte bound on a job document (its base64 result), and where it
+/// comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct JobBound {
+    bytes: usize,
+    /// Derived from the generated-artifact store's size limit; otherwise
+    /// [`DEFAULT_MAX_JOB_BYTES`].
+    from_store: bool,
+}
+
+impl JobBound {
+    /// The bound for a store whose size limit is `store_max_bytes`, if any.
+    fn of(store_max_bytes: Option<u64>) -> Self {
+        match store_max_bytes.and_then(|bytes| usize::try_from(bytes / 3 * 4 + (1 << 20)).ok()) {
+            Some(bytes) => Self {
+                bytes,
+                from_store: true,
+            },
+            None => Self {
+                bytes: DEFAULT_MAX_JOB_BYTES,
+                from_store: false,
+            },
+        }
+    }
+
+    /// Why a result past the bound is refused, naming the bound that applied.
+    fn refusal(self) -> Failure {
+        let source = if self.from_store {
+            format!(
+                "the bound the generated-artifact store's size limit sets; raise {} to accept \
+                 larger output, or request a smaller one",
+                crate::artifacts::retention::MAX_BYTES_SETTING
+            )
+        } else {
+            "the most Pumas reads into memory for one result when the generated-artifact \
+             store sets no size limit; request a smaller one"
+                .to_string()
+        };
+        Failure::Report(
+            Rejection::new(
+                ErrorCode::RequestLimit,
+                format!(
+                    "the generated result exceeds {} encoded bytes, {source}",
+                    self.bytes
+                ),
+            ),
+            true,
+        )
+    }
 }
 
 fn runtime_failure(error: RuntimeError, admitted: bool) -> Failure {
@@ -606,13 +656,8 @@ fn runtime_failure(error: RuntimeError, admitted: bool) -> Failure {
         ),
         RuntimeError::TooLarge(max_bytes) => Failure::Report(
             Rejection::new(
-                ErrorCode::RequestLimit,
-                format!(
-                    "the generated result exceeds {max_bytes} encoded bytes, the bound the \
-                     generated-artifact store's size limit sets; raise {} to accept larger \
-                     output, or request a smaller one",
-                    crate::artifacts::retention::MAX_BYTES_SETTING
-                ),
+                ErrorCode::InvalidProviderResult,
+                format!("stable-diffusion.cpp's answer exceeds {max_bytes} bytes"),
             ),
             admitted,
         ),
@@ -631,9 +676,11 @@ impl Generation {
             () = closed.closed() => Err(Failure::CallerLeft),
             result = self.generate(&mut job) => result,
         };
-        if matches!(outcome, Err(Failure::CallerLeft | Failure::Shutdown)) {
-            // The job keeps computing otherwise; the runtime stops it at its
-            // next checkpoint and publishes nothing.
+        if outcome.is_err() {
+            // The job keeps computing otherwise, holding the GPU and the
+            // runtime's queue with no one to take its result; the runtime
+            // stops it at its next checkpoint and publishes nothing. A job
+            // that already ended ignores the request.
             if let Some(job) = &job {
                 let _ = self
                     .state
@@ -699,9 +746,12 @@ impl Generation {
         loop {
             poll.tick().await;
             let job = runtimes
-                .job(&facts.endpoint, &facts.key, &id, self.max_job_bytes)
+                .job(&facts.endpoint, &facts.key, &id, self.job_bound.bytes)
                 .await
-                .map_err(|error| runtime_failure(error, true))?;
+                .map_err(|error| match error {
+                    RuntimeError::TooLarge(_) => self.job_bound.refusal(),
+                    error => runtime_failure(error, true),
+                })?;
             if let Some(progress) = &job.progress {
                 let event = (
                     progress.stage.clone(),

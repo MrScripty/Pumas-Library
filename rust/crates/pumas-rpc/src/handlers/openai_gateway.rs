@@ -68,6 +68,8 @@ pub(crate) enum TorchLiveCheckError {
     Handshake(TorchHandshakeFailure),
     Slots,
     ModelNotReady,
+    /// The model's slot for this work is still loading.
+    ModelLoading,
     /// The sidecar gave no answer in time and there is no earlier answer of
     /// this session to stand in: it may be busy or unreachable.
     Unanswered,
@@ -203,18 +205,25 @@ pub(super) async fn live_torch_slot(
         if let Err(failure) = client.answer_runtime_check(work.capability()).await? {
             return Some(Err(TorchLiveCheckError::Handshake(failure)));
         }
-        let Ok(slots) = client.answer_slots().await? else {
+        let Ok(mut slots) = client.answer_slots().await? else {
             return Some(Err(TorchLiveCheckError::Slots));
         };
+        let this_work = |slot: &ModelSlot, state: SlotState| {
+            slot.model_name == model.model_id
+                && slot.state == state
+                && work.supports(slot.model_type.as_deref())
+        };
         Some(
-            slots
-                .into_iter()
-                .find(|slot| {
-                    slot.model_name == model.model_id
-                        && slot.state == SlotState::Ready
-                        && work.supports(slot.model_type.as_deref())
-                })
-                .ok_or(TorchLiveCheckError::ModelNotReady),
+            match slots
+                .iter()
+                .position(|slot| this_work(slot, SlotState::Ready))
+            {
+                Some(ready) => Ok(slots.swap_remove(ready)),
+                None if slots.iter().any(|slot| this_work(slot, SlotState::Loading)) => {
+                    Err(TorchLiveCheckError::ModelLoading)
+                }
+                None => Err(TorchLiveCheckError::ModelNotReady),
+            },
         )
     };
     let (observed, provenance) = match before.as_ref() {
@@ -331,20 +340,62 @@ async fn observe_torch_work_or_reason(
     let Some(endpoint) = model.endpoint_url.as_ref() else {
         return Err("the Torch runtime for this model has no endpoint");
     };
-    let mut reason = "the Torch runtime for this model is not ready; serve the model again";
+    // Each work the model's type allows is tried; the most specific reason
+    // among their failures is reported.
+    let mut reason = (
+        0,
+        "the Torch runtime for this model is not ready; serve the model again",
+    );
     for work in torch_works_for(model_type) {
         match check_live_torch_runtime(state, model, endpoint, *work).await {
             Ok(client) => return Ok((*work, client)),
-            Err(TorchLiveCheckError::Unanswered) => {
-                reason = "the Torch runtime did not answer its status check in time; it may be busy, so retry shortly";
-            }
-            Err(TorchLiveCheckError::ProcessIdentity) => {
-                reason = "the Torch runtime process changed or stopped; retry shortly";
-            }
-            Err(_) => {}
+            Err(error) => reason = reason.max(torch_unready_reason(&error)),
         }
     }
-    Err(reason)
+    Err(reason.1)
+}
+
+/// Why a Torch model cannot be routed, ranked by how specific the reason
+/// is: a work the runtime does not offer says least about this model (another
+/// work may be its own), a failure of the runtime itself says most.
+fn torch_unready_reason(error: &TorchLiveCheckError) -> (u8, &'static str) {
+    match error {
+        TorchLiveCheckError::Handshake(TorchHandshakeFailure::Incompatible(
+            TorchCompatibilityError::MissingCapability { .. },
+        )) => (
+            1,
+            "the Torch runtime does not offer the work this model does; update the Torch runtime",
+        ),
+        TorchLiveCheckError::ModelNotReady => (
+            2,
+            "the Torch runtime has no ready slot for this model; serve the model again",
+        ),
+        TorchLiveCheckError::ModelLoading => (
+            3,
+            "the Torch runtime is still loading this model; retry when it is ready",
+        ),
+        TorchLiveCheckError::Unanswered => (
+            4,
+            "the Torch runtime did not answer its status check in time; it may be busy, so retry shortly",
+        ),
+        TorchLiveCheckError::Handshake(TorchHandshakeFailure::Unavailable(_)) => (
+            4,
+            "the Torch runtime could not be reached; retry shortly, or serve the model again if it stopped",
+        ),
+        TorchLiveCheckError::Handshake(TorchHandshakeFailure::Malformed(_))
+        | TorchLiveCheckError::Slots => (
+            4,
+            "the Torch runtime's status answer could not be read; restart its runtime profile",
+        ),
+        TorchLiveCheckError::Handshake(TorchHandshakeFailure::Incompatible(_)) => (
+            4,
+            "the Torch runtime is not compatible with this Pumas release; update the Torch runtime",
+        ),
+        TorchLiveCheckError::ProcessIdentity => (
+            5,
+            "the Torch runtime process changed or stopped; retry shortly",
+        ),
+    }
 }
 
 /// OpenAI-compatible served-model listing backed by Pumas serving status.
@@ -474,18 +525,33 @@ fn openai_models_snapshot_response_with(
         "data": data
     });
     if !unroutable.is_empty() {
-        let unavailable = openai_model_entries(
-            unroutable,
-            |unroutable| &unroutable.model,
-            |unroutable, profile| {
+        // One entry per ID and profile: each serving has its own reason (one
+        // may need a restart, another only a retry).
+        unroutable.sort_by(|left, right| {
+            openai_model_id(&left.model)
+                .cmp(openai_model_id(&right.model))
+                .then_with(|| {
+                    left.model
+                        .profile_id
+                        .as_str()
+                        .cmp(right.model.profile_id.as_str())
+                })
+        });
+        unroutable.dedup_by(|right, left| {
+            openai_model_id(&left.model) == openai_model_id(&right.model)
+                && left.model.profile_id == right.model.profile_id
+        });
+        let unavailable = unroutable
+            .iter()
+            .map(|unroutable| {
                 json!({
                     "id": openai_model_id(&unroutable.model),
-                    "profiles": [profile],
+                    "profiles": [unroutable.model.profile_id.as_str()],
                     "code": ModelServeErrorCode::EndpointUnavailable,
                     "reason": unroutable.reason,
                 })
-            },
-        );
+            })
+            .collect();
         list["unavailable"] = Value::Array(unavailable);
     }
     Json(list).into_response()
@@ -1058,7 +1124,7 @@ async fn handle_image_generation(
         Err(TorchLiveCheckError::Handshake(TorchHandshakeFailure::Incompatible(_))) => {
             return super::openai_gateway_images::provider_error(&TorchImageError::BackendFailure);
         }
-        Err(TorchLiveCheckError::ModelNotReady) => {
+        Err(TorchLiveCheckError::ModelNotReady | TorchLiveCheckError::ModelLoading) => {
             return super::openai_gateway_images::provider_error(
                 &TorchImageError::ModelUnavailable,
             );

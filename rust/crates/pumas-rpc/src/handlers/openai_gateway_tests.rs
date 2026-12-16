@@ -1097,14 +1097,103 @@ async fn models_list_reports_a_torch_model_whose_runtime_is_not_ready_with_the_r
             "id": "image",
             "profiles": ["torch-profile"],
             "code": "endpoint_unavailable",
-            "reason": "the Torch runtime for this model is not ready; serve the model again",
+            "reason": "the Torch runtime could not be reached; retry shortly, or serve the model again if it stopped",
         }])
+    );
+}
+
+#[tokio::test]
+async fn models_list_says_a_torch_model_is_still_loading() {
+    let (_temp, state) = gateway_test_state().await;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let request = read_test_backend_request(&mut socket).await;
+            let body = if request.starts_with("GET /health") {
+                TORCH_PROTOCOL_3_HANDSHAKE
+            } else {
+                TORCH_LOADING_IMAGE_SLOTS
+            };
+            write_test_backend_response(&mut socket, StatusCode::OK, body).await;
+        }
+    });
+    record_torch_image_model(&state, &endpoint).await;
+    record_llama_served_model(&state, "http://127.0.0.1:9").await;
+    let (status, _, body) =
+        json_response(handle_openai_models(State(state)).await.into_response()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"][0]["id"], "llama");
+    assert_eq!(
+        body["unavailable"][0]["reason"],
+        "the Torch runtime is still loading this model; retry when it is ready",
+        "{body}"
+    );
+}
+
+#[test]
+fn torch_unready_reasons_prefer_the_most_specific_failure() {
+    use pumas_app_manager::{TorchCompatibilityError, TorchHandshakeFailure};
+    let missing = torch_unready_reason(&TorchLiveCheckError::Handshake(
+        TorchHandshakeFailure::Incompatible(TorchCompatibilityError::MissingCapability {
+            capability: "image_generation",
+        }),
+    ));
+    let loading = torch_unready_reason(&TorchLiveCheckError::ModelLoading);
+    let unready = torch_unready_reason(&TorchLiveCheckError::ModelNotReady);
+    let moved = torch_unready_reason(&TorchLiveCheckError::ProcessIdentity);
+    // A work the runtime does not offer says least: another work may be the
+    // model's own.
+    assert!(missing < unready && unready < loading && loading < moved);
+    assert!(loading.1.contains("still loading"));
+    assert!(torch_unready_reason(&TorchLiveCheckError::Slots)
+        .1
+        .contains("could not be read"));
+}
+
+#[tokio::test]
+async fn models_list_reports_each_unavailable_serving_of_an_alias_with_its_own_reason() {
+    use pumas_library::models::{RouterCatalogState, RouterObservationState};
+    let mut value = snapshot(vec![
+        loaded_status("a", "router-a", Some("shared")),
+        loaded_status("b", "router-b", Some("shared")),
+        loaded_status("healthy", "other", None),
+    ]);
+    value.router_profiles.push(router_sync(
+        "router-a",
+        RouterObservationState::Current,
+        RouterCatalogState::Uncertain,
+    ));
+    value.router_profiles.push(router_sync(
+        "router-b",
+        RouterObservationState::Connecting,
+        RouterCatalogState::Current,
+    ));
+    let (status, _, body) = json_response(openai_models_snapshot_response(value)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body["unavailable"],
+        json!([
+            {
+                "id": "shared",
+                "profiles": ["router-a"],
+                "code": "endpoint_unavailable",
+                "reason": "the llama.cpp router's model state is uncertain; stop and restart its runtime profile",
+            },
+            {
+                "id": "shared",
+                "profiles": ["router-b"],
+                "code": "endpoint_unavailable",
+                "reason": "the llama.cpp router's model observation is connecting; retry shortly",
+            }
+        ])
     );
 }
 
 const TORCH_PROTOCOL_3_HANDSHAKE: &str =
     r#"{"status":"ok","protocol":3,"capabilities":["image_generation"]}"#;
 const TORCH_READY_IMAGE_SLOTS: &str = r#"{"slots":[{"slot_id":"image","model_name":"image","model_path":"/fixture","device":"cpu","state":"ready","model_type":"diffusers-image"}]}"#;
+const TORCH_LOADING_IMAGE_SLOTS: &str = r#"{"slots":[{"slot_id":"image","model_name":"image","model_path":"/fixture","device":"cpu","state":"loading","model_type":"diffusers-image"}]}"#;
 
 /// A Torch sidecar stub: answers `/health` with the given handshake body and
 /// holds `/api/images/generate` open until the gateway disconnects, counting

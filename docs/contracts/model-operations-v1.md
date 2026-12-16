@@ -125,7 +125,8 @@ that cannot be routed now (its llama.cpp router's model observation is
 reconnecting or uncertain, or its Torch runtime is not ready) is left out of
 `data` and listed in the additive `unavailable` array as
 `{"id", "profiles", "code", "reason"}`, so one lost runtime never hides the
-others. `unavailable` is absent when every loaded model is routable. Only
+others. `unavailable` has one entry per ID and profile, each with its own
+reason, so an ID served by several profiles may appear more than once. `unavailable` is absent when every loaded model is routable. Only
 when nothing can be routed while a router observation reconnects does the
 list answer `503` `endpoint_unavailable` with `Retry-After`.
 

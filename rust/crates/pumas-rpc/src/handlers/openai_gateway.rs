@@ -349,7 +349,14 @@ async fn observe_torch_work_or_reason(
     for work in torch_works_for(model_type) {
         match check_live_torch_runtime(state, model, endpoint, *work).await {
             Ok(client) => return Ok((*work, client)),
-            Err(error) => reason = reason.max(torch_unready_reason(&error)),
+            Err(error) => {
+                // Ranks only: among equally specific reasons the first work's
+                // stands, whatever the wording.
+                let candidate = torch_unready_reason(&error);
+                if candidate.0 > reason.0 {
+                    reason = candidate;
+                }
+            }
         }
     }
     Err(reason.1)

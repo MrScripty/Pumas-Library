@@ -888,6 +888,53 @@ async fn unknown_task_fails_closed_and_exact_profile_resolves_ambiguity() {
     assert_eq!(caps["profile"], "llama-second");
 }
 #[tokio::test]
+async fn a_model_its_router_cannot_route_is_refused_with_the_router_reason() {
+    use pumas_library::models::{
+        RouterCatalogState, RouterObservationState, RouterProfileSyncStatus,
+    };
+    let (_root, state) = fixture("http://127.0.0.1:12345", Some("text->text")).await;
+    state
+        .api
+        .record_router_profile_sync_for_test(RouterProfileSyncStatus {
+            profile_id: RuntimeProfileId::parse("llama-cpu").unwrap(),
+            generation: 1,
+            observation_state: RouterObservationState::Current,
+            catalog_state: RouterCatalogState::Uncertain,
+            pending_model_ids: vec![],
+            last_error: Some("synthetic uncertain catalog".into()),
+        })
+        .unwrap();
+    let reason =
+        "the llama.cpp router's model state is uncertain; stop and restart its runtime profile";
+    let response = handle_capabilities(
+        State(state.clone()),
+        Ok(Query(CapabilityQuery {
+            model: "llama".into(),
+            profile: None,
+        })),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let error = json_body(response).await;
+    assert_eq!(error["error"]["code"], "capability_unavailable");
+    assert_eq!(
+        error["error"]["message"],
+        format!("model \"llama\" cannot be routed now: {reason}")
+    );
+    let response = operation(state, request_value()).await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let error = json_body(response).await;
+    assert_eq!(error["error"]["code"], "capability_unavailable");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .ends_with(reason),
+        "{error}"
+    );
+}
+
+#[tokio::test]
 async fn finite_http_operation_correlates_projects_and_never_sends_request_id_or_replays() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());

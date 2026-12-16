@@ -86,6 +86,13 @@ fn read_library_id(root: &Dir) -> io::Result<Option<uuid::Uuid>> {
     Ok(Some(id))
 }
 
+/// The id a library at `root` records, when it has a valid one. Nothing is
+/// written: a library that has none yet stays without.
+pub(crate) fn library_id_at(root: &std::path::Path) -> Option<uuid::Uuid> {
+    let root = open_directory(root).ok()?;
+    read_library_id(&root).ok().flatten()
+}
+
 fn invalid_library_id() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,

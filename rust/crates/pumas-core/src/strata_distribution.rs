@@ -189,9 +189,30 @@ impl Feed {
     }
 }
 
-/// A version (`0.1.73`, `0.1.75.1`, `580.65-beta`) compared part by part,
-/// read as Strata reads one: split at `.`, `-` and `+`, and a part that is
-/// not a number counts as 0.
+/// An engine package's version as Strata's feed reads it: three or four
+/// numbers (`0.1.73`, `0.1.75.1`), padded to four. Strata refuses a feed
+/// with any other package version.
+fn package_version_key(value: &str) -> Option<[u64; 4]> {
+    let parts = value
+        .split('.')
+        .map(|part| {
+            (!part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+                .then(|| part.parse::<u64>().ok())
+                .flatten()
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if !(3..=4).contains(&parts.len()) {
+        return None;
+    }
+    let mut key = [0; 4];
+    key[..parts.len()].copy_from_slice(&parts);
+    Some(key)
+}
+
+/// A requirement's version (`580.65`, `0.1.80`, `580.65-beta`) compared
+/// part by part, read as Strata reads a package's driver and Control
+/// requirements: split at `.`, `-` and `+`, and a part that is not a
+/// number counts as 0.
 fn version_key(value: &str) -> Option<Vec<u64>> {
     let value = value.trim();
     if value.is_empty() {
@@ -511,7 +532,7 @@ pub fn select(feed: &Feed, host: &HostFacts) -> Result<Selection, String> {
             .into_iter()
             .filter(|package| {
                 let mut why = fit_reasons(package, host, &feed.control.version);
-                if version_key(&package.version).is_none() {
+                if package_version_key(&package.version).is_none() {
                     why.push(format!(
                         "{} has version {}, which Pumas cannot compare with other versions",
                         package.label(),
@@ -535,7 +556,7 @@ pub fn select(feed: &Feed, host: &HostFacts) -> Result<Selection, String> {
         let best = if host.nvidia_driver.is_some() {
             fitting.into_iter().max_by_key(|package| {
                 (
-                    version_key(&package.version),
+                    package_version_key(&package.version),
                     every_card(package),
                     driver(package),
                 )
@@ -543,7 +564,7 @@ pub fn select(feed: &Feed, host: &HostFacts) -> Result<Selection, String> {
         } else {
             fitting.into_iter().max_by_key(|package| {
                 (
-                    version_key(&package.version),
+                    package_version_key(&package.version),
                     every_card(package),
                     std::cmp::Reverse(driver(package)),
                 )

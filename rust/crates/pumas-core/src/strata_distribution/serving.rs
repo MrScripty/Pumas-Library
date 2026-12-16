@@ -741,8 +741,14 @@ fn package_library_mounted(package: &Path, library_root: &Path) -> bool {
 }
 
 /// Whether the prepared folder at `path` belongs to a model that is still
-/// there (or whose library is not there to say it is gone).
-fn model_data_current(home: &StrataHome, library_root: &Path, path: &Path) -> bool {
+/// there (or whose library is not there to say it is gone). `library_id` is
+/// the id of the library at `library_root`, when it has one.
+fn model_data_current(
+    home: &StrataHome,
+    library_root: &Path,
+    library_id: Option<&str>,
+    path: &Path,
+) -> bool {
     let Some(record) = std::fs::read(path.join(MODEL_SOURCE_FILE))
         .ok()
         .and_then(|record| serde_json::from_slice::<ModelSourceRecord>(&record).ok())
@@ -755,18 +761,22 @@ fn model_data_current(home: &StrataHome, library_root: &Path, path: &Path) -> bo
     if record.package.is_dir() {
         return true;
     }
-    // A model this library now holds at another place (its library was
+    // A model this library now holds at another place (this library was
     // moved, and the old place is gone) is served from a folder of its own.
-    let moved = record.model_id.as_deref().is_some_and(|model_id| {
-        let now = library_root.join(model_id);
-        now != record.package && now.is_dir()
-    });
+    // Only the same library says so: another library holding a model of
+    // the same id may be on a drive that is away.
+    let moved = library_id.is_some_and(|id| record.library_id.as_deref() == Some(id))
+        && record.model_id.as_deref().is_some_and(|model_id| {
+            let now = library_root.join(model_id);
+            now != record.package && now.is_dir()
+        });
     !moved && !package_library_mounted(&record.package, library_root)
 }
 
 /// Remove the prepared folders of models whose package is gone from the
 /// library at `library_root` (or from another library that is mounted, or
-/// that this library now holds at another place), and folders without a
+/// that this same library, by its id, now holds at another place), and
+/// folders without a
 /// record. Nothing is removed while that library is not there (an
 /// unmounted drive), and a folder of a model in another library is kept.
 /// A folder a launch is preparing is left alone: only a folder to remove is
@@ -784,11 +794,13 @@ pub fn prune_model_data(home: &StrataHome, library_root: &Path) -> std::io::Resu
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
+    let library_id = crate::model_library::library_id_at(library_root).map(|id| id.to_string());
+    let library_id = library_id.as_deref();
     let mut removed = Vec::new();
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
-        if model_data_current(home, library_root, &path) {
+        if model_data_current(home, library_root, library_id, &path) {
             continue;
         }
         let lock = prepare_lock(&path);
@@ -796,7 +808,7 @@ pub fn prune_model_data(home: &StrataHome, library_root: &Path) -> std::io::Resu
             continue;
         };
         // A launch may have prepared it since it was read.
-        if model_data_current(home, library_root, &path) {
+        if model_data_current(home, library_root, library_id, &path) {
             continue;
         }
         let removal = if entry.file_type()?.is_dir() {
@@ -824,9 +836,12 @@ pub fn prune_model_data(home: &StrataHome, library_root: &Path) -> std::io::Resu
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ModelSourceRecord {
     pub package: PathBuf,
-    /// The model's id in its library, to tell a model that was moved.
+    /// The model's id in its library, and that library's id, to tell a
+    /// model whose library was moved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -849,11 +864,19 @@ pub(super) struct PreparedRecord {
     pub args: Vec<String>,
 }
 
+/// A library model, by its id and its library's id (when the library has
+/// one).
+#[derive(Debug, Clone)]
+pub(super) struct LibraryModel {
+    pub model_id: String,
+    pub library_id: Option<String>,
+}
+
 /// Record in a model's prepared folder what it serves and holds.
 pub(super) fn record_model_source(
     data_dir: &Path,
     package: &Path,
-    model_id: Option<&str>,
+    model: Option<&LibraryModel>,
     device: Option<&str>,
     source: Option<&str>,
     prepared: Option<PreparedRecord>,
@@ -863,7 +886,8 @@ pub(super) fn record_model_source(
     let record = data_dir.join(MODEL_SOURCE_FILE);
     let value = ModelSourceRecord {
         package: package.to_path_buf(),
-        model_id: model_id.map(str::to_owned),
+        model_id: model.map(|model| model.model_id.clone()),
+        library_id: model.and_then(|model| model.library_id.clone()),
         device: device.map(str::to_owned),
         source: source.map(str::to_owned),
         prepared,
@@ -1398,6 +1422,17 @@ pub async fn prepare_model(
     let device = plan.device;
     let cards = gpu_args(device).map_err(invalid)?;
     let package = library_root.join(&model_id);
+    let model = LibraryModel {
+        library_id: {
+            let root = library_root.clone();
+            tokio::task::spawn_blocking(move || crate::model_library::library_id_at(&root))
+                .await
+                .ok()
+                .flatten()
+                .map(|id| id.to_string())
+        },
+        model_id: model_id.clone(),
+    };
     let target = scan_target(&declared, primary_file.as_deref(), &package);
     let folder = scan_folder(&target);
     let data_dir = home.model_data_dir(&package, device);
@@ -1549,7 +1584,7 @@ pub async fn prepare_model(
     // the scan has given a build, so a refusal leaves its preparation
     // reusable.
     if first_preparation {
-        record_model_source(&data_dir, &package, Some(&model_id), device, None, None)?;
+        record_model_source(&data_dir, &package, Some(&model), device, None, None)?;
     }
     let model_home = StrataHome::for_model(&data_dir);
     let hold = (guard.clone(), record);
@@ -1616,7 +1651,7 @@ pub async fn prepare_model(
     record_model_source(
         &data_dir,
         &package,
-        Some(&model_id),
+        Some(&model),
         device,
         Some(&source_digest),
         None,
@@ -1681,7 +1716,7 @@ pub async fn prepare_model(
     record_model_source(
         &data_dir,
         &package,
-        Some(&model_id),
+        Some(&model),
         device,
         Some(&source_digest),
         Some(PreparedRecord {

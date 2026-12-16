@@ -298,8 +298,10 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   unmounted drive), nothing is removed. A folder of a model in another
   library (one the library was moved from) is removed once that library's
   database is at its place and the model is gone from it, or once its old
-  place is gone and this library holds the same model id (the folder
-  records the model's id), and kept while that library is not there. Only
+  place is gone and this same library (by the id in its
+  `.pumas-library-id.json`) holds the same model id at another place (the
+  folder records both ids), and kept while that library is not there. A
+  model of the same id in another library is never taken for a move. Only
   a folder to remove is locked, and checked again under its lock, so
   pruning never refuses a serve of a model that is there. Two profiles serving one model on one GPU share its
   folder: when the model's files, the version or the context asked for

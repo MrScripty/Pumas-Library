@@ -93,9 +93,9 @@ pub use download_recovery::{
     DownloadRecoveryUnavailable,
 };
 pub(crate) use download_recovery::{
-    canonical_managed_model_dir, verify_download_recovery_ticket, DownloadDestinationRoot,
-    DownloadRecoveryDestination, DownloadRecoveryVerification, RecoveryDownloadAdmission,
-    RootExecutionGrant, VerifiedDownloadRecovery,
+    canonical_managed_model_dir, library_id_at, verify_download_recovery_ticket,
+    DownloadDestinationRoot, DownloadRecoveryDestination, DownloadRecoveryVerification,
+    RecoveryDownloadAdmission, RootExecutionGrant, VerifiedDownloadRecovery,
 };
 pub use download_store::DownloadPersistence;
 pub(crate) use external_assets::get_diffusers_bundle_lookup_hints;

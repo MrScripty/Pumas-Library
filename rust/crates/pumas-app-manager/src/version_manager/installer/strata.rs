@@ -257,7 +257,7 @@ fn install_in(
         (context.progress)(
             index as f32 * 100.0 / total as f32,
             &format!(
-                "Installing Strata's {} engine {} ({} of {})",
+                "Installing the {} {} ({} of {})",
                 package.component(),
                 package.version,
                 index + 1,
@@ -297,6 +297,7 @@ fn install_in(
         )?;
         std::fs::remove_file(&copy).map_err(|error| PumasError::io_with_path(error, &copy))?;
     }
+    (context.progress)(100.0, "Installed Strata's engines");
     let record_path = stage.join(strata::RECORD);
     std::fs::write(
         &record_path,

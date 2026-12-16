@@ -68,9 +68,10 @@ projector re-runs setup, and changed model files or a missing or damaged
 prepared file are prepared from scratch. A model whose files are not there
 (a library drive that is not mounted) is refused and its prepared files
 are kept. When a
-model is removed from the library, or the library is moved and its old
-place is gone, its prepared files are removed at the next Strata serve
-(not while the library's drive is unmounted). While a
+model is removed from the library, or the library is moved, its old place
+is gone and it holds the model again at the new place (the same library,
+by its id), its prepared files are removed at the next Strata serve (not
+while the library's drive is unmounted). While a
 model is being prepared, its Strata version cannot be removed. Setup keeps
 finish marks of the model files it checked in the version's `marks/`
 folder. The model's prepared folder also holds Strata's install folder,

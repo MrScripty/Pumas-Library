@@ -144,7 +144,7 @@ fn an_older_driver_takes_the_build_it_can_run_or_says_why_not() {
 fn a_package_whose_version_cannot_be_compared_is_skipped_with_the_reason() {
     let mut feed = feed();
     for package in &mut feed.shape_engines.packages {
-        package.version = " ".into();
+        package.version = "0.1.80-rc1".into();
     }
     let selection = select(&feed, &rtx_5090()).unwrap();
     let q4 = selection
@@ -154,7 +154,7 @@ fn a_package_whose_version_cannot_be_compared_is_skipped_with_the_reason() {
         .expect("q4_lite skipped");
     assert!(
         q4.1.iter()
-            .any(|reason| reason.contains("which Pumas cannot compare")),
+            .any(|reason| reason.contains("0.1.80-rc1, which Pumas cannot compare")),
         "{q4:?}"
     );
 }
@@ -169,6 +169,13 @@ fn versions_are_compared_as_strata_compares_them() {
     assert_eq!(version_at_least("0.1.80-rc1", "0.1.80.1"), Some(false));
     assert_eq!(version_at_least("1.2+local", "1.2"), Some(true));
     assert_eq!(version_at_least("", "1.0"), None);
+    // A package's own version is strict, as in Strata's feed.
+    use super::package_version_key;
+    assert_eq!(package_version_key("0.1.75"), Some([0, 1, 75, 0]));
+    assert_eq!(package_version_key("0.1.75.1"), Some([0, 1, 75, 1]));
+    for refused in ["0.1.80-rc1", "0.1", "1.2.3.4.5", "0.1.x", ""] {
+        assert_eq!(package_version_key(refused), None, "{refused}");
+    }
 }
 
 #[test]
@@ -558,12 +565,28 @@ fn prepared_folders_of_models_that_are_gone_are_removed() {
     let kept_package = root.path().join("lib/llm/kept");
     std::fs::create_dir_all(&kept_package).unwrap();
     let kept = home.model_data_dir(&kept_package, None);
-    record_model_source(&kept, &kept_package, Some("llm/kept"), None, None, None).unwrap();
+    record_model_source(
+        &kept,
+        &kept_package,
+        Some(&model("llm/kept")),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
     let kept_on_gpu1 = home.model_data_dir(&kept_package, Some("1"));
     record_model_source(&kept_on_gpu1, &kept_package, None, Some("1"), None, None).unwrap();
     let gone_package = root.path().join("lib/llm/gone");
     let gone = home.model_data_dir(&gone_package, None);
-    record_model_source(&gone, &gone_package, Some("llm/gone"), None, None, None).unwrap();
+    record_model_source(
+        &gone,
+        &gone_package,
+        Some(&model("llm/gone")),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
     let unrecorded = home.root().join("models/unrecorded");
     std::fs::create_dir_all(&unrecorded).unwrap();
     let busy_package = root.path().join("lib/llm/busy");
@@ -577,7 +600,7 @@ fn prepared_folders_of_models_that_are_gone_are_removed() {
     record_model_source(
         &elsewhere,
         &elsewhere_package,
-        Some("llm/m"),
+        Some(&model("llm/m")),
         None,
         None,
         None,
@@ -608,6 +631,16 @@ fn prepared_folders_of_models_that_are_gone_are_removed() {
     );
 }
 
+/// A library model of the library whose id is `LIBRARY_ID`.
+fn model(model_id: &str) -> LibraryModel {
+    LibraryModel {
+        model_id: model_id.into(),
+        library_id: Some(LIBRARY_ID.into()),
+    }
+}
+
+const LIBRARY_ID: &str = "6f1c2a4e-8d3b-4f7a-9c2e-1b5d7e9f0a13";
+
 #[test]
 fn prepared_folders_of_a_moved_library_are_removed_once_it_holds_the_model() {
     let root = tempfile::tempdir().unwrap();
@@ -618,22 +651,45 @@ fn prepared_folders_of_a_moved_library_are_removed_once_it_holds_the_model() {
     // The old place is gone, so no library there says the model is gone.
     let old_package = root.path().join("old-lib/llm/m");
     let old = home.model_data_dir(&old_package, None);
-    record_model_source(&old, &old_package, Some("llm/m"), None, None, None).unwrap();
+    record_model_source(&old, &old_package, Some(&model("llm/m")), None, None, None).unwrap();
     let other_package = root.path().join("old-lib/llm/other");
     let other = home.model_data_dir(&other_package, None);
-    record_model_source(&other, &other_package, Some("llm/other"), None, None, None).unwrap();
+    record_model_source(
+        &other,
+        &other_package,
+        Some(&model("llm/other")),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    // A model of the same id in another library, whose drive is away.
+    let away_package = root.path().join("away-lib/llm/m");
+    let away = home.model_data_dir(&away_package, None);
+    let away_model = LibraryModel {
+        model_id: "llm/m".into(),
+        library_id: Some("0b7e5d3c-2a1f-4e6d-8c9b-7a5f3e1d2c40".into()),
+    };
+    record_model_source(&away, &away_package, Some(&away_model), None, None, None).unwrap();
+    std::fs::create_dir_all(library.join("llm/m")).unwrap();
+    // A library without an id cannot tell it was moved: nothing goes.
     assert_eq!(
         prune_model_data(&home, &library).unwrap(),
         Vec::<PathBuf>::new()
     );
 
-    std::fs::create_dir_all(library.join("llm/m")).unwrap();
+    std::fs::write(
+        library.join(".pumas-library-id.json"),
+        format!(r#"{{"schema_version":1,"library_id":"{LIBRARY_ID}"}}"#),
+    )
+    .unwrap();
     assert_eq!(
         prune_model_data(&home, &library).unwrap(),
         vec![old.clone()]
     );
-    // A model this library does not hold may be on a drive that is away.
-    assert!(other.is_dir());
+    // A model this library does not hold, or a model of another library,
+    // may be on a drive that is away.
+    assert!(other.is_dir() && away.is_dir());
 }
 
 #[test]
@@ -645,7 +701,7 @@ fn pruning_leaves_the_lock_of_a_model_that_is_there_alone() {
     std::fs::create_dir_all(&package).unwrap();
     std::fs::write(library.join("models.db"), b"").unwrap();
     let data_dir = home.model_data_dir(&package, None);
-    record_model_source(&data_dir, &package, Some("llm/m"), None, None, None).unwrap();
+    record_model_source(&data_dir, &package, Some(&model("llm/m")), None, None, None).unwrap();
     let lock = prepare_lock(&data_dir);
     let pruning = std::thread::scope(|scope| {
         let pruning = scope.spawn(|| prune_model_data(&home, &library).unwrap());

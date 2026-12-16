@@ -1,10 +1,13 @@
 import type {
   RuntimeProfileConfig,
   RuntimeProfileStatus,
+  RuntimeProviderInfo,
 } from '../../../types/api-runtime-profiles';
-import { modeLabel, providerLabel, runtimeStatusLabel } from './RuntimeProfileSettingsShared';
+import { modeLabel, runtimeStatusLabel } from './RuntimeProfileSettingsShared';
 
 type RuntimeProfileListProps = {
+  /** The provider whose profiles these are, as the backend describes it. */
+  providerInfo: RuntimeProviderInfo;
   profiles: RuntimeProfileConfig[];
   statuses: RuntimeProfileStatus[];
   selectedProfileId: string | null;
@@ -13,6 +16,7 @@ type RuntimeProfileListProps = {
 };
 
 export function RuntimeProfileList({
+  providerInfo,
   profiles,
   statuses,
   selectedProfileId,
@@ -44,7 +48,7 @@ export function RuntimeProfileList({
               </span>
             </div>
             <div className="mt-1 text-[hsl(var(--launcher-text-muted))] truncate">
-              {providerLabel(profile.provider)} / {modeLabel(profile.provider_mode)}
+              {providerInfo.display_name} / {modeLabel(providerInfo, profile.provider_mode)}
             </div>
           </button>
         );

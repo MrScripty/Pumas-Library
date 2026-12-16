@@ -137,15 +137,22 @@ test('Torch runtime options require verified records and an offered default adap
 test('runtime provider discovery sends no parameters and rejects malformed descriptors', async () => {
   const harness = loadCompiledPreload();
   const onnx = {
-    provider: 'onnx_runtime', app_id: 'onnx-runtime', version_managed: true,
+    provider: 'onnx_runtime', display_name: 'ONNX Runtime', description: 'ONNX embeddings',
+    engine_image: 'onnx-runtime-icon.svg',
+    provider_mode_labels: [{ provider_mode: 'onnx_serve', label: 'Serve' }],
+    app_id: 'onnx-runtime', version_managed: true,
     provider_modes: ['onnx_serve'], device_modes: ['auto', 'cpu', 'gpu'],
     supports_managed_profiles: true, supports_external_profiles: false,
     artifact_formats: ['onnx'], serving_tasks: ['embedding', 'reranking'], launch_on_serve_modes: [],
     request_controls: [{ provider_mode: 'onnx_serve', controls: [] }],
     preset_parallel_requests: [],
   };
+  // No engine image: the desktop draws a monogram.
+  const { engine_image: _image, ...imageless } = onnx;
   const llama = {
-    ...onnx, provider: 'llama_cpp', app_id: 'llama-cpp', provider_modes: ['llama_cpp_router'],
+    ...imageless, provider: 'llama_cpp', display_name: 'llama.cpp', app_id: 'llama-cpp',
+    provider_mode_labels: [{ provider_mode: 'llama_cpp_router', label: 'Router' }],
+    provider_modes: ['llama_cpp_router'],
     artifact_formats: ['gguf'], request_controls: [{ provider_mode: 'llama_cpp_router', controls: ['context_size'] }],
     preset_parallel_requests: [{
       provider_mode: 'llama_cpp_router', scope: 'preset', default_slots: 4, maximum: null,
@@ -158,6 +165,10 @@ test('runtime provider discovery sends no parameters and rejects malformed descr
   assert.equal(harness.invocations.at(-1)?.[1], 'get_runtime_providers');
   for (const invalid of [
     { ...valid, providers: [{ ...onnx, app_id: undefined }] },
+    { ...valid, providers: [{ ...onnx, display_name: undefined }] },
+    { ...valid, providers: [{ ...onnx, engine_image: 7 }] },
+    { ...valid, providers: [{ ...onnx, provider_mode_labels: [{ provider_mode: 'onnx_serve' }] }] },
+    { ...valid, providers: [{ ...onnx, provider_mode_labels: [{ provider_mode: 'warp', label: 'Warp' }] }] },
     { ...valid, providers: [{ ...onnx, device_modes: ['quantum'] }] },
     { ...valid, providers: [{ ...onnx, artifact_formats: ['pickle'] }] },
     { ...valid, providers: [{ ...onnx, request_controls: [{ provider_mode: 'onnx_serve', controls: ['warp'] }] }] },

@@ -7,11 +7,16 @@ import type {
 
 /**
  * Test double of the backend's `get_runtime_providers` answer for the built-in
- * registry. Production code never reads this; it asks the backend.
+ * registry, with the names, mode labels and engine images its manifests
+ * declare. Production code never reads this; it asks the backend.
  */
 export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
   {
     provider: 'ollama',
+    display_name: 'Ollama',
+    description: 'Local LLM runtime and model server',
+    engine_image: 'ollama-icon.svg',
+    provider_mode_labels: [{ provider_mode: 'ollama_serve', label: 'Serve' }],
     app_id: 'ollama',
     version_managed: true,
     provider_modes: ['ollama_serve'],
@@ -34,6 +39,13 @@ export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
   },
   {
     provider: 'llama_cpp',
+    display_name: 'llama.cpp',
+    description: 'Native GGUF runtime and OpenAI-compatible model server',
+    engine_image: 'llama-cpp-icon.svg',
+    provider_mode_labels: [
+      { provider_mode: 'llama_cpp_router', label: 'Router' },
+      { provider_mode: 'llama_cpp_dedicated', label: 'Dedicated' },
+    ],
     app_id: 'llama-cpp',
     version_managed: true,
     provider_modes: ['llama_cpp_router', 'llama_cpp_dedicated'],
@@ -77,6 +89,10 @@ export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
   },
   {
     provider: 'onnx_runtime',
+    display_name: 'ONNX Runtime',
+    description: 'Downloaded ONNX Runtime, hosted per profile, for ONNX embeddings',
+    engine_image: 'onnx-runtime-icon.svg',
+    provider_mode_labels: [{ provider_mode: 'onnx_serve', label: 'Serve' }],
     app_id: 'onnx-runtime',
     version_managed: true,
     provider_modes: ['onnx_serve'],
@@ -91,6 +107,10 @@ export const TEST_RUNTIME_PROVIDERS: RuntimeProviderInfo[] = [
   },
   {
     provider: 'torch',
+    display_name: 'Torch',
+    description: 'PyTorch runtime for Transformers and Diffusers models, served through the Pumas gateway',
+    engine_image: 'torch-icon.svg',
+    provider_mode_labels: [{ provider_mode: 'torch_serve', label: 'Serve' }],
     app_id: 'torch',
     version_managed: true,
     provider_modes: ['torch_serve'],

@@ -51,7 +51,6 @@ function RailHarness() {
   const runtimeProfiles = useRuntimeProfiles();
   const engines = projectEngines({
     providers: TEST_RUNTIME_PROVIDERS.filter((provider) => provider.provider === 'llama_cpp'),
-    plugins: new Map([['llama-cpp', { displayName: 'llama.cpp', description: null }]]),
     profiles: runtimeProfiles.profiles,
     statuses: runtimeProfiles.statuses,
     servedModels: [],

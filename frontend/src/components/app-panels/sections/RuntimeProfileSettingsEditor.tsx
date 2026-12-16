@@ -75,8 +75,4 @@ export function RuntimeProfileEditor({
 }
 
 export type { RuntimeProfileDraft } from './RuntimeProfileSettingsShared';
-export {
-  modeLabel,
-  providerLabel,
-} from './RuntimeProfileSettingsShared';
 export { RuntimeProfileList } from './RuntimeProfileSettingsList';

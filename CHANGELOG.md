@@ -350,6 +350,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     instead of `localhost:{defaultPort}`. With neither, health reports not
     healthy and the call is refused, each with a `reason`.
     `check_plugin_health` also returns the `profileId` it probed.
+  - When a compiled-in manifest is refused, `get_plugin`,
+    `check_plugin_health` and `call_plugin_endpoint` report the plugin as
+    unavailable with the manifest's reason, not just as not found.
 - Basalt's install steps that run a child process (its server Python setup)
   no longer have fixed 60 s / 600 s deadlines: their length depends on the
   host and the network, and cancel and shutdown still stop them.

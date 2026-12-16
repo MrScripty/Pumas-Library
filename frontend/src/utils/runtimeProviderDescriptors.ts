@@ -6,32 +6,11 @@ import type {
 } from '../types/api-runtime-profiles';
 
 /**
- * Presentation labels for runtime providers and their modes. What a provider
- * can run, how it places models and which request fields it accepts come
- * from the backend registry (`get_runtime_providers`); nothing here decides
- * capability. Unknown ids keep their raw name.
+ * Presentation of runtime providers. Names, mode labels and capability all
+ * come from the backend registry (`get_runtime_providers`, ADR 0014 section
+ * 10); nothing here names a provider. An id the backend does not describe
+ * keeps its raw name.
  */
-const providerLabels: Partial<Record<RuntimeProviderId, string>> = {
-  ollama: 'Ollama',
-  llama_cpp: 'llama.cpp',
-  torch: 'Torch',
-  onnx_runtime: 'ONNX Runtime',
-  trellis_cpp: 'trellis.cpp',
-  strata: 'Strata',
-  basalt: 'Basalt',
-};
-
-const modeLabels: Partial<Record<RuntimeProviderMode, string>> = {
-  ollama_serve: 'Serve',
-  llama_cpp_router: 'Router',
-  llama_cpp_dedicated: 'Dedicated',
-  onnx_serve: 'Serve',
-  torch_serve: 'Serve',
-  trellis_serve: 'Serve',
-  strata_serve: 'Serve',
-  basalt_serve: 'Serve',
-};
-
 const deviceModeLabels: Record<RuntimeDeviceMode, string> = {
   auto: 'Auto',
   cpu: 'CPU',
@@ -40,12 +19,22 @@ const deviceModeLabels: Record<RuntimeDeviceMode, string> = {
   specific_device: 'Specific device',
 };
 
-export function providerLabel(provider: RuntimeProviderId): string {
-  return providerLabels[provider] ?? provider;
+/** The backend's name for `provider`, or its raw id when the backend does not describe it. */
+export function providerLabel(
+  providers: readonly RuntimeProviderInfo[] | null | undefined,
+  provider: RuntimeProviderId
+): string {
+  return providers?.find((entry) => entry.provider === provider)?.display_name || provider;
 }
 
-export function modeLabel(mode: RuntimeProviderMode): string {
-  return modeLabels[mode] ?? mode;
+/** The backend's label for one of `providerInfo`'s modes, or the raw mode id. */
+export function modeLabel(
+  providerInfo: RuntimeProviderInfo | null | undefined,
+  mode: RuntimeProviderMode
+): string {
+  return (
+    providerInfo?.provider_mode_labels.find((entry) => entry.provider_mode === mode)?.label || mode
+  );
 }
 
 export function deviceModeLabel(mode: RuntimeDeviceMode): string {

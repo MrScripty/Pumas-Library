@@ -28,8 +28,8 @@ use pumas_app_manager::{SizeCalculator, VersionManager};
 use pumas_library::PumasApi;
 #[cfg(feature = "inference-plugins")]
 use pumas_library::{
-    models::RuntimeEndpointUrl, OnnxEmbeddingBackendKind, OnnxSessionManager, PluginLoader,
-    ProviderRegistry,
+    models::RuntimeEndpointUrl, plugins::PluginRegistry, OnnxEmbeddingBackendKind,
+    OnnxSessionManager, ProviderRegistry,
 };
 #[cfg(feature = "inference-plugins")]
 use std::collections::HashMap;
@@ -131,9 +131,9 @@ pub struct AppState {
     /// Size calculator for release size estimates
     #[cfg(feature = "inference-plugins")]
     pub size_calculator: Arc<Mutex<SizeCalculator>>,
-    /// Plugin configuration loader
+    /// The plugins this build embeds (ADR 0014).
     #[cfg(feature = "inference-plugins")]
-    pub plugin_loader: Arc<PluginLoader>,
+    pub plugin_registry: Arc<PluginRegistry>,
     /// Shared HTTP clients for OpenAI-compatible gateway proxying.
     #[cfg(feature = "inference-plugins")]
     pub gateway_http_client: ProviderHttp,
@@ -300,7 +300,6 @@ pub async fn start_server(
     api: impl Into<Arc<PumasApi>>,
     #[cfg(feature = "inference-plugins")] version_managers: HashMap<String, VersionManager>,
     #[cfg(feature = "inference-plugins")] size_calculator: SizeCalculator,
-    #[cfg(feature = "inference-plugins")] plugin_loader: PluginLoader,
     host: LoopbackHost,
     port: u16,
     http_policy: crate::http_transport::HttpShutdownPolicy,
@@ -311,8 +310,6 @@ pub async fn start_server(
         version_managers,
         #[cfg(feature = "inference-plugins")]
         size_calculator,
-        #[cfg(feature = "inference-plugins")]
-        plugin_loader,
         ServerStartup {
             host,
             port,
@@ -338,7 +335,6 @@ pub(crate) async fn start_server_with_startup(
     api: Arc<PumasApi>,
     #[cfg(feature = "inference-plugins")] version_managers: HashMap<String, VersionManager>,
     #[cfg(feature = "inference-plugins")] size_calculator: SizeCalculator,
-    #[cfg(feature = "inference-plugins")] plugin_loader: PluginLoader,
     startup: ServerStartup,
 ) -> anyhow::Result<ServerHandle> {
     let ServerStartup {
@@ -386,7 +382,10 @@ pub(crate) async fn start_server_with_startup(
     )
     .map_err(|err| anyhow::anyhow!("failed to build ONNX session manager: {err}"))?;
     #[cfg(feature = "inference-plugins")]
-    let provider_registry = ProviderRegistry::builtin();
+    let plugin_registry = crate::plugins::registry();
+    #[cfg(feature = "inference-plugins")]
+    let provider_registry =
+        pumas_library::plugins::ProviderProjection::from_registry(&plugin_registry).providers;
     // Prepared registration is invisible; its custody receipt keeps the core
     // generation until this supervisor observes all HTTP-owned effects.
     let mut advertisement = api.prepare_http_service(
@@ -411,7 +410,7 @@ pub(crate) async fn start_server_with_startup(
         #[cfg(feature = "inference-plugins")]
         size_calculator: Arc::new(Mutex::new(size_calculator)),
         #[cfg(feature = "inference-plugins")]
-        plugin_loader: Arc::new(plugin_loader),
+        plugin_registry: Arc::new(plugin_registry),
         #[cfg(feature = "inference-plugins")]
         gateway_http_client,
         #[cfg(feature = "inference-plugins")]
@@ -1113,19 +1112,12 @@ mod tests {
         #[cfg(feature = "inference-plugins")]
         let size_calculator = SizeCalculator::new_with_cache(cache_dir).await;
 
-        #[cfg(feature = "inference-plugins")]
-        let plugins_dir = launcher_root.join("launcher-data").join("plugins");
-        #[cfg(feature = "inference-plugins")]
-        let plugin_loader = PluginLoader::new_async(plugins_dir).await.unwrap();
-
         start_server(
             api,
             #[cfg(feature = "inference-plugins")]
             version_managers,
             #[cfg(feature = "inference-plugins")]
             size_calculator,
-            #[cfg(feature = "inference-plugins")]
-            plugin_loader,
             LoopbackHost::parse("127.0.0.1").unwrap(),
             0,
             crate::http_transport::HttpShutdownPolicy::default(),
@@ -2635,14 +2627,10 @@ mod tests {
         .unwrap();
         let managers = HashMap::from([("llama-cpp".into(), manager.clone())]);
         let sizes = SizeCalculator::new_with_cache(root.path().join("launcher-data/cache")).await;
-        let plugins = PluginLoader::new_async(root.path().join("launcher-data/plugins"))
-            .await
-            .unwrap();
         let server = match start_server(
             api,
             managers,
             sizes,
-            plugins,
             LoopbackHost::parse("127.0.0.1").unwrap(),
             0,
             crate::http_transport::HttpShutdownPolicy::default(),
@@ -2875,8 +2863,6 @@ mod http_discovery_tests {
             HashMap::new(),
             #[cfg(feature = "inference-plugins")]
             SizeCalculator::new_with_cache(root.join("launcher-data/cache")).await,
-            #[cfg(feature = "inference-plugins")]
-            PluginLoader::new_async(root.join("launcher-data/plugins")).await?,
             LoopbackHost::parse("127.0.0.1")?,
             port,
             crate::http_transport::HttpShutdownPolicy::default(),
@@ -2899,8 +2885,6 @@ mod http_discovery_tests {
             HashMap::new(),
             #[cfg(feature = "inference-plugins")]
             SizeCalculator::new_with_cache(root.join("launcher-data/cache")).await,
-            #[cfg(feature = "inference-plugins")]
-            PluginLoader::new_async(root.join("launcher-data/plugins")).await?,
             ServerStartup {
                 host: LoopbackHost::parse("127.0.0.1")?,
                 port,

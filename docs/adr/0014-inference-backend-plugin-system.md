@@ -4,11 +4,12 @@ Status: Proposed (2026-12-14). The owner asked for a plugin system that makes
 new inference backends easy to add: vLLM, SGLang, and hardware- or
 model-specific runtimes such as Strata, stable-diffusion.cpp, TensorRT-LLM,
 MLX on macOS, and ROCm builds later. It will be built on a dedicated plugin
-branch. Nothing in it is implemented yet. On 2026-12-14 the owner answered
+branch. Phase 1 (the manifest registry) is being implemented. On 2026-12-14 the owner answered
 five open questions and added decisions on MLX, macOS, qualification
 labels, secrets, and vLLM on WSL2 and CPU
-([Decisions recorded](#decisions-recorded-2026-12-14)). The other questions
-stay open.
+([Decisions recorded](#decisions-recorded)). On 2026-12-16 the owner
+answered questions 12 (no `CODEOWNERS` for plugin paths) and 14 (newer
+upstream versions install like any other). The other questions stay open.
 
 ## Summary
 
@@ -288,7 +289,7 @@ The manifest's sections are listed below. Appendix A has a complete
 | `models` | `formats`; `layout` (`package_directory`, `primary_file`); `paths` (`resolved_files`, `resolved_directory_view`); `components` (`recipe` `none`, `optional` or `required`; `slots[]` of `id`, `required`, `role` such as `weights`, and `arg`; `alternatives[]` such as `{"requiredAny": ["tae", "vae"]}`) | Sections 8 and 11 |
 | `placement` | `deviceModes` (`auto`, `gpu`, `cpu`, `hybrid`, `specific_device`; `hybrid` is kept for the existing providers that declare it, Ollama and Torch); `deviceSelection` (`kind`, `var`); `controls`, each with `args` (except `device_mode` and `device_id`, which reach the runtime through `deviceModes` and `deviceSelection`), optionally the `modes` it applies to (all modes when omitted; llama.cpp's router mode takes only `context_size`), optionally `"from": "free_memory_at_launch"` with a `headroom` per accelerator class (`gpu`, `npu`, `cpu`; each a `fraction` of total memory, optionally with a `bytes` minimum), and optionally the `accelerators` it applies to | Section 8 |
 | `pipeline` | `settings[]` (`key`; `target` `request` or `control`; `field` or `control`; `choices` with `"from": "runtime"`, such as sd.cpp's `sample_method`); `thinking` (per-level request fields, `aliases` such as `{"xhigh": "max"}`, and `explicitAliases`); `reasoningField`; `usage` (`source`, `streamOption`); `errors[]` (`status`, `match`, `code`) | Section 5 |
-| `presentation` | `sidebarPriority`, `enabledByDefault`, `stats`, `engineImage` (the branded image file the calm shell shows, from the set Pumas ships; without one, the shell falls back to a monogram) | Section 10 |
+| `presentation` | `sidebarPriority`, `enabledByDefault`, `stats`, `engineImage` (the branded image file the calm shell shows, from the set Pumas ships; without one, the shell falls back to a monogram), `engineImageDark` (optional, a second shipped image the shell shows on the dark theme, for a mark whose colours suit only a light background) | Section 10 |
 | `legacy` | Deprecated, for `get_plugins` only: every field today's `PluginConfig` returns that is not identity or `presentation`, copied verbatim from today's file (`githubRepo`, `installationType`, `capabilities`, `connection` with `defaultPort`, `protocol` and `healthEndpoint`, `versionFilter`, `modelCompatibility`, `pythonConfig`, `api`, `panelLayout`), except that Intel Mac `platformAssets` entries are removed. Pumas reads none of it for behavior, except that `call_plugin_endpoint` takes its endpoint names and request templates from `legacy.api` | Sections 10 and 12 |
 
 Field rules:
@@ -605,7 +606,7 @@ Field rules:
     and API cannot reach it. The owner-machine runs use the same harness. A
     variant may qualify without a served request only by an explicit owner
     decision for that variant, recorded in
-    [Decisions recorded](#decisions-recorded-2026-12-14); MLX is the one so
+    [Decisions recorded](#decisions-recorded); MLX is the one so
     far. Otherwise it stays `planned`.
   - Platforms `process_owner.rs` qualifies today (for example Torch, ONNX
     Runtime and llama.cpp on macOS, and CUDA builds on Windows) keep
@@ -1450,10 +1451,12 @@ moves respecting served models.
   repository (owner decision, 2026-12-14). The repository owner adds or
   changes one through a reviewed pull request. There is no developer mode
   that loads unreviewed manifests, and no third-party manifest index.
-  - A `CODEOWNERS` entry for `launcher-data/plugins/`, `torch-server/` and
-    the worker programs requires the owner's review. The agents' standing
-    grant to merge green pull requests does not cover these paths (open
-    question 12).
+  - There is no `CODEOWNERS` entry for plugin paths (owner decision,
+    2026-12-16). Agents keep merging green, agent-reviewed pull requests,
+    plugin pull requests included. Instead, the agent review of any pull
+    request that touches a manifest or a worker program explicitly checks
+    its download sources, its checksums or digests, and its launch
+    commands.
   - Manifests are compiled into the build from `launcher-data/plugins/`.
   - The launcher root's copy is no longer read for behavior. Today it drives
     `check_plugin_health` and `call_plugin_endpoint`, and a writable file
@@ -1520,11 +1523,12 @@ moves respecting served models.
   - Review refuses a manifest whose runtime has telemetry with no documented
     opt-out.
   - Upstream versions are not pinned. A version newer than
-    `privacy.reviewedThrough` is listed like any other, with no label.
-    Installing it asks the user to confirm, with the reason that its
-    telemetry opt-outs have not been reviewed for that release (open
-    question 14). That is a reason given at install, not a pin and not a
-    status label.
+    `privacy.reviewedThrough` is listed and installs exactly like any other
+    version: no label, no confirmation prompt and no "not checked" message
+    (owner decision, 2026-12-16). If such a version misbehaves, the owner
+    finds out through normal use or a normal API error with its reason.
+    Pumas applies every telemetry-off setting the manifest knows about to
+    every version.
   - A scheduled CI job re-checks the documented opt-outs against each
     manifest's newest upstream release, and opens an issue when they change.
     The same job checks CPU variants' `cpuFeatures` floors (section 1).
@@ -2033,7 +2037,7 @@ phase changes the public `/v1` shape.
 | Phase | Work | Exit criteria |
 | --- | --- | --- |
 | 0 | This ADR accepted, open questions answered | Status Accepted |
-| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests, except each existing adapter's `validate_profile` refusals (all six providers, such as Basalt's `127.0.0.1` endpoint check and the llama.cpp, ONNX Runtime, trellis.cpp, Ollama and Torch mode and endpoint refusals), which stay code keyed by manifest id, with unchanged messages, until a generic access rule covers them in phase 3. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry, `call_plugin_endpoint` with its templates from `legacy.api`; the launcher-root JSON is no longer read for behavior. Today's `get_plugins`-only fields copied into `legacy`. `CODEOWNERS` for plugin paths. Unused internal `InProcessRuntime` code paths deleted; the public provider types, enum variants (with their conversion arms) and constructors kept as deprecated projections (section 12). Torch's qualification labels removed from the GUI and its install-preview sentence reworded; its two API fields always sent as `qualified`, deprecated, with a new optional `evidence` field (section 1); Intel Mac builds dropped. The frontend reads labels, modes and engine images (`presentation.engineImage`) from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers`, `get_plugins`, `get_plugin` and the Torch preview and options RPCs return today is unchanged for the six providers (contract fixture), except that ONNX Runtime, llama.cpp and Ollama no longer list Intel Mac builds (including the `darwin-amd64` `platformAssets` entries `get_plugins` returns), `get_plugins` lists exactly the embedded plugins (no Basalt on builds without its feature, even where a `basalt.json` sits in the launcher root) and breaks `sidebarPriority` ties by registry order, `get_plugin("basalt")` reports the plugin not found on those builds, `check_plugin_health` and `call_plugin_endpoint` reach the owned worker (the default profile's instance, else the most recently started) or the default profile's saved address instead of `localhost:{defaultPort}` and otherwise report not healthy or refuse with a reason (an announced behavior change), the calm shell's engine images are unchanged, the Torch preview and options RPCs send `qualification: "qualified"` for every offered or installed version, never `"unverified"`, and add the optional `evidence` field, and the GUI shows neither Torch label nor the "marked verified" preview sentence (section 1), with `planned` and `out_of_scope` platforms refused at managed launch as today with `planned` reasons reworded as plans, `out_of_scope` reasons kept, and the list of runtimes "qualified there" reworded as "supported there"; new descriptor fields are additive. For all six providers, the builds offered on the platforms Pumas ships, other than Intel Mac builds, and the recommended build are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected. |
+| 1. Manifest registry | Manifest schema v1 and its registry in `pumas-core`, manifests embedded by `pumas-rpc`, the registry test. `ProviderBehavior` and the `RuntimeProviderAdapter` set derived from manifests, except each existing adapter's `validate_profile` refusals (all six providers, such as Basalt's `127.0.0.1` endpoint check and the llama.cpp, ONNX Runtime, trellis.cpp, Ollama and Torch mode and endpoint refusals), which stay code keyed by manifest id, with unchanged messages, until a generic access rule covers them in phase 3. `PluginId` and `PluginModeId` with unchanged serialization, old enums kept as deprecated aliases. `storage` names copied from today's code. `check_plugin_health` and `call_plugin_endpoint` resolve through the registry, `call_plugin_endpoint` with its templates from `legacy.api`; the launcher-root JSON is no longer read for behavior. Today's `get_plugins`-only fields copied into `legacy`. No `CODEOWNERS` for plugin paths; the agent review checks download sources, digests and launch commands of every pull request that touches a manifest or worker (section 9). Unused internal `InProcessRuntime` code paths deleted; the public provider types, enum variants (with their conversion arms) and constructors kept as deprecated projections (section 12). Torch's qualification labels removed from the GUI and its install-preview sentence reworded; its two API fields always sent as `qualified`, deprecated, with a new optional `evidence` field (section 1); Intel Mac builds dropped. The frontend reads labels, modes and engine images (`presentation.engineImage`) from the backend; `PROVIDER_IDS`, `SHIPPED_ICONS` and the label tables removed. | Every field `get_runtime_providers`, `get_plugins`, `get_plugin` and the Torch preview and options RPCs return today is unchanged for the six providers (contract fixture), except that ONNX Runtime, llama.cpp and Ollama no longer list Intel Mac builds (including the `darwin-amd64` `platformAssets` entries `get_plugins` returns), `get_plugins` lists exactly the embedded plugins (no Basalt on builds without its feature, even where a `basalt.json` sits in the launcher root) and breaks `sidebarPriority` ties by registry order, `get_plugin("basalt")` reports the plugin not found on those builds, `check_plugin_health` and `call_plugin_endpoint` reach the owned worker (the default profile's instance, else the most recently started) or the default profile's saved address instead of `localhost:{defaultPort}` and otherwise report not healthy or refuse with a reason (an announced behavior change), the calm shell's engine images are unchanged except that Strata shows its own mark (one image per theme) in place of its monogram, the Torch preview and options RPCs send `qualification: "qualified"` for every offered or installed version, never `"unverified"`, and add the optional `evidence` field, and the GUI shows neither Torch label nor the "marked verified" preview sentence (section 1), with `planned` and `out_of_scope` platforms refused at managed launch as today with `planned` reasons reworded as plans, `out_of_scope` reasons kept, and the list of runtimes "qualified there" reworded as "supported there"; new descriptor fields are additive. For all six providers, the builds offered on the platforms Pumas ships, other than Intel Mac builds, and the recommended build are unchanged (round-trip fixture). Existing `runtime-profiles` files, version directories, active-version markers and routes load unchanged (round-trip fixture). The library-only build carries no manifests and is otherwise unaffected, except that, with no provider registry to name them, its inference-settings notes name runtimes by id (`llama_cpp`). |
 | 2. Pipeline stages | Settings merge, Thinking mapping, reasoning field, usage, error mapping and redaction as declared stages. Basalt's code becomes manifest data; the llama.cpp and Ollama settings fix moves onto the stage. | `serving_basalt.rs` merge code deleted. Saved settings and Thinking Level apply identically on Basalt, llama.cpp and Ollama; a saved setting a plugin cannot apply is skipped and reported, never refused; `/v1` pass-through fields still forwarded (focused tests per stage, plus one live chat per provider when GPU time allows). |
 | 3. Tier 1, installers and access | Prerequisites first: the model path resolver at the plugin boundary, with served models held against moves; the generic venv mode of `python_index`, on Pumas's managed CPython, which gains a linux-aarch64-gnu build; `memory_fraction` and `tensor_parallel` controls (`tensor_split` exists today); serve `options`; runtime-reported modalities; the unified secret store (its own pull request) for direct-access keys; the host facts, host-library lookup (from #235, or built here if #235 has not merged), `hostTools` probes with `envOverride` pass-through, per-NUMA-node free memory, variant fields and `github_release` wheel path the vLLM CPU variants need, the per-variant evidence harness (Appendix A); and the `variant_selection` hook that today's selection code moves into (section 1). Then the generic OpenAI-compatible adapter, over `loopback_http` or `private_socket`, with `worker.listen`. `NativeRuntime` matches and `*_distribution.rs` become strategies, `acquisitionConsumer` values unchanged. Migrate Basalt, Strata and Ollama, then llama.cpp's Tier 1 part; migrate sd.cpp to Tier 3 behind the `ServingAdapter` trait. Random ports for managed loopback workers; saved explicit ports become direct access. Provider-named RPCs become deprecated shims. Native passthrough, direct access and external profiles driven by `access`. Add the vLLM manifest (Linux GPU and CPU, including WSL2) and, as an early proof alongside it, the MLX manifest and the MLX-quantized format (Apple Silicon). Then containerized workers. | Once the prerequisites have landed, the vLLM pull request changes only its manifest, icon, runtime doc page, its evidence records and its entries in the per-variant evidence matrix. MLX passes install, protocol and adapter tests on GitHub's Apple Silicon runners, and vLLM's CPU variants serve a small model on GitHub's x86_64 and Arm Linux runners, the x86_64 run without `avx512f` recorded there or reported pending (below), with x86_64 hosts refused while the x86_64 CPU variant stays `planned`; the results are recorded as evidence. No path given to a plugin goes through a symlink (a test serves a model with a placed payload). Passthrough refuses undeclared routes with the declared list. Direct access is off for every profile without a saved explicit port, and never offered for a Pumas-maintained worker. A saved-port profile on an engine with a key channel (llama.cpp) requires the shown key, announced in the release notes, or its direct access is refused with a reason when no keychain exists. The serving dispatch `match` is gone. Live acceptance of vLLM on CUDA, in a venv and in a container, and the x86_64 CPU run on a host without `avx512f` when no GitHub runner has provided it, stay pending until downloads are allowed, and are reported as pending, not passed. |
 | 4. Pumas provider protocol | Protocol 4 contract; ONNX host as `pumas-onnx-host`; Torch worker as a `worker-torch-v*` `pumas_release` artifact; worker releases on their own tag namespace, with the launcher updater limited to launcher tags; the release workflow publishes worker programs, signs and notarizes the native ones, and signs the Torch worker archive. | `--onnx-host` removed in the release that ships `pumas-onnx-host`; `inference-plugins` no longer enables `pumas-library/onnx-runtime`; the ONNX embedding client API still compiling for library consumers (`OnnxHostEndpoint` gains a socket constructor; section 12); Torch and ONNX workers listen on no TCP port (socket or pipe on all three platforms, except Torch on Windows while that risk stays open), with custody proven by peer process id; desktop packages contain no `torch-server/`; Torch protocol 3 accepted for the announced overlap; Windows, macOS and Linux smoke of each worker program. |
@@ -2236,10 +2240,11 @@ registry as a whole.
 - ADR 0001's "Revisit When: a descriptor-driven identity source can replace
   synchronized hard-coded registries" is the trigger this ADR answers.
 
-## Decisions recorded (2026-12-14)
+## Decisions recorded
 
-The owner answered these questions from the earlier draft. Each question's
-former number is in brackets.
+The owner answered these questions from the earlier draft on 2026-12-14,
+and questions 12 and 14 on 2026-12-16. Each question's former number is in
+brackets.
 
 | Question | Decision | Applies in |
 | --- | --- | --- |
@@ -2252,11 +2257,13 @@ former number is in brackets.
 | Qualification labels (new) | No "not yet verified" status: plugins, backends and platforms carry no such label in the UI or the API. Qualification evidence is still recorded, as evidence. | Section 1, variants; section 12 (Torch fields); phase 1 |
 | Order of #235 and #236 [5] | As recommended: #235 (sd.cpp) merges first, then #236 (Strata), and both migrate in phase 3. #235 stays on hold until downloads resume, because the owner has paused bandwidth. | [The open pull requests](#the-open-pull-requests) |
 | Branch integration [6] | As recommended: the plugin branch merges to `main` at each phase exit. | [Phases](#phases) |
+| Plugin review and the agents' merge grant [12] (2026-12-16) | No `CODEOWNERS` for plugin paths. Agents keep merging green, agent-reviewed pull requests, plugin pull requests included. The agent review of any pull request that touches a manifest or worker program explicitly checks its download sources, checksums or digests, and launch commands. | Section 9, phase 1 |
+| Unreviewed upstream versions [14] (2026-12-16) | A newer upstream version is listed and installable exactly like any other version: no label, no confirmation prompt, no "not checked" message. If it misbehaves, the owner finds out through normal use or a normal API error with its reason. Pumas still applies every telemetry-off setting the manifest knows about to every version. | Section 9 (telemetry) |
 
 ## Open questions for the owner
 
 The questions keep their earlier numbers, so review references stay valid.
-Questions 1, 2, 4, 5 and 6 were answered (see above).
+Questions 1, 2, 4, 5, 6, 12 and 14 were answered (see above).
 
 3. **Signing beyond digests.** The native ONNX host is signed and notarized
    as Pumas is. The Torch worker is Python source and cannot be notarized,
@@ -2277,19 +2284,9 @@ Questions 1, 2, 4, 5 and 6 were answered (see above).
     host software: Docker, Podman, or both? Must images come through Pumas's
     own `oci_layer` acquisition and be loaded into the engine (recommended,
     to keep one download pipeline), or may the engine pull them by digest?
-12. **Plugin review and the agents' merge grant.** This ADR puts manifests,
-    `torch-server/` and worker programs under `CODEOWNERS`, outside the
-    standing grant that lets agents merge green pull requests. Is that the
-    intended line?
 13. **Moving a served model.** Should a volume move refuse while a running
     profile serves the model (recommended: refuse, naming the profile), or
     wait until the profile stops?
-14. **Unreviewed upstream versions.** A runtime version newer than the one
-    reviewed for telemetry is listed with no label and installs only after
-    the user confirms, with that reason. Is that confirmation enough, or
-    should such versions stay hidden until a manifest update reviews them?
-    A list label ("not yet reviewed") was the alternative, but it is the
-    kind of status label the qualification decision bans.
 15. **Linux aarch64 build.** Pumas ships no Linux aarch64 artifact, so
     vLLM's AArch64 CPU variant cannot reach users yet. Should Pumas ship
     one (GH200, DGX Spark, Ampere hosts), or does the variant wait?

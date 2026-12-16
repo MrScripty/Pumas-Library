@@ -5,11 +5,7 @@ import type {
   RuntimeProviderId,
   RuntimeProviderMode,
 } from '../../../types/api-runtime-profiles';
-import {
-  deviceModeLabel,
-  modeLabel,
-  providerLabel,
-} from '../../../utils/runtimeProviderDescriptors';
+import { deviceModeLabel, modeLabel } from '../../../utils/runtimeProviderDescriptors';
 
 export type RuntimeProfileDraft = {
   profile_id: string;
@@ -37,7 +33,7 @@ export type RuntimeProfileDraft = {
   parallel_requests: string;
 };
 
-export { deviceModeLabel, modeLabel, providerLabel };
+export { deviceModeLabel, modeLabel };
 
 export type RuntimeProfileDraftUpdater = <Key extends keyof RuntimeProfileDraft>(
   key: Key,

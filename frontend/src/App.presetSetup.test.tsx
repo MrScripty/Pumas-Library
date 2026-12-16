@@ -32,6 +32,9 @@ const { store, upsertProfile, getRunOptions, scrolled } = vi.hoisted(() => {
 // backend declares Strata.
 const STRATA: RuntimeProviderInfo = {
   provider: 'strata',
+  display_name: 'Strata',
+  description: 'Looped GGUF runtime',
+  provider_mode_labels: [{ provider_mode: 'strata_serve', label: 'Serve' }],
   app_id: 'strata',
   version_managed: true,
   provider_modes: ['strata_serve'],
@@ -144,9 +147,6 @@ vi.mock('./hooks/useAppStartupChecks', () => ({ useAppStartupChecks: () => undef
 vi.mock('./hooks/useAppWindowActions', () => ({ useAppWindowActions: () => ({}) }));
 vi.mock('./hooks/useModelPreferences', () => ({
   useModelPreferences: () => ({ excludedModels: new Set(), starredModels: new Set(), toggleLink: vi.fn(), toggleStar: vi.fn() }),
-}));
-vi.mock('./components/calm/useEnginePlugins', () => ({
-  useEnginePlugins: () => new Map([['strata', { displayName: 'Strata', description: null }]]),
 }));
 vi.mock('./components/calm/useThemePreference', () => ({
   useThemePreference: () => ({ resolved: 'light', toggle: vi.fn() }),

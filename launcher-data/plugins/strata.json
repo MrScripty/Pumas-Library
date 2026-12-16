@@ -1,30 +1,86 @@
 {
+  "manifestVersion": 1,
+  "kind": "inference_backend",
   "id": "strata",
   "displayName": "Strata",
   "description": "Strata from its official releases: one server per GGUF chat model, streaming the experts that do not fit in VRAM or RAM from disk",
   "icon": "layers",
-  "githubRepo": "Niko1221/Strata",
-  "installationType": "binary",
+  "maintainer": "upstream",
+  "license": {"spdx": "MIT", "source": "https://github.com/Niko1221/Strata"},
 
-  "capabilities": {
-    "hasVersionManagement": true,
-    "supportsShortcuts": false,
-    "hasDependencies": false,
-    "hasConnectionUrl": false,
-    "hasModelLibrary": true,
-    "hasStats": false
+  "release": {
+    "sources": [
+      {"id": "github", "kind": "github_release", "installer": "native_archive", "repo": "Niko1221/Strata"}
+    ],
+    "acquisitionConsumer": "runtime.strata"
   },
 
-  "modelCompatibility": {
-    "supportedFormats": ["gguf"]
+  "storage": {
+    "versionsDir": "strata-versions",
+    "activeVersionMarker": ".active-version-strata",
+    "runtimeDirSegment": "strata"
   },
 
-  "panelLayout": [
-    {"type": "version_manager"},
-    {"type": "runtime_profiles", "config": {"provider": "strata"}},
-    {"type": "model_library", "config": {"filter": "gguf"}}
+  "variants": [
+    {"id": "linux", "os": "linux", "qualification": "qualified",
+     "evidence": "legacy-platform-qualification"}
   ],
 
-  "sidebarPriority": 25,
-  "enabledByDefault": true
+  "worker": {
+    "program": "upstream",
+    "modes": [
+      {"id": "strata_serve", "label": "Serve", "processPerModel": true, "launchOnServe": true}
+    ],
+    "basePort": 20280,
+    "messages": {
+      "uninitialized": "Version manager not initialized for Strata",
+      "noActiveVersion": "No Strata version is installed and active; install one from the Strata versions"
+    },
+    "unload": "stop_process"
+  },
+
+  "access": {
+    "managed": true,
+    "modelCatalog": false,
+    "defaultProfileFallback": false,
+    "external": {"supported": false}
+  },
+
+  "adapter": {
+    "tier": "custom",
+    "custom": {"id": "strata", "parts": ["variant_selection", "prepare_launch"]},
+    "tasks": ["chat"],
+    "endpoints": {"chat": "/v1/chat/completions"},
+    "modelIdPolicy": "library_model_id"
+  },
+
+  "models": {"formats": ["gguf"]},
+
+  "placement": {
+    "deviceModes": ["gpu", "specific_device"],
+    "controls": {"context_size": {}}
+  },
+
+  "presentation": {"sidebarPriority": 25, "enabledByDefault": true, "engineImage": "strata-icon.svg", "engineImageDark": "strata-icon-dark.svg"},
+
+  "legacy": {
+    "githubRepo": "Niko1221/Strata",
+    "installationType": "binary",
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": false,
+      "hasConnectionUrl": false,
+      "hasModelLibrary": true,
+      "hasStats": false
+    },
+    "modelCompatibility": {
+      "supportedFormats": ["gguf"]
+    },
+    "panelLayout": [
+      {"type": "version_manager"},
+      {"type": "runtime_profiles", "config": {"provider": "strata"}},
+      {"type": "model_library", "config": {"filter": "gguf"}}
+    ]
+  }
 }

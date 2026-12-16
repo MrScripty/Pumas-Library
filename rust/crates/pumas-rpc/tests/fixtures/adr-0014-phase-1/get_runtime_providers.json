@@ -1,0 +1,280 @@
+{
+  "success": true,
+  "providers": [
+    {
+      "provider": "ollama",
+      "app_id": "ollama",
+      "version_managed": true,
+      "provider_modes": [
+        "ollama_serve"
+      ],
+      "device_modes": [
+        "auto",
+        "cpu",
+        "gpu",
+        "hybrid"
+      ],
+      "supports_managed_profiles": true,
+      "supports_external_profiles": true,
+      "artifact_formats": [
+        "gguf"
+      ],
+      "serving_tasks": [
+        "chat",
+        "completion",
+        "embedding"
+      ],
+      "launch_on_serve_modes": [],
+      "request_controls": [
+        {
+          "provider_mode": "ollama_serve",
+          "controls": []
+        }
+      ],
+      "preset_parallel_requests": [
+        {
+          "provider_mode": "ollama_serve",
+          "scope": "preset",
+          "default_slots": 1,
+          "maximum": null,
+          "description": "Requests Ollama serves at once for each model it loads (OLLAMA_NUM_PARALLEL). Each reserves its own context, so a model's context memory grows with them. Unset, the OLLAMA_NUM_PARALLEL Pumas was started with, else 1, Ollama's own default. Applies when this preset's Ollama next starts."
+        }
+      ]
+    },
+    {
+      "provider": "llama_cpp",
+      "app_id": "llama-cpp",
+      "version_managed": true,
+      "provider_modes": [
+        "llama_cpp_router",
+        "llama_cpp_dedicated"
+      ],
+      "device_modes": [
+        "auto",
+        "cpu",
+        "gpu",
+        "specific_device"
+      ],
+      "supports_managed_profiles": true,
+      "supports_external_profiles": true,
+      "artifact_formats": [
+        "gguf"
+      ],
+      "serving_tasks": [
+        "chat",
+        "completion",
+        "embedding",
+        "reranking",
+        "image_to_text",
+        "decision"
+      ],
+      "launch_on_serve_modes": [
+        "llama_cpp_router",
+        "llama_cpp_dedicated"
+      ],
+      "request_controls": [
+        {
+          "provider_mode": "llama_cpp_router",
+          "controls": [
+            "context_size"
+          ]
+        },
+        {
+          "provider_mode": "llama_cpp_dedicated",
+          "controls": [
+            "device_mode",
+            "device_id",
+            "gpu_layers",
+            "tensor_split",
+            "context_size",
+            "cpu_moe_layers",
+            "parallel_requests"
+          ]
+        }
+      ],
+      "preset_parallel_requests": [
+        {
+          "provider_mode": "llama_cpp_router",
+          "scope": "preset",
+          "default_slots": 4,
+          "maximum": 256,
+          "description": "Requests the router serves at once for each model. They share the model's context: more cost no memory, but requests that together outgrow it fail. Unset, 4, llama.cpp's own automatic choice, enough for an agent client's usual burst. Applies when this preset's router next starts."
+        },
+        {
+          "provider_mode": "llama_cpp_dedicated",
+          "scope": "per_run",
+          "default_slots": null,
+          "maximum": 256,
+          "description": "Requests this preset's llama.cpp serves at once for its model when a run does not choose. Unset, Pumas chooses up to 4, as many as fit beside the model with the run's context, each request having that whole context."
+        }
+      ]
+    },
+    {
+      "provider": "onnx_runtime",
+      "app_id": "onnx-runtime",
+      "version_managed": true,
+      "provider_modes": [
+        "onnx_serve"
+      ],
+      "device_modes": [
+        "auto",
+        "cpu",
+        "gpu"
+      ],
+      "supports_managed_profiles": true,
+      "supports_external_profiles": false,
+      "artifact_formats": [
+        "onnx"
+      ],
+      "serving_tasks": [
+        "embedding",
+        "reranking"
+      ],
+      "launch_on_serve_modes": [],
+      "request_controls": [
+        {
+          "provider_mode": "onnx_serve",
+          "controls": []
+        }
+      ],
+      "preset_parallel_requests": []
+    },
+    {
+      "provider": "torch",
+      "app_id": "torch",
+      "version_managed": true,
+      "provider_modes": [
+        "torch_serve"
+      ],
+      "device_modes": [
+        "gpu",
+        "hybrid",
+        "cpu"
+      ],
+      "supports_managed_profiles": true,
+      "supports_external_profiles": false,
+      "artifact_formats": [
+        "safetensors"
+      ],
+      "serving_tasks": [
+        "image_generation",
+        "embedding",
+        "reranking"
+      ],
+      "launch_on_serve_modes": [
+        "torch_serve"
+      ],
+      "request_controls": [
+        {
+          "provider_mode": "torch_serve",
+          "controls": []
+        }
+      ],
+      "preset_parallel_requests": []
+    },
+    {
+      "provider": "trellis_cpp",
+      "app_id": "trellis-cpp",
+      "version_managed": true,
+      "provider_modes": [
+        "trellis_serve"
+      ],
+      "device_modes": [
+        "gpu",
+        "specific_device"
+      ],
+      "supports_managed_profiles": true,
+      "supports_external_profiles": false,
+      "artifact_formats": [
+        "gguf"
+      ],
+      "serving_tasks": [
+        "mesh_generation"
+      ],
+      "launch_on_serve_modes": [
+        "trellis_serve"
+      ],
+      "request_controls": [
+        {
+          "provider_mode": "trellis_serve",
+          "controls": []
+        }
+      ],
+      "preset_parallel_requests": []
+    },
+    {
+      "provider": "strata",
+      "app_id": "strata",
+      "version_managed": true,
+      "provider_modes": [
+        "strata_serve"
+      ],
+      "device_modes": [
+        "gpu",
+        "specific_device"
+      ],
+      "supports_managed_profiles": true,
+      "supports_external_profiles": false,
+      "artifact_formats": [
+        "gguf"
+      ],
+      "serving_tasks": [
+        "chat"
+      ],
+      "launch_on_serve_modes": [
+        "strata_serve"
+      ],
+      "request_controls": [
+        {
+          "provider_mode": "strata_serve",
+          "controls": [
+            "context_size"
+          ]
+        }
+      ],
+      "preset_parallel_requests": []
+    },
+    {
+      "provider": "basalt",
+      "app_id": "basalt",
+      "version_managed": true,
+      "provider_modes": [
+        "basalt_serve"
+      ],
+      "device_modes": [
+        "auto",
+        "gpu",
+        "specific_device"
+      ],
+      "supports_managed_profiles": true,
+      "supports_external_profiles": false,
+      "artifact_formats": [
+        "basalt"
+      ],
+      "serving_tasks": [
+        "chat",
+        "image_to_text"
+      ],
+      "launch_on_serve_modes": [
+        "basalt_serve"
+      ],
+      "request_controls": [
+        {
+          "provider_mode": "basalt_serve",
+          "controls": [
+            "context_size"
+          ]
+        }
+      ],
+      "preset_parallel_requests": [
+        {
+          "provider_mode": "basalt_serve",
+          "scope": "preset",
+          "default_slots": 1,
+          "maximum": 8,
+          "description": "Requests Basalt serves at once (--parallel, at most 8). Each keeps the whole context; their KV cache comes out of Basalt's expert cache. Unset, 1, Basalt's own default. Applies when this preset's Basalt next starts."
+        }
+      ]
+    }
+  ]
+}

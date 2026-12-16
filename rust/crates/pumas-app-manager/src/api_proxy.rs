@@ -2,6 +2,12 @@
 //!
 //! Enables config-driven API calls to app backends without app-specific code.
 //! Reads endpoint definitions from plugin configs and forwards requests.
+//!
+//! Callers that know which runtime instance to reach (ADR 0014: the owned
+//! worker or the default profile's saved address) use
+//! [`PluginApiProxy::client`] and [`PluginApiProxy::call_endpoint_at`]. The
+//! loader-based constructor and methods, which call `localhost:{defaultPort}`,
+//! are kept for library consumers.
 
 use pumas_library::plugins::{ApiEndpoint, PluginConfig, PluginLoader};
 use pumas_library::{PumasError, Result};
@@ -17,8 +23,8 @@ use tracing::debug;
 /// Reads endpoint configurations from plugins and makes HTTP requests
 /// to the app's local API endpoints.
 pub struct PluginApiProxy {
-    /// Plugin loader for getting endpoint configs.
-    plugin_loader: Arc<PluginLoader>,
+    /// Plugin loader for the app-id methods.
+    plugin_loader: Option<Arc<PluginLoader>>,
     /// HTTP client for making requests.
     http_client: Client,
     /// Request timeout.
@@ -26,10 +32,23 @@ pub struct PluginApiProxy {
 }
 
 impl PluginApiProxy {
-    /// Create a new plugin API proxy.
+    /// Create a proxy that resolves plugins by app id through `plugin_loader`
+    /// and calls `localhost:{defaultPort}`.
     pub fn new(plugin_loader: Arc<PluginLoader>) -> Result<Self> {
+        let mut proxy = Self::client()?;
+        proxy.plugin_loader = Some(plugin_loader);
+        Ok(proxy)
+    }
+
+    /// Create a proxy for [`Self::call_endpoint_at`], which is given each
+    /// plugin and its address.
+    pub fn client() -> Result<Self> {
+        // Plugin endpoints are local runtimes: never send them through a
+        // proxy, and never follow a redirect elsewhere.
         let http_client = Client::builder()
             .timeout(Duration::from_secs(30))
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| PumasError::Network {
                 message: format!("Failed to create HTTP client: {}", e),
@@ -37,10 +56,19 @@ impl PluginApiProxy {
             })?;
 
         Ok(Self {
-            plugin_loader,
+            plugin_loader: None,
             http_client,
             timeout: Duration::from_secs(30),
         })
+    }
+
+    fn loaded_plugin(&self, app_id: &str) -> Result<PluginConfig> {
+        self.plugin_loader
+            .as_ref()
+            .and_then(|loader| loader.get(app_id))
+            .ok_or_else(|| PumasError::Config {
+                message: format!("Plugin not found: {}", app_id),
+            })
     }
 
     /// Create with custom timeout.
@@ -69,13 +97,26 @@ impl PluginApiProxy {
         endpoint_name: &str,
         params: HashMap<String, String>,
     ) -> Result<Value> {
-        let plugin = self
-            .plugin_loader
-            .get(app_id)
+        let plugin = self.loaded_plugin(app_id)?;
+        let base_url = self
+            .get_base_url(&plugin)
             .ok_or_else(|| PumasError::Config {
-                message: format!("Plugin not found: {}", app_id),
+                message: format!("No connection config for app '{}'", app_id),
             })?;
+        self.call_endpoint_at(&plugin, &base_url, endpoint_name, params)
+            .await
+    }
 
+    /// Call `plugin`'s endpoint `endpoint_name` on the runtime at `base_url`
+    /// (`scheme://host:port`).
+    pub async fn call_endpoint_at(
+        &self,
+        plugin: &PluginConfig,
+        base_url: &str,
+        endpoint_name: &str,
+        params: HashMap<String, String>,
+    ) -> Result<Value> {
+        let app_id = plugin.id.as_str();
         let endpoint = plugin
             .api
             .get(endpoint_name)
@@ -86,13 +127,7 @@ impl PluginApiProxy {
                 ),
             })?;
 
-        let base_url = self
-            .get_base_url(&plugin)
-            .ok_or_else(|| PumasError::Config {
-                message: format!("No connection config for app '{}'", app_id),
-            })?;
-
-        let url = format!("{}{}", base_url, endpoint.endpoint);
+        let url = format!("{}{}", base_url.trim_end_matches('/'), endpoint.endpoint);
         debug!(
             "Calling {} {} with params: {:?}",
             endpoint.method, url, params
@@ -190,12 +225,7 @@ impl PluginApiProxy {
 
     /// Check if an app is healthy via its health endpoint.
     pub async fn check_health(&self, app_id: &str) -> Result<bool> {
-        let plugin = self
-            .plugin_loader
-            .get(app_id)
-            .ok_or_else(|| PumasError::Config {
-                message: format!("Plugin not found: {}", app_id),
-            })?;
+        let plugin = self.loaded_plugin(app_id)?;
 
         let conn = plugin
             .connection
@@ -344,8 +374,7 @@ mod tests {
 
     #[test]
     fn test_interpolate_body() {
-        let plugin_loader = Arc::new(PluginLoader::new("/tmp/test-plugins").unwrap());
-        let proxy = PluginApiProxy::new(plugin_loader).unwrap();
+        let proxy = PluginApiProxy::client().unwrap();
 
         let template = Some(json!({
             "model": "{{model_name}}",
@@ -365,8 +394,7 @@ mod tests {
 
     #[test]
     fn test_extract_path_simple() {
-        let plugin_loader = Arc::new(PluginLoader::new("/tmp/test-plugins").unwrap());
-        let proxy = PluginApiProxy::new(plugin_loader).unwrap();
+        let proxy = PluginApiProxy::client().unwrap();
 
         let data = json!({
             "models": [

@@ -106,12 +106,12 @@ function options(fitGpu: 'fits' | 'exceeds_gpu_memory', trained: number | null =
 function engines() {
   return projectEngines({
     providers: TEST_RUNTIME_PROVIDERS,
-    plugins: new Map([['llama-cpp', { displayName: 'llama.cpp', description: null }]]),
     profiles: profileState.profiles,
     statuses: [],
     servedModels: [],
     installedVersionsByAppId: { 'llama-cpp': ['b1'], ollama: [] },
     legacyIconStates: {},
+    theme: 'dark',
   });
 }
 

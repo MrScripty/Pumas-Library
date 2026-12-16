@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api/adapter';
-import { torchInstalledSummary } from '../types/torch-install';
+import { torchEvidenceLabel, torchInstalledSummary } from '../types/torch-install';
 import type { TorchInstalledConfig, TorchRuntimeProbeReport } from '../types/torch-install';
 import { TorchStartupTrial } from './TorchStartupTrial';
 import type { createTorchTrialLifecycleStore } from './TorchTrialLifecycleStore';
@@ -50,6 +50,9 @@ export function TorchRuntimeProbePanel({ tag, trialStore }: TorchRuntimeProbePan
       </div>
       {installedConfig && <p className="mt-2">
         Installed: {torchInstalledSummary(installedConfig)}
+      </p>}
+      {installedConfig?.evidence && <p className="mt-1">
+        {torchEvidenceLabel(installedConfig)}. {installedConfig.evidence.scope}
       </p>}
       {installedConfig && installedConfig.capabilities.some((capability) => capability.status !== 'available') && (
         <ul className="mt-1 space-y-1" aria-label="Unavailable capabilities">

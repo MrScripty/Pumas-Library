@@ -9,6 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Plugin manifests (ADR 0014, phase 1). Each shipped runtime is now described
+  by one reviewed manifest in `launcher-data/plugins/`, schema version 1,
+  which `pumas-rpc` compiles in and checks at build and startup. Native
+  consumers can read the registry through `pumas_library::plugins`
+  (`PluginManifest`, `PluginRegistry`, `PluginId`, `PluginModeId`).
+  `get_plugins`, `get_plugin` and `get_runtime_providers` return what they
+  did, except as listed under Changed.
+  - Pumas now serves the providers its manifests describe:
+    `get_runtime_providers`, launch and serving read the projected registry,
+    and the runtime-profile adapters take their capabilities from it.
+    Library consumers can do the same with
+    `PumasApiBuilder::with_provider_registry` and
+    `RuntimeProviderAdapters::for_providers`.
+  - `get_runtime_providers` gains `display_name`, `description`,
+    `engine_image` (when the plugin ships one) and `provider_mode_labels`
+    for each provider, so the desktop needs no label or icon tables.
+  - A manifest may name a second image for the dark theme
+    (`presentation.engineImageDark`, sent as `engine_image_dark`), for a
+    mark whose colours suit only a light background. Strata now shows its
+    own mark (MIT, from the Strata project) in place of its monogram, with
+    one image per theme.
+
 - A client of the OpenAI-compatible gateway can tell what is behind Pumas.
   Every HTTP response carries `Server: Pumas/<version>`. Each `/v1/models`
   entry adds `engine` (the runtime's name, such as `llama.cpp` or `ONNX
@@ -338,6 +360,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Plugins come only from the manifests compiled into Pumas (ADR 0014). A
+  launcher root's `launcher-data/plugins/*.json` is no longer read, so editing
+  it changes nothing.
+  - `get_plugins` lists exactly the compiled-in plugins: builds without
+    Basalt no longer list it even if a `basalt.json` sits in the launcher
+    root, and `get_plugin("basalt")` reports it not found there. Plugins with
+    the same `sidebarPriority` are listed in registry order (trellis.cpp
+    before Basalt, Torch before Strata) instead of an arbitrary one.
+  - The `darwin-amd64` `platformAssets` entries of Ollama and llama.cpp are
+    gone: Pumas ships for Apple Silicon only.
+  - `check_plugin_health` and `call_plugin_endpoint` reach the runtime Pumas
+    runs for the plugin (the default profile's, else the most recently
+    started) or the saved local address of the plugin's default profile,
+    instead of `localhost:{defaultPort}`. With neither, health reports not
+    healthy and the call is refused, each with a `reason`.
+    `check_plugin_health` also returns the `profileId` it probed.
+  - A managed launch refused on Windows or macOS now lists the runtimes
+    "supported there", and Basalt's Windows reason reads as a plan.
+  - A runtime profile whose launch strategy is in-process is refused with
+    the reason: no runtime runs inside the Pumas process any more. The
+    in-process types stay, deprecated, for library consumers.
+  - When a compiled-in manifest is refused, `get_plugin`,
+    `check_plugin_health` and `call_plugin_endpoint` report the plugin as
+    unavailable with the manifest's reason, not just as not found.
+  - The desktop takes provider names, mode labels and engine images from the
+    backend (`get_runtime_providers`) instead of its own tables. The engine
+    images look as before, apart from Strata's new mark; a provider the
+    backend gives no image keeps its monogram. The library-only build has no provider registry, so its
+    inference-settings notes name runtimes by id (`llama_cpp`).
+- Torch qualification is now recorded as evidence, not shown as a status
+  label (ADR 0014, phase 1). The `qualification` field of
+  `preview_torch_runtime`'s preview and of each `installed` runtime in
+  `get_torch_runtime_options` changes meaning: it is now always `qualified`,
+  meaning supported (offered for install and launch), and no longer implies
+  that the version matches a verified record. `unverified` is deprecated and
+  never sent; it stays in the `TorchRuntimePreviewQualification` enum so typed
+  consumers still compile. Both `qualification` fields are deprecated: read
+  the new optional `evidence` field instead. On an installed runtime it names
+  the verified record (`tag`, `build`, `python`, `extras`, `verifiedOn`,
+  `scope`) its installed packages match; on a preview it is present only with
+  `verified_versions`, naming the record whose versions the install pins. It
+  is omitted when there is no record. The GUI no longer shows "Unverified
+  release" or a qualification in the installed summary; an installed version
+  whose packages match a record shows that record, and others show nothing.
+  New installs no longer write `"qualification": "not verified by Pumas"`
+  into `runtime.json`; nothing read it, and older installs load unchanged.
 - Gateway answers name the model the way the client did. A chat, completion
   or embedding answer from a proxied runtime (llama.cpp, Ollama, Basalt)
   carried the runtime's own name for the model, such as its library ID or file

@@ -94,7 +94,45 @@ pub(crate) struct TorchInstalledRuntime {
     extras: Option<Vec<String>>,
     /// What the install-time probe found importable, per capability.
     capabilities: Vec<TorchRuntimeCapability>,
+    /// Deprecated: always `qualified`, meaning supported (offered for install
+    /// and launch); it does not imply a verified record. Use `evidence`.
     qualification: super::TorchRuntimePreviewQualification,
+    /// The verified record this runtime's installed packages match, every
+    /// recorded package at its recorded version. Omitted when it matches none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evidence: Option<TorchRuntimeEvidence>,
+}
+
+/// A verified Torch record, from Pumas's committed evidence file
+/// (`verified-runtimes.json`). `tag`, `build`, `python` and `extras` name the
+/// record, the same as the matching entry of the options' `verified` list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct TorchRuntimeEvidence {
+    tag: String,
+    build: String,
+    python: String,
+    /// Optional extras the record verified; empty for a general install.
+    extras: Vec<String>,
+    /// ISO date of the verification.
+    verified_on: String,
+    /// What the verification exercised.
+    scope: String,
+}
+
+#[cfg(feature = "inference-plugins")]
+impl From<domain::TorchVerifiedRuntime> for TorchRuntimeEvidence {
+    fn from(record: domain::TorchVerifiedRuntime) -> Self {
+        Self {
+            tag: record.tag,
+            build: record.build,
+            python: record.python,
+            extras: record.extras,
+            verified_on: record.verified_on,
+            scope: record.scope,
+        }
+    }
 }
 
 /// One capability of an installed runtime. `unknown` marks a runtime probed
@@ -217,11 +255,10 @@ impl TryFrom<domain::TorchRuntimeOptions> for TorchRuntimeOptionsOutcome {
                             reason: capability.reason,
                         })
                         .collect(),
-                    qualification: if runtime.qualified {
-                        super::TorchRuntimePreviewQualification::Qualified
-                    } else {
-                        super::TorchRuntimePreviewQualification::Unverified
-                    },
+                    // Every installed version is supported; whether it has a
+                    // verified record is `evidence`, never this label.
+                    qualification: super::TorchRuntimePreviewQualification::Qualified,
+                    evidence: runtime.evidence.map(TorchRuntimeEvidence::from),
                 })
                 .collect(),
         })
@@ -487,6 +524,14 @@ pub(crate) fn torch_runtime_fixtures() -> serde_json::Result<serde_json::Value> 
                     },
                 ],
                 qualification: super::TorchRuntimePreviewQualification::Qualified,
+                evidence: Some(TorchRuntimeEvidence {
+                    tag: "v2.9.1".into(),
+                    build: "cu130".into(),
+                    python: "python3.12".into(),
+                    extras: vec!["nunchaku".into()],
+                    verified_on: "2026-09-23".into(),
+                    scope: "CUDA execution and adapter imports; no model loaded".into(),
+                }),
             },
             TorchInstalledRuntime {
                 tag: "v2.10.0".into(),
@@ -499,7 +544,8 @@ pub(crate) fn torch_runtime_fixtures() -> serde_json::Result<serde_json::Value> 
                     status: TorchRuntimeCapabilityStatus::Unavailable,
                     reason: Some("No module named 'jinja2'".into()),
                 }],
-                qualification: super::TorchRuntimePreviewQualification::Unverified,
+                qualification: super::TorchRuntimePreviewQualification::Qualified,
+                evidence: None,
             },
         ],
     };
@@ -594,6 +640,72 @@ pub(crate) fn torch_runtime_fixtures() -> serde_json::Result<serde_json::Value> 
 mod tests {
     use super::*;
 
+    fn verified_record(extras: &[&str]) -> domain::TorchVerifiedRuntime {
+        domain::TorchVerifiedRuntime {
+            tag: "v2.9.1".into(),
+            build: "cu130".into(),
+            python: "python3.12".into(),
+            adapters: extras.iter().map(|extra| (*extra).to_owned()).collect(),
+            extras: extras.iter().map(|extra| (*extra).to_owned()).collect(),
+            verified_on: "2026-09-23".into(),
+            scope: "adapter imports".into(),
+            source_commit: "5d373bf8".into(),
+            packages: vec![domain::TorchVerifiedPackage {
+                name: "pillow".into(),
+                version: "12.1.0".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn installed_runtimes_are_always_qualified_and_carry_only_their_evidence() {
+        let installed = |tag: &str, evidence| domain::TorchInstalledRuntime {
+            tag: tag.into(),
+            build: Some("cu130".into()),
+            python: Some("python3.12".into()),
+            adapter: Some("nunchaku".into()),
+            extras: Some(vec!["nunchaku".into()]),
+            capabilities: Vec::new(),
+            evidence,
+        };
+        let options = domain::TorchRuntimeOptions {
+            builds: vec!["cu130".into()],
+            default_build: "auto".into(),
+            pythons: Vec::new(),
+            adapters: vec!["none".into()],
+            default_adapter: "none".into(),
+            modalities: vec!["text".into()],
+            extras: Vec::new(),
+            verified: vec![verified_record(&["nunchaku"])],
+            adapter_requirements: Vec::new(),
+            installed: vec![
+                installed("v2.9.1", Some(verified_record(&["nunchaku"]))),
+                installed("v2.10.0", None),
+            ],
+        };
+        let wire =
+            serde_json::to_value(TorchRuntimeOptionsOutcome::try_from(options).unwrap()).unwrap();
+        // A runtime matching no record was `unverified` before; it is now
+        // `qualified` too, and `unverified` is never sent.
+        for runtime in wire["installed"].as_array().unwrap() {
+            assert_eq!(runtime["qualification"], "qualified");
+        }
+        assert!(!wire.to_string().contains("unverified"));
+        assert_eq!(
+            wire["installed"][0]["evidence"],
+            serde_json::json!({
+                "tag": "v2.9.1",
+                "build": "cu130",
+                "python": "python3.12",
+                "extras": ["nunchaku"],
+                "verifiedOn": "2026-09-23",
+                "scope": "adapter imports",
+            })
+        );
+        // No record: the field is omitted, not null.
+        assert!(wire["installed"][1].get("evidence").is_none());
+    }
+
     #[test]
     fn options_project_qualification_and_reject_an_unoffered_default() {
         let options = domain::TorchRuntimeOptions {
@@ -604,20 +716,7 @@ mod tests {
             default_adapter: "none".into(),
             modalities: vec!["text".into(), "image".into(), "audio".into()],
             extras: Vec::new(),
-            verified: vec![domain::TorchVerifiedRuntime {
-                tag: "v2.9.1".into(),
-                build: "cu130".into(),
-                python: "python3.12".into(),
-                adapters: vec!["nunchaku".into()],
-                extras: vec!["nunchaku".into()],
-                verified_on: "2026-09-23".into(),
-                scope: "adapter imports".into(),
-                source_commit: "5d373bf8".into(),
-                packages: vec![domain::TorchVerifiedPackage {
-                    name: "pillow".into(),
-                    version: "12.1.0".into(),
-                }],
-            }],
+            verified: vec![verified_record(&["nunchaku"])],
             adapter_requirements: Vec::new(),
             installed: vec![domain::TorchInstalledRuntime {
                 tag: "v2.10.0".into(),
@@ -630,14 +729,14 @@ mod tests {
                     status: domain::TorchCapabilityStatus::Unavailable,
                     reason: Some("No module named 'jinja2'".into()),
                 }],
-                qualified: false,
+                evidence: None,
             }],
         };
         let wire =
             serde_json::to_value(TorchRuntimeOptionsOutcome::try_from(options.clone()).unwrap())
                 .unwrap();
         assert_eq!(wire["defaultAdapter"], "none");
-        assert_eq!(wire["installed"][0]["qualification"], "unverified");
+        assert_eq!(wire["installed"][0]["qualification"], "qualified");
         assert!(wire["installed"][0]["build"].is_null());
         assert_eq!(wire["verified"][0]["verifiedOn"], "2026-09-23");
         assert_eq!(wire["verified"][0]["sourceCommit"], "5d373bf8");

@@ -106,6 +106,11 @@ impl RuntimePort {
     }
 }
 
+/// A provider's persisted id.
+///
+/// Deprecated (ADR 0014): [`crate::plugins::PluginId`] replaces this closed
+/// enum and serializes identically; a plugin added by a manifest has no
+/// variant here. Kept, with its conversions, until phase 5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -123,6 +128,10 @@ pub enum RuntimeProviderId {
     Strata,
 }
 
+/// A provider mode's persisted id.
+///
+/// Deprecated (ADR 0014): [`crate::plugins::PluginModeId`] replaces this
+/// closed enum and serializes identically. Kept until phase 5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]

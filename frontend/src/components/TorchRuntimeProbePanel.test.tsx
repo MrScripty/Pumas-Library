@@ -122,7 +122,7 @@ describe('TorchRuntimeProbePanel', () => {
 
   it('distinguishes a passing core from unavailable capabilities and untested startup', async () => {
     getOptions.mockResolvedValue({ ...baseOptions, installed: [{
-      tag: 'v2.10.0', build: 'cpu', python: 'python3.12', adapter: 'none', extras: [], qualification: 'unverified',
+      tag: 'v2.10.0', build: 'cpu', python: 'python3.12', adapter: 'none', extras: [], qualification: 'qualified',
       capabilities: [
         { name: 'text', status: 'available', reason: null },
         { name: 'image', status: 'available', reason: null },
@@ -143,7 +143,9 @@ describe('TorchRuntimeProbePanel', () => {
 
     expect(await screen.findByText('Partial support; some capabilities below are unavailable.', { exact: false })).toBeInTheDocument();
     expect(screen.getByText('Pipeline symbol missing')).toBeInTheDocument();
-    expect(await screen.findByText('Installed: cpu · python3.12 · general · unverified · serves text, image')).toBeInTheDocument();
+    expect(await screen.findByText('Installed: cpu · python3.12 · general · serves text, image')).toBeInTheDocument();
+    // A runtime matching no verified record shows no evidence line.
+    expect(screen.queryByText(/Matches the combination/)).not.toBeInTheDocument();
     const unavailable = screen.getByRole('list', { name: 'Unavailable capabilities' });
     expect(unavailable).toHaveTextContent('audio: unavailable · No compatible binary wheel for soxr');
     expect(unavailable).toHaveTextContent('cohere asr: unknown');
@@ -151,6 +153,25 @@ describe('TorchRuntimeProbePanel', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Saved checks are stale. sidecar changed');
     expect(screen.getByText(/Socket startup was not tested during installation/)).toBeInTheDocument();
     expect(getProbe).toHaveBeenCalledWith('v2.10.0');
+  });
+
+  it('shows the verified record an installed runtime matches, with what it verified', async () => {
+    getOptions.mockResolvedValue({ ...baseOptions, installed: [{
+      tag: 'v2.9.1', build: 'cu130', python: 'python3.12', adapter: 'nunchaku', extras: ['nunchaku'],
+      qualification: 'qualified', capabilities: [{ name: 'image', status: 'available', reason: null }],
+      evidence: {
+        tag: 'v2.9.1', build: 'cu130', python: 'python3.12', extras: ['nunchaku'],
+        verifiedOn: '2026-09-23', scope: 'CUDA execution and adapter imports; no model loaded',
+      },
+    }] });
+    getProbe.mockResolvedValue({
+      status: 'passed', core_status: 'passed', adapter_status: 'not selected', recorded_at: null, stale: false, staleReasons: [], capabilities: {},
+    });
+    render(<TorchRuntimeProbePanel tag="v2.9.1" />);
+    expect(await screen.findByText('Installed: cu130 · python3.12 · nunchaku · serves image')).toBeInTheDocument();
+    expect(screen.getByText(/Matches the combination tested as working on 2026-09-23/)).toHaveTextContent(
+      'Matches the combination tested as working on 2026-09-23. CUDA execution and adapter imports; no model loaded',
+    );
   });
 
   it('shows a saved startup failure distinctly from installed state', async () => {

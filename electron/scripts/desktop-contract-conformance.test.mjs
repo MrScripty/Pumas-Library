@@ -942,12 +942,19 @@ test('Torch inspection outcomes made by Rust decode exactly and reject contradic
     assert.equal(decode({...fixtures[key], extra: true}).status, 'invalid', `${key} is closed`);
   }
   const options = fixtures.torch_runtime_options;
+  // Every installed runtime is `qualified`; a verified record is `evidence`.
+  assert.ok(options.installed.every((runtime) => runtime.qualification === 'qualified'));
+  assert.equal(options.installed[0].evidence.verifiedOn, '2026-09-23');
+  assert.equal('evidence' in options.installed[1], false);
   const probe = fixtures.torch_runtime_probe;
   const alternatives = fixtures.torch_alternatives;
   const trial = fixtures.torch_trial_failed;
   for (const [decode, value] of [
     [decoders.torch_runtime_options, {...options, defaultAdapter: 'cohere-asr'}],
     [decoders.torch_runtime_options, {...options, installed: [{...options.installed[0], qualification: 'maybe'}]}],
+    // Evidence is a closed, complete record identity.
+    [decoders.torch_runtime_options, {...options, installed: [{...options.installed[0], evidence: {...options.installed[0].evidence, scope: undefined}}]}],
+    [decoders.torch_runtime_options, {...options, installed: [{...options.installed[0], evidence: {...options.installed[0].evidence, packages: []}}]}],
     [decoders.torch_runtime_probe, {...probe, adapter_status: 'passed'}],
     [decoders.torch_runtime_probe, {...probe, staleReasons: undefined}],
     [decoders.torch_runtime_probe, {...probe, capabilities: {torch_import: {status: 'passed'}}}],

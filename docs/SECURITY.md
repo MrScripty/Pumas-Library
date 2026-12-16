@@ -22,8 +22,10 @@ maintainer explicitly announces otherwise.
   must send its request head within 30 seconds (which also bounds idle
   keep-alive), and beyond 256 open connections a new one receives a reasoned
   `503` (`connection_capacity`) and is closed. The `/v1/*` gateway bounds
-  its own in-flight requests apart from the desktop's; beyond that bound a
-  request receives `503` (`gateway_capacity`) with `Retry-After`. Idle
+  its own in-flight requests apart from the desktop's, with separate bounds
+  for inference and for artifact transfers so neither can starve the other;
+  beyond its bound a request receives `503` (`gateway_capacity`) with
+  `Retry-After`. Idle
   connections count against the shared connection bound until their header
   timeout. Every pre-handler refusal
   (fence, shutdown, retention, route and method) carries

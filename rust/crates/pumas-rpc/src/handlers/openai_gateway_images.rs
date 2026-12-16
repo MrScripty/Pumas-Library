@@ -15,6 +15,7 @@ use pumas_app_manager::{TorchImageError, TorchImageResult, TorchImageSampling};
 use pumas_library::models::InferenceParamSchema;
 use serde::Deserialize;
 use serde_json::{json, Value};
+use std::borrow::Cow;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -50,20 +51,21 @@ pub struct PublicImageGenerationRequest {
 }
 
 /// Decode and validate untrusted gateway JSON into the public request.
-pub(super) fn parse(body: &Value) -> Result<PublicImageGenerationRequest, &'static str> {
+pub(super) fn parse(body: &Value) -> Result<PublicImageGenerationRequest, Cow<'static, str>> {
+    // serde's message names the field it refused (and the fields it accepts).
     let request: ImageRequest = serde_json::from_value(body.clone())
-        .map_err(|_| "Unsupported or invalid image request fields")?;
+        .map_err(|error| format!("Unsupported or invalid image request fields: {error}"))?;
     if request.model.trim().is_empty() || request.model.chars().count() > 256 {
-        return Err("model must contain 1 to 256 characters");
+        return Err("model must contain 1 to 256 characters".into());
     }
     if request.prompt.trim().is_empty() || request.prompt.chars().count() > 4000 {
-        return Err("prompt must contain 1 to 4000 characters");
+        return Err("prompt must contain 1 to 4000 characters".into());
     }
     if request.n != 1 || request.response_format != "b64_json" {
-        return Err("Only one base64 PNG per request is supported");
+        return Err("Only one base64 PNG per request is supported".into());
     }
     if request.width == 0 || request.height == 0 {
-        return Err("width and height must be positive integers");
+        return Err("width and height must be positive integers".into());
     }
     Ok(PublicImageGenerationRequest {
         model: request.model,

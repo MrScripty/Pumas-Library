@@ -551,7 +551,9 @@ mod tests {
         let base = temp.path();
         let copied =
             copy_verified(&source, &temp.path().join("a/copy"), base, None, &control).unwrap();
-        assert!(copied.source.is_some());
+        // The source identity is recorded where the platform has one (unix)
+        // and is absent elsewhere, as `ManifestFile::source` documents.
+        assert_eq!(copied.source.is_some(), cfg!(unix));
         assert_eq!(copied.size, 7);
         assert_eq!(
             std::fs::read(temp.path().join("a/copy")).unwrap(),

@@ -18,7 +18,7 @@ use crate::model_library::identifier::{identify_model_type, ModelTypeInfo};
 use crate::model_library::library::ModelLibrary;
 use crate::model_library::mutation_authority::owned_mutation_outcome;
 use crate::model_library::mutation_authority::{
-    ModelFinalImportCapability, ModelPartialImportCapability,
+    CustodyRefusal, ModelFinalImportCapability, ModelPartialImportCapability,
 };
 use crate::model_library::naming::{normalize_filename, normalize_name};
 use crate::model_library::sharding;
@@ -1381,8 +1381,29 @@ impl ModelImporter {
                 message: "Pinned in-place import requires download provenance".into(),
             });
         }
-        self.import_in_place_with_mode(spec, InPlaceImportMode::PreserveExisting, revision)
-            .await
+        self.import_in_place_with_mode(
+            spec,
+            InPlaceImportMode::PreserveExisting,
+            revision,
+            CustodyRefusal::default(),
+        )
+        .await
+    }
+
+    /// [`Self::import_in_place`], recording in `refusal` the import's target
+    /// when download custody, not a held root, refuses it.
+    pub(crate) async fn import_in_place_noting(
+        &self,
+        spec: &InPlaceImportSpec,
+        refusal: &CustodyRefusal,
+    ) -> Result<ModelImportResult> {
+        self.import_in_place_with_mode(
+            spec,
+            InPlaceImportMode::PreserveExisting,
+            &DownloadRevision::legacy_main(),
+            refusal.clone(),
+        )
+        .await
     }
 
     async fn import_in_place_with_mode(
@@ -1390,6 +1411,7 @@ impl ModelImporter {
         spec: &InPlaceImportSpec,
         mode: InPlaceImportMode,
         revision: &DownloadRevision,
+        refusal: CustodyRefusal,
     ) -> Result<ModelImportResult> {
         self.require_model_dir_in_library(&spec.model_dir)?;
         let authority = self.library.mutation_authority()?;
@@ -1409,7 +1431,7 @@ impl ModelImporter {
                         let guard_context = context.clone();
                         let guard = context
                             .run_blocking("protect model import", move || {
-                                authority.protect_import(&model_dir, guard_context)
+                                authority.protect_import_noting(&model_dir, guard_context, &refusal)
                             })
                             .await??;
                         let importer = Self {

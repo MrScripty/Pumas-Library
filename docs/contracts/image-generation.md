@@ -18,9 +18,12 @@ Use the Pumas gateway address reported by the running RPC server. The llama.cpp
 router and the internal Torch listener are different endpoints.
 
 `GET /v1/models` lists each served model ID once, with its serving `profiles`.
-Image models add `"capabilities": ["image_generation"]` only when their Torch
-slot is ready. Existing text entries retain their response shape. Clients should
-offer only models with that capability for image generation. Typed consumers can
+Image models carry `"image_generation"` first in `capabilities` only when
+their Torch slot is ready, followed by the OpenAI endpoint name `images`. Every
+entry also lists the OpenAI endpoints it can be called through now, with the
+engine serving it (see [model operations](model-operations-v1.md)). Clients
+should offer only models whose `capabilities` contain `image_generation` or
+`images` for image generation. Typed consumers can
 instead discover models through `GET /v1/served-models` and request the
 `image_generation` capability through the
 [model operations contract](model-operations-v1.md).
@@ -88,7 +91,11 @@ the following request succeeded after cancellation cleanup completed.
 Image errors use `error.code` and a safe `error.message`; known codes include
 `invalid_request`, `runtime_busy`, `model_unavailable`, `unsupported_model`,
 `out_of_memory`, `cancelled`, `backend_failure`, and
-`invalid_backend_response`. There is no deadline outcome. A
+`invalid_backend_response`. A request naming a served model that does not
+generate images is refused `400` `unsupported_model` with what that model
+serves (its `/v1/models` endpoint names and operations), before its fields
+are checked; an `invalid_request` for a field the contract does not take
+names that field. There is no deadline outcome. A
 connection-establishment failure surfaces as `backend_failure` without claiming
 that admitted generation was cancelled or completed. Existing gateway
 model-lookup errors retain their existing shape. Backend paths and tracebacks

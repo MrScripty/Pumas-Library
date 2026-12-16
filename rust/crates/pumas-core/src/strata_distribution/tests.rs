@@ -826,12 +826,16 @@ fn a_file_name_that_is_not_utf8_does_not_stop_the_input_check() {
     use std::os::unix::ffi::OsStrExt;
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("q.gguf"), b"one").unwrap();
-    std::fs::write(
-        root.path()
-            .join(std::ffi::OsStr::from_bytes(b"stray-\xff.gguf")),
-        b"two",
-    )
-    .unwrap();
+    let stray = root
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"stray-\xff.gguf"));
+    match std::fs::write(&stray, b"two") {
+        Ok(()) => {}
+        // A filesystem that requires UTF-8 names (APFS on macOS) refuses
+        // this one with EILSEQ, so no such entry can reach the check there.
+        Err(error) if error.raw_os_error() == Some(libc::EILSEQ) => return,
+        Err(error) => panic!("creating {}: {error}", stray.display()),
+    }
     assert!(source_inputs(root.path(), &[]).is_ok());
 }
 

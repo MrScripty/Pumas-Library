@@ -97,6 +97,23 @@ impl ServingService {
     }
 }
 
+#[cfg(feature = "test-support")]
+impl ServingService {
+    /// [`Self::publish_router_sync`] without an owned router session.
+    pub(crate) fn record_router_sync_for_test(&self, sync: RouterProfileSyncStatus) {
+        let feed = {
+            let mut state = self.state.lock().expect("serving state poisoned");
+            let before = state.snapshot.clone();
+            set_sync(&mut state.snapshot, sync);
+            refresh_endpoint(&mut state.snapshot);
+            changed_feed(&mut state.snapshot, &before)
+        };
+        if let Some(feed) = feed {
+            self.publish_feed(feed);
+        }
+    }
+}
+
 fn set_sync(snapshot: &mut ServingStatusSnapshot, mut sync: RouterProfileSyncStatus) {
     if sync.catalog_state == crate::models::RouterCatalogState::Uncertain {
         sync.observation_state = RouterObservationState::Unavailable;

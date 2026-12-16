@@ -367,7 +367,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - The desktop takes provider names, mode labels and engine images from the
     backend (`get_runtime_providers`) instead of its own tables. The engine
     images look as before; a provider the backend gives no image keeps its
-    monogram.
+    monogram. The library-only build has no provider registry, so its
+    inference-settings notes name runtimes by id (`llama_cpp`).
 - Basalt's install steps that run a child process (its server Python setup)
   no longer have fixed 60 s / 600 s deadlines: their length depends on the
   host and the network, and cancel and shutdown still stop them.

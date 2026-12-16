@@ -38,6 +38,14 @@ project their outcomes.
   settles once its model list confirms it. `/v1/models` keeps listing the
   routable models when one runtime is lost and reports the others, with the
   reason, under `unavailable`.
+- Every response carries `Server: Pumas/<crate version>`, set by the
+  transport so refusals and proxied runtime responses carry it too. Each
+  `/v1/models` entry says which `engine` serves it (the provider
+  behaviour's `display_name` and the profile's running `runtime_version`),
+  its OpenAI endpoint `capabilities` (`chat`, `images`, `transcriptions`,
+  `speech`) and its other available capabilities as `operations` (both from
+  the same capability descriptors as `/v1/served-models`), and
+  `context_length`.
 - A refusal issued before a route handler runs (generation fence, shutdown,
   unknown route or method, owner retention, transport) keeps its status and
   carries `{"error":{"code","message"}}` with `Cache-Control: no-store`; see

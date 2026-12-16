@@ -215,7 +215,7 @@ async fn proxy_response_preserves_success_status_content_type_and_body_under_lim
     let endpoint = spawn_gateway_response_server(StatusCode::CREATED, "created").await;
     let provider_response = reqwest::Client::new().get(endpoint).send().await.unwrap();
 
-    let response = proxy_response(provider_response).await;
+    let response = proxy_response(provider_response, None).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(
         response.headers().get(header::CONTENT_TYPE).unwrap(),
@@ -263,7 +263,7 @@ async fn proxy_response_rejects_streamed_overflow_without_content_length() {
         .headers()
         .get(header::CONTENT_LENGTH)
         .is_none());
-    let response = proxy_response(provider_response).await;
+    let response = proxy_response(provider_response, None).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let body = to_bytes(response.into_body(), 1_048_576).await.unwrap();
     let error: Value = serde_json::from_slice(&body).unwrap();
@@ -289,7 +289,7 @@ async fn proxy_response_maps_truncated_body_to_bad_gateway() {
     });
 
     let provider_response = reqwest::Client::new().get(endpoint).send().await.unwrap();
-    let response = proxy_response(provider_response).await;
+    let response = proxy_response(provider_response, None).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let body = to_bytes(response.into_body(), 1_048_576).await.unwrap();
     let error: Value = serde_json::from_slice(&body).unwrap();
@@ -1088,6 +1088,253 @@ fn image_capability_is_additive_and_excludes_text_models() {
         openai_model_entry(image)["capabilities"],
         json!(["image_generation"])
     );
+}
+
+#[test]
+fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
+    use crate::contract::model_operations::Capability;
+    let mut chat = loaded_status("chat", "chat-profile", None);
+    chat.context_size = Some(8192);
+    let facts = ModelListFacts {
+        engine_name: Some("llama.cpp".into()),
+        engine_version: Some("b9082+cuda-12".into()),
+        available: vec![
+            Capability::ChatGeneration,
+            Capability::ImageToText,
+            Capability::TextEmbedding,
+            Capability::Decision,
+        ],
+    };
+    // The field names are the contract Community Tokens' ct-agent parses:
+    // `engine` {name, version}, `capabilities` holding only the OpenAI names
+    // it knows, other capabilities apart, and an integer `context_length`.
+    assert_eq!(
+        openai_model_entry_with(chat.clone(), None, Some(&facts)),
+        json!({
+            "id": "chat",
+            "object": "model",
+            "created": 0,
+            "owned_by": "pumas",
+            "engine": {"name": "llama.cpp", "version": "b9082+cuda-12"},
+            "capabilities": ["chat"],
+            "operations": ["text_embedding", "decision"],
+            "context_length": 8192
+        })
+    );
+
+    // A name or version over 64 bytes would be dropped by the consumer; it
+    // is omitted rather than cut.
+    let long = ModelListFacts {
+        engine_name: Some("llama.cpp".into()),
+        engine_version: Some("v".repeat(65)),
+        available: vec![],
+    };
+    let entry = openai_model_entry_with(chat.clone(), None, Some(&long));
+    assert_eq!(entry["engine"], json!({"name": "llama.cpp"}));
+    let exact = ModelListFacts {
+        engine_version: Some("v".repeat(64)),
+        ..long
+    };
+    let entry = openai_model_entry_with(chat.clone(), None, Some(&exact));
+    assert_eq!(entry["engine"]["version"], json!("v".repeat(64)));
+    let unnamed = ModelListFacts {
+        engine_name: Some("n".repeat(65)),
+        engine_version: Some("1".into()),
+        available: vec![],
+    };
+    let entry = openai_model_entry_with(chat.clone(), None, Some(&unnamed));
+    assert!(entry.get("engine").is_none(), "{entry}");
+
+    // Each field is omitted when unknown; OpenAI's fields never change.
+    let unknown = ModelListFacts {
+        engine_name: Some("llama.cpp".into()),
+        ..ModelListFacts::default()
+    };
+    chat.context_size = None;
+    assert_eq!(
+        openai_model_entry_with(chat.clone(), None, Some(&unknown)),
+        json!({
+            "id": "chat",
+            "object": "model",
+            "created": 0,
+            "owned_by": "pumas",
+            "engine": {"name": "llama.cpp"}
+        })
+    );
+    assert_eq!(
+        openai_model_entry_with(chat, None, None),
+        json!({"id": "chat", "object": "model", "created": 0, "owned_by": "pumas"})
+    );
+
+    // A Torch entry keeps its slot's label first, then the endpoint.
+    let mut image = loaded_status("image", "torch-profile", None);
+    image.provider = RuntimeProviderId::Torch;
+    let facts = ModelListFacts {
+        engine_name: Some("Torch".into()),
+        engine_version: None,
+        available: vec![Capability::ImageGeneration],
+    };
+    let entry = openai_model_entry_with(image, Some(TorchWork::Image), Some(&facts));
+    assert_eq!(entry["capabilities"], json!(["image_generation", "images"]));
+    assert_eq!(entry["engine"], json!({"name": "Torch"}));
+}
+
+#[test]
+fn model_facts_come_from_the_registry_the_running_profile_and_available_descriptors() {
+    use crate::contract::model_operations::{
+        AvailabilityReason, Capability, CapabilityDescriptor, SemanticTask,
+    };
+    fn descriptor(capability: Capability, availability: Availability) -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            capability,
+            semantic_task: SemanticTask::ChatGeneration,
+            input_formats: vec![],
+            output_formats: vec![],
+            input_modalities: vec![],
+            output_modalities: vec![],
+            streaming: false,
+            availability,
+            option_bounds: vec![],
+            voices: vec![],
+            option_choices: vec![],
+        }
+    }
+    let registry = ProviderRegistry::builtin();
+    let model = loaded_status("chat", "router", None);
+    let versions = HashMap::from([
+        (
+            RuntimeProfileId::parse("router").unwrap(),
+            "b9082+cuda-12".to_string(),
+        ),
+        (RuntimeProfileId::parse("other").unwrap(), "b1".to_string()),
+    ]);
+    let facts = model_list_facts_for(
+        &registry,
+        &versions,
+        &model,
+        vec![
+            descriptor(Capability::ChatGeneration, Availability::Available),
+            descriptor(
+                Capability::TextEmbedding,
+                Availability::Unavailable {
+                    reason: AvailabilityReason::ModelTaskMismatch,
+                    detail: "not an embedding model",
+                },
+            ),
+        ],
+    );
+    // The engine is the provider's declared name, the version that of the
+    // model's own profile, and only available capabilities count.
+    assert_eq!(facts.engine_name.as_deref(), Some("llama.cpp"));
+    assert_eq!(facts.engine_version.as_deref(), Some("b9082+cuda-12"));
+    assert_eq!(facts.available, [Capability::ChatGeneration]);
+    let entry = openai_model_entry_with(model.clone(), None, Some(&facts));
+    assert_eq!(entry["capabilities"], json!(["chat"]));
+    assert!(entry.get("operations").is_none(), "{entry}");
+
+    // A profile with no running instance reports no version.
+    let unlaunched = loaded_status("chat", "external", None);
+    let facts = model_list_facts_for(&registry, &versions, &unlaunched, vec![]);
+    assert_eq!(facts.engine_name.as_deref(), Some("llama.cpp"));
+    assert_eq!(facts.engine_version, None);
+}
+
+#[test]
+fn an_id_served_by_several_profiles_states_only_what_they_share() {
+    use crate::contract::model_operations::Capability;
+    let mut small = loaded_status("chat", "small", None);
+    small.context_size = Some(8192);
+    let mut large = loaded_status("chat", "large", None);
+    large.context_size = Some(32768);
+    let facts = |version: &str, available: Vec<Capability>| ModelListFacts {
+        engine_name: Some("llama.cpp".into()),
+        engine_version: Some(version.into()),
+        available,
+    };
+    let by_profile = std::collections::HashMap::from([
+        (
+            "large".to_string(),
+            facts(
+                "b1",
+                vec![Capability::ChatGeneration, Capability::TextEmbedding],
+            ),
+        ),
+        (
+            "small".to_string(),
+            facts(
+                "b2",
+                vec![Capability::ChatGeneration, Capability::TextGeneration],
+            ),
+        ),
+    ]);
+    let entries = openai_model_entries(
+        vec![small.clone(), large],
+        |model| model,
+        |model, profile| {
+            let mut entry = openai_model_entry_with(model, None, by_profile.get(&profile));
+            entry["profiles"] = json!([profile]);
+            entry
+        },
+    );
+    assert_eq!(entries.len(), 1);
+    let entry = &entries[0];
+    assert_eq!(entry["profiles"], json!(["large", "small"]));
+    // Same engine, different versions and contexts: the name stands alone.
+    assert_eq!(entry["engine"], json!({"name": "llama.cpp"}));
+    assert!(entry.get("context_length").is_none(), "{entry}");
+    assert_eq!(entry["capabilities"], json!(["chat"]));
+    // No operation is shared by both.
+    assert!(entry.get("operations").is_none(), "{entry}");
+
+    // One profile alone keeps everything it states.
+    let single = openai_model_entries(
+        vec![small],
+        |model| model,
+        |model, profile| openai_model_entry_with(model, None, by_profile.get(&profile)),
+    );
+    assert_eq!(single[0]["context_length"], 8192);
+    assert_eq!(single[0]["engine"]["version"], "b2");
+    assert_eq!(single[0]["operations"], json!(["text_generation"]));
+}
+
+#[test]
+fn a_torch_label_is_not_repeated_in_operations() {
+    use crate::contract::model_operations::Capability;
+    let mut embedding = loaded_status("embed", "torch-profile", None);
+    embedding.provider = RuntimeProviderId::Torch;
+    let facts = ModelListFacts {
+        engine_name: Some("Torch".into()),
+        engine_version: None,
+        available: vec![Capability::TextEmbedding],
+    };
+    let entry = openai_model_entry_with(embedding, Some(TorchWork::TextEmbedding), Some(&facts));
+    assert_eq!(entry["capabilities"], json!(["text_embedding"]));
+    assert!(entry.get("operations").is_none(), "{entry}");
+}
+
+#[test]
+fn capabilities_hold_only_the_openai_names_consumers_understand() {
+    use crate::contract::model_operations::Capability;
+    // ct-agent understands chat, images, speech, transcriptions and videos
+    // and drops other names; embeddings, mesh and the rest are `operations`.
+    // No `/v1/videos` route exists, so video generation is an operation too.
+    for (capability, endpoint) in [
+        (Capability::ChatGeneration, Some("chat")),
+        (Capability::ImageToText, Some("chat")),
+        (Capability::ImageGeneration, Some("images")),
+        (Capability::AudioTranscription, Some("transcriptions")),
+        (Capability::SpeechGeneration, Some("speech")),
+        (Capability::TextGeneration, None),
+        (Capability::TextEmbedding, None),
+        (Capability::MultimodalEmbedding, None),
+        (Capability::Rerank, None),
+        (Capability::VideoGeneration, None),
+        (Capability::MeshGeneration, None),
+        (Capability::Decision, None),
+        (Capability::AudioClassification, None),
+    ] {
+        assert_eq!(openai_endpoint_name(capability), endpoint, "{capability:?}");
+    }
 }
 
 /// Read one HTTP request (headers plus `Content-Length` body) from a test
@@ -2030,3 +2277,126 @@ mod progressive;
 
 #[path = "openai_gateway_settings_tests.rs"]
 mod saved_settings;
+
+/// A llama.cpp-like backend that answers chat with its own model name, as a
+/// JSON object or, for a streaming request, as server-sent events.
+async fn spawn_chat_backend_naming_its_own_model() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let request = read_test_backend_request(&mut socket).await;
+            if request.contains("\"stream\":true") {
+                let events = "data: {\"id\":\"c1\",\"model\":\"/models/llama-q4.gguf\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{events}",
+                    events.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            } else {
+                write_test_backend_response(
+                    &mut socket,
+                    StatusCode::OK,
+                    r#"{"id":"c1","object":"chat.completion","model":"/models/llama-q4.gguf","choices":[]}"#,
+                )
+                .await;
+            }
+        }
+    });
+    endpoint
+}
+
+#[tokio::test]
+async fn chat_answers_echo_the_model_id_the_client_requested() {
+    let (_temp, state) = gateway_test_state().await;
+    let endpoint = spawn_chat_backend_naming_its_own_model().await;
+    record_llama_served_model(&state, &endpoint).await;
+    let (status, body) = openai_proxy_json(
+        state.clone(),
+        "/v1/chat/completions",
+        json!({"model": "llama", "messages": [{"role": "user", "content": "hi"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["model"], "llama");
+    assert_eq!(body["object"], "chat.completion");
+
+    let response = handle_openai_proxy(
+        State(state),
+        OriginalUri("/v1/chat/completions".parse().unwrap()),
+        None,
+        Bytes::from(
+            json!({"model": "llama", "stream": true, "messages": [{"role": "user", "content": "hi"}]})
+                .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let streamed = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&streamed),
+        "data: {\"id\":\"c1\",\"model\":\"llama\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
+    );
+}
+
+#[tokio::test]
+async fn an_image_request_for_a_chat_model_says_it_does_not_generate_images() {
+    let (_temp, state) = gateway_test_state().await;
+    record_llama_served_model(&state, "http://127.0.0.1:9").await;
+    // `size` is not an image-contract field: the model is refused for what
+    // it is before the fields are checked.
+    let (status, body) = openai_proxy_json(
+        state,
+        "/v1/images/generations",
+        json!({"model": "llama", "prompt": "a bird", "size": "1024x1024"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "unsupported_model", "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("model \"llama\" does not generate images"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn an_image_request_with_an_unknown_field_names_it() {
+    let (_temp, state) = gateway_test_state().await;
+    record_torch_image_model(&state, "http://127.0.0.1:9").await;
+    let (status, body) = openai_proxy_json(
+        state,
+        "/v1/images/generations",
+        json!({"model": "image", "prompt": "a bird", "size": "1024x1024"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_request");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown field `size`"),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_model_serves_its_endpoint_names_then_its_other_operations() {
+    use crate::contract::model_operations::Capability;
+    let facts = ModelListFacts {
+        engine_name: None,
+        engine_version: None,
+        available: vec![
+            Capability::TextEmbedding,
+            Capability::ChatGeneration,
+            Capability::TextGeneration,
+        ],
+    };
+    assert_eq!(
+        served_work_names(&facts),
+        ["chat", "text_embedding", "text_generation"]
+    );
+}

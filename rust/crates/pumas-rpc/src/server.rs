@@ -2705,7 +2705,7 @@ mod tests {
                 device_id: None,
                 gpu_layers: None,
                 tensor_split: None,
-                context_size: None,
+                context_size: Some(8192),
                 keep_loaded: false,
                 endpoint_url: None,
                 memory_bytes: None,
@@ -2733,6 +2733,10 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            response.headers()[reqwest::header::SERVER],
+            concat!("Pumas/", env!("CARGO_PKG_VERSION"))
+        );
         let body: serde_json::Value = response.json().await.unwrap();
         let listed: Vec<_> = body["data"]
             .as_array()
@@ -2741,6 +2745,14 @@ mod tests {
             .map(|entry| entry["id"].as_str().unwrap())
             .collect();
         assert_eq!(listed, ["healthy-model"]);
+        // The engine comes from the provider registry; no instance was
+        // launched, so no version is known and none is reported. Without an
+        // endpoint no capability is available now, so none is listed.
+        let healthy = &body["data"][0];
+        assert_eq!(healthy["owned_by"], "pumas");
+        assert_eq!(healthy["engine"], serde_json::json!({"name": "llama.cpp"}));
+        assert_eq!(healthy["context_length"], 8192);
+        assert!(healthy.get("capabilities").is_none(), "{healthy}");
         assert_eq!(body["unavailable"][0]["id"], "router-model");
         assert_eq!(body["unavailable"][0]["code"], "endpoint_unavailable");
         server.shutdown().await.unwrap();

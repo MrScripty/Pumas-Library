@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- A client of the OpenAI-compatible gateway can tell what is behind Pumas.
+  Every HTTP response carries `Server: Pumas/<version>`. Each `/v1/models`
+  entry adds `engine` (the runtime's name, such as `llama.cpp` or `ONNX
+  Runtime`, and its installed version when Pumas launched it, each at most
+  64 bytes), `capabilities` for every model (the OpenAI endpoints it can be
+  called through now: `chat`, `images`, `transcriptions`, `speech`),
+  `operations` (every other capability available now, such as
+  `text_embedding`, `rerank` or `mesh_generation`) and `context_length`.
+  Fields that are not known are omitted, and existing fields are unchanged;
+  a Torch entry keeps its earlier label (`image_generation` and so on) first
+  in `capabilities`. The names come from each provider's declaration and the
+  model's own capabilities, not from per-model code.
 - A saved GitHub API token (ADR 0016). **GitHub token** next to **Hugging Face
   sign-in** saves a token in the OS keychain to raise GitHub's rate limit for
   version listings; the additive RPC methods are `set_github_token`,
@@ -326,6 +338,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Gateway answers name the model the way the client did. A chat, completion
+  or embedding answer from a proxied runtime (llama.cpp, Ollama, Basalt)
+  carried the runtime's own name for the model, such as its library ID or file
+  path, in `model`; it now echoes the ID the request used and `/v1/models`
+  lists, as OpenAI-compatible servers do, in every streamed `data:` event too.
+  Only `model` changes; every other field keeps its bytes and order.
+- An image request naming a model that does not generate images (a llama.cpp
+  chat model, say) is refused 400 `unsupported_model` with
+  `model "<id>" does not generate images; it serves <what it serves>`. Before,
+  it got `invalid_request` "Unsupported or invalid image request fields" when
+  the request carried a field the image contract does not take, or
+  `endpoint_unavailable` naming the provider otherwise. That field refusal
+  now also names the field.
 - Basalt's install steps that run a child process (its server Python setup)
   no longer have fixed 60 s / 600 s deadlines: their length depends on the
   host and the network, and cancel and shutdown still stop them.

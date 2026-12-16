@@ -935,6 +935,24 @@ async fn a_model_its_router_cannot_route_is_refused_with_the_router_reason() {
 }
 
 #[tokio::test]
+async fn the_model_list_keeps_a_busy_runtimes_capabilities() {
+    use axum::response::IntoResponse;
+    // A runtime that accepts but never answers: every probe runs out its own
+    // budget. The list waits for that, not a shorter cut, so the model keeps
+    // what it can do instead of losing it on every poll.
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (_root, state) = fixture(&endpoint, Some("text->text")).await;
+    let response = crate::handlers::openai_gateway::handle_openai_models(State(state))
+        .await
+        .into_response();
+    let body = json_body(response).await;
+    assert_eq!(body["data"][0]["id"], "llama", "{body}");
+    assert_eq!(body["data"][0]["capabilities"], json!(["chat"]), "{body}");
+    drop(listener);
+}
+
+#[tokio::test]
 async fn finite_http_operation_correlates_projects_and_never_sends_request_id_or_replays() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());

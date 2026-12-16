@@ -2363,6 +2363,44 @@ async fn an_image_request_for_a_chat_model_says_it_does_not_generate_images() {
 }
 
 #[tokio::test]
+async fn an_image_request_for_an_unroutable_chat_model_is_refused_not_retried() {
+    use pumas_library::models::{RouterCatalogState, RouterObservationState};
+    let (_temp, state) = gateway_test_state().await;
+    record_llama_served_model(&state, "http://127.0.0.1:9").await;
+    // Its router cannot route it now, but retrying could never make an image:
+    // the request is refused for that, without `Retry-After`.
+    for (generation, observation, catalog) in [
+        (
+            1,
+            RouterObservationState::Connecting,
+            RouterCatalogState::Current,
+        ),
+        (
+            2,
+            RouterObservationState::Current,
+            RouterCatalogState::Uncertain,
+        ),
+    ] {
+        let mut sync = router_sync("llama-cpu", observation, catalog);
+        sync.generation = generation;
+        state.api.record_router_profile_sync_for_test(sync).unwrap();
+        let response = handle_openai_proxy(
+            State(state.clone()),
+            OriginalUri("/v1/images/generations".parse().unwrap()),
+            None,
+            Bytes::from(
+                json!({"model": "llama", "prompt": "a bird", "size": "1024x1024"}).to_string(),
+            ),
+        )
+        .await;
+        let (status, headers, body) = json_response(response).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{observation:?} {body}");
+        assert_eq!(body["error"]["code"], "unsupported_model", "{body}");
+        assert!(!headers.contains_key(header::RETRY_AFTER));
+    }
+}
+
+#[tokio::test]
 async fn an_image_request_with_an_unknown_field_names_it() {
     let (_temp, state) = gateway_test_state().await;
     record_torch_image_model(&state, "http://127.0.0.1:9").await;

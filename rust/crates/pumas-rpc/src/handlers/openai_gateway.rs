@@ -834,12 +834,8 @@ pub(super) async fn dispatch_openai(
         // A model that does not generate images is refused for that reason
         // before the request's fields are checked against the image contract.
         if let Some(model) = body.get("model").and_then(Value::as_str) {
-            if let Ok(OpenAiServedModelLookup::Found(served)) =
-                find_selected_served_model(&state, model, profile).await
-            {
-                if !generates_images(&served, &state.provider_registry) {
-                    return images_unsupported_by(&state, model, &served).await;
-                }
+            if let Some(served) = served_model_that_makes_no_images(&state, model, profile).await {
+                return images_unsupported_by(&state, model, &served).await;
             }
         }
         let request = match super::openai_gateway_images::parse(&body) {
@@ -1698,6 +1694,35 @@ fn generates_images(served: &ServedModelStatus, registry: &ProviderRegistry) -> 
         OpenAiGatewayEndpoint::ImagesGenerations,
         registry,
     ) && served.provider == RuntimeProviderId::Torch
+}
+
+/// The served model an image request names, when it does not generate images.
+/// A model its router cannot route now counts too, when none of its servings
+/// generates images: retrying could never make it, so it is refused for what
+/// it is rather than asked to retry.
+async fn served_model_that_makes_no_images(
+    state: &AppState,
+    requested: &str,
+    profile: Option<&str>,
+) -> Option<ServedModelStatus> {
+    let registry = &state.provider_registry;
+    match find_selected_served_model(state, requested, profile).await {
+        Ok(OpenAiServedModelLookup::Found(served)) => {
+            (!generates_images(&served, registry)).then_some(*served)
+        }
+        Ok(OpenAiServedModelLookup::Unavailable(_)) => {
+            let snapshot = state.api.get_serving_status().await.ok()?.snapshot;
+            let mut named = snapshot.served_models.into_iter().filter(|model| {
+                (model.model_id == requested || model.model_alias.as_deref() == Some(requested))
+                    && profile.is_none_or(|profile| model.profile_id.as_str() == profile)
+            });
+            let first = named.next()?;
+            let none_makes_images = !generates_images(&first, registry)
+                && named.all(|model| !generates_images(&model, registry));
+            none_makes_images.then_some(first)
+        }
+        _ => None,
+    }
 }
 
 /// An image request naming a model that does not generate images: 400

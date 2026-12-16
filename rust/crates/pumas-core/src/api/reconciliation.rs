@@ -2598,6 +2598,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_relocation_its_download_holds_waits_for_that_custody() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let primary = api.primary();
+        let model_id = "llm/fixture/held";
+        let dir = stale_model_fixture(&api, model_id).await;
+        // The recorded family differs from the folder's, so the pass moves
+        // the model to llm/moved/held.
+        let mut metadata = primary.model_library.load_metadata(&dir).unwrap().unwrap();
+        metadata.family = Some("moved".into());
+        primary
+            .model_library
+            .save_metadata(&dir, &metadata)
+            .await
+            .unwrap();
+        let moved = primary.model_library.library_root().join("llm/moved/held");
+        let authority = primary.model_library.mutation_authority().unwrap();
+        let transfer = authority.begin_transfer_into(model_id, &dir);
+
+        let scan = primary
+            .model_library
+            .reclassify_all_models_for_scan(true)
+            .await
+            .unwrap();
+        assert_eq!(scan.result.deferred.len(), 1, "{:?}", scan.result.deferred);
+        assert!(!scan.waits_for_root, "a free root is not waited for");
+        // The relocation's refusal records its source and its target.
+        assert_eq!(scan.custody_held.len(), 1);
+        let held = &scan.custody_held[0];
+        assert!(
+            held.contains(&(model_id.to_string(), dir.clone())),
+            "{held:?}"
+        );
+        assert!(held.iter().any(|(_, path)| path == &moved), "{held:?}");
+
+        let passes = library_passes_started(primary);
+        primary.reconciliation.mark_dirty_all().await;
+        assert!(reconcile_on_demand(
+            primary.as_ref(),
+            ReconcileScope::AllModels,
+            "test-relocation"
+        )
+        .await
+        .unwrap());
+        settle_scheduler(primary).await;
+        assert_eq!(
+            library_passes_started(primary),
+            passes + 1,
+            "only the requested library pass ran"
+        );
+        assert_settled_waiting_for_custody(primary);
+        assert!(dir.exists() && !moved.exists(), "the held model stays put");
+
+        // The recheck of both targets finds the custody ended.
+        authority.end_transfer(transfer);
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !moved.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the model is moved once its download's custody ends");
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn a_model_its_download_holds_does_not_rerun_the_library_pass() {
         let temp = TempDir::new().unwrap();
         let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;

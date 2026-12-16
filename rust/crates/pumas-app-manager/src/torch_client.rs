@@ -1249,8 +1249,9 @@ impl TorchClient {
 
     /// [`Self::check_runtime`], telling a sidecar that gave no answer from one
     /// that answered: `None` when the request timed out or failed in transport
-    /// other than a refused connection (a busy sidecar may do this), otherwise
-    /// the check's outcome.
+    /// other than a refused connection, or a successful response's body broke
+    /// off before it was complete (a busy sidecar may do this), otherwise the
+    /// check's outcome.
     pub async fn answer_runtime_check(
         &self,
         capability: &'static str,
@@ -1266,7 +1267,18 @@ impl TorchClient {
             }
             Err(_) => return None,
         };
-        Some(Self::read_handshake(response).await.and_then(|handshake| {
+        let handshake = if response.status().is_success() {
+            let body = Self::complete_body(response).await?;
+            serde_json::from_slice::<TorchHandshake>(&body).map_err(|e| {
+                TorchHandshakeFailure::Malformed(format!(
+                    "Failed to parse Torch handshake response: {e}"
+                ))
+            })
+        } else {
+            // The refusal itself is the answer.
+            Self::read_handshake(response).await
+        };
+        Some(handshake.and_then(|handshake| {
             handshake
                 .check_compatible(capability)
                 .map(|()| handshake)
@@ -1275,7 +1287,8 @@ impl TorchClient {
     }
 
     /// [`Self::list_slots`], with `None` when the request timed out or failed
-    /// in transport other than a refused connection, rather than being
+    /// in transport other than a refused connection, or a successful
+    /// response's body broke off before it was complete, rather than being
     /// answered.
     pub async fn answer_slots(&self) -> Option<Result<Vec<ModelSlot>>> {
         let url = format!("{}/api/slots", self.base_url);
@@ -1289,7 +1302,26 @@ impl TorchClient {
             }
             Err(_) => return None,
         };
-        Some(Self::read_slots(&url, response).await)
+        if !response.status().is_success() {
+            // The refusal itself is the answer.
+            return Some(Self::read_slots(&url, response).await);
+        }
+        let body = Self::complete_body(response).await?;
+        Some(
+            serde_json::from_slice::<SlotsResponse>(&body)
+                .map(|slots| slots.slots)
+                .map_err(|e| {
+                    net_err(format!(
+                        "Failed to parse Torch slots response from {url}: {e}"
+                    ))
+                }),
+        )
+    }
+
+    /// A response's complete body, or `None` when it broke off in transport
+    /// or timed out: no complete answer arrived.
+    async fn complete_body(response: reqwest::Response) -> Option<Vec<u8>> {
+        response.bytes().await.ok().map(|body| body.to_vec())
     }
 
     async fn read_handshake(
@@ -2155,6 +2187,57 @@ mod tests {
             error,
             TorchOperationError::Unavailable("ffmpeg is not on PATH".into())
         );
+        backend.await.unwrap();
+    }
+
+    /// Headers promise a longer body than arrives before the connection
+    /// closes: the body breaks off in transport.
+    const CUT_OFF_SLOTS: &str = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{\"slots\":";
+
+    #[tokio::test]
+    async fn a_status_body_cut_off_in_transport_is_no_answer() {
+        for path in ["/health", "/api/slots"] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint = format!("http://{}", listener.local_addr().unwrap());
+            let backend = serve_once(listener, CUT_OFF_SLOTS).await;
+            let client = TorchClient::for_owned_sidecar(&endpoint);
+            if path == "/health" {
+                assert!(client
+                    .answer_runtime_check(TORCH_IMAGE_GENERATION_CAPABILITY)
+                    .await
+                    .is_none());
+            } else {
+                assert!(client.answer_slots().await.is_none());
+            }
+            assert!(backend.await.unwrap().contains(path));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_complete_status_body_that_cannot_be_read_is_an_answer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let backend = serve_once(
+            listener,
+            http_response("200 OK", "application/json", "{\"slots\":"),
+        )
+        .await;
+        let answer = TorchClient::for_owned_sidecar(&endpoint)
+            .answer_slots()
+            .await
+            .expect("a complete body is an answer");
+        assert!(answer.unwrap_err().to_string().contains("parse"));
+        backend.await.unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let backend = serve_once(listener, EMPTY_SLOTS).await;
+        let slots = TorchClient::for_owned_sidecar(&endpoint)
+            .answer_slots()
+            .await
+            .expect("a complete body is an answer")
+            .unwrap();
+        assert!(slots.is_empty());
         backend.await.unwrap();
     }
 

@@ -189,13 +189,26 @@ impl Feed {
     }
 }
 
-/// A numeric version (`0.1.73`, `0.1.75.1`), compared part by part.
+/// A version (`0.1.73`, `0.1.75.1`, `580.65-beta`) compared part by part,
+/// read as Strata reads one: split at `.`, `-` and `+`, and a part that is
+/// not a number counts as 0.
 fn version_key(value: &str) -> Option<Vec<u64>> {
-    let parts = value
-        .split('.')
-        .map(|part| part.parse::<u64>().ok())
-        .collect::<Option<Vec<_>>>()?;
-    (!parts.is_empty()).then_some(parts)
+    let value = value.trim();
+    if value.is_empty() {
+        return None;
+    }
+    Some(
+        value
+            .split(['.', '-', '+'])
+            .map(|part| {
+                if !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()) {
+                    part.parse().unwrap_or(u64::MAX)
+                } else {
+                    0
+                }
+            })
+            .collect(),
+    )
 }
 
 fn version_at_least(have: &str, need: &str) -> Option<bool> {

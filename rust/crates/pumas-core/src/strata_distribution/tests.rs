@@ -144,7 +144,7 @@ fn an_older_driver_takes_the_build_it_can_run_or_says_why_not() {
 fn a_package_whose_version_cannot_be_compared_is_skipped_with_the_reason() {
     let mut feed = feed();
     for package in &mut feed.shape_engines.packages {
-        package.version = "0.1.80-rc1".into();
+        package.version = " ".into();
     }
     let selection = select(&feed, &rtx_5090()).unwrap();
     let q4 = selection
@@ -154,9 +154,21 @@ fn a_package_whose_version_cannot_be_compared_is_skipped_with_the_reason() {
         .expect("q4_lite skipped");
     assert!(
         q4.1.iter()
-            .any(|reason| reason.contains("0.1.80-rc1, which Pumas cannot compare")),
+            .any(|reason| reason.contains("which Pumas cannot compare")),
         "{q4:?}"
     );
+}
+
+#[test]
+fn versions_are_compared_as_strata_compares_them() {
+    use super::version_at_least;
+    assert_eq!(version_at_least("0.1.75.1", "0.1.75"), Some(true));
+    assert_eq!(version_at_least("0.1.73", "0.1.75"), Some(false));
+    // Split at `-` and `+` too, and a part that is not a number counts as 0.
+    assert_eq!(version_at_least("580.65-beta", "580.65.0"), Some(true));
+    assert_eq!(version_at_least("0.1.80-rc1", "0.1.80.1"), Some(false));
+    assert_eq!(version_at_least("1.2+local", "1.2"), Some(true));
+    assert_eq!(version_at_least("", "1.0"), None);
 }
 
 #[test]
@@ -458,6 +470,8 @@ fn setup_is_told_the_gpu_by_number_and_its_plan_must_name_it() {
     let refusal = gpu_args(Some("GPU-8a1f")).unwrap_err();
     assert!(refusal.contains("nvidia-smi's number"), "{refusal}");
     assert!(gpu_args(Some("")).is_err());
+    let twice = gpu_args(Some("0,1,0")).unwrap_err();
+    assert!(twice.contains("names GPU 0 more than once"), "{twice}");
 
     let config = |gpu: serde_json::Value| serde_json::json!({ "gpu": gpu });
     assert!(planned_gpu(&config(1.into()), Some("1")).is_ok());
@@ -544,12 +558,12 @@ fn prepared_folders_of_models_that_are_gone_are_removed() {
     let kept_package = root.path().join("lib/llm/kept");
     std::fs::create_dir_all(&kept_package).unwrap();
     let kept = home.model_data_dir(&kept_package, None);
-    record_model_source(&kept, &kept_package, None, None, None).unwrap();
+    record_model_source(&kept, &kept_package, Some("llm/kept"), None, None, None).unwrap();
     let kept_on_gpu1 = home.model_data_dir(&kept_package, Some("1"));
-    record_model_source(&kept_on_gpu1, &kept_package, Some("1"), None, None).unwrap();
+    record_model_source(&kept_on_gpu1, &kept_package, None, Some("1"), None, None).unwrap();
     let gone_package = root.path().join("lib/llm/gone");
     let gone = home.model_data_dir(&gone_package, None);
-    record_model_source(&gone, &gone_package, None, None, None).unwrap();
+    record_model_source(&gone, &gone_package, Some("llm/gone"), None, None, None).unwrap();
     let unrecorded = home.root().join("models/unrecorded");
     std::fs::create_dir_all(&unrecorded).unwrap();
     let busy_package = root.path().join("lib/llm/busy");
@@ -560,7 +574,15 @@ fn prepared_folders_of_models_that_are_gone_are_removed() {
     // A model of another library is not this library's to judge.
     let elsewhere_package = root.path().join("other-lib/llm/m");
     let elsewhere = home.model_data_dir(&elsewhere_package, None);
-    record_model_source(&elsewhere, &elsewhere_package, None, None, None).unwrap();
+    record_model_source(
+        &elsewhere,
+        &elsewhere_package,
+        Some("llm/m"),
+        None,
+        None,
+        None,
+    )
+    .unwrap();
 
     // While the library is not there (an unmounted drive), nothing goes.
     assert_eq!(
@@ -584,6 +606,56 @@ fn prepared_folders_of_models_that_are_gone_are_removed() {
         prune_model_data(&home, &library).unwrap(),
         vec![elsewhere.clone()]
     );
+}
+
+#[test]
+fn prepared_folders_of_a_moved_library_are_removed_once_it_holds_the_model() {
+    let root = tempfile::tempdir().unwrap();
+    let home = StrataHome::new(root.path().join("strata"));
+    let library = root.path().join("new-lib");
+    std::fs::create_dir_all(&library).unwrap();
+    std::fs::write(library.join("models.db"), b"").unwrap();
+    // The old place is gone, so no library there says the model is gone.
+    let old_package = root.path().join("old-lib/llm/m");
+    let old = home.model_data_dir(&old_package, None);
+    record_model_source(&old, &old_package, Some("llm/m"), None, None, None).unwrap();
+    let other_package = root.path().join("old-lib/llm/other");
+    let other = home.model_data_dir(&other_package, None);
+    record_model_source(&other, &other_package, Some("llm/other"), None, None, None).unwrap();
+    assert_eq!(
+        prune_model_data(&home, &library).unwrap(),
+        Vec::<PathBuf>::new()
+    );
+
+    std::fs::create_dir_all(library.join("llm/m")).unwrap();
+    assert_eq!(
+        prune_model_data(&home, &library).unwrap(),
+        vec![old.clone()]
+    );
+    // A model this library does not hold may be on a drive that is away.
+    assert!(other.is_dir());
+}
+
+#[test]
+fn pruning_leaves_the_lock_of_a_model_that_is_there_alone() {
+    let root = tempfile::tempdir().unwrap();
+    let home = StrataHome::new(root.path().join("strata"));
+    let library = root.path().join("lib");
+    let package = library.join("llm/m");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(library.join("models.db"), b"").unwrap();
+    let data_dir = home.model_data_dir(&package, None);
+    record_model_source(&data_dir, &package, Some("llm/m"), None, None, None).unwrap();
+    let lock = prepare_lock(&data_dir);
+    let pruning = std::thread::scope(|scope| {
+        let pruning = scope.spawn(|| prune_model_data(&home, &library).unwrap());
+        // A serve that starts meanwhile is never refused by the prune.
+        while !pruning.is_finished() {
+            assert!(lock.try_lock().is_ok());
+        }
+        pruning.join().unwrap()
+    });
+    assert!(pruning.is_empty() && data_dir.is_dir());
 }
 
 #[test]

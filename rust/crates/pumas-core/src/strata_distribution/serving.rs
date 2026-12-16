@@ -199,6 +199,18 @@ pub fn gpu_args(device: Option<&str>) -> Result<Vec<String>, String> {
         .split(',')
         .map(|card| card.trim().parse().ok())
         .collect();
+    if let Some(cards) = &cards {
+        if let Some(twice) = cards
+            .iter()
+            .enumerate()
+            .find_map(|(index, card)| cards[..index].contains(card).then_some(card))
+        {
+            return Err(format!(
+                "device {device:?} names GPU {twice} more than once; Strata splits a model \
+                 across different cards"
+            ));
+        }
+    }
     match cards.as_deref() {
         Some([card]) => Ok(vec!["--gpu".into(), card.to_string()]),
         Some(cards) if cards.len() > 1 => Ok(vec![
@@ -728,14 +740,40 @@ fn package_library_mounted(package: &Path, library_root: &Path) -> bool {
             .any(|root| root.join(LIBRARY_DATABASE).is_file())
 }
 
+/// Whether the prepared folder at `path` belongs to a model that is still
+/// there (or whose library is not there to say it is gone).
+fn model_data_current(home: &StrataHome, library_root: &Path, path: &Path) -> bool {
+    let Some(record) = std::fs::read(path.join(MODEL_SOURCE_FILE))
+        .ok()
+        .and_then(|record| serde_json::from_slice::<ModelSourceRecord>(&record).ok())
+    else {
+        return false;
+    };
+    if home.model_data_dir(&record.package, record.device.as_deref()) != path {
+        return false;
+    }
+    if record.package.is_dir() {
+        return true;
+    }
+    // A model this library now holds at another place (its library was
+    // moved, and the old place is gone) is served from a folder of its own.
+    let moved = record.model_id.as_deref().is_some_and(|model_id| {
+        let now = library_root.join(model_id);
+        now != record.package && now.is_dir()
+    });
+    !moved && !package_library_mounted(&record.package, library_root)
+}
+
 /// Remove the prepared folders of models whose package is gone from the
-/// library at `library_root` (or from another library that is mounted),
-/// and folders without a record. Nothing is
-/// removed while that library is not there (an unmounted drive), and a
-/// folder of a model in another library is kept. A folder a launch is
-/// preparing is left alone: each removal holds that folder's lock, so no
-/// launch can start preparing it meanwhile. Each serve prunes, so prepared
-/// files (tens of GB) outlive their model until the next Strata serve.
+/// library at `library_root` (or from another library that is mounted, or
+/// that this library now holds at another place), and folders without a
+/// record. Nothing is removed while that library is not there (an
+/// unmounted drive), and a folder of a model in another library is kept.
+/// A folder a launch is preparing is left alone: only a folder to remove is
+/// locked, and checked again under its lock, so no launch can start
+/// preparing it meanwhile, and a serve of a model that is there is never
+/// refused for it. Each serve prunes, so prepared files (tens of GB)
+/// outlive their model until the next Strata serve.
 pub fn prune_model_data(home: &StrataHome, library_root: &Path) -> std::io::Result<Vec<PathBuf>> {
     if !library_root.join(LIBRARY_DATABASE).is_file() {
         return Ok(Vec::new());
@@ -750,18 +788,15 @@ pub fn prune_model_data(home: &StrataHome, library_root: &Path) -> std::io::Resu
     for entry in entries {
         let entry = entry?;
         let path = entry.path();
+        if model_data_current(home, library_root, &path) {
+            continue;
+        }
         let lock = prepare_lock(&path);
         let Ok(_removing) = lock.try_lock() else {
             continue;
         };
-        let current = std::fs::read(path.join(MODEL_SOURCE_FILE))
-            .ok()
-            .and_then(|record| serde_json::from_slice::<ModelSourceRecord>(&record).ok())
-            .is_some_and(|record| {
-                (record.package.is_dir() || !package_library_mounted(&record.package, library_root))
-                    && home.model_data_dir(&record.package, record.device.as_deref()) == path
-            });
-        if current {
+        // A launch may have prepared it since it was read.
+        if model_data_current(home, library_root, &path) {
             continue;
         }
         let removal = if entry.file_type()?.is_dir() {
@@ -789,6 +824,9 @@ pub fn prune_model_data(home: &StrataHome, library_root: &Path) -> std::io::Resu
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ModelSourceRecord {
     pub package: PathBuf,
+    /// The model's id in its library, to tell a model that was moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -815,6 +853,7 @@ pub(super) struct PreparedRecord {
 pub(super) fn record_model_source(
     data_dir: &Path,
     package: &Path,
+    model_id: Option<&str>,
     device: Option<&str>,
     source: Option<&str>,
     prepared: Option<PreparedRecord>,
@@ -824,6 +863,7 @@ pub(super) fn record_model_source(
     let record = data_dir.join(MODEL_SOURCE_FILE);
     let value = ModelSourceRecord {
         package: package.to_path_buf(),
+        model_id: model_id.map(str::to_owned),
         device: device.map(str::to_owned),
         source: source.map(str::to_owned),
         prepared,
@@ -1509,7 +1549,7 @@ pub async fn prepare_model(
     // the scan has given a build, so a refusal leaves its preparation
     // reusable.
     if first_preparation {
-        record_model_source(&data_dir, &package, device, None, None)?;
+        record_model_source(&data_dir, &package, Some(&model_id), device, None, None)?;
     }
     let model_home = StrataHome::for_model(&data_dir);
     let hold = (guard.clone(), record);
@@ -1573,7 +1613,14 @@ pub async fn prepare_model(
     tokio::fs::rename(&scan_output, &scan_kept)
         .await
         .map_err(|error| crate::PumasError::io_with_path(error, &scan_kept))?;
-    record_model_source(&data_dir, &package, device, Some(&source_digest), None)?;
+    record_model_source(
+        &data_dir,
+        &package,
+        Some(&model_id),
+        device,
+        Some(&source_digest),
+        None,
+    )?;
     // Setup is Control's installer, run as Strata's own app runner runs it
     // (and as `strata install` hands over to it): with Control's private
     // Python, in the version's folder, in Control mode, with the runner's
@@ -1634,6 +1681,7 @@ pub async fn prepare_model(
     record_model_source(
         &data_dir,
         &package,
+        Some(&model_id),
         device,
         Some(&source_digest),
         Some(PreparedRecord {

@@ -3760,6 +3760,7 @@ impl VersionInstaller {
                             let custody_for_extract = custody_for_prepare.clone();
                             let asset_name = asset_for_prepare.clone();
                             let cancel_for_extract = cancel_for_prepare.clone();
+                            let progress_for_engines = progress_for_prepare.clone();
                             if runtime == NativeRuntime::Strata {
                                 progress_for_prepare.write().await.update_stage(
                                     InstallationStage::Setup,
@@ -3791,11 +3792,20 @@ impl VersionInstaller {
                                                 .ok_or_else(|| PumasError::Other("Strata install plan absent".into()))?;
                                             let mut files = vec![archive];
                                             files.extend(strata_files);
+                                            let tracker = progress_for_engines.clone();
+                                            let progress = move |share: f32, item: &str| {
+                                                tracker.blocking_write().update_stage(
+                                                    InstallationStage::Setup,
+                                                    share,
+                                                    Some(item),
+                                                );
+                                            };
                                             strata::install(
                                                 &stage_for_extract,
                                                 record,
                                                 files,
                                                 &strata::InstallContext {
+                                                    progress: &progress,
                                                     cleanup: &cleanup_for_prepare,
                                                     log_path: &log_for_prepare,
                                                     cancel: &cancel_for_extract,

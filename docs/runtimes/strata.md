@@ -8,7 +8,8 @@ on the SSD. The decisions are in [ADR 0012](../adr/0012-strata-runtime.md).
 
 ## Host requirements
 
-- Linux (x86-64 or ARM64) with an NVIDIA GPU, and an NVIDIA driver at least
+- Linux with an NVIDIA GPU (tested on x86-64; Strata also publishes ARM64
+  Linux packages, which Pumas selects the same way), and an NVIDIA driver at least
   as new as the engine packages need (driver 580.65 for the CUDA 13 builds,
   575.51 for the CUDA 12 builds of current releases). The driver belongs to
   the operating system; Pumas does not install it.
@@ -67,8 +68,9 @@ projector re-runs setup, and changed model files or a missing or damaged
 prepared file are prepared from scratch. A model whose files are not there
 (a library drive that is not mounted) is refused and its prepared files
 are kept. When a
-model is removed from the library, its prepared files are removed at the
-next Strata serve (not while the library's drive is unmounted). While a
+model is removed from the library, or the library is moved and its old
+place is gone, its prepared files are removed at the next Strata serve
+(not while the library's drive is unmounted). While a
 model is being prepared, its Strata version cannot be removed. Setup keeps
 finish marks of the model files it checked in the version's `marks/`
 folder. The model's prepared folder also holds Strata's install folder,

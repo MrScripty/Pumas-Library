@@ -173,6 +173,9 @@ pub(super) async fn download_set(
 
 /// What an install step needs from the installer.
 pub(super) struct InstallContext<'a> {
+    /// Told the percentage of the engine packages installed so far and the
+    /// one being installed now.
+    pub(super) progress: &'a (dyn Fn(f32, &str) + Sync),
     pub(super) cleanup: &'a Arc<TorchCleanupTasks>,
     pub(super) log_path: &'a Path,
     pub(super) cancel: &'a AtomicBool,
@@ -249,7 +252,18 @@ fn install_in(
     // Strata keeps its own state for the install in the incoming folder: no
     // folder of the user's is read or written.
     let home = strata::StrataHome::new(incoming.join("home"));
-    for (package, mut file) in record.engines.iter().zip(files) {
+    let total = record.engines.len().max(1);
+    for (index, (package, mut file)) in record.engines.iter().zip(files).enumerate() {
+        (context.progress)(
+            index as f32 * 100.0 / total as f32,
+            &format!(
+                "Installing Strata's {} engine {} ({} of {})",
+                package.component(),
+                package.version,
+                index + 1,
+                record.engines.len()
+            ),
+        );
         let name = package
             .url
             .rsplit('/')

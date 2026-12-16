@@ -129,7 +129,10 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   `{slot, model_id?, file}` per filled slot). A slot's file is in the model's
   own package, or in another library model's package (`model_id`), so a shared
   file is stored once. `set_model_components`, `get_model_components` and
-  `clear_model_components` record, read and remove it.
+  `clear_model_components` record, read and remove it. Known limitation:
+  deleting a model whose files another model's declaration names is not
+  refused or warned about yet; the declaring model's next launch is refused,
+  naming the missing model, until its declaration is set again.
 - **The vocabulary is the runtime's.** Each runtime plugin that loads several
   files per model registers its slots (`model_library/components.rs`): each
   slot's id, whether it is required and the launch option that loads it,
@@ -294,8 +297,11 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   next Strata serve; while the library's database is not there (an
   unmounted drive), nothing is removed. A folder of a model in another
   library (one the library was moved from) is removed once that library's
-  database is at its place and the model is gone from it, and kept while
-  that library is not there. Two profiles serving one model on one GPU share its
+  database is at its place and the model is gone from it, or once its old
+  place is gone and this library holds the same model id (the folder
+  records the model's id), and kept while that library is not there. Only
+  a folder to remove is locked, and checked again under its lock, so
+  pruning never refuses a serve of a model that is there. Two profiles serving one model on one GPU share its
   folder: when the model's files, the version or the context asked for
   change, the next launch prepares again there, under the files the other
   server reads, which then needs a restart as it would with Strata's own

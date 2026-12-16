@@ -380,6 +380,43 @@ async fn an_unconfirmed_reload_whose_window_passes_during_a_reconnect_is_uncerta
     fixture.owner.stop(&id).await.unwrap();
 }
 
+#[tokio::test]
+async fn an_unconfirmed_reload_answered_with_a_list_of_neither_catalog_is_uncertain() {
+    use crate::models::RouterCatalogState;
+    let fixture = Fixture::new();
+    let (serving, _library, id) = start_with_held_reload(&fixture, TEST_LIVENESS).await;
+    let root = fixture.root.path();
+    // The router's model list now names a model neither the previous catalog
+    // nor its replacement has: it cannot confirm the reload or keep the old
+    // catalog standing.
+    let mut stranger = response("loaded");
+    stranger["data"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!(
+            {"id":"stranger","status":{"value":"unloaded","args":["--model","/stranger"]}}
+        ));
+    publish(root, stranger);
+    let snapshot = wait_snapshot(&serving, |s| {
+        s.router_profiles[0].catalog_state == RouterCatalogState::Uncertain
+    })
+    .await;
+    let sync = &snapshot.router_profiles[0];
+    let error = sync.last_error.clone().unwrap_or_default();
+    assert!(error.contains("unknown model identity"), "{sync:?}");
+    // The observation ends with the decode failure rather than waiting out
+    // the reload's window.
+    assert_ne!(
+        sync.observation_state,
+        RouterObservationState::Current,
+        "{sync:?}"
+    );
+    // Never retried: the reload went out once.
+    assert_eq!(std::fs::read(root.join("reloads")).unwrap(), b"reload\n");
+    std::fs::remove_file(root.join("hold_reload")).unwrap();
+    fixture.owner.stop(&id).await.unwrap();
+}
+
 fn response(state: &str) -> serde_json::Value {
     serde_json::json!({"data":[{"id":"model/a","status":{"value":state,"args":["--model","/a","--ctx-size","18000"]}}]})
 }

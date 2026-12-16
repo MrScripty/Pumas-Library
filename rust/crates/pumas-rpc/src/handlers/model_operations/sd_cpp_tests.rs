@@ -442,3 +442,166 @@ fn bounds_add_no_limit_the_runtime_did_not_declare() {
         .unwrap();
     assert_eq!((width.minimum, width.maximum), (64., 4096.));
 }
+
+/// A loopback `sd-server` whose image job answers `job` at every poll and
+/// that records the jobs it is asked to cancel.
+async fn job_runtime(job: serde_json::Value) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    use axum::{extract::Path, routing::get, routing::post, Json, Router};
+    let cancels = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = cancels.clone();
+    let app = Router::new()
+        .route(
+            "/sdcpp/v1/img_gen",
+            post(|| async { Json(serde_json::json!({"id": "job-1"})) }),
+        )
+        .route(
+            "/sdcpp/v1/jobs/{id}",
+            get(move || {
+                let job = job.clone();
+                async move { Json(job) }
+            }),
+        )
+        .route(
+            "/sdcpp/v1/jobs/{id}/cancel",
+            post(move |Path(id): Path<String>| {
+                let recorded = recorded.clone();
+                async move {
+                    recorded.lock().unwrap().push(id);
+                    Json(serde_json::json!({}))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    (endpoint, cancels)
+}
+
+/// An image generation of the Klein fixture on the runtime at `endpoint`,
+/// with its event channel.
+async fn image_generation(
+    root: &std::path::Path,
+    endpoint: &str,
+    max_job_bytes: usize,
+) -> (
+    Generation,
+    Arc<AppState>,
+    tokio::sync::mpsc::UnboundedReceiver<StreamEvent>,
+) {
+    let state = Arc::new(crate::handlers::test_support::build_test_app_state(root).await);
+    let mut facts = klein();
+    facts.endpoint = endpoint.to_owned();
+    let request = request(
+        Capability::ImageGeneration,
+        OperationInput::Text {
+            text: "an orange sky".into(),
+        },
+        OperationOptions::ImageGeneration {
+            width: 1024,
+            height: 1024,
+            seed: Some(7),
+            steps: None,
+            guidance: None,
+            sampling_method: None,
+            scheduler: None,
+        },
+    );
+    let prepared = prepare(&request, &facts, || 0).unwrap();
+    let (events, received) = tokio::sync::mpsc::unbounded_channel();
+    let generation = Generation {
+        state: state.clone(),
+        request,
+        facts: Arc::new(facts),
+        prepared,
+        store: store(&state),
+        staged: None,
+        max_job_bytes,
+        events,
+    };
+    (generation, state, received)
+}
+
+fn generating() -> serde_json::Value {
+    serde_json::json!({
+        "status": "generating",
+        "progress": {"stage": "sampling", "completed": 1, "total": 16}
+    })
+}
+
+#[tokio::test]
+async fn a_caller_that_leaves_cancels_the_runtime_job() {
+    let root = tempfile::tempdir().unwrap();
+    let (endpoint, cancels) = job_runtime(generating()).await;
+    let (generation, _state, mut received) =
+        image_generation(root.path(), &endpoint, 1 << 20).await;
+    let run = tokio::spawn(generation.run());
+    // The job is admitted and reports its progress; then the caller leaves.
+    let StreamEvent::Progress {
+        step, total_steps, ..
+    } = received.recv().await.unwrap()
+    else {
+        panic!("the admitted job reports its progress");
+    };
+    assert_eq!((step, total_steps), (1, 16));
+    drop(received);
+    tokio::time::timeout(Duration::from_secs(10), run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(*cancels.lock().unwrap(), ["job-1"]);
+}
+
+#[tokio::test]
+async fn shutdown_cancels_the_runtime_job_and_reports_the_lost_transport() {
+    let root = tempfile::tempdir().unwrap();
+    let (endpoint, cancels) = job_runtime(generating()).await;
+    let (generation, state, mut received) = image_generation(root.path(), &endpoint, 1 << 20).await;
+    let run = tokio::spawn(generation.run());
+    assert!(matches!(
+        received.recv().await.unwrap(),
+        StreamEvent::Progress { .. }
+    ));
+    state.shutdown_request.request();
+    tokio::time::timeout(Duration::from_secs(10), run)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(*cancels.lock().unwrap(), ["job-1"]);
+    let StreamEvent::Failed { error, .. } = received.recv().await.unwrap() else {
+        panic!("a shutdown is reported");
+    };
+    assert_eq!(error.code, ErrorCode::TransportLost);
+}
+
+#[tokio::test]
+async fn a_result_past_the_byte_bound_is_refused_naming_the_setting_and_discards_staging() {
+    let root = tempfile::tempdir().unwrap();
+    let completed = serde_json::json!({
+        "status": "completed",
+        "result": {"images": [{"b64_json": "A".repeat(64 * 1024)}]}
+    });
+    let (endpoint, cancels) = job_runtime(completed).await;
+    let (mut generation, _state, mut received) =
+        image_generation(root.path(), &endpoint, 1024).await;
+    // Output staged for the job is discarded when it fails.
+    let staged = generation.store.stage().await.unwrap();
+    let staging = staged.1.clone();
+    assert!(staging.exists());
+    generation.staged = Some(staged);
+    tokio::time::timeout(Duration::from_secs(10), generation.run())
+        .await
+        .unwrap();
+    assert!(!staging.exists(), "the staged output is discarded");
+    let StreamEvent::Failed { error, .. } = received.recv().await.unwrap() else {
+        panic!("an oversized result is refused");
+    };
+    assert_eq!(error.code, ErrorCode::RequestLimit);
+    assert!(
+        error
+            .message
+            .contains(crate::artifacts::retention::MAX_BYTES_SETTING),
+        "{}",
+        error.message
+    );
+    assert!(cancels.lock().unwrap().is_empty());
+}

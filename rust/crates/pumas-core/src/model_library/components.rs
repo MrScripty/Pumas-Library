@@ -349,7 +349,7 @@ impl ModelComponents {
 
     /// The launch arguments that load the resolved files: each slot's option
     /// and path, in declaration order. Refused for a slot its runtime loads
-    /// without an option.
+    /// without an option, or a path that is not Unicode.
     pub fn launch_args(&self, resolved: &[ResolvedComponent]) -> Result<Vec<String>, String> {
         let vocabulary = runtime_slots(&self.runtime)
             .ok_or_else(|| format!("runtime {:?} declares no component slots", self.runtime))?;
@@ -364,8 +364,21 @@ impl ModelComponents {
                         component.slot, vocabulary.label
                     )
                 })?;
+            // As the child process takes it (no Windows verbatim prefix); a
+            // path that is not Unicode cannot be passed on unchanged.
+            let path = crate::platform::child_process_path(&component.path)
+                .into_os_string()
+                .into_string()
+                .map_err(|path| {
+                    format!(
+                        "the {} file of slot {} is not a Unicode path: {}",
+                        vocabulary.label,
+                        component.slot,
+                        std::path::Path::new(&path).display()
+                    )
+                })?;
             args.push(option.to_string());
-            args.push(component.path.to_string_lossy().into_owned());
+            args.push(path);
         }
         Ok(args)
     }
@@ -782,6 +795,20 @@ mod tests {
         assert!(both.validate().is_ok());
         both.slots.push(slot("taesd", None, "taesd.safetensors"));
         assert!(both.validate().unwrap_err().contains("tae and taesd"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_component_path_that_is_not_unicode_is_refused_by_slot() {
+        use std::os::unix::ffi::OsStrExt;
+        let resolved = [ResolvedComponent {
+            slot: "diffusion_model".into(),
+            path: std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b"/library/\xffklein.gguf")),
+            bytes: 1,
+        }];
+        let refusal = klein().launch_args(&resolved).unwrap_err();
+        assert!(refusal.contains("slot diffusion_model"), "{refusal}");
+        assert!(refusal.contains("not a Unicode path"), "{refusal}");
     }
 
     #[test]

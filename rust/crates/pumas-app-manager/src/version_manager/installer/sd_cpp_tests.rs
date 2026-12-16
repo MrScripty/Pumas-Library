@@ -265,3 +265,84 @@ fn an_archive_keeping_its_server_under_build_bin_is_hoisted() {
         ]
     );
 }
+
+/// A loopback registry that answers every request with `body` and records
+/// each request's head.
+async fn registry_serving(
+    body: Vec<u8>,
+) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/v2/doc", listener.local_addr().unwrap());
+    let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = heads.clone();
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(socket.read_u8().await.unwrap());
+            }
+            recorded
+                .lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&head).to_lowercase());
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            socket.write_all(reply.as_bytes()).await.unwrap();
+            socket.write_all(&body).await.unwrap();
+        }
+    });
+    (url, heads)
+}
+
+#[tokio::test]
+async fn registry_documents_are_checked_against_their_descriptor() {
+    let body = br#"{"schemaVersion":2}"#.to_vec();
+    let digest = format!("sha256:{}", Sha256Digest::of(&body));
+    let (url, heads) = registry_serving(body.clone()).await;
+    let client = reqwest::Client::new();
+    let accept = "application/vnd.oci.image.manifest.v1+json";
+    let size = body.len() as u64;
+    let read = registry_get(
+        &client,
+        &url,
+        Some("token-1"),
+        accept,
+        Some(Expected {
+            digest: &digest,
+            size,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(read, body);
+    let head = heads.lock().unwrap()[0].clone();
+    assert!(head.contains("authorization: bearer token-1"), "{head}");
+    assert!(head.contains(accept), "{head}");
+
+    // A document larger or smaller than its descriptor declares, or with
+    // other bytes, is refused with the reason.
+    let other = format!("sha256:{}", "0".repeat(64));
+    let refusals = [
+        (digest.as_str(), size - 1, "larger than"),
+        (digest.as_str(), size + 1, "bytes, not the"),
+        (other.as_str(), size, "does not match its digest"),
+        ("md5:abc", size, "unsupported digest"),
+    ];
+    for (digest, size, reason) in refusals {
+        let refusal = registry_get(&client, &url, None, accept, Some(Expected { digest, size }))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains(reason), "{reason}: {refusal}");
+    }
+    // Without a descriptor the document is read within the undeclared bound.
+    assert_eq!(
+        registry_get(&client, &url, None, accept, None)
+            .await
+            .unwrap(),
+        body
+    );
+}

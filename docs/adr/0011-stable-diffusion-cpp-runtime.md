@@ -107,9 +107,10 @@ which component slots a model has and what it can do (its built-in
   component files, a per-launch key (`--api-key-file`, so other local users
   cannot drive it), its catalog, output and script directories in the
   profile's own scratch, and the media view off.
-- **Weights are placed from the GPU memory free at launch** on the GPU the
-  runtime computes on: the first the profile's device visibility leaves it,
-  read per device. When the weights and an activation headroom fit, they stay
+- **Weights are placed from the GPU memory free at launch** on the GPU a
+  CUDA build computes on: CUDA's first device among those the profile's
+  device visibility leaves it, read per device, when that device can be told
+  (one visible GPU, or `CUDA_DEVICE_ORDER=PCI_BUS_ID`). When the weights and an activation headroom fit, they stay
   resident; otherwise `--offload-to-cpu` keeps them in host memory and loads
   each component while it runs (so the text encoder is never resident beside
   the transformer), and `--max-vram` bounds the runtime to what is free,

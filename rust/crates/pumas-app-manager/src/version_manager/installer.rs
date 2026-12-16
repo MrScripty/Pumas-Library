@@ -2506,9 +2506,23 @@ impl VersionInstaller {
     ) -> Result<sd_cpp::SdCppDownload> {
         let build = sd_cpp::build_of(tag)?;
         if build == pumas_library::sd_cpp_distribution::SdBuild::Cuda {
+            // It carries the registry's bearer token: HTTPS only, and
+            // redirected only to the registry and its blob host.
             let client = reqwest::Client::builder()
                 .connect_timeout(InstallationConfig::URL_FETCH_TIMEOUT)
                 .user_agent("pumas-library")
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                    let host = attempt.url().host_str().unwrap_or_default().to_owned();
+                    if attempt.previous().len() >= 10 {
+                        attempt.error("too many redirects")
+                    } else if pumas_library::sd_cpp_distribution::OCI_HOSTS.contains(&host.as_str())
+                    {
+                        attempt.follow()
+                    } else {
+                        attempt.error(format!("a redirect to {host} is not followed"))
+                    }
+                }))
                 .build()
                 .map_err(|error| PumasError::Network {
                     message: "Failed to create the image registry HTTP client".into(),

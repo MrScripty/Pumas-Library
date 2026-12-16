@@ -236,6 +236,9 @@ fn arch_word(arch: &str) -> Option<&'static str> {
 
 /// The upstream container image that carries the Linux CUDA build.
 pub const OCI_REGISTRY: &str = "ghcr.io";
+/// The hosts the registry's documents and blobs are served from: the
+/// registry, and the blob host it redirects layer and config reads to.
+pub const OCI_HOSTS: [&str; 2] = [OCI_REGISTRY, "pkg-containers.githubusercontent.com"];
 pub const OCI_REPOSITORY: &str = "leejet/stable-diffusion.cpp";
 pub const OCI_TAG: &str = "master-cuda";
 pub const OCI_IMAGE: &str = "ghcr.io/leejet/stable-diffusion.cpp:master-cuda";

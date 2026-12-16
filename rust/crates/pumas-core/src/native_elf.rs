@@ -206,8 +206,12 @@ pub fn load_closure(dirs: &[PathBuf]) -> std::io::Result<LoadClosure> {
             continue;
         };
         for library in &facts.needed {
+            // A name with a path in it is loaded from that path, not searched
+            // for: it is outside the build however it resolves.
+            let searched = !library.contains('/');
             match dirs
                 .iter()
+                .filter(|_| searched)
                 .map(|dir| dir.join(library))
                 .find(|path| path.is_file())
             {

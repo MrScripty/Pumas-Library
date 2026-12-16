@@ -116,6 +116,28 @@ fn the_closure_follows_needs_through_the_build_directories() {
 }
 
 #[test]
+fn a_need_named_by_path_is_outside_the_build() {
+    let root = tempfile::tempdir().unwrap();
+    let lib = root.path().join("lib");
+    std::fs::create_dir_all(&lib).unwrap();
+    write(&lib, "libfoo.so", elf(&[], &[], &[]));
+    let absolute = lib.join("libfoo.so").to_string_lossy().into_owned();
+    write(
+        root.path(),
+        "sd-server",
+        elf(&[absolute.as_str(), "lib/libfoo.so"], &[], &[]),
+    );
+    let closure = load_closure(&[root.path().to_path_buf()]).unwrap();
+    assert!(closure.bundled.is_empty(), "{:?}", closure.bundled);
+    assert!(
+        closure.external.contains_key(&absolute),
+        "{:?}",
+        closure.external
+    );
+    assert!(closure.external.contains_key("lib/libfoo.so"));
+}
+
+#[test]
 fn an_elf_file_whose_needs_cannot_be_read_is_refused_by_name() {
     // Truncated section tables, and no section headers at all (as `sstrip`
     // leaves a file the loader still runs): the needs are unknown.

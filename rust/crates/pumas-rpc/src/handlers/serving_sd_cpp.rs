@@ -231,11 +231,26 @@ async fn serve_sd_cpp_model(
         .record_served_model_for_operation_and_owned_profile(operation, status.clone(), owned)
     {
         Ok(snapshot) => snapshot,
-        Err(_) => {
+        Err(error) => {
             state.sd_cpp_runtimes.forget(&request.config.profile_id);
+            // Only the process launched here is stopped; one a later serve
+            // started on the profile keeps running.
+            if let Err(stop) = state
+                .api
+                .stop_runtime_profile_if_generation(
+                    request.config.profile_id.clone(),
+                    owned.generation,
+                )
+                .await
+            {
+                tracing::warn!(%stop, "could not stop stable-diffusion.cpp after a failed publication");
+            }
             let error = refuse(
                 ModelServeErrorCode::ProviderLoadFailed,
-                "stable-diffusion.cpp exited or changed before serving publication".into(),
+                format!(
+                    "stable-diffusion.cpp exited or changed before serving publication: {}",
+                    crate::public_text::public_reason_within(&error.to_string(), 512)
+                ),
             );
             return non_critical_failure_response(state, error).await;
         }
@@ -433,14 +448,33 @@ pub(super) async fn unserve_sd_cpp_model(
     profile_id: RuntimeProfileId,
     _model_alias: String,
 ) -> pumas_library::Result<Value> {
-    state.sd_cpp_runtimes.forget(&profile_id);
-    let stopped = state.api.stop_runtime_profile(profile_id).await;
+    // The serving lookup found this model on the profile under its lifecycle
+    // lock; stop the process it runs on, by its generation.
+    let stopped = match state.api.observe_owned_runtime_profile(&profile_id) {
+        Ok(Some(owned)) => {
+            state
+                .api
+                .stop_runtime_profile_if_generation(profile_id.clone(), owned.generation)
+                .await
+        }
+        // No owned process: the profile's own stop settles what is left.
+        Ok(None) => state.api.stop_runtime_profile(profile_id.clone()).await,
+        Err(error) => Err(error),
+    };
+    // A process that stopped, or was already gone, takes its facts with it;
+    // one that could not be stopped keeps serving with them.
+    if stopped.is_ok() {
+        state.sd_cpp_runtimes.forget(&profile_id);
+    }
     Ok(serde_json::to_value(UnserveModelResponse {
         success: true,
-        error: stopped
-            .is_err()
-            .then(|| "stable-diffusion.cpp runtime profile could not be stopped".to_string()),
-        unloaded: stopped.is_ok(),
+        error: stopped.as_ref().err().map(|error| {
+            format!(
+                "stable-diffusion.cpp runtime profile could not be stopped: {}",
+                crate::public_text::public_reason_within(&error.to_string(), 512)
+            )
+        }),
+        unloaded: stopped.unwrap_or(false),
         snapshot: Some(current_serving_snapshot(state).await?),
     })?)
 }

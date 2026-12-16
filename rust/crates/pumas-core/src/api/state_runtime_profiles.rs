@@ -492,12 +492,22 @@ async fn prepare_runtime_profile_launch_spec(
                     .map_err(|message| PumasError::InvalidParams { message })?,
             );
             // The runtime computes on the first GPU it sees: measure that one,
-            // as the profile's device visibility narrows the set.
-            let gpu = runtime_gpus(primary, &launch_spec).await.and_then(|gpus| {
-                gpus.into_iter()
-                    .next()
-                    .ok_or_else(|| "no GPU is visible to the runtime".to_string())
-            });
+            // as the profile's device visibility narrows the set. The
+            // readings are NVIDIA's, so only a CUDA build is measured.
+            let cuda_build =
+                crate::sd_cpp_distribution::installed_cuda_major(version_dir).is_some();
+            let gpu = if cuda_build {
+                let pci_order = cuda_pci_order(&launch_spec);
+                runtime_gpus(primary, &launch_spec)
+                    .await
+                    .and_then(|gpus| sd_cpp_compute_gpu(gpus, pci_order))
+            } else {
+                Err(
+                    "the installed build is not a CUDA build, and Pumas reads only NVIDIA GPU \
+                     memory"
+                        .to_string(),
+                )
+            };
             let gpu = gpu
                 .as_ref()
                 .map(|gpu| (gpu.label.as_str(), gpu.free_bytes))
@@ -798,13 +808,39 @@ async fn runtime_gpus(
         .get("CUDA_VISIBLE_DEVICES")
         .cloned()
         .or_else(|| std::env::var("CUDA_VISIBLE_DEVICES").ok());
-    let pci_order = launch_spec
+    let pci_order = cuda_pci_order(launch_spec);
+    readings.and_then(|readings| visible_devices(&readings, visible.as_deref(), pci_order))
+}
+
+/// Whether CUDA numbers a launch's devices in PCI bus order, as the readings
+/// are (`CUDA_DEVICE_ORDER=PCI_BUS_ID`); otherwise it puts the fastest first.
+fn cuda_pci_order(launch_spec: &RuntimeProfileLaunchSpec) -> bool {
+    launch_spec
         .env_vars
         .get("CUDA_DEVICE_ORDER")
         .cloned()
         .or_else(|| std::env::var("CUDA_DEVICE_ORDER").ok())
-        .is_some_and(|order| order == "PCI_BUS_ID");
-    readings.and_then(|readings| visible_devices(&readings, visible.as_deref(), pci_order))
+        .is_some_and(|order| order == "PCI_BUS_ID")
+}
+
+/// The GPU a stable-diffusion.cpp CUDA build computes on among the GPUs it
+/// sees (in the readings' PCI bus order): CUDA's device 0. With several GPUs
+/// that is the fastest unless CUDA orders them by PCI bus, so which reading
+/// it is cannot be told then.
+fn sd_cpp_compute_gpu(
+    gpus: Vec<crate::runtime_profiles::llama_cpp_placement::MeasuredDevice>,
+    pci_order: bool,
+) -> std::result::Result<crate::runtime_profiles::llama_cpp_placement::MeasuredDevice, String> {
+    if gpus.len() > 1 && !pci_order {
+        return Err(format!(
+            "{} GPUs are visible and CUDA numbers them fastest first, not in the readings' PCI \
+             bus order; set CUDA_DEVICE_ORDER=PCI_BUS_ID or narrow the profile to one device",
+            gpus.len()
+        ));
+    }
+    gpus.into_iter()
+        .next()
+        .ok_or_else(|| "no GPU is visible to the runtime".to_string())
 }
 
 /// The GPUs llama.cpp will see among `devices`: those `CUDA_VISIBLE_DEVICES`
@@ -1953,6 +1989,23 @@ mod tests {
         .unwrap();
         assert_eq!(args, ["--n-gpu-layers", "-1"]);
         assert!(decision.contains("no GPU memory reading"), "{decision}");
+    }
+
+    #[test]
+    fn sd_cpp_measures_cuda_device_zero_only_when_it_can_be_told() {
+        use crate::runtime_profiles::llama_cpp_placement::MeasuredDevice;
+        let gpu = |label: &str| MeasuredDevice {
+            label: label.into(),
+            free_bytes: 1,
+        };
+        let one = sd_cpp_compute_gpu(vec![gpu("GPU 1 (b)")], false).unwrap();
+        assert_eq!(one.label, "GPU 1 (b)");
+        let ordered = sd_cpp_compute_gpu(vec![gpu("GPU 0 (a)"), gpu("GPU 1 (b)")], true).unwrap();
+        assert_eq!(ordered.label, "GPU 0 (a)");
+        let reason =
+            sd_cpp_compute_gpu(vec![gpu("GPU 0 (a)"), gpu("GPU 1 (b)")], false).unwrap_err();
+        assert!(reason.contains("CUDA_DEVICE_ORDER=PCI_BUS_ID"), "{reason}");
+        assert!(sd_cpp_compute_gpu(Vec::new(), true).is_err());
     }
 
     fn device(index: u32, uuid: &str, free_mib: u64) -> crate::system::GpuDeviceMemory {

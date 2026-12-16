@@ -522,7 +522,7 @@ pub(super) async fn image_download(
              the newest commit only. Refresh the stable-diffusion.cpp versions and install the \
              newest release's +cuda build",
             distribution::OCI_IMAGE,
-            &revision[..revision.len().min(12)]
+            revision.chars().take(12).collect::<String>()
         )));
     }
     let invalid = |error: pumas_library::acquisition::ManifestValidationError| {

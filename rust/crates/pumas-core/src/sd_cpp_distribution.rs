@@ -319,7 +319,11 @@ pub fn release_commit(tag: &str) -> Option<&str> {
 /// Whether an image built from `revision` is the build of `tag`'s release.
 pub fn image_matches_release(revision: &str, tag: &str) -> bool {
     release_commit(tag).is_some_and(|commit| {
-        revision.len() >= commit.len() && revision[..commit.len()].eq_ignore_ascii_case(commit)
+        // The label comes from the registry: compared without slicing inside
+        // a character.
+        revision
+            .get(..commit.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(commit))
     })
 }
 

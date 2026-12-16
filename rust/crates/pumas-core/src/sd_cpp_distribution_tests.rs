@@ -136,6 +136,13 @@ fn the_image_is_the_build_of_the_release_with_its_commit() {
     let revision = "95bb623c301d6d7ececcc70c474bec8958afe36f";
     assert!(image_matches_release(revision, "master-1173-95bb623+cuda"));
     assert!(!image_matches_release(revision, "master-1172-d3400ce+cuda"));
+    // A label from the registry that is not a commit is refused, not sliced
+    // inside a character.
+    assert!(!image_matches_release(
+        "95bb62é",
+        "master-1173-95bb623+cuda"
+    ));
+    assert!(!image_matches_release("95b", "master-1173-95bb623+cuda"));
     assert_eq!(
         SdBuild::from_tag("master-1173-95bb623+cuda"),
         Some(SdBuild::Cuda)

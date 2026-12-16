@@ -33,7 +33,7 @@ tower-http = { version = "0.6", features = ["cors", "trace"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls-no-alpn", "charset", "http2", "system-proxy", "query"] }
 
 # Database (bundled SQLite includes FTS5 by default)
-rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }

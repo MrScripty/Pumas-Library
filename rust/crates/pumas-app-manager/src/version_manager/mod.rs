@@ -45,6 +45,8 @@
 mod constraints;
 mod dependencies;
 #[cfg(test)]
+mod host_support_tests;
+#[cfg(test)]
 mod install_tag_tests;
 mod installer;
 mod launcher;
@@ -393,6 +395,10 @@ pub struct VersionManager {
     selection_proceeded: Option<Arc<AtomicBool>>,
     #[cfg(test)]
     default_selection_proceeded: Option<Arc<AtomicBool>>,
+    /// The `(os, arch)` host tests present to the runtime host check, so a
+    /// refused host is exercised on any machine.
+    #[cfg(test)]
+    host_platform_override: Option<(&'static str, &'static str)>,
     /// Lock for serializing installations.
     install_lock: Arc<Mutex<()>>,
     /// Lock for serializing active/default selection with removal without waiting for downloads.
@@ -560,6 +566,8 @@ impl VersionManager {
             selection_proceeded: None,
             #[cfg(test)]
             default_selection_proceeded: None,
+            #[cfg(test)]
+            host_platform_override: None,
             install_lock: Arc::new(Mutex::new(())),
             lifecycle_lock: Arc::new(Mutex::new(())),
             installing_tag: Arc::new(Mutex::new(None)),
@@ -1018,6 +1026,7 @@ impl VersionManager {
         &self,
         force_refresh: bool,
     ) -> Result<pumas_library::network::ReleaseListing> {
+        self.ensure_runtime_host_supported()?;
         if self.app_id == AppId::OnnxRuntime {
             if force_refresh {
                 self.cuda_availability.refresh();
@@ -1056,6 +1065,7 @@ impl VersionManager {
         tag: &str,
         force_refresh: bool,
     ) -> Result<Option<pumas_library::network::GitHubRelease>> {
+        self.ensure_runtime_host_supported()?;
         let release = self
             .github_client
             .get_release_by_tag(self.app_id.github_repo(), tag, force_refresh)
@@ -1269,6 +1279,7 @@ impl VersionManager {
         tag: &str,
         preview_id: Option<&str>,
     ) -> Result<mpsc::Receiver<ProgressUpdate>> {
+        self.ensure_runtime_host_supported()?;
         // The tag names the version directory. Refuse a traversal, absolute or
         // multi-component tag before release lookup, admission or any write.
         validate_version_tag(tag)?;
@@ -1593,6 +1604,7 @@ impl VersionManager {
     /// returned channel and the installation progress of `tag`. A cancelled
     /// or failed repair leaves the version as it was.
     pub async fn repair_version(&self, tag: &str) -> Result<mpsc::Receiver<ProgressUpdate>> {
+        self.ensure_runtime_host_supported()?;
         if self.app_id != AppId::LlamaCpp {
             return Err(PumasError::InvalidParams {
                 message: format!("{:?} versions have no repair", self.app_id),
@@ -1694,6 +1706,34 @@ impl VersionManager {
     {
         self.torch_stage_override = Some(Arc::new(stage));
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_host_platform(mut self, os: &'static str, arch: &'static str) -> Self {
+        self.host_platform_override = Some((os, arch));
+        self
+    }
+
+    /// Refuse a host no managed runtime runs on, with the reason, before any
+    /// listing request, variant fit, admission or download. Every runtime
+    /// listing and install path of this manager starts here, so a refused
+    /// host is decided once rather than by each runtime's build selection.
+    pub(crate) fn ensure_runtime_host_supported(&self) -> Result<()> {
+        match self.runtime_host_refusal() {
+            Some(reason) => Err(PumasError::UnsupportedPlatform {
+                reason: reason.to_owned(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Why no managed runtime runs on this host, if none does.
+    pub(crate) fn runtime_host_refusal(&self) -> Option<&'static str> {
+        #[cfg(test)]
+        if let Some((os, arch)) = self.host_platform_override {
+            return pumas_library::platform::runtime_host_refusal_for(os, arch);
+        }
+        pumas_library::platform::runtime_host_refusal()
     }
 
     async fn resolve_installable_release(
@@ -1928,6 +1968,7 @@ impl VersionManager {
         tag: &str,
         progress_tx: Option<mpsc::Sender<ProgressUpdate>>,
     ) -> Result<bool> {
+        self.ensure_runtime_host_supported()?;
         let dep_manager = DependencyManager::new(
             self.launcher_root.clone(),
             self.app_id,

@@ -1,3 +1,4 @@
+import type { Ref } from 'react';
 import type { InstalledRuntimeVersionsState } from '../../../hooks/useInstalledRuntimeVersions';
 import { runtimeProviderManagementModes } from '../../../hooks/useRuntimeProviders';
 import type {
@@ -22,6 +23,7 @@ type RuntimeProfileSettingsFieldsProps = {
   isManagedProfile: boolean;
   onUpdateDraft: RuntimeProfileDraftUpdater;
   providerInfo: RuntimeProviderInfo;
+  nameInputRef?: Ref<HTMLInputElement> | undefined;
 };
 
 // The backend's offered modes, plus the draft's own value when a saved
@@ -58,6 +60,7 @@ export function RuntimeProfileSettingsFields({
   isManagedProfile,
   onUpdateDraft,
   providerInfo,
+  nameInputRef,
 }: RuntimeProfileSettingsFieldsProps) {
   const deviceModes = getDeviceModes(draft, providerInfo);
   const managementModes = getManagementModes(draft, providerInfo);
@@ -75,6 +78,7 @@ export function RuntimeProfileSettingsFields({
       <label className="space-y-1 text-xs text-[hsl(var(--launcher-text-muted))]">
         <span>Name</span>
         <input
+          ref={nameInputRef}
           value={draft.name}
           onChange={(event) => onUpdateDraft('name', event.target.value)}
           className="w-full px-2 py-1.5 rounded bg-[hsl(var(--launcher-bg-secondary))] border border-[hsl(var(--launcher-border)/0.3)] text-[hsl(var(--launcher-text-primary))]"

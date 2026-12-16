@@ -8,6 +8,7 @@ type RuntimeProfileSettingsActionsProps = {
   selectedStatus: RuntimeProfileStatus | null;
   isManagedProfile: boolean;
   isSaving: boolean;
+  onCancel?: (() => void) | undefined;
   onDelete: () => void;
   onLaunch: () => void;
   onSave: () => void;
@@ -20,6 +21,7 @@ export function RuntimeProfileSettingsActions({
   selectedStatus,
   isManagedProfile,
   isSaving,
+  onCancel,
   onDelete,
   onLaunch,
   onSave,
@@ -78,6 +80,16 @@ export function RuntimeProfileSettingsActions({
           >
             <Trash2 className="w-3.5 h-3.5" />
             Delete
+          </button>
+        )}
+        {onCancel && (
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={isSaving}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-[hsl(var(--launcher-border)/0.35)] text-xs text-[hsl(var(--launcher-text-muted))] hover:text-[hsl(var(--launcher-text-primary))] disabled:opacity-50"
+          >
+            Cancel
           </button>
         )}
         <button

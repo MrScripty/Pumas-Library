@@ -2874,7 +2874,10 @@ mod http_discovery_tests {
     /// the full suite. Not settling in 5 s is the deadlock this test catches.
     const SETTLE_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
 
-    #[tokio::test]
+    // Current-thread on purpose: the refusal is observed through a
+    // thread-local subscriber, so the spawned supervisor must run on this
+    // thread for the event to reach it.
+    #[tokio::test(flavor = "current_thread")]
     async fn latched_stop_before_publication_settles_constructor_without_deadlock() {
         use tracing_subscriber::layer::SubscriberExt as _;
         let (_temp, registry, root, api) = api_fixture().await;

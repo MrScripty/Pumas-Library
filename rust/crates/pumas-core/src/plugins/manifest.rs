@@ -719,6 +719,11 @@ pub struct PresentationSection {
     /// `torch-icon.svg`. Without one the shell draws a monogram.
     #[serde(default)]
     pub engine_image: Option<String>,
+    /// The same image drawn for a dark background, for a mark whose colours
+    /// suit only one theme. Without one the shell shows `engine_image` on
+    /// both themes.
+    #[serde(default)]
+    pub engine_image_dark: Option<String>,
 }
 
 /// Presentation with defaults applied: a manifest without a `presentation`
@@ -729,6 +734,7 @@ pub struct Presentation {
     pub sidebar_priority: i32,
     pub enabled_by_default: bool,
     pub engine_image: Option<String>,
+    pub engine_image_dark: Option<String>,
 }
 
 fn default_priority() -> i32 {
@@ -873,11 +879,13 @@ impl InferenceBackendManifest {
                 sidebar_priority: section.sidebar_priority,
                 enabled_by_default: section.enabled_by_default,
                 engine_image: section.engine_image.clone(),
+                engine_image_dark: section.engine_image_dark.clone(),
             },
             None => Presentation {
                 sidebar_priority: i32::MAX,
                 enabled_by_default: false,
                 engine_image: None,
+                engine_image_dark: None,
             },
         }
     }
@@ -1039,20 +1047,28 @@ impl InferenceBackendManifest {
             legacy.violations(&mut fail);
         }
 
-        if let Some(image) = self
-            .presentation
-            .as_ref()
-            .and_then(|p| p.engine_image.as_ref())
-        {
-            let valid = image
-                .strip_suffix(".svg")
-                .or_else(|| image.strip_suffix(".png"))
-                .is_some_and(is_app_id);
-            if !valid {
-                fail(format!(
-                    "presentation.engineImage {image:?} must be a shipped file name such as \
-                     \"torch-icon.svg\""
-                ));
+        if let Some(presentation) = &self.presentation {
+            for (field, image) in [
+                ("engineImage", &presentation.engine_image),
+                ("engineImageDark", &presentation.engine_image_dark),
+            ] {
+                let Some(image) = image else { continue };
+                let valid = image
+                    .strip_suffix(".svg")
+                    .or_else(|| image.strip_suffix(".png"))
+                    .is_some_and(is_app_id);
+                if !valid {
+                    fail(format!(
+                        "presentation.{field} {image:?} must be a shipped file name such as \
+                         \"torch-icon.svg\""
+                    ));
+                }
+            }
+            if presentation.engine_image_dark.is_some() && presentation.engine_image.is_none() {
+                fail(
+                    "presentation.engineImageDark needs an engineImage for the light theme"
+                        .to_string(),
+                );
             }
         }
         reasons

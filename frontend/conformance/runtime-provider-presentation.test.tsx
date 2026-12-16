@@ -26,34 +26,43 @@ describe('runtime provider presentation from the producer registry', () => {
   });
 
   it('draws the same engine images the calm shell drew before the backend named them', () => {
-    const engines = projectEngines({
-      providers,
-      profiles: [],
-      statuses: [],
-      servedModels: [],
-      installedVersionsByAppId: {},
-      legacyIconStates: {},
-    });
     // Before ADR 0014 phase 1 the shell resolved these from its own table and
-    // `./{appId}-icon.svg`; trellis.cpp and Strata had no shipped file and so
-    // showed their monogram, which a missing image now draws directly.
-    const expected: Record<string, string | null> = {
+    // `./{appId}-icon.svg`; trellis.cpp had no shipped file and so shows its
+    // monogram, which a missing image now draws directly. Strata's mark is
+    // new; its outer bars suit only one background, so it names one image
+    // per theme.
+    const common: Record<string, string | null> = {
       ollama: './ollama-icon.svg',
       llama_cpp: './llama-cpp-icon.svg',
       onnx_runtime: './onnx-runtime-icon.svg',
       torch: './torch-icon.svg',
       basalt: './basalt-icon.svg',
       trellis_cpp: null,
-      strata: null,
     };
-    expect(engines.length).toBeGreaterThan(0);
-    for (const engine of engines) {
-      expect(engine.iconSrc, engine.provider).toBe(expected[engine.provider]);
-      if (engine.iconSrc) {
-        expect(existsSync(resolve('public', engine.iconSrc)), engine.iconSrc).toBe(true);
+    const byTheme = {
+      light: { ...common, strata: './strata-icon.svg' },
+      dark: { ...common, strata: './strata-icon-dark.svg' },
+    } as const;
+    for (const theme of ['light', 'dark'] as const) {
+      const engines = projectEngines({
+        providers,
+        profiles: [],
+        statuses: [],
+        servedModels: [],
+        installedVersionsByAppId: {},
+        legacyIconStates: {},
+        theme,
+      });
+      const expected: Record<string, string | null> = byTheme[theme];
+      expect(engines.length).toBeGreaterThan(0);
+      for (const engine of engines) {
+        expect(engine.iconSrc, `${engine.provider} (${theme})`).toBe(expected[engine.provider]);
+        if (engine.iconSrc) {
+          expect(existsSync(resolve('public', engine.iconSrc)), engine.iconSrc).toBe(true);
+        }
       }
+      const marks = engines.filter((engine) => engine.iconSrc && monochromeMarkUrl(engine.iconSrc));
+      expect(marks.map((engine) => engine.provider)).toEqual(['ollama', 'llama_cpp', 'onnx_runtime']);
     }
-    const marks = engines.filter((engine) => engine.iconSrc && monochromeMarkUrl(engine.iconSrc));
-    expect(marks.map((engine) => engine.provider)).toEqual(['ollama', 'llama_cpp', 'onnx_runtime']);
   });
 });

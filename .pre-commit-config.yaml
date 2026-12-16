@@ -18,10 +18,11 @@ repos:
     rev: v6.0.0
     hooks:
       - id: trailing-whitespace
-        # Preserve verbatim upstream legal texts and hash-pinned archive evidence.
-        exclude: ^scripts/release/licenses/
+        # Preserve verbatim upstream legal texts and hash-pinned archive evidence,
+        # and upstream images whose digests strata-icon.LICENSE.txt records.
+        exclude: ^(scripts/release/licenses/|frontend/public/strata-icon[^/]*\.svg$)
       - id: end-of-file-fixer
-        exclude: ^scripts/release/licenses/
+        exclude: ^(scripts/release/licenses/|frontend/public/strata-icon[^/]*\.svg$)
       - id: check-yaml
       - id: check-merge-conflict
       - id: check-json

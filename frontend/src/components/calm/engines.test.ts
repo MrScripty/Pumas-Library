@@ -38,6 +38,7 @@ describe('projectEngines', () => {
     servedModels: [],
     installedVersionsByAppId: { 'llama-cpp': ['b1'], ollama: [] },
     legacyIconStates: {},
+    theme: 'dark' as const,
   };
 
   it('lists every registered provider in registry order with the name and image the backend gives', () => {
@@ -64,6 +65,23 @@ describe('projectEngines', () => {
     expect(engine?.iconSrc).toBeNull();
     expect(engine?.name).toBe('llama-cpp');
     expect(engine?.description).toBeNull();
+  });
+
+  it("shows a plugin's dark image on the dark theme and its image otherwise", () => {
+    const [llama] = TEST_RUNTIME_PROVIDERS.filter((entry) => entry.provider === 'llama_cpp');
+    if (!llama) throw new ValidationError('missing llama.cpp provider', 'engines');
+    const themed = { ...llama, engine_image: 'two-tone-icon.svg', engine_image_dark: 'two-tone-icon-dark.svg' };
+    const iconFor = (descriptor: typeof llama, theme: 'light' | 'dark') =>
+      projectEngines({ ...base, providers: [descriptor], theme })[0]?.iconSrc;
+    expect(iconFor(themed, 'dark')).toBe('./two-tone-icon-dark.svg');
+    expect(iconFor(themed, 'light')).toBe('./two-tone-icon.svg');
+    // Without a dark image, or with one that is not a shipped file name, both
+    // themes show the image; without either, the monogram.
+    expect(iconFor(llama, 'dark')).toBe('./llama-cpp-icon.svg');
+    expect(iconFor({ ...themed, engine_image_dark: '../dark.svg' }, 'dark')).toBe('./two-tone-icon.svg');
+    const { engine_image: _image, ...imageless } = llama;
+    expect(iconFor(imageless, 'dark')).toBeNull();
+    expect(iconFor(imageless, 'light')).toBeNull();
   });
 
   it('derives state from installed versions, preset statuses and the shell-started process', () => {
@@ -110,6 +128,7 @@ describe('served memory attribution', () => {
       servedModels: [served({ memory_bytes: 4 }), served({ model_id: 'llm/b', memory_bytes: 3, device_mode: 'cpu' })],
       installedVersionsByAppId: {},
       legacyIconStates: {},
+      theme: 'dark',
     });
     if (!llama) throw new ValidationError('missing llama.cpp engine', 'engines');
     expect(engineMemory(llama)).toEqual({ vramBytes: 4, ramBytes: 3 });

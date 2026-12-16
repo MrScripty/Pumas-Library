@@ -56,6 +56,7 @@ function RailHarness() {
     servedModels: [],
     installedVersionsByAppId: { 'llama-cpp': ['b1'] },
     legacyIconStates: {},
+    theme: 'dark',
   });
   return <Rail view={{ kind: 'library' }} engines={engines} ramTotalBytes={null} vramTotalBytes={null} showEngines onNavigate={() => {}} />;
 }

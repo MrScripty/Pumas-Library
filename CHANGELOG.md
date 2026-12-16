@@ -25,6 +25,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - `get_runtime_providers` gains `display_name`, `description`,
     `engine_image` (when the plugin ships one) and `provider_mode_labels`
     for each provider, so the desktop needs no label or icon tables.
+  - A manifest may name a second image for the dark theme
+    (`presentation.engineImageDark`, sent as `engine_image_dark`), for a
+    mark whose colours suit only a light background. Strata now shows its
+    own mark (MIT, from the Strata project) in place of its monogram, with
+    one image per theme.
 
 - A saved GitHub API token (ADR 0016). **GitHub token** next to **Hugging Face
   sign-in** saves a token in the OS keychain to raise GitHub's rate limit for
@@ -369,8 +374,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
     unavailable with the manifest's reason, not just as not found.
   - The desktop takes provider names, mode labels and engine images from the
     backend (`get_runtime_providers`) instead of its own tables. The engine
-    images look as before; a provider the backend gives no image keeps its
-    monogram. The library-only build has no provider registry, so its
+    images look as before, apart from Strata's new mark; a provider the
+    backend gives no image keeps its monogram. The library-only build has no provider registry, so its
     inference-settings notes name runtimes by id (`llama_cpp`).
 - Torch qualification is now recorded as evidence, not shown as a status
   label (ADR 0014, phase 1). The `qualification` field of

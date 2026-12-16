@@ -136,6 +136,7 @@ export default function InferencePluginsApp() {
         servedModels: servingStatus.servedModels,
         installedVersionsByAppId,
         legacyIconStates,
+        theme: theme.resolved,
       }),
     [
       installedVersionsByAppId,
@@ -144,6 +145,7 @@ export default function InferencePluginsApp() {
       runtimeProfiles.profiles,
       runtimeProfiles.statuses,
       servingStatus.servedModels,
+      theme.resolved,
     ]
   );
   const engineByProvider = useMemo(() => new Map(engines.map((engine) => [engine.provider, engine])), [engines]);

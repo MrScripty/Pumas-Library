@@ -39,6 +39,9 @@ section 1).
   start with `/`, and the methods are `GET` or `POST`.
 - `presentation.engineImage` names an image the frontend ships in
   `frontend/public/`; without one the calm shell draws a monogram.
+  `presentation.engineImageDark` optionally names a second shipped image the
+  shell shows on the dark theme instead, for a mark whose colours suit only a
+  light background. It needs an `engineImage`.
 
 ## Changing a manifest
 

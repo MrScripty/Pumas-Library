@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fireEvent, render } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ValidationError } from '../../errors';
+import { EngineGlyph } from './EngineGlyph';
 import { EngineIcon } from './EngineIcon';
 import { engineIconSrc, monochromeMarkUrl } from './engines';
 
@@ -102,5 +104,52 @@ describe('EngineIcon', () => {
         if (fill !== null) expect(['currentColor', 'none']).toContain(fill);
       }
     }
+  });
+
+  it('ships the two-tone Strata mark as unmodified, attributed, inert drawing only', () => {
+    // Byte copies of Strata's own files, so their C2PA metadata stays valid;
+    // the MIT attribution sits beside them and records each file's digest.
+    const notice = readFileSync(publicFile('strata-icon.LICENSE.txt'), 'utf8');
+    expect(notice).toContain('Copyright (c) 2026 Niko1221 and the Strata contributors');
+    const allowed: Record<string, ReadonlySet<string>> = {
+      svg: new Set(['width', 'height', 'viewBox', 'fill', 'xmlns', 'xmlns:c2pa']),
+      metadata: new Set(),
+      manifest: new Set(),
+      rect: new Set(['x', 'y', 'width', 'height', 'rx', 'fill']),
+    };
+    for (const image of ['strata-icon.svg', 'strata-icon-dark.svg']) {
+      const bytes = readFileSync(publicFile(shippedSrc(image)));
+      expect(notice).toContain(`${image.padEnd(22)}sha256 ${createHash('sha256').update(bytes).digest('hex')}`);
+      const doc = new DOMParser().parseFromString(bytes.toString('utf8'), 'image/svg+xml');
+      expect(doc.getElementsByTagName('parsererror')).toHaveLength(0);
+      for (const element of [doc.documentElement, ...doc.documentElement.querySelectorAll('*')]) {
+        const permitted = allowed[element.localName];
+        expect(permitted, `<${element.localName}> in ${image}`).toBeDefined();
+        for (const attribute of element.getAttributeNames()) {
+          expect(permitted?.has(attribute), `${attribute} on <${element.localName}> in ${image}`).toBe(true);
+        }
+        const fill = element.getAttribute('fill');
+        if (fill !== null) expect(fill).toMatch(/^(none|#[0-9a-f]{6})$/);
+      }
+      // The C2PA manifest is base64 data, nothing a renderer acts on.
+      const manifest = doc.getElementsByTagNameNS('http://c2pa.org/manifest', 'manifest');
+      expect(manifest).toHaveLength(1);
+      expect(manifest[0]?.textContent).toMatch(/^[A-Za-z0-9+/]+=*$/);
+      expect(monochromeMarkUrl(shippedSrc(image))).toBeNull();
+    }
+  });
+});
+
+describe('EngineGlyph', () => {
+  it('falls back to the monogram when an image fails and tries the other theme image afresh', () => {
+    const glyph = (src: string) => (
+      <EngineGlyph provider="strata" iconSrc={src} label="Strata" state="stopped" />
+    );
+    const { container, rerender } = render(glyph('./strata-icon.svg'));
+    fireEvent.error(container.querySelector('img') as HTMLImageElement);
+    expect(container.querySelector('img')).toBeNull();
+    expect(container.querySelector('.engine')).toHaveClass('noimg');
+    rerender(glyph('./strata-icon-dark.svg'));
+    expect(container.querySelector('img')).toHaveAttribute('src', './strata-icon-dark.svg');
   });
 });

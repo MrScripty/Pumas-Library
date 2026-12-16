@@ -110,6 +110,7 @@ function engines() {
     servedModels: [],
     installedVersionsByAppId: { 'llama-cpp': ['b1'], ollama: [] },
     legacyIconStates: {},
+    theme: 'dark',
   });
 }
 

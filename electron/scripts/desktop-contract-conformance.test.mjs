@@ -344,10 +344,15 @@ test('runtime-provider discovery decodes producer descriptors and rejects malfor
   }
   const trellis = fixtures.runtime_providers.providers.find((entry) => entry.provider === 'trellis_cpp');
   assert.equal(Object.hasOwn(trellis, 'engine_image'), false);
+  // A plugin names a dark-theme image only when its mark needs one.
+  assert.equal(Object.hasOwn(onnx, 'engine_image_dark'), false);
+  const strata = fixtures.runtime_providers.providers.find((entry) => entry.provider === 'strata');
+  assert.equal(strata.engine_image, 'strata-icon.svg');
+  assert.equal(strata.engine_image_dark, 'strata-icon-dark.svg');
   const [first] = fixtures.runtime_providers.providers;
   for (const patch of [{ provider: 'unknown_runtime' }, { app_id: 42 }, { version_managed: 'yes' },
     { device_modes: ['warp_drive'] }, { provider_modes: null }, { extra: true }, { display_name: null },
-    { engine_image: 7 }, { provider_mode_labels: [{ provider_mode: 'warp_drive', label: 'Warp' }] }]) {
+    { engine_image: 7 }, { engine_image_dark: false }, { provider_mode_labels: [{ provider_mode: 'warp_drive', label: 'Warp' }] }]) {
     const providers = [{ ...first, ...patch }];
     assert.equal(contract.decodeRuntimeProvidersOutcome({ ...fixtures.runtime_providers, providers }).status, 'invalid');
   }

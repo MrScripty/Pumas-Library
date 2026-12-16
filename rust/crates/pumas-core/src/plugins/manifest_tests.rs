@@ -90,6 +90,28 @@ fn a_manifest_without_legacy_fields_projects_a_default_plugin_config() {
 }
 
 #[test]
+fn a_dark_engine_image_is_presented_beside_the_light_one() {
+    let mut value = minimal();
+    value["presentation"] = serde_json::json!({
+        "engineImage": "example-engine-icon.svg",
+        "engineImageDark": "example-engine-icon-dark.png"
+    });
+    let presentation = decode(&value).unwrap().presentation();
+    assert_eq!(
+        presentation.engine_image.as_deref(),
+        Some("example-engine-icon.svg")
+    );
+    assert_eq!(
+        presentation.engine_image_dark.as_deref(),
+        Some("example-engine-icon-dark.png")
+    );
+    assert_eq!(
+        decode(&minimal()).unwrap().presentation().engine_image_dark,
+        None
+    );
+}
+
+#[test]
 fn unknown_fields_are_rejected_at_every_level() {
     let mut top = minimal();
     top["launchScript"] = serde_json::json!("rm -rf /");
@@ -232,6 +254,22 @@ fn cross_field_rules_are_checked() {
             "shipped file name",
             Box::new(|v| {
                 v["presentation"] = serde_json::json!({"engineImage": "../../etc/passwd"})
+            }),
+        ),
+        (
+            "presentation.engineImageDark \"../dark.svg\" must be a shipped file name",
+            Box::new(|v| {
+                v["presentation"] = serde_json::json!({
+                    "engineImage": "example-engine-icon.svg",
+                    "engineImageDark": "../dark.svg"
+                })
+            }),
+        ),
+        (
+            "engineImageDark needs an engineImage",
+            Box::new(|v| {
+                v["presentation"] =
+                    serde_json::json!({"engineImageDark": "example-engine-icon-dark.svg"})
             }),
         ),
         ("lowercase ASCII", Box::new(|v| v["id"] = "Bad Id".into())),

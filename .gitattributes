@@ -10,3 +10,6 @@ frontend/package.json text eol=lf
 
 # Preserve verbatim third-party legal bytes, including mixed line endings.
 scripts/release/licenses/* -text -whitespace
+# Byte copies of upstream images whose C2PA metadata and recorded digests
+# (strata-icon.LICENSE.txt) a line-ending conversion would break.
+frontend/public/strata-icon*.svg -text -whitespace

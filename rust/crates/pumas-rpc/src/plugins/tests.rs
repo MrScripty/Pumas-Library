@@ -147,6 +147,7 @@ fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
             "display_name",
             "description",
             "engine_image",
+            "engine_image_dark",
             "provider_mode_labels",
         ] {
             provider.remove(added);
@@ -165,7 +166,8 @@ fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
 #[test]
 fn get_runtime_providers_carries_each_plugins_labels_and_engine_image() {
     // These replace the desktop's own provider and mode label tables and its
-    // shipped-icon map (ADR 0014 section 10), with the same values.
+    // shipped-icon map (ADR 0014 section 10), with the same values. Strata's
+    // mark is new, with a separate image for the dark theme.
     let plugins = registry();
     let projection = ProviderProjection::from_registry(&plugins);
     let outcome = crate::contract::RuntimeProvidersOutcome::from_registry(
@@ -184,6 +186,7 @@ fn get_runtime_providers_carries_each_plugins_labels_and_engine_image() {
                 provider["provider"].as_str().unwrap().to_string(),
                 provider["display_name"].as_str().unwrap().to_string(),
                 provider["engine_image"].as_str().map(str::to_string),
+                provider["engine_image_dark"].as_str().map(str::to_string),
                 provider["provider_mode_labels"]
                     .as_array()
                     .unwrap()
@@ -205,6 +208,7 @@ fn get_runtime_providers_carries_each_plugins_labels_and_engine_image() {
             provider.to_string(),
             name.to_string(),
             image.map(str::to_string),
+            None,
             modes.to_string(),
         )
     };
@@ -234,7 +238,13 @@ fn get_runtime_providers_carries_each_plugins_labels_and_engine_image() {
             "torch_serve=Serve",
         ),
         row("trellis_cpp", "trellis.cpp", None, "trellis_serve=Serve"),
-        row("strata", "Strata", None, "strata_serve=Serve"),
+        (
+            "strata".to_string(),
+            "Strata".to_string(),
+            Some("strata-icon.svg".to_string()),
+            Some("strata-icon-dark.svg".to_string()),
+            "strata_serve=Serve".to_string(),
+        ),
     ];
     if BASALT_EMBEDDED {
         expected.push(row(

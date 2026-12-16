@@ -6,6 +6,7 @@ import type {
 import type { ServedModelStatus } from '../../types/api-serving';
 import type { AppIconState } from '../../types/apps';
 import type { EnginePip, EngineState } from './EngineGlyph';
+import type { ResolvedTheme } from './useThemePreference';
 // The same files ship in public/ with their attribution; these copies become the masks.
 import ollamaMark from '../../../public/ollama-icon.svg?raw';
 import llamaCppMark from '../../../public/llama-cpp-icon.svg?raw';
@@ -21,7 +22,7 @@ export interface Engine {
   appId: string;
   name: string;
   description: string | null;
-  /** The engine image the backend names; null draws a monogram. */
+  /** The engine image the backend names for the current theme; null draws a monogram. */
   iconSrc: string | null;
   descriptor: RuntimeProviderInfo;
   state: EngineState;
@@ -50,6 +51,19 @@ const SHIPPED_IMAGE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 /** Where the shell loads the engine image the backend names, or null for a monogram. */
 export function engineIconSrc(engineImage: string | null | undefined): string | null {
   return engineImage && SHIPPED_IMAGE_NAME.test(engineImage) ? `./${engineImage}` : null;
+}
+
+/**
+ * The image for the theme: a plugin whose mark suits only a light background
+ * names a second image for the dark theme. Without one, or on the light
+ * theme, the shell shows `engine_image`, and without that a monogram.
+ */
+export function themedEngineIconSrc(
+  descriptor: Pick<RuntimeProviderInfo, 'engine_image' | 'engine_image_dark'>,
+  theme: ResolvedTheme
+): string | null {
+  const dark = theme === 'dark' ? engineIconSrc(descriptor.engine_image_dark) : null;
+  return dark ?? engineIconSrc(descriptor.engine_image);
 }
 
 /**
@@ -88,6 +102,8 @@ export interface ProjectEnginesInput {
   installedVersionsByAppId: Readonly<Record<string, readonly string[]>>;
   /** Lifecycle of engines the shell starts itself (Ollama, Torch), keyed by app id. */
   legacyIconStates: Readonly<Record<string, AppIconState>>;
+  /** The theme the shell draws, which picks a plugin's dark engine image. */
+  theme: ResolvedTheme;
 }
 
 function engineState(
@@ -137,7 +153,7 @@ export function projectEngines(input: ProjectEnginesInput): Engine[] {
       appId: descriptor.app_id,
       name: descriptor.display_name || descriptor.app_id,
       description: descriptor.description.trim() || null,
-      iconSrc: engineIconSrc(descriptor.engine_image),
+      iconSrc: themedEngineIconSrc(descriptor, input.theme),
       descriptor,
       state,
       installedVersions,

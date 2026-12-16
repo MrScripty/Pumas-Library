@@ -291,6 +291,7 @@ impl ModelImporter {
             &finalize,
             InPlaceImportMode::FinalizeDownload,
             &DownloadRevision::legacy_main(),
+            crate::model_library::CustodyRefusal::default(),
         )
         .await
     }

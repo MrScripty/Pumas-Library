@@ -118,7 +118,8 @@ fn size_bound(facts: &ServedFacts, option: OptionName, mode: Mode) -> OptionBoun
     OptionBound {
         option,
         minimum: f64::from(minimum.unwrap_or(step).max(step)),
-        maximum: f64::from(maximum.unwrap_or(4096)),
+        // The runtime's own limit; without one, Pumas adds no cap of its own.
+        maximum: f64::from(maximum.unwrap_or(u32::MAX)),
         multiple_of: Some(f64::from(step)),
         offset: None,
         default: facts.default_u32(mode, key).map(f64::from),
@@ -144,14 +145,14 @@ fn steps_bound(facts: &ServedFacts, mode: Mode) -> OptionBound {
             .fixed_schedule_steps(mode)
             .or_else(|| facts.default_u32(mode, "steps"))
             .map(f64::from),
-        ..plain(OptionName::Steps, 1., 1000.)
+        ..plain(OptionName::Steps, 1., f64::from(u32::MAX))
     }
 }
 
 fn guidance_bound(facts: &ServedFacts, mode: Mode) -> OptionBound {
     OptionBound {
         default: facts.default_f64(mode, "cfg_scale"),
-        ..plain(OptionName::Guidance, 0., 1000.)
+        ..plain(OptionName::Guidance, 0., f64::from(u32::MAX))
     }
 }
 
@@ -185,8 +186,9 @@ pub(super) fn video_bounds(facts: &ServedFacts) -> Vec<OptionBound> {
         size_bound(facts, OptionName::Height, Mode::Video),
         OptionBound {
             option: OptionName::Frames,
-            minimum: f64::from(offset.max(1)),
-            maximum: 4096.,
+            // The smallest legal count: the offset, or one step without one.
+            minimum: f64::from(if offset > 0 { offset } else { step.max(1) }),
+            maximum: f64::from(u32::MAX),
             multiple_of: Some(f64::from(step)),
             offset: (offset > 0).then_some(f64::from(offset)),
             default: facts
@@ -195,7 +197,7 @@ pub(super) fn video_bounds(facts: &ServedFacts) -> Vec<OptionBound> {
         },
         OptionBound {
             default: facts.default_u32(Mode::Video, "fps").map(f64::from),
-            ..plain(OptionName::Fps, 1., 240.)
+            ..plain(OptionName::Fps, 1., f64::from(u32::MAX))
         },
         steps_bound(facts, Mode::Video),
         guidance_bound(facts, Mode::Video),
@@ -384,13 +386,12 @@ fn prepare(
                 ))
             }
         };
-    if steps.is_some_and(|steps| steps == 0 || steps > 1000) {
-        return Err(Rejection::invalid("options.steps must be 1-1000"));
+    if steps == Some(0) {
+        return Err(Rejection::invalid("options.steps must be at least 1"));
     }
-    if guidance.is_some_and(|guidance| !guidance.is_finite() || !(0. ..=1000.).contains(&guidance))
-    {
+    if guidance.is_some_and(|guidance| !guidance.is_finite() || guidance < 0.) {
         return Err(Rejection::invalid(
-            "options.guidance must be a finite number from 0 to 1000",
+            "options.guidance must be a finite number of at least 0",
         ));
     }
     let sampling_method = choice(
@@ -724,9 +725,28 @@ fn runtime_failure(error: RuntimeError, admitted: bool) -> Failure {
             ),
             admitted,
         ),
-        RuntimeError::Malformed(_) => {
-            Failure::Report(ErrorCode::InvalidProviderResult.into(), admitted)
-        }
+        RuntimeError::Malformed(reason) => Failure::Report(
+            Rejection::new(
+                ErrorCode::InvalidProviderResult,
+                format!(
+                    "stable-diffusion.cpp returned an invalid result: {}",
+                    crate::public_text::public_reason_within(&reason, 512)
+                ),
+            ),
+            admitted,
+        ),
+        RuntimeError::TooLarge(max_bytes) => Failure::Report(
+            Rejection::new(
+                ErrorCode::RequestLimit,
+                format!(
+                    "the generated result exceeds {max_bytes} encoded bytes, the bound the \
+                     generated-artifact store's size limit sets; raise {} to accept larger \
+                     output, or request a smaller one",
+                    crate::artifacts::retention::MAX_BYTES_SETTING
+                ),
+            ),
+            admitted,
+        ),
     }
 }
 
@@ -832,10 +852,15 @@ impl Generation {
             match job.status.as_str() {
                 "queued" | "generating" => continue,
                 "completed" => {
-                    return job.result.ok_or(Failure::Report(
-                        ErrorCode::InvalidProviderResult.into(),
-                        true,
-                    ))
+                    return job.result.ok_or_else(|| {
+                        Failure::Report(
+                            Rejection::new(
+                                ErrorCode::InvalidProviderResult,
+                                "stable-diffusion.cpp completed the job without a result",
+                            ),
+                            true,
+                        )
+                    })
                 }
                 "cancelled" => {
                     return Err(Failure::Report(

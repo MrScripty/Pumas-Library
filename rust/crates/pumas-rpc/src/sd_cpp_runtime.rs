@@ -280,6 +280,8 @@ pub enum RuntimeError {
     Refused(u16, String),
     /// The answer was not the declared document.
     Malformed(String),
+    /// The answer exceeded the byte bound the caller set.
+    TooLarge(usize),
 }
 
 impl std::fmt::Display for RuntimeError {
@@ -291,6 +293,9 @@ impl std::fmt::Display for RuntimeError {
             }
             Self::Malformed(reason) => {
                 write!(f, "stable-diffusion.cpp answered malformed: {reason}")
+            }
+            Self::TooLarge(max_bytes) => {
+                write!(f, "stable-diffusion.cpp's answer exceeds {max_bytes} bytes")
             }
         }
     }
@@ -487,9 +492,7 @@ async fn decode<T: for<'de> Deserialize<'de>>(
         .map_err(|_| RuntimeError::Transport)?
     {
         if body.len() + chunk.len() > max_bytes {
-            return Err(RuntimeError::Malformed(format!(
-                "the answer exceeds {max_bytes} bytes"
-            )));
+            return Err(RuntimeError::TooLarge(max_bytes));
         }
         body.extend_from_slice(&chunk);
     }
@@ -606,5 +609,53 @@ mod tests {
         assert_eq!(facts.default_u32(Mode::Video, "width"), Some(768));
         assert_eq!(facts.size_multiple(), 32);
         assert_eq!(facts.frame_alignment(), (8, 1));
+    }
+
+    /// A loopback runtime that answers a job of `result_bytes` encoded bytes
+    /// and accepts a submission with job id `id`.
+    async fn fixture(result_bytes: usize, id: &'static str) -> String {
+        use axum::{routing::get, routing::post, Json, Router};
+        let job = move || async move {
+            Json(serde_json::json!({
+                "status": "completed",
+                "result": {"images": [{"b64_json": "A".repeat(result_bytes)}]}
+            }))
+        };
+        let submit = move || async move { Json(serde_json::json!({"id": id})) };
+        let app = Router::new()
+            .route("/sdcpp/v1/jobs/{id}", get(job))
+            .route("/sdcpp/v1/img_gen", post(submit));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        endpoint
+    }
+
+    #[tokio::test]
+    async fn a_job_past_the_byte_bound_and_a_job_id_that_is_a_path_are_refused() {
+        let runtimes = SdCppRuntimes::new(reqwest::Client::new().into());
+        let endpoint = fixture(4096, "job-1").await;
+        let job = runtimes
+            .job(&endpoint, "k", "job-1", 1 << 20)
+            .await
+            .unwrap();
+        assert_eq!(job.status, "completed");
+        assert_eq!(
+            runtimes
+                .job(&endpoint, "k", "job-1", 1024)
+                .await
+                .unwrap_err(),
+            RuntimeError::TooLarge(1024)
+        );
+        let body = serde_json::json!({"prompt": "p"});
+        assert_eq!(
+            runtimes.submit(&endpoint, "k", Mode::Image, &body).await,
+            Ok("job-1".to_string())
+        );
+        let endpoint = fixture(1, "a/b").await;
+        assert!(matches!(
+            runtimes.submit(&endpoint, "k", Mode::Image, &body).await,
+            Err(RuntimeError::Malformed(_))
+        ));
     }
 }

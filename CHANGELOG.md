@@ -510,6 +510,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A download from a source that closes every connection part-way (as
+  GitHub's package CDN does on long files) now completes: an attempt that
+  extends the verified prefix starts the retry count again, so the budget
+  bounds consecutive failed attempts after the last progress.
 - The model gateway no longer drops a loaded model for a moment every 30
   seconds. A managed llama.cpp router sends nothing on its model event stream
   while no model changes state, and Pumas took that silence for a lost router:

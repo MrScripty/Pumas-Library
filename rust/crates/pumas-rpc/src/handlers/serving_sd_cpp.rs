@@ -147,7 +147,6 @@ async fn serve_sd_cpp_model(
         let error = refuse(ModelServeErrorCode::DeviceUnavailable, reason);
         return non_critical_failure_response(state, error).await;
     }
-    state.sd_cpp_runtimes.forget(&request.config.profile_id);
     let launched = state
         .api
         .launch_runtime_profile_for_model_with_receipt(
@@ -179,6 +178,10 @@ async fn serve_sd_cpp_model(
             return non_critical_failure_response(state, error).await;
         }
     };
+    // The profile now runs a new process: facts of the one it replaced no
+    // longer apply. A refused launch (such as a profile still serving
+    // another model) leaves that model's facts in place.
+    state.sd_cpp_runtimes.forget(&request.config.profile_id);
     let stop = || {
         state
             .api
@@ -194,7 +197,8 @@ async fn serve_sd_cpp_model(
             return non_critical_failure_response(state, error).await;
         }
     };
-    let facts = match served_facts(state, endpoint.as_str(), &key, &declared).await {
+    let facts = match served_facts(&state.sd_cpp_runtimes, endpoint.as_str(), &key, &declared).await
+    {
         Ok(facts) => facts,
         Err(message) => {
             let _ = stop().await;
@@ -251,7 +255,7 @@ async fn serve_sd_cpp_model(
 /// Read the runtime's recipe for the model and its generation capabilities,
 /// and check the declaration against the recipe.
 async fn served_facts(
-    state: &AppState,
+    runtimes: &sd_cpp_runtime::SdCppRuntimes,
     endpoint: &str,
     key: &str,
     declared: &pumas_library::model_library::components::ModelComponents,
@@ -268,7 +272,6 @@ async fn served_facts(
         .recipe
         .as_deref()
         .ok_or("the model's stable-diffusion.cpp declaration names no recipe")?;
-    let runtimes = &state.sd_cpp_runtimes;
     let recipes = runtimes
         .recipes(endpoint, key)
         .await
@@ -326,7 +329,7 @@ async fn host_driver_refusal(version_dir: &Path) -> Option<String> {
     tokio::task::spawn_blocking(move || {
         use pumas_library::platform::nvidia_driver;
         use pumas_library::trellis_cpp_distribution as native;
-        let required = native::installed_cuda_major(&version_dir)?;
+        let required = pumas_library::sd_cpp_distribution::installed_cuda_major(&version_dir)?;
         let driver = match nvidia_driver::probe() {
             nvidia_driver::NvidiaDriverStatus::Missing => None,
             nvidia_driver::NvidiaDriverStatus::Supports(version) => Some(version),
@@ -441,3 +444,7 @@ pub(super) async fn unserve_sd_cpp_model(
         snapshot: Some(current_serving_snapshot(state).await?),
     })?)
 }
+
+#[cfg(test)]
+#[path = "serving_sd_cpp_tests.rs"]
+mod tests;

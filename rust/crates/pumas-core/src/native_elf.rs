@@ -56,7 +56,8 @@ fn name_at(strings: &[u8], offset: u64) -> Option<String> {
 }
 
 /// Read a file's linking facts; `None` when it is not an ELF64 little-endian
-/// file or its tables are malformed.
+/// file, has no section headers (its needs are then unknown) or its tables are
+/// malformed.
 pub fn read(file: &mut (impl Read + Seek)) -> Option<ElfFacts> {
     let len = file.seek(SeekFrom::End(0)).ok()?;
     let header = read_at(file, len, 0, 64)?;
@@ -66,7 +67,7 @@ pub fn read(file: &mut (impl Read + Seek)) -> Option<ElfFacts> {
     let shoff = u64_at(&header, 0x28)?;
     let entry = u64::from(u16_at(&header, 0x3a)?);
     let count = u64::from(u16_at(&header, 0x3c)?);
-    if entry < 64 {
+    if entry < 64 || count == 0 {
         return None;
     }
     let table = read_at(file, len, shoff, entry.checked_mul(count)?)?;
@@ -183,7 +184,22 @@ pub fn load_closure(dirs: &[PathBuf]) -> std::io::Result<LoadClosure> {
         if !visited.insert(name.clone()) {
             continue;
         }
-        let Some(facts) = read(&mut std::fs::File::open(&path)?) else {
+        let mut file = std::fs::File::open(&path)?;
+        let Some(facts) = read(&mut file) else {
+            // An ELF file whose tables cannot be read (another class or byte
+            // order, or no section headers) may still be loaded: its needs
+            // are unknown, so the build cannot be checked.
+            if has_elf_magic(&mut file) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!(
+                        "{} is an ELF file whose library needs cannot be read (not a \
+                         64-bit little-endian object with section headers), so the \
+                         build's libraries cannot be checked",
+                        path.display()
+                    ),
+                ));
+            }
             // Files of the build that are not ELF (scripts, licenses) are not
             // loaded; a needed name must be a loadable object (checked below).
             not_objects.insert(name, path);
@@ -225,6 +241,14 @@ pub fn load_closure(dirs: &[PathBuf]) -> std::io::Result<LoadClosure> {
     }
     closure.objects.sort_by(|a, b| a.0.cmp(&b.0));
     Ok(closure)
+}
+
+/// Whether a file starts with the ELF magic.
+fn has_elf_magic(file: &mut (impl Read + Seek)) -> bool {
+    let mut magic = [0u8; 4];
+    file.seek(SeekFrom::Start(0)).is_ok()
+        && file.read_exact(&mut magic).is_ok()
+        && &magic == b"\x7fELF"
 }
 
 /// The directories the host's loader searches for its own system libraries

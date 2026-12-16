@@ -239,6 +239,46 @@ fn the_cuda_wheels_follow_the_image_configuration() {
     assert_eq!(library_path(dir.path()), Some(dir.path().join("cuda/lib")));
 }
 
+#[test]
+fn the_installed_cuda_runtime_is_found_beside_the_server_or_in_its_library_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(installed_cuda_major(dir.path()), None);
+    // Linux `+cuda`: NVIDIA's wheels land in the version's CUDA library dir.
+    let lib = dir.path().join(CUDA_LIBRARY_DIR);
+    std::fs::create_dir_all(&lib).unwrap();
+    std::fs::write(lib.join("libcudart.so.12"), b"").unwrap();
+    assert_eq!(installed_cuda_major(dir.path()), Some(12));
+    // Windows `+cuda12`: the runtime sits beside the server.
+    let windows = tempfile::tempdir().unwrap();
+    std::fs::write(windows.path().join("cudart64_12.dll"), b"").unwrap();
+    assert_eq!(installed_cuda_major(windows.path()), Some(12));
+}
+
+#[test]
+fn weights_are_placed_by_the_free_memory_of_the_runtimes_gpu() {
+    let gpu = "GPU 1 (fixture)";
+    // 8 GiB of weights and 3 GiB headroom fit in 16 GiB: resident.
+    let fits = memory_placement(8 * GIB, Ok((gpu, 16 * GIB)));
+    assert!(fits.args.is_empty(), "{fits:?}");
+    assert!(fits.reason.contains(gpu), "{}", fits.reason);
+    // They do not fit in 10 GiB: offloaded within what is free, less the
+    // reserve left to other processes.
+    let tight = memory_placement(8 * GIB, Ok((gpu, 10 * GIB)));
+    assert_eq!(tight.args, ["--offload-to-cpu", "--max-vram", "9.0"]);
+    assert!(tight.reason.contains(gpu), "{}", tight.reason);
+    // Too little for a bounded budget: offloaded without one.
+    let full = memory_placement(8 * GIB, Ok((gpu, GIB)));
+    assert_eq!(full.args, ["--offload-to-cpu"]);
+    // No reading: the runtime places the weights, and the reason says why.
+    let unknown = memory_placement(8 * GIB, Err("no GPU memory reading"));
+    assert!(unknown.args.is_empty(), "{unknown:?}");
+    assert!(
+        unknown.reason.contains("no GPU memory reading"),
+        "{}",
+        unknown.reason
+    );
+}
+
 use crate::native_elf::fixture::elf;
 
 /// A host whose libraries are ELF fixtures in `dir`.

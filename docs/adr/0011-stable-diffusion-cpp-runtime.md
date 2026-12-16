@@ -107,12 +107,15 @@ which component slots a model has and what it can do (its built-in
   component files, a per-launch key (`--api-key-file`, so other local users
   cannot drive it), its catalog, output and script directories in the
   profile's own scratch, and the media view off.
-- **Weights are placed from the GPU memory free at launch.** When the
-  weights and an activation headroom fit, they stay resident; otherwise
-  `--offload-to-cpu` keeps them in host memory and loads each component while
-  it runs (so the text encoder is never resident beside the transformer), and
-  `--max-vram` bounds the runtime to what is free, leaving other processes'
-  memory alone.
+- **Weights are placed from the GPU memory free at launch** on the GPU the
+  runtime computes on: the first the profile's device visibility leaves it,
+  read per device. When the weights and an activation headroom fit, they stay
+  resident; otherwise `--offload-to-cpu` keeps them in host memory and loads
+  each component while it runs (so the text encoder is never resident beside
+  the transformer), and `--max-vram` bounds the runtime to what is free,
+  leaving other processes' memory alone. Without a reading (a GPU whose free
+  memory Pumas cannot read yet, unified memory, a CPU build) Pumas adds
+  nothing and the runtime places the weights; the launch log records why.
 - **Capabilities follow the runtime's declaration.** `image_generation` and
   `video_generation` are offered as the loaded model's modes allow. Image
   input follows the recipe's features: reference images (`ref_images`) make

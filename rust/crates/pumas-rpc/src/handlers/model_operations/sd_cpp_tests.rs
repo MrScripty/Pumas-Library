@@ -399,5 +399,46 @@ fn unknown_samplers_and_schedulers_are_refused_with_the_offered_list() {
         "{message}"
     );
     let message = refusal(image_options(Some(0), None, None), &facts);
-    assert!(message.contains("steps must be 1-1000"), "{message}");
+    assert!(message.contains("steps must be at least 1"), "{message}");
+}
+
+#[test]
+fn bounds_add_no_limit_the_runtime_did_not_declare() {
+    // No frame offset: the smallest legal count is one frame step.
+    let stepped = facts(
+        serde_json::json!({
+            "id": "wan",
+            "size_multiple": 16,
+            "video_constraints": {"frame_step": 4}
+        }),
+        serde_json::json!({"supported_modes": ["vid_gen"]}),
+        false,
+    );
+    let bounds = video_bounds(&stepped);
+    let bound = |option: OptionName| {
+        bounds
+            .iter()
+            .find(|bound| std::mem::discriminant(&bound.option) == std::mem::discriminant(&option))
+            .unwrap()
+    };
+    let frames = bound(OptionName::Frames);
+    assert_eq!((frames.minimum, frames.offset), (4., None));
+    // Without a declared size limit, and for frames, rate, steps and
+    // guidance, Pumas sets no ceiling of its own.
+    for option in [
+        OptionName::Width,
+        OptionName::Frames,
+        OptionName::Fps,
+        OptionName::Steps,
+        OptionName::Guidance,
+    ] {
+        assert_eq!(bound(option).maximum, f64::from(u32::MAX));
+    }
+    // A declared limit is reported as is.
+    let declared = video_bounds(&ltx());
+    let width = declared
+        .iter()
+        .find(|bound| matches!(bound.option, OptionName::Width))
+        .unwrap();
+    assert_eq!((width.minimum, width.maximum), (64., 4096.));
 }

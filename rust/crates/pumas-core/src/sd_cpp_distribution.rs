@@ -341,6 +341,14 @@ pub fn library_path(version_dir: &Path) -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
+/// The CUDA major version of the runtime an installed version carries, if it
+/// carries one: beside the server (Windows `+cuda12`) or in its
+/// [`CUDA_LIBRARY_DIR`] (Linux `+cuda`, from NVIDIA's wheels).
+pub fn installed_cuda_major(version_dir: &Path) -> Option<u32> {
+    let installed = crate::trellis_cpp_distribution::installed_cuda_major;
+    installed(version_dir).max(installed(&version_dir.join(CUDA_LIBRARY_DIR)))
+}
+
 /// The GPU facts that decide which build fits this host.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HostGpu {
@@ -543,50 +551,52 @@ pub struct MemoryPlacement {
     pub reason: String,
 }
 
-/// Choose the weight placement for weights of `weights_bytes` on a GPU with
-/// `free_vram_bytes` free. When every component and the activation headroom
-/// fit, the weights stay resident. Otherwise the weights live in host memory
-/// and each component is copied to the GPU while it runs and released after
+/// Choose the weight placement for weights of `weights_bytes` on `gpu`: the
+/// device the runtime computes on (its label and free bytes), or why its free
+/// memory is unknown. When every component and the activation headroom fit,
+/// the weights stay resident. Otherwise the weights live in host memory and
+/// each component is copied to the GPU while it runs and released after
 /// (`--offload-to-cpu`), so the text encoder is never resident beside the
 /// diffusion model, and the runtime's GPU budget is bounded by what is free
-/// (`--max-vram`), leaving the memory other processes hold alone.
-pub fn memory_placement(weights_bytes: u64, free_vram_bytes: Option<u64>) -> MemoryPlacement {
+/// (`--max-vram`), leaving the memory other processes hold alone. Without a
+/// reading (another vendor's GPU, unified memory, a CPU build) Pumas adds
+/// nothing and the runtime places the weights itself.
+pub fn memory_placement(weights_bytes: u64, gpu: Result<(&str, u64), &str>) -> MemoryPlacement {
     let headroom = (weights_bytes / 8).max(MIN_ACTIVATION_HEADROOM_GIB * GIB);
     let needed = weights_bytes.saturating_add(headroom);
-    match free_vram_bytes {
-        Some(free) if needed <= free => MemoryPlacement {
+    let gib = |bytes: u64| bytes as f64 / GIB as f64;
+    match gpu {
+        Ok((label, free)) if needed <= free => MemoryPlacement {
             args: Vec::new(),
             reason: format!(
-                "the weights ({:.1} GiB) and activation headroom fit in the {:.1} GiB of free GPU \
-                 memory; they stay resident",
-                weights_bytes as f64 / GIB as f64,
-                free as f64 / GIB as f64
+                "the weights ({:.1} GiB) and activation headroom fit in the {:.1} GiB free on \
+                 {label}; they stay resident",
+                gib(weights_bytes),
+                gib(free)
             ),
         },
-        Some(free) => {
+        Ok((label, free)) => {
             let budget = free.saturating_sub(OTHER_PROCESSES_RESERVE_GIB * GIB);
             let mut args = vec!["--offload-to-cpu".to_string()];
             if budget >= GIB {
-                args.extend([
-                    "--max-vram".to_string(),
-                    format!("{:.1}", budget as f64 / GIB as f64),
-                ]);
+                args.extend(["--max-vram".to_string(), format!("{:.1}", gib(budget))]);
             }
             MemoryPlacement {
                 args,
                 reason: format!(
-                    "the weights ({:.1} GiB) and activation headroom exceed the {:.1} GiB of free \
-                     GPU memory; components are kept in host memory and loaded one at a time",
-                    weights_bytes as f64 / GIB as f64,
-                    free as f64 / GIB as f64
+                    "the weights ({:.1} GiB) and activation headroom exceed the {:.1} GiB free \
+                     on {label}; components are kept in host memory and loaded one at a time",
+                    gib(weights_bytes),
+                    gib(free)
                 ),
             }
         }
-        None => MemoryPlacement {
-            args: vec!["--offload-to-cpu".to_string()],
-            reason: "free GPU memory is unknown; components are kept in host memory and loaded \
-                     one at a time"
-                .to_string(),
+        Err(reason) => MemoryPlacement {
+            args: Vec::new(),
+            reason: format!(
+                "the free memory of the runtime's GPU is unknown ({reason}); \
+                 stable-diffusion.cpp places the weights itself"
+            ),
         },
     }
 }

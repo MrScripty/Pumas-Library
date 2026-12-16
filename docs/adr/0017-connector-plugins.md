@@ -36,7 +36,10 @@ kind, not new shared code. This ADR designs neither of those.
 
 - **[ADR 0014](0014-inference-backend-plugin-system.md).** Amended
   additively. Its manifest gains `kind` (`backend` by default, so every
-  backend manifest is unchanged) and a `connector` section. Identity,
+  backend manifest is unchanged) and a `connector` section. Its installer
+  strategies gain two options: a Go build step for `source_build`, declared
+  in `release.buildTools` with the build settings of section 7, and an asset
+  that is the executable itself for `native_archive`. Identity,
   `release`, `variants`, `storage`, the installer strategies (section 7),
   the trust model (section 9), the process owner (section 8) and manifest
   versioning (section 12) apply to connectors as written. `worker`,
@@ -100,13 +103,13 @@ against that file. There are no GitHub releases.
 The owner's fork (`MrScripty/communitytokens.org`) carries five feature
 branches for a supervisor such as Pumas. None is upstream yet:
 
-- `run --engine URL` serves from another engine address for one run and
-  leaves `config.json` unchanged.
-- `--token-stdin` and `--token-fd N` read the box token from the first line
-  of standard input or of descriptor N (macOS and Linux only).
-  `enroll --no-save-token` writes `config.json` without the token and marks
-  it `token_from_supervisor`.
-- `--json` on `enroll`, `configure`, `status` and `version` writes JSON
+- `run-engine-override`: `run --engine URL` serves from another engine
+  address for one run and leaves `config.json` unchanged.
+- `agent-token-without-plain-text`: `--token-stdin` and `--token-fd N` read
+  the box token from the first line of standard input or of descriptor N
+  (macOS and Linux only). `enroll --no-save-token` writes `config.json`
+  without the token and marks it `token_from_supervisor`.
+- `agent-json-output`: `--json` on `enroll`, `configure`, `status` and `version` writes JSON
   lines, the last one the result or an `error` line with a stable code. With
   `--json`, `enroll` writes a `confirm` line (`confirm_code`, `expires_at`)
   before it waits, and an `enrolled` line that carries `box_token` under
@@ -117,11 +120,15 @@ branches for a supervisor such as Pumas. None is upstream yet:
   `shutting_down`, `stopped` and `error`. Every line carries `v` (schema 1),
   `type` and `time`. Under these flags the exit code follows the error
   class: 2 usage, 3 configuration, 4 engine and models, 5 gateway, 6
-  another run, 1 otherwise.
-- SIGTERM drains: new calls get 503, and calls in flight may finish for up
-  to `--drain-timeout` (default 30 s). A second signal stops at once.
-- Each model's own `engine` and `capabilities` are read from `/v1/models`.
-  `--allow-endpoints` applies per model.
+  another run, 1 otherwise. A second `run` on a box that one already
+  serves exits 0 after a `stopped` line with reason `already_serving`. The
+  same branch makes SIGTERM drain: new calls get 503, and calls in flight
+  may finish for up to `--drain-timeout` (a `run` argument, default 30 s).
+  A second signal stops at once.
+- `detect-pumas-engine`: each model's own `engine` and `capabilities` are
+  read from `/v1/models`, and `--allow-endpoints` applies per model.
+- `per-model-routing`: the network's gateway routes and lists by those
+  per-model fields.
 
 The fork was tested end to end on 2026-12-15 against Pumas `main` and a
 local `ct-gateway` on loopback. That covered enrolment with
@@ -129,13 +136,18 @@ local `ct-gateway` on loopback. That covered enrolment with
 through the box, a refused saved port after a Pumas restart, and
 `run --engine` with the new port.
 
-Three facts from the code shape this design:
+These facts from the code shape this design:
 
 - `--engine` takes a port, or an `http` URL whose host is a loopback IP. It
-  takes no path, query or user part (`checkEngineURL`). The engine client
-  dials only loopback, uses no proxy and follows no redirect.
-- `ct-agent` sends no credential to the engine. A relayed request carries
-  only its `Content-Type`.
+  takes no path, query or user part (`checkEngineURL`). The relay's client
+  dials only loopback, uses no proxy and follows no redirect. Engine
+  detection uses Go's default client, and it probes `GET /openapi.json`,
+  then `OPTIONS` on each endpoint path, then a malformed `POST` to see which
+  endpoints exist.
+- `ct-agent` sends no credential to the engine, from detection or the
+  relay. A relayed request carries only its `Content-Type`.
+- `status` takes no `--engine`. It probes the address saved in
+  `config.json`.
 - `run --slots` accepts 0 to 2, where 0 takes the gateway's default.
   `--model all` is expanded into a saved list at `enroll` or `configure`,
   and `run` reads that list only when it starts.
@@ -162,13 +174,13 @@ A connector is one manifest with `"kind": "connector"`. Identity, `license`,
 | --- | --- |
 | `network` | `id`, `displayName`, `homepage`, `defaultServer`, `serverOverride` (whether the user may name another gateway, as the demo needs), and `discloses`: what the network's operator receives from this machine, shown in the notice (section 3) |
 | `endpoints` | The calls the connector relays, from a closed set that maps to gateway routes: `chat` (`/v1/chat/completions`), `images` (`/v1/images/generations`), `speech` (`/v1/audio/speech`), `transcriptions` (`/v1/audio/transcriptions`), `videos`. An endpoint with no gateway route is never offered, and the listing says why |
-| `commands` | `enroll`, `configure`, `run` and `status`, each an argv template |
+| `commands` | `enroll`, `configure` and `run`, each an argv template. Pumas keeps its own status and runs no status command |
 | `secrets[]` | Each secret's `id`, `persistence` (`keychain` or `per_launch`), how it is obtained (a command and the JSON pointer of the result field) and how it is delivered (section 2) |
 | `engineAuth` | How the connector presents the listener key to the engine: `header` and `scheme` (`Authorization`, `Bearer`) and the secret's id |
-| `events` | `args`, `stream` (`stdout`), `format` (`jsonl`), `version` (pointer and supported set), `type` pointer, and a map from the connector's event types and fields to Pumas's closed event set (section 5) |
+| `events` | `args`, `stream` (`stdout`), `format` (`jsonl`), `version` (pointer and supported set), `type` pointer, and a map from the connector's event types and fields to Pumas's closed event set, including the connector's endpoint paths to the names above and its stop reasons (section 5) |
 | `results` | For one-shot commands: the pointer of the result type, and which error codes need the user (`terminal`) and which may be retried (`retry`) |
 | `controls` | Optional typed controls that emit arguments: `concurrency` (with the connector's own declared `max`), `allowTools`, `vouchedOnly` |
-| `stop` | `drain` (signal and `drainTimeoutArg`) and `abort` (signal) |
+| `stop` | `drain` and `abort`, each a signal |
 
 The rules are ADR 0014's:
 
@@ -176,9 +188,11 @@ The rules are ADR 0014's:
 - Variables come from a closed set, extended for connectors: `{engine_url}`
   (the connector listener), `{config_path}` (a file in the instance's own
   Pumas directory), `{server_url}`, `{invite_code}`, `{shared_models}`,
-  `{allowed_endpoints}`, `{concurrency}`, `{drain_timeout}` and `{fd}`
-  (a secret's descriptor number). The two list variables are encoded
-  comma-separated, the one list encoding.
+  `{allowed_endpoints}`, `{concurrency}` and `{fd}` (a secret's descriptor
+  number). The two list variables are encoded comma-separated, the one list
+  encoding. An empty list is never substituted: `ct-agent` reads an empty
+  `--allow-endpoints` as no restriction, so a connector with no allowed
+  endpoint is not started, and its status gives that reason.
 - Unknown fields are rejected, and the registry test decodes every
   connector manifest.
 - A connector manifest that declares a backend-only section, or lacks
@@ -214,7 +228,10 @@ exposure. A connector that offers a stdin channel for its code uses it.
   its own pipe, inherited only by that child (`--token-fd {fd}`). It writes
   one line and closes its end. Where a connector has no descriptor channel
   (Windows), the manifest declares `stdin`, and standard input carries one
-  line per secret in declared order, then closes. There is no environment
+  line per secret in declared order, then closes. That works only for a
+  connector that reads one line per secret. `ct-agent`'s `--token-stdin`
+  reads one line, so its manifest declares descriptors only, which fits its
+  macOS and Linux builds. There is no environment
   channel, because other processes of the same user can read a process's
   environment.
 - **The listener key is per launch.** Pumas generates it for each connector
@@ -249,35 +266,49 @@ connector listener (section 4) enforces it whatever the connector does.
   run, and its status gives that reason.
 - **Endpoints.** The owner allows endpoints from the intersection of the
   connector's `endpoints`, the gateway routes Pumas has, and each model's
-  capabilities. `videos` is not offered, because Pumas returns video and
-  meshes as stored artifacts (ADR 0010) and a shared call must leave nothing
-  behind (section 4).
+  capabilities. `videos` is not offered, because Pumas has no `/v1/videos`
+  route. Video goes through model operations and is returned as a stored
+  artifact (ADR 0010), and a shared call must leave nothing behind
+  (section 4).
 - **Tool calls are off by default.** Pumas refuses shared requests that
   carry tool-calling fields (`tools`, `tool_choice`, `functions`,
   `function_call`) unless the owner turns them on, and passes
-  `--allow-tools` only then.
-- **Share only when idle.** Sharing pauses while either of these holds:
-  - **The owner is active.** The owner has a request in flight on `/v1` or
-    model operations, or the owner's session has not gone quiet. Quiet is
-    derived from the owner's own gaps between consecutive requests in that
-    session, never from a fixed number.
+  `--allow-tools` only then. It always refuses server-side integrations
+  (`integrations`, `mcp_servers`), which `ct-agent` also refuses.
+- **Share only when idle.** A shared call is admitted only while neither of
+  these holds:
+  - **The owner is active.** A generation request is in flight on `/v1` or
+    model operations. `/v1` has no client identity, so every request there
+    is the owner's: any local program calls it on the owner's behalf.
+    Requests that run no generation (model lists, status, artifacts) do not
+    count.
   - **The device is busy with something else.** On a device that serves a
     shared model, ADR 0015's report lists a compute process outside Pumas's
-    owned process trees, or the free memory no longer covers the shared
-    model's placement with its declared headroom (ADR 0014 section 8).
-    Graphics-only clients, such as the desktop compositor, do not count.
-    Where the report cannot say (no vendor process list, or `unknown`
-    access), the memory check alone applies. A device the report cannot
-    observe at all counts as busy, with that reason.
+    owned process trees. Graphics-only clients, such as the desktop
+    compositor, do not count. Where Pumas has a per-request memory estimate
+    for the model (the [parallel requests](../runtimes/parallel-requests.md)
+    fit), the device is also busy when its pool's free memory no longer
+    covers one more request. Where the vendor gives no process list, the
+    memory test alone applies. A device the report can observe neither way
+    counts as busy, with that reason.
 
-  Pausing closes admission at the connector listener. New shared calls get
-  503 with a reason code (`owner_active`, `device_busy`), and the
-  connector process keeps its connection. Shared calls in flight finish
-  when the owner's request can run beside them. They are cancelled,
-  through the generation lifetime's disconnect path, when it cannot: the
-  profile admits one generation at a time, its slots are full, or memory
-  would not fit. Sharing resumes when neither condition holds. These are
-  observed facts. No utilization percentage or memory threshold is used.
+  The device facts are read again for each shared admission, with
+  concurrent admissions sharing one read, and also on ADR 0015's
+  memory-pressure events where the OS has them. They are not polled on a
+  timer.
+
+  A pause closes admission at the connector listener. New shared calls get
+  503 with the neutral code `box_busy`, because the reason would tell
+  strangers when the owner is at the machine. Local status keeps the
+  specific reason (`owner_active`, `device_busy`). The connector process
+  keeps its connection. Shared calls in flight finish when the owner's
+  request can run beside them. They are cancelled, through the generation
+  lifetime's disconnect path, when it cannot: the profile admits one
+  generation at a time, its slots are full, or memory would not fit.
+  Sharing resumes as soon as neither condition holds. Shared calls always
+  yield to the owner's next request, so no waiting period is needed. These
+  are observed facts. No utilization percentage, memory threshold or quiet
+  period is used.
 - **Concurrency comes from capacity.** For each shared model, the shared
   calls admitted at once never exceed the free slots in its
   `request_capacity` (see [parallel requests](../runtimes/parallel-requests.md)).
@@ -297,13 +328,21 @@ opened before the connector starts and closed after it stops. The connector
 is launched with `--engine {engine_url}` pointing at it. `/v1`, its routes
 and its clients do not change, so the design is additive.
 
-- **Routes.** `GET /v1/models` lists only the shared models served now, in
-  #316's shape (`Server: Pumas/<version>`; each entry's `engine`,
-  `capabilities` and `context_length`), with capabilities narrowed to the
-  allowed endpoints. The allowed endpoints of section 3 are routed. Every
-  other path gets 404 with the list of routes served. Model operations,
-  artifacts, the served-model and capability lists, `/rpc` and the event
-  streams do not exist on this listener.
+- **Routes.** `GET /v1/models` lists only the shared models served now,
+  with `Server: Pumas/<version>`. Each entry has only `id`, `object`,
+  `created`, `owned_by`, `engine`, `capabilities` (narrowed to the allowed
+  endpoints) and `context_length`. `ct-agent` passes entries on unchanged,
+  so #316's other fields (`profiles`, `operations`, `unavailable`) are left
+  out. The allowed endpoints of section 3 are routed. `GET /openapi.json`
+  lists exactly those routes, and `OPTIONS` answers on them, because
+  `ct-agent`'s engine detection probes both. Every other path gets 404 with
+  the list of routes served. Model operations, artifacts, the served-model
+  and capability lists, `/rpc` and the event streams do not exist on this
+  listener.
+- **Detection is not a call.** A body that fails to decode (detection sends
+  a malformed `POST`) is refused with 400 before admission. Like the
+  `openapi.json` and `OPTIONS` probes, it is never paused and never
+  counted.
 - **Key.** Every request must carry the per-launch key in the declared
   header. Requests without it get 401. Other local programs can connect,
   but they cannot pose as shared traffic, and they cannot skew usage.
@@ -322,11 +361,14 @@ and its clients do not change, so the design is additive.
   model that is not shared.
 
 **`ct-agent` needs one addition.** Today it sends no credential to the
-engine. The owner's fork gains a sixth branch, `--engine-key-fd N` (with a
-stdin line where descriptors are unavailable). It sends the key as
-`Authorization: Bearer` on every engine request of `enroll`, `configure`,
-`status` and `run`, and nowhere else. It is proposed upstream with the
-other five branches. The demo needs it, and there is no keyless mode.
+engine. The owner's fork gains a sixth branch, `--engine-key-fd N` on
+`enroll`, `configure` and `run` (macOS and Linux, like `--token-fd`). It
+sends the key as `Authorization: Bearer` on every engine request, from both
+detection's client and the relay's, and nowhere else. `status`, which takes
+no `--engine` and probes the address saved at the last `configure`, never
+gets the key, because that port may now belong to another program. Pumas
+does not run `status`. The branch is proposed upstream with the other five.
+The demo needs it, and there is no keyless mode.
 
 ### 5. Process ownership and status
 
@@ -335,7 +377,8 @@ other five branches. The demo needs it, and there is no keyless mode.
   `{config_path}`. Parent-death machinery, PID and identity records, and the
   stale-instance scan apply as for workers.
 - **Start.** The connector starts when sharing is on, the notice is
-  accepted, the box is enrolled, and a shared model is being served. Pumas
+  accepted, the box is enrolled, a shared model is being served, and at
+  least one endpoint is allowed. Pumas
   opens the listener, then runs `run` with the current
   `--engine {engine_url}`, the token and key pipes, `--events json`, the
   policy flags and `--slots`.
@@ -343,9 +386,12 @@ other five branches. The demo needs it, and there is no keyless mode.
   When the set of shared models being served changes, Pumas runs
   `configure --model all --json` against the listener, then restarts `run`
   at the next moment with no shared call in flight.
-- **Restart.** A process that exits with a `terminal` code (usage,
-  configuration, a refused or disabled box, a lock held by another run) is
-  not restarted, and the status shows the code and the message. Any other
+- **Restart.** A process that ends with a `terminal` code (usage,
+  configuration, an engine address refused, a refused or disabled box, a
+  lock held by another run, a stop by a signal) is not restarted, and the
+  status shows the code and the message. Neither is one whose last event
+  is `stopped` with reason `already_serving`, even though it exits 0:
+  another run already serves the box. Any other
   exit is restarted with exponential backoff and jitter, and the backoff
   resets after a run reaches `connected`. Reconnecting to the network after
   a dropped WSS connection is the connector's own job (`disconnected`
@@ -353,16 +399,22 @@ other five branches. The demo needs it, and there is no keyless mode.
 - **Reconcile after a Pumas restart.** The old process died with Pumas. If
   a crash left one running, the stale-instance scan stops it from its
   identity record. `ct-agent`'s own lock refuses a second `run` on one
-  configuration (exit 6), so two can never serve one box. The new instance
+  configuration (a `stopped` line with reason `already_serving`, or exit 6
+  when the configuration now names another box), so two can never serve one
+  box. The new instance
   gets a new listener port and key, and `--engine` passes them for that
   run.
 - **Stop and drain.** Pumas drives the drain, because it sees every shared
-  call in flight at its listener. It closes listener admission, waits for
-  the calls in flight to end under their own generation-lifetime bounds,
-  then sends the declared drain signal (SIGTERM) with `--drain-timeout`
-  covering the longest remaining call. An incomplete drain is reported as
-  incomplete, never as a clean stop. Quitting Pumas drains the same way,
-  and the user may stop at once instead.
+  call in flight at its listener. It closes listener admission, then waits
+  for those calls to end. The generation lifetime sets no deadline, so the
+  wait has none either, and the status lists what it waits on. Then it
+  sends the drain signal (SIGTERM). Calls that reach `ct-agent` after
+  admission closed are refused by Pumas at once, so `ct-agent`'s own drain
+  has nothing of Pumas's left to wait for, and `--drain-timeout` keeps its
+  default. The owner may stop at once instead, which cancels shared calls
+  through the disconnect path and sends the abort signal. An incomplete
+  drain is reported as incomplete, never as a clean stop. Quitting Pumas
+  drains the same way.
 - **Events.** Pumas decodes the event stream line by line at the process
   boundary:
   - The line length is bounded.
@@ -375,8 +427,11 @@ other five branches. The demo needs it, and there is no keyless mode.
 
   Mapped onto Pumas's closed set, the events give the connection state
   (`starting`, `online` after `connected`, `reconnecting` with its retry
-  time, `stopping`, `stopped`), the last error, and the calls the connector
-  refused itself.
+  time, `stopping`, `stopped` with its reason such as `drained` or
+  `already_serving`), the engine and capabilities the connector detected,
+  the last error, and the calls the connector refused itself. The map
+  translates `call.endpoint`, which is a path such as
+  `/v1/chat/completions`, to the endpoint names of section 1.
 - **Status.** `get_connector_status` reports each instance:
   - its state: `off`, `starting`, `awaiting_confirmation`, `online`,
     `paused` with its reason, `reconnecting`, `stopped` or `failed` with
@@ -423,7 +478,8 @@ idle state, capacity or eligibility.
 ### 7. Trust, licence and telemetry
 
 - **Review.** Connector manifests are reviewed in this repository and
-  compiled in, under ADR 0014 section 9's rules and `CODEOWNERS`.
+  compiled in, under ADR 0014 section 9's review rule for plugin manifests
+  and downloads.
 - **Licence.** `ct-agent` is AGPL-3.0. Pumas runs it as a separate process
   and talks to it only through argv, pipes, its event stream and HTTP. It
   never links, embeds or bundles it. The user's machine downloads or builds
@@ -446,20 +502,27 @@ idle state, capacity or eligibility.
     integration branch of the six feature branches that the fork pushes for
     this source (`pumas/integration`). The 2026-12-15 test branch was local
     and is never proposed.
-  - The required Go is read from the fetched `go.mod` (`toolchain`), not
-    written in the manifest. Go is a host build tool that Pumas detects and
-    explains, never installs.
+  - Go is declared in `release.buildTools`. Its floor is the fetched
+    `go.mod`'s `go` line, read at build time and not written in the
+    manifest. The `toolchain` line is only upstream's preference, and
+    reading it as required would act as a pin. Go is a host build tool that
+    Pumas detects and explains, never installs.
   - The build runs with `GOTOOLCHAIN=local` (no toolchain download),
-    `GOFLAGS=-mod=readonly` and `CGO_ENABLED=0`. Module downloads come only
-    from the declared module proxy and are checked against the commit's
-    `go.sum` and the checksum database.
+    `GOFLAGS=-mod=readonly` and `CGO_ENABLED=0`. `GOPROXY` is exactly the
+    declared module proxy, with no `direct` fallback. `GONOPROXY`,
+    `GOPRIVATE`, `GONOSUMDB` and `GOINSECURE` are cleared. `GOSUMDB=off`,
+    so every module is checked against the commit's `go.sum` alone (the
+    publisher's digests) and no undeclared origin is reached. `GOMODCACHE`,
+    `GOCACHE`, `GOPATH` and the Go configuration directory are the build's
+    own scratch directories, so nothing from the user's Go setup applies.
   - The receipt records the source as development, with the repository,
     commit, Go version and output digest. It is a recorded source, not a
     pin: a new head is a new install.
 - **Telemetry.** `ct-agent` contains none. Talking to the network's gateway
   is its function, and the notice discloses it. Third-party telemetry stays
   disabled under ADR 0014's rule. Go's own telemetry uploads nothing unless
-  someone enables it, and the build never does.
+  someone enables it. The build's scratch configuration directory means a
+  user's `go telemetry on` does not apply to it.
 - **No isolation promise.** As in ADR 0014, the connector runs as the user
   with the child-environment allowlist, and it is trusted at the level of
   its review. What protects the owner is Pumas-side: the listener exposes
@@ -471,9 +534,9 @@ idle state, capacity or eligibility.
 | Phase | Work | Exit criteria |
 | --- | --- | --- |
 | C0 | This ADR accepted; ADR 0014 phase 1 merged; #316 merged | Status Accepted |
-| C1. Connector kind | `kind` and the `connector` section in the registry; the connector supervisor; secret pipes; the event decoder; the connector listener with its key, route list, origin tag and admission class; the new secret kind; the JSON-RPC methods | A test connector program, written for the tests, enrols, runs, reports events and stops under the supervisor, with focused tests for each refusal. The listener answers 401 without the key and 404 on every route outside the shared surface, `/v1` fixtures are unchanged, a shared call is counted and lower in admission than an owner call, and a test build's in-memory store holds the token |
-| C2. Community Tokens demo | The manifest with the development source; the fork's `--engine-key-fd` branch; enrolment, sharing switch, model picks and status in the GUI; the owner-active pause; drain on stop; usage totals | In the Pumas GUI, on Xvfb with scratch home and keychain, against a local `ct-gateway` with an invite: the confirmation code is shown, confirming through the gateway's enrolment API completes enrolment, and the token is found only in the store. A consumer chat call through the gateway is answered by a model Pumas serves, and status shows it with its tokens. An owner request pauses sharing with its reason. A Pumas restart comes back online on a new port. Stopping drains a call in flight. Nothing leaves loopback |
-| C3. Device idle and capacity | ADR 0015 phase 0's report with its process-list fact; the device-busy pause; concurrency from `request_capacity` | Fixtures: a foreign compute process on a shared model's device pauses with `device_busy`, a graphics-only client does not, an unobservable device pauses with its reason, and admitted shared calls never exceed free slots |
+| C1. Connector kind | `kind` and the `connector` section in the registry; the connector supervisor; secret pipes; the event decoder; the connector listener with its key, route list, origin tag and admission class; the new secret kind; the JSON-RPC methods | A test connector program, written for the tests, enrols, runs, reports events and stops under the supervisor, with focused tests for each refusal. The listener answers 401 without the key and 404 on every route outside the shared surface, serves `/openapi.json` and `OPTIONS` for the allowed routes only, refuses a malformed body with 400 without counting it, and lists only the allowed `/v1/models` fields. `/v1` fixtures are unchanged, a shared call is counted and lower in admission than an owner call, an empty endpoint set is refused with its reason, `already_serving` is not restarted, and a test build's in-memory store holds the token |
+| C2. Community Tokens demo | The manifest with the development source; the fork's `--engine-key-fd` branch; enrolment, sharing switch, model picks and status in the GUI; the owner-active pause; drain on stop; usage totals | In the Pumas GUI, on Xvfb with scratch home and keychain, against a local `ct-gateway` with an invite: the confirmation code is shown, confirming through the gateway's enrolment API completes enrolment, and the token is found only in the store. A consumer chat call through the gateway is answered by a model Pumas serves, and status shows it with its tokens. An owner request pauses sharing: the shared caller gets `box_busy`, and the GUI shows `owner_active`. A Pumas restart comes back online on a new port. Stopping drains a call in flight. Nothing leaves loopback |
+| C3. Device idle and capacity | ADR 0015 phase 0's report with its process-list fact; the device-busy pause, read at admission and on pressure events; concurrency from `request_capacity` | Fixtures: a foreign compute process on a shared model's device pauses with `device_busy`, a graphics-only client does not, free memory below one more request pauses where the estimate exists, an unobservable device pauses with its reason, and admitted shared calls never exceed free slots |
 | C4. Upstream release | Upstream publishes checksummed releases with the needed flags; the manifest's `github_release` source gets its floor | The managed download installs, verifies and passes C2's run. The development source is removed in a manifest update |
 
 C2 is the demo. Agent runs stay headless and isolated. A run on the owner's
@@ -561,8 +624,9 @@ real desktop and keychain is the owner's.
 
 ## Open questions for the owner
 
-1. **Owner quiet.** Is "quiet" derived from the owner's own request gaps
-   acceptable, or should the owner also set sharing hours?
+1. **Owner activity.** Every generation on `/v1` counts as the owner's,
+   and sharing resumes the moment none is in flight, with no quiet period.
+   Is that acceptable, or should the owner also set sharing hours?
 2. **Graphics-only GPU use.** Should a game or video playback pause sharing?
    The report can see it only through utilization, which needs a threshold.
 3. **Upstream asks.** Propose `--engine-key-fd`, a `paused` relay frame, and
@@ -590,8 +654,9 @@ and records the result as evidence. `--engine-key-fd` is the sixth branch.
       {"id": "fork-dev", "kind": "git_source", "installer": "source_build",
        "repo": "MrScripty/communitytokens.org", "ref": "pumas/integration",
        "build": {"tool": "go", "package": "./cmd/ct-agent",
-                 "moduleProxy": "https://proxy.golang.org"}}
+                 "moduleProxy": "https://proxy.golang.org", "sumdb": "off"}}
     ],
+    "buildTools": [{"tool": "go", "minVersion": {"from": "go.mod", "directive": "go"}}],
     "acquisitionConsumer": "connector.community-tokens",
     "entry": {"linux": "ct-agent", "macos": "ct-agent"}
   },
@@ -617,7 +682,7 @@ and records the result as evidence. `--engine-key-fd` is the sixth branch.
     "secrets": [
       {"id": "box_token", "persistence": "keychain",
        "obtain": {"command": "enroll", "type": "enrolled", "field": "/box_token"},
-       "deliver": {"fd": ["--token-fd", "{fd}"], "stdin": ["--token-stdin"]}},
+       "deliver": {"fd": ["--token-fd", "{fd}"]}},
       {"id": "engine_key", "persistence": "per_launch",
        "deliver": {"fd": ["--engine-key-fd", "{fd}"]}}
     ],
@@ -635,9 +700,7 @@ and records the result as evidence. `--engine-key-fd` is the sixth branch.
       "run": {"args": ["run", "--engine", "{engine_url}",
                        "--allow-endpoints", "{allowed_endpoints}",
                        "--config", "{config_path}"],
-              "secrets": ["box_token", "engine_key"]},
-      "status": {"args": ["status", "--json", "--config", "{config_path}"],
-                 "secrets": ["engine_key"]}
+              "secrets": ["box_token", "engine_key"]}
     },
     "controls": {
       "concurrency": {"args": ["--slots", "{concurrency}"], "max": 2},
@@ -647,19 +710,29 @@ and records the result as evidence. `--engine-key-fd` is the sixth branch.
     "events": {"args": ["--events", "json"], "stream": "stdout", "format": "jsonl",
                "version": {"field": "/v", "supported": [1]}, "type": "/type",
                "map": {"starting": "starting", "connected": "online",
+                       "engine_detected": {"to": "engine_detected", "engine": "/engine",
+                                           "capabilities": "/capabilities"},
                        "disconnected": {"to": "reconnecting", "retryInMs": "/retry_in_ms"},
                        "engine_lost": "engine_lost",
-                       "call": {"to": "call", "outcome": "/outcome", "endpoint": "/endpoint"},
-                       "shutting_down": "stopping", "stopped": "stopped",
+                       "call": {"to": "call", "outcome": "/outcome",
+                                "endpoint": {"field": "/endpoint", "paths": {
+                                  "/v1/chat/completions": "chat",
+                                  "/v1/images/generations": "images",
+                                  "/v1/audio/speech": "speech",
+                                  "/v1/audio/transcriptions": "transcriptions",
+                                  "/v1/videos": "videos"}}},
+                       "shutting_down": "stopping",
+                       "stopped": {"to": "stopped", "reason": "/reason",
+                                   "terminalReasons": ["already_serving"]},
                        "error": {"to": "error", "code": "/error", "message": "/message"}}},
     "results": {"type": "/type", "confirm": {"type": "confirm", "code": "/confirm_code",
                                              "expiresAt": "/expires_at"},
-                "terminal": ["usage", "not_enrolled", "config_invalid", "token_refused",
-                             "box_disabled", "confirm_timeout", "locked"],
+                "terminal": ["usage", "not_enrolled", "config_invalid", "engine_address",
+                             "token_refused", "box_disabled", "confirm_timeout", "locked",
+                             "stopped"],
                 "retry": ["engine_unavailable", "model_unavailable", "gateway_unreachable",
                           "gateway_refused", "internal"]},
-    "stop": {"drain": {"signal": "SIGTERM", "drainTimeoutArg": ["--drain-timeout", "{drain_timeout}"]},
-             "abort": {"signal": "SIGINT"}}
+    "stop": {"drain": {"signal": "SIGTERM"}, "abort": {"signal": "SIGINT"}}
   }
 }
 ```

@@ -516,11 +516,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   runtime is not ready; before, a Torch model whose runtime was not ready was
   dropped without a reason). The list still answers 503 with `Retry-After`
   when nothing can be routed while a router reconnects. A request for such a
-  model is refused with the same reason, and with `Retry-After` only when
-  retrying can help: an uncertain router state needs a restart, so it no
-  longer asks the client to retry. A Torch model still loading is refused
-  with "still loading; retry when it is ready" instead of "serve the model
-  again".
+  model is refused with the same reason. For a llama.cpp router the refusal
+  carries `Retry-After` only while its observation reconnects: an uncertain
+  router state needs a restart, so it no longer asks the client to retry. A
+  Torch model still loading is refused with "still loading; retry when it is
+  ready" instead of "serve the model again", without `Retry-After`, since
+  Pumas has no estimate of how long a load takes.
 - A llama.cpp router that answers a catalog reload late, because it is busy,
   no longer makes its model state "uncertain" until a restart. When Pumas adds
   a library model to the router's catalog and the reload goes unanswered, the

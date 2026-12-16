@@ -75,6 +75,20 @@ pub(crate) enum TorchLiveCheckError {
     Unanswered,
 }
 
+impl TorchLiveCheckError {
+    /// The reason every request path refuses with when retrying can help (the
+    /// runtime is busy, or still loading the model), or `None` when the path
+    /// words the failure itself. One place, so no request path can tell a
+    /// loading model to be served again.
+    pub(crate) fn retry_reason(&self) -> Option<&'static str> {
+        match self {
+            Self::Unanswered => Some(TORCH_UNANSWERED),
+            Self::ModelLoading => Some(TORCH_MODEL_LOADING),
+            Self::ProcessIdentity | Self::Handshake(_) | Self::Slots | Self::ModelNotReady => None,
+        }
+    }
+}
+
 fn torch_process_is_current(
     observation: Option<&OwnedRuntimeProfileObservation>,
     endpoint: &RuntimeEndpointUrl,
@@ -362,6 +376,11 @@ async fn observe_torch_work_or_reason(
     Err(reason.1)
 }
 
+/// Why a request is refused when the Torch runtime did not answer its status
+/// check in time.
+pub(super) const TORCH_UNANSWERED: &str =
+    "the Torch runtime did not answer its status check in time; it may be busy, so retry shortly";
+
 /// Why a request for a Torch model whose slot is still loading is refused.
 pub(super) const TORCH_MODEL_LOADING: &str =
     "the Torch runtime is still loading this model; retry when it is ready";
@@ -382,10 +401,7 @@ fn torch_unready_reason(error: &TorchLiveCheckError) -> (u8, &'static str) {
             "the Torch runtime has no ready slot for this model; serve the model again",
         ),
         TorchLiveCheckError::ModelLoading => (3, TORCH_MODEL_LOADING),
-        TorchLiveCheckError::Unanswered => (
-            4,
-            "the Torch runtime did not answer its status check in time; it may be busy, so retry shortly",
-        ),
+        TorchLiveCheckError::Unanswered => (4, TORCH_UNANSWERED),
         // Unreachable, or it refused its status check with an error status.
         TorchLiveCheckError::Handshake(TorchHandshakeFailure::Unavailable(_)) => (
             4,

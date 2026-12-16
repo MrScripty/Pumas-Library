@@ -1216,6 +1216,38 @@ async fn models_list_says_a_torch_model_is_still_loading() {
 }
 
 #[test]
+fn every_torch_request_path_shares_the_retry_reasons() {
+    use pumas_app_manager::TorchHandshakeFailure;
+    // Text, video and speech refuse with `retry_reason()` before their own
+    // wording, so a loading model is never told to be served again.
+    assert_eq!(
+        TorchLiveCheckError::ModelLoading.retry_reason(),
+        Some(TORCH_MODEL_LOADING)
+    );
+    assert_eq!(
+        TorchLiveCheckError::Unanswered.retry_reason(),
+        Some(TORCH_UNANSWERED)
+    );
+    for error in [
+        TorchLiveCheckError::ProcessIdentity,
+        TorchLiveCheckError::Slots,
+        TorchLiveCheckError::ModelNotReady,
+        TorchLiveCheckError::Handshake(TorchHandshakeFailure::Unavailable("down".into())),
+    ] {
+        assert_eq!(error.retry_reason(), None, "{error:?}");
+    }
+    // The model list gives the same reasons.
+    assert_eq!(
+        torch_unready_reason(&TorchLiveCheckError::ModelLoading).1,
+        TORCH_MODEL_LOADING
+    );
+    assert_eq!(
+        torch_unready_reason(&TorchLiveCheckError::Unanswered).1,
+        TORCH_UNANSWERED
+    );
+}
+
+#[test]
 fn torch_unready_reasons_prefer_the_most_specific_failure() {
     use pumas_app_manager::{TorchCompatibilityError, TorchHandshakeFailure};
     let missing = torch_unready_reason(&TorchLiveCheckError::Handshake(

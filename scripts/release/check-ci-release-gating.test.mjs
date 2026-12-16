@@ -36,6 +36,10 @@ test('Build runs for pull requests against every review base', () => {
   assert.match(workflow, /^  pull_request: \{\}$/m);
 });
 
+// Docs-only pull requests skip the heavy jobs (docs/DEVELOPMENT.md#docs-only-pull-requests).
+const docsGate = "needs.changes.outputs.code == 'true'";
+const docsGateLine = new RegExp(`^    if: ${docsGate.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm');
+
 function job(name) {
   const markers = [...workflow.matchAll(/^  ([a-z][a-z0-9-]+):\n/gm)];
   const index = markers.findIndex(marker => marker[1] === name);
@@ -122,19 +126,58 @@ test('no package bundles a runtime; Pumas installs ONNX Runtime at runtime', () 
 });
 
 test('shared quality jobs remain available to pull requests and ordinary pushes', () => {
-  for (const name of ['lint-workflows', 'release-attribution', 'rust-quality', 'headless', 'build-frontend', 'torch-quality']) {
-    assert.doesNotMatch(job(name), /^    if:/m, `${name} must not be job-gated to version tags`);
+  assert.doesNotMatch(job('lint-workflows'), /^    if:/m, 'lint-workflows runs for every trigger');
+  for (const name of ['release-attribution', 'dependency-audit', 'rust-quality', 'headless', 'build-frontend', 'torch-quality', 'llama-cpp-native-e2e']) {
+    // The only job condition is the docs-only skip, never a version-tag gate.
+    assert.match(job(name), docsGateLine, name);
+    assert.match(job(name), /^    needs: \[changes, lint-workflows\]$/m, name);
+  }
+});
+
+test('the changes job classifies pull requests from the merge base and fails closed', () => {
+  const changes = job('changes');
+  assert.doesNotMatch(changes, /^    (?:if|needs):/m, 'changes runs first, for every trigger');
+  assert.ok(changes.includes('      code: ${{ steps.classify.outputs.code }}\n'));
+  // History for the merge base on pull requests; commits and trees only.
+  assert.ok(changes.includes("fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}\n"));
+  assert.match(changes, /^          filter: blob:none$/m);
+  // Event data reaches the script through the environment, never the shell text.
+  assert.ok(changes.includes('BASE_SHA: ${{ github.event.pull_request.base.sha }}\n'));
+  assert.ok(changes.includes('HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n'));
+  assert.ok(changes.includes('run: python3 scripts/ci/classify_changes.py --event "$EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA"\n'));
+  assert.doesNotMatch(changes, /continue-on-error/);
+  assert.ok(job('lint-workflows').includes('- run: python scripts/ci/test_classify_changes.py\n'));
+});
+
+test('every job a docs-only pull request could run is a docs check or gated on changes', () => {
+  // Docs checks compile nothing and cover what a docs-only change can break.
+  const docsChecks = new Set(['changes', 'lint-workflows']);
+  const neverOnPullRequests = new Set([
+    versionTagGuard,
+    "(github.event_name == 'workflow_dispatch' && !inputs.build_candidates) || (github.ref_type == 'tag' && startsWith(github.ref_name, 'v'))",
+  ]);
+  // Job keys only; the `on:` block also has two-space keys such as `push:`.
+  const jobsBlock = workflow.slice(workflow.indexOf('\njobs:\n'));
+  const jobs = [...jobsBlock.matchAll(/^  ([a-z][a-z0-9-]+):\n/gm)].map(match => match[1]);
+  assert.ok(jobs.includes('changes') && jobs.includes('release-candidate'));
+  for (const name of jobs) {
+    if (docsChecks.has(name)) continue;
+    const body = job(name);
+    const guard = body.match(/^    if: (.*)$/m)?.[1] ?? '';
+    if (neverOnPullRequests.has(guard)) continue;
+    assert.ok(guard === docsGate || guard.startsWith(`${docsGate} && (`), `${name} runs on docs-only pull requests`);
+    assert.match(body, /^    needs: \[changes, [^\]]*\]$/m, `${name} must need changes`);
   }
 });
 
 // Review jobs run for pull requests, the merged commit on main and ordinary
 // manual dispatches, never for candidate runs.
-const reviewGuard = "    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && !inputs.build_candidates)\n";
+const reviewGuard = "    if: needs.changes.outputs.code == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && !inputs.build_candidates))\n";
 
 test('review inference candidate is bounded, source-pinned and never publishes a release', () => {
   const review = job('review-inference-linux');
   assert.ok(review.includes(reviewGuard));
-  assert.match(review, /^    needs: \[lint-workflows, release-attribution\]$/m);
+  assert.match(review, /^    needs: \[changes, lint-workflows, release-attribution\]$/m);
   assert.match(review, /^    runs-on: ubuntu-24\.04$/m);
   assert.match(review, /^    timeout-minutes: 60$/m);
   assert.match(review, /ref: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
@@ -218,7 +261,7 @@ test('native workspace custody and cleanup run on every native QA platform', () 
 test('headless owner identity checks include native Windows on ordinary PRs', () => {
   const native = job('torch-quality');
   assert.match(native, /os: \[ubuntu-24\.04, windows-2025, macos-15\]/);
-  assert.doesNotMatch(native, /^    if:/m);
+  assert.match(native, docsGateLine, 'only the docs-only skip gates native QA');
   // Only the shard that runs the Python suites selects it; no platform or release skip.
   assert.ok(native.includes(
     '      - name: Test native headless owner root identity\n'
@@ -274,8 +317,8 @@ test('release build commands never enable test-support, isolated-secrets or all-
 
 test('release attribution is generated once per run, gates every trigger and feeds every artifact', () => {
   const attribution = job('release-attribution');
-  assert.match(attribution, /^    needs: lint-workflows$/m);
-  assert.doesNotMatch(attribution, /^    if:/m, 'the license gate runs for every trigger');
+  assert.match(attribution, /^    needs: \[changes, lint-workflows\]$/m);
+  assert.match(attribution, docsGateLine, 'the license gate skips only docs-only pull requests');
   // Same source as its pull request consumer, review-inference-linux.
   assert.match(attribution, /ref: \$\{\{ github\.event\.pull_request\.head\.sha \|\| github\.sha \}\}/);
   assert.match(attribution, /^      - run: pnpm install --frozen-lockfile$/m);
@@ -310,8 +353,8 @@ test('release attribution is generated once per run, gates every trigger and fee
 
 test('dependency audit is advisory on reviews, blocking on candidates and feeds the release candidate', () => {
   const audit = job('dependency-audit');
-  assert.match(audit, /^    needs: lint-workflows$/m);
-  assert.doesNotMatch(audit, /^    if:/m, 'the scan runs for every trigger');
+  assert.match(audit, /^    needs: \[changes, lint-workflows\]$/m);
+  assert.match(audit, docsGateLine, 'the scan skips only docs-only pull requests');
   // D6: a failing scan never fails a review run, and always fails a candidate run.
   // The scan step, not the job, is advisory, so a review run's check stays green
   // and carries a warning instead of showing as failed.

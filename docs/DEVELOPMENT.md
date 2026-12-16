@@ -212,7 +212,8 @@ operator authority and the hooks do not establish repository acceptance.
 
 The `Build` workflow runs on pull requests targeting every branch, pushes to
 `main`, `v*` tag pushes, and manual dispatches. Source quality and contract jobs
-run for every trigger. A *candidate run* is a `v*` tag push or a manual dispatch
+run for every trigger, except that a docs-only pull request runs only the
+cheap checks ([below](#docs-only-pull-requests)). A *candidate run* is a `v*` tag push or a manual dispatch
 with `build_candidates=true` (which also requires `expected_source`): only
 candidate runs build optimized releases, packages, package smoke checks and the
 release candidate. Pull requests, pushes to `main` and ordinary manual
@@ -233,6 +234,7 @@ intended to decide a property.
 | `check-merge-conflict` at installed `pre-commit` | Selected text has no unresolved merge-marker pattern; the pinned scanner is the oracle. | Git already rejects unresolved index entries; this catches accidentally staged marker text. | Local/bypassable; supported local pre-commit environment. |
 | `check-json` at installed `pre-commit` | Selected strict-JSON files outside the declared frontend/`.vscode` exclusions parse; the pinned parser is the oracle. | Package/tool consumers also parse files they read; this supplies earlier staged-file diagnosis for the remaining scope. | Local/bypassable; supported local pre-commit environment. |
 | `detect-private-key` at installed `pre-commit` | Selected staged text has no key signature recognized by the pinned detector. | Low-cost defense for known signatures; it does not prove secret absence or safe diagnostics. | Local/bypassable; supported local pre-commit environment. |
+| Changed-path classification in `changes` (`scripts/ci/classify_changes.py`) | A pull request whose every changed path since the merge base is documentation gets `code=false`; any other pull request and every other trigger get `code=true`. `scripts/ci/test_classify_changes.py` in `lint-workflows` tests the rule against real scratch repositories. | Skips heavy jobs only; it proves nothing about the docs themselves. | Workflow-blocking on Linux CI for every trigger: a classifier failure fails the run instead of choosing a scope. |
 | Actionlint in `lint-workflows` | GitHub workflow structure and expressions satisfy Actionlint's model; Actionlint is the independent parser/static oracle. | Deeper than generic YAML parsing for `.github/workflows`; does not execute jobs. | Workflow-blocking on Linux CI for every trigger. |
 | `check:dependency-ownership` in `lint-workflows` | Root owns no runtime/dev packages and each workspace declares the tool set the repository policy assigns it; manifests are inputs and the repository checker owns the mapping. | Package installation proves resolution, not declaration ownership. | Workflow-blocking, deterministic Node check on Linux CI; local on demand. |
 | `check:release-versions` in `lint-workflows` and release preparation | Root, frontend, Electron, and Rust workspace release versions are identical and version tags match them; their manifest values are the authoritative inputs. | Packaging may expose a mismatch later; this provides direct causal diagnosis before builds. | Workflow-blocking, deterministic Node check on Linux CI; locally required before release. |
@@ -267,6 +269,38 @@ names the built commit. It then attaches the files to the tag's **draft**
 GitHub release, creating the draft if needed. It never publishes, and it
 refuses to touch a release that is already published. See
 [Releasing](../RELEASING.md) for the remaining publication obligations.
+
+### Docs-only pull requests
+
+The first job, `changes` ("Classify changed paths"), runs
+`scripts/ci/classify_changes.py` on the paths a pull request changes since the
+merge base of its base and head. The pull request is **docs-only** when every
+one of those paths is under `docs/` or is a `*.md` file, with these exceptions,
+which always count as code:
+
+- anything under `.github/` or `scripts/`, Markdown included, because those
+  directories drive CI and releases;
+- Markdown inside a `test`, `tests`, `__tests__`, `fixtures`, `__fixtures__` or
+  `testdata` directory, because tests may read it (Pumas reads `README.md` as a
+  model card);
+- every other path: code, configuration, lockfiles and manifests;
+- an empty diff, which cannot prove anything.
+
+A rename counts both its old and its new path, so moving code into `docs/` is
+not docs-only.
+
+A docs-only pull request runs only `changes` and `lint-workflows` ("Workflow and
+release contracts"). The repository has no link or prose checker; the
+`lint-workflows` release tests include the check that generated notices are
+never committed under `docs/`. Every other job reports *skipped*. GitHub
+counts a skipped job as passing, so the Build run still concludes `success`.
+Pushes to `main`, `v*` tags, manual dispatches (including `build_candidates`)
+and every other pull request get `code=true` and run the same jobs as before.
+`draft-release.yml` reacts only to a successful `push` run on a `v*` tag, so a
+docs-only pull request cannot start release work. If the classifier cannot
+answer, for example because git fails, `changes` fails and so does the run; it
+does not fall back to either answer. The job summary states which scope was
+chosen and why.
 
 ### Pending Higher-Fidelity Claims
 

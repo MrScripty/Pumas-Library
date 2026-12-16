@@ -326,6 +326,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A pull request that changes only documentation (paths under `docs/` or
+  `*.md` files, outside `.github/`, `scripts/` and test directories) now runs
+  only the cheap CI checks and skips the build and test matrix. Its Build run
+  still concludes `success`. Pushes, tags, manual dispatches and every other
+  pull request run the full matrix as before
+  ([Docs-only pull requests](docs/DEVELOPMENT.md#docs-only-pull-requests)).
 - Basalt's install steps that run a child process (its server Python setup)
   no longer have fixed 60 s / 600 s deadlines: their length depends on the
   host and the network, and cancel and shutdown still stop them.

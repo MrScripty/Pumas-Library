@@ -351,6 +351,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the request carried a field the image contract does not take, or
   `endpoint_unavailable` naming the provider otherwise. That field refusal
   now also names the field.
+- Pull request CI runs only what a change can affect, so reviews no longer
+  wait hours for macOS runners. A docs-only pull request runs only the cheap
+  checks; a frontend-only one (`frontend/`, `electron/`,
+  `packages/desktop-contract/`) skips the Rust, native and llama.cpp jobs; and
+  the macOS legs of the native jobs run on a pull request only with the
+  `ci:macos` label or a macOS-sensitive path. A new push cancels the pull
+  request's stale run. Skipped jobs count as passing, so the Build run still
+  concludes `success`. Pushes to `main`, tags and manual dispatches, including
+  release candidates, run every job as before, macOS included
+  ([Pull request job selection](docs/DEVELOPMENT.md#pull-request-job-selection)).
 - Basalt's install steps that run a child process (its server Python setup)
   no longer have fixed 60 s / 600 s deadlines: their length depends on the
   host and the network, and cancel and shutdown still stop them.

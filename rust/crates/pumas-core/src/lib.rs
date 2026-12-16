@@ -49,6 +49,7 @@ pub mod metadata;
 pub mod model_library;
 pub mod models;
 pub mod network;
+pub mod ollama_distribution;
 #[cfg(feature = "onnx-runtime")]
 pub mod onnx_runtime;
 pub mod onnx_runtime_distribution;

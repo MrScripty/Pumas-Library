@@ -10,7 +10,7 @@ use pumas_library::models::{
     ServedModelLoadState, ServingEndpointStatus, ServingStatusSnapshot,
 };
 use pumas_library::{
-    OnnxEmbeddingBackendKind, OnnxLoadOptions, OnnxLoadRequest, OnnxSessionManager, PluginLoader,
+    OnnxEmbeddingBackendKind, OnnxLoadOptions, OnnxLoadRequest, OnnxSessionManager,
     ProviderBehavior,
 };
 use serde_json::{json, Value};
@@ -69,9 +69,6 @@ async fn gateway_test_state_with_clients(
     let temp_dir = TempDir::new().unwrap();
     let launcher_root = temp_dir.path().to_path_buf();
     let api = crate::handlers::test_support::build_test_api(&launcher_root).await;
-    let plugin_loader = PluginLoader::new_async(launcher_root.join("launcher-data/plugins"))
-        .await
-        .unwrap();
     let onnx_session_manager = OnnxSessionManager::new(onnx_backend, 2).unwrap();
     let state = Arc::new(AppState {
         #[cfg(feature = "s3")]
@@ -83,7 +80,7 @@ async fn gateway_test_state_with_clients(
         size_calculator: Arc::new(Mutex::new(
             SizeCalculator::new_with_cache(launcher_root.join("launcher-data/cache")).await,
         )),
-        plugin_loader: Arc::new(plugin_loader),
+        plugin_registry: Arc::new(crate::plugins::registry()),
         gateway_http_client: gateway_http_client.into(),
         gateway_base_url: pumas_library::models::RuntimeEndpointUrl::parse(
             "http://127.0.0.1:3456/v1",

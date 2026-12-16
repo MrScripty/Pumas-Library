@@ -1,30 +1,93 @@
 {
+  "manifestVersion": 1,
+  "kind": "inference_backend",
   "id": "onnx-runtime",
   "displayName": "ONNX Runtime",
   "description": "Downloaded ONNX Runtime, hosted per profile, for ONNX embeddings",
   "icon": "cpu",
-  "githubRepo": "microsoft/onnxruntime",
-  "installationType": "binary",
+  "maintainer": "pumas",
+  "license": {"spdx": "MIT", "source": "https://github.com/microsoft/onnxruntime"},
 
-  "capabilities": {
-    "hasVersionManagement": true,
-    "supportsShortcuts": false,
-    "hasDependencies": false,
-    "hasConnectionUrl": false,
-    "hasModelLibrary": true,
-    "hasStats": false
+  "release": {
+    "sources": [
+      {"id": "ort", "kind": "python_index", "installer": "python_index", "project": "onnxruntime"},
+      {"id": "ort-gpu", "kind": "python_index", "installer": "python_index", "project": "onnxruntime-gpu"},
+      {"id": "gh", "kind": "github_release", "installer": "native_archive", "repo": "microsoft/onnxruntime"}
+    ],
+    "acquisitionConsumer": "runtime.onnx-runtime"
   },
 
-  "modelCompatibility": {
-    "supportedFormats": ["onnx"]
+  "storage": {
+    "versionsDir": "onnx-runtime-versions",
+    "activeVersionMarker": ".active-version-onnx-runtime",
+    "runtimeDirSegment": "onnx-runtime",
+    "appIdAliases": ["onnxruntime", "onnx_runtime"]
   },
 
-  "panelLayout": [
-    {"type": "version_manager"},
-    {"type": "runtime_profiles", "config": {"provider": "onnx_runtime"}},
-    {"type": "model_library", "config": {"filter": "onnx"}}
+  "variants": [
+    {"id": "linux", "os": "linux", "qualification": "qualified",
+     "evidence": "legacy-platform-qualification"},
+    {"id": "windows", "os": "windows", "qualification": "qualified",
+     "evidence": "legacy-platform-qualification"},
+    {"id": "macos", "os": "macos", "arch": "aarch64", "qualification": "qualified",
+     "evidence": "legacy-platform-qualification"}
   ],
 
-  "sidebarPriority": 22,
-  "enabledByDefault": true
+  "worker": {
+    "program": "pumas",
+    "modes": [
+      {"id": "onnx_serve", "label": "Serve", "processPerModel": false, "launchOnServe": false}
+    ],
+    "basePort": 19080,
+    "messages": {
+      "uninitialized": "Version manager not initialized for ONNX Runtime",
+      "noActiveVersion": "No ONNX Runtime version is installed and active; install one from the ONNX Runtime versions"
+    },
+    "unload": "protocol_unload"
+  },
+
+  "access": {
+    "managed": true,
+    "modelCatalog": true,
+    "defaultProfileFallback": false,
+    "external": {"supported": false}
+  },
+
+  "adapter": {
+    "tier": "pumas_protocol",
+    "custom": {"id": "onnx-runtime", "parts": ["variant_selection"]},
+    "tasks": ["embedding", "reranking"],
+    "endpoints": {
+      "embedding": "/v1/embeddings",
+      "rerank": "/v1/rerank"
+    },
+    "modelIdPolicy": "library_model_id"
+  },
+
+  "models": {"formats": ["onnx"]},
+
+  "placement": {"deviceModes": ["auto", "cpu", "gpu"]},
+
+  "presentation": {"sidebarPriority": 22, "enabledByDefault": true, "engineImage": "onnx-runtime-icon.svg"},
+
+  "legacy": {
+    "githubRepo": "microsoft/onnxruntime",
+    "installationType": "binary",
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": false,
+      "hasConnectionUrl": false,
+      "hasModelLibrary": true,
+      "hasStats": false
+    },
+    "modelCompatibility": {
+      "supportedFormats": ["onnx"]
+    },
+    "panelLayout": [
+      {"type": "version_manager"},
+      {"type": "runtime_profiles", "config": {"provider": "onnx_runtime"}},
+      {"type": "model_library", "config": {"filter": "onnx"}}
+    ]
+  }
 }

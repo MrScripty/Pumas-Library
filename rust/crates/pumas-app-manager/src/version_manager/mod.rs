@@ -2048,6 +2048,10 @@ pub struct LaunchResult {
 }
 
 #[cfg(test)]
+#[path = "plugin_storage_tests.rs"]
+mod plugin_storage_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

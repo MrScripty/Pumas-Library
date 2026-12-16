@@ -1,0 +1,293 @@
+//! The registry test (ADR 0014 section 1): every shipped manifest decodes
+//! strictly, the registry holds exactly the embedded plugins in order, and
+//! what the registry projects equals what Pumas returned before manifests.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use pumas_library::config::AppId;
+use pumas_library::plugins::{PluginManifest, ProviderProjection};
+use pumas_library::{ProviderBehavior, ProviderRegistry};
+
+use super::{embedded_manifests, registry};
+
+fn plugins_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../launcher-data/plugins")
+}
+
+fn fixture(name: &str) -> serde_json::Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/adr-0014-phase-1")
+        .join(name);
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    serde_json::from_str(&text).unwrap()
+}
+
+const BASALT_EMBEDDED: bool = cfg!(all(
+    feature = "basalt",
+    target_os = "linux",
+    target_arch = "x86_64"
+));
+
+#[test]
+fn every_shipped_manifest_decodes_and_is_embedded_where_its_build_allows() {
+    let mut on_disk = BTreeSet::new();
+    for entry in std::fs::read_dir(plugins_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let json = std::fs::read_to_string(&path).unwrap();
+        if let Err(error) = PluginManifest::decode(&name, &json) {
+            panic!("{error}");
+        }
+        on_disk.insert(name);
+    }
+    let embedded: BTreeSet<_> = embedded_manifests()
+        .iter()
+        .map(|source| source.name.to_string())
+        .collect();
+    let mut expected = on_disk.clone();
+    if !BASALT_EMBEDDED {
+        expected.remove("basalt.json");
+    }
+    assert_eq!(
+        embedded, expected,
+        "every manifest in launcher-data/plugins is embedded"
+    );
+}
+
+#[test]
+fn the_registry_holds_the_embedded_plugins_in_builtin_order() {
+    let registry = registry();
+    assert!(
+        registry.unavailable().is_empty(),
+        "{:?}",
+        registry.unavailable()
+    );
+    let mut expected = vec![
+        "ollama",
+        "llama-cpp",
+        "onnx-runtime",
+        "torch",
+        "trellis-cpp",
+        "strata",
+    ];
+    if BASALT_EMBEDDED {
+        expected.push("basalt");
+    }
+    let ids: Vec<_> = registry.plugins().map(PluginManifest::id).collect();
+    assert_eq!(ids, expected);
+    assert_eq!(
+        registry.get("basalt").is_some(),
+        BASALT_EMBEDDED,
+        "basalt is registered exactly where it is distributed"
+    );
+}
+
+#[test]
+fn each_manifest_projects_the_provider_behavior_pumas_had_before_manifests() {
+    // The hand-written constructors are the pre-manifest truth; every field
+    // of every provider must match, so serving and launch are unchanged.
+    #[allow(deprecated)]
+    let constructors = [
+        ("ollama.json", ProviderBehavior::ollama()),
+        ("llama-cpp.json", ProviderBehavior::llama_cpp()),
+        ("onnx-runtime.json", ProviderBehavior::onnx_runtime()),
+        ("torch.json", ProviderBehavior::torch()),
+        ("trellis-cpp.json", ProviderBehavior::trellis_cpp()),
+        ("strata.json", ProviderBehavior::strata()),
+        ("basalt.json", ProviderBehavior::basalt()),
+    ];
+    for (name, expected) in constructors {
+        let json = std::fs::read_to_string(plugins_dir().join(name)).unwrap();
+        let manifest = PluginManifest::decode(name, &json).unwrap();
+        let projected =
+            ProviderBehavior::from_manifest(manifest.as_inference_backend().unwrap()).unwrap();
+        assert_eq!(projected, expected, "{name}");
+    }
+
+    let projection = ProviderProjection::from_registry(&registry());
+    assert!(
+        projection.unavailable.is_empty(),
+        "{:?}",
+        projection.unavailable
+    );
+    let builtin = ProviderRegistry::builtin();
+    let order = |providers: &ProviderRegistry| {
+        providers
+            .providers()
+            .into_iter()
+            .map(|behavior| behavior.provider)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&projection.providers), order(&builtin));
+}
+
+#[test]
+fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
+    // `get_runtime_providers.json` was captured from main before manifests
+    // (every runtime installed, no device narrowing) on a build with Basalt.
+    let projection = ProviderProjection::from_registry(&registry());
+    let outcome = crate::contract::RuntimeProvidersOutcome::from_registry(
+        &projection.providers,
+        |_| true,
+        None,
+    );
+    let mut expected = fixture("get_runtime_providers.json");
+    if !BASALT_EMBEDDED {
+        expected["providers"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|provider| provider["provider"] != "basalt");
+    }
+    assert_eq!(serde_json::to_value(outcome).unwrap(), expected);
+}
+
+#[test]
+fn get_plugin_returns_the_former_plugin_files_minus_intel_mac_assets() {
+    // `get_plugin_all.json` is each plugin's `get_plugin` result captured
+    // from main before manifests, with the `darwin-amd64` `platformAssets`
+    // entries removed (ADR 0014 phase 1 exit criteria).
+    let registry = registry();
+    let expected = fixture("get_plugin_all.json");
+    for expected in expected.as_array().unwrap() {
+        let id = expected["id"].as_str().unwrap();
+        let Some(config) = registry.plugin_config(id) else {
+            assert_eq!(id, "basalt", "{id} is missing");
+            assert!(registry.get("basalt").is_none());
+            continue;
+        };
+        assert_eq!(&serde_json::to_value(config).unwrap(), expected, "{id}");
+    }
+}
+
+#[test]
+fn get_plugins_lists_the_enabled_plugins_with_ties_in_registry_order() {
+    let ids: Vec<_> = registry()
+        .enabled_plugin_configs()
+        .into_iter()
+        .map(|config| (config.id, config.sidebar_priority))
+        .collect();
+    let mut expected = vec![
+        ("ollama".to_string(), 20),
+        ("llama-cpp".to_string(), 21),
+        ("onnx-runtime".to_string(), 22),
+        ("trellis-cpp".to_string(), 23),
+    ];
+    if BASALT_EMBEDDED {
+        expected.push(("basalt".to_string(), 23));
+    }
+    expected.push(("torch".to_string(), 25));
+    expected.push(("strata".to_string(), 25));
+    assert_eq!(ids, expected);
+}
+
+#[test]
+fn storage_names_are_the_ones_pumas_already_persists() {
+    for plugin in registry().plugins() {
+        let backend = plugin.as_inference_backend().unwrap();
+        let storage = backend.storage();
+        let app = AppId::from_str(plugin.id()).unwrap();
+        assert_eq!(app.as_str(), plugin.id());
+        assert_eq!(
+            storage.versions_dir,
+            app.versions_dir_name(),
+            "{}",
+            plugin.id()
+        );
+        assert_eq!(
+            backend.worker.base_port,
+            Some(match app {
+                // Base ports that `AppId::default_port` reports as 0 live in the
+                // provider constructors, checked by the projection test.
+                AppId::OnnxRuntime => 19080,
+                AppId::TrellisCpp => 20080,
+                AppId::Strata => 20280,
+                other => other.default_port(),
+            })
+        );
+        for alias in &storage.app_id_aliases {
+            assert_eq!(AppId::from_str(alias), Some(app), "{alias}");
+        }
+    }
+}
+
+/// Every manifest in `launcher-data/plugins`, built or not on this target.
+fn manifests_on_disk() -> Vec<PluginManifest> {
+    let mut manifests = Vec::new();
+    for entry in std::fs::read_dir(plugins_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let json = std::fs::read_to_string(&path).unwrap();
+        manifests.push(PluginManifest::decode(&name, &json).unwrap());
+    }
+    manifests
+}
+
+#[test]
+fn every_cited_evidence_record_is_committed_and_the_legacy_one_matches_the_variants() {
+    let mut cited = BTreeSet::new();
+    let mut legacy_qualified = BTreeSet::new();
+    for manifest in manifests_on_disk() {
+        let backend = manifest.as_inference_backend().unwrap();
+        for variant in &backend.variants {
+            let Some(evidence) = &variant.evidence else {
+                continue;
+            };
+            cited.insert(evidence.clone());
+            if evidence == "legacy-platform-qualification" {
+                legacy_qualified
+                    .insert((variant.os.as_str().to_string(), manifest.id().to_string()));
+            }
+        }
+    }
+    for evidence in &cited {
+        let path = plugins_dir()
+            .join("evidence")
+            .join(format!("{evidence}.json"));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("evidence {evidence}: {}: {error}", path.display()));
+        let record: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(record["id"], serde_json::json!(evidence));
+    }
+
+    let path = plugins_dir().join("evidence/legacy-platform-qualification.json");
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut recorded = BTreeSet::new();
+    for (os, plugins) in record["qualified"].as_object().unwrap() {
+        for plugin in plugins.as_array().unwrap() {
+            recorded.insert((os.clone(), plugin.as_str().unwrap().to_string()));
+        }
+    }
+    assert_eq!(
+        legacy_qualified, recorded,
+        "the variants citing the legacy record are the platforms it lists"
+    );
+}
+
+#[test]
+fn native_archive_sources_are_the_runtimes_pumas_installs_from_archives() {
+    use pumas_library::plugins::manifest::InstallerStrategy;
+    for manifest in manifests_on_disk() {
+        let backend = manifest.as_inference_backend().unwrap();
+        let app = AppId::from_str(manifest.id()).unwrap();
+        let declared = backend
+            .release
+            .sources
+            .iter()
+            .any(|source| source.installer == InstallerStrategy::NativeArchive);
+        // Ollama installs through its own `install_ollama_binary`, which is
+        // the native archive path in all but name: the publisher's digest
+        // checked through the shared asset resolver, then extraction. Phase 3
+        // folds it into the `native_archive` strategy (ADR 0014).
+        let installs_from_archive = app.uses_native_archive_installer() || app == AppId::Ollama;
+        assert_eq!(declared, installs_from_archive, "{}", manifest.id());
+    }
+}

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Plugin manifests (ADR 0014, phase 1). Each shipped runtime is now described
+  by one reviewed manifest in `launcher-data/plugins/`, schema version 1,
+  which `pumas-rpc` compiles in and checks at build and startup. Native
+  consumers can read the registry through `pumas_library::plugins`
+  (`PluginManifest`, `PluginRegistry`, `PluginId`, `PluginModeId`).
+  `get_plugins`, `get_plugin` and `get_runtime_providers` return what they
+  did, except as listed under Changed.
+
 - A client of the OpenAI-compatible gateway can tell what is behind Pumas.
   Every HTTP response carries `Server: Pumas/<version>`. Each `/v1/models`
   entry adds `engine` (the runtime's name, such as `llama.cpp` or `ONNX
@@ -338,6 +346,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Plugins come only from the manifests compiled into Pumas (ADR 0014). A
+  launcher root's `launcher-data/plugins/*.json` is no longer read, so editing
+  it changes nothing.
+  - `get_plugins` lists exactly the compiled-in plugins: builds without
+    Basalt no longer list it even if a `basalt.json` sits in the launcher
+    root, and `get_plugin("basalt")` reports it not found there. Plugins with
+    the same `sidebarPriority` are listed in registry order (trellis.cpp
+    before Basalt, Torch before Strata) instead of an arbitrary one.
+  - The `darwin-amd64` `platformAssets` entries of Ollama and llama.cpp are
+    gone: Pumas ships for Apple Silicon only.
+  - `check_plugin_health` and `call_plugin_endpoint` reach the runtime Pumas
+    runs for the plugin (the default profile's, else the most recently
+    started) or the saved local address of the plugin's default profile,
+    instead of `localhost:{defaultPort}`. With neither, health reports not
+    healthy and the call is refused, each with a `reason`.
+    `check_plugin_health` also returns the `profileId` it probed.
+  - When a compiled-in manifest is refused, `get_plugin`,
+    `check_plugin_health` and `call_plugin_endpoint` report the plugin as
+    unavailable with the manifest's reason, not just as not found.
 - Torch qualification is now recorded as evidence, not shown as a status
   label (ADR 0014, phase 1). The `qualification` field of
   `preview_torch_runtime`'s preview and of each `installed` runtime in

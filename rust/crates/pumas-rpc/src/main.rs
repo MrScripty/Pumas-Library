@@ -19,6 +19,8 @@ mod local_enumeration;
 #[cfg(feature = "inference-plugins")]
 mod onnx_host;
 mod owner_retention;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
+mod plugins;
 #[cfg(feature = "inference-plugins")]
 mod provider_clients;
 mod public_text;

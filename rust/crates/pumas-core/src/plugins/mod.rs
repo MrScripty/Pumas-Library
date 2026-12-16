@@ -1,17 +1,26 @@
-//! Plugin system for app management.
+//! Plugins described by data (ADR 0014).
 //!
-//! Provides a JSON-based plugin configuration system that allows
-//! defining new apps without code changes. Each plugin defines:
-//! - App metadata (name, icon, GitHub repo)
-//! - Capabilities (version management, shortcuts, etc.)
-//! - Connection settings (port, protocol)
-//! - API endpoints for stats, model loading, etc.
-//! - UI panel layout
+//! A plugin is a reviewed manifest (`manifest`), validated and held by the
+//! [`PluginRegistry`]. The composition root (`pumas-rpc`) embeds the
+//! manifests and builds the registry; this crate embeds none.
+//!
+//! `PluginConfig` and `PluginLoader` are the deprecated `get_plugins` shape
+//! and its former launcher-root reader. `PluginConfig` is now projected from
+//! a manifest ([`PluginManifest::plugin_config`]); `PluginLoader` is kept for
+//! library consumers until phase 5 and is no longer read for behavior.
 
+mod ids;
 mod loader;
+pub mod manifest;
+mod projection;
+mod registry;
 mod schema;
 
+pub use ids::{InvalidPluginId, PluginId, PluginModeId};
 pub use loader::PluginLoader;
+pub use manifest::{ManifestError, PluginKind, PluginManifest, SUPPORTED_MANIFEST_VERSIONS};
+pub use projection::ProviderProjection;
+pub use registry::{ManifestSource, PluginRegistry, UnavailablePlugin};
 pub use schema::{
     ApiEndpoint, AppCapabilities, ConnectionConfig, InstallationType, ModelCompatibility,
     PanelSection, PluginConfig, VersionFilter,

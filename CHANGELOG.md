@@ -1019,6 +1019,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the stack) and RUSTSEC-2026-0659 (a `bool` map key could produce a
   non-UTF-8 error message). Pumas parses untrusted JSON from model
   repositories and runtimes, and uses `RawValue`.
+- Compatible Rust dependency updates: `roxmltree` 0.21.3 rejects elements
+  with more than 65,535 attributes and removes quadratic parsing cases in the
+  S3 XML responses Pumas parses; `tokio` 1.54.2 handles panicking wakers
+  without corrupting the runtime; `hyper` 1.13.1 cancels a rejected HTTP/1
+  upgrade; `http` 1.6.0 rejects non-ASCII header strings. `core-foundation`
+  and `windows-core` each resolve to one version. The AWS SDK crates stay at
+  their current versions: every newer `aws-smithy-types` needs Rust 1.94.1,
+  and the repository builds with Rust 1.92.0.
 
 ## [0.8.2] - 2026-12-01
 

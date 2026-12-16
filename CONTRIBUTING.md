@@ -89,6 +89,10 @@ Run the smallest evidence set that proves the change. Common baselines are:
 exact claims, proof limits, blocking authority, environments, and schedules of
 the retained permanent gates.
 
+A pull request that changes only documentation runs only the cheap CI checks.
+[Docs-only pull requests](docs/DEVELOPMENT.md#docs-only-pull-requests) states
+which paths count as documentation.
+
 Tests must isolate filesystem, database, process, port, and environment state.
 For cross-process changes, include producer and consumer evidence. For UI
 changes, verify the interaction in a representative Electron/browser runtime;

@@ -34,6 +34,32 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
+  # Docs-only pull requests skip every heavy job (docs/DEVELOPMENT.md#docs-only-pull-requests).
+  # Pushes, tags, manual dispatches and any pull request that touches a
+  # non-doc path report code=true and run exactly what they ran before.
+  changes:
+    name: Classify changed paths
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      # The merge base needs history; blob:none fetches commits and trees only.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
+          filter: blob:none
+      - name: Classify the pull request's changed paths
+        id: classify
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci/classify_changes.py --event "$EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA"
+
+  # Runs for docs-only pull requests too: it compiles nothing, and its release
+  # tests include the check that generated notices are never committed under docs/.
   lint-workflows:
     name: Workflow and release contracts
     runs-on: ubuntu-24.04
@@ -84,6 +110,7 @@ jobs:
           python-version-file: .python-version
       - run: python scripts/release/test_s3_build_provenance.py
       - run: python scripts/rust/test_native_qualification.py
+      - run: python scripts/ci/test_classify_changes.py
 
   # Third-party notices are build output, never committed. This job generates
   # both profiles once per run from the locked Rust and JavaScript closures and
@@ -94,7 +121,8 @@ jobs:
   # builds the same source as review-inference-linux, its pull request consumer.
   release-attribution:
     name: Release attribution and license gate
-    needs: lint-workflows
+    needs: [changes, lint-workflows]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -131,7 +159,8 @@ jobs:
   # pushes; blocking on version tags and candidate dispatches.
   dependency-audit:
     name: Dependency vulnerability and license scan
-    needs: lint-workflows
+    needs: [changes, lint-workflows]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -180,7 +209,8 @@ jobs:
 
   rust-quality:
     name: Rust quality
-    needs: lint-workflows
+    needs: [changes, lint-workflows]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -199,7 +229,8 @@ jobs:
 
   headless:
     name: Headless without inference plugins
-    needs: lint-workflows
+    needs: [changes, lint-workflows]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -368,8 +399,8 @@ jobs:
   # same gates as its pull request (a merge result can differ from the PR head).
   review-inference-linux:
     name: Review Linux inference candidate
-    needs: [lint-workflows, release-attribution]
-    if: github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && !inputs.build_candidates)
+    needs: [changes, lint-workflows, release-attribution]
+    if: needs.changes.outputs.code == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && !inputs.build_candidates))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -441,7 +472,8 @@ jobs:
 
   build-frontend:
     name: Frontend and desktop contracts
-    needs: lint-workflows
+    needs: [changes, lint-workflows]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -516,7 +548,8 @@ jobs:
   # so the three shards run in parallel instead of one long serial job.
   torch-quality:
     name: Native QA (${{ matrix.os }}, ${{ matrix.shard }})
-    needs: lint-workflows
+    needs: [changes, lint-workflows]
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -544,9 +577,9 @@ jobs:
       - if: matrix.shard == 'torch'
         run: python -m pip install --require-hashes -r torch-server/requirements-dev.lock
       - if: matrix.shard == 'torch'
-        run: python -m ruff check torch-server scripts/release scripts/rust rust/crates/pumas-core/src/conversion/ranking_head_script.py rust/crates/pumas-core/src/conversion/script_tests
+        run: python -m ruff check torch-server scripts/ci scripts/release scripts/rust rust/crates/pumas-core/src/conversion/ranking_head_script.py rust/crates/pumas-core/src/conversion/script_tests
       - if: matrix.shard == 'torch'
-        run: python -m ruff format --check torch-server scripts/release scripts/rust rust/crates/pumas-core/src/conversion/ranking_head_script.py rust/crates/pumas-core/src/conversion/script_tests
+        run: python -m ruff format --check torch-server scripts/ci scripts/release scripts/rust rust/crates/pumas-core/src/conversion/ranking_head_script.py rust/crates/pumas-core/src/conversion/script_tests
       - name: Test native packaged release contracts
         if: matrix.shard == 'torch'
         working-directory: scripts/release
@@ -666,7 +699,8 @@ jobs:
   # to check that its CUDA runtime DLLs land beside the server.
   llama-cpp-native-e2e:
     name: llama.cpp native RPC E2E (${{ matrix.os }})
-    needs: lint-workflows
+    needs: [changes, lint-workflows]
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:

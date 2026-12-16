@@ -217,6 +217,34 @@ describe('VersionListItem', () => {
     expect(button.querySelector('.download-progress-ring.is-waiting')).not.toBeInTheDocument();
   });
 
+  it('shows Torch evidence only for a version with a verified record and no qualification label', () => {
+    const record = {
+      tag: 'v1.2.3', build: 'cu130', python: 'python3.12', extras: [],
+      verifiedOn: '2026-09-23', scope: 'CUDA execution; no model loaded',
+    };
+    const { props, rerender } = renderVersionListItem({ appId: 'torch' });
+    // A release with no verified record shows nothing in place of a label.
+    expect(screen.queryByText(/Unverified release/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Tested as working/)).not.toBeInTheDocument();
+
+    rerender(<VersionListItem {...props} torchVerified={[{
+      ...record, adapters: [], sourceCommit: '5d373bf8', packages: [],
+    }]} />);
+    expect(screen.getByText(/Tested as working: cu130 · python3.12 · general \(2026-09-23\)/)).toBeInTheDocument();
+
+    const installed = {
+      tag: 'v1.2.3', build: 'cu130', python: 'python3.12', adapter: 'none', extras: [],
+      qualification: 'qualified' as const, capabilities: [],
+    };
+    rerender(<VersionListItem {...props} isInstalled torchInstalledConfig={installed} />);
+    expect(screen.getByText('Installed cu130 · python3.12 · general · capabilities unchecked')).toBeInTheDocument();
+    expect(screen.queryByText(/Matches the combination/)).not.toBeInTheDocument();
+
+    rerender(<VersionListItem {...props} isInstalled torchInstalledConfig={{ ...installed, evidence: record }} />);
+    expect(screen.getByText('Matches the combination tested as working on 2026-09-23')).toBeInTheDocument();
+    expect(screen.queryByText(/qualified|unverified/i)).not.toBeInTheDocument();
+  });
+
   it('labels a measured non-download phase instead of calling it a download', () => {
     const { container } = renderVersionListItem({
       isInstalling: true,

@@ -122,7 +122,7 @@ describe('TorchRuntimeProbePanel', () => {
 
   it('distinguishes a passing core from unavailable capabilities and untested startup', async () => {
     getOptions.mockResolvedValue({ ...baseOptions, installed: [{
-      tag: 'v2.10.0', build: 'cpu', python: 'python3.12', adapter: 'none', extras: [], qualification: 'unverified',
+      tag: 'v2.10.0', build: 'cpu', python: 'python3.12', adapter: 'none', extras: [], qualification: 'qualified',
       capabilities: [
         { name: 'text', status: 'available', reason: null },
         { name: 'image', status: 'available', reason: null },
@@ -143,7 +143,7 @@ describe('TorchRuntimeProbePanel', () => {
 
     expect(await screen.findByText('Partial support; some capabilities below are unavailable.', { exact: false })).toBeInTheDocument();
     expect(screen.getByText('Pipeline symbol missing')).toBeInTheDocument();
-    expect(await screen.findByText('Installed: cpu · python3.12 · general · unverified · serves text, image')).toBeInTheDocument();
+    expect(await screen.findByText('Installed: cpu · python3.12 · general · serves text, image')).toBeInTheDocument();
     const unavailable = screen.getByRole('list', { name: 'Unavailable capabilities' });
     expect(unavailable).toHaveTextContent('audio: unavailable · No compatible binary wheel for soxr');
     expect(unavailable).toHaveTextContent('cohere asr: unknown');

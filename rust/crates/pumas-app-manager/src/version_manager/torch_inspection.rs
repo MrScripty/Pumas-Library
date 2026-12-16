@@ -59,11 +59,12 @@ pub struct TorchInstalledRuntime {
     pub extras: Option<Vec<String>>,
     /// What the install-time probe found importable, per capability.
     pub capabilities: Vec<TorchRuntimeCapability>,
-    /// True when the runtime's recorded artifacts are a version match for a
-    /// verified combination: every recorded package at its recorded version.
-    /// A runtime from the former fixed v2.9.1 preset qualifies only through
-    /// its recorded artifacts, never by its recipe ID.
-    pub qualified: bool,
+    /// The verified combination the runtime's recorded artifacts are a
+    /// version match for (every recorded package at its recorded version), or
+    /// `None` when it matches no record. A runtime from the former fixed
+    /// v2.9.1 preset matches only through its recorded artifacts, never by
+    /// its recipe ID.
+    pub evidence: Option<super::torch_verified::TorchVerifiedRuntime>,
 }
 
 /// One capability of an installed runtime, from what its install-time probe

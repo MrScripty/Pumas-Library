@@ -12,12 +12,13 @@
 //! claim; install integrity comes from the per-install hash lock.
 
 use super::TorchArtifact;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 /// One verified combination, in the install dialog's selection terms.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TorchVerifiedRuntime {
     /// Release tag, such as `v2.9.1`.
     pub tag: String,
@@ -37,7 +38,7 @@ pub struct TorchVerifiedRuntime {
     pub packages: Vec<TorchVerifiedPackage>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct TorchVerifiedPackage {
     pub name: String,
     pub version: String,
@@ -126,79 +127,77 @@ pub(crate) fn verified_torch_runtimes() -> Vec<TorchVerifiedRuntime> {
     RECORDS.clone()
 }
 
-/// pip constraints pinning the recorded package versions of the verified
-/// combination that matches this exact selection, or `None` when no record
-/// matches it.
-pub(crate) fn verified_constraints(
+/// The verified record for this exact selection, or `None` when no record
+/// matches it. Opting into its versions pins every recorded package, so a
+/// successful install is again a version match for this record.
+pub(crate) fn verified_record(
     tag: &str,
     build: &str,
     python: &str,
     extras: &[String],
-) -> Option<String> {
-    constraints_for(&RECORDS, tag, build, python, extras)
+) -> Option<TorchVerifiedRuntime> {
+    record_for(&RECORDS, tag, build, python, extras).cloned()
 }
 
-fn constraints_for(
-    records: &[TorchVerifiedRuntime],
+fn record_for<'a>(
+    records: &'a [TorchVerifiedRuntime],
     tag: &str,
     build: &str,
     python: &str,
     extras: &[String],
-) -> Option<String> {
-    let record = records.iter().find(|record| {
+) -> Option<&'a TorchVerifiedRuntime> {
+    records.iter().find(|record| {
         record.tag == tag
             && record.build == build
             && record.python == python
             && record.extras == extras
-    })?;
-    Some(
-        record
-            .packages
-            .iter()
-            .map(|package| format!("{}=={}\n", package.name, package.version))
-            .collect(),
-    )
+    })
 }
 
-/// Whether a resolved or installed runtime is a verified combination: a
-/// version match. The selection matches a record, and every recorded package
+/// pip constraints (`name==version` lines) pinning a record's package versions.
+pub(crate) fn pip_constraints(record: &TorchVerifiedRuntime) -> String {
+    record
+        .packages
+        .iter()
+        .map(|package| format!("{}=={}\n", package.name, package.version))
+        .collect()
+}
+
+/// The verified record a resolved or installed runtime is a version match
+/// for, if any. The selection matches the record, and every recorded package
 /// is among the artifacts at the recorded version; a recorded package that is
 /// absent fails the match.
-pub(crate) fn is_verified(
+pub(crate) fn matching_record(
     tag: &str,
     build: &str,
     python: &str,
     extras: &[String],
     artifacts: &[TorchArtifact],
-) -> bool {
-    matches(&RECORDS, tag, build, python, extras, artifacts)
+) -> Option<TorchVerifiedRuntime> {
+    matching(&RECORDS, tag, build, python, extras, artifacts).cloned()
 }
 
-fn matches(
-    records: &[TorchVerifiedRuntime],
+fn matching<'a>(
+    records: &'a [TorchVerifiedRuntime],
     tag: &str,
     build: &str,
     python: &str,
     extras: &[String],
     artifacts: &[TorchArtifact],
-) -> bool {
+) -> Option<&'a TorchVerifiedRuntime> {
     let version_of = |name: &str| {
         artifacts
             .iter()
             .find(|artifact| artifact.name.eq_ignore_ascii_case(name))
             .map(|artifact| artifact.version.as_str())
     };
-    version_of("torch").is_some()
-        && records.iter().any(|record| {
-            record.tag == tag
-                && record.build == build
-                && record.python == python
-                && record.extras == extras
-                && record
-                    .packages
-                    .iter()
-                    .all(|package| version_of(&package.name) == Some(package.version.as_str()))
-        })
+    version_of("torch")?;
+    record_for(records, tag, build, python, extras).filter(|record| {
+        record
+            .packages
+            .iter()
+            .all(|package| version_of(&package.name) == Some(package.version.as_str()))
+    })
 }
 
 #[cfg(test)]
@@ -243,22 +242,38 @@ mod tests {
     fn a_selection_is_verified_only_as_a_version_match_of_every_recorded_package() {
         let source = include_str!("../../../../../torch-server/runtime/verified-runtimes.json");
         let records = parse(source, "linux-x86_64").unwrap();
-        let record_for = |adapter: &str| {
+        let record_with = |adapter: &str| {
             records
                 .iter()
                 .find(|record| record.adapters.iter().any(|recorded| recorded == adapter))
                 .unwrap()
         };
-        let flux2 = installed_as_recorded(record_for("flux2"));
-        let nunchaku = installed_as_recorded(record_for("nunchaku"));
+        let flux2 = installed_as_recorded(record_with("flux2"));
+        let nunchaku = installed_as_recorded(record_with("nunchaku"));
         let general: &[String] = &[];
         let with_nunchaku = &["nunchaku".to_owned()];
         let check = |tag, build, python, extras: &[String], artifacts: &[TorchArtifact]| {
-            matches(&records, tag, build, python, extras, artifacts)
+            matching(&records, tag, build, python, extras, artifacts).is_some()
         };
         // A general install (no extras) is checked against the former Flux 2
         // record, whose image packages every install now carries.
         assert!(check("v2.9.1", "cu130", "python3.12", general, &flux2));
+        // A match names the record it matched, which becomes the evidence.
+        assert_eq!(
+            matching(&records, "v2.9.1", "cu130", "python3.12", general, &flux2),
+            Some(record_with("flux2"))
+        );
+        assert_eq!(
+            matching(
+                &records,
+                "v2.9.1",
+                "cu130",
+                "python3.12",
+                with_nunchaku,
+                &nunchaku
+            ),
+            Some(record_with("nunchaku"))
+        );
         assert!(check(
             "v2.9.1",
             "cu130",
@@ -287,8 +302,8 @@ mod tests {
         let mut missing = flux2.clone();
         missing.retain(|item| item.name != "diffusers");
         assert!(!check("v2.9.1", "cu130", "python3.12", general, &missing));
-        assert_eq!(record_for("nunchaku").extras, vec!["nunchaku".to_owned()]);
-        assert!(record_for("flux2").extras.is_empty());
+        assert_eq!(record_with("nunchaku").extras, vec!["nunchaku".to_owned()]);
+        assert!(record_with("flux2").extras.is_empty());
     }
 
     #[test]
@@ -296,16 +311,14 @@ mod tests {
         let source = include_str!("../../../../../torch-server/runtime/verified-runtimes.json");
         let records = parse(source, "linux-x86_64").unwrap();
         let nunchaku = &["nunchaku".to_owned()];
-        let constraints =
-            constraints_for(&records, "v2.9.1", "cu130", "python3.12", nunchaku).unwrap();
+        let record = record_for(&records, "v2.9.1", "cu130", "python3.12", nunchaku).unwrap();
+        assert_eq!(record.extras, nunchaku.to_vec());
+        let constraints = pip_constraints(record);
         assert!(constraints.contains("torch==2.9.1+cu130\n"));
         assert!(constraints.contains("nunchaku==1.2.0+torch2.9\n"));
-        assert!(
-            !constraints_for(&records, "v2.9.1", "cu130", "python3.12", &[])
-                .unwrap()
-                .contains("nunchaku")
-        );
-        assert!(constraints_for(&records, "v2.9.1", "auto", "python3.12", &[]).is_none());
-        assert!(constraints_for(&records, "v2.9.1", "cu130", "python3.13", &[]).is_none());
+        let general = record_for(&records, "v2.9.1", "cu130", "python3.12", &[]).unwrap();
+        assert!(!pip_constraints(general).contains("nunchaku"));
+        assert!(record_for(&records, "v2.9.1", "auto", "python3.12", &[]).is_none());
+        assert!(record_for(&records, "v2.9.1", "cu130", "python3.13", &[]).is_none());
     }
 }

@@ -1,7 +1,7 @@
 # ADR 0017: Connector plugins
 
-Status: Proposed (2026-12-16). A draft for the owner's review. Nothing in it
-is implemented. It adds a second plugin kind to the plugin system of
+Status: Proposed (2026-12-16). The owner answered its open questions on
+2026-12-16 (see "Owner decisions"). Nothing in it is implemented. It adds a second plugin kind to the plugin system of
 [ADR 0014](0014-inference-backend-plugin-system.md), which is itself
 proposed, so it lands only after ADR 0014's phase 1.
 
@@ -179,7 +179,7 @@ A connector is one manifest with `"kind": "connector"`. Identity, `license`,
 | `engineAuth` | How the connector presents the listener key to the engine: `header` and `scheme` (`Authorization`, `Bearer`) and the secret's id |
 | `events` | `args`, `stream` (`stdout`), `format` (`jsonl`), `version` (pointer and supported set), `type` pointer, and a map from the connector's event types and fields to Pumas's closed event set, including the connector's endpoint paths to the names above and its stop reasons (section 5) |
 | `results` | For one-shot commands: the pointer of the result type, and which error codes need the user (`terminal`) and which may be retried (`retry`) |
-| `controls` | Optional typed controls that emit arguments: `concurrency` (with the connector's own declared `max`), `allowTools`, `vouchedOnly` |
+| `controls` | Optional typed controls that emit arguments: `concurrency` (with the connector's own declared `max`), `allowTools`, `vouchedOnly`. A boolean control may declare a `default`; without one it is off |
 | `stop` | `drain` and `abort`, each a signal |
 
 The rules are ADR 0014's:
@@ -269,7 +269,9 @@ connector listener (section 4) enforces it whatever the connector does.
   capabilities. `videos` is not offered, because Pumas has no `/v1/videos`
   route. Video goes through model operations and is returned as a stored
   artifact (ADR 0010), and a shared call must leave nothing behind
-  (section 4).
+  (section 4). The owner decided not to share video for now, even once a
+  route exists; it is revisited when video results can be returned without
+  being written to disk.
 - **Tool calls are off by default.** Pumas refuses shared requests that
   carry tool-calling fields (`tools`, `tool_choice`, `functions`,
   `function_call`) unless the owner turns them on, and passes
@@ -317,8 +319,10 @@ connector listener (section 4) enforces it whatever the connector does.
   `ct-agent`, which refuses more). A model whose capacity is `unknown` is
   shared one call at a time, and its status says the capacity is unknown.
 - **Network options** that the connector offers, such as Community Tokens'
-  `--vouched-only`, are typed controls the owner sets. They are off unless
-  set.
+  `--vouched-only`, are typed controls the owner sets. Each takes the
+  default its manifest declares and is off when none is declared. Community
+  Tokens declares `vouchedOnly` on by default (owner decision), so a new
+  box serves only vouched accounts until the owner turns it off.
 
 ### 4. The connector listener
 
@@ -601,7 +605,7 @@ real desktop and keychain is the owner's.
   the network's gateway routes to a paused box and gets 503. Its unified route
   fails over on 5xx with a replica cooldown, a call that names the box
   directly does not, and a `paused` frame upstream
-  would be better (open question 3).
+  would be better. The owner chose to ask upstream for it (decision 3).
 - **`engine_lost` is late.** `ct-agent` notices a lost engine only on the
   next call. Pumas knows its own listener's state, so its status is not
   late.
@@ -622,19 +626,22 @@ real desktop and keychain is the owner's.
 - The owner maintains a fork of `ct-agent` until upstream ships the branches
   and checksummed releases.
 
-## Open questions for the owner
+## Owner decisions (2026-12-16)
 
-1. **Owner activity.** Every generation on `/v1` counts as the owner's,
-   and sharing resumes the moment none is in flight, with no quiet period.
-   Is that acceptable, or should the owner also set sharing hours?
-2. **Graphics-only GPU use.** Should a game or video playback pause sharing?
-   The report can see it only through utilization, which needs a threshold.
-3. **Upstream asks.** Propose `--engine-key-fd`, a `paused` relay frame, and
-   a model-list reload to Community Tokens with the five branches?
-4. **Videos.** Should shared video generation wait for a result path that
-   leaves nothing on disk, or never be shared?
-5. **Vouched-only.** Should Community Tokens' `--vouched-only` be on by
-   default?
+1. **Owner activity.** Every generation on `/v1` counts as the owner's, and
+   sharing resumes the moment none is in flight, with no quiet period. No
+   sharing hours for now. They can be added later as an additive setting.
+2. **Graphics-only GPU use.** A game or video playback does not pause
+   sharing. Detecting it would need a utilization threshold, which this ADR
+   rejects. The owner pauses sharing by hand when needed.
+3. **Upstream asks.** `--engine-key-fd`, a `paused` relay frame and a
+   model-list reload are proposed to Community Tokens in the same issue as
+   the fork's branches. The issue is opened only after the owner has seen
+   the plugin working in Pumas.
+4. **Videos.** Shared video generation is not offered for now. It is
+   revisited once a result path leaves nothing on disk.
+5. **Vouched-only.** `--vouched-only` is on by default, and the owner can
+   turn it off.
 
 ## Appendix A: Community Tokens manifest
 
@@ -705,7 +712,7 @@ and records the result as evidence. `--engine-key-fd` is the sixth branch.
     "controls": {
       "concurrency": {"args": ["--slots", "{concurrency}"], "max": 2},
       "allowTools": {"args": ["--allow-tools"]},
-      "vouchedOnly": {"args": ["--vouched-only"]}
+      "vouchedOnly": {"args": ["--vouched-only"], "default": true}
     },
     "events": {"args": ["--events", "json"], "stream": "stdout", "format": "jsonl",
                "version": {"field": "/v", "supported": [1]}, "type": "/type",
@@ -738,4 +745,5 @@ and records the result as evidence. `--engine-key-fd` is the sixth branch.
 ```
 
 `videos` is declared because `ct-agent` relays it. Section 3 keeps it from
-being offered while Pumas has no shared route for it.
+being offered, and by the owner's decision it stays unoffered even once
+Pumas has a shared route for it.

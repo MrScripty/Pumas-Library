@@ -130,12 +130,28 @@ fn each_manifest_projects_the_provider_behavior_pumas_had_before_manifests() {
 fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
     // `get_runtime_providers.json` was captured from main before manifests
     // (every runtime installed, no device narrowing) on a build with Basalt.
-    let projection = ProviderProjection::from_registry(&registry());
+    // The descriptor fields ADR 0014 adds are additive: with them removed,
+    // the output is byte-for-byte what main returned.
+    let plugins = registry();
+    let projection = ProviderProjection::from_registry(&plugins);
     let outcome = crate::contract::RuntimeProvidersOutcome::from_registry(
         &projection.providers,
+        &plugins,
         |_| true,
         None,
     );
+    let mut actual = serde_json::to_value(outcome).unwrap();
+    for provider in actual["providers"].as_array_mut().unwrap() {
+        let provider = provider.as_object_mut().unwrap();
+        for added in [
+            "display_name",
+            "description",
+            "engine_image",
+            "provider_mode_labels",
+        ] {
+            provider.remove(added);
+        }
+    }
     let mut expected = fixture("get_runtime_providers.json");
     if !BASALT_EMBEDDED {
         expected["providers"]
@@ -143,7 +159,92 @@ fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
             .unwrap()
             .retain(|provider| provider["provider"] != "basalt");
     }
-    assert_eq!(serde_json::to_value(outcome).unwrap(), expected);
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn get_runtime_providers_carries_each_plugins_labels_and_engine_image() {
+    // These replace the desktop's own provider and mode label tables and its
+    // shipped-icon map (ADR 0014 section 10), with the same values.
+    let plugins = registry();
+    let projection = ProviderProjection::from_registry(&plugins);
+    let outcome = crate::contract::RuntimeProvidersOutcome::from_registry(
+        &projection.providers,
+        &plugins,
+        |_| true,
+        None,
+    );
+    let value = serde_json::to_value(outcome).unwrap();
+    let presented: Vec<_> = value["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|provider| {
+            (
+                provider["provider"].as_str().unwrap().to_string(),
+                provider["display_name"].as_str().unwrap().to_string(),
+                provider["engine_image"].as_str().map(str::to_string),
+                provider["provider_mode_labels"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|mode| {
+                        format!(
+                            "{}={}",
+                            mode["provider_mode"].as_str().unwrap(),
+                            mode["label"].as_str().unwrap()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(","),
+            )
+        })
+        .collect();
+    let row = |provider: &str, name: &str, image: Option<&str>, modes: &str| {
+        (
+            provider.to_string(),
+            name.to_string(),
+            image.map(str::to_string),
+            modes.to_string(),
+        )
+    };
+    let mut expected = vec![
+        row(
+            "ollama",
+            "Ollama",
+            Some("ollama-icon.svg"),
+            "ollama_serve=Serve",
+        ),
+        row(
+            "llama_cpp",
+            "llama.cpp",
+            Some("llama-cpp-icon.svg"),
+            "llama_cpp_router=Router,llama_cpp_dedicated=Dedicated",
+        ),
+        row(
+            "onnx_runtime",
+            "ONNX Runtime",
+            Some("onnx-runtime-icon.svg"),
+            "onnx_serve=Serve",
+        ),
+        row(
+            "torch",
+            "Torch",
+            Some("torch-icon.svg"),
+            "torch_serve=Serve",
+        ),
+        row("trellis_cpp", "trellis.cpp", None, "trellis_serve=Serve"),
+        row("strata", "Strata", None, "strata_serve=Serve"),
+    ];
+    if BASALT_EMBEDDED {
+        expected.push(row(
+            "basalt",
+            "Basalt",
+            Some("basalt-icon.svg"),
+            "basalt_serve=Serve",
+        ));
+    }
+    assert_eq!(presented, expected);
 }
 
 #[test]

@@ -94,16 +94,33 @@ impl LocalStartAuthority {
     /// HF, legacy process management and connectivity probes remain disabled.
     /// Failed/cancelled construction retains unresolved ownership as before.
     pub async fn start(self) -> Result<LocalAccess> {
+        self.start_inner(None).await
+    }
+
+    /// [`Self::start`], serving `providers` (the projection of the composition
+    /// root's plugin registry; see `PumasApiBuilder::with_provider_registry`).
+    pub async fn start_with_providers(
+        self,
+        providers: crate::providers::ProviderRegistry,
+    ) -> Result<LocalAccess> {
+        self.start_inner(Some(providers)).await
+    }
+
+    async fn start_inner(
+        self,
+        providers: Option<crate::providers::ProviderRegistry>,
+    ) -> Result<LocalAccess> {
         let protocol_version = self.protocol_version;
         let root = self.root.clone();
-        let api = PumasApi::builder(root)
+        let mut builder = PumasApi::builder(root)
             .auto_create_dirs(true)
             .with_hf_client(false)
             .with_process_manager(false)
-            .with_connectivity_probe(false)
-            .with_local_start_authority(self)
-            .build()
-            .await?;
+            .with_connectivity_probe(false);
+        if let Some(providers) = providers {
+            builder = builder.with_provider_registry(providers);
+        }
+        let api = builder.with_local_start_authority(self).build().await?;
         let description = api.instance_description()?;
         Ok(LocalAccess::Owned {
             api,

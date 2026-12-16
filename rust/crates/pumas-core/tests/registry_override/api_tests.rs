@@ -323,10 +323,9 @@ async fn test_runtime_profile_snapshot_preserves_singleton_ollama_status() {
 }
 
 // Linux launches every binary runtime. Windows and macOS launch the runtimes
-// qualified there (llama.cpp among them) and refuse the others before anything
+// supported there (llama.cpp among them) and refuse the others before anything
 // is spawned, with a reason that names the provider and the platform (the
-// exact lists are unit-tested in `process_owner_platform_tests`). In-process
-// profiles still run.
+// exact lists are unit-tested in `process_owner_platform_tests`).
 fn expect_binary_launch_result(
     result: pumas_library::Result<pumas_library::models::LaunchResponse>,
     provider: &str,
@@ -339,7 +338,7 @@ fn expect_binary_launch_result(
         format!("{provider} profiles cannot be launched as managed processes on {platform};");
     assert!(
         matches!(&result, Err(PumasError::Other(message))
-            if message.starts_with(&refusal) && message.contains("the managed runtimes qualified there are: ")),
+            if message.starts_with(&refusal) && message.contains("the managed runtimes supported there are: ")),
         "expected the {platform} refusal for {provider} profiles, got {result:?}"
     );
     None

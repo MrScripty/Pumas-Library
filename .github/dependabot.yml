@@ -49,6 +49,10 @@ updates:
   # file's header before merging a bump.
   - package-ecosystem: pip
     directory: /torch-server
+    # Never raise the >= floors in requirements files: owner policy is no
+    # raised minimum versions. Dependabot only proposes a change when a
+    # floor no longer admits the newest release.
+    versioning-strategy: increase-if-necessary
     schedule:
       interval: weekly
     groups:

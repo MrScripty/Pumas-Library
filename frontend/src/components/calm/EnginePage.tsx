@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
   Cable,
@@ -34,6 +34,15 @@ import { DEVICE_MODE_LABELS } from './runPanelModel';
 
 const logger = getLogger('EnginePage');
 
+/** A preset being made so a model can run: the run panel waits for it. */
+export interface PresetSetup {
+  /** Distinct for each request, so asking again on this page reopens the editor. */
+  request: number;
+  modelName: string;
+  onSaved: (profileId: string) => void;
+  onCancel: () => void;
+}
+
 interface EnginePageProps {
   engine: Engine;
   versions: AppVersionState;
@@ -50,6 +59,7 @@ interface EnginePageProps {
   onStopServed: (row: ServedModelStatus) => React.ReactNode;
   onCopy: (text: string, what: string) => void;
   onProfilesChanged: () => void;
+  presetSetup?: PresetSetup | null;
 }
 
 function placementIcon(row: ServedModelStatus) {
@@ -78,7 +88,17 @@ export function EnginePage({
   onStopServed,
   onCopy,
   onProfilesChanged,
+  presetSetup = null,
 }: EnginePageProps) {
+  const presetsRef = useRef<HTMLElement | null>(null);
+  const setupRequest = presetSetup?.request ?? null;
+  // Bring the presets into view for each request, also when this page is
+  // already open (the run panel was opened from it).
+  useEffect(() => {
+    if (setupRequest !== null) {
+      presetsRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+  }, [setupRequest]);
   const [lifecycleError, setLifecycleError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const hue = hueStyle(engine.provider);
@@ -409,13 +429,23 @@ export function EnginePage({
         </section>
       )}
 
-      <section className="section" aria-labelledby="engine-presets">
+      <section ref={presetsRef} className="section" aria-labelledby="engine-presets">
         <div className="sec-h">
           <h2 id="engine-presets">Presets</h2>
           <p>Saved run settings. Run picks the model’s preset or the default unless you choose another.</p>
         </div>
+        {presetSetup && (
+          <p className="message" role="status">
+            New preset to run {presetSetup.modelName}. Save it to go back to the run panel with it chosen.
+          </p>
+        )}
         <div className="panel">
-          <RuntimeProfileSettingsSection provider={engine.provider} />
+          <RuntimeProfileSettingsSection
+            provider={engine.provider}
+            newPresetRequest={setupRequest}
+            onPresetSaved={presetSetup?.onSaved}
+            onCancelNewPreset={presetSetup?.onCancel}
+          />
         </div>
       </section>
 

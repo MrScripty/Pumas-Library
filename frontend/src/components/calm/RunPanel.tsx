@@ -28,6 +28,7 @@ import { EngineGlyph, hueStyle } from './EngineGlyph';
 import type { Engine } from './engines';
 import { describeTokens, formatGb, formatTokenCount, formatTokens } from './format';
 import type { MemoryPreview } from './MemoryBand';
+import type { EngineSetupNeed } from './navigation';
 import {
   buildServingConfig,
   contextScalePositions,
@@ -64,6 +65,11 @@ interface RunPanelProps {
   onClose: () => void;
   onBack?: () => void;
   onOpenEngine: (provider: Engine['provider']) => void;
+  /**
+   * An engine that can run the model lacks what a run needs first: a version
+   * (`install`) or a preset (`preset`).
+   */
+  onSetUpEngine: (provider: Engine['provider'], need: EngineSetupNeed) => void;
   onCopy: (text: string, what: string) => void;
   onPreviewChange?: (preview: MemoryPreview | null) => void;
 }
@@ -139,6 +145,7 @@ export function RunPanel({
   onClose,
   onBack,
   onOpenEngine,
+  onSetUpEngine,
   onCopy,
   onPreviewChange,
 }: RunPanelProps) {
@@ -682,7 +689,11 @@ export function RunPanel({
                     <span className="t2">{line}</span>
                   </span>
                   {runnable ? (
-                    <button type="button" className="btn" onClick={() => onOpenEngine(candidate.provider)}>
+                    <button
+                      type="button"
+                      className="btn"
+                      onClick={() => onSetUpEngine(candidate.provider, candidate.state === 'missing' ? 'install' : 'preset')}
+                    >
                       {candidate.state === 'missing' ? 'Install' : 'Set up'}
                     </button>
                   ) : (

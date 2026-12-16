@@ -192,11 +192,17 @@ fn matching<'a>(
             .map(|artifact| artifact.version.as_str())
     };
     version_of("torch")?;
-    record_for(records, tag, build, python, extras).filter(|record| {
-        record
-            .packages
-            .iter()
-            .all(|package| version_of(&package.name) == Some(package.version.as_str()))
+    // Nothing makes a selection unique among records (a re-check may record
+    // newer packages for it), so every record for the selection is a candidate.
+    records.iter().find(|record| {
+        record.tag == tag
+            && record.build == build
+            && record.python == python
+            && record.extras == extras
+            && record
+                .packages
+                .iter()
+                .all(|package| version_of(&package.name) == Some(package.version.as_str()))
     })
 }
 
@@ -297,6 +303,41 @@ mod tests {
         let pillow = newer.iter().position(|item| item.name == "pillow").unwrap();
         newer[pillow] = artifact("Pillow", "13.0.0");
         assert!(!check("v2.9.1", "cu130", "python3.12", general, &newer));
+
+        // A later record for the same selection (a re-check with newer
+        // packages) is a match too; the first record does not shadow it.
+        let mut rechecked = record_with("flux2").clone();
+        rechecked.verified_on = "2026-12-01".into();
+        let pillow = rechecked
+            .packages
+            .iter()
+            .position(|package| package.name.eq_ignore_ascii_case("pillow"))
+            .unwrap();
+        rechecked.packages[pillow].version = "13.0.0".into();
+        let mut with_recheck = records.clone();
+        with_recheck.push(rechecked.clone());
+        assert_eq!(
+            matching(
+                &with_recheck,
+                "v2.9.1",
+                "cu130",
+                "python3.12",
+                general,
+                &newer
+            ),
+            Some(&rechecked)
+        );
+        assert_eq!(
+            matching(
+                &with_recheck,
+                "v2.9.1",
+                "cu130",
+                "python3.12",
+                general,
+                &flux2
+            ),
+            Some(record_with("flux2"))
+        );
 
         // An absent recorded package fails the match.
         let mut missing = flux2.clone();

@@ -364,6 +364,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   - A runtime profile whose launch strategy is in-process is refused with
     the reason: no runtime runs inside the Pumas process any more. The
     in-process types stay, deprecated, for library consumers.
+  - When a compiled-in manifest is refused, `get_plugin`,
+    `check_plugin_health` and `call_plugin_endpoint` report the plugin as
+    unavailable with the manifest's reason, not just as not found.
   - The desktop takes provider names, mode labels and engine images from the
     backend (`get_runtime_providers`) instead of its own tables. The engine
     images look as before; a provider the backend gives no image keeps its

@@ -73,6 +73,19 @@ fn an_invalid_manifest_disables_only_that_plugin_with_its_reason() {
         "{}",
         unavailable.reason
     );
+    assert!(registry
+        .unavailable_reason("broken")
+        .is_some_and(|reason| reason.contains("not JSON")));
+    assert_eq!(registry.unavailable_reason("alpha"), None);
+
+    let mut invalid: serde_json::Value = serde_json::from_str(&good).unwrap();
+    invalid["id"] = serde_json::json!("bravo");
+    invalid["description"] = serde_json::json!("");
+    let invalid = invalid.to_string();
+    let registry = PluginRegistry::from_sources([source("engine.json", &invalid)]);
+    assert!(registry
+        .unavailable_reason("bravo")
+        .is_some_and(|reason| reason.contains("description must not be empty")));
 }
 
 #[test]

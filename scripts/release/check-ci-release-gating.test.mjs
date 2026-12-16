@@ -36,9 +36,15 @@ test('Build runs for pull requests against every review base', () => {
   assert.match(workflow, /^  pull_request: \{\}$/m);
 });
 
-// Docs-only pull requests skip the heavy jobs (docs/DEVELOPMENT.md#docs-only-pull-requests).
+// Docs-only pull requests skip the heavy jobs (docs/DEVELOPMENT.md#pull-request-job-selection).
 const docsGate = "needs.changes.outputs.code == 'true'";
 const docsGateLine = new RegExp(`^    if: ${docsGate.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm');
+// Frontend-only pull requests also skip the Rust, native and llama.cpp jobs.
+const rustGate = "needs.changes.outputs.rust == 'true'";
+const rustGateLine = new RegExp(`^    if: ${rustGate.replaceAll(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm');
+const rustJobs = new Set(['rust-quality', 'headless', 'torch-quality', 'llama-cpp-native-e2e']);
+// Pull requests drop the macOS legs unless the changes job asks for them.
+const macosExclude = `        exclude: \${{ fromJSON(needs.changes.outputs.macos == 'true' && '[]' || '[{"os":"macos-15"}]') }}\n`;
 
 function job(name) {
   const markers = [...workflow.matchAll(/^  ([a-z][a-z0-9-]+):\n/gm)];
@@ -128,8 +134,8 @@ test('no package bundles a runtime; Pumas installs ONNX Runtime at runtime', () 
 test('shared quality jobs remain available to pull requests and ordinary pushes', () => {
   assert.doesNotMatch(job('lint-workflows'), /^    if:/m, 'lint-workflows runs for every trigger');
   for (const name of ['release-attribution', 'dependency-audit', 'rust-quality', 'headless', 'build-frontend', 'torch-quality', 'llama-cpp-native-e2e']) {
-    // The only job condition is the docs-only skip, never a version-tag gate.
-    assert.match(job(name), docsGateLine, name);
+    // The only job condition is the path-based skip, never a version-tag gate.
+    assert.match(job(name), rustJobs.has(name) ? rustGateLine : docsGateLine, name);
     assert.match(job(name), /^    needs: \[changes, lint-workflows\]$/m, name);
   }
 });
@@ -137,14 +143,20 @@ test('shared quality jobs remain available to pull requests and ordinary pushes'
 test('the changes job classifies pull requests from the merge base and fails closed', () => {
   const changes = job('changes');
   assert.doesNotMatch(changes, /^    (?:if|needs):/m, 'changes runs first, for every trigger');
-  assert.ok(changes.includes('      code: ${{ steps.classify.outputs.code }}\n'));
+  for (const output of ['code', 'rust', 'macos']) {
+    assert.ok(changes.includes(`      ${output}: \${{ steps.classify.outputs.${output} }}\n`), output);
+  }
+  // Labels are read when the job runs, so a re-run sees a newly added ci:macos.
+  assert.ok(changes.includes('PR_LABELS="$(gh api "repos/$REPOSITORY/pulls/$PR_NUMBER" --jq \'.labels[].name\')"\n'));
+  assert.match(changes, /^      pull-requests: read$/m);
   // History for the merge base on pull requests; commits and trees only.
   assert.ok(changes.includes("fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}\n"));
   assert.match(changes, /^          filter: blob:none$/m);
   // Event data reaches the script through the environment, never the shell text.
   assert.ok(changes.includes('BASE_SHA: ${{ github.event.pull_request.base.sha }}\n'));
   assert.ok(changes.includes('HEAD_SHA: ${{ github.event.pull_request.head.sha }}\n'));
-  assert.ok(changes.includes('run: python3 scripts/ci/classify_changes.py --event "$EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA"\n'));
+  assert.ok(changes.includes('          python3 scripts/ci/classify_changes.py --event "$EVENT_NAME" --base "$BASE_SHA" --head "$HEAD_SHA"\n'));
+  assert.match(changes, /set -euo pipefail/);
   assert.doesNotMatch(changes, /continue-on-error/);
   assert.ok(job('lint-workflows').includes('- run: python scripts/ci/test_classify_changes.py\n'));
 });
@@ -165,14 +177,15 @@ test('every job a docs-only pull request could run is a docs check or gated on c
     const body = job(name);
     const guard = body.match(/^    if: (.*)$/m)?.[1] ?? '';
     if (neverOnPullRequests.has(guard)) continue;
-    assert.ok(guard === docsGate || guard.startsWith(`${docsGate} && (`), `${name} runs on docs-only pull requests`);
+    const gated = [docsGate, rustGate].some(gate => guard === gate || guard.startsWith(`${gate} && (`));
+    assert.ok(gated, `${name} runs on docs-only pull requests`);
     assert.match(body, /^    needs: \[changes, [^\]]*\]$/m, `${name} must need changes`);
   }
 });
 
 // Review jobs run for pull requests, the merged commit on main and ordinary
 // manual dispatches, never for candidate runs.
-const reviewGuard = "    if: needs.changes.outputs.code == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && !inputs.build_candidates))\n";
+const reviewGuard = "    if: needs.changes.outputs.rust == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && !inputs.build_candidates))\n";
 
 test('review inference candidate is bounded, source-pinned and never publishes a release', () => {
   const review = job('review-inference-linux');
@@ -261,7 +274,7 @@ test('native workspace custody and cleanup run on every native QA platform', () 
 test('headless owner identity checks include native Windows on ordinary PRs', () => {
   const native = job('torch-quality');
   assert.match(native, /os: \[ubuntu-24\.04, windows-2025, macos-15\]/);
-  assert.match(native, docsGateLine, 'only the docs-only skip gates native QA');
+  assert.match(native, rustGateLine, 'only the path-based skip gates native QA');
   // Only the shard that runs the Python suites selects it; no platform or release skip.
   assert.ok(native.includes(
     '      - name: Test native headless owner root identity\n'
@@ -491,4 +504,26 @@ test('only the draft-release workflow writes, and only to a draft of a successfu
   assert.ok(assetSet > 0 && draft.indexOf('gh release upload') < assetSet);
   assert.ok(draft.includes(`sha256sum -- * | awk '{print $2 " sha256:" $1}' | sort`));
   assert.match(draft, /\[ "\$expected" != "\$actual" \]/);
+});
+
+test('pull requests skip the macOS native legs; every other trigger runs them', () => {
+  for (const name of ['torch-quality', 'llama-cpp-native-e2e']) {
+    const body = job(name);
+    assert.match(body, /^        os: \[ubuntu-24\.04, windows-2025, macos-15\]$/m, name);
+    assert.ok(body.includes(macosExclude), `${name} must drop macOS only when the changes job says so`);
+    // An include entry would re-add an excluded macOS leg.
+    assert.doesNotMatch(body, /^        include:/m, name);
+  }
+  const llama = job('llama-cpp-native-e2e');
+  assert.ok(llama.includes("VARIANT: ${{ runner.os == 'macOS' && 'metal' || 'cpu' }}\n"));
+  assert.ok(llama.includes("DEVICE: ${{ runner.os == 'macOS' && 'gpu' || 'cpu' }}\n"));
+  assert.ok(llama.includes("INSTALL_ONLY: ${{ runner.os == 'Windows' && '--install-only cuda-12' || '' }}\n"));
+  // Candidate jobs never consult the changes job, so no release ships without macOS.
+  for (const name of ['build-rust', 'rust-release-tests', 'build-electron', 'build-electron-no-inference', 'headless-rpc', 'headless-inference', 'release-candidate']) {
+    assert.doesNotMatch(job(name), /needs\.changes/, name);
+  }
+});
+
+test('superseded pull request runs are cancelled; main, tag and dispatch runs never are', () => {
+  assert.match(workflow, /^concurrency:\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}\n  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
 });

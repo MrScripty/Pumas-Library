@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Self-test for the Build workflow's docs-only change classifier."""
+"""Self-test for the Build workflow's changed-path classifier."""
 
 import os
 import subprocess
@@ -83,19 +83,84 @@ class PathRuleTests(unittest.TestCase):
         self.assertIn("rust/Cargo.lock", reason)
 
 
+def scope(result):
+    return (result.code, result.rust, result.macos)
+
+
 class ClassifyPathsTests(unittest.TestCase):
     def test_all_documentation_is_docs_only(self):
         result = cc.classify_paths(["docs/a.md", "README.md"])
-        self.assertFalse(result.code)
-        self.assertIn("2", result.reason)
+        self.assertEqual(scope(result), (False, False, False))
+        self.assertIn("2", result.reasons[0])
 
-    def test_one_code_path_needs_the_full_matrix(self):
+    def test_one_code_path_needs_the_rust_jobs(self):
         result = cc.classify_paths(["docs/a.md", "rust/src/lib.rs", "README.md"])
-        self.assertTrue(result.code)
-        self.assertIn("rust/src/lib.rs", result.reason)
+        self.assertEqual(scope(result), (True, True, False))
+        self.assertIn("rust/src/lib.rs", result.reasons[0])
 
     def test_no_changed_paths_needs_the_full_matrix(self):
-        self.assertTrue(cc.classify_paths([]).code)
+        self.assertEqual(scope(cc.classify_paths([])), (True, True, False))
+        self.assertEqual(scope(cc.classify_paths([], ("ci:macos",))), (True, True, True))
+
+    def test_frontend_workspaces_only_skip_the_rust_jobs(self):
+        result = cc.classify_paths(
+            [
+                "frontend/src/App.tsx",
+                "electron/src/main.ts",
+                "packages/desktop-contract/src/index.ts",
+                "docs/a.md",
+            ]
+        )
+        self.assertEqual(scope(result), (True, False, False))
+
+    def test_frontend_with_any_other_code_path_needs_the_rust_jobs(self):
+        for other in ("rust/Cargo.lock", "pnpm-lock.yaml", "package.json", "torch-server/x.py"):
+            with self.subTest(other=other):
+                result = cc.classify_paths(["frontend/src/App.tsx", other])
+                self.assertEqual(scope(result), (True, True, False))
+                self.assertIn(other, result.reasons[1])
+
+    def test_near_miss_frontend_names_are_not_frontend(self):
+        for path in ("frontend.json", "electron-builder.cjs", "packages/other/x.ts"):
+            with self.subTest(path=path):
+                self.assertTrue(cc.classify_paths([path]).rust)
+
+    def test_macos_sensitive_paths_run_the_macos_legs(self):
+        for path in (
+            ".github/workflows/build.yml",
+            "rust-toolchain.toml",
+            "rust/crates/pumas-core/src/platform/paths.rs",
+            "scripts/launcher/platform-macos.mjs",
+            "scripts/release/smoke-macOS-package.py",
+            "electron/src/darwin-menu.ts",
+        ):
+            with self.subTest(path=path):
+                result = cc.classify_paths([path])
+                self.assertTrue(result.macos)
+                self.assertIn(path, result.reasons[-1])
+
+    def test_ordinary_code_skips_the_macos_legs(self):
+        for path in (
+            "rust/crates/pumas-core/src/lib.rs",
+            "frontend/src/App.tsx",
+            "rust/Cargo.lock",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(cc.classify_paths([path]).macos)
+
+    def test_macos_named_documentation_does_not_run_the_macos_legs(self):
+        self.assertFalse(cc.classify_paths(["docs/reports/macos/run.json"]).macos)
+        self.assertFalse(cc.classify_paths(["docs/macos.md", "rust/src/lib.rs"]).macos)
+
+    def test_label_runs_the_macos_legs(self):
+        result = cc.classify_paths(["frontend/src/App.tsx"], ("bug", "ci:macos"))
+        self.assertEqual(scope(result), (True, False, True))
+        self.assertIn("ci:macos", result.reasons[-1])
+
+    def test_label_does_not_turn_a_docs_change_into_a_build(self):
+        self.assertEqual(
+            scope(cc.classify_paths(["docs/a.md"], ("ci:macos",))), (False, False, False)
+        )
 
 
 class EventTests(unittest.TestCase):
@@ -103,7 +168,7 @@ class EventTests(unittest.TestCase):
         for event in ("push", "workflow_dispatch", "schedule", ""):
             with self.subTest(event=event), patch.object(cc, "changed_paths") as diff:
                 result = cc.classify(event, "", "")
-                self.assertTrue(result.code)
+                self.assertEqual(scope(result), (True, True, True))
                 diff.assert_not_called()
 
     def test_pull_request_without_commits_is_refused(self):
@@ -175,7 +240,7 @@ class ChangedPathsTests(unittest.TestCase):
         base = self.repo.git("rev-parse", "main")
         result = cc.classify("pull_request", base, head)
         self.assertTrue(result.code)
-        self.assertIn("src/lib.rs", result.reason)
+        self.assertIn("src/lib.rs", result.reasons[0])
 
     def test_moving_code_into_docs_counts_the_code_path_it_left(self):
         self.branch("move-pr")
@@ -207,8 +272,18 @@ class ChangedPathsTests(unittest.TestCase):
         ):
             status = cc.main(["--event", "pull_request", "--base", base, "--head", head])
         self.assertEqual(status, 0)
-        self.assertEqual(output.read_text(), "code=false\n")
+        self.assertEqual(output.read_text(), "code=false\nrust=false\nmacos=false\n")
         self.assertIn("docs checks only", summary.read_text())
+
+    def test_main_reads_labels_from_the_environment(self):
+        self.branch("label-pr")
+        head = self.repo.commit({"src/lib.rs": "fn d() {}\n"}, "code")
+        base = self.repo.git("rev-parse", "main")
+        output = Path(self.tmp.name) / "github-output"
+        with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output), "PR_LABELS": "bug\nci:macos\n"}):
+            status = cc.main(["--event", "pull_request", "--base", base, "--head", head])
+        self.assertEqual(status, 0)
+        self.assertEqual(output.read_text(), "code=true\nrust=true\nmacos=true\n")
 
     def test_main_fails_when_git_cannot_answer(self):
         output = Path(self.tmp.name) / "github-output"

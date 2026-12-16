@@ -1,21 +1,33 @@
 #!/usr/bin/env python3
-"""Decide whether a Build run needs the full job matrix or only the docs checks.
+"""Decide which Build jobs a run needs from the paths a pull request changes.
 
-A pull request is docs-only when every path it changes, measured from the merge
-base of its base and head commits, is under `docs/` or is a Markdown (`*.md`)
-file. Anything else needs the full matrix, and so does every trigger other than
-a pull request (pushes to main, version tags and manual dispatches).
+Three answers go to $GITHUB_OUTPUT, each `true` or `false`:
 
-The rule is conservative: a path is code unless it is plainly documentation.
-`.github/` and `scripts/` are always code, even their Markdown files, because
-they drive CI and releases. Markdown inside a test or fixture directory is
-code too: Pumas reads README.md files as model cards, so a test may consume
-it. A pull request that changes no paths is also treated as code, since there
-is nothing to prove it docs-only.
+- `code`: any changed path is not documentation. A docs-only pull request
+  (every path under `docs/` or a Markdown file) skips every heavy job.
+- `rust`: any changed code path is outside the frontend workspaces
+  (`frontend/`, `electron/`, `packages/desktop-contract/`). A frontend-only
+  pull request skips the Rust, native and llama.cpp jobs; it still runs the
+  frontend and desktop contract job, which also builds the Rust contract export.
+- `macos`: the macOS legs of the native jobs run. Pull requests skip them
+  unless they carry the `ci:macos` label or change a macOS-sensitive path:
+  the workflows, the Rust toolchain file, the platform layer
+  `rust/crates/pumas-core/src/platform/`, or a file whose name says macOS or
+  Darwin. Pushes to main, tags and manual dispatches always run them.
 
-The result goes to $GITHUB_OUTPUT as `code=true` or `code=false`, and the reason
-is printed and added to the job summary. A git failure exits nonzero, which
-fails the Build run instead of guessing either way.
+Every trigger other than a pull request gets `true` for all three without
+diffing, so pushes to main, version tags and candidate dispatches run what
+they always ran.
+
+The rule is conservative: a path is code unless it is plainly documentation,
+and code is Rust-affecting unless it is plainly frontend. `.github/` and
+`scripts/` are always code, even their Markdown files, because they drive CI
+and releases. Markdown inside a test or fixture directory is code too: Pumas
+reads README.md files as model cards, so a test may consume it. A pull request
+that changes no paths is treated as code, since nothing proves it docs-only.
+
+The reasons are printed and added to the job summary. A git failure exits
+nonzero, which fails the Build run instead of guessing either way.
 """
 
 import argparse
@@ -30,13 +42,22 @@ DOCS_ROOT = "docs"
 CODE_ROOTS = (".github", "scripts")
 # Directory names that hold test inputs; Markdown inside them is test data.
 TEST_DATA_DIRS = frozenset({"test", "tests", "__tests__", "fixtures", "__fixtures__", "testdata"})
-FULL_MATRIX_EVENT = "pull_request"
+# pnpm workspaces that no Rust, native or llama.cpp job reads.
+FRONTEND_ROOTS = ("frontend/", "electron/", "packages/desktop-contract/")
+# A pull request carrying this label runs the macOS legs whatever it changes.
+MACOS_LABEL = "ci:macos"
+# Paths whose changes can break only on macOS without a macOS-named file.
+MACOS_PATHS = (".github/workflows/", "rust-toolchain.toml", "rust/crates/pumas-core/src/platform/")
+MACOS_NAME_MARKERS = ("macos", "darwin")
+PULL_REQUEST_EVENT = "pull_request"
 
 
 @dataclass(frozen=True)
-class Classification:
+class Scope:
     code: bool
-    reason: str
+    rust: bool
+    macos: bool
+    reasons: tuple
 
 
 def code_reason(path):
@@ -56,16 +77,48 @@ def code_reason(path):
     return None
 
 
-def classify_paths(paths):
+def is_frontend(path):
+    return path.startswith(FRONTEND_ROOTS)
+
+
+def macos_reason(path):
+    """Return why a code path needs the macOS legs, or None."""
+    if path.startswith(MACOS_PATHS):
+        return f"{path} is a macOS-sensitive path"
+    name = PurePosixPath(path).name.lower()
+    if any(marker in name for marker in MACOS_NAME_MARKERS):
+        return f"{path} is named for macOS"
+    return None
+
+
+def classify_paths(paths, labels=()):
     if not paths:
-        return Classification(
-            True, "the pull request changes no paths, so it is not provably docs-only"
+        reason = "the pull request changes no paths, so it is not provably docs-only"
+        return Scope(True, True, MACOS_LABEL in labels, (reason,))
+    code_paths = [(path, reason) for path in paths if (reason := code_reason(path)) is not None]
+    if not code_paths:
+        reason = f"all {len(paths)} changed paths are documentation"
+        return Scope(False, False, False, (reason,))
+    reasons = [code_paths[0][1]]
+    backend = next((path for path, _ in code_paths if not is_frontend(path)), None)
+    if backend is None:
+        reasons.append("every code path is in a frontend workspace, so the Rust jobs skip")
+    else:
+        reasons.append(f"{backend} is outside the frontend workspaces, so the Rust jobs run")
+    macos = MACOS_LABEL in labels
+    if macos:
+        reasons.append(f"the pull request carries the {MACOS_LABEL} label")
+    else:
+        macos_why = next(
+            (why for path, _ in code_paths if (why := macos_reason(path)) is not None), None
         )
-    for path in paths:
-        reason = code_reason(path)
-        if reason is not None:
-            return Classification(True, reason)
-    return Classification(False, f"all {len(paths)} changed paths are documentation")
+        macos = macos_why is not None
+        reasons.append(
+            macos_why
+            if macos
+            else f"no macOS-sensitive path changed and no {MACOS_LABEL} label, so macOS skips"
+        )
+    return Scope(True, backend is not None, macos, tuple(reasons))
 
 
 def git(*args):
@@ -88,12 +141,12 @@ def changed_paths(base, head):
     return [path.decode("utf-8", "replace") for path in listing.split(b"\0") if path]
 
 
-def classify(event, base, head):
-    if event != FULL_MATRIX_EVENT:
-        return Classification(True, f"{event or 'unknown'} runs always use the full matrix")
+def classify(event, base, head, labels=()):
+    if event != PULL_REQUEST_EVENT:
+        return Scope(True, True, True, (f"{event or 'unknown'} runs always use the full matrix",))
     if not base or not head:
         raise RuntimeError("a pull_request run needs both --base and --head commits")
-    return classify_paths(changed_paths(base, head))
+    return classify_paths(changed_paths(base, head), labels)
 
 
 def append(path, text):
@@ -102,22 +155,37 @@ def append(path, text):
             handle.write(text)
 
 
+def flag(value):
+    return "true" if value else "false"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--event", required=True, help="the GitHub event that started the run")
     parser.add_argument("--base", default="", help="pull request base commit")
     parser.add_argument("--head", default="", help="pull request head commit")
     args = parser.parse_args(argv)
+    # The pull request's current labels, one per line. Read at run time rather
+    # than from the event, so re-running a Build after labelling picks them up.
+    labels = tuple(line for line in os.environ.get("PR_LABELS", "").splitlines() if line)
     try:
-        result = classify(args.event, args.base, args.head)
+        scope = classify(args.event, args.base, args.head, labels)
     except RuntimeError as error:
         print(f"::error title=Cannot classify changed paths::{error}", file=sys.stderr)
         return 1
-    value = "true" if result.code else "false"
-    scope = "full matrix" if result.code else "docs checks only"
-    print(f"code={value}: {result.reason}")
-    append(os.environ.get("GITHUB_OUTPUT"), f"code={value}\n")
-    append(os.environ.get("GITHUB_STEP_SUMMARY"), f"**Build scope: {scope}.** {result.reason}.\n")
+    outputs = f"code={flag(scope.code)}\nrust={flag(scope.rust)}\nmacos={flag(scope.macos)}\n"
+    print(outputs, end="")
+    for reason in scope.reasons:
+        print(f"- {reason}")
+    if not scope.code:
+        title = "docs checks only"
+    elif not scope.rust:
+        title = "frontend jobs only"
+    else:
+        title = "full matrix" if scope.macos else "full matrix without macOS"
+    append(os.environ.get("GITHUB_OUTPUT"), outputs)
+    summary = "".join(f"- {reason}.\n" for reason in scope.reasons)
+    append(os.environ.get("GITHUB_STEP_SUMMARY"), f"**Build scope: {title}.**\n\n{summary}")
     return 0
 
 

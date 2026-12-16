@@ -437,6 +437,9 @@ async fn torch_client(
              retry shortly"
                 .into(),
         )),
+        Err(openai_gateway::TorchLiveCheckError::ModelLoading) => {
+            Err(unavailable(openai_gateway::TORCH_MODEL_LOADING.into()))
+        }
         Err(_) => Err(unavailable(
             "the speech model is not loaded for this operation in its Torch runtime".into(),
         )),

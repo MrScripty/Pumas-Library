@@ -355,6 +355,10 @@ async fn observe_torch_work_or_reason(
     Err(reason.1)
 }
 
+/// Why a request for a Torch model whose slot is still loading is refused.
+pub(super) const TORCH_MODEL_LOADING: &str =
+    "the Torch runtime is still loading this model; retry when it is ready";
+
 /// Why a Torch model cannot be routed, ranked by how specific the reason
 /// is: a work the runtime does not offer says least about this model (another
 /// work may be its own), a failure of the runtime itself says most.
@@ -370,22 +374,23 @@ fn torch_unready_reason(error: &TorchLiveCheckError) -> (u8, &'static str) {
             2,
             "the Torch runtime has no ready slot for this model; serve the model again",
         ),
-        TorchLiveCheckError::ModelLoading => (
-            3,
-            "the Torch runtime is still loading this model; retry when it is ready",
-        ),
+        TorchLiveCheckError::ModelLoading => (3, TORCH_MODEL_LOADING),
         TorchLiveCheckError::Unanswered => (
             4,
             "the Torch runtime did not answer its status check in time; it may be busy, so retry shortly",
         ),
+        // Unreachable, or it refused its status check with an error status.
         TorchLiveCheckError::Handshake(TorchHandshakeFailure::Unavailable(_)) => (
             4,
-            "the Torch runtime could not be reached; retry shortly, or serve the model again if it stopped",
+            "the Torch runtime could not be reached or refused its status check; retry shortly, or serve the model again if it stopped",
         ),
-        TorchLiveCheckError::Handshake(TorchHandshakeFailure::Malformed(_))
-        | TorchLiveCheckError::Slots => (
+        TorchLiveCheckError::Handshake(TorchHandshakeFailure::Malformed(_)) => (
             4,
             "the Torch runtime's status answer could not be read; restart its runtime profile",
+        ),
+        TorchLiveCheckError::Slots => (
+            4,
+            "the Torch runtime refused its slot list or sent one that could not be read; restart its runtime profile",
         ),
         TorchLiveCheckError::Handshake(TorchHandshakeFailure::Incompatible(_)) => (
             4,
@@ -1124,7 +1129,14 @@ async fn handle_image_generation(
         Err(TorchLiveCheckError::Handshake(TorchHandshakeFailure::Incompatible(_))) => {
             return super::openai_gateway_images::provider_error(&TorchImageError::BackendFailure);
         }
-        Err(TorchLiveCheckError::ModelNotReady | TorchLiveCheckError::ModelLoading) => {
+        Err(TorchLiveCheckError::ModelLoading) => {
+            return openai_error_response_with_code(
+                StatusCode::SERVICE_UNAVAILABLE,
+                ModelServeErrorCode::EndpointUnavailable,
+                TORCH_MODEL_LOADING,
+            );
+        }
+        Err(TorchLiveCheckError::ModelNotReady) => {
             return super::openai_gateway_images::provider_error(
                 &TorchImageError::ModelUnavailable,
             );

@@ -314,6 +314,9 @@ pub(super) async fn dispatch_video(
                      so retry shortly",
                 )
             }
+            Err(openai_gateway::TorchLiveCheckError::ModelLoading) => {
+                return unavailable(openai_gateway::TORCH_MODEL_LOADING)
+            }
             Err(_) => return unavailable("the video model is not loaded in its Torch runtime"),
         };
     let Some(facts) = slot.generation else {

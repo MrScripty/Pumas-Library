@@ -1097,7 +1097,7 @@ async fn models_list_reports_a_torch_model_whose_runtime_is_not_ready_with_the_r
             "id": "image",
             "profiles": ["torch-profile"],
             "code": "endpoint_unavailable",
-            "reason": "the Torch runtime could not be reached; retry shortly, or serve the model again if it stopped",
+            "reason": "the Torch runtime could not be reached or refused its status check; retry shortly, or serve the model again if it stopped",
         }])
     );
 }
@@ -1120,13 +1120,30 @@ async fn models_list_says_a_torch_model_is_still_loading() {
     });
     record_torch_image_model(&state, &endpoint).await;
     record_llama_served_model(&state, "http://127.0.0.1:9").await;
-    let (status, _, body) =
-        json_response(handle_openai_models(State(state)).await.into_response()).await;
+    let (status, _, body) = json_response(
+        handle_openai_models(State(state.clone()))
+            .await
+            .into_response(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["data"][0]["id"], "llama");
     assert_eq!(
         body["unavailable"][0]["reason"],
         "the Torch runtime is still loading this model; retry when it is ready",
+        "{body}"
+    );
+    // A request for it is refused with the same reason.
+    let (status, body) = openai_proxy_json(
+        state,
+        "/v1/images/generations",
+        json!({"model": "image", "prompt": "a bird", "width": 512, "height": 512}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        body.pointer("/error/message").and_then(Value::as_str),
+        Some(TORCH_MODEL_LOADING),
         "{body}"
     );
 }

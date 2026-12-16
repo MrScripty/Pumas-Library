@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Plugin manifests (ADR 0014, phase 1). Each shipped runtime is now described
+  by one reviewed manifest in `launcher-data/plugins/`, schema version 1,
+  which `pumas-rpc` compiles in and checks at build and startup. Native
+  consumers can read the registry through `pumas_library::plugins`
+  (`PluginManifest`, `PluginRegistry`, `PluginId`, `PluginModeId`).
+  `get_plugins`, `get_plugin` and `get_runtime_providers` return what they
+  did, except as listed under Changed.
+
 - A saved GitHub API token (ADR 0016). **GitHub token** next to **Hugging Face
   sign-in** saves a token in the OS keychain to raise GitHub's rate limit for
   version listings; the additive RPC methods are `set_github_token`,
@@ -326,6 +334,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Plugins come only from the manifests compiled into Pumas (ADR 0014). A
+  launcher root's `launcher-data/plugins/*.json` is no longer read, so editing
+  it changes nothing.
+  - `get_plugins` lists exactly the compiled-in plugins: builds without
+    Basalt no longer list it even if a `basalt.json` sits in the launcher
+    root, and `get_plugin("basalt")` reports it not found there. Plugins with
+    the same `sidebarPriority` are listed in registry order (trellis.cpp
+    before Basalt, Torch before Strata) instead of an arbitrary one.
+  - The `darwin-amd64` `platformAssets` entries of Ollama and llama.cpp are
+    gone: Pumas ships for Apple Silicon only.
+  - `check_plugin_health` and `call_plugin_endpoint` reach the runtime Pumas
+    runs for the plugin (the default profile's, else the most recently
+    started) or the saved local address of the plugin's default profile,
+    instead of `localhost:{defaultPort}`. With neither, health reports not
+    healthy and the call is refused, each with a `reason`.
+    `check_plugin_health` also returns the `profileId` it probed.
 - Basalt's install steps that run a child process (its server Python setup)
   no longer have fixed 60 s / 600 s deadlines: their length depends on the
   host and the network, and cancel and shutdown still stop them.

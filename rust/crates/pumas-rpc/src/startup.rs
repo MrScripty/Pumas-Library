@@ -12,7 +12,6 @@ use std::{path::PathBuf, sync::Arc};
 #[cfg(feature = "inference-plugins")]
 use {
     pumas_app_manager::{SizeCalculator, VersionManager},
-    pumas_library::PluginLoader,
     std::collections::HashMap,
     tracing::warn,
 };
@@ -138,19 +137,6 @@ pub(crate) async fn start(
     }
     #[cfg(feature = "inference-plugins")]
     let sizes = SizeCalculator::new_with_cache(root.join("launcher-data/cache")).await;
-    #[cfg(feature = "inference-plugins")]
-    let plugins = match PluginLoader::new_async(root.join("launcher-data/plugins")).await {
-        Ok(loader) => loader,
-        Err(error) if args.attach_or_start_local_http => {
-            return Err(failed_initialization(&api, &managers, custody, error.into()).await);
-        }
-        Err(error) => {
-            // Never substitute another directory (a shared temp path would let
-            // any local user supply plugin configs). Serve with no plugins.
-            warn!(error = %error, "Plugin loader initialization failed; serving with no plugins");
-            PluginLoader::empty(root.join("launcher-data/plugins"))
-        }
-    };
     // Keep observation shares for failures before the HTTP supervisor takes custody.
     let result = if args.attach_or_start_local_http {
         server::start_server_with_startup(
@@ -159,8 +145,6 @@ pub(crate) async fn start(
             managers.clone(),
             #[cfg(feature = "inference-plugins")]
             sizes,
-            #[cfg(feature = "inference-plugins")]
-            plugins,
             server::ServerStartup {
                 host,
                 port: args.port,
@@ -177,8 +161,6 @@ pub(crate) async fn start(
             managers.clone(),
             #[cfg(feature = "inference-plugins")]
             sizes,
-            #[cfg(feature = "inference-plugins")]
-            plugins,
             host,
             args.port,
             policy,

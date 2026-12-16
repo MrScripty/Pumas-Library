@@ -1,61 +1,133 @@
 {
+  "manifestVersion": 1,
+  "kind": "inference_backend",
   "id": "llama-cpp",
   "displayName": "llama.cpp",
   "description": "Native GGUF runtime and OpenAI-compatible model server",
   "icon": "circuit-board",
-  "githubRepo": "ggml-org/llama.cpp",
-  "installationType": "binary",
+  "maintainer": "upstream",
+  "license": {"spdx": "MIT", "source": "https://github.com/ggml-org/llama.cpp"},
 
-  "capabilities": {
-    "hasVersionManagement": true,
-    "supportsShortcuts": false,
-    "hasDependencies": false,
-    "hasConnectionUrl": true,
-    "hasModelLibrary": true,
-    "hasStats": true
+  "release": {
+    "sources": [
+      {"id": "github", "kind": "github_release", "installer": "native_archive", "repo": "ggml-org/llama.cpp"}
+    ],
+    "acquisitionConsumer": "runtime.llama.cpp"
   },
 
-  "connection": {
-    "defaultPort": 18080,
-    "protocol": "http",
-    "healthEndpoint": "/health"
+  "storage": {
+    "versionsDir": "llama-cpp-versions",
+    "activeVersionMarker": ".active-version",
+    "runtimeDirSegment": "llama-cpp",
+    "appIdAliases": ["llamacpp", "llama.cpp"]
   },
 
-  "versionFilter": {
-    "includePrereleases": false,
-    "excludePatterns": ["source", "cudart", "cuda", "vulkan", "rocm", "hip", "sycl", "openvino"],
-    "platformAssets": {
-      "linux-amd64": "llama-*-bin-ubuntu-x64",
-      "linux-arm64": "llama-*-bin-ubuntu-arm64",
-      "darwin-amd64": "llama-*-bin-macos-x64",
-      "darwin-arm64": "llama-*-bin-macos-arm64",
-      "windows-amd64": "llama-*-bin-win-x64"
-    }
-  },
-
-  "modelCompatibility": {
-    "supportedFormats": ["gguf"]
-  },
-
-  "api": {
-    "stats": {
-      "method": "GET",
-      "endpoint": "/props",
-      "pollingIntervalMs": 2000
-    },
-    "listModels": {
-      "method": "GET",
-      "endpoint": "/v1/models"
-    }
-  },
-
-  "panelLayout": [
-    {"type": "version_manager"},
-    {"type": "connection_info"},
-    {"type": "runtime_profiles", "config": {"provider": "llama_cpp"}},
-    {"type": "model_library"}
+  "variants": [
+    {"id": "linux", "os": "linux", "qualification": "qualified",
+     "evidence": "legacy-platform-qualification"},
+    {"id": "windows", "os": "windows", "qualification": "qualified",
+     "evidence": "legacy-platform-qualification"},
+    {"id": "macos", "os": "macos", "arch": "aarch64", "qualification": "qualified",
+     "evidence": "legacy-platform-qualification"}
   ],
 
-  "sidebarPriority": 21,
-  "enabledByDefault": true
+  "worker": {
+    "program": "upstream",
+    "modes": [
+      {"id": "llama_cpp_router", "label": "Router", "processPerModel": false, "launchOnServe": true},
+      {"id": "llama_cpp_dedicated", "label": "Dedicated", "processPerModel": true, "launchOnServe": true}
+    ],
+    "basePort": 18080,
+    "messages": {
+      "uninitialized": "Version manager not initialized for llama.cpp",
+      "noActiveVersion": "No active llama.cpp version set. Open the llama.cpp app page, install a runtime version, and set it active."
+    },
+    "unload": "router_unload"
+  },
+
+  "access": {
+    "managed": true,
+    "modelCatalog": true,
+    "defaultProfileFallback": true,
+    "external": {"supported": true}
+  },
+
+  "adapter": {
+    "tier": "custom",
+    "custom": {"id": "llama-cpp", "parts": ["placement", "variant_selection", "prepare_launch"]},
+    "tasks": ["chat", "completion", "embedding", "reranking", "image_to_text", "decision"],
+    "endpoints": {
+      "chat": "/v1/chat/completions",
+      "completion": "/v1/completions",
+      "embedding": "/v1/embeddings",
+      "systemone": "/v1/systemone",
+      "rerank": "/v1/rerank"
+    },
+    "modelIdPolicy": "library_model_id"
+  },
+
+  "models": {"formats": ["gguf"]},
+
+  "placement": {
+    "deviceModes": ["auto", "cpu", "gpu", "specific_device"],
+    "controls": {
+      "device_mode": {"modes": ["llama_cpp_dedicated"]},
+      "device_id": {"modes": ["llama_cpp_dedicated"]},
+      "gpu_layers": {"modes": ["llama_cpp_dedicated"]},
+      "tensor_split": {"modes": ["llama_cpp_dedicated"]},
+      "context_size": {},
+      "cpu_moe_layers": {"modes": ["llama_cpp_dedicated"]},
+      "parallel_requests": {"modes": ["llama_cpp_dedicated"]}
+    }
+  },
+
+  "presentation": {"sidebarPriority": 21, "enabledByDefault": true, "engineImage": "llama-cpp-icon.svg"},
+
+  "legacy": {
+    "githubRepo": "ggml-org/llama.cpp",
+    "installationType": "binary",
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": false,
+      "hasConnectionUrl": true,
+      "hasModelLibrary": true,
+      "hasStats": true
+    },
+    "connection": {
+      "defaultPort": 18080,
+      "protocol": "http",
+      "healthEndpoint": "/health"
+    },
+    "versionFilter": {
+      "includePrereleases": false,
+      "excludePatterns": ["source", "cudart", "cuda", "vulkan", "rocm", "hip", "sycl", "openvino"],
+      "platformAssets": {
+        "linux-amd64": "llama-*-bin-ubuntu-x64",
+        "linux-arm64": "llama-*-bin-ubuntu-arm64",
+        "darwin-arm64": "llama-*-bin-macos-arm64",
+        "windows-amd64": "llama-*-bin-win-x64"
+      }
+    },
+    "modelCompatibility": {
+      "supportedFormats": ["gguf"]
+    },
+    "api": {
+      "stats": {
+        "method": "GET",
+        "endpoint": "/props",
+        "pollingIntervalMs": 2000
+      },
+      "listModels": {
+        "method": "GET",
+        "endpoint": "/v1/models"
+      }
+    },
+    "panelLayout": [
+      {"type": "version_manager"},
+      {"type": "connection_info"},
+      {"type": "runtime_profiles", "config": {"provider": "llama_cpp"}},
+      {"type": "model_library"}
+    ]
+  }
 }

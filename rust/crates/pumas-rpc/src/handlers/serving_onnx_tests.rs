@@ -2,7 +2,7 @@ use super::*;
 use crate::provider_clients::{LlamaCppRouterClient, OllamaClientFactory};
 use pumas_app_manager::SizeCalculator;
 use pumas_library::models::{ModelServingConfig, RuntimeDeviceMode};
-use pumas_library::{OnnxEmbeddingBackendKind, OnnxSessionManager, PluginLoader};
+use pumas_library::{OnnxEmbeddingBackendKind, OnnxSessionManager};
 use std::{collections::HashMap, sync::Arc};
 use tempfile::TempDir;
 use tokio::sync::{Mutex, RwLock};
@@ -11,9 +11,6 @@ async fn serving_test_state() -> (TempDir, AppState) {
     let temp_dir = TempDir::new().unwrap();
     let launcher_root = temp_dir.path().to_path_buf();
     let api = crate::handlers::test_support::build_test_api(&launcher_root).await;
-    let plugin_loader = PluginLoader::new_async(launcher_root.join("launcher-data/plugins"))
-        .await
-        .unwrap();
     let onnx_session_manager =
         OnnxSessionManager::new(OnnxEmbeddingBackendKind::fake(), 2).unwrap();
     (
@@ -28,7 +25,7 @@ async fn serving_test_state() -> (TempDir, AppState) {
             size_calculator: Arc::new(Mutex::new(
                 SizeCalculator::new_with_cache(launcher_root.join("launcher-data/cache")).await,
             )),
-            plugin_loader: Arc::new(plugin_loader),
+            plugin_registry: Arc::new(crate::plugins::registry()),
             gateway_http_client: reqwest::Client::new().into(),
             gateway_base_url: pumas_library::models::RuntimeEndpointUrl::parse(
                 "http://127.0.0.1:3456/v1",

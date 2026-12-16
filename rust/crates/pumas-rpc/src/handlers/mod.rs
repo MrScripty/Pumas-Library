@@ -21,6 +21,8 @@ mod openai_gateway_onnx;
 #[cfg(feature = "inference-plugins")]
 mod openai_gateway_torch_text;
 #[cfg(feature = "inference-plugins")]
+mod plugin_target;
+#[cfg(feature = "inference-plugins")]
 mod plugins;
 mod process;
 #[cfg(feature = "inference-plugins")]

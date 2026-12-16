@@ -379,7 +379,9 @@ mod tests {
             .join("../../..")
             .join("launcher-data/plugins/onnx-runtime.json");
         let json = std::fs::read_to_string(manifest_path).unwrap();
-        let config: PluginConfig = serde_json::from_str(&json).unwrap();
+        let config = crate::plugins::PluginManifest::decode("onnx-runtime.json", &json)
+            .unwrap()
+            .plugin_config();
 
         assert_eq!(config.id, "onnx-runtime");
         assert_eq!(config.display_name, "ONNX Runtime");

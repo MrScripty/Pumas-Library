@@ -99,7 +99,9 @@ pub use onnx_runtime::{
     OnnxSessionStatus, OnnxSessionTask, OnnxTokenizedBatch, OnnxTokenizedInput, OnnxTokenizer,
     RealOnnxEmbeddingBackend, RemoteOnnxEmbeddingBackend,
 };
-pub use plugins::{PluginConfig, PluginLoader};
+pub use plugins::{
+    PluginConfig, PluginId, PluginLoader, PluginManifest, PluginModeId, PluginRegistry,
+};
 pub use process::ProcessManager;
 pub use providers::{
     ExecutableArtifactFormat, OpenAiGatewayEndpoint, ProviderBehavior, ProviderBinaryLaunchTarget,

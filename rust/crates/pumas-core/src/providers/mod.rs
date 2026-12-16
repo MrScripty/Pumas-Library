@@ -150,7 +150,8 @@ pub enum ProviderServingPlacementPolicy {
 /// A field of a serve request that may differ from the selected runtime
 /// profile. Fields not listed for a mode must be left unset (or Auto for the
 /// device mode); serving validation refuses them with `unsupported_placement`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Ordered by declaration, the canonical order descriptors list them in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ServingRequestControl {

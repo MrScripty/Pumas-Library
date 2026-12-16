@@ -591,7 +591,7 @@ real desktop and keychain is the owner's.
   Process lists and placement fit are facts. Utilization cannot be credited
   to Pumas or to someone else without a threshold.
 - **Keep the token in `config.json`, or in the environment.** Rejected by
-  ADR 0016 and by the fork's ADR 0020 for `ct-agent`.
+  ADR 0016 and by the fork's ADR 0021 for `ct-agent`.
 - **Model connectors as backends.** Rejected. A backend is something Pumas
   calls. A connector calls Pumas, needs a lasting credential, and serves
   strangers.

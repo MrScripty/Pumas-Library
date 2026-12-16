@@ -1042,7 +1042,7 @@ async fn dispatch_admitted_command(
             boxed(|| status::restart_launcher(state)).await,
         )),
         RpcCommand::GetSandboxInfo => Ok(RpcOutcome::Sandbox(
-            boxed(|| status::get_sandbox_info()).await,
+            boxed(status::get_sandbox_info).await,
         )),
         RpcCommand::CheckGit => Ok(RpcOutcome::Git(Box::new(
             boxed(|| status::check_git(state)).await,

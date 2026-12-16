@@ -430,6 +430,70 @@ mod tests {
         assert_eq!(options.adapter_requirements[0].tag, "v2.9.1");
     }
 
+    #[cfg(target_arch = "x86_64")]
+    #[tokio::test]
+    async fn a_preview_carries_evidence_only_when_it_installs_a_records_versions() {
+        let root = tempfile::tempdir().unwrap();
+        let manager = VersionManager::new(root.path(), AppId::Torch)
+            .await
+            .unwrap();
+        // Packages resolved when installed may match no record: no evidence.
+        let TorchPreviewOutcome::Ready { preview } = manager
+            .preview_torch_runtime("v2.9.1", "cu130", "python3.12", "nunchaku")
+            .await
+            .unwrap()
+        else {
+            panic!("the Nunchaku selection was refused");
+        };
+        assert!(preview.evidence.is_none());
+
+        // Opting into the record's versions pins them, so the record is the
+        // selection's evidence and its constraints are that record's.
+        let TorchPreviewOutcome::Ready { preview } = manager
+            .preview_torch_runtime_with_verified_versions(
+                "v2.9.1",
+                "cu130",
+                "python3.12",
+                "nunchaku",
+                true,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("the verified Nunchaku selection was refused");
+        };
+        let evidence = preview.evidence.expect("a pinned selection has its record");
+        assert_eq!(evidence.tag, "v2.9.1");
+        assert_eq!(evidence.extras, vec!["nunchaku".to_owned()]);
+        assert_eq!(evidence.adapters, vec!["nunchaku".to_owned()]);
+        let selection = manager
+            .consume_torch_install_selection(&preview.preview_id, "v2.9.1")
+            .await
+            .unwrap();
+        assert_eq!(
+            selection.verified_constraints,
+            Some(super::super::torch_verified::pip_constraints(&evidence))
+        );
+
+        // A selection with no record is refused with the reason, not sent
+        // without evidence.
+        let TorchPreviewOutcome::Rejected { reason, message } = manager
+            .preview_torch_runtime_with_verified_versions(
+                "v2.9.1",
+                "cpu",
+                "python3.12",
+                "none",
+                true,
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("a selection with no record was accepted");
+        };
+        assert_eq!(reason, TorchPreviewRejectionReason::Unsupported);
+        assert!(message.contains("No verified combination"), "{message}");
+    }
+
     #[test]
     fn nunchaku_requirement_matches_the_resolver_that_owns_its_wheel() {
         let resolver = include_str!("../../../../../torch-server/resolve_runtime.py");
@@ -486,7 +550,7 @@ mod tests {
             else {
                 panic!("selection refused")
             };
-            assert_eq!(preview.qualification, "unverified");
+            assert!(preview.evidence.is_none());
             assert!(preview.artifacts.is_empty());
             assert_eq!(preview.adapter, adapter);
             assert!(preview.extras.is_empty());
@@ -699,7 +763,11 @@ pub struct TorchPreview {
     /// Optional extras this install adds to the general modalities.
     pub extras: Vec<String>,
     pub artifacts: Vec<TorchArtifact>,
-    pub qualification: String,
+    /// The verified record this selection installs the versions of, present
+    /// only when the caller opted into a record's versions. Without that,
+    /// packages are resolved when installed and may match no record.
+    /// Boxed: a record is large and only `verified_versions` previews carry one.
+    pub evidence: Option<Box<super::torch_verified::TorchVerifiedRuntime>>,
     pub expires_in_seconds: u64,
     /// For `build=auto`: the builds the install will try and, when only the
     /// CPU build, why.
@@ -1279,14 +1347,14 @@ impl VersionManager {
             // Installed by the former fixed v2.9.1 preset. The recipe records
             // no adapter; it carried both image adapters, so the Nunchaku record
             // (a superset of the Flux 2 one) is the one its packages can match.
-            // The recipe ID alone qualifies nothing: only recorded artifacts can.
+            // The recipe ID alone matches no record: only recorded artifacts can.
             installed.push(if recipe["recipe_id"] == "torch-upstream-2.9.1-r1" {
                 let mut artifacts = installed_artifacts(&self.versions_dir().join(&tag)).await;
                 if artifacts.is_empty() {
                     artifacts =
                         serde_json::from_value(recipe["artifacts"].clone()).unwrap_or_default();
                 }
-                let qualified = super::torch_verified::is_verified(
+                let evidence = super::torch_verified::matching_record(
                     &tag,
                     "cu130",
                     "python3.12",
@@ -1305,7 +1373,7 @@ impl VersionManager {
                     adapter: Some("bundled".into()),
                     extras: Some(extras),
                     capabilities,
-                    qualified,
+                    evidence,
                 }
             } else {
                 let (build, python, adapter) =
@@ -1317,12 +1385,14 @@ impl VersionManager {
                 } else {
                     adapter.as_deref().map(extras_for_adapter)
                 };
-                let qualified = match (&build, &python, &extras) {
+                let evidence = match (&build, &python, &extras) {
                     (Some(build), Some(python), Some(extras)) => {
                         let artifacts = installed_artifacts(&self.versions_dir().join(&tag)).await;
-                        super::torch_verified::is_verified(&tag, build, python, extras, &artifacts)
+                        super::torch_verified::matching_record(
+                            &tag, build, python, extras, &artifacts,
+                        )
                     }
-                    _ => false,
+                    _ => None,
                 };
                 let adapter = adapter.or_else(|| {
                     extras
@@ -1340,7 +1410,7 @@ impl VersionManager {
                     adapter,
                     extras,
                     capabilities,
-                    qualified,
+                    evidence,
                 }
             });
         }
@@ -1470,9 +1540,9 @@ impl VersionManager {
                 }
             }
         }
-        let verified_constraints = if verified_versions {
-            match super::torch_verified::verified_constraints(tag, build, python, &extras) {
-                Some(constraints) => Some(constraints),
+        let evidence = if verified_versions {
+            match super::torch_verified::verified_record(tag, build, python, &extras) {
+                Some(record) => Some(Box::new(record)),
                 None => {
                     return Ok(TorchPreviewOutcome::Rejected {
                         reason: TorchPreviewRejectionReason::Unsupported,
@@ -1497,7 +1567,9 @@ impl VersionManager {
                 .as_ref()
                 .map(|automatic| automatic.candidates.clone())
                 .unwrap_or_default(),
-            verified_constraints,
+            verified_constraints: evidence
+                .as_deref()
+                .map(super::torch_verified::pip_constraints),
             tag: tag.to_owned(),
             build: build.to_owned(),
             python: python.to_owned(),
@@ -1530,7 +1602,7 @@ impl VersionManager {
                 adapter: adapter.to_owned(),
                 extras,
                 artifacts: Vec::new(),
-                qualification: "unverified".to_owned(),
+                evidence,
                 expires_in_seconds: PREVIEW_TTL.as_secs(),
                 automatic,
             },

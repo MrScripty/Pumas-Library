@@ -1734,3 +1734,96 @@ async fn unreadable_download_state_disables_downloads_without_blocking_startup()
         assert_eq!(std::fs::read(&store).unwrap(), saved);
     }
 }
+
+#[tokio::test]
+async fn an_injected_provider_registry_decides_which_providers_take_profiles() {
+    use pumas_library::providers::{ProviderBehavior, ProviderRegistry};
+
+    let temp_dir = create_test_env();
+    let _registry = registry_test_guard(temp_dir.path());
+    let without_ollama = ProviderRegistry::from_behaviors(
+        ProviderRegistry::builtin()
+            .providers()
+            .into_iter()
+            .filter(|behavior| behavior.provider != RuntimeProviderId::Ollama)
+            .cloned()
+            .collect::<Vec<ProviderBehavior>>(),
+    );
+    let api = PumasApi::builder(temp_dir.path())
+        .with_provider_registry(without_ollama)
+        .build()
+        .await
+        .unwrap();
+
+    let mut ollama = RuntimeProfileConfig::default_ollama();
+    ollama.profile_id = RuntimeProfileId::parse("ollama-unregistered").unwrap();
+    // The builtin registry accepts this profile; the injected one does not
+    // know Ollama, so the refusal proves the builder used it.
+    let refusal = api.upsert_runtime_profile(ollama).await;
+    assert!(
+        matches!(&refusal, Err(PumasError::InvalidParams { message })
+            if message == "runtime profile provider is not registered"),
+        "{refusal:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_in_process_launch_target_is_refused_with_its_reason() {
+    use pumas_library::providers::{
+        ProviderBehavior, ProviderInProcessRuntimeTarget, ProviderManagedLaunchStrategy,
+        ProviderManagedLaunchTarget, ProviderRegistry,
+    };
+
+    let temp_dir = create_test_env();
+    let _registry = registry_test_guard(temp_dir.path());
+    let mut in_process = ProviderBehavior::onnx_runtime();
+    in_process.managed_launch_strategies = vec![ProviderManagedLaunchStrategy {
+        provider_mode: RuntimeProviderMode::OnnxServe,
+        target: ProviderManagedLaunchTarget::InProcessRuntime(
+            ProviderInProcessRuntimeTarget::OnnxRuntime,
+        ),
+    }];
+    let providers = ProviderRegistry::from_behaviors(
+        ProviderRegistry::builtin()
+            .providers()
+            .into_iter()
+            .filter(|behavior| behavior.provider != RuntimeProviderId::OnnxRuntime)
+            .cloned()
+            .chain([in_process])
+            .collect::<Vec<ProviderBehavior>>(),
+    );
+    let api = PumasApi::builder(temp_dir.path())
+        .with_provider_registry(providers)
+        .build()
+        .await
+        .unwrap();
+
+    let profile = RuntimeProfileConfig {
+        profile_id: RuntimeProfileId::parse("onnx-in-process").unwrap(),
+        provider: RuntimeProviderId::OnnxRuntime,
+        provider_mode: RuntimeProviderMode::OnnxServe,
+        management_mode: RuntimeManagementMode::Managed,
+        name: "ONNX Runtime".to_string(),
+        enabled: true,
+        endpoint_url: RuntimeEndpointUrl::parse("http://127.0.0.1:19555").ok(),
+        port: RuntimePort::parse(19555).ok(),
+        device: Default::default(),
+        scheduler: Default::default(),
+        runtime_version: None,
+    };
+    api.upsert_runtime_profile(profile).await.unwrap();
+    let version_dir = temp_dir.path().join("launcher-data").join("onnx-runtime");
+    std::fs::create_dir_all(&version_dir).unwrap();
+    let result = api
+        .launch_runtime_profile(
+            RuntimeProfileId::parse("onnx-in-process").unwrap(),
+            "local-build",
+            &version_dir,
+        )
+        .await;
+    assert!(
+        matches!(&result, Err(PumasError::InvalidParams { message })
+            if message.starts_with("in-process runtime profiles are not supported")),
+        "{result:?}"
+    );
+}

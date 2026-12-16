@@ -57,8 +57,6 @@ async fn failed_initialization(
     anyhow::anyhow!(failures.join("; "))
 }
 
-/// The caller spawns and observes this task without aborting it on a stop signal.
-/// No inference runtime or model is selected/loaded by this control-plane start.
 /// The providers this build's embedded plugins describe (ADR 0014). The
 /// library-only build embeds none and keeps the library's own set.
 #[cfg(feature = "inference-plugins")]
@@ -83,6 +81,8 @@ async fn start_authority(
     authority.start().await
 }
 
+/// The caller spawns and observes this task without aborting it on a stop signal.
+/// No inference runtime or model is selected/loaded by this control-plane start.
 pub(crate) async fn start(
     args: Args,
     mut root: PathBuf,

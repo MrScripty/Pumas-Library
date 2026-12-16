@@ -937,7 +937,11 @@ async fn models_list_keeps_healthy_routes_and_reports_a_lost_routers_models_unav
     );
     assert_eq!(
         resolve_openai_served_model(value.clone(), "stale-alias"),
-        OpenAiServedModelLookup::Unavailable
+        OpenAiServedModelLookup::Unavailable(UnroutableTarget {
+            reason:
+                "the llama.cpp router's model observation is unavailable; retry after it reconnects",
+            retryable: true,
+        })
     );
     assert!(matches!(
         resolve_openai_served_model(value, "healthy"),
@@ -1005,8 +1009,71 @@ async fn uncertain_catalog_with_current_observation_cannot_discover_or_route() {
         .contains("restart"));
     assert_eq!(
         resolve_openai_served_model(value, "synthetic-alias"),
-        OpenAiServedModelLookup::Unavailable
+        OpenAiServedModelLookup::Unavailable(UnroutableTarget {
+            reason: "the llama.cpp router's model state is uncertain; stop and restart its runtime profile",
+            retryable: false,
+        })
     );
+}
+
+#[tokio::test]
+async fn a_request_for_a_model_its_router_cannot_route_gives_the_listed_reason() {
+    use pumas_library::models::{RouterCatalogState, RouterObservationState};
+    let (_temp, state) = gateway_test_state().await;
+    record_llama_served_model(&state, "http://127.0.0.1:9").await;
+    let chat = || {
+        Bytes::from(
+            json!({"model": "llama", "messages": [{"role": "user", "content": "hi"}]}).to_string(),
+        )
+    };
+    for (generation, observation, catalog, retry_after, reason) in [
+        (
+            1,
+            RouterObservationState::Current,
+            RouterCatalogState::Uncertain,
+            false,
+            "the llama.cpp router's model state is uncertain; stop and restart its runtime profile",
+        ),
+        (
+            2,
+            RouterObservationState::Connecting,
+            RouterCatalogState::Current,
+            true,
+            "the llama.cpp router's model observation is connecting; retry shortly",
+        ),
+    ] {
+        let mut sync = router_sync("llama-cpu", observation, catalog);
+        sync.generation = generation;
+        state.api.record_router_profile_sync_for_test(sync).unwrap();
+        let response = handle_openai_proxy(
+            State(state.clone()),
+            OriginalUri("/v1/chat/completions".parse().unwrap()),
+            None,
+            chat(),
+        )
+        .await;
+        let (status, headers, body) = json_response(response).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+        assert_eq!(body["error"]["code"], "endpoint_unavailable");
+        assert_eq!(body["error"]["message"], reason);
+        // Retrying cannot repair an uncertain catalog, so no Retry-After.
+        assert_eq!(
+            headers.contains_key(header::RETRY_AFTER),
+            retry_after,
+            "{observation:?} {catalog:?}"
+        );
+        // The model list gives the same reason (while a router reconnects
+        // with nothing else routable, the whole list is a 503 instead).
+        if !retry_after {
+            let (_, _, listed) = json_response(
+                handle_openai_models(State(state.clone()))
+                    .await
+                    .into_response(),
+            )
+            .await;
+            assert_eq!(listed["unavailable"][0]["reason"], reason, "{listed}");
+        }
+    }
 }
 
 #[test]

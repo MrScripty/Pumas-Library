@@ -79,9 +79,9 @@ async fn selected(
         Ok(OpenAiServedModelLookup::Ambiguous { message, .. }) => {
             Err(Rejection::new(ErrorCode::AmbiguousModel, message))
         }
-        Ok(OpenAiServedModelLookup::Unavailable) => Err(Rejection::new(
+        Ok(OpenAiServedModelLookup::Unavailable(unroutable)) => Err(Rejection::new(
             ErrorCode::CapabilityUnavailable,
-            format!("serving status for {target} is unavailable"),
+            format!("{target} cannot be routed now: {}", unroutable.reason),
         )),
         Err(_) => Err(Rejection::new(
             ErrorCode::CapabilityUnavailable,

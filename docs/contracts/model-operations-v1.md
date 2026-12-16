@@ -126,9 +126,13 @@ reconnecting or uncertain, or its Torch runtime is not ready) is left out of
 `data` and listed in the additive `unavailable` array as
 `{"id", "profiles", "code", "reason"}`, so one lost runtime never hides the
 others. `unavailable` has one entry per ID and profile, each with its own
-reason, so an ID served by several profiles may appear more than once. `unavailable` is absent when every loaded model is routable. Only
-when nothing can be routed while a router observation reconnects does the
-list answer `503` `endpoint_unavailable` with `Retry-After`.
+reason, so an ID served by several profiles may appear more than once.
+`unavailable` is absent when every loaded model is routable. Only when
+nothing can be routed while a router observation reconnects does the list
+answer `503` `endpoint_unavailable` with `Retry-After`. A request for a model
+its router cannot route now is refused `503` `endpoint_unavailable` with the
+same reason; it carries `Retry-After` only when retrying can help (not for an
+uncertain catalog, which needs its runtime profile restarted).
 
 `GET /v1/capabilities?model=<served-alias>&profile=<optional-exact-profile>`
 requires an explicitly selected serving identity. It returns

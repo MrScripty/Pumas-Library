@@ -691,10 +691,8 @@ pub(super) async fn dispatch_openai(
                 format!("model is not served: {}", requested_model.as_str()),
             );
         }
-        Ok(OpenAiServedModelLookup::Unavailable) => {
-            return router_observation_unavailable(
-                "Selected router model observation is unavailable",
-            );
+        Ok(OpenAiServedModelLookup::Unavailable(target)) => {
+            return unroutable_target_response(target);
         }
         Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
             return openai_error_response_with_code(StatusCode::CONFLICT, code, message);
@@ -1042,10 +1040,8 @@ async fn handle_image_generation(
                 format!("model is not served: {}", request.model.as_str()),
             );
         }
-        Ok(OpenAiServedModelLookup::Unavailable) => {
-            return router_observation_unavailable(
-                "Selected router model observation is unavailable",
-            );
+        Ok(OpenAiServedModelLookup::Unavailable(target)) => {
+            return unroutable_target_response(target);
         }
         Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
             return openai_error_response_with_code(StatusCode::CONFLICT, code, message);
@@ -1401,11 +1397,33 @@ fn openai_model_id(model: &ServedModelStatus) -> &str {
 pub(super) enum OpenAiServedModelLookup {
     Found(Box<ServedModelStatus>),
     NotFound,
-    Unavailable,
+    /// Served, but its llama.cpp router cannot route it now.
+    Unavailable(UnroutableTarget),
     Ambiguous {
         code: ModelServeErrorCode,
         message: String,
     },
+}
+
+/// Why a served model cannot be routed now, as `/v1/models` reports it, and
+/// whether retrying can help (an uncertain catalog needs a restart instead).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct UnroutableTarget {
+    pub(super) reason: &'static str,
+    pub(super) retryable: bool,
+}
+
+/// A request for a model that cannot be routed now: 503 with the same reason
+/// `/v1/models` gives, and `Retry-After` only when retrying can help.
+fn unroutable_target_response(target: UnroutableTarget) -> Response {
+    if target.retryable {
+        return router_observation_unavailable(target.reason);
+    }
+    openai_error_response_with_code(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ModelServeErrorCode::EndpointUnavailable,
+        target.reason,
+    )
 }
 
 /// Profile selection narrows the same alias-first resolver used by legacy routes.
@@ -1430,10 +1448,27 @@ fn resolve_openai_served_model(
     snapshot: ServingStatusSnapshot,
     requested_model: &str,
 ) -> OpenAiServedModelLookup {
-    let unavailable_target = snapshot.served_models.iter().any(|model| {
-        (model.model_id == requested_model || model.model_alias.as_deref() == Some(requested_model))
-            && !router_profile_current(&snapshot.router_profiles, &model.profile_id)
-    });
+    // Of the requested model's servings that cannot be routed now, report one
+    // retrying can help with when there is one.
+    let unavailable_target = snapshot
+        .served_models
+        .iter()
+        .filter(|model| {
+            model.model_id == requested_model
+                || model.model_alias.as_deref() == Some(requested_model)
+        })
+        .filter_map(|model| {
+            let reason = router_unroutable_reason(&snapshot.router_profiles, &model.profile_id)?;
+            let retryable = snapshot
+                .router_profiles
+                .iter()
+                .find(|profile| profile.profile_id == model.profile_id)
+                .is_none_or(|profile| {
+                    profile.catalog_state != pumas_library::models::RouterCatalogState::Uncertain
+                });
+            Some(UnroutableTarget { reason, retryable })
+        })
+        .max_by_key(|target| target.retryable);
     let loaded: Vec<ServedModelStatus> = snapshot
         .served_models
         .into_iter()
@@ -1478,10 +1513,9 @@ fn resolve_openai_served_model(
         };
     }
 
-    if unavailable_target {
-        OpenAiServedModelLookup::Unavailable
-    } else {
-        OpenAiServedModelLookup::NotFound
+    match unavailable_target {
+        Some(target) => OpenAiServedModelLookup::Unavailable(target),
+        None => OpenAiServedModelLookup::NotFound,
     }
 }
 

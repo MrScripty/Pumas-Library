@@ -56,6 +56,22 @@ pub fn cuda_toolkit(asset_name: &str) -> Option<CudaToolkit> {
     Some(CudaToolkit { major, minor })
 }
 
+/// The platform word upstream's archive names use for `os` (`std::env::consts`
+/// spelling) on `arch` (upstream's spelling: `x64`, `arm64`):
+/// `llama-b12994-bin-ubuntu-x64.tar.gz` is `ubuntu`, `-bin-win-` is `win`.
+///
+/// macOS means Apple Silicon only (ADR 0014): upstream's `macos-x64` build is
+/// not offered, and an Intel Mac is refused with the reason.
+pub fn archive_platform<'a>(os: &'a str, arch: &str) -> Result<&'a str, &'static str> {
+    match os {
+        "linux" => Ok("ubuntu"),
+        "macos" if arch == "arm64" => Ok("macos"),
+        "macos" => Err(crate::platform::INTEL_MAC_RUNTIME_REFUSAL),
+        "windows" => Ok("win"),
+        other => Ok(other),
+    }
+}
+
 /// The archive of CUDA runtime DLLs upstream publishes for a Windows CUDA
 /// build (`llama-b12969-bin-win-cuda-12.4-x64.zip` pairs with
 /// `cudart-llama-bin-win-cuda-12.4-x64.zip`). `None` for every other asset.
@@ -111,6 +127,19 @@ pub fn missing_cuda_libraries(binary_dir: &Path, version_dir: &Path) -> Option<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn archive_platform_names_upstream_words_and_refuses_intel_macs() {
+        assert_eq!(archive_platform("linux", "x64"), Ok("ubuntu"));
+        assert_eq!(archive_platform("linux", "arm64"), Ok("ubuntu"));
+        assert_eq!(archive_platform("windows", "x64"), Ok("win"));
+        assert_eq!(archive_platform("windows", "arm64"), Ok("win"));
+        assert_eq!(archive_platform("macos", "arm64"), Ok("macos"));
+        assert_eq!(
+            archive_platform("macos", "x64"),
+            Err(crate::platform::INTEL_MAC_RUNTIME_REFUSAL)
+        );
+    }
 
     #[test]
     fn the_toolkit_is_read_from_the_asset_name() {

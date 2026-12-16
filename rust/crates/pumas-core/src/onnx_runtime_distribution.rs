@@ -98,12 +98,15 @@ impl OnnxRuntimeVariant {
     }
 
     /// Upstream archive platform names for this variant, most specific first.
+    ///
+    /// macOS means Apple Silicon only (ADR 0014): upstream's `osx-x86_64`
+    /// build is not offered, and `osx-universal2` serves only as Apple
+    /// Silicon's fallback for older releases without an `osx-arm64` build.
     fn platform_names(self, os: &str, arch: &str) -> &'static [&'static str] {
         match (self, os, arch) {
             (Self::Cpu, "linux", "x86_64") => &["linux-x64"],
             (Self::Cpu, "linux", "aarch64") => &["linux-aarch64"],
             (Self::Cpu, "macos", "aarch64") => &["osx-arm64", "osx-universal2"],
-            (Self::Cpu, "macos", "x86_64") => &["osx-x86_64", "osx-universal2"],
             (Self::Cpu, "windows", "x86_64") => &["win-x64"],
             (Self::Cpu, "windows", "aarch64") => &["win-arm64"],
             (Self::Cuda12, "linux", "x86_64") => &["linux-x64-gpu_cuda12", "linux-x64-gpu"],
@@ -344,16 +347,124 @@ mod tests {
             select("macos", "aarch64"),
             Some("onnxruntime-osx-arm64-1.24.2.tgz")
         );
-        assert_eq!(
-            select("macos", "x86_64"),
-            Some("onnxruntime-osx-universal2-1.24.2.tgz")
-        );
+        // Intel Macs are not offered a build, not even the universal2 one.
+        assert_eq!(select("macos", "x86_64"), None);
         assert_eq!(
             select("windows", "x86_64"),
             Some("onnxruntime-win-x64-1.24.2.zip")
         );
         assert_eq!(select("windows", "aarch64"), None);
         assert_eq!(select("freebsd", "x86_64"), None);
+    }
+
+    /// Every build offered on each platform Pumas ships or serves, most
+    /// specific archive first. Dropping Intel Mac builds (ADR 0014) left the
+    /// other platforms' builds as they were.
+    #[test]
+    fn archive_names_per_platform_offer_no_intel_mac_build() {
+        use OnnxRuntimeVariant::{Cpu, Cuda12, Cuda13};
+        let version = semver::Version::parse("1.31.1").unwrap();
+        let names = |variant, os, arch| variant_archive_names(&version, variant, os, arch);
+        let expected: [(OnnxRuntimeVariant, &str, &str, &[&str]); 18] = [
+            (
+                Cpu,
+                "linux",
+                "x86_64",
+                &["onnxruntime-linux-x64-1.31.1.tgz"],
+            ),
+            (
+                Cuda12,
+                "linux",
+                "x86_64",
+                &[
+                    "onnxruntime-linux-x64-gpu_cuda12-1.31.1.tgz",
+                    "onnxruntime-linux-x64-gpu-1.31.1.tgz",
+                ],
+            ),
+            (
+                Cuda13,
+                "linux",
+                "x86_64",
+                &["onnxruntime-linux-x64-gpu_cuda13-1.31.1.tgz"],
+            ),
+            (
+                Cpu,
+                "linux",
+                "aarch64",
+                &["onnxruntime-linux-aarch64-1.31.1.tgz"],
+            ),
+            (Cuda12, "linux", "aarch64", &[]),
+            (Cuda13, "linux", "aarch64", &[]),
+            (
+                Cpu,
+                "windows",
+                "x86_64",
+                &["onnxruntime-win-x64-1.31.1.zip"],
+            ),
+            (
+                Cuda12,
+                "windows",
+                "x86_64",
+                &[
+                    "onnxruntime-win-x64-gpu_cuda12-1.31.1.zip",
+                    "onnxruntime-win-x64-gpu-1.31.1.zip",
+                ],
+            ),
+            (
+                Cuda13,
+                "windows",
+                "x86_64",
+                &["onnxruntime-win-x64-gpu_cuda13-1.31.1.zip"],
+            ),
+            (
+                Cpu,
+                "windows",
+                "aarch64",
+                &["onnxruntime-win-arm64-1.31.1.zip"],
+            ),
+            (Cuda12, "windows", "aarch64", &[]),
+            (Cuda13, "windows", "aarch64", &[]),
+            (
+                Cpu,
+                "macos",
+                "aarch64",
+                &[
+                    "onnxruntime-osx-arm64-1.31.1.tgz",
+                    "onnxruntime-osx-universal2-1.31.1.tgz",
+                ],
+            ),
+            (Cuda12, "macos", "aarch64", &[]),
+            (Cuda13, "macos", "aarch64", &[]),
+            (Cpu, "macos", "x86_64", &[]),
+            (Cuda12, "macos", "x86_64", &[]),
+            (Cuda13, "macos", "x86_64", &[]),
+        ];
+        for (variant, os, arch, archives) in expected {
+            assert_eq!(
+                names(variant, os, arch),
+                archives,
+                "{variant:?} {os}-{arch}"
+            );
+        }
+    }
+
+    /// Apple Silicon falls back to the universal2 archive for a release that
+    /// publishes no arm64 one; an Intel Mac gets neither.
+    #[test]
+    fn apple_silicon_keeps_the_universal2_fallback() {
+        let version = semver::Version::parse("1.24.2").unwrap();
+        let assets = [
+            asset("onnxruntime-osx-universal2-1.24.2.tgz"),
+            asset("onnxruntime-osx-x86_64-1.24.2.tgz"),
+        ];
+        let select = |os, arch| {
+            select_platform_archive(&assets, &version, os, arch).map(|asset| asset.name.as_str())
+        };
+        assert_eq!(
+            select("macos", "aarch64"),
+            Some("onnxruntime-osx-universal2-1.24.2.tgz")
+        );
+        assert_eq!(select("macos", "x86_64"), None);
     }
 
     #[test]

@@ -1247,6 +1247,7 @@ impl VersionManager {
         if self.app_id != AppId::Torch {
             return Err(failed("Torch manager required"));
         }
+        self.ensure_runtime_host_supported()?;
         /// The saved install-time probe, or `Null` when it is absent.
         async fn probe_results(version_dir: &Path) -> serde_json::Value {
             fs::read(version_dir.join("probe-results.json"))
@@ -1411,6 +1412,12 @@ impl VersionManager {
         adapter: &str,
         verified_versions: bool,
     ) -> Result<TorchPreviewOutcome> {
+        if let Some(message) = self.runtime_host_refusal() {
+            return Ok(TorchPreviewOutcome::Rejected {
+                reason: TorchPreviewRejectionReason::Unsupported,
+                message,
+            });
+        }
         if cfg!(all(target_os = "macos", target_arch = "aarch64"))
             && self.app_id == AppId::Torch
             && build.starts_with("cu")

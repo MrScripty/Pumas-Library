@@ -221,6 +221,7 @@ async fn exercise_resume() {
     let (close_cold, cold_held) = tokio::sync::oneshot::channel::<()>();
     let (range_requested, range_seen) = tokio::sync::oneshot::channel();
     let (finish_range, range_held) = tokio::sync::oneshot::channel::<()>();
+    let (successor_resuming, successor_resume_sent) = tokio::sync::oneshot::channel::<()>();
     let source_bytes = bytes.clone();
     // Start the source watchdog only after RPC startup and paused-state recovery.
     let api = build_test_api_with_hf_fixture(root, source.clone()).await;
@@ -261,6 +262,11 @@ async fn exercise_resume() {
             .unwrap();
         drop(retry);
 
+        // Time the successor's request from its resume, not from here: in
+        // between, the test restarts the API and server, whose construction
+        // is CPU-bound and slows with machine load. An early request would
+        // wait in the listener's backlog.
+        successor_resume_sent.await.unwrap();
         let (mut cold, _) = tokio::time::timeout(WATCHDOG, listener.accept())
             .await
             .unwrap()
@@ -397,6 +403,7 @@ async fn exercise_resume() {
     // Queued/Downloading snapshots project to Paused; explicit resume is allowed.
     rpc.status("error", Some(12)).await;
     assert_eq!(document(root)["queue_admissions"][ID], admitted);
+    successor_resuming.send(()).unwrap();
     assert_eq!(rpc.call("resume_model_download").await["success"], true);
     tokio::time::timeout(WATCHDOG, cold_seen)
         .await

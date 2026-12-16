@@ -26,8 +26,8 @@ use crate::error::{PumasError, Result};
 use crate::index::ModelIndex;
 use crate::model_library::download_store::PersistedDownload;
 use crate::model_library::{
-    resolve_model_type_with_rules, InPlaceImportSpec, ModelLibraryWatcher, ModelMetadata,
-    ModelType, RepoFileTree,
+    resolve_model_type_with_rules, CustodyRefusal, InPlaceImportSpec, ModelLibraryWatcher,
+    ModelMetadata, ModelType, MutationTargets, ReclassifyPlacement, RepoFileTree,
 };
 
 use super::runtime_tasks::{RuntimeTaskContext, RuntimeTasks};
@@ -242,6 +242,11 @@ pub(crate) struct ReconciliationCoordinator {
     /// One pass waits for the library root's release at a time; deferrals
     /// while it waits are covered by the pass it starts.
     after_release_pending: std::sync::atomic::AtomicBool,
+    /// One pass waits for download custody that deferred models to end at a
+    /// time; deferrals while it waits join `custody_deferrals`.
+    after_custody_pending: std::sync::atomic::AtomicBool,
+    /// For each model deferred by download custody, the targets custody held.
+    custody_deferrals: StdMutex<Vec<MutationTargets>>,
     #[cfg(test)]
     cleanup_observer: StdMutex<Option<CleanupObserver>>,
 }
@@ -253,6 +258,8 @@ impl ReconciliationCoordinator {
             model_cooldown,
             all_cooldown,
             after_release_pending: std::sync::atomic::AtomicBool::new(false),
+            after_custody_pending: std::sync::atomic::AtomicBool::new(false),
+            custody_deferrals: StdMutex::new(Vec::new()),
             #[cfg(test)]
             cleanup_observer: StdMutex::new(None),
         }
@@ -426,6 +433,12 @@ impl ReconciliationCoordinator {
             Ok(state) => state,
             Err(poisoned) => poisoned.into_inner(),
         }
+    }
+
+    fn lock_custody_deferrals(&self) -> std::sync::MutexGuard<'_, Vec<MutationTargets>> {
+        self.custody_deferrals
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
@@ -639,7 +652,8 @@ async fn execute_reconciliation(
         if yield_to_user() {
             return Err(PumasError::DownloadRootBusy);
         }
-        let changes = run_scope(&inputs, &context, &scope, background_full_scan).await?;
+        let changes =
+            run_scope(&inputs, &context, &scope, background_full_scan, run.intent).await?;
         if yield_to_user() {
             return Err(PumasError::DownloadRootBusy);
         }
@@ -817,6 +831,74 @@ fn schedule_after_root_release(inputs: ReconciliationInputs) {
         }
         // Cleared before the follow-up is scheduled, so a deferral by that
         // follow-up waits again.
+        drop(pending);
+        inputs.reconciliation.lock_state().all.dirty = true;
+        schedule_dirty_followup(inputs);
+    });
+}
+
+/// Re-run the library pass once download custody that deferred models ends:
+/// their download finishes or is cancelled, a quarantine is resolved, a
+/// resolution is confirmed or rejected. Custody is recorded in the download
+/// store, so the wait wakes on each publication of that store by this
+/// process and rechecks only the deferred models' custody; nothing runs
+/// while it holds. `held` lists, per deferred model, the targets custody
+/// refused.
+fn schedule_after_custody_change(inputs: ReconciliationInputs, held: Vec<MutationTargets>) {
+    /// Clears the pending mark when the waiting pass ends, however it ends.
+    struct Pending(Arc<ReconciliationCoordinator>);
+    impl Drop for Pending {
+        fn drop(&mut self) {
+            self.0
+                .after_custody_pending
+                .store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    if held.is_empty() {
+        return;
+    }
+    let Ok(authority) = inputs.model_library.mutation_authority() else {
+        return;
+    };
+    // Subscribed before the first check below, so a change after the
+    // refusal is either seen by that check or wakes the wait.
+    let mut changed = authority.custody_change_signal();
+    {
+        let mut deferrals = inputs.reconciliation.lock_custody_deferrals();
+        for targets in held {
+            if !deferrals.contains(&targets) {
+                deferrals.push(targets);
+            }
+        }
+    }
+    // A pass already waiting rechecks every deferral on its next wake.
+    if inputs
+        .reconciliation
+        .after_custody_pending
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+    {
+        return;
+    }
+    let pending = Pending(inputs.reconciliation.clone());
+    let runtime_tasks = inputs.runtime_tasks.clone();
+    runtime_tasks.spawn(async move {
+        let pending = pending;
+        loop {
+            let deferrals = inputs.reconciliation.lock_custody_deferrals().clone();
+            let held = deferrals.len();
+            let still_held = inputs.model_library.custody_still_held(deferrals).await;
+            if still_held.len() < held {
+                break;
+            }
+            if changed.changed().await.is_err() {
+                return;
+            }
+        }
+        // Cleared before the follow-up is scheduled, so what that pass
+        // defers waits again; it reclassifies every deferral, released or
+        // not, as the whole library is dirty.
+        inputs.reconciliation.lock_custody_deferrals().clear();
         drop(pending);
         inputs.reconciliation.lock_state().all.dirty = true;
         schedule_dirty_followup(inputs);
@@ -1779,10 +1861,14 @@ fn is_non_fatal_reclassify_error(error: &PumasError) -> bool {
     )
 }
 
+/// `defers_custody`: a background pass defers a model download custody
+/// holds and waits for that custody to end; a caller that asked for the
+/// model gets the refusal.
 async fn reconcile_model_scope(
     primary: &ReconciliationInputs,
     context: &RuntimeTaskContext,
     model_id: &str,
+    defers_custody: bool,
 ) -> Result<Vec<(String, String)>> {
     let model_dir = primary.model_library.library_root().join(model_id);
 
@@ -1817,18 +1903,27 @@ async fn reconcile_model_scope(
             // permission to edit/reclassify the producer-owned publication.
             return Ok(Vec::new());
         }
-        let replacement = match primary.model_library.reclassify_model(model_id).await {
+        let refusal = CustodyRefusal::default();
+        let replacement = match primary
+            .model_library
+            .reclassify_model_noting(model_id, ReclassifyPlacement::KeepBucket, &refusal)
+            .await
+        {
             Ok(replacement) => replacement,
-            // With the root free, download custody of the model refused the
-            // change. The root's release does not end that custody, so the
-            // model waits for its download or recovery to end instead of
-            // arming a library pass after the release.
+            // Download custody refused the change after it held the root.
+            // The root's release does not end that, so a background pass
+            // waits for the custody to end instead of for the release. A
+            // caller that asked for this model (a lookup) is told it is busy.
             Err(PumasError::DownloadRootBusy)
-                if primary.model_library.refusal_left_root_free().await =>
+                if defers_custody && refusal.held_targets().is_some() =>
             {
                 tracing::debug!(
-                    "Reconcile(model): download custody holds {}; reclassified after its download or recovery ends",
+                    "Reconcile(model): download custody holds {}; reclassified once that custody ends",
                     model_id
+                );
+                schedule_after_custody_change(
+                    primary.clone(),
+                    refusal.held_targets().into_iter().collect(),
                 );
                 None
             }
@@ -1888,12 +1983,15 @@ async fn reconcile_model_scope(
 }
 
 /// `yields`: a background scan gives way to a user action waiting for the
-/// library root; a user-requested one does not.
+/// library root; a user-requested one does not. `intent`: an opportunistic
+/// model pass defers a model download custody holds; a forced one (a
+/// lookup) reports the refusal.
 async fn run_scope(
     primary: &ReconciliationInputs,
     context: &RuntimeTaskContext,
     scope: &ReconcileScope,
     yields: bool,
+    intent: ReconcileIntent,
 ) -> Result<Vec<(String, String)>> {
     match scope {
         ReconcileScope::AllModels => {
@@ -1963,6 +2061,7 @@ async fn run_scope(
             let crate::model_library::ScanReclassification {
                 result: reclassify,
                 waits_for_root,
+                custody_held,
             } = primary
                 .model_library
                 .reclassify_all_models_for_scan(yields)
@@ -1987,21 +2086,22 @@ async fn run_scope(
                     });
             // Only a held root or a waiting user action is ended by the
             // root's release. A model held by download custody (its paused
-            // download, say) waits for that download or recovery to end;
-            // waiting for a root nothing holds would rerun this pass at
-            // once, and again after every pass, for as long as the custody
-            // lasts.
+            // download, say) waits for that custody to end instead: waiting
+            // for a root nothing holds would rerun this pass at once, and
+            // again after every pass, for as long as the custody lasts.
             if waits_for_root || yields_to_user {
                 tracing::info!(
                     "Reconcile(all): {} model(s) deferred until the library root is released",
                     reclassify.deferred.len()
                 );
                 schedule_after_root_release(primary.clone());
-            } else if !reclassify.deferred.is_empty() {
+            }
+            if !custody_held.is_empty() {
                 tracing::info!(
-                    "Reconcile(all): {} model(s) deferred while download custody holds them",
-                    reclassify.deferred.len()
+                    "Reconcile(all): {} model(s) deferred until download custody of them ends",
+                    custody_held.len()
                 );
+                schedule_after_custody_change(primary.clone(), custody_held);
             }
 
             if yields_to_user {
@@ -2039,7 +2139,8 @@ async fn run_scope(
             Ok(reclassify.changes)
         }
         ReconcileScope::Model(model_id) => {
-            match reconcile_model_scope(primary, context, model_id).await {
+            let defers_custody = intent == ReconcileIntent::Opportunistic;
+            match reconcile_model_scope(primary, context, model_id, defers_custody).await {
                 // An owned move or deletion can take the model away after the
                 // scope's existence check. The scope is then stale, exactly as
                 // if the directory had been gone before it started.
@@ -2340,7 +2441,7 @@ mod tests {
         let dir = stale_model_fixture(&api, model_id).await;
         let authority = primary.model_library.mutation_authority().unwrap();
         // A paused or running download into the model's own folder.
-        authority.begin_transfer_into(model_id, &dir);
+        let transfer = authority.begin_transfer_into(model_id, &dir);
 
         let scan = primary
             .model_library
@@ -2359,6 +2460,10 @@ mod tests {
             !scan.waits_for_root,
             "the library root's release does not end the download's custody"
         );
+        assert_eq!(
+            scan.custody_held,
+            vec![vec![(model_id.to_string(), dir.clone())]]
+        );
 
         primary.reconciliation.mark_dirty_all().await;
         assert!(
@@ -2366,29 +2471,70 @@ mod tests {
                 .await
                 .unwrap()
         );
-        // The pass is settled: nothing waits for a root no one holds, and no
-        // follow-up pass is owed or running, however long the scheduler
-        // runs. Before the fix the waiting pass found the root free at once,
-        // marked the library dirty and started the next full pass, forever.
+        // The pass is settled: it waits for the custody to end, not for a
+        // root no one holds, and no follow-up pass is owed or running,
+        // however long the scheduler runs. Before the fix the waiting pass
+        // found the root free at once, marked the library dirty and started
+        // the next full pass, forever.
+        settle_scheduler().await;
+        assert_settled_waiting_for_custody(primary);
+        let record = primary.model_library.load_metadata(&dir).unwrap().unwrap();
+        assert_eq!(record.subtype.as_deref(), Some("stale-subtype"));
+
+        // The download ends: the model is reclassified without any other
+        // event marking the library dirty.
+        authority.end_transfer(transfer);
+        wait_until_reclassified(primary, &dir).await;
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
+    }
+
+    async fn settle_scheduler() {
         for _ in 0..64 {
             tokio::task::yield_now().await;
         }
-        assert!(!primary
-            .reconciliation
-            .after_release_pending
-            .load(std::sync::atomic::Ordering::SeqCst));
-        {
-            let state = primary.reconciliation.lock_state();
-            assert!(!state.all.dirty, "no follow-up pass is owed");
-            assert!(state.all.active_run.is_none(), "no follow-up pass runs");
-            assert!(state
-                .models
-                .values()
-                .all(|model| !model.dirty && model.active_run.is_none()));
-        }
-        let record = primary.model_library.load_metadata(&dir).unwrap().unwrap();
-        assert_eq!(record.subtype.as_deref(), Some("stale-subtype"));
-        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
+    }
+
+    fn assert_settled_waiting_for_custody(primary: &PrimaryState) {
+        let coordinator = &primary.reconciliation;
+        assert!(
+            !coordinator
+                .after_release_pending
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "the root's release does not end the download's custody"
+        );
+        assert!(
+            coordinator
+                .after_custody_pending
+                .load(std::sync::atomic::Ordering::SeqCst),
+            "the deferral waits for the custody to end"
+        );
+        let state = coordinator.lock_state();
+        assert!(!state.all.dirty, "no library pass is owed");
+        assert!(state.all.active_run.is_none(), "no library pass runs");
+        assert!(state
+            .models
+            .values()
+            .all(|model| !model.dirty && model.active_run.is_none()));
+    }
+
+    /// Bounded: the custody wait wakes on the store change and its pass is
+    /// short, so this only allows for a slow test host.
+    async fn wait_until_reclassified(primary: &PrimaryState, dir: &std::path::Path) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                let subtype = primary
+                    .model_library
+                    .load_metadata(dir)
+                    .unwrap()
+                    .and_then(|metadata| metadata.subtype);
+                if subtype.as_deref() != Some("stale-subtype") {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the model is reclassified once its download's custody ends");
     }
 
     #[tokio::test]
@@ -2413,9 +2559,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_held_root_is_waited_for_even_while_custody_holds_the_model() {
-        // A download finalizer can hold the root while its quarantine or
-        // acquisition also holds models: the root's release ends the
-        // refusal, so the pass must still wait for it.
+        // A held root refuses before custody is consulted, so a model that
+        // custody also holds waits for the root's release, which can end
+        // both: a download finalizer drops its quarantine before it
+        // releases the root. A pass after the release meets the custody, if
+        // it still holds, and waits for that.
         let temp = TempDir::new().unwrap();
         let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
         let model_id = "llm/fixture/held";
@@ -2432,6 +2580,7 @@ mod tests {
             .unwrap();
         assert_eq!(scan.result.deferred.len(), 1, "{:?}", scan.result.deferred);
         assert!(scan.waits_for_root, "{:?}", scan.result.deferred);
+        assert!(scan.custody_held.is_empty(), "{:?}", scan.custody_held);
         drop(grant);
         api.primary().runtime_tasks.shutdown_owned().await.unwrap();
     }
@@ -2443,11 +2592,8 @@ mod tests {
         let primary = api.primary();
         let model_id = "llm/fixture/held";
         let dir = stale_model_fixture(&api, model_id).await;
-        primary
-            .model_library
-            .mutation_authority()
-            .unwrap()
-            .begin_transfer_into(model_id, &dir);
+        let authority = primary.model_library.mutation_authority().unwrap();
+        let transfer = authority.begin_transfer_into(model_id, &dir);
 
         primary.reconciliation.mark_dirty_model(model_id).await;
         assert!(reconcile_on_demand(
@@ -2457,23 +2603,39 @@ mod tests {
         )
         .await
         .unwrap());
-        for _ in 0..64 {
-            tokio::task::yield_now().await;
-        }
-        assert!(
-            !primary
-                .reconciliation
-                .after_release_pending
-                .load(std::sync::atomic::Ordering::SeqCst),
-            "the root's release does not end the download's custody"
-        );
-        {
-            let state = primary.reconciliation.lock_state();
-            assert!(!state.all.dirty, "no library pass is owed");
-            assert!(state.all.active_run.is_none(), "no library pass runs");
-        }
+        settle_scheduler().await;
+        assert_settled_waiting_for_custody(primary);
         let record = primary.model_library.load_metadata(&dir).unwrap().unwrap();
         assert_eq!(record.subtype.as_deref(), Some("stale-subtype"));
+
+        authority.end_transfer(transfer);
+        wait_until_reclassified(primary, &dir).await;
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_lookup_of_a_model_its_download_holds_reports_it_busy() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let primary = api.primary();
+        let model_id = "llm/fixture/held";
+        let dir = stale_model_fixture(&api, model_id).await;
+        primary
+            .model_library
+            .mutation_authority()
+            .unwrap()
+            .begin_transfer_into(model_id, &dir);
+
+        // A caller that asked for the model is told custody holds it, as
+        // before; only a background pass defers it quietly.
+        assert!(matches!(
+            reconcile_model_lookup(primary.as_ref(), model_id).await,
+            Err(PumasError::DownloadRootBusy)
+        ));
+        assert!(!primary
+            .reconciliation
+            .after_custody_pending
+            .load(std::sync::atomic::Ordering::SeqCst));
         api.primary().runtime_tasks.shutdown_owned().await.unwrap();
     }
 

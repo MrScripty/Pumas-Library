@@ -262,12 +262,17 @@ pub struct AcquisitionStore {
     store_lifetime: crate::platform::store_lifetime::StoreLifetime,
     path: PathBuf,
     mutation: Mutex<()>,
+    /// Bumped after every publication by this store, so work waiting on
+    /// download custody (held in this document) wakes when it may have
+    /// changed instead of polling. Writers in other processes do not bump it.
+    changes: tokio::sync::watch::Sender<u64>,
     #[cfg(test)]
     publication_fault: Option<std::sync::Arc<crate::metadata::PublicationSyncFault>>,
 }
 
 pub(crate) struct AcquisitionTransaction<'a> {
     _instance_guard: MutexGuard<'a, ()>,
+    changes: &'a tokio::sync::watch::Sender<u64>,
     #[cfg(test)]
     publication_fault: Option<&'a crate::metadata::PublicationSyncFault>,
     target: AtomicJsonTarget,
@@ -452,6 +457,7 @@ impl AcquisitionStore {
             store_lifetime,
             path: data_dir.join("downloads.json"),
             mutation: Mutex::new(()),
+            changes: tokio::sync::watch::Sender::new(0),
             #[cfg(test)]
             publication_fault: None,
         }
@@ -459,6 +465,13 @@ impl AcquisitionStore {
 
     pub(crate) fn store_lifetime(&self) -> crate::platform::store_lifetime::StoreLifetime {
         self.store_lifetime.clone()
+    }
+
+    /// Changes after each publication of this store's document by this
+    /// process. Subscribe before reading the store, so a change in between
+    /// is not missed.
+    pub(crate) fn change_signal(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
     }
 
     /// Eligibility check; does not publish or obtain workspace authority.
@@ -503,6 +516,7 @@ impl AcquisitionStore {
             }
             return Ok(AcquisitionTransaction {
                 _instance_guard: guard,
+                changes: &self.changes,
                 #[cfg(test)]
                 publication_fault: self.publication_fault.as_deref(),
                 target,
@@ -527,6 +541,7 @@ impl AcquisitionStore {
         }
         Ok(AcquisitionTransaction {
             _instance_guard: guard,
+            changes: &self.changes,
             #[cfg(test)]
             publication_fault: self.publication_fault.as_deref(),
             target,
@@ -554,6 +569,7 @@ impl AcquisitionStore {
         lock.lock()?;
         let transaction = AcquisitionTransaction {
             _instance_guard: guard,
+            changes: &self.changes,
             #[cfg(test)]
             publication_fault: self.publication_fault.as_deref(),
             target,
@@ -1229,10 +1245,17 @@ impl AcquisitionTransaction<'_> {
 
     fn publish_document(&self, document: &AcquisitionDocument) -> AtomicPublishResult {
         #[cfg(test)]
-        if let Some(fault) = self.publication_fault {
-            return self.target.publish_json_with_sync_fault(document, fault);
-        }
-        self.target.publish_json(document)
+        let publication = match self.publication_fault {
+            Some(fault) => self.target.publish_json_with_sync_fault(document, fault),
+            None => self.target.publish_json(document),
+        };
+        #[cfg(not(test))]
+        let publication = self.target.publish_json(document);
+        // Even a failed publication may have replaced the document, so
+        // waiters recheck either way; a spurious wake costs them one read.
+        self.changes
+            .send_modify(|changes| *changes = changes.wrapping_add(1));
+        publication
     }
 }
 

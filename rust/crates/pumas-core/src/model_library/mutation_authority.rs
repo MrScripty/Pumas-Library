@@ -510,16 +510,40 @@ impl LibraryMutationAuthority {
         index: &ModelIndex,
         targets: &[(String, PathBuf)],
     ) -> Result<LibraryMutationGuard> {
+        self.acquire_noting(index, targets, &CustodyRefusal::default())
+    }
+
+    /// [`Self::acquire`], recording in `refusal` when download custody (not
+    /// a held library root) refuses it.
+    pub(crate) fn acquire_noting(
+        &self,
+        index: &ModelIndex,
+        targets: &[(String, PathBuf)],
+        refusal: &CustodyRefusal,
+    ) -> Result<LibraryMutationGuard> {
         let grant = Arc::new(self.root.try_acquire_execution_grant()?);
-        self.acquire_under_grant(index, targets, grant)
+        self.acquire_under_grant_noting(index, targets, grant, refusal)
     }
 
     pub(crate) fn protect_metadata(
         &self,
         targets: &[(String, PathBuf)],
     ) -> Result<LibraryMutationGuard> {
+        self.protect_metadata_noting(targets, &CustodyRefusal::default())
+    }
+
+    /// [`Self::protect_metadata`], recording in `refusal` when download
+    /// custody (not a held library root) refuses it.
+    pub(crate) fn protect_metadata_noting(
+        &self,
+        targets: &[(String, PathBuf)],
+        refusal: &CustodyRefusal,
+    ) -> Result<LibraryMutationGuard> {
         let grant = Arc::new(self.root.try_acquire_execution_grant()?);
-        self.protect_metadata_under_grant(targets, grant)
+        grant.validate_root(&self.root)?;
+        let identities = self.validate_targets(targets)?;
+        self.require_no_download_custody_noting(&identities, targets, refusal)?;
+        Ok(Self::metadata_guard(grant))
     }
 
     pub(crate) fn protect_metadata_under_grant(
@@ -530,13 +554,17 @@ impl LibraryMutationAuthority {
         grant.validate_root(&self.root)?;
         let identities = self.validate_targets(targets)?;
         self.require_no_download_custody(&identities)?;
-        Ok(LibraryMutationGuard {
+        Ok(Self::metadata_guard(grant))
+    }
+
+    fn metadata_guard(grant: Arc<RootExecutionGrant>) -> LibraryMutationGuard {
+        LibraryMutationGuard {
             index: None,
             claims: Vec::new(),
             _grant: grant,
             _deletion_execution: None,
             mutation_started: false,
-        })
+        }
     }
 
     pub(crate) fn acquire_under_grant(
@@ -545,9 +573,19 @@ impl LibraryMutationAuthority {
         targets: &[(String, PathBuf)],
         grant: Arc<RootExecutionGrant>,
     ) -> Result<LibraryMutationGuard> {
+        self.acquire_under_grant_noting(index, targets, grant, &CustodyRefusal::default())
+    }
+
+    fn acquire_under_grant_noting(
+        &self,
+        index: &ModelIndex,
+        targets: &[(String, PathBuf)],
+        grant: Arc<RootExecutionGrant>,
+        refusal: &CustodyRefusal,
+    ) -> Result<LibraryMutationGuard> {
         grant.validate_root(&self.root)?;
         let identities = self.validate_targets(targets)?;
-        self.require_no_download_custody(&identities)?;
+        self.require_no_download_custody_noting(&identities, targets, refusal)?;
 
         let mut model_ids = targets
             .iter()
@@ -612,6 +650,37 @@ impl LibraryMutationAuthority {
                 destination.persisted_identity()
             })
             .collect()
+    }
+
+    fn require_no_download_custody_noting(
+        &self,
+        identities: &[PersistedDestinationIdentity],
+        targets: &[(String, PathBuf)],
+        refusal: &CustodyRefusal,
+    ) -> Result<()> {
+        let result = self.require_no_download_custody(identities);
+        if matches!(result, Err(PumasError::DownloadRootBusy)) {
+            refusal.note(targets);
+        }
+        result
+    }
+
+    /// Whether download custody holds any of `targets` now: the check a
+    /// mutation of them makes once it holds the library root.
+    pub(crate) fn download_custody_holds(&self, targets: &[(String, PathBuf)]) -> Result<bool> {
+        let identities = self.validate_targets(targets)?;
+        match self.require_no_download_custody(&identities) {
+            Ok(()) => Ok(false),
+            Err(PumasError::DownloadRootBusy) => Ok(true),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Changes whenever this process publishes the download store, which
+    /// holds every download custody record. Subscribe before checking
+    /// custody, so a change in between is not missed.
+    pub(crate) fn custody_change_signal(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.downloads.acquisition_store().change_signal()
     }
 
     fn require_no_download_custody(&self, targets: &[PersistedDestinationIdentity]) -> Result<()> {
@@ -924,6 +993,35 @@ pub(crate) fn owned_mutation_outcome<T>(result: Result<T>) -> Result<Result<T>> 
     }
 }
 
+/// Filled where a change is refused: the targets download custody held when
+/// it refused them. Both refusals surface as `DownloadRootBusy`, but only a
+/// held library root is ended by the root's release; custody ends when its
+/// download or recovery does. Empty when the change was not refused for
+/// custody. Shared by clones, so a refusal inside owned work reaches its
+/// caller.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CustodyRefusal(Arc<std::sync::Mutex<Option<MutationTargets>>>);
+
+/// The models a mutation changes, each with its folder in the library.
+pub(crate) type MutationTargets = Vec<(String, PathBuf)>;
+
+impl CustodyRefusal {
+    fn note(&self, targets: &[(String, PathBuf)]) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(targets.to_vec());
+    }
+
+    /// The targets download custody refused, if it refused the change.
+    pub(crate) fn held_targets(&self) -> Option<MutationTargets> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
 #[cfg(test)]
 impl LibraryMutationAuthority {
     /// Record a download transferring into `model_id`'s folder, so the folder
@@ -982,6 +1080,19 @@ impl LibraryMutationAuthority {
             })
             .unwrap();
         operation
+    }
+
+    /// Withdraw the transfer [`Self::begin_transfer_into`] recorded, ending
+    /// its custody.
+    pub(crate) fn end_transfer(&self, operation: Uuid) {
+        self.downloads
+            .acquisition_store()
+            .update_acquisitions(|records| {
+                records.get_mut(&operation).unwrap().phase =
+                    crate::acquisition::AcquisitionPhase::Withdrawn;
+                Ok(())
+            })
+            .unwrap();
     }
 }
 
@@ -1047,7 +1158,6 @@ mod tests {
 
     #[tokio::test]
     async fn canonical_acquisition_custody_blocks_model_mutation_until_withdrawal() {
-        use crate::acquisition::AcquisitionPhase;
         let temp = tempfile::TempDir::new().unwrap();
         let library_root = temp.path().join("library");
         let model = library_root.join("llm/family/model");
@@ -1063,19 +1173,40 @@ mod tests {
         let targets = authority
             .validate_targets(&[("llm/family/model".into(), model.clone())])
             .unwrap();
+        let claim = [("llm/family/model".to_string(), model.clone())];
         authority.require_no_download_custody(&targets).unwrap();
+        assert!(!authority.download_custody_holds(&claim).unwrap());
+        let mut changed = authority.custody_change_signal();
         let operation = authority.begin_transfer_into("llm/family/model", &model);
+        assert!(
+            changed.has_changed().unwrap(),
+            "custody changes are signalled"
+        );
+        changed.mark_unchanged();
         assert!(matches!(
             authority.require_no_download_custody(&targets),
             Err(PumasError::DownloadRootBusy)
         ));
-        downloads
-            .acquisition_store()
-            .update_acquisitions(|records| {
-                records.get_mut(&operation).unwrap().phase = AcquisitionPhase::Withdrawn;
-                Ok(())
-            })
-            .unwrap();
+        assert!(authority.download_custody_holds(&claim).unwrap());
+        // The refusal is recorded as custody's, with the targets it held.
+        let refusal = CustodyRefusal::default();
+        assert!(matches!(
+            authority.protect_metadata_noting(&claim, &refusal),
+            Err(PumasError::DownloadRootBusy)
+        ));
+        assert_eq!(refusal.held_targets(), Some(claim.to_vec()));
+        // A held root refuses before custody is consulted, so nothing is noted.
+        let grant = authority.root().try_acquire_execution_grant().unwrap();
+        let refusal = CustodyRefusal::default();
+        assert!(matches!(
+            authority.protect_metadata_noting(&claim, &refusal),
+            Err(PumasError::DownloadRootBusy)
+        ));
+        assert_eq!(refusal.held_targets(), None);
+        drop(grant);
+        authority.end_transfer(operation);
+        assert!(changed.has_changed().unwrap());
         authority.require_no_download_custody(&targets).unwrap();
+        assert!(!authority.download_custody_holds(&claim).unwrap());
     }
 }

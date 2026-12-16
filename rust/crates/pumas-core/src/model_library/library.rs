@@ -50,7 +50,8 @@ use crate::model_library::hashing::{verify_blake3, verify_sha256};
 use crate::model_library::identifier::{identify_model_type, ModelTypeInfo};
 use crate::model_library::importer::detect_dllm_from_config_json;
 use crate::model_library::mutation_authority::{
-    authority_unavailable, owned_mutation_outcome, LibraryImportGuard, LibraryMutationAuthority,
+    authority_unavailable, owned_mutation_outcome, CustodyRefusal, LibraryImportGuard,
+    LibraryMutationAuthority, MutationTargets,
 };
 use crate::model_library::naming::normalize_name;
 use crate::model_library::package_facts::{
@@ -4769,6 +4770,7 @@ impl ModelLibrary {
                 original_metadata,
                 cleared,
                 None,
+                CustodyRefusal::default(),
             )
             .await?;
             return Ok(resolved.model_type);
@@ -4788,6 +4790,7 @@ impl ModelLibrary {
             original_metadata,
             chosen,
             None,
+            CustodyRefusal::default(),
         )
         .await?;
         Ok(category)
@@ -4816,9 +4819,21 @@ impl ModelLibrary {
         model_id: &str,
         placement: ReclassifyPlacement,
     ) -> Result<Option<String>> {
+        self.reclassify_model_noting(model_id, placement, &CustodyRefusal::default())
+            .await
+    }
+
+    /// Reclassify a model, recording in `refusal` the targets download
+    /// custody held if it refused the change (`DownloadRootBusy` either way).
+    pub(crate) async fn reclassify_model_noting(
+        &self,
+        model_id: &str,
+        placement: ReclassifyPlacement,
+        refusal: &CustodyRefusal,
+    ) -> Result<Option<String>> {
         // Boxed: both futures are large, and callers nest them deeply.
         match Box::pin(self.plan_reclassification(model_id, placement)).await? {
-            Some(plan) => Box::pin(self.apply_reclassification(plan)).await,
+            Some(plan) => Box::pin(self.apply_reclassification_noting(plan, refusal)).await,
             None => Ok(None),
         }
     }
@@ -5063,6 +5078,15 @@ impl ModelLibrary {
         &self,
         plan: ReclassificationPlan,
     ) -> Result<Option<String>> {
+        self.apply_reclassification_noting(plan, &CustodyRefusal::default())
+            .await
+    }
+
+    async fn apply_reclassification_noting(
+        &self,
+        plan: ReclassificationPlan,
+        refusal: &CustodyRefusal,
+    ) -> Result<Option<String>> {
         let ReclassificationPlan {
             model_id,
             model_dir,
@@ -5082,6 +5106,7 @@ impl ModelLibrary {
                         original_metadata,
                         metadata,
                         result,
+                        refusal.clone(),
                     )
                     .await;
             }
@@ -5108,6 +5133,7 @@ impl ModelLibrary {
         }
         let tasks = authority.tasks();
         let library = self.clone();
+        let refusal = refusal.clone();
         tasks
             .run_owned("reclassify model relocation", move |context| async move {
                 owned_mutation_outcome(
@@ -5124,6 +5150,7 @@ impl ModelLibrary {
                             new_family,
                             authority,
                             context,
+                            refusal,
                         )
                         .await,
                 )
@@ -5138,6 +5165,7 @@ impl ModelLibrary {
         original_metadata: ModelMetadata,
         metadata: ModelMetadata,
         result: Option<String>,
+        refusal: CustodyRefusal,
     ) -> Result<Option<String>> {
         self.require_finalized_import_edit(&model_dir, Some(&original_metadata))?;
         let authority = self.mutation_authority()?;
@@ -5155,7 +5183,8 @@ impl ModelLibrary {
                             let (mut mutation, destination) = context
                                 .run_blocking("protect reclassification metadata", move || {
                                     let destination = metadata_root.resolve(&metadata_path)?;
-                                    let mutation = authority.protect_metadata(&mutation_target)?;
+                                    let mutation = authority
+                                        .protect_metadata_noting(&mutation_target, &refusal)?;
                                     let held_metadata = match destination.read_model_metadata() {
                                         Ok(metadata) => metadata,
                                         Err(error) => {
@@ -5230,6 +5259,7 @@ impl ModelLibrary {
         new_family: String,
         authority: LibraryMutationAuthority,
         context: crate::api::RuntimeTaskContext,
+        refusal: CustodyRefusal,
     ) -> Result<Option<String>> {
         self.require_finalized_import_edit(&old_dir, Some(&original_metadata))?;
         let expected_publication = if original_metadata.import_publication.is_some() {
@@ -5249,7 +5279,8 @@ impl ModelLibrary {
             .run_blocking("claim model reclassification", move || {
                 let source_destination = relocation_root.resolve(&relocation_source_path)?;
                 let target_destination = relocation_root.resolve(&relocation_target_path)?;
-                let mutation = authority.acquire(&mutation_index, &claim_targets)?;
+                let mutation =
+                    authority.acquire_noting(&mutation_index, &claim_targets, &refusal)?;
                 let held_metadata = match source_destination.read_model_metadata() {
                     Ok(metadata) => metadata,
                     Err(error) => {
@@ -5425,6 +5456,7 @@ impl ModelLibrary {
 
         let mut result = ReclassifyResult::default();
         let mut waits_for_root = false;
+        let mut custody_held = Vec::new();
         // Collect model_dirs first to avoid iterator invalidation during moves
         let model_dirs = collect_model_dirs_async(self.clone()).await?;
         result.total = model_dirs.len();
@@ -5452,45 +5484,48 @@ impl ModelLibrary {
                     waits_for_root = true;
                     continue;
                 }
-                match self.reclassify_model(&model_id).await {
+                let refusal = CustodyRefusal::default();
+                match self
+                    .reclassify_model_noting(&model_id, ReclassifyPlacement::KeepBucket, &refusal)
+                    .await
+                {
                     Ok(Some(new_id)) => {
                         result.reclassified += 1;
                         result.changes.push((model_id, new_id));
                     }
                     Ok(None) => { /* unchanged */ }
-                    // A held library root defers the model until the root's
-                    // release. With the root free, download custody refused
-                    // the change instead: custody of the model's folder or
-                    // its relocation target (a queued, paused or running
+                    // Refused once the change held the library root, so by
+                    // download custody: of the model's folder or its
+                    // relocation target (a queued, paused or running
                     // download, a resolution awaiting confirmation) or a
-                    // quarantine. That lasts until the download or recovery
-                    // ends: a finished download classifies its model from its
-                    // files, and a later pass reclassifies the rest. The
-                    // root's release does not end it, so the scan does not
-                    // wait for that release.
+                    // quarantine. The root's release does not end that, so
+                    // the scan reports the custody held, to be waited on
+                    // until it ends, instead of waiting for the root.
+                    Err(PumasError::DownloadRootBusy) if refusal.held_targets().is_some() => {
+                        tracing::debug!(
+                            "Deferred reclassifying {}: download custody holds the model",
+                            model_id
+                        );
+                        result.deferred.push((
+                            model_id,
+                            "Download custody holds the model; reclassified once that custody ends"
+                                .to_string(),
+                        ));
+                        custody_held.extend(refusal.held_targets());
+                    }
+                    // Refused before it could take the library root: a
+                    // download holds the root, and its release ends this.
                     Err(PumasError::DownloadRootBusy) => {
-                        if self.refusal_left_root_free().await {
-                            tracing::debug!(
-                                "Deferred reclassifying {}: download custody holds the model",
-                                model_id
-                            );
-                            result.deferred.push((
-                                model_id,
-                                "Download custody holds the model; reclassified after its download or recovery ends"
-                                    .to_string(),
-                            ));
-                        } else {
-                            tracing::info!(
-                                "Deferred reclassifying {}: a download holds the library root",
-                                model_id
-                            );
-                            result.deferred.push((
-                                model_id,
-                                "A download holds the library root; reclassified after it finishes"
-                                    .to_string(),
-                            ));
-                            waits_for_root = true;
-                        }
+                        tracing::info!(
+                            "Deferred reclassifying {}: a download holds the library root",
+                            model_id
+                        );
+                        result.deferred.push((
+                            model_id,
+                            "A download holds the library root; reclassified after it finishes"
+                                .to_string(),
+                        ));
+                        waits_for_root = true;
                     }
                     Err(e) => {
                         tracing::warn!("Failed to reclassify {}: {}", model_id, e);
@@ -5511,39 +5546,28 @@ impl ModelLibrary {
         Ok(ScanReclassification {
             result,
             waits_for_root,
+            custody_held,
         })
     }
 
-    /// Called right after a change was refused with `DownloadRootBusy`:
-    /// whether the library root is free, so download custody (not a held
-    /// root) refused it and the root's release would not end the refusal.
-    ///
-    /// The root is free when its execution grant can be taken now and no
-    /// grant on it was released in this process while the check ran. A
-    /// holder that let the root go in the instant between the refusal and
-    /// the check is not seen: its model waits for the next pass. A root that
-    /// cannot be checked counts as held, so the change is retried after a
-    /// release.
-    pub(crate) async fn refusal_left_root_free(&self) -> bool {
+    /// The deferrals in `held` (each the targets download custody refused)
+    /// that custody still holds. A deferral whose custody cannot be read is
+    /// left out, as ended, so a pass retries it and reports what it meets.
+    pub(crate) async fn custody_still_held(
+        &self,
+        held: Vec<MutationTargets>,
+    ) -> Vec<MutationTargets> {
         let Ok(authority) = self.mutation_authority() else {
-            return false;
+            return Vec::new();
         };
         self.store_lifetime
             .spawn_blocking(move || {
-                let root = authority.root();
-                let released = root.release_signal();
-                let before = *released.borrow();
-                match root.try_acquire_execution_grant() {
-                    Ok(grant) => {
-                        let unchanged = *released.borrow() == before;
-                        drop(grant);
-                        unchanged
-                    }
-                    Err(_) => false,
-                }
+                held.into_iter()
+                    .filter(|targets| authority.download_custody_holds(targets).unwrap_or(false))
+                    .collect()
             })
             .await
-            .unwrap_or(false)
+            .unwrap_or_default()
     }
 
     /// Cleanup duplicate model directories that share the same repo_id.
@@ -6391,16 +6415,19 @@ fn runtime_binding_expectation(
     }
 }
 
-/// A library scan's reclassification, and whether a model it deferred waits
-/// for the library root's release.
+/// A library scan's reclassification, and what the models it deferred wait
+/// for: the library root's release, or the end of download custody.
 #[derive(Debug, Default)]
 pub(crate) struct ScanReclassification {
     pub(crate) result: ReclassifyResult,
     /// A model was deferred because the library root was held or a user
-    /// action was waiting for it. Models deferred only by their own
-    /// download's custody leave this false: the root's release does not end
-    /// that custody.
+    /// action was waiting for it. Models deferred only by download custody
+    /// leave this false: the root's release does not end that custody.
     pub(crate) waits_for_root: bool,
+    /// For each model deferred by download custody, the targets custody
+    /// held when it refused the change (the model, and a relocation's
+    /// target). The model can be reclassified once custody holds none.
+    pub(crate) custody_held: Vec<MutationTargets>,
 }
 
 /// Result of a library-wide reclassification operation.

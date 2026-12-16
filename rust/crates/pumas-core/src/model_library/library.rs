@@ -5508,7 +5508,7 @@ impl ModelLibrary {
                         );
                         result.deferred.push((
                             model_id,
-                            "Download custody holds the model; reclassified once that custody ends"
+                            "Download custody holds the model; it can be reclassified once that custody ends"
                                 .to_string(),
                         ));
                         custody_held.extend(refusal.held_targets());

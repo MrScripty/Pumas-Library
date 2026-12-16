@@ -2127,6 +2127,10 @@ async fn run_scope(
 ) -> Result<Vec<(String, String)>> {
     match scope {
         ReconcileScope::AllModels => {
+            // A background pass leaves a duplicate group download custody
+            // holds for the custody wait. A requested one (a rebuild) still
+            // fails on it, as the public cleanup does.
+            let cleanup_defers_custody = intent == ReconcileIntent::Opportunistic;
             // An orphan download custody holds is adopted once that custody
             // ends; the custody wait below covers it with the pass's other
             // custody deferrals.
@@ -2177,7 +2181,9 @@ async fn run_scope(
                         }
                         let mut custody_held = Vec::new();
                         let result = library
-                            .cleanup_duplicate_repo_entries_noting(Some(&mut custody_held))
+                            .cleanup_duplicate_repo_entries_noting(
+                                cleanup_defers_custody.then_some(&mut custody_held),
+                            )
                             .map(|report| (report, custody_held));
                         #[cfg(test)]
                         if let Some(ref observer) = observer {
@@ -2211,6 +2217,7 @@ async fn run_scope(
                 .model_library
                 .reclassify_all_models_for_scan(yields)
                 .await?;
+            let custody_deferred_models = custody_held.len();
             custody_held.extend(orphan_custody_held);
             custody_held.extend(cleanup_custody_held);
             if !reclassify.errors.is_empty() {
@@ -2239,7 +2246,10 @@ async fn run_scope(
             if waits_for_root || yields_to_user {
                 tracing::info!(
                     "Reconcile(all): {} model(s) deferred until the library root is released",
-                    reclassify.deferred.len()
+                    reclassify
+                        .deferred
+                        .len()
+                        .saturating_sub(custody_deferred_models)
                 );
                 schedule_after_root_release(primary.clone());
             }
@@ -2265,7 +2275,9 @@ async fn run_scope(
                     move || {
                         let mut custody_held = Vec::new();
                         library
-                            .cleanup_duplicate_repo_entries_noting(Some(&mut custody_held))
+                            .cleanup_duplicate_repo_entries_noting(
+                                cleanup_defers_custody.then_some(&mut custody_held),
+                            )
                             .map(|report| (report, custody_held))
                     }
                 })
@@ -2618,6 +2630,7 @@ mod tests {
             vec![vec![(model_id.to_string(), dir.clone())]]
         );
 
+        let passes = library_passes_started(primary);
         primary.reconciliation.mark_dirty_all().await;
         assert!(
             reconcile_on_demand(primary.as_ref(), ReconcileScope::AllModels, "test-held")
@@ -2630,6 +2643,11 @@ mod tests {
         // found the root free at once, marked the library dirty and started
         // the next full pass, forever.
         settle_scheduler(primary).await;
+        assert_eq!(
+            library_passes_started(primary),
+            passes + 1,
+            "only the requested library pass ran"
+        );
         assert_settled_waiting_for_custody(primary);
         let record = primary.model_library.load_metadata(&dir).unwrap().unwrap();
         assert_eq!(record.subtype.as_deref(), Some("stale-subtype"));
@@ -2792,6 +2810,58 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
         let primary = api.primary();
+        let (kept, stub, transfer) = held_duplicate_fixture(primary).await;
+        let authority = primary.model_library.mutation_authority().unwrap();
+
+        let passes = library_passes_started(primary);
+        primary.reconciliation.mark_dirty_all().await;
+        assert!(
+            reconcile_on_demand(primary.as_ref(), ReconcileScope::AllModels, "test-dup")
+                .await
+                .unwrap()
+        );
+        // Before, the cleanup's refusal failed the pass, which waited for a
+        // root no one holds and ran again at once, forever.
+        settle_scheduler(primary).await;
+        assert_eq!(
+            library_passes_started(primary),
+            passes + 1,
+            "only the requested library pass ran"
+        );
+        assert_settled_waiting_for_custody(primary);
+        assert!(stub.exists(), "the held copy is left alone");
+
+        authority.end_transfer(transfer);
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while stub.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the duplicate is cleaned up once its download's custody ends");
+        assert!(kept.exists());
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_requested_rebuild_reports_a_duplicate_group_its_download_holds() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let (_, stub, _) = held_duplicate_fixture(api.primary()).await;
+
+        // As before: only a background pass leaves the group for the
+        // custody wait; a rebuild the caller asked for says it is busy.
+        assert!(matches!(
+            api.rebuild_model_index().await,
+            Err(PumasError::DownloadRootBusy)
+        ));
+        assert!(stub.exists());
+        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
+    }
+
+    /// Two copies of one repo, the metadata-only one under a paused
+    /// download: the kept copy, the held copy and the transfer.
+    async fn held_duplicate_fixture(primary: &PrimaryState) -> (PathBuf, PathBuf, uuid::Uuid) {
         let library = &primary.model_library;
         let copy = |model_id: &str| {
             let dir = library.library_root().join(model_id);
@@ -2822,29 +2892,7 @@ mod tests {
         let authority = library.mutation_authority().unwrap();
         // A paused download into the metadata-only copy.
         let transfer = authority.begin_transfer_into("unknown/dup-test/repo-cleanup", &stub);
-
-        primary.reconciliation.mark_dirty_all().await;
-        assert!(
-            reconcile_on_demand(primary.as_ref(), ReconcileScope::AllModels, "test-dup")
-                .await
-                .unwrap()
-        );
-        // Before, the cleanup's refusal failed the pass, which waited for a
-        // root no one holds and ran again at once, forever.
-        settle_scheduler(primary).await;
-        assert_settled_waiting_for_custody(primary);
-        assert!(stub.exists(), "the held copy is left alone");
-
-        authority.end_transfer(transfer);
-        tokio::time::timeout(Duration::from_secs(30), async {
-            while stub.exists() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("the duplicate is cleaned up once its download's custody ends");
-        assert!(kept.exists());
-        api.primary().runtime_tasks.shutdown_owned().await.unwrap();
+        (kept, stub, transfer)
     }
 
     #[tokio::test]
@@ -2920,6 +2968,7 @@ mod tests {
         let authority = primary.model_library.mutation_authority().unwrap();
         let transfer = authority.begin_transfer_into(model_id, &dir);
 
+        let passes = library_passes_started(primary);
         primary.reconciliation.mark_dirty_all().await;
         assert!(
             reconcile_on_demand(primary.as_ref(), ReconcileScope::AllModels, "test-orphan")
@@ -2927,6 +2976,11 @@ mod tests {
                 .unwrap()
         );
         settle_scheduler(primary).await;
+        assert_eq!(
+            library_passes_started(primary),
+            passes + 1,
+            "only the requested library pass ran"
+        );
         assert_settled_waiting_for_custody(primary);
         assert!(!dir.join("metadata.json").exists());
 

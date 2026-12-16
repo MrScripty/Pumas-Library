@@ -18,8 +18,9 @@ describe('installed Torch version review', () => {
         modalities: ['text', 'image', 'audio'], extras: ['nunchaku'],
         verified: [], adapterRequirements: [],
         installed: [
-          { tag: 'v2.9.1', build: 'cu130', python: 'python3.12', adapter: 'bundled', extras: ['nunchaku'], qualification: 'qualified', capabilities: [{ name: 'image', status: 'available', reason: null }] },
-          { tag: 'v2.10.0', build: 'cpu', python: 'python3.12', adapter: 'flux2', extras: [], qualification: 'unverified', capabilities: [{ name: 'image', status: 'available', reason: null }, { name: 'text', status: 'unknown', reason: 'Probed before every Torch install carried text, image and audio packages' }] },
+          { tag: 'v2.9.1', build: 'cu130', python: 'python3.12', adapter: 'bundled', extras: ['nunchaku'], qualification: 'qualified', capabilities: [{ name: 'image', status: 'available', reason: null }],
+            evidence: { tag: 'v2.9.1', build: 'cu130', python: 'python3.12', extras: ['nunchaku'], verifiedOn: '2026-09-23', scope: 'CUDA execution and adapter imports; no model loaded' } },
+          { tag: 'v2.10.0', build: 'cpu', python: 'python3.12', adapter: 'flux2', extras: [], qualification: 'qualified', capabilities: [{ name: 'image', status: 'available', reason: null }, { name: 'text', status: 'unknown', reason: 'Probed before every Torch install carried text, image and audio packages' }] },
         ],
       }),
       get_torch_runtime_probe: probe,
@@ -36,8 +37,12 @@ describe('installed Torch version review', () => {
       onRemoveVersion={vi.fn().mockResolvedValue(true)}
     />);
 
-    await waitFor(() => expect(screen.getByText('Installed cpu · python3.12 · general · unverified · serves image')).toBeInTheDocument());
-    expect(screen.getByText('Installed cu130 · python3.12 · nunchaku · qualified · serves image')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByText('Installed cpu · python3.12 · general · serves image')).toBeInTheDocument());
+    expect(screen.getByText('Installed cu130 · python3.12 · nunchaku · serves image')).toBeInTheDocument();
+    // Only the runtime whose packages match a verified record shows evidence;
+    // neither shows a qualification label.
+    expect(screen.getAllByText('Matches the combination tested as working on 2026-09-23')).toHaveLength(1);
+    expect(screen.queryByText(/unverified|qualified/i)).not.toBeInTheDocument();
     const row = screen.getByRole('heading', { name: '2.10.0' }).closest('div.w-full');
     if (!(row instanceof HTMLElement)) throw new TypeError('Expected installed version row');
     fireEvent.click(within(row).getByRole('button', { name: 'Inspect saved checks' }));

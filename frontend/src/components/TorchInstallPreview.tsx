@@ -283,7 +283,7 @@ export function TorchInstallPreview({ tag, onBack, onInstall }: TorchInstallPrev
             {selectedVerified && <p className="note">
               Tested as working on {selectedVerified.verifiedOn} with {selectedVerified.packages.map((item) => `${item.name} ${item.version}`).join(', ')}. {selectedVerified.scope} {useVerifiedVersions
                 ? 'Installing uses exactly these package versions, so the installed runtime matches the record.'
-                : 'Installing resolves current package versions, which may be newer; the installed runtime is marked verified only if they match.'}
+                : 'Installing resolves current package versions, which may be newer; this record is shown as evidence for the installed runtime only when its installed versions match it.'}
             </p>}
             {selectedVerified && <label className="torch-check">
               <input type="checkbox" disabled={starting} checked={useVerifiedVersions} onChange={(event) => { setUseVerifiedVersions(event.target.checked); setError(null); }} />

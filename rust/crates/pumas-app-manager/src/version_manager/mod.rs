@@ -6380,7 +6380,7 @@ mod tests {
             panic!("a valid selection must be ready without artifact resolution");
         };
         assert!(preview.artifacts.is_empty());
-        assert_eq!(preview.qualification, "unverified");
+        assert!(preview.evidence.is_none());
         assert!(!root.path().join("launcher-data/managed-python").exists());
         assert!(manager
             .consume_torch_install_selection(&preview.preview_id, "v2.14.1")
@@ -7228,6 +7228,73 @@ mod tests {
         owner.remove_version("v2.14.0").await.unwrap();
         let options = observer.torch_runtime_options().await.unwrap();
         assert!(options.installed.is_empty());
+    }
+
+    /// An installed runtime carries the record its packages match as evidence
+    /// and nothing otherwise; a recipe written before the installer dropped
+    /// its `qualification` text still loads, and that text is never read.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn installed_torch_evidence_is_the_record_its_packages_match() {
+        let (manager, _root) = create_torch_test_manager().await;
+        let record = manager
+            .torch_runtime_options()
+            .await
+            .unwrap()
+            .verified
+            .into_iter()
+            .find(|record| record.extras.is_empty())
+            .expect("a general record for this platform");
+        let artifacts = |packages: &[TorchVerifiedPackage]| {
+            serde_json::json!({
+                "torch": "2.9.1+cu130",
+                "artifacts": packages.iter().map(|package| serde_json::json!({
+                    "name": package.name,
+                    "version": package.version,
+                    "url": format!("https://files.pythonhosted.org/{}.whl", package.name),
+                    "sha256": "a".repeat(64),
+                })).collect::<Vec<_>>(),
+            })
+            .to_string()
+        };
+        let install = |tag: &str, recipe: serde_json::Value, resolution: String| {
+            let runtime = manager.version_path(tag).unwrap();
+            std::fs::write(runtime.join("runtime.json"), recipe.to_string()).unwrap();
+            std::fs::write(runtime.join("resolution.json"), resolution).unwrap();
+        };
+        register_test_version(&manager, "v2.9.1").await;
+        install(
+            "v2.9.1",
+            serde_json::json!({
+                "build": record.build,
+                "python": record.python,
+                "extras": [],
+                "qualification": "not verified by Pumas",
+            }),
+            artifacts(&record.packages),
+        );
+        let installed = manager.torch_runtime_options().await.unwrap().installed;
+        assert_eq!(installed[0].evidence.as_ref(), Some(&record));
+        assert_eq!(installed[0].build.as_deref(), Some("cu130"));
+
+        // A newer package than the record's: the same selection, no evidence.
+        let mut newer = record.packages.clone();
+        newer
+            .iter_mut()
+            .find(|package| package.name == "pillow")
+            .unwrap()
+            .version = "13.0.0".into();
+        install(
+            "v2.9.1",
+            serde_json::json!({
+                "build": record.build,
+                "python": record.python,
+                "extras": [],
+            }),
+            artifacts(&newer),
+        );
+        let installed = manager.torch_runtime_options().await.unwrap().installed;
+        assert!(installed[0].evidence.is_none());
     }
 
     #[tokio::test]

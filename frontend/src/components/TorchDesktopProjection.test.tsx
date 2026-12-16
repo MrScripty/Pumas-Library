@@ -75,13 +75,13 @@ describe('Torch desktop projection', () => {
       verified: [], adapterRequirements: [],
       installed: [
         { tag: installedTag, build: 'cu130', python: 'python3.12', adapter: 'bundled', extras: ['nunchaku'], qualification: 'qualified', capabilities: [{ name: 'image', status: 'available', reason: null }] },
-        { tag: releaseTag, build: 'cpu', python: 'python3.12', adapter: 'none', extras: [], qualification: 'unverified', capabilities: [{ name: 'image', status: 'available', reason: null }] },
+        { tag: releaseTag, build: 'cpu', python: 'python3.12', adapter: 'none', extras: [], qualification: 'qualified', capabilities: [{ name: 'image', status: 'available', reason: null }] },
       ],
     });
     const preview = vi.fn().mockResolvedValue({
       status: 'ready', preview: {
         previewId, expiresInSeconds: 300, tag: releaseTag, build: 'auto', python: 'auto', adapter: 'none', extras: [],
-        qualification: 'unverified', artifacts: [],
+        qualification: 'qualified', artifacts: [],
       },
     });
     const probe = vi.fn().mockResolvedValue({
@@ -112,7 +112,7 @@ describe('Torch desktop projection', () => {
     fireEvent.click(screen.getByTitle(/New version available:/));
     await waitFor(() => expect(refreshAll).toHaveBeenCalledWith(true));
     expect(await screen.findByRole('heading', { name: '2.9.1' })).toBeInTheDocument();
-    expect(screen.getByText('Installed cu130 · python3.12 · nunchaku · qualified · serves image')).toBeInTheDocument();
+    expect(screen.getByText('Installed cu130 · python3.12 · nunchaku · serves image')).toBeInTheDocument();
 
     const releaseRow = screen.getByRole('heading', { name: '2.10.0' }).closest('div.w-full');
     if (!(releaseRow instanceof HTMLElement)) throw new TypeError('Expected release row');
@@ -137,7 +137,7 @@ describe('Torch desktop projection', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Inspect active Torch runtime' }));
     expect(await screen.findByRole('region', { name: `Torch probe results for ${releaseTag}` })).toBeInTheDocument();
     expect(probe).toHaveBeenCalledWith(releaseTag);
-    expect(await screen.findByText('Installed: cpu · python3.12 · general · unverified · serves image')).toBeInTheDocument();
+    expect(await screen.findByText('Installed: cpu · python3.12 · general · serves image')).toBeInTheDocument();
 
     expect(screen.getByRole('button', { name: 'Trial startup' })).toBeDisabled();
     expect(await screen.findByRole('option', { name: 'Managed Torch' })).toBeInTheDocument();

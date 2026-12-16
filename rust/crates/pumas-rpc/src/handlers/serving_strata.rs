@@ -205,28 +205,31 @@ async fn serve_strata_model(
         )
         .await;
     }
-    let launch = state
-        .api
-        .launch_runtime_profile_for_model_with_receipt(
-            profile.clone(),
-            &tag,
-            &version_dir,
-            Some(&request.model_id),
-            Some(RuntimeProfileLaunchOverrides {
-                device: Some(RuntimeDeviceSettings {
-                    mode: request.config.device_mode,
-                    device_id: request.config.device_id.clone(),
-                    gpu_layers: None,
-                    tensor_split: None,
-                    cpu_moe_layers: None,
-                    fit_target_mib: None,
-                    fit_min_context: None,
-                    ubatch_size: None,
-                }),
-                context_size: request.config.context_size,
+    let launching = state.api.launch_runtime_profile_for_model_with_receipt(
+        profile.clone(),
+        &tag,
+        &version_dir,
+        Some(&request.model_id),
+        Some(RuntimeProfileLaunchOverrides {
+            device: Some(RuntimeDeviceSettings {
+                mode: request.config.device_mode,
+                device_id: request.config.device_id.clone(),
+                gpu_layers: None,
+                tensor_split: None,
+                cpu_moe_layers: None,
+                fit_target_mib: None,
+                fit_min_context: None,
+                ubatch_size: None,
             }),
-        )
-        .await;
+            context_size: request.config.context_size,
+        }),
+    );
+    // Under the serve's reservation, its launch reads the folder it prepared;
+    // any other launch of that folder finds its lock held.
+    let launch = match &_reservation {
+        Some(reservation) => reservation.scope(launching).await,
+        None => launching.await,
+    };
     drop(lease);
 
     let owned = match launch {

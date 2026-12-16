@@ -293,7 +293,9 @@ pub struct ScanFile {
 /// A file's place in a split set, from its own header (`no` counts from 0).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct ScanSplit {
-    pub no: u64,
+    /// Missing when a header gives the set's size but not the file's place.
+    #[serde(default)]
+    pub no: Option<u64>,
 }
 
 /// One file of a build, with the role the scan gave it.
@@ -383,11 +385,27 @@ impl ScanReport {
 
     /// The vision projector the chosen build has in its folder, if any.
     pub fn chosen_reader(&self) -> Option<&Path> {
-        self.chosen_build()?
+        build_reader(self.chosen_build()?)
+    }
+
+    /// The first model file of `build`: its `shard1`, else the file whose
+    /// header puts it first in its split set, else the first listed.
+    pub fn build_first_shard(&self, build: &ScanBuild) -> Option<PathBuf> {
+        let split_no = |path: &Path| {
+            self.files
+                .iter()
+                .find(|file| file.path == path)
+                .and_then(|file| file.split.as_ref())
+                .and_then(|split| split.no)
+                .unwrap_or(u64::MAX)
+        };
+        build
             .files
             .iter()
-            .find(|file| file.role == "vision" || file.role == "mmproj")
-            .map(|file| file.path.as_path())
+            .enumerate()
+            .filter(|(_, file)| file.role == "shard1" || file.role == "model")
+            .min_by_key(|(index, file)| (file.role != "shard1", split_no(&file.path), *index))
+            .map(|(_, file)| file.path.clone())
     }
 
     /// The build `use` names, picked as Strata picks it: the first that can
@@ -407,25 +425,8 @@ impl ScanReport {
     /// header says which shard it is.
     pub fn first_shard(&self) -> Option<PathBuf> {
         let chosen = self.chosen.as_ref()?;
-        let split_no = |path: &Path| {
-            self.files
-                .iter()
-                .find(|file| file.path == path)
-                .and_then(|file| file.split.as_ref())
-                .map_or(u64::MAX, |split| split.no)
-        };
         self.chosen_build()
-            .and_then(|build| {
-                build
-                    .files
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, file)| file.role == "shard1" || file.role == "model")
-                    .min_by_key(|(index, file)| {
-                        (file.role != "shard1", split_no(&file.path), *index)
-                    })
-                    .map(|(_, file)| file.path.clone())
-            })
+            .and_then(|build| self.build_first_shard(build))
             .or_else(|| {
                 chosen
                     .files
@@ -907,14 +908,27 @@ pub(super) fn source_inputs(
             extension.eq_ignore_ascii_case("gguf") || extension.eq_ignore_ascii_case("strata")
         }) && path.is_file()
     };
+    // Strata looks below the folder only when it holds none of the files
+    // its scan lists (GGUF, `.strata` and safetensors).
+    let listed = |path: &Path| {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        [".gguf", ".strata", ".safetensors"]
+            .iter()
+            .any(|extension| name.ends_with(extension))
+    };
     let mut listing = Vec::new();
+    let mut lists_any = false;
     for entry in std::fs::read_dir(folder)? {
         let path = entry?.path();
+        lists_any |= listed(&path);
         if model_file(&path) {
             listing.push(path);
         }
     }
-    if listing.is_empty() {
+    if !lists_any {
         for entry in walkdir::WalkDir::new(folder).min_depth(2) {
             let path = entry.map_err(std::io::Error::other)?.into_path();
             if model_file(&path) {
@@ -1125,14 +1139,28 @@ pub struct PreparedModel {
 
 /// Model folders whose lock a serve keeps from its preparation through its
 /// launch.
-static RESERVED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+static RESERVED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, u64>>> =
     std::sync::LazyLock::new(Default::default);
 
+static NEXT_RESERVATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+tokio::task_local! {
+    /// The reservation of the serve whose launch this task runs
+    /// ([`PreparedReservation::scope`]).
+    static SERVING: u64;
+}
+
+/// Whether `data_dir` is reserved by the serve this task's launch belongs
+/// to. Another launch of the same folder is not let through.
 fn reserved(data_dir: &Path) -> bool {
+    let Ok(serving) = SERVING.try_with(|token| *token) else {
+        return false;
+    };
     RESERVED
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains(data_dir)
+        .get(data_dir)
+        == Some(&serving)
 }
 
 /// A serve's hold on its prepared model folder, from its preparation through
@@ -1142,19 +1170,28 @@ fn reserved(data_dir: &Path) -> bool {
 #[derive(Debug)]
 pub struct PreparedReservation {
     data_dir: PathBuf,
+    token: u64,
     _guard: PreparationGuard,
 }
 
 impl PreparedReservation {
     fn new(data_dir: PathBuf, guard: PreparationGuard) -> Self {
+        let token = NEXT_RESERVATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         RESERVED
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(data_dir.clone());
+            .insert(data_dir.clone(), token);
         Self {
             data_dir,
+            token,
             _guard: guard,
         }
+    }
+
+    /// Run this serve's launch: under it, the launch reads the reserved
+    /// folder without its lock. Any other launch finds the lock held.
+    pub async fn scope<F: std::future::Future>(&self, launch: F) -> F::Output {
+        SERVING.scope(self.token, launch).await
     }
 }
 
@@ -1304,8 +1341,8 @@ pub async fn prepare_model(
     let device = plan.device;
     let cards = gpu_args(device).map_err(invalid)?;
     let package = library_root.join(&model_id);
-    let folder = scan_folder(&declared, primary_file.as_deref(), &package);
     let target = scan_target(&declared, primary_file.as_deref(), &package);
+    let folder = scan_folder(&target);
     let data_dir = home.model_data_dir(&package, device);
     // Strata takes paths as text: one that is not UTF-8 is refused here, not
     // passed altered.
@@ -1372,7 +1409,7 @@ pub async fn prepare_model(
     let (source_digest, plan_digest, found, same_args) = {
         let (scanned, declared, data) = (folder.clone(), declared.clone(), data_dir.clone());
         let (version, context) = (version_dir.to_path_buf(), plan.context);
-        let (cards, model) = (cards.clone(), model_id.clone());
+        let (cards, model, picked) = (cards.clone(), model_id.clone(), target.clone());
         tokio::task::spawn_blocking(move || {
             let source = source_inputs(&scanned, &declared)?;
             let installed = std::fs::read(version.join(super::RECORD))?;
@@ -1393,8 +1430,11 @@ pub async fn prepare_model(
                         .ok()
                         .and_then(|bytes| serde_json::from_slice::<ScanReport>(&bytes).ok())
                         .and_then(|report| {
-                            setup_plan(report, &declared, &scanned, &data, context, &cards, &model)
-                                .ok()
+                            setup_plan(
+                                report, &declared, &picked, &scanned, &data, context, &cards,
+                                &model,
+                            )
+                            .ok()
                         })
                         .is_some_and(|now| now.args == prepared.args)
                 });
@@ -1490,6 +1530,7 @@ pub async fn prepare_model(
     let SetupPlan { shard1, args } = setup_plan(
         report,
         &declared,
+        &target,
         &folder,
         &data_dir,
         plan.context,
@@ -1604,9 +1645,11 @@ pub(super) struct SetupPlan {
 /// What a preparation runs setup with, from the scan's report and the
 /// model's declarations. The same report and declarations give the same
 /// arguments, so a reuse compares them with the recorded ones.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn setup_plan(
     report: ScanReport,
     declared: &[crate::model_library::components::ResolvedComponent],
+    target: &Path,
     folder: &Path,
     data_dir: &Path,
     context: Option<u32>,
@@ -1618,10 +1661,58 @@ pub(super) fn setup_plan(
         .map(|component| component.slot.as_str())
         .collect();
     let report = report.completed_by(&slots, folder);
-    let chosen = report
-        .chosen
-        .clone()
-        .ok_or_else(|| report.refusal(folder))?;
+    // Given one file, the build served is the one that holds it: Strata's
+    // `use` is its first build that can start, and the builds it makes of
+    // unpinned files list every model file of the folder.
+    let picked = is_gguf(target);
+    let (chosen, build) = if picked {
+        let build = report
+            .builds
+            .iter()
+            .find(|build| {
+                build.can_start && build.files.iter().any(|file| same_file(&file.path, target))
+            })
+            .cloned()
+            .ok_or_else(|| {
+                if report.chosen.is_none() {
+                    report.refusal(folder)
+                } else {
+                    format!(
+                        "Strata's scan found no build it can start that holds {}",
+                        target.display()
+                    )
+                }
+            })?;
+        let chosen = match &report.chosen {
+            Some(chosen)
+                if build.family.as_deref() == Some(chosen.family.as_str())
+                    && build.model.as_deref() == Some(chosen.model.as_str())
+                    && chosen.files.values().any(|path| same_file(path, target)) =>
+            {
+                chosen.clone()
+            }
+            _ => ScanUse {
+                family: build.family.clone().unwrap_or_default(),
+                model: build.model.clone().unwrap_or_default(),
+                gguf_dir: report
+                    .folder
+                    .clone()
+                    .unwrap_or_else(|| folder.to_path_buf()),
+                files: build
+                    .files
+                    .iter()
+                    .map(|file| (file.role.clone(), file.path.clone()))
+                    .collect(),
+            },
+        };
+        (chosen, Some(build))
+    } else {
+        let chosen = report
+            .chosen
+            .clone()
+            .ok_or_else(|| report.refusal(folder))?;
+        (chosen, report.chosen_build().cloned())
+    };
     // A family named by a repository is a split set Strata's setup has no
     // family for.
     if chosen.family.is_empty() || chosen.family.contains('/') {
@@ -1633,8 +1724,15 @@ pub(super) fn setup_plan(
             chosen.model
         ));
     }
-    let first = report.first_shard();
-    check_declared_build(&chosen, first.as_deref(), report.chosen_reader(), declared)?;
+    let custom_build = build.as_ref().is_some_and(|build| build.custom);
+    // A custom build is the picked file's own set, as setup takes it.
+    let first = match &build {
+        Some(_) if custom_build && picked => Some(own_first_shard(target)),
+        Some(build) => report.build_first_shard(build),
+        None => report.first_shard(),
+    };
+    let reader = build.as_ref().and_then(build_reader);
+    check_declared_build(&chosen, first.as_deref(), reader, declared)?;
     let files = model_files(&chosen.files, declared);
     let declared_first = declared
         .iter()
@@ -1660,13 +1758,10 @@ pub(super) fn setup_plan(
     }
     // A custom build is named by its first shard, as Strata's runner names
     // it: setup then takes exactly that file set.
-    let custom = report
-        .chosen_build()
-        .is_some_and(|build| build.custom)
-        .then_some(CustomBuild {
-            label: model_id,
-            first_shard: shard1.as_path(),
-        });
+    let custom = custom_build.then_some(CustomBuild {
+        label: model_id,
+        first_shard: shard1.as_path(),
+    });
     let args = setup_args(&chosen, &files, data_dir, context, cards, custom);
     Ok(SetupPlan { shard1, args })
 }
@@ -1684,13 +1779,7 @@ pub(super) fn check_declared_build(
     reader: Option<&Path>,
     declared: &[crate::model_library::components::ResolvedComponent],
 ) -> Result<(), String> {
-    let same = |left: &Path, right: &Path| {
-        left == right
-            || matches!(
-                (left.canonicalize(), right.canonicalize()),
-                (Ok(left), Ok(right)) if left == right
-            )
-    };
+    let same = same_file;
     if !takes_files_by_role(chosen) {
         let unused = declared
             .iter()
@@ -1716,13 +1805,12 @@ pub(super) fn check_declared_build(
         .map(|component| component.path.as_path());
     match (declared, first) {
         (Some(declared), Some(scanned)) if !same(declared, scanned) => Err(format!(
-            "Strata chose {} in {} for {} {}, not the declared {}; Strata prepares the build \
-             its scan chooses, so declare a first shard",
-            scanned.display(),
-            chosen.gguf_dir.display(),
+            "the first shard of {} {} is {}, not the declared {}; declare {} as shard1",
             chosen.family,
             chosen.model,
-            declared.display()
+            scanned.display(),
+            declared.display(),
+            scanned.display()
         )),
         _ => Ok(()),
     }
@@ -1824,20 +1912,77 @@ pub(super) fn scan_target(
         .map_or_else(|| package.to_path_buf(), Path::to_path_buf)
 }
 
-/// The folder `strata scan` reads: the declared first shard's, else the
-/// primary file's, else the model's package.
-pub(super) fn scan_folder(
-    declared: &[crate::model_library::components::ResolvedComponent],
-    primary_file: Option<&Path>,
-    package: &Path,
-) -> PathBuf {
-    declared
+/// The folder `strata scan` reads for [`scan_target`]: a file's own
+/// folder, else the folder it was given.
+pub(super) fn scan_folder(target: &Path) -> PathBuf {
+    if is_gguf(target) {
+        target
+            .parent()
+            .map_or_else(|| target.to_path_buf(), Path::to_path_buf)
+    } else {
+        target.to_path_buf()
+    }
+}
+
+fn is_gguf(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("gguf"))
+}
+
+/// Two paths that name one file.
+fn same_file(left: &Path, right: &Path) -> bool {
+    left == right
+        || matches!(
+            (left.canonicalize(), right.canonicalize()),
+            (Ok(left), Ok(right)) if left == right
+        )
+}
+
+/// The vision projector `build` has in its folder, if any.
+fn build_reader(build: &ScanBuild) -> Option<&Path> {
+    build
+        .files
         .iter()
-        .find(|component| component.slot == "shard1")
-        .map(|component| component.path.as_path())
-        .or(primary_file)
-        .and_then(Path::parent)
-        .map_or_else(|| package.to_path_buf(), Path::to_path_buf)
+        .find(|file| file.role == "vision" || file.role == "mmproj")
+        .map(|file| file.path.as_path())
+}
+
+/// The first shard of the split set `file` belongs to (its
+/// `-00001-of-N.gguf` sibling when that is there), as Strata's setup takes
+/// a picked file of a custom build; else `file` itself.
+pub(super) fn own_first_shard(file: &Path) -> PathBuf {
+    let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
+        return file.to_path_buf();
+    };
+    let lower = name.to_ascii_lowercase();
+    let Some(stem) = lower.strip_suffix(".gguf") else {
+        return file.to_path_buf();
+    };
+    // `<base>-NNNNN-of-MMMMM`
+    let bytes = stem.as_bytes();
+    let digits = |range: std::ops::Range<usize>| bytes[range].iter().all(u8::is_ascii_digit);
+    if bytes.len() < 16 {
+        return file.to_path_buf();
+    }
+    let at = bytes.len() - 14;
+    if bytes[at - 1] != b'-'
+        || &stem[at + 5..at + 9] != "-of-"
+        || !digits(at..at + 5)
+        || !digits(at + 9..at + 14)
+    {
+        return file.to_path_buf();
+    }
+    let first = format!(
+        "{}-00001-of-{}.gguf",
+        &name[..at - 1],
+        &name[at + 9..at + 14]
+    );
+    let sibling = file.with_file_name(first);
+    if sibling.is_file() {
+        sibling
+    } else {
+        file.to_path_buf()
+    }
 }
 
 /// Remove what an earlier process of this profile left that would mislead

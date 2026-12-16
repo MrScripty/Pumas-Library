@@ -582,20 +582,13 @@ fn prepared_folders_of_models_that_are_gone_are_removed() {
 fn the_scan_reads_the_folder_of_the_models_first_shard() {
     let package = Path::new("/lib/llm/q");
     let primary = Path::new("/lib/llm/q/UD-Q4_K_M/q-00001-of-00002.gguf");
-    assert_eq!(
-        scan_folder(&[], Some(primary), package),
-        Path::new("/lib/llm/q/UD-Q4_K_M")
-    );
-    assert_eq!(scan_folder(&[], None, package), package);
+    assert_eq!(scan_folder(primary), Path::new("/lib/llm/q/UD-Q4_K_M"));
+    assert_eq!(scan_folder(package), package);
     let declared = [crate::model_library::components::ResolvedComponent {
         slot: "shard1".into(),
         path: "/lib/llm/q/other/a.gguf".into(),
         bytes: 1,
     }];
-    assert_eq!(
-        scan_folder(&declared, Some(primary), package),
-        Path::new("/lib/llm/q/other")
-    );
     // The scan is given the file, so it keeps only the builds that file
     // belongs to; a primary file that is not GGUF leaves the package.
     assert_eq!(
@@ -772,7 +765,7 @@ fn a_declared_first_shard_must_be_the_one_the_scan_chose() {
     )
     .unwrap_err();
     assert!(
-        refusal.contains("prepares the build its scan chooses"),
+        refusal.contains("declare /m/Q8_0.gguf as shard1"),
         "{refusal}"
     );
     // Declaring its second shard too does not change the build setup names.
@@ -875,6 +868,7 @@ fn builds_setup_cannot_prepare_are_refused_with_the_reason() {
             report,
             &[],
             Path::new("/m"),
+            Path::new("/m"),
             Path::new("/d"),
             None,
             &[],
@@ -895,6 +889,76 @@ fn builds_setup_cannot_prepare_are_refused_with_the_reason() {
         .args
         .windows(2)
         .any(|pair| pair == ["--gguf-file", "shard1=/m/a-1.gguf"]));
+}
+
+#[test]
+fn a_picked_file_serves_the_build_that_holds_it() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path();
+    for name in [
+        "ft-Q4.gguf",
+        "ft-Q8-00001-of-00002.gguf",
+        "ft-Q8-00002-of-00002.gguf",
+    ] {
+        std::fs::write(dir.join(name), b"x").unwrap();
+    }
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    // An unpinned fine-tune in two quantizations: Strata plans its custom
+    // build from the folder's first file and lists every model file, and
+    // its `use` is that first build.
+    let report = || -> ScanReport {
+        serde_json::from_value(serde_json::json!({
+            "folder": dir,
+            "use": {"family": "qwen4-35b-a3b", "model": "Q4_K_M", "gguf_dir": dir,
+                    "files": {"model": path("ft-Q4.gguf")}},
+            "builds": [{"family": "qwen4-35b-a3b", "model": "Q4_K_M", "can_start": true,
+                        "custom": true,
+                        "files": [{"role": "model", "path": path("ft-Q4.gguf")},
+                                  {"role": "model", "path": path("ft-Q8-00001-of-00002.gguf")},
+                                  {"role": "model", "path": path("ft-Q8-00002-of-00002.gguf")}]}],
+            "files": [{"path": path("ft-Q8-00001-of-00002.gguf"), "split": {"no": null, "count": 2}}]
+        }))
+        .unwrap()
+    };
+    let target = dir.join("ft-Q8-00002-of-00002.gguf");
+    let planned = setup_plan(
+        report(),
+        &[],
+        &target,
+        dir,
+        Path::new("/d"),
+        None,
+        &[],
+        "llm/ft",
+    )
+    .unwrap();
+    // The picked file's own set, named by its first shard, as setup takes it.
+    assert_eq!(planned.shard1, dir.join("ft-Q8-00001-of-00002.gguf"));
+    assert!(planned
+        .args
+        .windows(2)
+        .any(|pair| pair == ["--gguf-dir".to_string(), path("ft-Q8-00001-of-00002.gguf")]));
+    assert_eq!(
+        own_first_shard(&dir.join("ft-Q4.gguf")),
+        dir.join("ft-Q4.gguf")
+    );
+    // A file no build holds is refused with the reason.
+    let refusal = setup_plan(
+        report(),
+        &[],
+        &dir.join("other.gguf"),
+        dir,
+        Path::new("/d"),
+        None,
+        &[],
+        "llm/ft",
+    )
+    .err()
+    .unwrap();
+    assert!(
+        refusal.contains("no build it can start that holds"),
+        "{refusal}"
+    );
 }
 
 /// A stand-in for an installed Strata. Its launcher's `scan` reports the
@@ -1047,8 +1111,21 @@ async fn a_model_is_prepared_once_in_its_own_folder_and_again_when_its_files_cha
     // The serve keeps the model's lock for its launch, which reuses the
     // folder without waiting for it.
     assert!(prepared.reservation.is_some());
-    let launch = prepare(gpu1, Preparation::ReuseOnly).await.unwrap();
+    let reservation = prepared.reservation.as_ref().unwrap();
+    let launch = reservation
+        .scope(prepare(gpu1, Preparation::ReuseOnly))
+        .await
+        .unwrap();
     assert!(launch.reservation.is_none());
+    // Any other launch of the folder finds its lock held.
+    let refusal = prepare(gpu1, Preparation::ReuseOnly)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refusal.contains("another serve is preparing it now"),
+        "{refusal}"
+    );
     drop(prepared);
     assert!(data.join(INSTALL_DIR).join("strata-f-q4.json").is_file());
     assert!(Path::new(&lines("settings")[0]).starts_with(&data));

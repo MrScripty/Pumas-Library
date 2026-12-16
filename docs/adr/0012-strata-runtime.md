@@ -185,9 +185,14 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
      identifies the model by content:
      its family, its build and the file of each role. It is given the
      declared `shard1`, else the library's primary file of the model when
-     that is a GGUF file, else the model's package. Given one file, Strata
-     reads its folder and keeps only the builds that file belongs to, so a
-     folder holding several builds serves the one the library names.
+     that is a GGUF file, else the model's package. Given one file, Pumas
+     serves the build Strata can start that holds it, whatever build the
+     scan's `use` names (its first): Strata keeps only the pinned builds of
+     that file, but makes a custom build of every unpinned model file in the
+     folder, planned from the first, so for a custom build Pumas names the
+     picked file's own split set by its first shard, as setup itself takes a
+     picked file. A folder holding several builds therefore serves the one
+     the library names; a file no build holds is refused with the reason.
      Nothing Strata can start is refused with what the scan reported.
   2. Control's setup, `python/bin/python3 setup.py --setup --family F
      --model M --gguf-dir D --gguf-file ROLE=PATH ... [--gpu N | --gpus N,M]
@@ -304,12 +309,13 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   other serve prepares the folder again in between, and its launch reads
   the folder under that hold without waiting; a launch that finds the lock
   held by anything else is refused with the reason, never left waiting
-  under the lease. The hold is the folder's, not the serve's: while a serve
-  holds it, any launch of that model on that GPU reads the folder without
-  waiting. A Strata model is therefore prepared only by a serve. A generic
-  profile launch with a model id may start a server on a finished
-  preparation, but it is not registered as served and keeps no hold on the
-  folder, so the serve path is the supported one. A profile that
+  under the lease. Only the serve's own launch reads the folder under its
+  hold (the launch runs in the hold's scope); any other launch of that
+  folder finds the lock held and is refused. A Strata model is therefore
+  prepared only by a serve. A generic profile launch with a model id may
+  start a server on a finished preparation that no serve holds, but it is
+  not registered as served and keeps no hold on the folder, so the serve
+  path is the supported one. A profile that
   still runs a process is refused before preparing. One lock per model
   folder keeps two serves of one model on one GPU from preparing it at
   once: a serve that finds it held (another serve preparing or loading the

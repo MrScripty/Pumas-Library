@@ -75,9 +75,48 @@ pub fn is_supported_platform() -> bool {
     ))
 }
 
+/// Why Pumas refuses an Intel Mac for every managed runtime.
+pub const INTEL_MAC_RUNTIME_REFUSAL: &str =
+    "Intel Macs are not supported: on macOS, Pumas runtimes run on Apple Silicon only";
+
+/// Why no Pumas-managed runtime can be listed or installed on an `os`/`arch`
+/// host (`std::env::consts` spelling), or `None` when the host is not refused
+/// as a whole. Each runtime's own builds still decide what fits a host that
+/// passes.
+///
+/// macOS means Apple Silicon only, for every runtime (ADR 0014): Intel Macs
+/// are refused before any listing, variant fit or download.
+pub fn runtime_host_refusal_for(os: &str, arch: &str) -> Option<&'static str> {
+    (os == "macos" && arch != "aarch64").then_some(INTEL_MAC_RUNTIME_REFUSAL)
+}
+
+/// [`runtime_host_refusal_for`] for the running host.
+pub fn runtime_host_refusal() -> Option<&'static str> {
+    runtime_host_refusal_for(std::env::consts::OS, std::env::consts::ARCH)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn intel_macs_are_refused_for_runtimes_with_the_reason() {
+        assert_eq!(
+            runtime_host_refusal_for("macos", "x86_64"),
+            Some(INTEL_MAC_RUNTIME_REFUSAL)
+        );
+        assert!(INTEL_MAC_RUNTIME_REFUSAL.contains("Intel Macs are not supported"));
+        assert!(INTEL_MAC_RUNTIME_REFUSAL.contains("Apple Silicon only"));
+        for (os, arch) in [
+            ("macos", "aarch64"),
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+            ("windows", "x86_64"),
+            ("windows", "aarch64"),
+        ] {
+            assert_eq!(runtime_host_refusal_for(os, arch), None, "{os}-{arch}");
+        }
+    }
 
     #[test]
     fn test_current_platform() {

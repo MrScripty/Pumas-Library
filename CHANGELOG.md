@@ -522,6 +522,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   no per-model code. A stable-diffusion.cpp runtime for FLUX models is
   proposed separately (#235).
 
+- Intel Mac runtime builds are no longer offered (ADR 0014): on macOS, Pumas
+  runtimes run on Apple Silicon only. ONNX Runtime no longer lists or installs
+  upstream's `osx-x86_64` build or its `osx-universal2` build on an Intel Mac
+  (Apple Silicon keeps `osx-universal2` as its fallback for older releases
+  without an `osx-arm64` build), and llama.cpp no longer offers its
+  `macos-x64` build. On an Intel Mac, listing or installing any managed
+  runtime is refused before any download with the reason "Intel Macs are not
+  supported: on macOS, Pumas runtimes run on Apple Silicon only" (error code
+  -32000, class `unavailable`). Builds on every other platform are unchanged.
+  Pumas ships only an Apple Silicon macOS package, so this affects source
+  builds only.
+
 ### Known limitations
 
 - The declaration-driven Nunchaku SVDQuant path is unit-tested and refuses
@@ -530,6 +542,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Debug builds of the backend no longer run within about 50 KB of a stack
+  overflow while serving a model. Unoptimized code reserves stack for every
+  handler future that a request dispatcher could build, so the two RPC
+  dispatchers held 1.48 MB of each 2 MiB worker stack under every request,
+  and the IPC dispatcher held 1 MB under every IPC call. Each dispatcher now
+  boxes the handler it calls, so its frame is 4 to 164 KB. A Torch serve in a
+  debug build needed about 1995 KiB of stack and now needs about 780 KiB.
+  Release builds are unaffected apart from one allocation per request.
 - The model gateway no longer drops a loaded model for a moment every 30
   seconds. A managed llama.cpp router sends nothing on its model event stream
   while no model changes state, and Pumas took that silence for a lost router:

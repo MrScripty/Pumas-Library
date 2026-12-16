@@ -215,7 +215,7 @@ async fn proxy_response_preserves_success_status_content_type_and_body_under_lim
     let endpoint = spawn_gateway_response_server(StatusCode::CREATED, "created").await;
     let provider_response = reqwest::Client::new().get(endpoint).send().await.unwrap();
 
-    let response = proxy_response(provider_response).await;
+    let response = proxy_response(provider_response, None).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(
         response.headers().get(header::CONTENT_TYPE).unwrap(),
@@ -263,7 +263,7 @@ async fn proxy_response_rejects_streamed_overflow_without_content_length() {
         .headers()
         .get(header::CONTENT_LENGTH)
         .is_none());
-    let response = proxy_response(provider_response).await;
+    let response = proxy_response(provider_response, None).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let body = to_bytes(response.into_body(), 1_048_576).await.unwrap();
     let error: Value = serde_json::from_slice(&body).unwrap();
@@ -289,7 +289,7 @@ async fn proxy_response_maps_truncated_body_to_bad_gateway() {
     });
 
     let provider_response = reqwest::Client::new().get(endpoint).send().await.unwrap();
-    let response = proxy_response(provider_response).await;
+    let response = proxy_response(provider_response, None).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let body = to_bytes(response.into_body(), 1_048_576).await.unwrap();
     let error: Value = serde_json::from_slice(&body).unwrap();
@@ -2219,3 +2219,126 @@ mod progressive;
 
 #[path = "openai_gateway_settings_tests.rs"]
 mod saved_settings;
+
+/// A llama.cpp-like backend that answers chat with its own model name, as a
+/// JSON object or, for a streaming request, as server-sent events.
+async fn spawn_chat_backend_naming_its_own_model() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let request = read_test_backend_request(&mut socket).await;
+            if request.contains("\"stream\":true") {
+                let events = "data: {\"id\":\"c1\",\"model\":\"/models/llama-q4.gguf\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{events}",
+                    events.len()
+                );
+                socket.write_all(response.as_bytes()).await.unwrap();
+            } else {
+                write_test_backend_response(
+                    &mut socket,
+                    StatusCode::OK,
+                    r#"{"id":"c1","object":"chat.completion","model":"/models/llama-q4.gguf","choices":[]}"#,
+                )
+                .await;
+            }
+        }
+    });
+    endpoint
+}
+
+#[tokio::test]
+async fn chat_answers_echo_the_model_id_the_client_requested() {
+    let (_temp, state) = gateway_test_state().await;
+    let endpoint = spawn_chat_backend_naming_its_own_model().await;
+    record_llama_served_model(&state, &endpoint).await;
+    let (status, body) = openai_proxy_json(
+        state.clone(),
+        "/v1/chat/completions",
+        json!({"model": "llama", "messages": [{"role": "user", "content": "hi"}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["model"], "llama");
+    assert_eq!(body["object"], "chat.completion");
+
+    let response = handle_openai_proxy(
+        State(state),
+        OriginalUri("/v1/chat/completions".parse().unwrap()),
+        None,
+        Bytes::from(
+            json!({"model": "llama", "stream": true, "messages": [{"role": "user", "content": "hi"}]})
+                .to_string(),
+        ),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let streamed = to_bytes(response.into_body(), 1_048_576).await.unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&streamed),
+        "data: {\"id\":\"c1\",\"model\":\"llama\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n"
+    );
+}
+
+#[tokio::test]
+async fn an_image_request_for_a_chat_model_says_it_does_not_generate_images() {
+    let (_temp, state) = gateway_test_state().await;
+    record_llama_served_model(&state, "http://127.0.0.1:9").await;
+    // `size` is not an image-contract field: the model is refused for what
+    // it is before the fields are checked.
+    let (status, body) = openai_proxy_json(
+        state,
+        "/v1/images/generations",
+        json!({"model": "llama", "prompt": "a bird", "size": "1024x1024"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "unsupported_model", "{body}");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("model \"llama\" does not generate images"),
+        "{body}"
+    );
+}
+
+#[tokio::test]
+async fn an_image_request_with_an_unknown_field_names_it() {
+    let (_temp, state) = gateway_test_state().await;
+    record_torch_image_model(&state, "http://127.0.0.1:9").await;
+    let (status, body) = openai_proxy_json(
+        state,
+        "/v1/images/generations",
+        json!({"model": "image", "prompt": "a bird", "size": "1024x1024"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(body["error"]["code"], "invalid_request");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unknown field `size`"),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_model_serves_its_endpoint_names_then_its_other_operations() {
+    use crate::contract::model_operations::Capability;
+    let facts = ModelListFacts {
+        engine_name: None,
+        engine_version: None,
+        available: vec![
+            Capability::TextEmbedding,
+            Capability::ChatGeneration,
+            Capability::TextGeneration,
+        ],
+    };
+    assert_eq!(
+        served_work_names(&facts),
+        ["chat", "text_embedding", "text_generation"]
+    );
+}

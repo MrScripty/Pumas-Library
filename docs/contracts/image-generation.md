@@ -91,7 +91,11 @@ the following request succeeded after cancellation cleanup completed.
 Image errors use `error.code` and a safe `error.message`; known codes include
 `invalid_request`, `runtime_busy`, `model_unavailable`, `unsupported_model`,
 `out_of_memory`, `cancelled`, `backend_failure`, and
-`invalid_backend_response`. There is no deadline outcome. A
+`invalid_backend_response`. A request naming a served model that does not
+generate images is refused `400` `unsupported_model` with what that model
+serves (its `/v1/models` endpoint names and operations), before its fields
+are checked; an `invalid_request` for a field the contract does not take
+names that field. There is no deadline outcome. A
 connection-establishment failure surfaces as `backend_failure` without claiming
 that admitted generation was cancelled or completed. Existing gateway
 model-lookup errors retain their existing shape. Backend paths and tracebacks

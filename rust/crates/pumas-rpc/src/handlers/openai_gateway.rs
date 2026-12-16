@@ -797,17 +797,28 @@ pub(super) async fn dispatch_openai(
     };
 
     if policy.endpoint == OpenAiGatewayEndpoint::ImagesGenerations {
+        // A model that does not generate images is refused for that reason
+        // before the request's fields are checked against the image contract.
+        if let Some(model) = body.get("model").and_then(Value::as_str) {
+            if let Ok(OpenAiServedModelLookup::Found(served)) =
+                find_selected_served_model(&state, model, profile).await
+            {
+                if !generates_images(&served, &state.provider_registry) {
+                    return images_unsupported_by(&state, model, &served).await;
+                }
+            }
+        }
         let request = match super::openai_gateway_images::parse(&body) {
             Ok(request) => request,
             Err(message) => {
                 return super::openai_gateway_images::error(
                     StatusCode::BAD_REQUEST,
                     "invalid_request",
-                    message,
+                    &message,
                 );
             }
         };
-        return handle_image_generation(&state, request_path, request, profile, admission).await;
+        return handle_image_generation(&state, request, profile, admission).await;
     }
 
     let Some(requested_model) = body
@@ -905,6 +916,12 @@ pub(super) async fn dispatch_openai(
         );
     };
 
+    // The provider answers with its own name for the model (which may differ
+    // from the ID it was sent); the client gets back the ID it asked for, as
+    // OpenAI-compatible servers echo it (see `openai_gateway_model_echo`).
+    // A typed operation (`admission`) reads the provider's own answer, whose
+    // `model` it checks against the served model, so it is left as is.
+    let echo_model = admission.is_none().then(|| requested_model.clone());
     if let Some(object) = body.as_object_mut() {
         object.insert(
             "model".to_string(),
@@ -1079,15 +1096,16 @@ pub(super) async fn dispatch_openai(
                 response,
                 lifetime.expect("generation owns transport"),
                 OPENAI_GATEWAY_RESPONSE_BYTES,
+                echo_model.map(super::openai_gateway_model_echo::SseModelEcho::new),
             )
         }
         Ok(response) => match lifetime.as_mut() {
             Some(lifetime) => tokio::select! {
                 biased;
                 () = lifetime.cancelled() => openai_public_error_response(StatusCode::BAD_GATEWAY, PublicError::unavailable_because(GENERATION_CANCELLED)),
-                response = proxy_response(response) => response,
+                response = proxy_response(response, echo_model.as_deref()) => response,
             },
-            None => proxy_response(response).await,
+            None => proxy_response(response, echo_model.as_deref()).await,
         },
         Err(error) => openai_public_error_response(
             StatusCode::BAD_GATEWAY,
@@ -1165,7 +1183,6 @@ pub(super) async fn generation_session_stop(
 /// projects its typed result into the public response shape.
 async fn handle_image_generation(
     state: &Arc<AppState>,
-    request_path: &str,
     request: super::openai_gateway_images::PublicImageGenerationRequest,
     profile: Option<&str>,
     admission: Option<&OperationAdmission<'_>>,
@@ -1192,20 +1209,8 @@ async fn handle_image_generation(
         }
     };
 
-    if !provider_supports_openai_gateway_endpoint(
-        served.provider,
-        OpenAiGatewayEndpoint::ImagesGenerations,
-        &state.provider_registry,
-    ) || served.provider != RuntimeProviderId::Torch
-    {
-        return openai_error_response_with_code(
-            StatusCode::BAD_REQUEST,
-            ModelServeErrorCode::EndpointUnavailable,
-            format!(
-                "provider {:?} does not support {request_path}",
-                served.provider
-            ),
-        );
+    if !generates_images(&served, &state.provider_registry) {
+        return images_unsupported_by(state, request.model.as_str(), &served).await;
     }
 
     let Some(endpoint) = served.endpoint_url.as_ref() else {
@@ -1652,6 +1657,61 @@ fn unroutable_target_response(target: UnroutableTarget) -> Response {
     )
 }
 
+/// Whether the served model's provider generates images through the gateway.
+fn generates_images(served: &ServedModelStatus, registry: &ProviderRegistry) -> bool {
+    provider_supports_openai_gateway_endpoint(
+        served.provider,
+        OpenAiGatewayEndpoint::ImagesGenerations,
+        registry,
+    ) && served.provider == RuntimeProviderId::Torch
+}
+
+/// An image request naming a model that does not generate images: 400
+/// `unsupported_model`, saying what the model serves instead (its endpoint
+/// names and other operations, as `/v1/models` lists them), when known.
+async fn images_unsupported_by(
+    state: &AppState,
+    requested: &str,
+    served: &ServedModelStatus,
+) -> Response {
+    let facts = model_list_facts(state, std::slice::from_ref(served)).await;
+    let serves = facts
+        .values()
+        .next()
+        .map(served_work_names)
+        .unwrap_or_default();
+    let message = if serves.is_empty() {
+        format!("model \"{requested}\" does not generate images")
+    } else {
+        format!(
+            "model \"{requested}\" does not generate images; it serves {}",
+            serves.join(", ")
+        )
+    };
+    super::openai_gateway_images::error(StatusCode::BAD_REQUEST, "unsupported_model", &message)
+}
+
+/// The work a model serves, by the names `/v1/models` uses: its OpenAI
+/// endpoint names first, then its other operations.
+fn served_work_names(facts: &ModelListFacts) -> Vec<String> {
+    let mut endpoints = Vec::new();
+    let mut operations = Vec::new();
+    for capability in &facts.available {
+        let (names, name) = match openai_endpoint_name(*capability) {
+            Some(endpoint) => (&mut endpoints, endpoint.to_owned()),
+            None => (
+                &mut operations,
+                super::model_operations::enum_name(capability),
+            ),
+        };
+        if !name.is_empty() && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    endpoints.extend(operations);
+    endpoints
+}
+
 /// Profile selection narrows the same alias-first resolver used by legacy routes.
 pub(super) async fn find_selected_served_model(
     state: &AppState,
@@ -1753,7 +1813,9 @@ fn resolve_openai_served_model(
 /// outcome: this proxy never claims provider cleanup and never replays.
 /// Streaming bytes are progress information, not lease renewal; a connected
 /// generation may legitimately remain silent until completion.
-async fn proxy_response(response: reqwest::Response) -> Response {
+/// Buffer a provider answer into the public response. With `echo_model`, a
+/// successful JSON object answer's `model` becomes the ID the client requested.
+async fn proxy_response(response: reqwest::Response, echo_model: Option<&str>) -> Response {
     let status = response.status();
     if !status.is_success() {
         let reason = provider_error_reason(response).await;
@@ -1794,6 +1856,11 @@ async fn proxy_response(response: reqwest::Response) -> Response {
             );
         }
         bytes.extend_from_slice(&chunk);
+    }
+    if let Some(echoed) =
+        echo_model.and_then(|model| super::openai_gateway_model_echo::echo_in_json(&bytes, model))
+    {
+        bytes = echoed;
     }
     response_with_bytes(status, content_type, Bytes::from(bytes))
 }

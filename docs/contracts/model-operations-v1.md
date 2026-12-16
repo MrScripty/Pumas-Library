@@ -153,6 +153,12 @@ Every response from the Pumas HTTP listener, the gateway included, carries
 `pumas-rpc` server. A response a runtime produced carries it too, because
 Pumas is the server the client reached.
 
+An OpenAI-compatible answer names the model by the ID the request used (the
+`id` `/v1/models` lists), as OpenAI-compatible servers echo it, not by the
+runtime's own name for it (a library ID or file path). For a proxied runtime
+the gateway rewrites the top-level `model` of a JSON object answer, and of
+each streamed `data:` event; every other field keeps its bytes and order.
+
 `GET /v1/capabilities?model=<served-alias>&profile=<optional-exact-profile>`
 requires an explicitly selected serving identity. It returns
 `supported_contract_versions`, `model`, `profile`, `max_request_bytes`,

@@ -266,6 +266,8 @@ impl BinaryLaunchConfig {
             extra_args: vec![],
             env_vars: HashMap::new(),
             log_file: None,
+            // Unused: with no health URL the launcher does not wait. A Strata
+            // serve waits for readiness itself, with no fixed deadline.
             ready_timeout: Duration::from_secs(60),
             health_check_url: None,
         }

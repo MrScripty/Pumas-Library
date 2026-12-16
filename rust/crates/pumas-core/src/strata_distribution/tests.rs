@@ -576,6 +576,22 @@ fn prepared_folders_of_models_that_are_gone_are_removed() {
     expected.sort();
     assert_eq!(removed, expected);
     assert!(kept.is_dir() && kept_on_gpu1.is_dir() && busy.is_dir() && elsewhere.is_dir());
+    // A library the model was moved from, mounted at its old place, says
+    // its model is gone there.
+    std::fs::create_dir_all(root.path().join("other-lib")).unwrap();
+    std::fs::write(root.path().join("other-lib/models.db"), b"").unwrap();
+    assert_eq!(
+        prune_model_data(&home, &library).unwrap(),
+        vec![elsewhere.clone()]
+    );
+}
+
+#[test]
+fn a_declared_first_shard_that_is_not_gguf_is_read_in_its_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root.path().join("model.strata");
+    std::fs::write(&file, b"build").unwrap();
+    assert_eq!(scan_folder(&file), root.path());
 }
 
 #[test]

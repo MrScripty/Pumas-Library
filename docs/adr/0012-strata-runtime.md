@@ -292,8 +292,10 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   record, so reinstalling one tag with other engine packages prepares
   again. A folder whose model is gone from the library is removed at the
   next Strata serve; while the library's database is not there (an
-  unmounted drive), nothing is removed, and a folder of a model in another
-  library is kept. Two profiles serving one model on one GPU share its
+  unmounted drive), nothing is removed. A folder of a model in another
+  library (one the library was moved from) is removed once that library's
+  database is at its place and the model is gone from it, and kept while
+  that library is not there. Two profiles serving one model on one GPU share its
   folder: when the model's files, the version or the context asked for
   change, the next launch prepares again there, under the files the other
   server reads, which then needs a restart as it would with Strata's own

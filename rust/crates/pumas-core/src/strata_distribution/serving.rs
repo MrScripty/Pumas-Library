@@ -717,8 +717,20 @@ pub const MODEL_SOURCE_FILE: &str = "pumas-source.json";
 /// mounted or not a library, and says nothing about which models are gone.
 const LIBRARY_DATABASE: &str = "models.db";
 
+/// Whether the library that holds `package` is there to say it is gone:
+/// the current library, or one it was moved from whose database is still at
+/// its old place. A package of a library that is not mounted proves nothing.
+fn package_library_mounted(package: &Path, library_root: &Path) -> bool {
+    package.starts_with(library_root)
+        || package
+            .ancestors()
+            .skip(1)
+            .any(|root| root.join(LIBRARY_DATABASE).is_file())
+}
+
 /// Remove the prepared folders of models whose package is gone from the
-/// library at `library_root`, and folders without a record. Nothing is
+/// library at `library_root` (or from another library that is mounted),
+/// and folders without a record. Nothing is
 /// removed while that library is not there (an unmounted drive), and a
 /// folder of a model in another library is kept. A folder a launch is
 /// preparing is left alone: each removal holds that folder's lock, so no
@@ -746,7 +758,7 @@ pub fn prune_model_data(home: &StrataHome, library_root: &Path) -> std::io::Resu
             .ok()
             .and_then(|record| serde_json::from_slice::<ModelSourceRecord>(&record).ok())
             .is_some_and(|record| {
-                (record.package.is_dir() || !record.package.starts_with(library_root))
+                (record.package.is_dir() || !package_library_mounted(&record.package, library_root))
                     && home.model_data_dir(&record.package, record.device.as_deref()) == path
             });
         if current {
@@ -1921,7 +1933,7 @@ pub(super) fn scan_target(
 /// The folder `strata scan` reads for [`scan_target`]: a file's own
 /// folder, else the folder it was given.
 pub(super) fn scan_folder(target: &Path) -> PathBuf {
-    if is_gguf(target) {
+    if is_gguf(target) || target.is_file() {
         target
             .parent()
             .map_or_else(|| target.to_path_buf(), Path::to_path_buf)

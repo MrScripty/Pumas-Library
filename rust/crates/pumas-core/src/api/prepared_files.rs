@@ -71,7 +71,44 @@ fn state_name(state: ServedModelLoadState) -> &'static str {
 fn instance_in_use_reason(
     store: &PreparedStore,
     served: &[ServedModelStatus],
-    profiles: &[RuntimeProfileConfig],
+    profiles: &[(RuntimeProfileConfig, bool)],
+    provider: RuntimeProviderId,
+    model_id: &str,
+    device: Option<&str>,
+) -> Option<String> {
+    served_in_use_reason(store, served, profiles, provider, model_id, device)
+        .or_else(|| process_in_use_reason(store, profiles, provider, device))
+}
+
+/// A running process of a profile of this runtime on this device, which may
+/// serve the model from these files without a served-model record (a
+/// profile launched with a model directly). Which model it runs is not
+/// recorded, so any such process holds the device's sets.
+fn process_in_use_reason(
+    store: &PreparedStore,
+    profiles: &[(RuntimeProfileConfig, bool)],
+    provider: RuntimeProviderId,
+    device: Option<&str>,
+) -> Option<String> {
+    profiles
+        .iter()
+        .find(|(profile, running)| {
+            *running
+                && profile.provider == provider
+                && store.instance_device(&profile.device).as_deref() == device
+        })
+        .map(|(profile, _)| {
+            format!(
+                "profile {} is running on this device and may be serving from these files; stop it first",
+                profile.profile_id.as_str()
+            )
+        })
+}
+
+fn served_in_use_reason(
+    store: &PreparedStore,
+    served: &[ServedModelStatus],
+    profiles: &[(RuntimeProfileConfig, bool)],
     provider: RuntimeProviderId,
     model_id: &str,
     device: Option<&str>,
@@ -91,6 +128,7 @@ fn instance_in_use_reason(
             };
             let profile = profiles
                 .iter()
+                .map(|(profile, _)| profile)
                 .find(|profile| profile.profile_id == instance.profile_id);
             store.instance_device(&placed).as_deref() == device
                 || profile.is_none_or(|profile| {
@@ -124,7 +162,7 @@ fn refused(
 impl PumasApi {
     async fn serving_instances(
         &self,
-    ) -> Result<(Vec<ServedModelStatus>, Vec<RuntimeProfileConfig>)> {
+    ) -> Result<(Vec<ServedModelStatus>, Vec<(RuntimeProfileConfig, bool)>)> {
         let primary = self.try_primary()?;
         let served = primary
             .serving_service
@@ -138,6 +176,20 @@ impl PumasApi {
             .await?
             .snapshot
             .profiles;
+        // A profile launched with a model directly (not through a serve)
+        // runs its server from the prepared files without a served-model
+        // record or the folder's lock: its live process counts.
+        let profiles = profiles
+            .into_iter()
+            .map(|profile| {
+                let running = primary
+                    .runtime_profile_service
+                    .process_owner
+                    .ensure_inactive(&profile.profile_id)
+                    .is_err();
+                (profile, running)
+            })
+            .collect();
         Ok((served, profiles))
     }
 

@@ -255,12 +255,13 @@ fn an_instance_on_another_gpu_does_not_hold_the_set() {
         device_id: Some("1".into()),
         ..RuntimeDeviceSettings::default()
     };
+    let profiles = [(profile.clone(), false)];
     let served = [instance(ServedModelLoadState::Loaded, Some("1"))];
     let reason = |device| {
         instance_in_use_reason(
             &store,
             &served,
-            std::slice::from_ref(&profile),
+            &profiles,
             RuntimeProviderId::Strata,
             MODEL,
             device,
@@ -276,7 +277,7 @@ fn an_instance_on_another_gpu_does_not_hold_the_set() {
             instance_in_use_reason(
                 &store,
                 &served,
-                std::slice::from_ref(&profile),
+                &profiles,
                 RuntimeProviderId::Strata,
                 MODEL,
                 Some("1"),
@@ -284,4 +285,30 @@ fn an_instance_on_another_gpu_does_not_hold_the_set() {
             None
         );
     }
+}
+
+#[test]
+fn a_profile_process_launched_without_a_serve_holds_its_devices_sets() {
+    let store = PreparedStore::Strata(StrataHome::new("/unused"));
+    let mut profile = RuntimeProfileConfig::default_ollama();
+    profile.profile_id = RuntimeProfileId::parse("strata-direct").unwrap();
+    profile.provider = RuntimeProviderId::Strata;
+    profile.device = RuntimeDeviceSettings {
+        mode: RuntimeDeviceMode::SpecificDevice,
+        device_id: Some("1".into()),
+        ..RuntimeDeviceSettings::default()
+    };
+    let reason = |running, device| {
+        instance_in_use_reason(
+            &store,
+            &[],
+            &[(profile.clone(), running)],
+            RuntimeProviderId::Strata,
+            MODEL,
+            device,
+        )
+    };
+    assert!(reason(true, Some("1")).unwrap().contains("strata-direct"));
+    assert_eq!(reason(true, Some("0")), None);
+    assert_eq!(reason(false, Some("1")), None);
 }

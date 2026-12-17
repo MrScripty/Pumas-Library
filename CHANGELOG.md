@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   removed now when it cannot. New `remove_model_prepared_files` removes one
   set and reports the bytes freed, or refuses with a reason (`in_use` while
   an instance of the model is starting, loading, running or stopping from
-  it; `preparing` while a serve prepares or loads it; `not_found`). The
+  it, or a profile of that runtime runs a process on its GPU; `preparing` while a serve prepares or loads it; `not_found`). The
   model's details show "Prepared for Strata (GPU 1): 23.00 GB" with a
   "Remove prepared files" action; the next load prepares the files again.
 - Plugin manifests (ADR 0014, phase 1). Each shipped runtime is now described

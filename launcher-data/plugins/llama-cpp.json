@@ -55,7 +55,7 @@
   "adapter": {
     "tier": "custom",
     "custom": {"id": "llama-cpp", "parts": ["placement", "variant_selection", "prepare_launch"]},
-    "tasks": ["chat", "completion", "embedding", "reranking", "image_to_text", "decision"],
+    "tasks": ["chat", "completion", "embedding", "reranking", "image_to_text", "decision", "speech_generation", "speech_recognition"],
     "endpoints": {
       "chat": "/v1/chat/completions",
       "completion": "/v1/completions",

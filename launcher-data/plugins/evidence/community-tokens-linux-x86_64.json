@@ -7,17 +7,17 @@
     "kind": "git_source",
     "repo": "MrScripty/communitytokens.org",
     "ref": "pumas/integration",
-    "commit": "6f2e4708c8b97b8a726251f6f604cc73fd192935",
+    "commit": "5740cd49833ff95b155df7caed476ad4054d2e61",
     "branches": ["supervisor-secrets", "agent-json-output", "per-model-engines", "per-model-routing", "live-model-list"]
   },
   "build": {"tool": "go", "version": "go1.27.5 (the check on 5fac9d5)", "goModGo": "1.27.0", "os": "linux", "arch": "amd64"},
   "tested": {
     "dates": ["2026-12-16", "2026-12-17"],
-    "procedure": "./check.sh on the earlier integration head 5fac9d5 (7/7 checks passed); the head 6f2e470 was checked by reading its flags and its SIGHUP model re-read (zero-model start; models_changed on rescan, unmapped because the closed event set has no such event), not yet by a build on this host",
-    "result": "flags checked; build and run against the supervisor pending on a host with Go"
+    "procedure": "./check.sh on the integration head 5740cd4 (7/7 stages passed, reported by the fork agent); run --rescan-every exists but is off and unused: Pumas sends SIGHUP",
+    "result": "7/7 checks passed; models_changed is not mapped (the closed event set has no such event)"
   },
   "flagsChecked": {
-    "against": "cmd/ct-agent/main.go at 6f2e470",
+    "against": "cmd/ct-agent/main.go at 5740cd4",
     "enroll": ["--server", "--engine", "--model", "--allow-endpoints", "--allow-tools", "--vouched-only", "--engine-key-fd", "--token-fd", "--no-save-token", "--json", "--config"],
     "configure": ["--engine", "--model", "--allow-endpoints", "--allow-tools", "--vouched-only", "--engine-key-fd", "--json", "--config"],
     "run": ["--allow-endpoints", "--allow-tools", "--vouched-only", "--engine-key-fd", "--token-fd", "--slots", "--events", "--config"],

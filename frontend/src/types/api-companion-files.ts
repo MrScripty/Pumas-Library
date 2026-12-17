@@ -17,4 +17,10 @@ export type {
   ModelCodeFile,
   ModelDocument,
   ModelDocumentsResponse,
+  ModelPreparedFilesResponse,
+  PreparedFileSet,
+  PreparedFilesPlan,
+  PreparedFilesRefusal,
+  PreparedFilesRefusalCode,
+  RemovePreparedFilesResponse,
 } from '@pumas/desktop-contract';

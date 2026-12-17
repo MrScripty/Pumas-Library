@@ -413,6 +413,22 @@ async fn an_unexpected_exit_is_restarted_with_backoff() {
         })
         .await;
     assert!(waiting["state"]["retry_in_ms"].as_u64().unwrap() <= 1000);
+    // The last standard-error line, with the launch's secrets redacted.
+    let message = waiting["last_error"]["message"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(message.contains("giving up"), "{waiting}");
+    assert!(message.contains("[redacted]"), "{message}");
+    for secret in harness
+        .read("run.secrets")
+        .lines()
+        .filter(|line| !line.is_empty())
+    {
+        assert!(
+            !waiting.to_string().contains(secret),
+            "a secret reached the status"
+        );
+    }
     harness
         .wait("the second run", |_| {
             harness.read("run.count").trim() == "2"
@@ -812,5 +828,47 @@ async fn a_model_loaded_during_configure_reaches_the_run_without_sighup() {
         harness.read("hup.count").trim(),
         "",
         "run had not started: no SIGHUP"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_sighup_is_sent_while_the_connector_is_stopping() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness
+        .pick(&["llm/qwen/qwen3-8b", "llm/meta/llama-3"])
+        .await;
+    harness.enrol().await;
+    harness.host.serve(&["llm/qwen/qwen3-8b"]);
+    std::fs::write(harness.instance().join("slow-drain"), "").unwrap();
+    harness.share().await;
+    harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    let outcome = harness
+        .command(Command::SetSharing {
+            enabled: false,
+            abort: false,
+        })
+        .await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    harness
+        .wait("stopping", |status| status["state"]["state"] == "stopping")
+        .await;
+    harness
+        .host
+        .serve(&["llm/qwen/qwen3-8b", "llm/meta/llama-3"]);
+    harness
+        .wait("the drain to finish", |status| {
+            matches!(status["state"]["state"].as_str(), Some("stopped" | "off"))
+        })
+        .await;
+    assert_eq!(
+        harness.read("hup.count").trim(),
+        "",
+        "SIGHUP sent while stopping"
     );
 }

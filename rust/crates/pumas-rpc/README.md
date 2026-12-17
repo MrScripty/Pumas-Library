@@ -181,6 +181,10 @@ read the status it publishes.
 - **Stop** closes listener admission, waits for shared calls, then sends the
   drain signal; quitting Pumas drains. The stale-instance scan stops a
   connector a crashed Pumas left running.
+- The connector's standard output is never logged (one-shot results can
+  carry a secret). Its standard error goes to the log under target
+  `pumas::connector`, one bounded line at a time with the launch's secrets
+  redacted; when it exits non-zero, its last such line is in `last_error`.
 - Settings and usage totals (counts only) live in
   `<launcher data>/connectors/<id>/settings.json`; the token never does.
   Status changes stream on `/events/connector-updates` (`connector-update`).

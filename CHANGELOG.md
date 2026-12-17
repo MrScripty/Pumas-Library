@@ -21,7 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   when models load or unload the listener is updated and the connector is
   sent SIGHUP instead of a restart. Events are decoded and mapped to a closed
   state set, terminal exits are not restarted, stop and quit drain shared
-  calls, and usage totals persist as counts. New JSON-RPC methods:
+  calls, and usage totals persist as counts. The connector's standard error
+  is logged with its secrets redacted, and its last line explains a failed
+  exit. New JSON-RPC methods:
   `get_connector_status`, `install_connector`, `start_connector_enrollment`,
   `cancel_connector_enrollment`, `accept_connector_notice`,
   `set_connector_sharing`, `set_connector_policy` and

@@ -377,6 +377,7 @@ export default function InferencePluginsApp() {
         view={view}
         engines={engines}
         showEngines={true}
+        showSharing={true}
         ramTotalBytes={systemResources?.ram.total ?? null}
         vramTotalBytes={systemResources?.gpu.memory_total ?? null}
         onNavigate={navigate}

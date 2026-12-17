@@ -60,6 +60,8 @@ pub(crate) mod test_support;
 mod torch;
 #[cfg(feature = "inference-plugins")]
 mod versions;
+#[cfg(feature = "inference-plugins")]
+pub(crate) use versions::seed_default_runtime_profiles;
 
 use crate::contract::{
     AdmittedRpcRequest, GitHubTokenOutcome, HealthOutcome, HfAuthOutcome, PublicError, RpcCommand,

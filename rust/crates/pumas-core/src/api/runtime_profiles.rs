@@ -180,6 +180,20 @@ impl PumasApi {
             .await
     }
 
+    /// Gives each installed runtime (by managed runtime app id) one default
+    /// profile the first time it is seen installed; see
+    /// [`crate::runtime_profiles::RuntimeProfileService::seed_default_profiles`].
+    pub async fn seed_default_runtime_profiles(
+        &self,
+        installed_app_ids: &[String],
+    ) -> Result<Vec<RuntimeProfileId>> {
+        self.try_primary()?;
+        self.primary()
+            .runtime_profile_service
+            .seed_default_profiles(installed_app_ids)
+            .await
+    }
+
     pub async fn delete_runtime_profile(
         &self,
         profile_id: RuntimeProfileId,

@@ -781,3 +781,36 @@ async fn sharing_starts_with_no_model_served_and_picks_one_up_when_it_loads() {
         .await;
     assert_eq!(harness.read("run.count").trim(), "1", "not restarted");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_model_loaded_during_configure_reaches_the_run_without_sighup() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    harness.host.serve(&[]);
+    std::fs::write(harness.instance().join("hold-configure"), "").unwrap();
+    harness.share().await;
+    harness
+        .wait("configure to start", |status| {
+            status["state"]["state"] == "starting"
+        })
+        .await;
+    harness.host.serve(&["llm/qwen/qwen3-8b"]);
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    std::fs::write(harness.instance().join("configure-go"), "").unwrap();
+    harness
+        .wait("online with the model", |status| {
+            status["state"]["state"] == "online" && status.get("shared_models_reason").is_none()
+        })
+        .await;
+    assert_eq!(harness.read("run.count").trim(), "1");
+    assert_eq!(
+        harness.read("hup.count").trim(),
+        "",
+        "run had not started: no SIGHUP"
+    );
+}

@@ -8,7 +8,9 @@
 //! discarded.
 
 use pumas_library::connectors::events::{read_bounded_line, BoundedLine, MAX_LINE_BYTES};
-use pumas_library::connectors::process::{spawn_with_secret_pipes, SecretPipe};
+use pumas_library::connectors::process::{
+    send_signal, spawn_with_secret_pipes, ConnectorSignal, SecretPipe,
+};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -42,9 +44,18 @@ pub(crate) struct ChildSpec {
 /// The supervisor's handle on one process.
 pub(crate) struct ChildHandle {
     kill: Arc<AtomicBool>,
+    signals: std::sync::mpsc::Sender<ConnectorSignal>,
 }
 
 impl ChildHandle {
+    /// Send `signal` to the process. The supervising thread delivers it
+    /// while it still holds the unreaped child (so the PID cannot have been
+    /// reused); a signal sent before the process started is delivered once
+    /// it has, and one sent after it ended is dropped.
+    pub(crate) fn signal(&self, signal: ConnectorSignal) {
+        let _ = self.signals.send(signal);
+    }
+
     /// Stop the whole process group now (SIGTERM, then SIGKILL).
     pub(crate) fn kill(&self) {
         self.kill.store(true, Ordering::SeqCst);
@@ -62,9 +73,10 @@ pub(crate) fn start(spec: ChildSpec) -> (ChildHandle, mpsc::UnboundedReceiver<Ch
     let (sender, receiver) = mpsc::unbounded_channel();
     let kill = Arc::new(AtomicBool::new(false));
     let thread_kill = kill.clone();
+    let (signals, signal_receiver) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new()
         .name("connector-child".into())
-        .spawn(move || supervise(spec, thread_kill, sender.clone()));
+        .spawn(move || supervise(spec, thread_kill, signal_receiver, sender.clone()));
     if let Err(error) = spawned {
         // The sender moved into the closure that never ran; report through
         // a fresh channel instead.
@@ -75,12 +87,17 @@ pub(crate) fn start(spec: ChildSpec) -> (ChildHandle, mpsc::UnboundedReceiver<Ch
                 "the connector's supervising thread could not start: {error}"
             )),
         });
-        return (ChildHandle { kill }, receiver);
+        return (ChildHandle { kill, signals }, receiver);
     }
-    (ChildHandle { kill }, receiver)
+    (ChildHandle { kill, signals }, receiver)
 }
 
-fn supervise(spec: ChildSpec, kill: Arc<AtomicBool>, sender: mpsc::UnboundedSender<ChildMessage>) {
+fn supervise(
+    spec: ChildSpec,
+    kill: Arc<AtomicBool>,
+    signals: std::sync::mpsc::Receiver<ConnectorSignal>,
+    sender: mpsc::UnboundedSender<ChildMessage>,
+) {
     let mut command = Command::new(&spec.program);
     pumas_library::platform::child_environment::apply_owned_child_environment(&mut command);
     command
@@ -117,13 +134,13 @@ fn supervise(spec: ChildSpec, kill: Arc<AtomicBool>, sender: mpsc::UnboundedSend
                     }
                 }
             });
-        let status = wait(&mut child, &kill);
+        let status = wait(&mut child, &kill, &signals);
         if let Ok(reader) = reader {
             let _ = reader.join();
         }
         let _ = sender.send(status);
     } else {
-        let status = wait(&mut child, &kill);
+        let status = wait(&mut child, &kill, &signals);
         let _ = sender.send(status);
     }
 }
@@ -131,8 +148,13 @@ fn supervise(spec: ChildSpec, kill: Arc<AtomicBool>, sender: mpsc::UnboundedSend
 fn wait(
     child: &mut pumas_library::platform::managed_child::ManagedChild,
     kill: &AtomicBool,
+    signals: &std::sync::mpsc::Receiver<ConnectorSignal>,
 ) -> ChildMessage {
     loop {
+        // observe_exit leaves the child unreaped, so its PID is still ours.
+        while let Ok(signal) = signals.try_recv() {
+            let _ = send_signal(child.id(), signal);
+        }
         if kill.load(Ordering::SeqCst) {
             return finish(child, None, Some("stopped by Pumas".into()));
         }

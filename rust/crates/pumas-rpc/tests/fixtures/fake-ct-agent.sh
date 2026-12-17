@@ -4,6 +4,7 @@
 # descriptors it is given, and records what it saw in its working directory
 # (the instance directory). Behaviour is chosen by marker files there:
 #   hold-confirm     enroll waits until a "confirm" file appears
+#   hold-configure   configure waits until a "configure-go" file appears
 #   enroll-fail      enroll fails with confirm_timeout
 #   already-serving  run stops at once with reason already_serving
 #   crash            run exits 1 after connecting
@@ -47,6 +48,9 @@ case "$command" in
     line enrolled ",\"box\":\"testbox\",\"server\":\"$server\",\"box_token\":\"ctt_secret_token\""
     ;;
   configure)
+    if [ -e hold-configure ]; then
+      while [ ! -e configure-go ]; do sleep 0.05; done
+    fi
     [ -n "$key" ] || { line error ',"error":"usage","message":"no engine key"'; exit 2; }
     line configured ',"box":"testbox"'
     ;;

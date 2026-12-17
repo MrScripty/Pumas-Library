@@ -33,7 +33,7 @@ use pumas_library::secret_store::{
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -126,6 +126,8 @@ pub(super) struct Actor {
     install: ConnectorInstall,
     executable: Option<PathBuf>,
     install_messages: Option<mpsc::UnboundedReceiver<InstallMessage>>,
+    /// Set on quit so a running build stops.
+    install_cancel: Option<Arc<AtomicBool>>,
     enrol: Option<Enrol>,
     enrol_state: EnrolState,
     session_token: Option<(Secret, String)>,
@@ -180,6 +182,7 @@ pub(super) fn spawn(
         install: ConnectorInstall::NotInstalled,
         executable: None,
         install_messages: None,
+        install_cancel: None,
         enrol: None,
         enrol_state: EnrolState::None,
         session_token: None,
@@ -435,7 +438,13 @@ impl Actor {
                 ),
             )),
         }
-        if self.executable.is_none() {
+        if self.install_messages.is_some() {
+            // A launch now would run the build being replaced.
+            missing.push(ConnectorBlocker::new(
+                ConnectorBlockerCode::NotInstalled,
+                "an install is running; the connector starts once it finishes",
+            ));
+        } else if self.executable.is_none() {
             missing.push(ConnectorBlocker::new(
                 ConnectorBlockerCode::NotInstalled,
                 format!("{} is not installed", self.manifest.display_name),
@@ -770,8 +779,9 @@ impl Actor {
         self.install = ConnectorInstall::Installing {
             stage: "detect_tools".into(),
         };
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.install_cancel = Some(cancel.clone());
         tokio::task::spawn_blocking(move || {
-            let cancel = AtomicBool::new(false);
             let stages = sender.clone();
             let result = source_build::build_and_install(
                 &spec,
@@ -800,6 +810,7 @@ impl Actor {
             }
             Some(InstallMessage::Done(done)) => {
                 self.install_messages = None;
+                self.install_cancel = None;
                 match *done {
                     Ok(receipt) => {
                         self.held = None;
@@ -819,6 +830,7 @@ impl Actor {
             }
             None => {
                 self.install_messages = None;
+                self.install_cancel = None;
                 self.install = ConnectorInstall::Failed {
                     stage: "install".into(),
                     reason: "the install task ended without a result".into(),
@@ -1241,16 +1253,10 @@ impl Actor {
             match update {
                 Ok(()) => {
                     run.effective = effective;
-                    if let (Phase::Running, Some(pid)) = (&run.phase, run.pid) {
-                        if let Err(error) =
-                            connector_process::send_signal(pid, ConnectorSignal::Hup)
-                        {
-                            self.last_error = Some((
-                                None,
-                                format!("the connector could not be told the model list changed: {error}"),
-                                now(),
-                            ));
-                        }
+                    // While configuring, `run` has not started: it reads the
+                    // updated listener when it does.
+                    if matches!(run.phase, Phase::Running) && run.stopping.is_none() {
+                        run.child.signal(ConnectorSignal::Hup);
                     }
                 }
                 Err(error) => {
@@ -1459,9 +1465,7 @@ impl Actor {
                 run.stopping = Some(StopMode::Abort);
                 run.aborted_in_flight = run.listener.in_flight();
                 let signal = self.manifest.connector.stop.abort.signal.into();
-                if let Some(pid) = run.pid {
-                    let _ = connector_process::send_signal(pid, signal);
-                }
+                run.child.signal(signal);
                 run.kill_at = Some(Instant::now() + ABORT_GRACE);
                 self.state = ConnectorState::Stopping {
                     waiting_on: vec!["the connector to exit".into()],
@@ -1477,11 +1481,10 @@ impl Actor {
             return;
         };
         run.stopping = Some(StopMode::Drain { signalled: true });
-        match run.pid {
-            Some(pid) => {
-                let _ = connector_process::send_signal(pid, signal);
-            }
-            None => run.child.kill(),
+        if matches!(run.phase, Phase::Running) {
+            run.child.signal(signal);
+        } else {
+            run.child.kill();
         }
         self.state = ConnectorState::Stopping {
             waiting_on: vec!["the connector to exit".into()],
@@ -1719,6 +1722,9 @@ impl Actor {
     async fn stop_everything(&mut self) {
         self.shutting_down = true;
         self.restart_at = None;
+        if let Some(cancel) = self.install_cancel.take() {
+            cancel.store(true, Ordering::SeqCst);
+        }
         if let Some(enrol) = self.enrol.as_mut() {
             enrol.cancelled = true;
             enrol.child.kill();

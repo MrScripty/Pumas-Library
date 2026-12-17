@@ -136,8 +136,9 @@ impl From<crate::plugins::connector::Signal> for ConnectorSignal {
     }
 }
 
-/// Send `signal` to the connector process `pid` (its leader only). The
-/// caller holds the unreaped child, so the PID cannot have been reused.
+/// Send `signal` to the connector process `pid` (its leader only). Call it
+/// only while holding the unreaped child (or after verifying the process
+/// identity), or the PID may have been reused.
 #[cfg(unix)]
 pub fn send_signal(pid: u32, signal: ConnectorSignal) -> io::Result<()> {
     use nix::sys::signal::Signal;

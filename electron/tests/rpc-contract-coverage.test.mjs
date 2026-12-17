@@ -125,6 +125,9 @@ const BRIDGE_CALLS = {
   resolve_model_package_facts: (api) => api.resolve_model_package_facts(MODEL),
   refetch_model_metadata_from_hf: (api) => api.refetch_model_metadata_from_hf(MODEL),
   get_model_documents: (api) => api.get_model_documents(MODEL),
+  get_model_prepared_files: (api) => api.get_model_prepared_files(MODEL),
+  remove_model_prepared_files: (api) =>
+    api.remove_model_prepared_files(MODEL, 'strata', '0123456789abcdef0123456789abcdef'),
   backfill_model_companion_files: (api) => api.backfill_model_companion_files(MODEL, true),
   backfill_library_companion_files: (api) => api.backfill_library_companion_files(true),
   scan_shared_storage: (api) => api.scan_shared_storage(),

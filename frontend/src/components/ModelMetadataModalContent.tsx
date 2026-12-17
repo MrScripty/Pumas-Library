@@ -13,6 +13,7 @@ import {
 } from './ModelMetadataFieldConfig';
 import { ModelBundleManifestPanel } from './ModelBundleManifestPanel';
 import { ModelDocumentsPanel } from './ModelDocumentsPanel';
+import { ModelPreparedFilesPanel } from './ModelPreparedFilesPanel';
 import { ModelInferenceSettingsEditor } from './ModelInferenceSettingsEditor';
 import { ModelMetadataGrid } from './ModelMetadataGrid';
 import { ModelMetadataModalTabs } from './ModelMetadataModalTabs';
@@ -265,6 +266,8 @@ export function ModelMetadataModalContent({
         showComponents={showComponents}
         onToggle={onToggleComponents}
       />
+
+      <ModelPreparedFilesPanel modelId={modelId} />
 
       {primaryFile && (
         <div className="pt-2 border-t border-[hsl(var(--border-default))]">

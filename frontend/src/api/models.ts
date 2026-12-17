@@ -9,6 +9,8 @@ import { APIError } from '../errors';
 import type {
   CompanionBackfillReport,
   ModelDocumentsResponse,
+  ModelPreparedFilesResponse,
+  RemovePreparedFilesResponse,
   LibraryModelMetadataResponse,
   InferenceParamSchema,
   InferenceSettingsResponse,
@@ -94,6 +96,20 @@ class ModelsAPI {
   /** The model card, license documents and code stored with a model. */
   async getModelDocuments(modelId: string): Promise<ModelDocumentsResponse> {
     return await this.getAPI().get_model_documents(modelId);
+  }
+
+  /** The prepared copies runtimes keep of a model's files. */
+  async getModelPreparedFiles(modelId: string): Promise<ModelPreparedFilesResponse> {
+    return await this.getAPI().get_model_prepared_files(modelId);
+  }
+
+  /** Remove one set of a model's prepared files, or learn why not. */
+  async removeModelPreparedFiles(
+    modelId: string,
+    provider: string,
+    setId: string
+  ): Promise<RemovePreparedFilesResponse> {
+    return await this.getAPI().remove_model_prepared_files(modelId, provider, setId);
   }
 
   /** Fetch (or, with `dryRun`, plan) the companion files a model is missing. */

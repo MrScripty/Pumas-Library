@@ -2152,6 +2152,12 @@ async fn dispatch_method(
             boxed(|| models::refetch_model_metadata_from_hf(state, params)).await
         }
         "get_model_documents" => boxed(|| models::get_model_documents(state, params)).await,
+        "get_model_prepared_files" => {
+            boxed(|| models::get_model_prepared_files(state, params)).await
+        }
+        "remove_model_prepared_files" => {
+            boxed(|| models::remove_model_prepared_files(state, params)).await
+        }
         "backfill_model_companion_files" => {
             boxed(|| models::backfill_model_companion_files(state, params)).await
         }

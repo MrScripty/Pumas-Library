@@ -63,10 +63,7 @@ impl RuntimeProfileService {
     ) -> Result<Vec<RuntimeProfileId>> {
         let mut candidates = Vec::new();
         for behavior in self.provider_registry.providers() {
-            if !installed_app_ids
-                .iter()
-                .any(|app_id| *app_id == behavior.managed_runtime_app_id)
-            {
+            if !installed_app_ids.contains(&behavior.managed_runtime_app_id) {
                 continue;
             }
             let Some(profile) = default_profile_for(behavior) else {

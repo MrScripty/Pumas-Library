@@ -1,0 +1,753 @@
+//! Each rule of ADR 0017 section 4, against a stub serving path.
+
+use super::*;
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::response::{IntoResponse, Response};
+use futures::future::BoxFuture;
+use serde_json::{json, Value};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+const KEY: &str = "0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// What the stub saw of one forwarded request.
+#[derive(Clone, Debug)]
+struct Seen {
+    path: String,
+    body: Vec<u8>,
+    content_type: String,
+    has_disconnect: bool,
+    origin: Option<String>,
+}
+
+#[derive(Default)]
+struct Stub {
+    served: Mutex<Vec<Value>>,
+    seen: Mutex<Vec<Seen>>,
+    /// Hold every generation until released or cancelled.
+    hold: AtomicBool,
+    release: tokio::sync::Notify,
+    cancelled: AtomicUsize,
+    runs_beside: AtomicBool,
+}
+
+struct CountDrop(Arc<Stub>, bool);
+impl Drop for CountDrop {
+    fn drop(&mut self) {
+        if !self.1 {
+            self.0.cancelled.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[derive(Clone)]
+struct StubPath(Arc<Stub>);
+
+impl ConnectorServingPath for StubPath {
+    fn served_models(&self) -> BoxFuture<'static, Result<Vec<Value>, String>> {
+        let served = self.0.served.lock().unwrap().clone();
+        Box::pin(async move { Ok(served) })
+    }
+
+    fn serve(&self, request: Request<Body>) -> BoxFuture<'static, Response> {
+        let stub = self.0.clone();
+        Box::pin(async move {
+            let (parts, body) = request.into_parts();
+            let body = axum::body::to_bytes(body, usize::MAX)
+                .await
+                .unwrap()
+                .to_vec();
+            stub.seen.lock().unwrap().push(Seen {
+                path: parts.uri.path().to_owned(),
+                body: body.clone(),
+                content_type: parts.headers[axum::http::header::CONTENT_TYPE]
+                    .to_str()
+                    .unwrap()
+                    .to_owned(),
+                has_disconnect: parts
+                    .extensions
+                    .get::<crate::http_transport::RequestDisconnect>()
+                    .is_some(),
+                origin: parts
+                    .extensions
+                    .get::<ConnectorOrigin>()
+                    .map(|origin| origin.connector_id.clone()),
+            });
+            if stub.hold.load(Ordering::SeqCst) {
+                let mut guard = CountDrop(stub.clone(), false);
+                stub.release.notified().await;
+                guard.1 = true;
+            }
+            let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            // llama.cpp names the model by its library path.
+            let path_model = "/library/llm/secret-model/model-q4.gguf";
+            if request["stream"] == json!(true) {
+                let events = format!(
+                    "data: {{\"model\":\"{path_model}\",\"choices\":[{{\"delta\":{{\"content\":\"hi\"}}}}]}}\n\n\
+                     data: {{\"model\":\"{path_model}\",\"choices\":[],\"usage\":{{\"prompt_tokens\":7,\"completion_tokens\":3}}}}\n\n\
+                     data: [DONE]\n\n"
+                );
+                return (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    events,
+                )
+                    .into_response();
+            }
+            axum::Json(json!({
+                "model": path_model,
+                "choices": [{"message": {"content": "hi"}}],
+                "usage": {"prompt_tokens": 5, "completion_tokens": 2},
+            }))
+            .into_response()
+        })
+    }
+
+    fn runs_beside(&self, _served_id: &str) -> BoxFuture<'static, bool> {
+        let beside = self.0.runs_beside.load(Ordering::SeqCst);
+        Box::pin(async move { beside })
+    }
+}
+
+fn served_entry(id: &str) -> Value {
+    json!({
+        "id": id,
+        "object": "model",
+        "created": 0,
+        "owned_by": "pumas",
+        "engine": {"name": "llama.cpp", "version": "b1"},
+        "capabilities": ["chat", "images"],
+        "operations": ["decision"],
+        "profiles": ["local-gpu"],
+        "context_length": 8192,
+    })
+}
+
+fn config(endpoints: &[ConnectorEndpoint]) -> ConnectorListenerConfig {
+    ConnectorListenerConfig {
+        connector_id: "community-tokens:box".into(),
+        key: Secret::new(KEY),
+        shared_models: vec![
+            SharedModel {
+                alias: "llama".into(),
+                served_id: "llm/secret-model".into(),
+            },
+            SharedModel {
+                alias: "idle".into(),
+                served_id: "llm/not-served".into(),
+            },
+        ],
+        endpoints: endpoints.iter().copied().collect(),
+        allow_tools: false,
+    }
+}
+
+struct Fixture {
+    stub: Arc<Stub>,
+    owner: OwnerActivity,
+    handle: ConnectorListenerHandle,
+    client: reqwest::Client,
+}
+
+impl Fixture {
+    async fn open(endpoints: &[ConnectorEndpoint]) -> Self {
+        let stub = Arc::new(Stub::default());
+        stub.served.lock().unwrap().extend([
+            served_entry("llm/secret-model"),
+            served_entry("llm/unshared"),
+        ]);
+        let owner = OwnerActivity::default();
+        let handle = ConnectorListener::open(
+            config(endpoints),
+            ConnectorListenerDeps {
+                serving: Arc::new(StubPath(stub.clone())),
+                owner_activity: owner.clone(),
+            },
+        )
+        .await
+        .unwrap();
+        Self {
+            stub,
+            owner,
+            handle,
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+        }
+    }
+
+    fn request(&self, method: reqwest::Method, path: &str) -> reqwest::RequestBuilder {
+        self.client
+            .request(method, format!("{}{path}", self.handle.url()))
+            .bearer_auth(KEY)
+    }
+
+    async fn chat(&self, body: Value) -> (StatusCode, Value) {
+        let response = self
+            .request(reqwest::Method::POST, "/v1/chat/completions")
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = StatusCode::from_u16(response.status().as_u16()).unwrap();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    fn count(&self, endpoint: ConnectorEndpoint, outcome: CallOutcome) -> u64 {
+        self.handle
+            .status()
+            .calls
+            .iter()
+            .find(|count| count.endpoint == endpoint && count.outcome == outcome)
+            .map_or(0, |count| count.count)
+    }
+
+    fn total_calls(&self) -> u64 {
+        self.handle
+            .status()
+            .calls
+            .iter()
+            .map(|count| count.count)
+            .sum()
+    }
+}
+
+#[tokio::test]
+async fn the_listener_is_loopback_on_a_random_port_and_closes_on_shutdown() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let url = fixture.handle.url();
+    assert!(url.starts_with("http://127.0.0.1:"), "{url}");
+    assert_ne!(url, "http://127.0.0.1:0");
+    fixture.handle.shutdown().await.unwrap();
+    assert_eq!(fixture.handle.status().state, ListenerState::Closed);
+    assert!(fixture
+        .request(reqwest::Method::GET, "/v1/models")
+        .send()
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn every_request_without_the_key_is_401() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    for (method, path) in [
+        (reqwest::Method::GET, "/v1/models"),
+        (reqwest::Method::GET, "/openapi.json"),
+        (reqwest::Method::POST, "/v1/chat/completions"),
+        (reqwest::Method::GET, "/rpc"),
+    ] {
+        let url = format!("{}{path}", fixture.handle.url());
+        let none = fixture
+            .client
+            .request(method.clone(), &url)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(none.status(), 401, "{path}");
+        let wrong = fixture
+            .client
+            .request(method, &url)
+            .bearer_auth("0123456789abcdef0123456789abcdef0123456789abcdeX")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), 401, "{path}");
+        let body: Value = wrong.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "unauthorized");
+    }
+    assert_eq!(fixture.total_calls(), 0);
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn every_path_off_the_shared_surface_is_404_with_the_routes_served() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    for (method, path) in [
+        (reqwest::Method::POST, "/rpc"),
+        (reqwest::Method::POST, "/v1/model-operations"),
+        (reqwest::Method::GET, "/v1/artifacts"),
+        (reqwest::Method::GET, "/v1/artifacts/a1"),
+        (reqwest::Method::GET, "/v1/served-models"),
+        (reqwest::Method::GET, "/v1/capabilities"),
+        (reqwest::Method::GET, "/events/serving-status-updates"),
+        (reqwest::Method::GET, "/events/model-library-updates"),
+        (reqwest::Method::GET, "/health"),
+        (reqwest::Method::POST, "/v1/embeddings"),
+        (reqwest::Method::POST, "/v1/videos"),
+        // Allowed by no one here: images is not among this listener's endpoints.
+        (reqwest::Method::POST, "/v1/images/generations"),
+    ] {
+        let response = fixture.request(method, path).send().await.unwrap();
+        assert_eq!(response.status(), 404, "{path}");
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["code"], "route_not_found", "{path}");
+        assert_eq!(
+            body["error"]["routes"],
+            json!(["/openapi.json", "/v1/chat/completions", "/v1/models"]),
+            "{path}"
+        );
+    }
+    assert_eq!(fixture.total_calls(), 0);
+}
+
+#[tokio::test]
+async fn openapi_and_options_describe_exactly_the_allowed_routes() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat, ConnectorEndpoint::Speech]).await;
+    let document: Value = fixture
+        .request(reqwest::Method::GET, "/openapi.json")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut paths: Vec<_> = document["paths"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    paths.sort();
+    assert_eq!(paths, ["/v1/audio/speech", "/v1/chat/completions"]);
+    for path in ["/v1/chat/completions", "/v1/audio/speech"] {
+        let response = fixture
+            .request(reqwest::Method::OPTIONS, path)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 204, "{path}");
+        assert_eq!(response.headers()["allow"], "OPTIONS, POST");
+    }
+    for path in [
+        "/v1/images/generations",
+        "/v1/audio/transcriptions",
+        "/v1/embeddings",
+    ] {
+        let response = fixture
+            .request(reqwest::Method::OPTIONS, path)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 404, "{path}");
+    }
+    // A live update changes the surface at once.
+    fixture
+        .handle
+        .update(config(&[ConnectorEndpoint::Images]))
+        .unwrap();
+    let document: Value = fixture
+        .request(reqwest::Method::GET, "/openapi.json")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        document["paths"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["/v1/images/generations"]
+    );
+    assert_eq!(fixture.total_calls(), 0);
+}
+
+#[tokio::test]
+async fn a_body_that_fails_to_decode_is_400_before_admission_and_not_counted() {
+    let fixture =
+        Fixture::open(&[ConnectorEndpoint::Chat, ConnectorEndpoint::Transcriptions]).await;
+    // Even while the owner is active: detection is never paused.
+    let _owner = fixture.owner.enter();
+    let response = fixture
+        .request(reqwest::Method::POST, "/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body("{not json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "invalid_body");
+    let response = fixture
+        .request(reqwest::Method::POST, "/v1/audio/transcriptions")
+        .header("content-type", "application/json")
+        .body("{}")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    assert_eq!(fixture.total_calls(), 0);
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn the_model_list_has_only_shared_models_served_now_with_the_allowed_fields() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let response = fixture
+        .request(reqwest::Method::GET, "/v1/models")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let list: Value = response.json().await.unwrap();
+    assert_eq!(
+        list["data"],
+        json!([{
+            "id": "llama",
+            "object": "model",
+            "created": 0,
+            "owned_by": "pumas",
+            "engine": {"name": "llama.cpp", "version": "b1"},
+            // Narrowed to the allowed endpoints: images is not allowed.
+            "capabilities": ["chat"],
+            "context_length": 8192,
+        }])
+    );
+    let text = list.to_string();
+    for hidden in [
+        "secret-model",
+        "unshared",
+        "not-served",
+        "profiles",
+        "operations",
+    ] {
+        assert!(!text.contains(hidden), "{hidden} in {text}");
+    }
+    assert_eq!(fixture.total_calls(), 0);
+}
+
+#[tokio::test]
+async fn the_server_header_names_pumas() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let response = fixture
+        .request(reqwest::Method::GET, "/v1/models")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.headers()["server"], crate::http_transport::SERVER);
+}
+
+#[tokio::test]
+async fn a_shared_call_reaches_the_serving_path_and_names_the_model_by_its_alias() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let (status, answer) = fixture
+        .chat(json!({"model": "llama", "messages": [{"role": "user", "content": "hi"}]}))
+        .await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(answer["model"], "llama");
+    let seen = fixture.stub.seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0].path, "/v1/chat/completions");
+    assert_eq!(seen[0].content_type, "application/json");
+    assert!(seen[0].has_disconnect);
+    assert_eq!(seen[0].origin.as_deref(), Some("community-tokens:box"));
+    let forwarded: Value = serde_json::from_slice(&seen[0].body).unwrap();
+    assert_eq!(forwarded["model"], "llm/secret-model");
+    let status = fixture.handle.status();
+    assert_eq!(
+        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Completed),
+        1
+    );
+    assert_eq!((status.tokens_in, status.tokens_out), (5, 2));
+    assert_eq!(status.in_flight, 0);
+}
+
+#[tokio::test]
+async fn streamed_chunks_name_the_model_by_its_alias_and_carry_usage() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let response = fixture
+        .request(reqwest::Method::POST, "/v1/chat/completions")
+        .json(&json!({"model": "llama", "stream": true, "messages": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let text = response.text().await.unwrap();
+    assert!(!text.contains("/library/"), "{text}");
+    assert_eq!(text.matches("\"model\":\"llama\"").count(), 2, "{text}");
+    assert!(text.contains("data: [DONE]"));
+    let status = fixture.handle.status();
+    assert_eq!((status.tokens_in, status.tokens_out), (7, 3));
+    assert_eq!(
+        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Completed),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_model_not_shared_or_not_served_is_refused_without_naming_anything_local() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    for (model, code, status) in [
+        ("llm/unshared", "model_not_shared", 404),
+        ("llm/secret-model", "model_not_shared", 404),
+        (
+            "/library/llm/secret-model/model-q4.gguf",
+            "model_not_shared",
+            404,
+        ),
+        ("idle", "model_unavailable", 503),
+    ] {
+        let (got, body) = fixture.chat(json!({"model": model, "messages": []})).await;
+        assert_eq!(got, status, "{model}");
+        assert_eq!(body["error"]["code"], code, "{model}");
+        let text = body.to_string();
+        for hidden in ["secret-model", "unshared", "not-served", "/library", model] {
+            assert!(!text.contains(hidden), "{hidden} in {text}");
+        }
+    }
+    assert_eq!(
+        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Refused),
+        4
+    );
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn tool_fields_are_refused_unless_allowed_and_integrations_always() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    for field in ["tools", "tool_choice", "functions", "function_call"] {
+        let (status, body) = fixture
+            .chat(json!({"model": "llama", "messages": [], field: []}))
+            .await;
+        assert_eq!(status, 400, "{field}");
+        assert_eq!(body["error"]["code"], "tools_not_allowed");
+    }
+    let mut allowed = config(&[ConnectorEndpoint::Chat]);
+    allowed.allow_tools = true;
+    fixture.handle.update(allowed).unwrap();
+    let (status, _) = fixture
+        .chat(json!({"model": "llama", "messages": [], "tools": []}))
+        .await;
+    assert_eq!(status, 200);
+    for field in ["integrations", "mcp_servers"] {
+        let (status, body) = fixture
+            .chat(json!({"model": "llama", "messages": [], field: []}))
+            .await;
+        assert_eq!(status, 400, "{field}");
+        assert_eq!(body["error"]["code"], "integrations_not_allowed");
+    }
+    assert_eq!(fixture.stub.seen.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_owner_generation_pauses_sharing_with_box_busy_and_sharing_resumes_after_it() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let owner = fixture.owner.enter();
+    assert_eq!(
+        fixture.handle.status().state,
+        ListenerState::Paused {
+            reason: PauseReason::OwnerActive
+        }
+    );
+    let (status, body) = fixture
+        .chat(json!({"model": "llama", "messages": []}))
+        .await;
+    assert_eq!(status, 503);
+    assert_eq!(body["error"]["code"], "box_busy");
+    // Neutral: nothing says the owner is at the machine.
+    assert!(!body.to_string().contains("owner"));
+    // Model lists are not generations and are not paused.
+    let listing = fixture
+        .request(reqwest::Method::GET, "/v1/models")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(listing.status(), 200);
+    assert!(fixture.stub.seen.lock().unwrap().is_empty());
+    drop(owner);
+    assert_eq!(fixture.handle.status().state, ListenerState::Open);
+    let (status, _) = fixture
+        .chat(json!({"model": "llama", "messages": []}))
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(fixture.count(ConnectorEndpoint::Chat, CallOutcome::Busy), 1);
+    assert_eq!(
+        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Completed),
+        1
+    );
+}
+
+#[tokio::test]
+async fn a_shared_call_that_cannot_run_beside_the_owner_is_cancelled() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    fixture.stub.hold.store(true, Ordering::SeqCst);
+    let call = tokio::spawn({
+        let request = fixture
+            .request(reqwest::Method::POST, "/v1/chat/completions")
+            .json(&json!({"model": "llama", "messages": []}));
+        async move { request.send().await.unwrap() }
+    });
+    // Wait (bounded) for the call to reach the serving path.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while fixture.stub.seen.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fixture.handle.in_flight(), 1);
+    // The profile has no slot beside it.
+    let owner = fixture.owner.enter();
+    let response = tokio::time::timeout(std::time::Duration::from_secs(10), call)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    assert_eq!(fixture.stub.cancelled.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Cancelled),
+        1
+    );
+    assert_eq!(fixture.handle.in_flight(), 0);
+    drop(owner);
+}
+
+#[tokio::test]
+async fn a_shared_call_that_can_run_beside_the_owner_finishes() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    fixture.stub.hold.store(true, Ordering::SeqCst);
+    fixture.stub.runs_beside.store(true, Ordering::SeqCst);
+    let call = tokio::spawn({
+        let request = fixture
+            .request(reqwest::Method::POST, "/v1/chat/completions")
+            .json(&json!({"model": "llama", "messages": []}));
+        async move { request.send().await.unwrap() }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while fixture.stub.seen.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    let owner = fixture.owner.enter();
+    // Let the watcher observe the owner before the call is released.
+    tokio::task::yield_now().await;
+    fixture.stub.release.notify_waiters();
+    let response = tokio::time::timeout(std::time::Duration::from_secs(10), call)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(fixture.stub.cancelled.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Completed),
+        1
+    );
+    drop(owner);
+}
+
+#[tokio::test]
+async fn closed_admission_refuses_new_calls_and_drained_waits_for_calls_in_flight() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    fixture.stub.hold.store(true, Ordering::SeqCst);
+    let call = tokio::spawn({
+        let request = fixture
+            .request(reqwest::Method::POST, "/v1/chat/completions")
+            .json(&json!({"model": "llama", "messages": []}));
+        async move { request.send().await.unwrap() }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while fixture.stub.seen.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    fixture.handle.close_admission();
+    assert_eq!(fixture.handle.status().state, ListenerState::Closed);
+    let (status, body) = fixture
+        .chat(json!({"model": "llama", "messages": []}))
+        .await;
+    assert_eq!(status, 503);
+    assert_eq!(body["error"]["code"], "box_busy");
+    fixture.stub.release.notify_waiters();
+    let response = call.await.unwrap();
+    assert_eq!(response.status(), 200);
+    tokio::time::timeout(std::time::Duration::from_secs(10), fixture.handle.drained())
+        .await
+        .unwrap();
+    fixture.handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_transcription_form_is_forwarded_with_the_served_model() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Transcriptions]).await;
+    let body = "--b0\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nllama\r\n\
+--b0\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\nContent-Type: audio/wav\r\n\r\nRIFF\r\n--b0--\r\n";
+    let response = fixture
+        .request(reqwest::Method::POST, "/v1/audio/transcriptions")
+        .header("content-type", "multipart/form-data; boundary=b0")
+        .body(body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let seen = fixture.stub.seen.lock().unwrap().clone();
+    assert!(seen[0]
+        .content_type
+        .starts_with("multipart/form-data; boundary="));
+    let body = String::from_utf8_lossy(&seen[0].body);
+    assert!(body.contains("llm/secret-model"), "{body}");
+    assert!(body.contains("filename=\"a.wav\""), "{body}");
+    assert!(body.contains("RIFF"), "{body}");
+}
+
+#[test]
+fn videos_and_empty_endpoint_sets_are_refused_with_a_reason() {
+    let refusal = ConnectorEndpoint::parse("videos").unwrap_err();
+    assert!(refusal.reason().contains("videos is never shared"));
+    assert!(ConnectorEndpoint::parse("embeddings").is_err());
+    assert_eq!(
+        ConnectorEndpoint::parse("chat").unwrap(),
+        ConnectorEndpoint::Chat
+    );
+    let refusal = config(&[]).validate().unwrap_err();
+    assert!(refusal.reason().contains("no endpoint is allowed"));
+    let mut short = config(&[ConnectorEndpoint::Chat]);
+    short.key = Secret::new("short");
+    assert!(short.validate().is_err());
+}
+
+#[test]
+fn the_config_never_formats_its_key() {
+    let text = format!("{:?}", config(&[ConnectorEndpoint::Chat]));
+    assert!(!text.contains(KEY));
+}
+
+#[tokio::test]
+async fn the_production_path_serves_the_gateway_handlers_on_the_servers_state() {
+    let temp = tempfile::TempDir::new().unwrap();
+    let state = Arc::new(crate::handlers::test_support::build_test_app_state(temp.path()).await);
+    let deps = ConnectorListenerDeps::from_app_state(&state);
+    // The listener yields to the server's own `/v1` owner activity.
+    let owner = state.owner_activity.enter();
+    assert!(deps.owner_activity.is_active());
+    drop(owner);
+    let handle = ConnectorListener::open(config(&[ConnectorEndpoint::Chat]), deps)
+        .await
+        .unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let list: Value = client
+        .get(format!("{}/v1/models", handle.url()))
+        .bearer_auth(KEY)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    // Nothing is served in an empty library, so nothing is shared.
+    assert_eq!(list, json!({"object": "list", "data": []}));
+    let response = client
+        .post(format!("{}/v1/chat/completions", handle.url()))
+        .bearer_auth(KEY)
+        .json(&json!({"model": "llama", "messages": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 503);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "model_unavailable");
+    handle.shutdown().await.unwrap();
+}

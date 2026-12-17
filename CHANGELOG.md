@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Connector listener and connector credential (ADR 0017 sections 2 to 4),
+  the groundwork the connector supervisor uses. A connector's network
+  credential is a new secret kind, `pumas-library.connector-token`, with the
+  account `<plugin id>:<gateway origin>:<box>`, kept only in the OS keychain.
+  `pumas-rpc` gains a per-connector listener on a random loopback port with a
+  per-launch key: it serves only the shared models a profile serves now and
+  the allowed endpoints (never `videos`), refuses tool-calling fields unless
+  allowed and server-side integrations always, names models by their shared
+  alias, returns results inline only, and pauses with 503 `box_busy` while
+  any owner generation is in flight on `/v1`. `/v1` is unchanged. See
+  [the pumas-rpc README](rust/crates/pumas-rpc/README.md#connector-listener).
 - Plugin manifests (ADR 0014, phase 1). Each shipped runtime is now described
   by one reviewed manifest in `launcher-data/plugins/`, schema version 1,
   which `pumas-rpc` compiles in and checks at build and startup. Native

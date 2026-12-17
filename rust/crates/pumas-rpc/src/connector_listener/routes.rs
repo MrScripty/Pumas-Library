@@ -1,0 +1,544 @@
+//! The listener's routes, key check and shared-call admission.
+
+use super::usage::{shared_answer, CallOutcome, CallRecord, InFlight, Tokens};
+use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared};
+use crate::http_transport::RequestDisconnect;
+use axum::body::{Body, Bytes};
+use axum::extract::{Request, State};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
+use serde_json::{json, Map, Value};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use tokio::sync::watch;
+
+/// The gateway's request-body bound applies (`server::MAX_REQUEST_BODY_BYTES`).
+const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+
+/// Tool-calling fields, refused unless the owner allows tools.
+const TOOL_FIELDS: [&str; 4] = ["tools", "tool_choice", "functions", "function_call"];
+/// Server-side integrations, always refused.
+const INTEGRATION_FIELDS: [&str; 2] = ["integrations", "mcp_servers"];
+
+const BUSY: &str = "This box is busy; retry later.";
+
+pub(super) fn router(shared: Arc<Shared>) -> Router {
+    Router::new().fallback(handle).with_state(shared)
+}
+
+fn error(status: StatusCode, code: &str, message: &str) -> Response {
+    let mut response = (
+        status,
+        Json(json!({ "error": { "code": code, "message": message } })),
+    )
+        .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn busy() -> Response {
+    let mut response = error(StatusCode::SERVICE_UNAVAILABLE, "box_busy", BUSY);
+    response
+        .headers_mut()
+        .insert(header::RETRY_AFTER, HeaderValue::from(1u32));
+    response
+}
+
+/// Constant-time comparison of the presented bearer token with the key.
+fn authorized(headers: &HeaderMap, config: &ConnectorListenerConfig) -> bool {
+    let mut values = headers.get_all(header::AUTHORIZATION).iter();
+    let (Some(value), None) = (values.next(), values.next()) else {
+        return false;
+    };
+    let Some(token) = value.as_bytes().strip_prefix(b"Bearer ") else {
+        return false;
+    };
+    let key = config.key.expose().as_bytes();
+    token.len() == key.len()
+        && token
+            .iter()
+            .zip(key)
+            .fold(0u8, |diff, (left, right)| diff | (left ^ right))
+            == 0
+}
+
+/// Every route this listener serves now, sorted, with its methods.
+fn served_routes(config: &ConnectorListenerConfig) -> Vec<(&'static str, Method)> {
+    let mut routes = vec![("/openapi.json", Method::GET), ("/v1/models", Method::GET)];
+    routes.extend(
+        config
+            .endpoints
+            .iter()
+            .map(|endpoint| (endpoint.path(), Method::POST)),
+    );
+    routes.sort_by_key(|(path, _)| *path);
+    routes
+}
+
+async fn handle(State(shared): State<Arc<Shared>>, request: Request) -> Response {
+    let config = shared.config();
+    if !authorized(request.headers(), &config) {
+        let mut response = error(
+            StatusCode::UNAUTHORIZED,
+            "unauthorized",
+            "Send this listener's key as Authorization: Bearer <key>.",
+        );
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        return response;
+    }
+    let routes = served_routes(&config);
+    let path = request.uri().path().to_owned();
+    let Some((_, method)) = routes.iter().find(|(route, _)| *route == path) else {
+        let list: Vec<_> = routes.iter().map(|(route, _)| *route).collect();
+        return (
+            StatusCode::NOT_FOUND,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({ "error": {
+                "code": "route_not_found",
+                "message": "This listener serves only the routes listed in routes.",
+                "routes": list,
+            } })),
+        )
+            .into_response();
+    };
+    let allow = format!("OPTIONS, {method}");
+    if request.method() == Method::OPTIONS {
+        return (StatusCode::NO_CONTENT, [(header::ALLOW, allow)]).into_response();
+    }
+    if request.method() != method {
+        let mut response = error(
+            StatusCode::METHOD_NOT_ALLOWED,
+            "method_not_allowed",
+            "This route does not answer that method; see the Allow header.",
+        );
+        response.headers_mut().insert(
+            header::ALLOW,
+            HeaderValue::from_str(&allow).expect("a valid Allow value"),
+        );
+        return response;
+    }
+    match path.as_str() {
+        "/openapi.json" => Json(openapi(&config)).into_response(),
+        "/v1/models" => models(&shared, &config).await,
+        _ => {
+            let endpoint = ConnectorEndpoint::for_path(&path).expect("a served endpoint route");
+            shared_call(shared, config, endpoint, request).await
+        }
+    }
+}
+
+/// An OpenAPI document listing exactly the allowed endpoint routes.
+fn openapi(config: &ConnectorListenerConfig) -> Value {
+    let paths: Map<String, Value> = config
+        .endpoints
+        .iter()
+        .map(|endpoint| {
+            (
+                endpoint.path().to_owned(),
+                json!({ "post": { "operationId": endpoint.name() } }),
+            )
+        })
+        .collect();
+    json!({
+        "openapi": "3.1.0",
+        "info": { "title": "Pumas connector listener", "version": env!("CARGO_PKG_VERSION") },
+        "paths": paths,
+    })
+}
+
+/// The capability names an entry lists, narrowed to allowed endpoints.
+/// Torch's work labels name the same endpoints.
+fn narrowed_capabilities(entry: &Value, config: &ConnectorListenerConfig) -> Vec<&'static str> {
+    let mut names: Vec<&'static str> = Vec::new();
+    for capability in entry["capabilities"].as_array().into_iter().flatten() {
+        let endpoint = match capability.as_str() {
+            Some("chat") => ConnectorEndpoint::Chat,
+            Some("images" | "image_generation") => ConnectorEndpoint::Images,
+            Some("speech" | "speech_generation") => ConnectorEndpoint::Speech,
+            Some("transcriptions" | "audio_transcription") => ConnectorEndpoint::Transcriptions,
+            _ => continue,
+        };
+        if config.endpoints.contains(&endpoint) && !names.contains(&endpoint.name()) {
+            names.push(endpoint.name());
+        }
+    }
+    names
+}
+
+/// The shared models a profile serves now, each named by its alias.
+async fn models(shared: &Shared, config: &ConnectorListenerConfig) -> Response {
+    let served = match shared.deps.serving.served_models().await {
+        Ok(served) => served,
+        Err(reason) => {
+            tracing::warn!(connector = %config.connector_id, %reason, "shared model list unavailable");
+            return error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "models_unavailable",
+                "The model list is unavailable; retry later.",
+            );
+        }
+    };
+    let mut data = Vec::new();
+    for model in &config.shared_models {
+        let Some(entry) = served
+            .iter()
+            .find(|entry| entry["id"].as_str() == Some(model.served_id.as_str()))
+        else {
+            continue;
+        };
+        let mut listed = json!({
+            "id": model.alias,
+            "object": "model",
+            "created": entry.get("created").cloned().unwrap_or(json!(0)),
+            "owned_by": entry.get("owned_by").cloned().unwrap_or(json!("pumas")),
+        });
+        if let Some(engine) = entry.get("engine") {
+            listed["engine"] = engine.clone();
+        }
+        let capabilities = narrowed_capabilities(entry, config);
+        if !capabilities.is_empty() {
+            listed["capabilities"] = json!(capabilities);
+        }
+        if let Some(context) = entry.get("context_length") {
+            listed["context_length"] = context.clone();
+        }
+        data.push(listed);
+    }
+    Json(json!({ "object": "list", "data": data })).into_response()
+}
+
+/// A decoded request body, with its model rewritten for the pipeline.
+enum Decoded {
+    Json(Map<String, Value>),
+    Form(Vec<FormField>),
+}
+
+struct FormField {
+    name: String,
+    file_name: Option<String>,
+    content_type: Option<String>,
+    value: Bytes,
+}
+
+impl Decoded {
+    fn model(&self) -> Option<&str> {
+        match self {
+            Self::Json(object) => object.get("model")?.as_str(),
+            Self::Form(fields) => fields
+                .iter()
+                .find(|field| field.name == "model")
+                .and_then(|field| std::str::from_utf8(&field.value).ok()),
+        }
+    }
+
+    fn set_model(&mut self, model: &str) {
+        match self {
+            Self::Json(object) => {
+                object.insert("model".to_owned(), Value::String(model.to_owned()));
+            }
+            Self::Form(fields) => {
+                for field in fields.iter_mut().filter(|field| field.name == "model") {
+                    field.value = Bytes::from(model.to_owned());
+                }
+            }
+        }
+    }
+
+    /// The body and its content type, encoded again.
+    fn encode(self) -> (String, Vec<u8>) {
+        match self {
+            Self::Json(object) => (
+                "application/json".to_owned(),
+                serde_json::to_vec(&object).expect("a JSON object encodes"),
+            ),
+            Self::Form(fields) => {
+                let boundary = format!("pumas-{}", hex_boundary());
+                let mut body = Vec::new();
+                for field in fields {
+                    body.extend_from_slice(format!("--{boundary}\r\n").as_bytes());
+                    let mut disposition = format!(
+                        "Content-Disposition: form-data; name=\"{}\"",
+                        quoted(&field.name)
+                    );
+                    if let Some(file_name) = &field.file_name {
+                        disposition.push_str(&format!("; filename=\"{}\"", quoted(file_name)));
+                    }
+                    body.extend_from_slice(disposition.as_bytes());
+                    body.extend_from_slice(b"\r\n");
+                    if let Some(content_type) = &field.content_type {
+                        body.extend_from_slice(
+                            format!(
+                                "Content-Type: {}\r\n",
+                                content_type.replace(['\r', '\n'], "")
+                            )
+                            .as_bytes(),
+                        );
+                    }
+                    body.extend_from_slice(b"\r\n");
+                    body.extend_from_slice(&field.value);
+                    body.extend_from_slice(b"\r\n");
+                }
+                body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+                (format!("multipart/form-data; boundary={boundary}"), body)
+            }
+        }
+    }
+}
+
+fn quoted(value: &str) -> String {
+    value.replace(['\r', '\n'], "").replace('"', "%22")
+}
+
+fn hex_boundary() -> String {
+    pumas_library::secret_store::generate_ephemeral_key()
+        .expose()
+        .chars()
+        .take(32)
+        .collect()
+}
+
+/// Decode the body; any failure is a 400 before admission, never counted
+/// (engine detection sends a malformed `POST`).
+async fn decode(
+    endpoint: ConnectorEndpoint,
+    headers: &HeaderMap,
+    body: Bytes,
+) -> Result<Decoded, Response> {
+    let malformed = || {
+        error(
+            StatusCode::BAD_REQUEST,
+            "invalid_body",
+            match endpoint {
+                ConnectorEndpoint::Transcriptions => {
+                    "The request body must be multipart/form-data."
+                }
+                _ => "The request body must be a JSON object.",
+            },
+        )
+    };
+    if endpoint != ConnectorEndpoint::Transcriptions {
+        return serde_json::from_slice::<Map<String, Value>>(&body)
+            .map(Decoded::Json)
+            .map_err(|_| malformed());
+    }
+    let mut request = axum::http::Request::new(Body::from(body));
+    *request.headers_mut() = headers.clone();
+    let mut form =
+        <axum::extract::Multipart as axum::extract::FromRequest<()>>::from_request(request, &())
+            .await
+            .map_err(|_| malformed())?;
+    let mut fields = Vec::new();
+    while let Some(field) = form.next_field().await.map_err(|_| malformed())? {
+        let name = field.name().unwrap_or_default().to_owned();
+        let file_name = field.file_name().map(str::to_owned);
+        let content_type = field.content_type().map(str::to_owned);
+        let value = field.bytes().await.map_err(|_| malformed())?;
+        fields.push(FormField {
+            name,
+            file_name,
+            content_type,
+            value,
+        });
+    }
+    Ok(Decoded::Form(fields))
+}
+
+/// Watches for the owner's generations while a shared call runs and says
+/// when the call must give way: a generation is in flight and cannot run
+/// beside it.
+async fn watch_owner(
+    shared: Arc<Shared>,
+    served_id: String,
+    preempted: Arc<AtomicBool>,
+    tell: watch::Sender<bool>,
+) {
+    let mut owner = shared.deps.owner_activity.subscribe();
+    loop {
+        let active = *owner.borrow_and_update() > 0;
+        if active && !shared.deps.serving.runs_beside(&served_id).await {
+            preempted.store(true, Ordering::SeqCst);
+            tell.send_replace(true);
+            return;
+        }
+        if owner.changed().await.is_err() {
+            return;
+        }
+    }
+}
+
+async fn shared_call(
+    shared: Arc<Shared>,
+    config: Arc<ConnectorListenerConfig>,
+    endpoint: ConnectorEndpoint,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let body = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
+        Ok(body) => body,
+        Err(_) => {
+            return error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "body_too_large",
+                "The request body is too large.",
+            )
+        }
+    };
+    let mut decoded = match decode(endpoint, &parts.headers, body).await {
+        Ok(decoded) => decoded,
+        Err(response) => return response,
+    };
+    let refuse = |status, code, message| {
+        shared
+            .usage
+            .record(endpoint, CallOutcome::Refused, Tokens::default());
+        error(status, code, message)
+    };
+    if let Decoded::Json(object) = &decoded {
+        if INTEGRATION_FIELDS
+            .iter()
+            .any(|field| object.contains_key(*field))
+        {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                "integrations_not_allowed",
+                "Server-side integrations are not offered on this box.",
+            );
+        }
+        if !config.allow_tools && TOOL_FIELDS.iter().any(|field| object.contains_key(*field)) {
+            return refuse(
+                StatusCode::BAD_REQUEST,
+                "tools_not_allowed",
+                "Tool calls are not offered on this box.",
+            );
+        }
+    }
+    let Some(alias) = decoded.model().map(str::to_owned) else {
+        return refuse(
+            StatusCode::BAD_REQUEST,
+            "model_required",
+            "The request must name a shared model.",
+        );
+    };
+    // The refusal never repeats the name: it could be anything a caller
+    // guessed, such as a local path.
+    let Some(model) = config
+        .shared_models
+        .iter()
+        .find(|model| model.alias == alias)
+        .cloned()
+    else {
+        return refuse(
+            StatusCode::NOT_FOUND,
+            "model_not_shared",
+            "That model is not offered on this box; see /v1/models.",
+        );
+    };
+    let served = shared
+        .deps
+        .serving
+        .served_models()
+        .await
+        .unwrap_or_default();
+    if !served
+        .iter()
+        .any(|entry| entry["id"].as_str() == Some(model.served_id.as_str()))
+    {
+        return refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "model_unavailable",
+            "That model is not being served now; see /v1/models.",
+        );
+    }
+    // Admission: lower priority than the owner. Nothing is admitted while
+    // an owner generation is in flight, or after admission closed.
+    if !shared.admission_open.load(Ordering::SeqCst) || shared.deps.owner_activity.is_active() {
+        shared
+            .usage
+            .record(endpoint, CallOutcome::Busy, Tokens::default());
+        return busy();
+    }
+    let in_flight = InFlight::enter(shared.clone());
+
+    // The generation lifetime's disconnect path: the caller leaving, or the
+    // owner's generation that cannot run beside this one.
+    let (tell, preempt) = watch::channel(false);
+    let preempted = Arc::new(AtomicBool::new(false));
+    let (signal, disconnect) = watch::channel(false);
+    let caller = parts.extensions.get::<RequestDisconnect>().cloned();
+    let watcher = tokio::spawn({
+        let shared = shared.clone();
+        let served_id = model.served_id.clone();
+        let preempted = preempted.clone();
+        let mut preempt = preempt.clone();
+        async move {
+            let owner = tokio::spawn(watch_owner(shared, served_id, preempted, tell));
+            let owner_abort = owner.abort_handle();
+            tokio::select! {
+                () = async { match caller { Some(caller) => caller.disconnected().await, None => std::future::pending().await } } => {}
+                _ = preempt.wait_for(|preempted| *preempted) => {}
+            }
+            owner_abort.abort();
+            signal.send_replace(true);
+            std::future::pending::<()>().await;
+        }
+    });
+    let record = CallRecord {
+        endpoint,
+        alias: model.alias.clone(),
+        success: false,
+        preempted: preempted.clone(),
+        shared: shared.clone(),
+        watcher: watcher.abort_handle(),
+        preempt: preempt.clone(),
+    };
+
+    decoded.set_model(&model.served_id);
+    let (content_type, body) = decoded.encode();
+    let mut forwarded = axum::http::Request::post(endpoint.path())
+        .header(header::CONTENT_TYPE, content_type)
+        .body(Body::from(body))
+        .expect("a valid forwarded request");
+    forwarded
+        .extensions_mut()
+        .insert(RequestDisconnect::from_signal(disconnect));
+    forwarded.extensions_mut().insert(ConnectorOrigin {
+        connector_id: config.connector_id.clone(),
+    });
+
+    let mut preempt_head = preempt.clone();
+    let response = tokio::select! {
+        biased;
+        _ = preempt_head.wait_for(|preempted| *preempted) => None,
+        response = shared.deps.serving.serve(forwarded) => Some(response),
+    };
+    let Some(response) = response else {
+        // Dropping the handler before its answer cancels it, as a caller
+        // that disconnects does.
+        watcher.abort();
+        shared
+            .usage
+            .record(endpoint, CallOutcome::Cancelled, Tokens::default());
+        drop(in_flight);
+        return busy();
+    };
+    let (mut parts, body) = response.into_parts();
+    let record = CallRecord {
+        success: parts.status.is_success(),
+        ..record
+    };
+    parts.headers.remove(header::CONTENT_LENGTH);
+    let body = shared_answer(&parts.headers, body, record, in_flight);
+    Response::from_parts(parts, body)
+}
+
+/// Marks a request that arrived on a connector listener, for any stage that
+/// needs to tell shared calls from the owner's.
+#[derive(Clone, Debug)]
+pub(crate) struct ConnectorOrigin {
+    pub(crate) connector_id: String,
+}

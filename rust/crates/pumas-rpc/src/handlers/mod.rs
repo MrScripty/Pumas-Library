@@ -105,9 +105,13 @@ pub(crate) use gateway_stream::ACTIVE_GENERATIONS;
 #[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
+pub(crate) use openai_gateway::openai_gateway_generates;
+#[cfg(feature = "inference-plugins")]
 pub use openai_gateway::{handle_openai_models, handle_openai_proxy};
 #[cfg(feature = "inference-plugins")]
 pub use openai_gateway_audio::{handle_audio_speech, handle_audio_transcriptions};
+#[cfg(feature = "inference-plugins")]
+pub(crate) use openai_gateway_model_echo::{echo_in_json, SseModelEcho};
 
 /// Request declarations the desktop contract export projects.
 #[cfg(feature = "export-contract")]

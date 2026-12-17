@@ -8,8 +8,6 @@
 
 use pumas_library::models::{RuntimeDeviceMode, RuntimeProviderId, ServedModelStatus};
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
-use std::path::Path;
 
 /// The device a served model runs on, or `None` when unknown.
 ///
@@ -69,47 +67,6 @@ fn device_id_gpu_kind(device_id: &str) -> Option<&'static str> {
     }
 }
 
-/// The GPU kinds an installed llama.cpp runtime carries a ggml backend
-/// library for; empty for a CPU-only build.
-pub(crate) fn llama_cpp_runtime_gpu_backends(version_dir: &Path) -> BTreeSet<&'static str> {
-    let mut kinds = BTreeSet::new();
-    let mut stack = vec![version_dir.to_path_buf()];
-    while let Some(path) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&path) else {
-            continue;
-        };
-        for entry in entries.filter_map(std::result::Result::ok) {
-            let entry_path = entry.path();
-            // Symlinked directories are not followed, so a cycle cannot loop.
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                stack.push(entry_path);
-                continue;
-            }
-            if let Some(kind) = llama_cpp_backend_filename_gpu_kind(entry_path.file_name()) {
-                kinds.insert(kind);
-            }
-        }
-    }
-    kinds
-}
-
-fn llama_cpp_backend_filename_gpu_kind(file_name: Option<&OsStr>) -> Option<&'static str> {
-    let file_name = file_name?.to_string_lossy().to_ascii_lowercase();
-    [
-        ("ggml-vulkan", "vulkan"),
-        ("ggml-cuda", "cuda"),
-        ("ggml-hip", "rocm"),
-        ("ggml-rocm", "rocm"),
-        ("ggml-sycl", "sycl"),
-        ("ggml-metal", "metal"),
-        ("ggml-kompute", "vulkan"),
-        ("ggml-opencl", "opencl"),
-    ]
-    .iter()
-    .find(|(backend, _)| file_name.contains(backend))
-    .map(|(_, kind)| *kind)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -135,14 +92,19 @@ mod tests {
         }
     }
 
-    fn runtime_with(files: &[&str]) -> (tempfile::TempDir, BTreeSet<&'static str>) {
-        let dir = tempfile::TempDir::new().unwrap();
-        std::fs::create_dir(dir.path().join("lib")).unwrap();
-        for file in files {
-            std::fs::write(dir.path().join("lib").join(file), b"").unwrap();
-        }
-        let kinds = llama_cpp_runtime_gpu_backends(dir.path());
-        (dir, kinds)
+    /// The backend kinds the shared scan reports for these library files
+    /// (the scan itself is tested with the version manager).
+    fn runtime_with(files: &[&str]) -> ((), BTreeSet<&'static str>) {
+        let kinds = files
+            .iter()
+            .filter_map(|file| match *file {
+                "libggml-cuda.so" => Some("cuda"),
+                "libggml-hip.so" => Some("rocm"),
+                "libggml-vulkan.so" => Some("vulkan"),
+                _ => None,
+            })
+            .collect();
+        ((), kinds)
     }
 
     #[test]

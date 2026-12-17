@@ -2,6 +2,7 @@
 
 #[path = "runtime_profiles/default_seed.rs"]
 mod default_seed;
+pub use default_seed::{DeviceModeSupport, InstalledRuntime};
 #[path = "runtime_profiles/launch_specs.rs"]
 mod launch_specs;
 #[path = "runtime_profiles/launch_strategy.rs"]

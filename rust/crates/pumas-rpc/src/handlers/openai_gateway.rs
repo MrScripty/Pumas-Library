@@ -671,7 +671,8 @@ async fn llama_cpp_gpu_kinds_by_profile(
         dirs.into_iter()
             .filter(|(_, dir)| dir.is_dir())
             .map(|(profile, dir)| {
-                let kinds = super::served_device::llama_cpp_runtime_gpu_backends(&dir);
+                let kinds =
+                    pumas_app_manager::version_manager::llama_cpp_runtime_gpu_backends(&dir);
                 (profile, kinds)
             })
             .collect()

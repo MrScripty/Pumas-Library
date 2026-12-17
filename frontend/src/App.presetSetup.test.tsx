@@ -39,6 +39,8 @@ const STRATA: RuntimeProviderInfo = {
   version_managed: true,
   provider_modes: ['strata_serve'],
   device_modes: ['gpu', 'specific_device'],
+  default_device_mode: 'gpu',
+  default_device_mode_reason: "The installed runtime records no device support, so the default follows the runtime's declared device order.",
   supports_managed_profiles: true,
   supports_external_profiles: false,
   artifact_formats: ['gguf'],

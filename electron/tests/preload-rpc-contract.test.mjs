@@ -142,6 +142,7 @@ test('runtime provider discovery sends no parameters and rejects malformed descr
     provider_mode_labels: [{ provider_mode: 'onnx_serve', label: 'Serve' }],
     app_id: 'onnx-runtime', version_managed: true,
     provider_modes: ['onnx_serve'], device_modes: ['auto', 'cpu', 'gpu'],
+    default_device_mode: 'auto', default_device_mode_reason: 'declared order',
     supports_managed_profiles: true, supports_external_profiles: false,
     artifact_formats: ['onnx'], serving_tasks: ['embedding', 'reranking'], launch_on_serve_modes: [],
     request_controls: [{ provider_mode: 'onnx_serve', controls: [] }],

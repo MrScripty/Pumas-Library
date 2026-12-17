@@ -25,6 +25,10 @@ pub(crate) enum ChildMessage {
         pid: u32,
     },
     Line(BoundedLine),
+    /// A signal Pumas sent could not be delivered.
+    SignalFailed {
+        reason: String,
+    },
     /// The process ended. `code` is its exit code, `None` when a signal
     /// ended it; `reason` is set when Pumas could not start or observe it.
     Exited {
@@ -134,13 +138,13 @@ fn supervise(
                     }
                 }
             });
-        let status = wait(&mut child, &kill, &signals);
+        let status = wait(&mut child, &kill, &signals, &sender);
         if let Ok(reader) = reader {
             let _ = reader.join();
         }
         let _ = sender.send(status);
     } else {
-        let status = wait(&mut child, &kill, &signals);
+        let status = wait(&mut child, &kill, &signals, &sender);
         let _ = sender.send(status);
     }
 }
@@ -149,11 +153,16 @@ fn wait(
     child: &mut pumas_library::platform::managed_child::ManagedChild,
     kill: &AtomicBool,
     signals: &std::sync::mpsc::Receiver<ConnectorSignal>,
+    sender: &mpsc::UnboundedSender<ChildMessage>,
 ) -> ChildMessage {
     loop {
         // observe_exit leaves the child unreaped, so its PID is still ours.
         while let Ok(signal) = signals.try_recv() {
-            let _ = send_signal(child.id(), signal);
+            if let Err(error) = send_signal(child.id(), signal) {
+                let _ = sender.send(ChildMessage::SignalFailed {
+                    reason: format!("{signal:?} could not be delivered: {error}"),
+                });
+            }
         }
         if kill.load(Ordering::SeqCst) {
             return finish(child, None, Some("stopped by Pumas".into()));

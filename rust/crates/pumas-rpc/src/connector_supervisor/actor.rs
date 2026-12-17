@@ -990,7 +990,7 @@ impl Actor {
             return;
         };
         let line = match message {
-            Some(ChildMessage::Spawned { .. }) => return,
+            Some(ChildMessage::Spawned { .. } | ChildMessage::SignalFailed { .. }) => return,
             Some(ChildMessage::Line(line)) => line,
             Some(ChildMessage::Exited { code, reason }) => {
                 return self.finish_enrolment(code, reason).await;
@@ -1496,6 +1496,14 @@ impl Actor {
             return;
         };
         match message {
+            Some(ChildMessage::SignalFailed { reason }) => {
+                self.last_error = Some((
+                    None,
+                    format!("the connector could not be signalled (a model list change may not have reached it): {reason}"),
+                    now(),
+                ));
+                let _ = self.publish();
+            }
             Some(ChildMessage::Spawned { pid }) => {
                 run.pid = Some(pid);
                 if matches!(run.phase, Phase::Running) {

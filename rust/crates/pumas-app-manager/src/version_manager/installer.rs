@@ -4432,20 +4432,12 @@ impl VersionInstaller {
         os: &str,
         arch: &str,
     ) -> Result<&'a GitHubAsset> {
-        use pumas_library::ollama_distribution as distribution;
-        let names = distribution::archive_names(os, arch).map_err(|reason| {
-            PumasError::UnsupportedPlatform {
+        use pumas_library::ollama_distribution::{select_archive, ArchiveRefusal};
+        select_archive(assets, os, arch).map_err(|refusal| match refusal {
+            ArchiveRefusal::Host(reason) => PumasError::UnsupportedPlatform {
                 reason: reason.to_owned(),
-            }
-        })?;
-        distribution::select_archive(assets, os, arch).ok_or_else(|| {
-            PumasError::InstallationFailed {
-                message: format!(
-                    "No Ollama binary found for {os}-{arch}. Looking for: {names:?}. Available \
-                     assets: {:?}",
-                    assets.iter().map(|a| &a.name).collect::<Vec<_>>()
-                ),
-            }
+            },
+            ArchiveRefusal::NoArchive(message) => PumasError::InstallationFailed { message },
         })
     }
 
@@ -4574,7 +4566,7 @@ impl VersionInstaller {
     /// Ollama releases are distributed as:
     /// - Linux: ollama-linux-amd64.tar.zst (Zstandard compressed tar, current format)
     /// - Linux (legacy): ollama-linux-amd64.tgz (gzip compressed tar)
-    /// - macOS: ollama-darwin-arm64.tar.zst
+    /// - macOS: ollama-darwin.tgz (universal; older releases: ollama-darwin-arm64)
     /// - Windows: ollama-windows-amd64.zip (containing ollama.exe)
     fn extract_ollama_binary_from(
         archive: File,
@@ -7186,6 +7178,7 @@ mod tests {
             ("linux", "aarch64", "ollama-linux-arm64.tgz"),
             ("windows", "x86_64", "ollama-windows-amd64.zip"),
             ("windows", "aarch64", "ollama-windows-arm64.zip"),
+            ("macos", "aarch64", "ollama-darwin.tgz"),
         ] {
             assert_eq!(select(os, arch).unwrap(), expected, "{os}-{arch}");
         }

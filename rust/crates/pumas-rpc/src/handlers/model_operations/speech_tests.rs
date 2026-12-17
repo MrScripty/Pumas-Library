@@ -552,3 +552,39 @@ fn llama_cpp_speech_availability_follows_the_runtime_declaration() {
         Some(AvailabilityReason::UnsupportedAdapter)
     );
 }
+
+#[test]
+fn video_and_speech_follow_the_runtime_manifest() {
+    use super::video_reason;
+    // A runtime whose manifest lacks video generation has no adapter for it.
+    assert_eq!(
+        video_reason(false, true, true, true),
+        Some(AvailabilityReason::UnsupportedAdapter)
+    );
+    assert_eq!(
+        video_reason(true, false, true, true),
+        Some(AvailabilityReason::ModelTaskMismatch)
+    );
+    assert_eq!(
+        video_reason(true, true, true, false),
+        Some(AvailabilityReason::RuntimeUnavailable)
+    );
+    assert_eq!(video_reason(true, true, true, true), None);
+    // The built-in manifests: only runtimes with a speech path declare it.
+    let registry = pumas_library::ProviderRegistry::builtin();
+    for (provider, speaks) in [
+        (RuntimeProviderId::Torch, true),
+        (RuntimeProviderId::LlamaCpp, true),
+        (RuntimeProviderId::OnnxRuntime, false),
+        (RuntimeProviderId::Ollama, false),
+        (RuntimeProviderId::Strata, false),
+    ] {
+        let behavior = registry.get(provider).unwrap();
+        for task in [
+            pumas_library::ServingTask::SpeechGeneration,
+            pumas_library::ServingTask::SpeechRecognition,
+        ] {
+            assert_eq!(behavior.supports_serving_task(task), speaks, "{provider:?}");
+        }
+    }
+}

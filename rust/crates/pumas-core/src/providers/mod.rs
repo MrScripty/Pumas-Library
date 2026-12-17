@@ -50,6 +50,12 @@ pub enum ServingTask {
     Decision,
     /// Image-to-3D generation into the artifact store (ADR 0010).
     MeshGeneration,
+    /// Text- or image-to-video generation into the artifact store (ADR 0010).
+    VideoGeneration,
+    /// Speech synthesis (`speech_generation`).
+    SpeechGeneration,
+    /// Speech recognition (`audio_transcription`).
+    SpeechRecognition,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -321,6 +327,8 @@ impl ProviderBehavior {
                 ServingTask::Reranking,
                 ServingTask::ImageToText,
                 ServingTask::Decision,
+                ServingTask::SpeechGeneration,
+                ServingTask::SpeechRecognition,
             ],
             openai_endpoints: vec![
                 OpenAiGatewayEndpoint::Models,
@@ -477,6 +485,9 @@ impl ProviderBehavior {
                 ServingTask::ImageGeneration,
                 ServingTask::Embedding,
                 ServingTask::Reranking,
+                ServingTask::VideoGeneration,
+                ServingTask::SpeechGeneration,
+                ServingTask::SpeechRecognition,
             ],
             openai_endpoints: vec![
                 OpenAiGatewayEndpoint::Models,
@@ -757,6 +768,47 @@ mod tests {
                 "trellis.cpp",
                 "Strata"
             ]
+        );
+    }
+
+    #[test]
+    fn generation_work_is_declared_by_the_runtimes_that_execute_it() {
+        use ServingTask::{SpeechGeneration, SpeechRecognition, VideoGeneration};
+        let declares = |behavior: ProviderBehavior| {
+            [VideoGeneration, SpeechGeneration, SpeechRecognition]
+                .into_iter()
+                .filter(|task| behavior.supports_serving_task(*task))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            declares(ProviderBehavior::torch()),
+            [VideoGeneration, SpeechGeneration, SpeechRecognition]
+        );
+        assert_eq!(
+            declares(ProviderBehavior::llama_cpp()),
+            [SpeechGeneration, SpeechRecognition]
+        );
+        for behavior in [
+            ProviderBehavior::ollama(),
+            ProviderBehavior::onnx_runtime(),
+            ProviderBehavior::basalt(),
+            ProviderBehavior::trellis_cpp(),
+            ProviderBehavior::strata(),
+        ] {
+            assert!(
+                declares(behavior.clone()).is_empty(),
+                "{:?}",
+                behavior.provider
+            );
+        }
+        // The names are additive, snake_case like the rest.
+        assert_eq!(
+            serde_json::to_value([VideoGeneration, SpeechGeneration, SpeechRecognition]).unwrap(),
+            serde_json::json!([
+                "video_generation",
+                "speech_generation",
+                "speech_recognition"
+            ])
         );
     }
 

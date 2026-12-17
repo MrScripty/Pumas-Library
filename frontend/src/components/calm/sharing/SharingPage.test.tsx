@@ -266,4 +266,16 @@ describe('SharingPage', () => {
     fireEvent.click(picked);
     expect(api.set_connector_policy).toHaveBeenLastCalledWith({ connector_id: 'community-tokens', picked_models: [] });
   });
+
+  it('keeps a pick the backend no longer lists so it can be dropped, without inventing a reason', async () => {
+    const base = status();
+    const { api } = installApi(status({ policy: { ...base.policy, models: [] } }));
+    render(<SharingPage libraryModels={models} />);
+    const picked = await screen.findByTestId('connector-model-llm/qwen');
+    expect(picked).toBeChecked();
+    expect(picked).toBeEnabled();
+    expect(screen.queryByTestId('connector-model-reason-llm/qwen')).toBeNull();
+    fireEvent.click(picked);
+    expect(api.set_connector_policy).toHaveBeenLastCalledWith({ connector_id: 'community-tokens', picked_models: [] });
+  });
 });

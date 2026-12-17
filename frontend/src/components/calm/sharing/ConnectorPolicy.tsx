@@ -52,7 +52,7 @@ export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }
     ...policy.models,
     ...policy.picked_models
       .filter((pick) => !policy.models.some((row) => row.model_id === pick.model_id))
-      .map((pick) => ({ model_id: pick.model_id, eligible: false, reason: 'No longer listed by the backend.' })),
+      .map((pick) => ({ model_id: pick.model_id, eligible: false, reason: undefined as string | null | undefined })),
   ];
 
   const togglePick = (modelId: string) => {
@@ -98,10 +98,8 @@ export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }
                   />
                   <span>
                     <span className="n1">{model?.name ?? modelId}</span>
-                    {!eligible && (
-                      <span className="n2" data-testid={`connector-model-reason-${modelId}`}>
-                        {reason ?? 'Not available'}
-                      </span>
+                    {!eligible && reason && (
+                      <span className="n2" data-testid={`connector-model-reason-${modelId}`}>{reason}</span>
                     )}
                     {pick && (
                       <span className="n2" data-testid={`connector-model-served-${modelId}`}>

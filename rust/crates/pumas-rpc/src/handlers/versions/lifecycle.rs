@@ -106,16 +106,25 @@ type VersionManagers = std::sync::Arc<
 async fn seed_profiles_after_install(
     api: std::sync::Arc<pumas_library::PumasApi>,
     managers: VersionManagers,
-    mut progress: tokio::sync::mpsc::Receiver<pumas_app_manager::ProgressUpdate>,
+    progress: tokio::sync::mpsc::Receiver<pumas_app_manager::ProgressUpdate>,
 ) {
+    if install_succeeded(progress).await {
+        seed_installed_runtime_profiles(&api, &managers).await;
+    }
+}
+
+/// Reads an install's progress to its end: true only when it reports a
+/// successful completion. An error, a failed completion or a closed channel
+/// is not a success.
+async fn install_succeeded(
+    mut progress: tokio::sync::mpsc::Receiver<pumas_app_manager::ProgressUpdate>,
+) -> bool {
     while let Some(update) = progress.recv().await {
         if let pumas_app_manager::ProgressUpdate::Completed { success } = update {
-            if success {
-                seed_installed_runtime_profiles(&api, &managers).await;
-            }
-            return;
+            return success;
         }
     }
+    false
 }
 
 /// Gives every runtime with an installed version its default profile, once
@@ -278,4 +287,30 @@ pub async fn repair_version(
             RepairVersionOutcome::failed(PublicError::from(&error).message.into())
         }
     })
+}
+
+#[cfg(test)]
+mod install_seed_tests {
+    use super::install_succeeded;
+    use pumas_app_manager::ProgressUpdate;
+
+    async fn outcome(updates: Vec<ProgressUpdate>) -> bool {
+        let (sender, receiver) = tokio::sync::mpsc::channel(8);
+        for update in updates {
+            sender.send(update).await.unwrap();
+        }
+        drop(sender);
+        install_succeeded(receiver).await
+    }
+
+    #[tokio::test]
+    async fn only_a_successful_completion_seeds_profiles() {
+        let error = || ProgressUpdate::Error {
+            message: "failed".to_string(),
+        };
+        assert!(outcome(vec![error(), ProgressUpdate::Completed { success: true }]).await);
+        assert!(!outcome(vec![error(), ProgressUpdate::Completed { success: false }]).await);
+        assert!(!outcome(vec![error()]).await);
+        assert!(!outcome(vec![]).await);
+    }
 }

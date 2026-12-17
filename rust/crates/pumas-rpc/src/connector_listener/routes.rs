@@ -360,7 +360,13 @@ async fn watch_owner(
     let mut owner = shared.deps.owner_activity.subscribe();
     loop {
         let active = *owner.borrow_and_update() > 0;
-        if active && !shared.deps.serving.runs_beside(&served_id).await {
+        if active
+            && !shared
+                .deps
+                .serving
+                .runs_beside(&served_id, shared.model_in_flight(&served_id))
+                .await
+        {
             preempted.store(true, Ordering::SeqCst);
             tell.send_replace(true);
             return;
@@ -464,16 +470,22 @@ async fn shared_call(
     }
     // Concurrency from capacity: a model already running a shared call takes
     // another only when its profile reports a free slot; unknown capacity
-    // means one shared call at a time.
-    if shared.model_in_flight(&model.served_id) > 0
-        && !shared.deps.serving.runs_beside(&model.served_id).await
+    // means one shared call at a time. The slot is reserved before the check
+    // so calls arriving together each see the ones ahead of them.
+    let (in_flight, ahead) = InFlight::enter(shared.clone(), model.served_id.clone());
+    if ahead > 0
+        && !shared
+            .deps
+            .serving
+            .runs_beside(&model.served_id, ahead)
+            .await
     {
+        drop(in_flight);
         shared
             .usage
             .record(endpoint, CallOutcome::Busy, Tokens::default());
         return busy();
     }
-    let in_flight = InFlight::enter(shared.clone(), model.served_id.clone());
 
     // The generation lifetime's disconnect path: the caller leaving, or the
     // owner's generation that cannot run beside this one.

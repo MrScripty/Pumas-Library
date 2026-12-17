@@ -21,11 +21,11 @@ pub(crate) trait ConnectorServingPath: Send + Sync + 'static {
     /// Serve a request on its `/v1` route through the gateway's handler.
     fn serve(&self, request: Request<Body>) -> BoxFuture<'static, Response>;
 
-    /// Whether one more generation of `served_id` can run beside a shared
-    /// call already running on it: the profile has a free slot. False when
-    /// the profile runs one generation at a time, its slots are full, or its
-    /// capacity is unknown.
-    fn runs_beside(&self, served_id: &str) -> BoxFuture<'static, bool>;
+    /// Whether one more generation of `served_id` can run beside the
+    /// `shared_running` shared calls already on it: the profile has a free
+    /// slot. False when the profile runs one generation at a time, its slots
+    /// are full, or its capacity is unknown.
+    fn runs_beside(&self, served_id: &str, shared_running: usize) -> BoxFuture<'static, bool>;
 }
 
 /// The production path: the `/v1` handlers on the server's own state.
@@ -95,7 +95,7 @@ impl ConnectorServingPath for GatewayServingPath {
         })
     }
 
-    fn runs_beside(&self, served_id: &str) -> BoxFuture<'static, bool> {
+    fn runs_beside(&self, served_id: &str, shared_running: usize) -> BoxFuture<'static, bool> {
         let state = self.state.clone();
         let served_id = served_id.to_owned();
         Box::pin(async move {
@@ -117,8 +117,11 @@ impl ConnectorServingPath for GatewayServingPath {
                 .iter()
                 .any(|capacity| match (capacity.slots, capacity.busy) {
                     (Some(slots), Some(busy)) => busy < slots,
-                    // Without a live count, the shared call takes one slot.
-                    (Some(slots), None) => slots >= 2,
+                    // Without a live count, the shared calls running are
+                    // the ones known to hold slots.
+                    (Some(slots), None) => {
+                        u32::try_from(shared_running).is_ok_and(|running| running < slots)
+                    }
                     (None, _) => false,
                 })
         })

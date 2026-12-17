@@ -124,15 +124,20 @@ pub(crate) struct CallRecord {
 pub(crate) struct InFlight(pub(crate) Arc<super::Shared>, String);
 
 impl InFlight {
-    pub(crate) fn enter(shared: Arc<super::Shared>, served_id: String) -> Self {
+    /// Count the call and say how many shared calls on its model were
+    /// already running, read and incremented under one lock.
+    pub(crate) fn enter(shared: Arc<super::Shared>, served_id: String) -> (Self, usize) {
+        let ahead = {
+            let mut per_model = shared
+                .per_model
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let count = per_model.entry(served_id.clone()).or_default();
+            *count += 1;
+            *count - 1
+        };
         shared.in_flight.send_modify(|count| *count += 1);
-        *shared
-            .per_model
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(served_id.clone())
-            .or_default() += 1;
-        Self(shared, served_id)
+        (Self(shared, served_id), ahead)
     }
 }
 

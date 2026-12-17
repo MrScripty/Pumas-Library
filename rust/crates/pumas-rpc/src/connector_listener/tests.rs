@@ -113,7 +113,7 @@ impl ConnectorServingPath for StubPath {
         })
     }
 
-    fn runs_beside(&self, _served_id: &str) -> BoxFuture<'static, bool> {
+    fn runs_beside(&self, _served_id: &str, _shared_running: usize) -> BoxFuture<'static, bool> {
         let beside = self.0.runs_beside.load(Ordering::SeqCst);
         Box::pin(async move { beside })
     }
@@ -825,4 +825,33 @@ async fn a_second_shared_call_on_a_model_needs_a_free_slot() {
     fixture.stub.hold.store(false, Ordering::SeqCst);
     assert_eq!(call.await.unwrap().status(), 200);
     assert_eq!(second.await.unwrap().status(), 200);
+}
+
+#[tokio::test]
+async fn shared_calls_arriving_together_take_one_slot_when_capacity_is_unknown() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    fixture.stub.hold.store(true, Ordering::SeqCst);
+    let send = || {
+        let request = fixture
+            .request(reqwest::Method::POST, "/v1/chat/completions")
+            .json(&json!({"model": "llama", "messages": []}));
+        tokio::spawn(async move { request.send().await.unwrap() })
+    };
+    let (first, second) = (send(), send());
+    // Exactly one is refused at once; the other holds the one slot.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while fixture.count(ConnectorEndpoint::Chat, CallOutcome::Busy) == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    fixture.stub.hold.store(false, Ordering::SeqCst);
+    let mut statuses = vec![
+        first.await.unwrap().status().as_u16(),
+        second.await.unwrap().status().as_u16(),
+    ];
+    statuses.sort();
+    assert_eq!(statuses, [200, 503]);
+    assert_eq!(fixture.stub.seen.lock().unwrap().len(), 1);
 }

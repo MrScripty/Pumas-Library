@@ -279,3 +279,68 @@ pub(super) fn run_extra_args(
     }
     Ok(args)
 }
+
+/// Every library model with whether the owner can pick it, and why not
+/// (issue #347). A served model offers its live capabilities; any other its
+/// type's. A model is eligible when it offers an endpoint the connector can
+/// route; when the owner has allowed endpoints, it must offer one of those.
+pub(super) fn model_eligibility(
+    manifest: &ConnectorManifest,
+    allowed: &[String],
+    library: &[super::host::LibraryModelFact],
+    served: &[ServedModelFact],
+) -> Vec<(String, Option<String>)> {
+    let routable = routable_endpoints(manifest);
+    let allowed: BTreeSet<ConnectorEndpoint> = allowed
+        .iter()
+        .filter_map(|name| ConnectorEndpoint::parse(name).ok())
+        .collect();
+    let names = |set: &BTreeSet<ConnectorEndpoint>| {
+        set.iter()
+            .map(|endpoint| endpoint.name())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut ids: Vec<(&str, BTreeSet<ConnectorEndpoint>, &str)> = Vec::new();
+    for fact in served {
+        ids.push((
+            fact.model_id.as_str(),
+            fact.endpoints.clone(),
+            "is served with",
+        ));
+    }
+    for model in library {
+        if !ids.iter().any(|(id, _, _)| *id == model.model_id) {
+            ids.push((
+                model.model_id.as_str(),
+                super::host::endpoints_for_model_type(&model.model_type),
+                "can offer",
+            ));
+        }
+    }
+    ids.sort_by(|a, b| a.0.cmp(b.0));
+    ids.into_iter()
+        .map(|(id, offers, verb)| {
+            let shareable: BTreeSet<_> = offers.intersection(&routable).copied().collect();
+            let reason = if shareable.is_empty() {
+                Some(if offers.is_empty() {
+                    "its type offers no endpoint a connector can share".to_string()
+                } else {
+                    format!(
+                        "it {verb} {}, which this connector does not share",
+                        names(&offers)
+                    )
+                })
+            } else if !allowed.is_empty() && shareable.is_disjoint(&allowed) {
+                Some(format!(
+                    "it {verb} {}, and none is an allowed endpoint ({})",
+                    names(&shareable),
+                    names(&allowed)
+                ))
+            } else {
+                None
+            };
+            (id.to_owned(), reason)
+        })
+        .collect()
+}

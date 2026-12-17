@@ -21,7 +21,27 @@ pub(crate) struct ServedModelFact {
     pub(crate) slots: Option<u32>,
 }
 
+/// A model in the library: its id and type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LibraryModelFact {
+    pub(crate) model_id: String,
+    pub(crate) model_type: String,
+}
+
+/// The shareable endpoints a library model's type can offer when it is
+/// served. What a served model offers comes from its live capabilities.
+pub(crate) fn endpoints_for_model_type(model_type: &str) -> BTreeSet<ConnectorEndpoint> {
+    match model_type {
+        "llm" | "vlm" => [ConnectorEndpoint::Chat].into(),
+        "diffusion" => [ConnectorEndpoint::Images].into(),
+        "audio" => [ConnectorEndpoint::Speech, ConnectorEndpoint::Transcriptions].into(),
+        _ => BTreeSet::new(),
+    }
+}
+
 pub(crate) trait ConnectorHost: Send + Sync + 'static {
+    /// Every model in the library.
+    fn library_models(&self) -> BoxFuture<'static, Result<Vec<LibraryModelFact>, String>>;
     fn listener_deps(&self) -> Result<ConnectorListenerDeps, String>;
     fn owner_activity(&self) -> OwnerActivity;
     fn served_models(&self) -> BoxFuture<'static, Result<Vec<ServedModelFact>, String>>;
@@ -78,6 +98,25 @@ pub(crate) fn endpoint_for_capability(capability: &str) -> Option<ConnectorEndpo
 }
 
 impl ConnectorHost for AppConnectorHost {
+    fn library_models(&self) -> BoxFuture<'static, Result<Vec<LibraryModelFact>, String>> {
+        let state = self.state.upgrade();
+        Box::pin(async move {
+            let state = state.ok_or_else(|| "Pumas is shutting down".to_string())?;
+            let records = state
+                .api
+                .list_models()
+                .await
+                .map_err(|error| format!("the model library could not be read: {error}"))?;
+            Ok(records
+                .into_iter()
+                .map(|record| LibraryModelFact {
+                    model_id: record.id,
+                    model_type: record.model_type,
+                })
+                .collect())
+        })
+    }
+
     fn listener_deps(&self) -> Result<ConnectorListenerDeps, String> {
         self.state
             .upgrade()

@@ -66,6 +66,24 @@ fn served(model_id: &str) -> ServedModelFact {
 }
 
 impl ConnectorHost for FakeHost {
+    fn library_models(
+        &self,
+    ) -> BoxFuture<'static, Result<Vec<super::host::LibraryModelFact>, String>> {
+        Box::pin(async {
+            Ok([
+                ("llm/qwen/qwen3-8b", "llm"),
+                ("llm/meta/llama-3", "llm"),
+                ("diffusion/flux/flux-2", "diffusion"),
+                ("video/ltx/ltx-2", "video"),
+            ]
+            .into_iter()
+            .map(|(model_id, model_type)| super::host::LibraryModelFact {
+                model_id: model_id.into(),
+                model_type: model_type.into(),
+            })
+            .collect())
+        })
+    }
     fn listener_deps(&self) -> Result<ConnectorListenerDeps, String> {
         Ok(ConnectorListenerDeps {
             serving: Arc::new(NoServing),
@@ -871,4 +889,54 @@ async fn no_sighup_is_sent_while_the_connector_is_stopping() {
         "",
         "SIGHUP sent while stopping"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_policy_lists_each_library_model_with_whether_it_can_be_picked() {
+    let harness = start(true);
+    harness.host.serve(&["llm/qwen/qwen3-8b"]);
+    let outcome = harness
+        .command(Command::SetPolicy(Box::new(
+            serde_json::from_value(serde_json::json!({
+                "connector_id": CONNECTOR,
+                "allowed_endpoints": ["chat"],
+            }))
+            .unwrap(),
+        )))
+        .await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    let status = harness
+        .wait("the library", |status| {
+            status["policy"]["models"]
+                .as_array()
+                .is_some_and(|models| models.len() == 4)
+        })
+        .await;
+    let model = |id: &str| {
+        status["policy"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|model| model["model_id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(model("llm/qwen/qwen3-8b")["eligible"], true);
+    assert_eq!(
+        model("llm/meta/llama-3")["eligible"],
+        true,
+        "not served yet, still pickable"
+    );
+    let flux = model("diffusion/flux/flux-2");
+    assert_eq!(flux["eligible"], false);
+    assert!(
+        flux["reason"]
+            .as_str()
+            .unwrap()
+            .contains("allowed endpoint"),
+        "{flux}"
+    );
+    let video = model("video/ltx/ltx-2");
+    assert_eq!(video["eligible"], false);
+    assert!(video["reason"].is_string(), "{video}");
 }

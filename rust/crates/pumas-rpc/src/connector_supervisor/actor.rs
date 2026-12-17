@@ -130,6 +130,8 @@ pub(super) struct Actor {
     install_cancel: Option<Arc<AtomicBool>>,
     /// The last standard-error line of a process that failed, redacted.
     stderr_tail: Option<String>,
+    /// The library's models, read with the served set.
+    library: Vec<super::host::LibraryModelFact>,
     enrol: Option<Enrol>,
     enrol_state: EnrolState,
     session_token: Option<(Secret, String)>,
@@ -186,6 +188,7 @@ pub(super) fn spawn(
         install_messages: None,
         install_cancel: None,
         stderr_tail: None,
+        library: Vec::new(),
         enrol: None,
         enrol_state: EnrolState::None,
         session_token: None,
@@ -230,6 +233,7 @@ fn placeholder_status() -> ConnectorStatus {
             allowed_endpoints: Vec::new(),
             endpoints: Vec::new(),
             served_models: Vec::new(),
+            models: Vec::new(),
             allow_tools: false,
             vouched_only: false,
         },
@@ -588,6 +592,12 @@ impl Actor {
                     .collect(),
                 allowed_endpoints: self.settings.allowed_endpoints.clone(),
                 endpoints: policy::endpoint_eligibility(&self.manifest),
+                models: policy::model_eligibility(
+                    &self.manifest,
+                    &self.settings.allowed_endpoints,
+                    &self.library,
+                    &self.served,
+                ),
                 served_models: self
                     .served
                     .iter()
@@ -630,6 +640,12 @@ impl Actor {
     async fn refresh_served(&mut self) {
         match self.host.served_models().await {
             Ok(served) => self.served = served,
+            Err(reason) => {
+                self.last_error = Some((None, redact(&reason), now()));
+            }
+        }
+        match self.host.library_models().await {
+            Ok(library) => self.library = library,
             Err(reason) => {
                 self.last_error = Some((None, redact(&reason), now()));
             }
@@ -952,6 +968,7 @@ impl Actor {
             .map_err(|error| format!("the instance directory cannot be created: {error}"))?;
         let (child, messages) = child::start(ChildSpec {
             label: self.id.to_string(),
+            log_stderr: false,
             program: executable,
             args,
             working_dir: self.instance_dir(),
@@ -1341,6 +1358,7 @@ impl Actor {
                 .map_err(|error| format!("the instance directory cannot be created: {error}"))?;
             Ok::<_, String>(child::start(ChildSpec {
                 label: self.id.to_string(),
+                log_stderr: true,
                 program: executable,
                 args,
                 working_dir: self.instance_dir(),
@@ -1422,6 +1440,7 @@ impl Actor {
         args.extend(policy::run_extra_args(&self.manifest, &run.effective)?);
         let (child, messages) = child::start(ChildSpec {
             label: self.id.to_string(),
+            log_stderr: true,
             program: executable,
             args,
             working_dir: instance_dir,

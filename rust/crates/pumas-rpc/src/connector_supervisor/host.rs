@@ -113,43 +113,55 @@ impl AppConnectorHost {
         let (library, _) = broadcast::channel(16);
         let library_sender = library.clone();
         let weak = Arc::downgrade(state);
-        // Ends when the library's update stream does, or fails; the reason
-        // is logged, and the list then refreshes only with serving changes.
+        // Watches the library's update stream for as long as Pumas runs. A
+        // stream that falls behind or fails is re-subscribed from a fresh
+        // cursor after one change is sent (so the list is re-read); it ends
+        // only when the server state is gone.
         let library_forward = tokio::spawn(async move {
-            let subscriber = async {
-                let state = weak
-                    .upgrade()
-                    .ok_or("Pumas is shutting down")
-                    .map_err(str::to_owned)?;
-                let cursor = state
-                    .api
-                    .list_model_library_updates_since(None, 1)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .cursor;
-                state
-                    .api
-                    .subscribe_model_library_update_stream_since(&cursor)
-                    .await
-                    .map_err(|error| error.to_string())
-            };
-            let mut subscriber = match subscriber.await {
-                Ok(subscriber) => subscriber,
-                Err(reason) => {
-                    tracing::warn!("connector library watch did not start: {reason}");
-                    return;
-                }
-            };
+            let mut retry = std::time::Duration::from_millis(500);
             loop {
-                match subscriber.next_event().await {
-                    Ok(_) => {
+                let subscriber = async {
+                    let state = weak
+                        .upgrade()
+                        .ok_or_else(|| "Pumas is shutting down".to_string())?;
+                    let cursor = state
+                        .api
+                        .list_model_library_updates_since(None, 1)
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .cursor;
+                    state
+                        .api
+                        .subscribe_model_library_update_stream_since(&cursor)
+                        .await
+                        .map_err(|error| error.to_string())
+                };
+                match subscriber.await {
+                    Ok(mut subscriber) => {
+                        retry = std::time::Duration::from_millis(500);
                         let _ = library_sender.send(());
+                        loop {
+                            match subscriber.next_event().await {
+                                Ok(_) => {
+                                    let _ = library_sender.send(());
+                                }
+                                Err(error) => {
+                                    tracing::info!("connector library watch restarts: {error}");
+                                    break;
+                                }
+                            }
+                        }
                     }
-                    Err(error) => {
-                        tracing::warn!("connector library watch ended: {error}");
-                        return;
+                    Err(reason) => {
+                        if weak.strong_count() == 0 {
+                            return;
+                        }
+                        tracing::warn!("connector library watch could not start: {reason}");
                     }
                 }
+                let _ = library_sender.send(());
+                tokio::time::sleep(retry).await;
+                retry = (retry * 2).min(std::time::Duration::from_secs(60));
             }
         });
         Self {

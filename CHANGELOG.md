@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `/v1/models` work labels gain `mesh_generation`: a trellis.cpp mesh model
+  now lists it in `capabilities`, as other runtimes list theirs. Additive;
+  existing labels and `operations` are unchanged.
+
 - `/v1/models` work labels are runtime-neutral. `capabilities` now carries
   the work label (`image_generation`, `video_generation`,
   `audio_transcription`, `speech_generation`, `text_embedding`, `rerank`)

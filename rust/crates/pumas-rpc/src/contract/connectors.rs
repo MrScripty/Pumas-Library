@@ -82,6 +82,9 @@ pub(crate) enum ConnectorEndpointName {
     Speech,
     Transcriptions,
     Videos,
+    /// A value this build's contract does not name yet (never produced by
+    /// the manifests this build ships).
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -171,6 +174,9 @@ pub(crate) enum ConnectorQualification {
     Qualified,
     Planned,
     OutOfScope,
+    /// A value this build's contract does not name yet (never produced by
+    /// the manifests this build ships).
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -180,6 +186,9 @@ pub(crate) enum ConnectorOs {
     Linux,
     Windows,
     Macos,
+    /// A value this build's contract does not name yet (never produced by
+    /// the manifests this build ships).
+    Unknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -188,6 +197,9 @@ pub(crate) enum ConnectorOs {
 pub(crate) enum ConnectorArch {
     X86_64,
     Aarch64,
+    /// A value this build's contract does not name yet (never produced by
+    /// the manifests this build ships).
+    Unknown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -313,7 +325,8 @@ fn endpoint_name(endpoint: ConnectorEndpoint) -> ConnectorEndpointName {
         ConnectorEndpoint::Images => ConnectorEndpointName::Images,
         ConnectorEndpoint::Speech => ConnectorEndpointName::Speech,
         ConnectorEndpoint::Transcriptions => ConnectorEndpointName::Transcriptions,
-        _ => ConnectorEndpointName::Videos,
+        ConnectorEndpoint::Videos => ConnectorEndpointName::Videos,
+        _ => ConnectorEndpointName::Unknown,
     }
 }
 
@@ -323,11 +336,13 @@ fn variant(variant: &Variant) -> ConnectorVariant {
         os: match variant.os {
             VariantOs::Linux => ConnectorOs::Linux,
             VariantOs::Windows => ConnectorOs::Windows,
-            _ => ConnectorOs::Macos,
+            VariantOs::Macos => ConnectorOs::Macos,
+            _ => ConnectorOs::Unknown,
         },
         arch: variant.arch.map(|arch| match arch {
             VariantArch::X86_64 => ConnectorArch::X86_64,
-            _ => ConnectorArch::Aarch64,
+            VariantArch::Aarch64 => ConnectorArch::Aarch64,
+            _ => ConnectorArch::Unknown,
         }),
         qualification: qualification(variant.qualification),
         reason: variant.reason.clone(),
@@ -340,7 +355,8 @@ fn qualification(qualification: Qualification) -> ConnectorQualification {
     match qualification {
         Qualification::Qualified => ConnectorQualification::Qualified,
         Qualification::Planned => ConnectorQualification::Planned,
-        _ => ConnectorQualification::OutOfScope,
+        Qualification::OutOfScope => ConnectorQualification::OutOfScope,
+        _ => ConnectorQualification::Unknown,
     }
 }
 

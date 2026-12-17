@@ -1,5 +1,7 @@
 //! Provider-neutral runtime profile service contracts.
 
+#[path = "runtime_profiles/default_seed.rs"]
+mod default_seed;
 #[path = "runtime_profiles/launch_specs.rs"]
 mod launch_specs;
 #[path = "runtime_profiles/launch_strategy.rs"]

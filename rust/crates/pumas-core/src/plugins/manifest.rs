@@ -14,10 +14,12 @@
 //!
 //! A manifest also names its [`PluginKind`]. Each kind has its own sections
 //! after the shared identity and presentation fields. `inference_backend` is
-//! the only kind so far, and the default when `kind` is omitted; another kind
-//! (such as supervised outbound connector processes) arrives as a new
-//! [`PluginKind`] value and [`PluginManifest`] variant with its own decoder,
-//! without changing how inference backends decode.
+//! the default when `kind` is omitted. `connector` (ADR 0017) is a supervised
+//! outbound process that exposes models Pumas serves to an outside network;
+//! its `connector` section ([`super::connector`]) replaces `worker` and
+//! `adapter`. Each kind has its own decoder, so adding one never changes how
+//! another decodes. A manifest that carries a section of the other kind is
+//! refused with a reason that names it.
 //!
 //! # Phase 1 scope
 //!
@@ -33,6 +35,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde::Deserialize;
 
+use super::connector::ConnectorManifest;
 use super::ids::{PluginId, PluginModeId};
 use super::schema::{
     ApiEndpoint, AppCapabilities, ConnectionConfig, InstallationType, ModelCompatibility,
@@ -55,15 +58,19 @@ pub enum PluginKind {
     /// An inference runtime that Pumas installs, launches and serves through
     /// its gateway.
     InferenceBackend,
+    /// A supervised outbound process that exposes models Pumas serves to an
+    /// outside network (ADR 0017). Never an inference backend.
+    Connector,
 }
 
 impl PluginKind {
     /// Kinds this Pumas reads, by their manifest names.
-    pub const SUPPORTED: &'static [&'static str] = &["inference_backend"];
+    pub const SUPPORTED: &'static [&'static str] = &["inference_backend", "connector"];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::InferenceBackend => "inference_backend",
+            Self::Connector => "connector",
         }
     }
 }
@@ -111,6 +118,7 @@ impl std::error::Error for ManifestError {}
 #[non_exhaustive]
 pub enum PluginManifest {
     InferenceBackend(Box<InferenceBackendManifest>),
+    Connector(Box<ConnectorManifest>),
 }
 
 impl PluginManifest {
@@ -163,7 +171,22 @@ impl PluginManifest {
                 )
             })?,
         };
+        let misplaced = misplaced_sections(kind, object);
+        if !misplaced.is_empty() {
+            return Err(ManifestError::new(source, plugin_id, misplaced));
+        }
         match kind {
+            PluginKind::Connector => {
+                let manifest: ConnectorManifest =
+                    serde_json::from_value(value.clone()).map_err(|error| {
+                        ManifestError::new(source, plugin_id, vec![error.to_string()])
+                    })?;
+                let reasons = manifest.rule_violations();
+                if !reasons.is_empty() {
+                    return Err(ManifestError::new(source, Some(&manifest.id), reasons));
+                }
+                Ok(Self::Connector(Box::new(manifest)))
+            }
             PluginKind::InferenceBackend => {
                 let manifest: InferenceBackendManifest = serde_json::from_value(value.clone())
                     .map_err(|error| {
@@ -184,6 +207,7 @@ impl PluginManifest {
     pub fn kind(&self) -> PluginKind {
         match self {
             Self::InferenceBackend(_) => PluginKind::InferenceBackend,
+            Self::Connector(_) => PluginKind::Connector,
         }
     }
 
@@ -191,25 +215,31 @@ impl PluginManifest {
     pub fn id(&self) -> &str {
         match self {
             Self::InferenceBackend(manifest) => &manifest.id,
+            Self::Connector(manifest) => &manifest.id,
         }
     }
 
-    /// The plugin's persisted provider id, such as `llama_cpp`.
+    /// The plugin's persisted provider id, such as `llama_cpp`. A connector
+    /// serves nothing, but its derived id is still reserved so that no
+    /// inference backend can take a provider id that names it.
     pub fn provider_id(&self) -> PluginId {
         match self {
             Self::InferenceBackend(manifest) => manifest.provider_id(),
+            Self::Connector(manifest) => derived_provider_id(&manifest.id),
         }
     }
 
     pub fn display_name(&self) -> &str {
         match self {
             Self::InferenceBackend(manifest) => &manifest.display_name,
+            Self::Connector(manifest) => &manifest.display_name,
         }
     }
 
     pub fn description(&self) -> &str {
         match self {
             Self::InferenceBackend(manifest) => &manifest.description,
+            Self::Connector(manifest) => &manifest.description,
         }
     }
 
@@ -217,18 +247,23 @@ impl PluginManifest {
     pub fn icon(&self) -> Option<&str> {
         match self {
             Self::InferenceBackend(manifest) => manifest.icon.as_deref(),
+            Self::Connector(manifest) => manifest.icon.as_deref(),
         }
     }
 
+    /// The engine presentation. A connector is no engine: it sorts last and
+    /// is never enabled as one.
     pub fn presentation(&self) -> Presentation {
         match self {
             Self::InferenceBackend(manifest) => manifest.presentation(),
+            Self::Connector(_) => Presentation::absent(),
         }
     }
 
-    /// Modes the plugin declares, in manifest order.
+    /// Modes the plugin declares, in manifest order. A connector has none.
     pub fn mode_ids(&self) -> Vec<PluginModeId> {
         match self {
+            Self::Connector(_) => Vec::new(),
             Self::InferenceBackend(manifest) => manifest
                 .worker
                 .modes
@@ -242,12 +277,40 @@ impl PluginManifest {
     pub fn app_id_aliases(&self) -> Vec<String> {
         match self {
             Self::InferenceBackend(manifest) => manifest.storage().app_id_aliases,
+            Self::Connector(manifest) => manifest
+                .storage
+                .as_ref()
+                .map(|storage| storage.app_id_aliases.clone())
+                .unwrap_or_default(),
         }
     }
 
     pub fn as_inference_backend(&self) -> Option<&InferenceBackendManifest> {
         match self {
             Self::InferenceBackend(manifest) => Some(manifest),
+            Self::Connector(_) => None,
+        }
+    }
+
+    /// The platforms the plugin's builds target.
+    pub fn variants(&self) -> &[Variant] {
+        match self {
+            Self::InferenceBackend(manifest) => &manifest.variants,
+            Self::Connector(manifest) => &manifest.variants,
+        }
+    }
+
+    pub fn release(&self) -> &Release {
+        match self {
+            Self::InferenceBackend(manifest) => &manifest.release,
+            Self::Connector(manifest) => &manifest.release,
+        }
+    }
+
+    pub fn as_connector(&self) -> Option<&ConnectorManifest> {
+        match self {
+            Self::Connector(manifest) => Some(manifest),
+            Self::InferenceBackend(_) => None,
         }
     }
 
@@ -255,10 +318,11 @@ impl PluginManifest {
     /// return: identity and presentation from the manifest, everything else
     /// from `legacy` (ADR 0014 section 12). Without `legacy`, the other
     /// fields take their schema defaults and `installationType` follows the
-    /// release sources.
-    pub fn plugin_config(&self) -> PluginConfig {
+    /// release sources. A connector is not an engine and has none.
+    pub fn plugin_config(&self) -> Option<PluginConfig> {
         match self {
-            Self::InferenceBackend(manifest) => manifest.plugin_config(),
+            Self::InferenceBackend(manifest) => Some(manifest.plugin_config()),
+            Self::Connector(_) => None,
         }
     }
 }
@@ -337,6 +401,89 @@ pub struct Release {
     /// `runtime.llama.cpp`).
     #[serde(default)]
     pub acquisition_consumer: Option<String>,
+    /// Host build tools a `source_build` installer needs. Pumas detects and
+    /// explains them and never installs them.
+    #[serde(default)]
+    pub build_tools: Vec<BuildToolRequirement>,
+    /// The executable's file name in an install, per operating system.
+    #[serde(default)]
+    pub entry: BTreeMap<VariantOs, String>,
+}
+
+/// A host build tool and where its version floor comes from.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct BuildToolRequirement {
+    pub tool: BuildTool,
+    pub min_version: BuildToolFloor,
+}
+
+/// Where a build tool's version floor is read at build time. It is never
+/// written in the manifest, so a manifest cannot pin a tool version.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct BuildToolFloor {
+    pub from: BuildToolFloorSource,
+    pub directive: GoModDirective,
+}
+
+/// Host build tools this Pumas knows how to run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum BuildTool {
+    Go,
+}
+
+impl BuildTool {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Go => "go",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub enum BuildToolFloorSource {
+    /// The fetched commit's `go.mod`.
+    #[serde(rename = "go.mod")]
+    GoMod,
+}
+
+/// The `go.mod` directive that states the floor. `toolchain` is only the
+/// publisher's preference, and reading it as required would act as a pin, so
+/// it is not accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum GoModDirective {
+    Go,
+}
+
+/// How a `git_source` is built.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct SourceBuild {
+    pub tool: BuildTool,
+    /// The package to build, relative to the repository root (`./cmd/x`).
+    pub package: String,
+    /// The one module proxy the build may fetch from (an https URL, no
+    /// fallback list).
+    pub module_proxy: String,
+    pub sumdb: SumDb,
+}
+
+/// Checksum database use. `off`: every module is checked against the
+/// commit's `go.sum` alone, so no undeclared origin is reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum SumDb {
+    Off,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -356,6 +503,13 @@ pub struct ReleaseSource {
     /// environment rather than extracting native libraries.
     #[serde(default)]
     pub venv: bool,
+    /// The branch or tag a `git_source` lists at its head and fetches by
+    /// commit.
+    #[serde(default, rename = "ref")]
+    pub git_ref: Option<String>,
+    /// How a `git_source` is built.
+    #[serde(default)]
+    pub build: Option<SourceBuild>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -364,6 +518,10 @@ pub struct ReleaseSource {
 pub enum ReleaseSourceKind {
     PythonIndex,
     GithubRelease,
+    /// A repository on github.com, listed at a declared ref and built from
+    /// source on the user's machine (a development source, ADR 0017
+    /// section 7).
+    GitSource,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -375,6 +533,8 @@ pub enum InstallerStrategy {
     NativeArchive,
     /// A PEP 691 package index with wheel digests.
     PythonIndex,
+    /// Build a `git_source` with its declared host build tool.
+    SourceBuild,
 }
 
 /// Names today's code derives for a runtime's persisted install state. A
@@ -420,9 +580,26 @@ pub struct Variant {
     /// The id of the evidence record a `qualified` variant rests on.
     #[serde(default)]
     pub evidence: Option<String>,
+    /// The release source this variant installs from.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+impl Variant {
+    /// Whether this variant targets `os` and `arch` (`std::env::consts`).
+    pub fn targets(&self, os: &str, arch: &str) -> bool {
+        self.os.as_str() == os && self.arch.is_none_or(|declared| declared.as_str() == arch)
+    }
+}
+
+/// The variant that targets the host Pumas runs on, if any.
+pub fn host_variant(variants: &[Variant]) -> Option<&Variant> {
+    variants
+        .iter()
+        .find(|variant| variant.targets(std::env::consts::OS, std::env::consts::ARCH))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum VariantOs {
@@ -740,6 +917,18 @@ pub struct Presentation {
     pub engine_image_dark: Option<String>,
 }
 
+impl Presentation {
+    /// A plugin with no presentation: sorts last and is disabled.
+    fn absent() -> Self {
+        Self {
+            sidebar_priority: i32::MAX,
+            enabled_by_default: false,
+            engine_image: None,
+            engine_image_dark: None,
+        }
+    }
+}
+
 fn default_priority() -> i32 {
     100
 }
@@ -854,10 +1043,9 @@ impl LegacyPluginFields {
 
 impl InferenceBackendManifest {
     pub fn provider_id(&self) -> PluginId {
-        self.provider_id.clone().unwrap_or_else(|| {
-            PluginId::parse(self.id.replace('-', "_"))
-                .unwrap_or_else(|_| unreachable!("a validated app id derives a valid provider id"))
-        })
+        self.provider_id
+            .clone()
+            .unwrap_or_else(|| derived_provider_id(&self.id))
     }
 
     pub fn storage(&self) -> ResolvedStorageNames {
@@ -884,12 +1072,7 @@ impl InferenceBackendManifest {
                 engine_image: section.engine_image.clone(),
                 engine_image_dark: section.engine_image_dark.clone(),
             },
-            None => Presentation {
-                sidebar_priority: i32::MAX,
-                enabled_by_default: false,
-                engine_image: None,
-                engine_image_dark: None,
-            },
+            None => Presentation::absent(),
         }
     }
 
@@ -1007,42 +1190,20 @@ impl InferenceBackendManifest {
         let mut reasons = Vec::new();
         let mut fail = |reason: String| reasons.push(reason);
 
-        if !is_app_id(&self.id) {
-            fail(format!(
-                "id {:?} must be 1 to 64 characters of lowercase ASCII letters, digits and '-', \
-                 starting with a letter",
-                self.id
-            ));
-        } else if self.provider_id.is_none() && PluginId::parse(self.id.replace('-', "_")).is_err()
-        {
-            fail(format!(
-                "id {:?} does not derive a valid provider id",
-                self.id
-            ));
-        }
-        for (field, value) in [
-            ("displayName", &self.display_name),
-            ("description", &self.description),
-            ("license.spdx", &self.license.spdx),
-        ] {
-            if value.trim().is_empty() {
-                fail(format!("{field} must not be empty"));
-            }
-        }
-        if let Some(icon) = &self.icon {
-            if !is_app_id(icon) {
-                fail(format!(
-                    "icon {icon:?} must be a generic icon name such as \"cpu\""
-                ));
-            }
-        }
-        if !self.license.source.starts_with("https://") {
-            fail("license.source must be an https URL".to_string());
-        }
-
-        self.release_violations(&mut fail);
+        identity_violations(
+            Identity {
+                id: &self.id,
+                derives_provider_id: self.provider_id.is_none(),
+                display_name: &self.display_name,
+                description: &self.description,
+                icon: self.icon.as_deref(),
+                license: &self.license,
+            },
+            &mut fail,
+        );
+        release_violations(&self.release, &mut fail);
         self.storage_violations(&mut fail);
-        self.variant_violations(&mut fail);
+        variant_violations(&self.variants, &self.release, &mut fail);
         self.worker_violations(&mut fail);
         self.adapter_violations(&mut fail);
         self.placement_violations(&mut fail);
@@ -1077,91 +1238,6 @@ impl InferenceBackendManifest {
         reasons
     }
 
-    fn release_violations(&self, fail: &mut impl FnMut(String)) {
-        if self.release.sources.is_empty() {
-            fail("release.sources must name at least one source".to_string());
-        }
-        let mut ids = BTreeSet::new();
-        for source in &self.release.sources {
-            if !is_app_id(&source.id) {
-                fail(format!(
-                    "release source id {:?} is not a valid id",
-                    source.id
-                ));
-            }
-            if !ids.insert(source.id.as_str()) {
-                fail(format!(
-                    "release source id {:?} is declared twice",
-                    source.id
-                ));
-            }
-            match source.kind {
-                ReleaseSourceKind::GithubRelease => {
-                    let valid = source.repo.as_deref().is_some_and(|repo| {
-                        let mut parts = repo.split('/');
-                        let (Some(owner), Some(name), None) =
-                            (parts.next(), parts.next(), parts.next())
-                        else {
-                            return false;
-                        };
-                        [owner, name].iter().all(|part| {
-                            !part.is_empty()
-                                && *part != "."
-                                && *part != ".."
-                                && part
-                                    .chars()
-                                    .all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch))
-                        })
-                    });
-                    if !valid {
-                        fail(format!(
-                            "github_release source {:?} needs a repo of the form owner/name",
-                            source.id
-                        ));
-                    }
-                    if source.project.is_some() {
-                        fail(format!(
-                            "github_release source {:?} takes no project",
-                            source.id
-                        ));
-                    }
-                }
-                ReleaseSourceKind::PythonIndex => {
-                    if source
-                        .project
-                        .as_deref()
-                        .is_none_or(|project| project.trim().is_empty())
-                    {
-                        fail(format!(
-                            "python_index source {:?} needs a project",
-                            source.id
-                        ));
-                    }
-                    if source.repo.is_some() {
-                        fail(format!("python_index source {:?} takes no repo", source.id));
-                    }
-                    if source.installer != InstallerStrategy::PythonIndex {
-                        fail(format!(
-                            "python_index source {:?} must use the python_index installer",
-                            source.id
-                        ));
-                    }
-                }
-            }
-            if source.venv && source.installer != InstallerStrategy::PythonIndex {
-                fail(format!(
-                    "source {:?} sets venv, which only the python_index installer builds",
-                    source.id
-                ));
-            }
-        }
-        if let Some(consumer) = &self.release.acquisition_consumer {
-            if consumer.trim().is_empty() || consumer.chars().any(char::is_whitespace) {
-                fail("release.acquisitionConsumer must be a non-empty name".to_string());
-            }
-        }
-    }
-
     fn storage_violations(&self, fail: &mut impl FnMut(String)) {
         let storage = self.storage();
         for (field, value) in [
@@ -1191,48 +1267,6 @@ impl InferenceBackendManifest {
                 fail(format!(
                     "storage.appIdAliases entry {alias:?} is listed twice"
                 ));
-            }
-        }
-    }
-
-    fn variant_violations(&self, fail: &mut impl FnMut(String)) {
-        if self.variants.is_empty() {
-            fail("variants must declare at least one platform".to_string());
-        }
-        let mut ids = BTreeSet::new();
-        for variant in &self.variants {
-            if !is_app_id(&variant.id) {
-                fail(format!("variant id {:?} is not a valid id", variant.id));
-            }
-            if !ids.insert(variant.id.as_str()) {
-                fail(format!("variant id {:?} is declared twice", variant.id));
-            }
-            if variant.os == VariantOs::Macos && variant.arch == Some(VariantArch::X86_64) {
-                fail(format!(
-                    "variant {:?} targets an Intel Mac; on macOS, plugins run on Apple Silicon \
-                     only",
-                    variant.id
-                ));
-            }
-            let blank =
-                |value: &Option<String>| value.as_deref().is_none_or(|text| text.trim().is_empty());
-            match variant.qualification {
-                Qualification::Qualified => {
-                    if blank(&variant.evidence) {
-                        fail(format!(
-                            "qualified variant {:?} must name its evidence record",
-                            variant.id
-                        ));
-                    }
-                }
-                Qualification::Planned | Qualification::OutOfScope => {
-                    if blank(&variant.reason) {
-                        fail(format!(
-                            "planned or out_of_scope variant {:?} must give its reason",
-                            variant.id
-                        ));
-                    }
-                }
             }
         }
     }
@@ -1334,8 +1368,373 @@ impl InferenceBackendManifest {
     }
 }
 
+/// The identity fields every manifest kind shares.
+pub(super) struct Identity<'a> {
+    pub id: &'a str,
+    pub derives_provider_id: bool,
+    pub display_name: &'a str,
+    pub description: &'a str,
+    pub icon: Option<&'a str>,
+    pub license: &'a License,
+}
+
+pub(super) fn identity_violations(identity: Identity<'_>, fail: &mut impl FnMut(String)) {
+    let id = identity.id;
+    if !is_app_id(id) {
+        fail(format!(
+            "id {id:?} must be 1 to 64 characters of lowercase ASCII letters, digits and '-', \
+             starting with a letter"
+        ));
+    } else if identity.derives_provider_id && PluginId::parse(id.replace('-', "_")).is_err() {
+        fail(format!("id {id:?} does not derive a valid provider id"));
+    }
+    for (field, value) in [
+        ("displayName", identity.display_name),
+        ("description", identity.description),
+        ("license.spdx", identity.license.spdx.as_str()),
+    ] {
+        if value.trim().is_empty() {
+            fail(format!("{field} must not be empty"));
+        }
+    }
+    if let Some(icon) = identity.icon {
+        if !is_app_id(icon) {
+            fail(format!(
+                "icon {icon:?} must be a generic icon name such as \"cpu\""
+            ));
+        }
+    }
+    if !identity.license.source.starts_with("https://") {
+        fail("license.source must be an https URL".to_string());
+    }
+}
+
+/// The provider id an app id derives: `-` becomes `_`.
+pub(super) fn derived_provider_id(id: &str) -> PluginId {
+    PluginId::parse(id.replace('-', "_"))
+        .unwrap_or_else(|_| unreachable!("a validated app id derives a valid provider id"))
+}
+
+/// `owner/name` of a repository on github.com.
+fn is_github_repo(repo: &str) -> bool {
+    let mut parts = repo.split('/');
+    let (Some(owner), Some(name), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    [owner, name].iter().all(|part| {
+        !part.is_empty()
+            && *part != "."
+            && *part != ".."
+            && part
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch))
+    })
+}
+
+/// A branch or tag name: no whitespace, control characters, `..`, `~^:?*[\`
+/// or leading `-` (which git would read as an option).
+fn is_git_ref(value: &str) -> bool {
+    !value.is_empty()
+        && !value.starts_with('-')
+        && !value.starts_with('/')
+        && !value.ends_with('/')
+        && !value.ends_with(".lock")
+        && !value.contains("..")
+        && !value.contains("//")
+        && !value.contains("@{")
+        && !value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || "~^:?*[\\".contains(ch))
+}
+
+/// A Go package path inside the fetched repository: `./` then plain path
+/// components.
+fn is_relative_go_package(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("./") else {
+        return false;
+    };
+    rest.is_empty()
+        || rest.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch))
+        })
+}
+
+/// One https origin with an optional path: no credentials, query, fragment,
+/// whitespace, or `,`/`|` (Go's proxy fallback separators).
+fn is_single_https_url(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("https://") else {
+        return false;
+    };
+    let host = rest.split('/').next().unwrap_or_default();
+    !host.is_empty()
+        && !host.contains('@')
+        && !value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control() || ",|?#".contains(ch))
+}
+
+pub(super) fn release_violations(release: &Release, fail: &mut impl FnMut(String)) {
+    if release.sources.is_empty() {
+        fail("release.sources must name at least one source".to_string());
+    }
+    let mut ids = BTreeSet::new();
+    let mut built_with = BTreeSet::new();
+    for source in &release.sources {
+        let id = &source.id;
+        if !is_app_id(id) {
+            fail(format!("release source id {id:?} is not a valid id"));
+        }
+        if !ids.insert(id.as_str()) {
+            fail(format!("release source id {id:?} is declared twice"));
+        }
+        let git_only = |fail: &mut dyn FnMut(String), kind: &str| {
+            if source.git_ref.is_some() {
+                fail(format!("{kind} source {id:?} takes no ref"));
+            }
+            if source.build.is_some() {
+                fail(format!("{kind} source {id:?} takes no build"));
+            }
+        };
+        match source.kind {
+            ReleaseSourceKind::GithubRelease => {
+                if !source.repo.as_deref().is_some_and(is_github_repo) {
+                    fail(format!(
+                        "github_release source {id:?} needs a repo of the form owner/name"
+                    ));
+                }
+                if source.project.is_some() {
+                    fail(format!("github_release source {id:?} takes no project"));
+                }
+                git_only(fail, "github_release");
+            }
+            ReleaseSourceKind::PythonIndex => {
+                if source
+                    .project
+                    .as_deref()
+                    .is_none_or(|project| project.trim().is_empty())
+                {
+                    fail(format!("python_index source {id:?} needs a project"));
+                }
+                if source.repo.is_some() {
+                    fail(format!("python_index source {id:?} takes no repo"));
+                }
+                if source.installer != InstallerStrategy::PythonIndex {
+                    fail(format!(
+                        "python_index source {id:?} must use the python_index installer"
+                    ));
+                }
+                git_only(fail, "python_index");
+            }
+            ReleaseSourceKind::GitSource => {
+                if !source.repo.as_deref().is_some_and(is_github_repo) {
+                    fail(format!(
+                        "git_source {id:?} needs a repo of the form owner/name; git sources are \
+                         fetched from github.com only"
+                    ));
+                }
+                if source.project.is_some() {
+                    fail(format!("git_source {id:?} takes no project"));
+                }
+                match source.git_ref.as_deref() {
+                    None => fail(format!(
+                        "git_source {id:?} needs a ref (the branch or tag it is listed at)"
+                    )),
+                    Some(git_ref) if !is_git_ref(git_ref) => fail(format!(
+                        "git_source {id:?} ref {git_ref:?} is not a valid branch or tag name"
+                    )),
+                    Some(_) => {}
+                }
+                if source.installer != InstallerStrategy::SourceBuild {
+                    fail(format!(
+                        "git_source {id:?} must use the source_build installer"
+                    ));
+                }
+                match &source.build {
+                    None => fail(format!(
+                        "git_source {id:?} needs a build section naming its tool and package"
+                    )),
+                    Some(build) => {
+                        built_with.insert(build.tool);
+                        if !is_relative_go_package(&build.package) {
+                            fail(format!(
+                                "git_source {id:?} build.package {:?} must be a package path \
+                                 inside the repository, such as \"./cmd/tool\"",
+                                build.package
+                            ));
+                        }
+                        if !is_single_https_url(&build.module_proxy) {
+                            fail(format!(
+                                "git_source {id:?} build.moduleProxy {:?} must be one https URL \
+                                 with no fallback list",
+                                build.module_proxy
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        if source.installer == InstallerStrategy::SourceBuild
+            && source.kind != ReleaseSourceKind::GitSource
+        {
+            fail(format!(
+                "source {id:?} uses the source_build installer, which only builds a git_source"
+            ));
+        }
+        if source.venv && source.installer != InstallerStrategy::PythonIndex {
+            fail(format!(
+                "source {id:?} sets venv, which only the python_index installer builds"
+            ));
+        }
+    }
+    if let Some(consumer) = &release.acquisition_consumer {
+        if consumer.trim().is_empty() || consumer.chars().any(char::is_whitespace) {
+            fail("release.acquisitionConsumer must be a non-empty name".to_string());
+        }
+    }
+    let mut declared = BTreeSet::new();
+    for requirement in &release.build_tools {
+        let tool = requirement.tool.as_str();
+        if !declared.insert(requirement.tool) {
+            fail(format!("release.buildTools declares {tool} twice"));
+        }
+        if !built_with.contains(&requirement.tool) {
+            fail(format!(
+                "release.buildTools declares {tool}, which no git_source builds with"
+            ));
+        }
+    }
+    for tool in built_with.difference(&declared) {
+        fail(format!(
+            "a git_source builds with {}, which release.buildTools does not declare",
+            tool.as_str()
+        ));
+    }
+    for (os, entry) in &release.entry {
+        if !is_path_component(entry) {
+            fail(format!(
+                "release.entry.{} {entry:?} must be one plain file name",
+                os.as_str()
+            ));
+        }
+    }
+}
+
+pub(super) fn variant_violations(
+    variants: &[Variant],
+    release: &Release,
+    fail: &mut impl FnMut(String),
+) {
+    if variants.is_empty() {
+        fail("variants must declare at least one platform".to_string());
+    }
+    let mut ids = BTreeSet::new();
+    for variant in variants {
+        // Variant ids may hold `_` so they can spell an architecture
+        // (`linux-x86_64`).
+        let valid = is_app_id(&variant.id.replace('_', "-"));
+        if !valid {
+            fail(format!("variant id {:?} is not a valid id", variant.id));
+        }
+        if !ids.insert(variant.id.as_str()) {
+            fail(format!("variant id {:?} is declared twice", variant.id));
+        }
+        if variant.os == VariantOs::Macos && variant.arch == Some(VariantArch::X86_64) {
+            fail(format!(
+                "variant {:?} targets an Intel Mac; on macOS, plugins run on Apple Silicon only",
+                variant.id
+            ));
+        }
+        if let Some(source) = &variant.source {
+            if !release
+                .sources
+                .iter()
+                .any(|declared| &declared.id == source)
+            {
+                fail(format!(
+                    "variant {:?} names source {source:?}, which release.sources does not declare",
+                    variant.id
+                ));
+            }
+        }
+        let blank =
+            |value: &Option<String>| value.as_deref().is_none_or(|text| text.trim().is_empty());
+        match variant.qualification {
+            Qualification::Qualified => {
+                if blank(&variant.evidence) {
+                    fail(format!(
+                        "qualified variant {:?} must name its evidence record",
+                        variant.id
+                    ));
+                }
+            }
+            Qualification::Planned | Qualification::OutOfScope => {
+                if blank(&variant.reason) {
+                    fail(format!(
+                        "planned or out_of_scope variant {:?} must give its reason",
+                        variant.id
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// Sections of the other kind, each with the reason it is refused. They are
+/// named before decoding so the reason says which kind owns them.
+fn misplaced_sections(
+    kind: PluginKind,
+    object: &serde_json::Map<String, serde_json::Value>,
+) -> Vec<String> {
+    const BACKEND_ONLY: &[&str] = &[
+        "worker",
+        "access",
+        "adapter",
+        "models",
+        "placement",
+        "pipeline",
+    ];
+    match kind {
+        PluginKind::Connector => {
+            let mut reasons: Vec<String> = BACKEND_ONLY
+                .iter()
+                .filter(|section| object.contains_key(**section))
+                .map(|section| {
+                    format!(
+                        "a connector manifest takes no `{section}` section; it belongs to \
+                         inference backends"
+                    )
+                })
+                .collect();
+            if !object.contains_key("connector") {
+                reasons.push(
+                    "a connector manifest needs a `connector` section (its commands, secrets and \
+                     events)"
+                        .to_string(),
+                );
+            }
+            reasons
+        }
+        PluginKind::InferenceBackend => {
+            if object.contains_key("connector") {
+                vec![
+                    "an inference_backend manifest takes no `connector` section; set \
+                     \"kind\": \"connector\" for a connector"
+                        .to_string(),
+                ]
+            } else {
+                Vec::new()
+            }
+        }
+    }
+}
+
 /// `[a-z][a-z0-9-]*`, at most 64 characters.
-fn is_app_id(value: &str) -> bool {
+pub(super) fn is_app_id(value: &str) -> bool {
     let mut chars = value.chars();
     matches!(chars.next(), Some('a'..='z'))
         && value.len() <= 64
@@ -1378,7 +1777,7 @@ fn unknown_keys(
     }
 }
 
-fn is_path_component(value: &str) -> bool {
+pub(super) fn is_path_component(value: &str) -> bool {
     !value.is_empty()
         && value != "."
         && value != ".."

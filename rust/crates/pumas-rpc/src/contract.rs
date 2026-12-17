@@ -46,12 +46,21 @@ pub(crate) use model_import::*;
 mod desktop_runtime;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
 pub(crate) use desktop_runtime::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod connectors;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
 #[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
 pub(crate) mod generated_artifacts;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
 #[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
 pub(crate) mod model_operations;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+pub(crate) use connectors::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod connector_status;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+#[allow(unused_imports)]
+pub(crate) use connector_status::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod runtime_installs;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]

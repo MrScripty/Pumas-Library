@@ -1,0 +1,571 @@
+//! The connector supervisor's wire shapes (ADR 0017 sections 3, 5 and 6):
+//! each connector's status, the JSON-RPC parameters that change it, and the
+//! outcomes they answer with. Every refusal carries a reason.
+
+use serde::{Deserialize, Serialize};
+
+/// A connector's state, from Pumas's closed set.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum ConnectorState {
+    /// Not running; `missing` says what it waits for (empty only while a
+    /// start is being prepared).
+    Off {
+        missing: Vec<ConnectorBlocker>,
+    },
+    Starting,
+    /// Enrolment waits for the producer to type `confirm_code` on the
+    /// network's page before `expires_at`.
+    AwaitingConfirmation {
+        confirm_code: String,
+        expires_at: String,
+    },
+    Online,
+    /// Online, with shared calls refused for now.
+    Paused {
+        reason: ConnectorPauseReason,
+    },
+    /// The connector reconnects to its network, or Pumas restarts it after
+    /// an unexpected exit, in `retry_in_ms`.
+    Reconnecting {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        retry_in_ms: Option<u64>,
+    },
+    /// Draining or aborting; `waiting_on` lists what the stop waits for.
+    Stopping {
+        waiting_on: Vec<String>,
+    },
+    /// Stopped without error. `complete` is false when shared calls were
+    /// cut off (an abort, or a drain the connector timed out).
+    Stopped {
+        reason: String,
+        complete: bool,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConnectorPauseReason {
+    OwnerActive,
+}
+
+/// One condition a connector waits for before it starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorBlocker {
+    code: ConnectorBlockerCode,
+    reason: String,
+}
+
+impl ConnectorBlocker {
+    pub(crate) fn new(code: ConnectorBlockerCode, reason: impl Into<String>) -> Self {
+        Self {
+            code,
+            reason: reason.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConnectorBlockerCode {
+    HostUnsupported,
+    NotInstalled,
+    NoticeNotAccepted,
+    SharingOff,
+    NotEnrolled,
+    NoEndpointAllowed,
+    /// The last run ended in a way that is not restarted; a settings change
+    /// tries again.
+    Held,
+}
+
+/// The connector's install.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum ConnectorInstall {
+    NotInstalled,
+    Installing {
+        stage: String,
+    },
+    Installed {
+        /// Always `development` for a build from a repository ref.
+        source: String,
+        repo: String,
+        git_ref: String,
+        commit: String,
+        go_version: String,
+        sha256: String,
+        built_at: String,
+    },
+    Failed {
+        stage: String,
+        reason: String,
+    },
+}
+
+/// The box's enrolment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub(crate) enum ConnectorEnrolment {
+    NotEnrolled,
+    Enrolling {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        confirm_code: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        expires_at: Option<String>,
+    },
+    Enrolled {
+        server: String,
+        box_name: String,
+        enrolled_at: String,
+        /// `keychain`, or `session` when the store failed after enrolment:
+        /// sharing then ends when Pumas stops.
+        token: ConnectorTokenPlace,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        token_reason: Option<String>,
+    },
+    Failed {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConnectorTokenPlace {
+    Keychain,
+    Session,
+}
+
+/// The owner's sharing policy and what can be picked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorPolicy {
+    /// The notice version the owner must accept now.
+    notice_version: String,
+    /// The version accepted, and when; absent until accepted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notice_accepted: Option<ConnectorNoticeAcceptance>,
+    /// Whether the accepted notice is the current one.
+    notice_current: bool,
+    sharing: bool,
+    picked_models: Vec<ConnectorPickedModel>,
+    allowed_endpoints: Vec<String>,
+    /// Every endpoint with whether the owner can allow it, and why not.
+    endpoints: Vec<ConnectorEndpointEligibility>,
+    /// Models served now that can be picked.
+    served_models: Vec<ConnectorServedModel>,
+    /// Every library model with whether it can be picked, and why not.
+    models: Vec<ConnectorModelEligibility>,
+    allow_tools: bool,
+    vouched_only: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorNoticeAcceptance {
+    version: String,
+    accepted_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorPickedModel {
+    model_id: String,
+    /// The name the network sees.
+    alias: String,
+    /// Whether a profile serves it now.
+    served: bool,
+}
+
+/// Whether the owner can pick a library model, and why not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorModelEligibility {
+    model_id: String,
+    eligible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorEndpointEligibility {
+    endpoint: String,
+    eligible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorServedModel {
+    model_id: String,
+    /// Shareable endpoint names its capabilities give.
+    endpoints: Vec<String>,
+    /// Requests it serves at once, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slots: Option<u32>,
+}
+
+/// Calls by endpoint and outcome.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorCallCount {
+    endpoint: String,
+    outcome: String,
+    count: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorUsage {
+    /// Shared calls that reached Pumas.
+    calls: Vec<ConnectorCallCount>,
+    /// Calls the connector refused before Pumas saw them, by endpoint.
+    refused_by_connector: Vec<ConnectorCallCount>,
+    tokens_in: u64,
+    tokens_out: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorLastError {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+    /// Redacted.
+    message: String,
+    time: String,
+}
+
+/// The engine the connector reported detecting (its listener) and the
+/// capabilities it saw there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorEngine {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) engine: Option<String>,
+    pub(crate) capabilities: Vec<String>,
+}
+
+/// One connector's status: `get_connector_status` and each
+/// `/events/connector-updates` event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorStatus {
+    connector_id: String,
+    /// The state and its fields, tagged by `state`.
+    state: ConnectorState,
+    install: ConnectorInstall,
+    enrolment: ConnectorEnrolment,
+    policy: ConnectorPolicy,
+    /// The listener URL while running (loopback only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    listener: Option<String>,
+    /// Shared calls in flight at the listener.
+    in_flight: u64,
+    /// The engine and capabilities the connector reported detecting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engine: Option<ConnectorEngine>,
+    /// This session.
+    session: ConnectorUsage,
+    /// This enrolment, persisted as counts.
+    totals: ConnectorUsage,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_error: Option<ConnectorLastError>,
+    /// Lines from the connector that did not decode.
+    malformed_lines: u64,
+    /// What the stale-instance scan found at startup, if anything.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reconciled: Option<String>,
+    /// Why a running connector shares no model now (it starts with none and
+    /// picks models up as they load).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shared_models_reason: Option<String>,
+}
+
+/// The fields of a [`ConnectorStatus`], built by the supervisor.
+pub(crate) struct ConnectorStatusParts {
+    pub(crate) connector_id: String,
+    pub(crate) state: ConnectorState,
+    pub(crate) install: ConnectorInstall,
+    pub(crate) enrolment: ConnectorEnrolment,
+    pub(crate) policy: ConnectorPolicyParts,
+    pub(crate) listener: Option<String>,
+    pub(crate) in_flight: u64,
+    pub(crate) engine: Option<ConnectorEngine>,
+    pub(crate) session: ConnectorUsageParts,
+    pub(crate) totals: ConnectorUsageParts,
+    pub(crate) last_error: Option<(Option<String>, String, String)>,
+    pub(crate) malformed_lines: u64,
+    pub(crate) reconciled: Option<String>,
+    pub(crate) models_note: Option<String>,
+}
+
+pub(crate) struct ConnectorPolicyParts {
+    pub(crate) notice_version: String,
+    pub(crate) notice_accepted: Option<(String, String)>,
+    pub(crate) sharing: bool,
+    /// `(model_id, alias, served)`.
+    pub(crate) picked_models: Vec<(String, String, bool)>,
+    pub(crate) allowed_endpoints: Vec<String>,
+    /// `(endpoint, why not)`.
+    pub(crate) endpoints: Vec<(String, Option<String>)>,
+    /// `(model_id, endpoints, slots)`.
+    pub(crate) served_models: Vec<(String, Vec<String>, Option<u32>)>,
+    /// `(model_id, why not)`.
+    pub(crate) models: Vec<(String, Option<String>)>,
+    pub(crate) allow_tools: bool,
+    pub(crate) vouched_only: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct ConnectorUsageParts {
+    /// `(endpoint, outcome, count)`.
+    pub(crate) calls: Vec<(String, String, u64)>,
+    /// `(endpoint, count)`.
+    pub(crate) refused_by_connector: Vec<(String, u64)>,
+    pub(crate) tokens_in: u64,
+    pub(crate) tokens_out: u64,
+}
+
+impl From<ConnectorUsageParts> for ConnectorUsage {
+    fn from(parts: ConnectorUsageParts) -> Self {
+        Self {
+            calls: parts
+                .calls
+                .into_iter()
+                .map(|(endpoint, outcome, count)| ConnectorCallCount {
+                    endpoint,
+                    outcome,
+                    count,
+                })
+                .collect(),
+            refused_by_connector: parts
+                .refused_by_connector
+                .into_iter()
+                .map(|(endpoint, count)| ConnectorCallCount {
+                    endpoint,
+                    outcome: "refused".into(),
+                    count,
+                })
+                .collect(),
+            tokens_in: parts.tokens_in,
+            tokens_out: parts.tokens_out,
+        }
+    }
+}
+
+impl ConnectorStatus {
+    pub(crate) fn new(parts: ConnectorStatusParts) -> Self {
+        let policy = parts.policy;
+        Self {
+            connector_id: parts.connector_id,
+            state: parts.state,
+            install: parts.install,
+            enrolment: parts.enrolment,
+            policy: ConnectorPolicy {
+                notice_current: policy
+                    .notice_accepted
+                    .as_ref()
+                    .is_some_and(|(version, _)| *version == policy.notice_version),
+                notice_version: policy.notice_version,
+                notice_accepted: policy.notice_accepted.map(|(version, accepted_at)| {
+                    ConnectorNoticeAcceptance {
+                        version,
+                        accepted_at,
+                    }
+                }),
+                sharing: policy.sharing,
+                picked_models: policy
+                    .picked_models
+                    .into_iter()
+                    .map(|(model_id, alias, served)| ConnectorPickedModel {
+                        model_id,
+                        alias,
+                        served,
+                    })
+                    .collect(),
+                allowed_endpoints: policy.allowed_endpoints,
+                models: policy
+                    .models
+                    .into_iter()
+                    .map(|(model_id, reason)| ConnectorModelEligibility {
+                        model_id,
+                        eligible: reason.is_none(),
+                        reason,
+                    })
+                    .collect(),
+                endpoints: policy
+                    .endpoints
+                    .into_iter()
+                    .map(|(endpoint, reason)| ConnectorEndpointEligibility {
+                        endpoint,
+                        eligible: reason.is_none(),
+                        reason,
+                    })
+                    .collect(),
+                served_models: policy
+                    .served_models
+                    .into_iter()
+                    .map(|(model_id, endpoints, slots)| ConnectorServedModel {
+                        model_id,
+                        endpoints,
+                        slots,
+                    })
+                    .collect(),
+                allow_tools: policy.allow_tools,
+                vouched_only: policy.vouched_only,
+            },
+            listener: parts.listener,
+            in_flight: parts.in_flight,
+            engine: parts.engine,
+            session: parts.session.into(),
+            totals: parts.totals.into(),
+            last_error: parts
+                .last_error
+                .map(|(code, message, time)| ConnectorLastError {
+                    code,
+                    message,
+                    time,
+                }),
+            malformed_lines: parts.malformed_lines,
+            reconciled: parts.reconciled,
+            shared_models_reason: parts.models_note,
+        }
+    }
+}
+
+/// `get_connector_status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorStatusOutcome {
+    success: bool,
+    connectors: Vec<ConnectorStatus>,
+}
+
+impl ConnectorStatusOutcome {
+    pub(crate) fn new(connectors: Vec<ConnectorStatus>) -> Self {
+        Self {
+            success: true,
+            connectors,
+        }
+    }
+}
+
+/// The answer of every connector command. A refusal has `success` false and
+/// its `reason`; the status after the command is included either way.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorCommandOutcome {
+    success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<ConnectorStatus>,
+}
+
+impl ConnectorCommandOutcome {
+    pub(crate) fn done(status: Option<ConnectorStatus>) -> Self {
+        Self {
+            success: true,
+            reason: None,
+            status,
+        }
+    }
+
+    pub(crate) fn refused(reason: impl Into<String>, status: Option<ConnectorStatus>) -> Self {
+        Self {
+            success: false,
+            reason: Some(reason.into()),
+            status,
+        }
+    }
+}
+
+/// Names one connector.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConnectorIdParams {
+    pub(crate) connector_id: String,
+}
+
+/// `get_connector_status`: one connector, or all when absent.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConnectorStatusParams {
+    #[serde(default)]
+    pub(crate) connector_id: Option<String>,
+}
+
+/// `start_connector_enrollment`.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct StartConnectorEnrollmentParams {
+    pub(crate) connector_id: String,
+    pub(crate) invite_code: String,
+    /// Another gateway, where the network allows it; the default otherwise.
+    #[serde(default)]
+    pub(crate) server: Option<String>,
+}
+
+/// `accept_connector_notice`: the version shown to the owner.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AcceptConnectorNoticeParams {
+    pub(crate) connector_id: String,
+    pub(crate) version: String,
+}
+
+/// `set_connector_sharing`.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetConnectorSharingParams {
+    pub(crate) connector_id: String,
+    pub(crate) enabled: bool,
+    /// When turning off: stop at once instead of draining shared calls.
+    #[serde(default)]
+    pub(crate) abort: bool,
+}
+
+/// A model to share and, optionally, the name the network sees.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConnectorModelPick {
+    pub(crate) model_id: String,
+    #[serde(default)]
+    pub(crate) alias: Option<String>,
+}
+
+/// `set_connector_policy`: each field present replaces that part.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SetConnectorPolicyParams {
+    pub(crate) connector_id: String,
+    #[serde(default)]
+    pub(crate) picked_models: Option<Vec<ConnectorModelPick>>,
+    #[serde(default)]
+    pub(crate) allowed_endpoints: Option<Vec<String>>,
+    #[serde(default)]
+    pub(crate) allow_tools: Option<bool>,
+    #[serde(default)]
+    pub(crate) vouched_only: Option<bool>,
+}

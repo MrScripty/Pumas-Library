@@ -381,7 +381,8 @@ mod tests {
         let json = std::fs::read_to_string(manifest_path).unwrap();
         let config = crate::plugins::PluginManifest::decode("onnx-runtime.json", &json)
             .unwrap()
-            .plugin_config();
+            .plugin_config()
+            .unwrap();
 
         assert_eq!(config.id, "onnx-runtime");
         assert_eq!(config.display_name, "ONNX Runtime");

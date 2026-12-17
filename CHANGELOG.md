@@ -9,6 +9,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Connector supervisor (ADR 0017 sections 2, 3, 5 and 7). Pumas installs a
+  connector by building its development source with the host's Go (never
+  installed; the module proxy and `go.sum` only, scratch Go directories, a
+  development receipt with the commit and digest), enrols the box with an
+  invite after checking the keychain, keeps the box token only in the
+  keychain, and runs the connector under its supervision: every launch
+  configures it against a fresh connector listener and key, then runs it with
+  its secrets on pipes. Sharing starts once the notice is accepted, the box is
+  enrolled and an endpoint is allowed, even before a picked model is loaded;
+  when models load or unload the listener is updated and the connector is
+  sent SIGHUP instead of a restart. Events are decoded and mapped to a closed
+  state set, terminal exits are not restarted, stop and quit drain shared
+  calls, and usage totals persist as counts. The connector's standard error
+  is logged with its secrets redacted, and its last line explains a failed
+  exit. New JSON-RPC methods:
+  `get_connector_status`, `install_connector`, `start_connector_enrollment`,
+  `cancel_connector_enrollment`, `accept_connector_notice`,
+  `set_connector_sharing`, `set_connector_policy` and
+  `remove_connector_enrollment`; `get_connectors` adds the notice and each
+  connector's status; status changes stream on `/events/connector-updates`.
+  The Community Tokens manifest's `run` no longer names `--engine`, and its
+  evidence records the fork's integration head.
+- Connector plugins (ADR 0017, section 1). Plugin manifests gain the
+  `connector` kind: a supervised outbound process that exposes models Pumas
+  serves to an outside network. Its strictly decoded `connector` section
+  declares the network, the endpoints it relays, argv-template commands,
+  secrets delivered on pipes, controls with declared defaults, an event map
+  and stop signals. Release sources gain `git_source` (github.com only) with
+  the `source_build` installer and `release.buildTools` (Go, its floor read
+  from `go.mod`); this release decodes and validates them, and builds
+  nothing yet. The Community Tokens manifest ships with its linux-x86_64
+  evidence record. A connector never appears as an inference backend
+  (`get_plugins`, `get_plugin`, runtime providers and engine lists leave it
+  out). New read-only JSON-RPC `get_connectors` returns each connector's
+  descriptor: network and what it discloses, endpoints with whether each is
+  offered and why not (shared video is never offered), controls with their
+  defaults (`vouched_only` on), secret ids and persistence (never values),
+  sources and variants with this host's qualification.
 - Prepared files of a model can be seen and removed. A runtime that keeps
   prepared copies of a model outside the library says so in its manifest
   (the `prepared_files` adapter part, `ProviderBehavior::keeps_prepared_files`);

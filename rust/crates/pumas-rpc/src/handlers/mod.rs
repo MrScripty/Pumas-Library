@@ -1,5 +1,7 @@
 //! JSON-RPC request handlers, split by domain.
 
+#[cfg(feature = "inference-plugins")]
+pub(crate) mod connectors;
 mod conversion;
 #[cfg(feature = "inference-plugins")]
 mod gateway_stream;
@@ -2249,6 +2251,32 @@ async fn dispatch_method(
         "get_plugins" => boxed(|| plugins::get_plugins(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "get_plugin" => boxed(|| plugins::get_plugin(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "get_connectors" => boxed(|| plugins::get_connectors(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "get_connector_status" => boxed(|| connectors::get_connector_status(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "install_connector" => boxed(|| connectors::install_connector(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "start_connector_enrollment" => {
+            boxed(|| connectors::start_connector_enrollment(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "cancel_connector_enrollment" => {
+            boxed(|| connectors::cancel_connector_enrollment(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "accept_connector_notice" => {
+            boxed(|| connectors::accept_connector_notice(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "set_connector_sharing" => boxed(|| connectors::set_connector_sharing(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_connector_policy" => boxed(|| connectors::set_connector_policy(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "remove_connector_enrollment" => {
+            boxed(|| connectors::remove_connector_enrollment(state, params)).await
+        }
         #[cfg(feature = "inference-plugins")]
         "call_plugin_endpoint" => boxed(|| plugins::call_plugin_endpoint(state, params)).await,
         #[cfg(feature = "inference-plugins")]

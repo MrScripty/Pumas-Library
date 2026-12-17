@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Connector plugins (ADR 0017, section 1). Plugin manifests gain the
+  `connector` kind: a supervised outbound process that exposes models Pumas
+  serves to an outside network. Its strictly decoded `connector` section
+  declares the network, the endpoints it relays, argv-template commands,
+  secrets delivered on pipes, controls with declared defaults, an event map
+  and stop signals. Release sources gain `git_source` (github.com only) with
+  the `source_build` installer and `release.buildTools` (Go, its floor read
+  from `go.mod`); this release decodes and validates them, and builds
+  nothing yet. The Community Tokens manifest ships with its linux-x86_64
+  evidence record. A connector never appears as an inference backend
+  (`get_plugins`, `get_plugin`, runtime providers and engine lists leave it
+  out). New read-only JSON-RPC `get_connectors` returns each connector's
+  descriptor: network and what it discloses, endpoints with whether each is
+  offered and why not (shared video is never offered), controls with their
+  defaults (`vouched_only` on), secret ids and persistence (never values),
+  sources and variants with this host's qualification.
+
 - Plugin manifests (ADR 0014, phase 1). Each shipped runtime is now described
   by one reviewed manifest in `launcher-data/plugins/`, schema version 1,
   which `pumas-rpc` compiles in and checks at build and startup. Native

@@ -1150,6 +1150,7 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         CheckLauncherUpdatesParams,
         UpdateCheckResult,
         PluginsOutcome,
+        ConnectorsOutcome,
         OpenPathParams,
         OperationStatusOutcome,
         RuntimeAppParams,

@@ -28,6 +28,7 @@ import {
   decodeCleanBrokenLinksResponse,
   decodeClearModelRuntimeRouteParams,
   decodeCompanionBackfillReport,
+  decodeConnectorsOutcome,
   decodeConversionCancelledOutcome,
   decodeConversionEnvironmentOutcome,
   decodeConversionIdParams,
@@ -272,6 +273,7 @@ export const RPC_METHOD_CONTRACTS = {
   get_launcher_version: contract(decodeEmptyParams, decodeLauncherVersionOutcome),
   check_launcher_updates: contract(decodeCheckLauncherUpdatesParams, decodeUpdateCheckResult),
   get_plugins: contract(decodeEmptyParams, decodePluginsOutcome),
+  get_connectors: contract(decodeEmptyParams, decodeConnectorsOutcome),
   open_path: contract(nonBlank(decodeOpenPathParams, 'path'), decodeOperationStatusOutcome),
   open_active_install: contract(decodeRuntimeAppParams, decodeOperationStatusOutcome),
 

@@ -52,6 +52,7 @@ const BRIDGE_CALLS = {
   get_launcher_version: (api) => api.get_launcher_version(),
   check_launcher_updates: (api) => api.check_launcher_updates(false),
   get_plugins: (api) => api.get_plugins(),
+  get_connectors: (api) => api.get_connectors(),
   open_path: (api) => api.open_path('/tmp/models'),
   open_active_install: (api) => api.open_active_install('ollama'),
   get_runtime_providers: (api) => api.get_runtime_providers(),

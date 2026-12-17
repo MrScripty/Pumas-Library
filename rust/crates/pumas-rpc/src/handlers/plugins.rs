@@ -35,6 +35,13 @@ pub async fn get_plugins(state: &AppState, _params: &Value) -> pumas_library::Re
     ))?)
 }
 
+/// `get_connectors`: each connector plugin's descriptor (ADR 0017).
+pub async fn get_connectors(state: &AppState, _params: &Value) -> pumas_library::Result<Value> {
+    Ok(serde_json::to_value(
+        crate::contract::ConnectorsOutcome::from_registry(&state.plugin_registry),
+    )?)
+}
+
 pub async fn get_plugin(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let app_id = require_str_param(params, "app_id", "appId")?;
     match state.plugin_registry.plugin_config(&app_id) {
@@ -77,14 +84,18 @@ async fn plugin_target(
 
 pub async fn check_plugin_health(state: &AppState, params: &Value) -> pumas_library::Result<Value> {
     let app_id = require_str_param(params, "app_id", "appId")?;
-    let Some(plugin) = state.plugin_registry.get(&app_id) else {
+    // `get` resolves inference backends only, which all have a `PluginConfig`.
+    let Some((plugin, config)) = state
+        .plugin_registry
+        .get(&app_id)
+        .and_then(|plugin| Some((plugin, plugin.plugin_config()?)))
+    else {
         return Ok(json!({
             "success": false,
             "error": plugin_not_found(state, &app_id),
             "healthy": false
         }));
     };
-    let config = plugin.plugin_config();
     let Some(connection) = &config.connection else {
         return Ok(json!({
             "success": true,
@@ -150,14 +161,18 @@ pub async fn call_plugin_endpoint(
     let command: CallPluginEndpointParams = parse_params("call_plugin_endpoint", params)?;
     let app_id = validate_non_empty(command.app_id, "app_id")?;
     let endpoint_name = validate_non_empty(command.endpoint_name, "endpoint_name")?;
-    let Some(plugin) = state.plugin_registry.get(&app_id) else {
+    // `get` resolves inference backends only, which all have a `PluginConfig`.
+    let Some((plugin, config)) = state
+        .plugin_registry
+        .get(&app_id)
+        .and_then(|plugin| Some((plugin, plugin.plugin_config()?)))
+    else {
         return Ok(json!({
             "success": false,
             "error": plugin_not_found(state, &app_id)
         }));
     };
     // Endpoint names and request templates come from `legacy.api`.
-    let config = plugin.plugin_config();
     if !config.api.contains_key(&endpoint_name) {
         return Ok(json!({
             "success": false,

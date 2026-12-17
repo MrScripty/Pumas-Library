@@ -79,7 +79,7 @@ fn a_manifest_without_legacy_fields_projects_a_default_plugin_config() {
     }]);
     value["presentation"] =
         serde_json::json!({"sidebarPriority": 7, "engineImage": "example-engine-icon.svg"});
-    let config = decode(&value).unwrap().plugin_config();
+    let config = decode(&value).unwrap().plugin_config().unwrap();
     assert_eq!(config.id, "example-engine");
     assert_eq!(config.display_name, "Example Engine");
     assert_eq!(config.installation_type, InstallationType::PythonVenv);
@@ -181,13 +181,14 @@ fn unsupported_versions_and_kinds_name_the_supported_set() {
     assert!(reasons(&missing).contains("manifestVersion is required"));
 
     let mut kind = minimal();
-    kind["kind"] = serde_json::json!("connector");
+    kind["kind"] = serde_json::json!("mcp_server");
     let reason = reasons(&kind);
     assert!(
-        reason.contains("kind \"connector\" is not supported"),
+        reason.contains("kind \"mcp_server\" is not supported"),
         "{reason}"
     );
     assert!(reason.contains("inference_backend"), "{reason}");
+    assert!(reason.contains("connector"), "{reason}");
 
     let mut explicit = minimal();
     explicit["kind"] = serde_json::json!("inference_backend");

@@ -1239,6 +1239,7 @@ test('runtime, serving, model-operation, artifact, Ollama, plugin and version re
     ['launcher_update_check', contract.decodeUpdateCheckResult],
     ['plugins', contract.decodePluginsOutcome],
     ['plugins_every_field', contract.decodePluginsOutcome],
+    ['connectors', contract.decodeConnectorsOutcome],
     ['operation_status_success', contract.decodeOperationStatusOutcome],
     ['operation_status_failed', contract.decodeOperationStatusOutcome],
     ['operation_status_failed_because', contract.decodeOperationStatusOutcome],

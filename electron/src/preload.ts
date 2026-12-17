@@ -839,6 +839,7 @@ const electronAPI = {
   // Plugin System
   // ========================================
   get_plugins: () => apiCall('get_plugins'),
+  get_connectors: () => apiCall('get_connectors'),
 
   // ========================================
   // Window Controls (Electron-specific)

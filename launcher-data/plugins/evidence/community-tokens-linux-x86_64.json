@@ -1,0 +1,24 @@
+{
+  "id": "community-tokens-linux-x86_64",
+  "description": "The Community Tokens connector's linux-x86_64 variant (ADR 0017): ct-agent built from the fork's integration branch and tested by its own check script, with every flag the manifest's templates use checked against that head.",
+  "plugin": "community-tokens",
+  "variant": "linux-x86_64",
+  "source": {
+    "kind": "git_source",
+    "repo": "MrScripty/communitytokens.org",
+    "ref": "pumas/integration",
+    "commit": "5fac9d5"
+  },
+  "build": {"tool": "go", "version": "go1.27.5", "goModGo": "1.27.0", "os": "linux", "arch": "amd64"},
+  "tested": {
+    "dates": ["2026-12-16", "2026-12-17"],
+    "procedure": "./check.sh",
+    "result": "7/7 checks passed"
+  },
+  "flagsChecked": {
+    "against": "cmd/ct-agent/main.go at 5fac9d5",
+    "enroll": ["--server", "--engine", "--model", "--allow-endpoints", "--allow-tools", "--vouched-only", "--engine-key-fd", "--no-save-token", "--json", "--config"],
+    "configure": ["--engine", "--model", "--allow-endpoints", "--allow-tools", "--vouched-only", "--engine-key-fd", "--json", "--config"],
+    "run": ["--engine", "--allow-endpoints", "--allow-tools", "--vouched-only", "--engine-key-fd", "--token-fd", "--slots", "--events", "--config"]
+  }
+}

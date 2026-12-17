@@ -11,8 +11,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use super::connector::ConnectorManifest;
 use super::ids::PluginId;
-use super::manifest::PluginManifest;
+use super::manifest::{PluginKind, PluginManifest};
 use super::schema::PluginConfig;
 
 /// One manifest as a build embeds it.
@@ -112,9 +113,27 @@ impl PluginRegistry {
         registry
     }
 
-    /// Accepted plugins in registry order.
+    /// Accepted plugins of every kind, in registry order.
     pub fn plugins(&self) -> impl Iterator<Item = &PluginManifest> {
         self.plugins.iter().map(Arc::as_ref)
+    }
+
+    /// Accepted inference backends, in registry order. Every engine-facing
+    /// lookup below reads only these, so a connector never appears as an
+    /// engine.
+    pub fn inference_backends(&self) -> impl Iterator<Item = &PluginManifest> {
+        self.plugins()
+            .filter(|plugin| plugin.kind() == PluginKind::InferenceBackend)
+    }
+
+    /// Accepted connectors (ADR 0017), in registry order.
+    pub fn connectors(&self) -> impl Iterator<Item = &ConnectorManifest> {
+        self.plugins().filter_map(PluginManifest::as_connector)
+    }
+
+    /// The connector whose app id is `id`.
+    pub fn connector(&self, id: &str) -> Option<&ConnectorManifest> {
+        self.connectors().find(|connector| connector.id == id)
     }
 
     /// Manifests the registry refused, with their reasons.
@@ -132,31 +151,31 @@ impl PluginRegistry {
             .map(|plugin| plugin.reason.as_str())
     }
 
-    /// The plugin whose app id is `id`.
+    /// The inference backend whose app id is `id`.
     pub fn get(&self, id: &str) -> Option<&PluginManifest> {
-        self.plugins().find(|plugin| plugin.id() == id)
+        self.inference_backends().find(|plugin| plugin.id() == id)
     }
 
-    /// The plugin whose app id or one of its aliases is `name`.
+    /// The inference backend whose app id or one of its aliases is `name`.
     pub fn resolve_app_id(&self, name: &str) -> Option<&PluginManifest> {
         self.get(name).or_else(|| {
-            self.plugins()
+            self.inference_backends()
                 .find(|plugin| plugin.app_id_aliases().iter().any(|alias| alias == name))
         })
     }
 
-    /// The plugin whose persisted provider id is `provider`.
+    /// The inference backend whose persisted provider id is `provider`.
     pub fn by_provider(&self, provider: &PluginId) -> Option<&PluginManifest> {
-        self.plugins()
+        self.inference_backends()
             .find(|plugin| &plugin.provider_id() == provider)
     }
 
-    /// `get_plugins`: the enabled plugins' `PluginConfig`s, ordered by
+    /// `get_plugins`: the enabled inference backends' `PluginConfig`s, ordered by
     /// `sidebarPriority`, ties in registry order.
     pub fn enabled_plugin_configs(&self) -> Vec<PluginConfig> {
         let mut enabled: Vec<PluginConfig> = self
-            .plugins()
-            .map(PluginManifest::plugin_config)
+            .inference_backends()
+            .filter_map(PluginManifest::plugin_config)
             .filter(|config| config.enabled_by_default)
             .collect();
         // A stable sort keeps registry order between equal priorities.
@@ -166,7 +185,7 @@ impl PluginRegistry {
 
     /// `get_plugin`: one plugin's `PluginConfig`, enabled or not.
     pub fn plugin_config(&self, id: &str) -> Option<PluginConfig> {
-        self.get(id).map(PluginManifest::plugin_config)
+        self.get(id).and_then(PluginManifest::plugin_config)
     }
 }
 

@@ -1,0 +1,449 @@
+//! `get_connectors`: each connector plugin's descriptor (ADR 0017).
+//!
+//! A read-only projection of the connector manifests the registry accepted.
+//! It carries no secret values and no install, enrolment or sharing state;
+//! later slices add those as new fields (additive).
+
+use pumas_library::plugins::connector::{ConnectorEndpoint, ConnectorManifest, SecretPersistence};
+use pumas_library::plugins::manifest::{
+    host_variant, Qualification, ReleaseSourceKind, Variant, VariantArch, VariantOs,
+};
+use pumas_library::plugins::PluginRegistry;
+use serde::Serialize;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorsOutcome {
+    success: bool,
+    /// Accepted connectors in registry order.
+    connectors: Vec<ConnectorDescriptor>,
+}
+
+impl ConnectorsOutcome {
+    pub(crate) fn from_registry(registry: &PluginRegistry) -> Self {
+        Self {
+            success: true,
+            connectors: registry
+                .connectors()
+                .map(ConnectorDescriptor::from_manifest)
+                .collect(),
+        }
+    }
+}
+
+/// One connector plugin, as the desktop may present it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorDescriptor {
+    id: String,
+    display_name: String,
+    description: String,
+    license: ConnectorLicense,
+    network: ConnectorNetwork,
+    /// Every endpoint the connector relays, each offered or not with why.
+    endpoints: Vec<ConnectorEndpointOffer>,
+    controls: ConnectorControls,
+    /// The secrets the connector needs, by id. Never their values.
+    secrets: Vec<ConnectorSecretDescriptor>,
+    sources: Vec<ConnectorSource>,
+    variants: Vec<ConnectorVariant>,
+    /// Whether this host can run the connector, and why not.
+    host: ConnectorHostQualification,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorLicense {
+    /// SPDX expression, such as `AGPL-3.0-only`.
+    spdx: String,
+    /// Where the license and source are published.
+    source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorNetwork {
+    id: String,
+    display_name: String,
+    homepage: String,
+    default_server: String,
+    /// Whether the user may name another gateway.
+    server_override: bool,
+    /// What the network's operator receives from this machine.
+    discloses: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConnectorEndpointName {
+    Chat,
+    Images,
+    Speech,
+    Transcriptions,
+    Videos,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorEndpointOffer {
+    endpoint: ConnectorEndpointName,
+    /// The OpenAI-style path, such as `/v1/chat/completions`.
+    path: String,
+    /// Whether Pumas offers this endpoint for sharing.
+    offered: bool,
+    /// Why it is not offered. Present exactly when `offered` is false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+/// The connector's typed controls with their defaults. An absent control is
+/// one the connector does not declare.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorControls {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    concurrency: Option<ConnectorConcurrencyControl>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    allow_tools: Option<ConnectorSwitchControl>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vouched_only: Option<ConnectorSwitchControl>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorConcurrencyControl {
+    /// The most concurrent calls the connector accepts.
+    max: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorSwitchControl {
+    /// Whether the switch starts on.
+    default: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConnectorSecretPersistence {
+    /// Kept in the OS keychain secret store.
+    Keychain,
+    /// Generated for each launch and never stored.
+    PerLaunch,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorSecretDescriptor {
+    id: String,
+    persistence: ConnectorSecretPersistence,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConnectorSourceKind {
+    /// Built from a declared repository ref on the user's machine.
+    Development,
+    /// A published, digest-verified release.
+    Release,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorSource {
+    id: String,
+    kind: ConnectorSourceKind,
+    /// `owner/name` on github.com.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    repo: Option<String>,
+    /// The branch or tag a development source is built from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConnectorQualification {
+    Qualified,
+    Planned,
+    OutOfScope,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConnectorOs {
+    Linux,
+    Windows,
+    Macos,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ConnectorArch {
+    X86_64,
+    Aarch64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorVariant {
+    id: String,
+    os: ConnectorOs,
+    /// Absent: every architecture Pumas supports on `os`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    arch: Option<ConnectorArch>,
+    qualification: ConnectorQualification,
+    /// Why a planned or out-of-scope variant is not offered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+    /// The id of the evidence record a qualified variant rests on.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evidence: Option<String>,
+    /// The release source the variant installs from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorHostQualification {
+    /// The variant that targets this host, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    variant: Option<String>,
+    qualified: bool,
+    /// Why this host is not qualified. Present exactly when `qualified` is
+    /// false.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
+}
+
+impl ConnectorDescriptor {
+    fn from_manifest(manifest: &ConnectorManifest) -> Self {
+        let connector = &manifest.connector;
+        let controls = &connector.controls;
+        let switch = |control: &Option<_>| {
+            control.as_ref().map(
+                |control: &pumas_library::plugins::connector::BooleanControl| {
+                    ConnectorSwitchControl {
+                        default: control.default,
+                    }
+                },
+            )
+        };
+        Self {
+            id: manifest.id.clone(),
+            display_name: manifest.display_name.clone(),
+            description: manifest.description.clone(),
+            license: ConnectorLicense {
+                spdx: manifest.license.spdx.clone(),
+                source: manifest.license.source.clone(),
+            },
+            network: ConnectorNetwork {
+                id: connector.network.id.clone(),
+                display_name: connector.network.display_name.clone(),
+                homepage: connector.network.homepage.clone(),
+                default_server: connector.network.default_server.clone(),
+                server_override: connector.network.server_override,
+                discloses: connector.network.discloses.clone(),
+            },
+            endpoints: connector
+                .endpoints
+                .iter()
+                .map(|endpoint| {
+                    let offer = endpoint.offer();
+                    ConnectorEndpointOffer {
+                        endpoint: endpoint_name(*endpoint),
+                        path: endpoint.path().to_string(),
+                        offered: offer.is_ok(),
+                        reason: offer.err(),
+                    }
+                })
+                .collect(),
+            controls: ConnectorControls {
+                concurrency: controls
+                    .concurrency
+                    .as_ref()
+                    .map(|control| ConnectorConcurrencyControl { max: control.max }),
+                allow_tools: switch(&controls.allow_tools),
+                vouched_only: switch(&controls.vouched_only),
+            },
+            secrets: connector
+                .secrets
+                .iter()
+                .map(|secret| ConnectorSecretDescriptor {
+                    id: secret.id.clone(),
+                    persistence: match secret.persistence {
+                        SecretPersistence::PerLaunch => ConnectorSecretPersistence::PerLaunch,
+                        // A persistence this build does not know is kept
+                        // as the stricter one.
+                        _ => ConnectorSecretPersistence::Keychain,
+                    },
+                })
+                .collect(),
+            sources: manifest
+                .release
+                .sources
+                .iter()
+                .map(|source| ConnectorSource {
+                    id: source.id.clone(),
+                    kind: if source.kind == ReleaseSourceKind::GitSource {
+                        ConnectorSourceKind::Development
+                    } else {
+                        ConnectorSourceKind::Release
+                    },
+                    repo: source.repo.clone(),
+                    git_ref: source.git_ref.clone(),
+                })
+                .collect(),
+            variants: manifest.variants.iter().map(variant).collect(),
+            host: host_qualification(&manifest.variants),
+        }
+    }
+}
+
+fn endpoint_name(endpoint: ConnectorEndpoint) -> ConnectorEndpointName {
+    match endpoint {
+        ConnectorEndpoint::Chat => ConnectorEndpointName::Chat,
+        ConnectorEndpoint::Images => ConnectorEndpointName::Images,
+        ConnectorEndpoint::Speech => ConnectorEndpointName::Speech,
+        ConnectorEndpoint::Transcriptions => ConnectorEndpointName::Transcriptions,
+        _ => ConnectorEndpointName::Videos,
+    }
+}
+
+fn variant(variant: &Variant) -> ConnectorVariant {
+    ConnectorVariant {
+        id: variant.id.clone(),
+        os: match variant.os {
+            VariantOs::Linux => ConnectorOs::Linux,
+            VariantOs::Windows => ConnectorOs::Windows,
+            _ => ConnectorOs::Macos,
+        },
+        arch: variant.arch.map(|arch| match arch {
+            VariantArch::X86_64 => ConnectorArch::X86_64,
+            _ => ConnectorArch::Aarch64,
+        }),
+        qualification: qualification(variant.qualification),
+        reason: variant.reason.clone(),
+        evidence: variant.evidence.clone(),
+        source: variant.source.clone(),
+    }
+}
+
+fn qualification(qualification: Qualification) -> ConnectorQualification {
+    match qualification {
+        Qualification::Qualified => ConnectorQualification::Qualified,
+        Qualification::Planned => ConnectorQualification::Planned,
+        _ => ConnectorQualification::OutOfScope,
+    }
+}
+
+fn host_qualification(variants: &[Variant]) -> ConnectorHostQualification {
+    match host_variant(variants) {
+        None => ConnectorHostQualification {
+            variant: None,
+            qualified: false,
+            reason: Some(format!(
+                "no variant targets this host ({} {})",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            )),
+        },
+        Some(variant) if variant.qualification == Qualification::Qualified => {
+            ConnectorHostQualification {
+                variant: Some(variant.id.clone()),
+                qualified: true,
+                reason: None,
+            }
+        }
+        Some(variant) => ConnectorHostQualification {
+            variant: Some(variant.id.clone()),
+            qualified: false,
+            reason: Some(
+                variant
+                    .reason
+                    .clone()
+                    .unwrap_or_else(|| format!("variant {} is not qualified", variant.id)),
+            ),
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shipped_connector_projects_its_descriptor_without_secret_values() {
+        let outcome = ConnectorsOutcome::from_registry(&crate::plugins::registry());
+        let value = serde_json::to_value(&outcome).unwrap();
+        assert_eq!(value["success"], true);
+        let connectors = value["connectors"].as_array().unwrap();
+        assert_eq!(connectors.len(), 1);
+        let ct = &connectors[0];
+        assert_eq!(ct["id"], "community-tokens");
+        assert_eq!(ct["license"]["spdx"], "AGPL-3.0-only");
+        assert_eq!(
+            ct["network"]["default_server"],
+            "https://communitytokens.org"
+        );
+        assert_eq!(ct["network"]["server_override"], true);
+
+        let endpoints = ct["endpoints"].as_array().unwrap();
+        let find = |name: &str| {
+            endpoints
+                .iter()
+                .find(|endpoint| endpoint["endpoint"] == name)
+                .unwrap()
+        };
+        assert_eq!(find("chat")["offered"], true);
+        assert!(find("chat").get("reason").is_none());
+        assert_eq!(find("videos")["offered"], false);
+        assert!(find("videos")["reason"]
+            .as_str()
+            .unwrap()
+            .contains("shared video is not offered"));
+        for endpoint in endpoints {
+            assert_eq!(
+                endpoint["offered"] == false,
+                endpoint.get("reason").is_some(),
+                "{endpoint}"
+            );
+        }
+
+        assert_eq!(
+            ct["controls"],
+            serde_json::json!({"concurrency": {"max": 2},
+                               "allow_tools": {"default": false},
+                               "vouched_only": {"default": true}})
+        );
+        assert_eq!(
+            ct["secrets"],
+            serde_json::json!([{"id": "box_token", "persistence": "keychain"},
+                               {"id": "engine_key", "persistence": "per_launch"}])
+        );
+        assert_eq!(
+            ct["sources"],
+            serde_json::json!([{"id": "fork-dev", "kind": "development",
+                                "repo": "MrScripty/communitytokens.org",
+                                "git_ref": "pumas/integration"}])
+        );
+        assert_eq!(ct["variants"].as_array().unwrap().len(), 4);
+        let host = &ct["host"];
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(
+                host,
+                &serde_json::json!({"variant": "linux-x86_64", "qualified": true})
+            );
+        } else {
+            assert_eq!(host["qualified"], false);
+            assert!(host["reason"].is_string());
+        }
+    }
+}

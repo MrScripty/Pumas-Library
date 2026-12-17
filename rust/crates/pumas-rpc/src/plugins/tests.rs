@@ -78,8 +78,14 @@ fn the_registry_holds_the_embedded_plugins_in_builtin_order() {
     if BASALT_EMBEDDED {
         expected.push("basalt");
     }
-    let ids: Vec<_> = registry.plugins().map(PluginManifest::id).collect();
+    let ids: Vec<_> = registry
+        .inference_backends()
+        .map(PluginManifest::id)
+        .collect();
     assert_eq!(ids, expected);
+    expected.push("community-tokens");
+    let ids: Vec<_> = registry.plugins().map(PluginManifest::id).collect();
+    assert_eq!(ids, expected, "connectors follow the inference backends");
     assert_eq!(
         registry.get("basalt").is_some(),
         BASALT_EMBEDDED,
@@ -298,7 +304,7 @@ fn get_plugins_lists_the_enabled_plugins_with_ties_in_registry_order() {
 
 #[test]
 fn storage_names_are_the_ones_pumas_already_persists() {
-    for plugin in registry().plugins() {
+    for plugin in registry().inference_backends() {
         let backend = plugin.as_inference_backend().unwrap();
         let storage = backend.storage();
         let app = AppId::from_str(plugin.id()).unwrap();
@@ -346,8 +352,7 @@ fn every_cited_evidence_record_is_committed_and_the_legacy_one_matches_the_varia
     let mut cited = BTreeSet::new();
     let mut legacy_qualified = BTreeSet::new();
     for manifest in manifests_on_disk() {
-        let backend = manifest.as_inference_backend().unwrap();
-        for variant in &backend.variants {
+        for variant in manifest.variants() {
             let Some(evidence) = &variant.evidence else {
                 continue;
             };
@@ -387,7 +392,9 @@ fn every_cited_evidence_record_is_committed_and_the_legacy_one_matches_the_varia
 fn native_archive_sources_are_the_runtimes_pumas_installs_from_archives() {
     use pumas_library::plugins::manifest::InstallerStrategy;
     for manifest in manifests_on_disk() {
-        let backend = manifest.as_inference_backend().unwrap();
+        let Some(backend) = manifest.as_inference_backend() else {
+            continue;
+        };
         let app = AppId::from_str(manifest.id()).unwrap();
         let declared = backend
             .release
@@ -401,4 +408,49 @@ fn native_archive_sources_are_the_runtimes_pumas_installs_from_archives() {
         let installs_from_archive = app.uses_native_archive_installer() || app == AppId::Ollama;
         assert_eq!(declared, installs_from_archive, "{}", manifest.id());
     }
+}
+
+#[test]
+fn the_community_tokens_connector_is_never_an_inference_backend() {
+    let registry = registry();
+    let connector = registry.connector("community-tokens").expect("embedded");
+    assert_eq!(connector.connector.network.id, "community-tokens");
+    // Engine lookups, `get_plugin`, `get_plugins` and the provider projection
+    // (runtime lists and engine choices) all leave it out.
+    assert!(registry.get("community-tokens").is_none());
+    assert!(registry.plugin_config("community-tokens").is_none());
+    assert!(registry
+        .enabled_plugin_configs()
+        .iter()
+        .all(|config| config.id != "community-tokens"));
+    let projection = ProviderProjection::from_registry(&registry);
+    assert!(projection.unavailable.is_empty());
+    assert!(projection
+        .providers
+        .providers()
+        .iter()
+        .all(|behavior| behavior.managed_runtime_app_id != "community-tokens"));
+    let descriptors = crate::contract::RuntimeProvidersOutcome::from_registry(
+        &projection.providers,
+        &registry,
+        |_| true,
+        None,
+    );
+    assert!(!serde_json::to_string(&descriptors)
+        .unwrap()
+        .contains("community-tokens"));
+}
+
+#[test]
+fn the_community_tokens_evidence_records_the_tested_fork_head() {
+    let path = plugins_dir().join("evidence/community-tokens-linux-x86_64.json");
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let manifest = registry();
+    let connector = manifest.connector("community-tokens").unwrap();
+    let source = &connector.release.sources[0];
+    assert_eq!(record["plugin"], "community-tokens");
+    assert_eq!(record["source"]["repo"], serde_json::json!(source.repo));
+    assert_eq!(record["source"]["ref"], serde_json::json!(source.git_ref));
+    assert_eq!(record["source"]["commit"], "5fac9d5");
 }

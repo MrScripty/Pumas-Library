@@ -6,6 +6,7 @@ import type {
   StaleInstanceReleaseResult,
 } from '@pumas/desktop-contract';
 import type {
+  GetConnectorsResponse,
   GetPluginsResponse,
 } from './api-plugins';
 import type {
@@ -67,6 +68,8 @@ export interface DesktopBridgeUtilityAPI {
   // ========================================
   /** Get all registered plugins */
   get_plugins(): Promise<GetPluginsResponse>;
+  /** Get the connector plugins' descriptors (ADR 0017) */
+  get_connectors(): Promise<GetConnectorsResponse>;
 
 
 

@@ -2238,6 +2238,8 @@ async fn dispatch_method(
         #[cfg(feature = "inference-plugins")]
         "get_plugin" => boxed(|| plugins::get_plugin(state, params)).await,
         #[cfg(feature = "inference-plugins")]
+        "get_connectors" => boxed(|| plugins::get_connectors(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
         "call_plugin_endpoint" => boxed(|| plugins::call_plugin_endpoint(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "check_plugin_health" => boxed(|| plugins::check_plugin_health(state, params)).await,

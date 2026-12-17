@@ -1188,19 +1188,12 @@ async fn describe(
                 .is_some_and(|provider| provider.supports_serving_task(task))
         };
         let reason = if capability == Capability::VideoGeneration {
-            // The runtime must declare video generation, and the model must
-            // be a video model or declare video output (ADR 0010).
-            if !declares_task(pumas_library::ServingTask::VideoGeneration) {
-                Some(AvailabilityReason::UnsupportedAdapter)
-            } else if model_type != Some("video")
-                && !observation.declared.output.contains(&Modality::Video)
-            {
-                Some(AvailabilityReason::ModelTaskMismatch)
-            } else if !runtime_ready || video_facts.is_none() {
-                Some(AvailabilityReason::RuntimeUnavailable)
-            } else {
-                None
-            }
+            video_reason(
+                declares_task(pumas_library::ServingTask::VideoGeneration),
+                model_type == Some("video"),
+                runtime_ready,
+                video_facts.is_some(),
+            )
         } else if capability == Capability::MeshGeneration {
             // Runtimes declaring image-to-3D (trellis.cpp, ADR 0010).
             if !declares_task(pumas_library::ServingTask::MeshGeneration) {
@@ -1316,6 +1309,26 @@ async fn describe(
     .collect();
     (observation.declared, capabilities)
 }
+/// Availability of `video_generation`: the serving runtime's manifest must
+/// declare the task, the model must be a video model, and the running
+/// runtime must report the loaded pipeline's facts (ADR 0010).
+fn video_reason(
+    runtime_declares_video: bool,
+    video_model: bool,
+    runtime_ready: bool,
+    pipeline_facts: bool,
+) -> Option<AvailabilityReason> {
+    if !runtime_declares_video {
+        Some(AvailabilityReason::UnsupportedAdapter)
+    } else if !video_model {
+        Some(AvailabilityReason::ModelTaskMismatch)
+    } else if !runtime_ready || !pipeline_facts {
+        Some(AvailabilityReason::RuntimeUnavailable)
+    } else {
+        None
+    }
+}
+
 /// What decides whether a served model can transcribe or speak now.
 struct SpeechFacts<'a> {
     /// `speech_generation` (else `audio_transcription`).

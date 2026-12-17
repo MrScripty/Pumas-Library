@@ -40,7 +40,7 @@ impl<'de> serde::Deserialize<'de> for OrderedMembers<'de> {
 
 /// `json` with its top-level string `model` replaced by `model`, or `None`
 /// when it is not a JSON object with a string `model` (it is then sent as is).
-pub(super) fn echo_in_json(json: &[u8], model: &str) -> Option<Vec<u8>> {
+pub(crate) fn echo_in_json(json: &[u8], model: &str) -> Option<Vec<u8>> {
     let OrderedMembers(members) = serde_json::from_slice(json).ok()?;
     let mut found = false;
     let mut out = Vec::with_capacity(json.len() + model.len());
@@ -68,13 +68,13 @@ pub(super) fn echo_in_json(json: &[u8], model: &str) -> Option<Vec<u8>> {
 /// Rewrites the `data:` events of a server-sent event stream as they arrive.
 /// A line split across chunks is held until its end arrives; every complete
 /// line is passed on at once, so streaming is not delayed.
-pub(super) struct SseModelEcho {
+pub(crate) struct SseModelEcho {
     model: String,
     partial: Vec<u8>,
 }
 
 impl SseModelEcho {
-    pub(super) fn new(model: String) -> Self {
+    pub(crate) fn new(model: String) -> Self {
         Self {
             model,
             partial: Vec::new(),
@@ -82,7 +82,7 @@ impl SseModelEcho {
     }
 
     /// The complete lines of `chunk` (with any held start), rewritten.
-    pub(super) fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
+    pub(crate) fn push(&mut self, chunk: &[u8]) -> Vec<u8> {
         let Some(last_newline) = chunk.iter().rposition(|byte| *byte == b'\n') else {
             self.partial.extend_from_slice(chunk);
             return Vec::new();
@@ -98,7 +98,7 @@ impl SseModelEcho {
     }
 
     /// Whatever is held when the stream ends (a last line with no newline).
-    pub(super) fn finish(&mut self) -> Vec<u8> {
+    pub(crate) fn finish(&mut self) -> Vec<u8> {
         let partial = std::mem::take(&mut self.partial);
         let mut out = Vec::with_capacity(partial.len());
         if !partial.is_empty() {

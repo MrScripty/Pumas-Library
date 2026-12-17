@@ -15,6 +15,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   runtime declares it first). Runtimes already installed with no preset get
   one at startup. Pumas creates it once per runtime: it never replaces or
   duplicates a user's preset and never brings back one the user deleted.
+- `/v1/models` work labels are runtime-neutral. `capabilities` now carries
+  the work label (`image_generation`, `video_generation`,
+  `audio_transcription`, `speech_generation`, `text_embedding`, `rerank`)
+  of every available capability on any runtime, not only Torch slots, and
+  `operations` lists a Torch label too when it has no endpoint name.
+  Availability of video and speech work follows the serving runtime's
+  manifest: `serving_tasks` gains `video_generation`, `speech_generation`
+  and `speech_recognition` (Torch declares all three, llama.cpp the speech
+  pair), so a plugin such as sd.cpp declares video by its manifest rather
+  than by a gateway special case. Existing labels and fields are unchanged.
+
+- Connector listener and connector credential (ADR 0017 sections 2 to 4),
+  the groundwork the connector supervisor uses. A connector's network
+  credential is a new secret kind, `pumas-library.connector-token`, with the
+  account `<plugin id>:<gateway origin>:<box>`, kept only in the OS keychain.
+  `pumas-rpc` gains a per-connector listener on a random loopback port with a
+  per-launch key: it serves only the shared models a profile serves now and
+  the allowed endpoints (never `videos`), refuses tool-calling fields unless
+  allowed and server-side integrations always, names models by their shared
+  alias, returns results inline only, and pauses with 503 `box_busy` while
+  any owner generation is in flight on `/v1`. `/v1` is unchanged. See
+  [the pumas-rpc README](rust/crates/pumas-rpc/README.md#connector-listener).
 - Plugin manifests (ADR 0014, phase 1). Each shipped runtime is now described
   by one reviewed manifest in `launcher-data/plugins/`, schema version 1,
   which `pumas-rpc` compiles in and checks at build and startup. Native
@@ -615,6 +637,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Ollama on Apple Silicon now selects upstream's macOS server archive
+  (`ollama-darwin.tgz`, or an arch-specific `ollama-darwin-arm64` archive
+  when published). Before, the rule spelled macOS `macos` and never matched.
+  A release with no matching archive is listed and refused with the reason,
+  naming what it looked for and what the release publishes.
 - **Set up** on a run panel engine that has no preset yet (for example a
   newly installed Strata) now opens that engine's page with a new preset in
   the editor, scrolled into view, using the defaults the engine declares.

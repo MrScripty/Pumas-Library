@@ -48,7 +48,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::info;
 
 pub(crate) const MAX_IN_FLIGHT_RPC_REQUESTS: usize = 64;
-const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 #[cfg(feature = "inference-plugins")]
 const GATEWAY_PROXY_TIMEOUT: Duration = Duration::from_secs(120);
 #[cfg(feature = "inference-plugins")]
@@ -159,6 +159,10 @@ pub struct AppState {
     /// runtime is never described as having lost its loaded model.
     #[cfg(feature = "inference-plugins")]
     pub(crate) runtime_probes: crate::handlers::runtime_probes::RuntimeProbes,
+    /// The owner's generations in flight on `/v1`; connector listeners
+    /// pause shared calls while any is (ADR 0017 section 3).
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) owner_activity: crate::connector_listener::OwnerActivity,
 }
 
 /// Owned handle for the running HTTP server task.
@@ -430,6 +434,8 @@ pub(crate) async fn start_server_with_startup(
         onnx_session_manager,
         #[cfg(feature = "inference-plugins")]
         runtime_probes: Default::default(),
+        #[cfg(feature = "inference-plugins")]
+        owner_activity: Default::default(),
     });
 
     #[cfg(feature = "s3")]
@@ -520,7 +526,13 @@ pub(crate) async fn start_server_with_startup(
             "/v1/audio/transcriptions",
             post(handle_audio_transcriptions),
         )
-        .route("/v1/audio/speech", post(handle_audio_speech));
+        .route("/v1/audio/speech", post(handle_audio_speech))
+        // Every `/v1` generation is the owner's; connector listeners pause
+        // while one is in flight. Their own calls never pass this layer.
+        .route_layer(middleware::from_fn_with_state(
+            state.owner_activity.clone(),
+            crate::connector_listener::track_owner_generation,
+        ));
     #[cfg(feature = "inference-plugins")]
     let artifacts = Router::new()
         .route("/v1/artifacts", get(crate::handlers::handle_list_artifacts))

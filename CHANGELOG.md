@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `/v1/models` entries, and the connector listener's model list, carry an
+  optional `device`: `cpu` or the GPU kind (`cuda`, `rocm`, `vulkan`,
+  `metal`, ...) the model is served on, derived from the serving's device
+  mode, device ID and llama.cpp runtime build; omitted when unknown. Community
+  Tokens' ct-agent uses it to leave the GPU off the box card when every shared
+  model runs on the CPU.
 - Connector supervisor (ADR 0017 sections 2, 3, 5 and 7). Pumas installs a
   connector by building its development source with the host's Go (never
   installed; the module proxy and `go.sum` only, scratch Go directories, a

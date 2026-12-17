@@ -8,10 +8,7 @@ use pumas_library::models::{
 };
 use pumas_library::runtime_profiles::RuntimeProfileLaunchOverrides;
 use pumas_library::ProviderRegistry;
-use std::{
-    ffi::OsStr,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 use tracing::warn;
 
 pub(super) fn provider_request_model_id(
@@ -143,42 +140,7 @@ fn llama_cpp_request_needs_gpu_runtime(request: &ServeModelRequest) -> bool {
 }
 
 fn llama_cpp_runtime_has_gpu_backend(version_dir: &Path) -> bool {
-    let mut stack = vec![version_dir.to_path_buf()];
-    while let Some(path) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&path) else {
-            continue;
-        };
-        for entry in entries.filter_map(std::result::Result::ok) {
-            let entry_path = entry.path();
-            if entry_path.is_dir() {
-                stack.push(entry_path);
-                continue;
-            }
-            if llama_cpp_backend_filename_is_gpu(entry_path.file_name()) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn llama_cpp_backend_filename_is_gpu(file_name: Option<&OsStr>) -> bool {
-    let Some(file_name) = file_name else {
-        return false;
-    };
-    let file_name = file_name.to_string_lossy().to_ascii_lowercase();
-    [
-        "ggml-vulkan",
-        "ggml-cuda",
-        "ggml-hip",
-        "ggml-rocm",
-        "ggml-sycl",
-        "ggml-metal",
-        "ggml-kompute",
-        "ggml-opencl",
-    ]
-    .iter()
-    .any(|backend| file_name.contains(backend))
+    !super::served_device::llama_cpp_runtime_gpu_backends(version_dir).is_empty()
 }
 
 #[cfg(test)]

@@ -268,6 +268,16 @@ impl ManagedChild {
         self.child.as_ref().expect("managed child retained").id()
     }
 
+    /// Take the child's piped standard output, once. `None` when it was not
+    /// piped or was already taken.
+    pub fn take_stdout(&mut self) -> Option<std::process::ChildStdout> {
+        self.child.as_mut().and_then(|child| child.stdout.take())
+    }
+
+    pub fn take_stderr(&mut self) -> Option<std::process::ChildStderr> {
+        self.child.as_mut().and_then(|child| child.stderr.take())
+    }
+
     /// Retain every attached lease with this exact child until confirmed drain.
     /// Later guards drop before previously attached prerequisites.
     pub fn attach_cleanup_lease<T: Send + Sync + 'static>(&mut self, lease: Arc<T>) {

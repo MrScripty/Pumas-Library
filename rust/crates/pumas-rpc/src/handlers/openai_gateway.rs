@@ -1468,6 +1468,13 @@ struct OpenAiGatewayEndpointPolicy {
     request_timeout: Option<Duration>,
 }
 
+/// Whether a `/v1` path runs a generation (a lifetime that holds the
+/// gateway's generation admission). Model lists, embeddings and the other
+/// bounded requests do not.
+pub(crate) fn openai_gateway_generates(path: &str) -> bool {
+    openai_gateway_policy_for_path(path).is_some_and(|policy| policy.generation)
+}
+
 fn openai_gateway_policy_for_path(path: &str) -> Option<OpenAiGatewayEndpointPolicy> {
     match path {
         "/v1/images/generations" => Some(OpenAiGatewayEndpointPolicy {
@@ -1544,13 +1551,14 @@ const ENGINE_FIELD_MAX_BYTES: usize = 64;
 /// - `engine`: `{"name", "version"}`, the runtime as its provider behaviour
 ///   names it and the installed version the serving instance launched from,
 ///   each at most [`ENGINE_FIELD_MAX_BYTES`];
-/// - `capabilities`: the OpenAI media and chat endpoints the model can be
-///   called through now (see [`openai_endpoint_name`]). A Torch model's
-///   entry keeps its earlier label, the work its slot does
-///   (`image_generation` and so on), first;
-/// - `operations`: every other capability available now, by its
-///   model-operations name, such as `text_embedding`, `rerank` or
-///   `mesh_generation`;
+/// - `capabilities`: the work labels of the capabilities available now (see
+///   [`work_label`]), on any runtime, and the OpenAI media and chat
+///   endpoints the model can be called through now (see
+///   [`openai_endpoint_name`]). A Torch model's entry keeps its earlier
+///   label, the work its slot does, first;
+/// - `operations`: every capability available now that has no OpenAI
+///   endpoint name, by its model-operations name, such as `text_embedding`,
+///   `rerank`, `video_generation` or `mesh_generation`;
 /// - `context_length`: the context window, in tokens, the serving was
 ///   launched with (`context_tokens` in `/v1/served-models`).
 fn openai_model_entry_with(
@@ -1578,19 +1586,21 @@ fn openai_model_entry_with(
             }
         }
         for capability in &facts.available {
-            match openai_endpoint_name(*capability) {
-                Some(endpoint) => {
-                    if !capabilities.iter().any(|name| name == endpoint) {
-                        capabilities.push(endpoint.to_owned());
-                    }
+            let mut add_label = |name: &str| {
+                if !capabilities.iter().any(|label| label == name) {
+                    capabilities.push(name.to_owned());
                 }
+            };
+            // The work label comes first, so a model doing the same work
+            // reports the same label on every runtime.
+            if let Some(label) = work_label(*capability) {
+                add_label(label);
+            }
+            match openai_endpoint_name(*capability) {
+                Some(endpoint) => add_label(endpoint),
                 None => {
                     let name = super::model_operations::enum_name(capability);
-                    // A Torch label already in `capabilities` is not repeated.
-                    if !name.is_empty()
-                        && !operations.contains(&name)
-                        && !capabilities.contains(&name)
-                    {
+                    if !name.is_empty() && !operations.contains(&name) {
                         operations.push(name);
                     }
                 }
@@ -1607,6 +1617,30 @@ fn openai_model_entry_with(
         entry["context_length"] = json!(context);
     }
     entry
+}
+
+/// The work label `/v1/models` lists in `capabilities` for a capability
+/// available now, on any runtime. The vocabulary is closed: exactly the
+/// labels Torch slots reported since v0.8.2 (`image_generation`,
+/// `video_generation`, `audio_transcription`, `speech_generation`,
+/// `text_embedding`, `rerank`), each the capability's model-operations name.
+/// Every other capability has no work label.
+fn work_label(capability: Capability) -> Option<&'static str> {
+    Some(match capability {
+        Capability::ImageGeneration => "image_generation",
+        Capability::VideoGeneration => "video_generation",
+        Capability::AudioTranscription => "audio_transcription",
+        Capability::SpeechGeneration => "speech_generation",
+        Capability::TextEmbedding => "text_embedding",
+        Capability::Rerank => "rerank",
+        Capability::ChatGeneration
+        | Capability::TextGeneration
+        | Capability::ImageToText
+        | Capability::MultimodalEmbedding
+        | Capability::MeshGeneration
+        | Capability::Decision
+        | Capability::AudioClassification => return None,
+    })
 }
 
 /// The OpenAI endpoint a capability is called through on this gateway, by

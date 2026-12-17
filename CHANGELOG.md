@@ -15,6 +15,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   reason; Windows stays refused with its reason. There is no Mac test host:
   the macOS CI legs are the evidence (`evidence/ollama-macos-aarch64.json`).
 
+- Connector supervisor (ADR 0017 sections 2, 3, 5 and 7). Pumas installs a
+  connector by building its development source with the host's Go (never
+  installed; the module proxy and `go.sum` only, scratch Go directories, a
+  development receipt with the commit and digest), enrols the box with an
+  invite after checking the keychain, keeps the box token only in the
+  keychain, and runs the connector under its supervision: every launch
+  configures it against a fresh connector listener and key, then runs it with
+  its secrets on pipes. Sharing starts once the notice is accepted, the box is
+  enrolled and an endpoint is allowed, even before a picked model is loaded;
+  when models load or unload the listener is updated and the connector is
+  sent SIGHUP instead of a restart. Events are decoded and mapped to a closed
+  state set, terminal exits are not restarted, stop and quit drain shared
+  calls, and usage totals persist as counts. The connector's standard error
+  is logged with its secrets redacted, and its last line explains a failed
+  exit. New JSON-RPC methods:
+  `get_connector_status`, `install_connector`, `start_connector_enrollment`,
+  `cancel_connector_enrollment`, `accept_connector_notice`,
+  `set_connector_sharing`, `set_connector_policy` and
+  `remove_connector_enrollment`; `get_connectors` adds the notice and each
+  connector's status; status changes stream on `/events/connector-updates`.
+  The Community Tokens manifest's `run` no longer names `--engine`, and its
+  evidence records the fork's integration head.
+- Connector plugins (ADR 0017, section 1). Plugin manifests gain the
+  `connector` kind: a supervised outbound process that exposes models Pumas
+  serves to an outside network. Its strictly decoded `connector` section
+  declares the network, the endpoints it relays, argv-template commands,
+  secrets delivered on pipes, controls with declared defaults, an event map
+  and stop signals. Release sources gain `git_source` (github.com only) with
+  the `source_build` installer and `release.buildTools` (Go, its floor read
+  from `go.mod`); this release decodes and validates them, and builds
+  nothing yet. The Community Tokens manifest ships with its linux-x86_64
+  evidence record. A connector never appears as an inference backend
+  (`get_plugins`, `get_plugin`, runtime providers and engine lists leave it
+  out). New read-only JSON-RPC `get_connectors` returns each connector's
+  descriptor: network and what it discloses, endpoints with whether each is
+  offered and why not (shared video is never offered), controls with their
+  defaults (`vouched_only` on), secret ids and persistence (never values),
+  sources and variants with this host's qualification.
+- Prepared files of a model can be seen and removed. A runtime that keeps
+  prepared copies of a model outside the library says so in its manifest
+  (the `prepared_files` adapter part, `ProviderBehavior::keeps_prepared_files`);
+  Strata is the first. New `get_model_prepared_files` lists each set with its
+  runtime, GPU, plan (build and context) and size, and why it cannot be
+  removed now when it cannot. New `remove_model_prepared_files` removes one
+  set and reports the bytes freed, or refuses with a reason (`in_use` while
+  an instance of the model is starting, loading, running or stopping from
+  it, or a profile of that runtime runs a process on its GPU; `preparing` while a serve prepares or loads it; `not_found`). The
+  model's details show "Prepared for Strata (GPU 1): 23.00 GB" with a
+  "Remove prepared files" action; the next load prepares the files again.
+- Installing a managed runtime now creates its default preset, so the engine
+  can be picked in the Run panel right away. The preset uses the runtime's
+  declared first provider mode and default device mode (the GPU where the
+  runtime declares it first). Runtimes already installed with no preset get
+  one at startup. Pumas creates it once per runtime: it never replaces or
+  duplicates a user's preset and never brings back one the user deleted.
+- `/v1/models` work labels are runtime-neutral. `capabilities` now carries
+  the work label (`image_generation`, `video_generation`,
+  `audio_transcription`, `speech_generation`, `text_embedding`, `rerank`)
+  of every available capability on any runtime, not only Torch slots, and
+  `operations` lists a Torch label too when it has no endpoint name.
+  Availability of video and speech work follows the serving runtime's
+  manifest: `serving_tasks` gains `video_generation`, `speech_generation`
+  and `speech_recognition` (Torch declares all three, llama.cpp the speech
+  pair), so a plugin such as sd.cpp declares video by its manifest rather
+  than by a gateway special case. Existing labels and fields are unchanged.
+
+- Connector listener and connector credential (ADR 0017 sections 2 to 4),
+  the groundwork the connector supervisor uses. A connector's network
+  credential is a new secret kind, `pumas-library.connector-token`, with the
+  account `<plugin id>:<gateway origin>:<box>`, kept only in the OS keychain.
+  `pumas-rpc` gains a per-connector listener on a random loopback port with a
+  per-launch key: it serves only the shared models a profile serves now and
+  the allowed endpoints (never `videos`), refuses tool-calling fields unless
+  allowed and server-side integrations always, names models by their shared
+  alias, returns results inline only, and pauses with 503 `box_busy` while
+  any owner generation is in flight on `/v1`. `/v1` is unchanged. See
+  [the pumas-rpc README](rust/crates/pumas-rpc/README.md#connector-listener).
 - Plugin manifests (ADR 0014, phase 1). Each shipped runtime is now described
   by one reviewed manifest in `launcher-data/plugins/`, schema version 1,
   which `pumas-rpc` compiles in and checks at build and startup. Native

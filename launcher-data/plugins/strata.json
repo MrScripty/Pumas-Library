@@ -48,7 +48,7 @@
 
   "adapter": {
     "tier": "custom",
-    "custom": {"id": "strata", "parts": ["variant_selection", "prepare_launch"]},
+    "custom": {"id": "strata", "parts": ["variant_selection", "prepare_launch", "prepared_files"]},
     "tasks": ["chat"],
     "endpoints": {"chat": "/v1/chat/completions"},
     "modelIdPolicy": "library_model_id"

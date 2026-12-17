@@ -352,6 +352,9 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         },
         "plugins": serde_json::to_value(PluginsOutcome::new(shipped_plugins))?,
         "plugins_every_field": serde_json::to_value(PluginsOutcome::new(vec![every_field]))?,
+        "connectors": serde_json::to_value(super::super::ConnectorsOutcome::from_registry(
+            &crate::plugins::registry()
+        ))?,
         "operation_status_success": serde_json::to_value(OperationStatusOutcome::success())?,
         "operation_status_failed": serde_json::to_value(OperationStatusOutcome::failed())?,
         "operation_status_failed_because": serde_json::to_value(

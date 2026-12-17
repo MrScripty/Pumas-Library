@@ -385,6 +385,11 @@ pub struct RuntimeProfilesConfigFile {
     pub routes: Vec<ModelRuntimeRoute>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_profile_id: Option<RuntimeProfileId>,
+    /// Providers Pumas has already given a default profile after their
+    /// runtime was installed. A provider listed here never gets another, so
+    /// a default profile the user deleted stays deleted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seeded_default_providers: Vec<RuntimeProviderId>,
 }
 
 impl RuntimeProfilesConfigFile {
@@ -396,6 +401,7 @@ impl RuntimeProfilesConfigFile {
             default_profile_id: Some(default_profile.profile_id.clone()),
             profiles: vec![default_profile],
             routes: Vec::new(),
+            seeded_default_providers: Vec::new(),
         }
     }
 

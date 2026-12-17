@@ -290,6 +290,9 @@ pub(super) async fn rpc(
                     ),
                 ),
                 Ok(RunModelOperationParams { request }) => {
+                    // The desktop's operations are the owner's generations,
+                    // as `/v1` ones are: connector listeners pause for them.
+                    let _owner = state.owner_activity.enter();
                     operate(state, disconnect, request).await
                 }
                 Err(error) => reject(
@@ -1179,20 +1182,24 @@ async fn describe(
             )),
             _ => semantics_of(capability),
         };
+        // Generation and speech work is available on whichever runtime's
+        // provider manifest declares the task, not on a named runtime.
+        let declares_task = |task: pumas_library::ServingTask| {
+            state
+                .provider_registry
+                .get(served.provider)
+                .is_some_and(|provider| provider.supports_serving_task(task))
+        };
         let reason = if capability == Capability::VideoGeneration {
-            // Torch serves diffusers video pipelines (ADR 0010).
-            if served.provider != RuntimeProviderId::Torch {
-                Some(AvailabilityReason::UnsupportedAdapter)
-            } else if model_type != Some("video") {
-                Some(AvailabilityReason::ModelTaskMismatch)
-            } else if !runtime_ready || video_facts.is_none() {
-                Some(AvailabilityReason::RuntimeUnavailable)
-            } else {
-                None
-            }
+            video_reason(
+                declares_task(pumas_library::ServingTask::VideoGeneration),
+                model_type == Some("video"),
+                runtime_ready,
+                video_facts.is_some(),
+            )
         } else if capability == Capability::MeshGeneration {
-            // trellis.cpp serves image-to-3D models (ADR 0010).
-            if served.provider != RuntimeProviderId::TrellisCpp {
+            // Runtimes declaring image-to-3D (trellis.cpp, ADR 0010).
+            if !declares_task(pumas_library::ServingTask::MeshGeneration) {
                 Some(AvailabilityReason::UnsupportedAdapter)
             } else if semantic_match(capability, task, model_type, served.provider) != Some(true) {
                 Some(AvailabilityReason::ModelTaskMismatch)
@@ -1207,17 +1214,26 @@ async fn describe(
             capability,
             Capability::AudioTranscription | Capability::SpeechGeneration
         ) {
-            speech_reason(SpeechFacts {
-                speaks: capability == Capability::SpeechGeneration,
-                provider: served.provider,
-                audio_model: model_type == Some("audio"),
-                task,
-                recognition_task,
-                speech_task,
-                torch_work,
-                runtime_ready,
-                observation: &observation,
-            })
+            let speech_work = if capability == Capability::SpeechGeneration {
+                pumas_library::ServingTask::SpeechGeneration
+            } else {
+                pumas_library::ServingTask::SpeechRecognition
+            };
+            if !declares_task(speech_work) {
+                Some(AvailabilityReason::UnsupportedAdapter)
+            } else {
+                speech_reason(SpeechFacts {
+                    speaks: capability == Capability::SpeechGeneration,
+                    provider: served.provider,
+                    audio_model: model_type == Some("audio"),
+                    task,
+                    recognition_task,
+                    speech_task,
+                    torch_work,
+                    runtime_ready,
+                    observation: &observation,
+                })
+            }
         } else if !adapter || (capability == Capability::ImageToText && !image_adapter) {
             Some(AvailabilityReason::UnsupportedAdapter)
         } else if semantics == Some(false) {
@@ -1296,6 +1312,26 @@ async fn describe(
     .collect();
     (observation.declared, capabilities)
 }
+/// Availability of `video_generation`: the serving runtime's manifest must
+/// declare the task, the model must be a video model, and the running
+/// runtime must report the loaded pipeline's facts (ADR 0010).
+fn video_reason(
+    runtime_declares_video: bool,
+    video_model: bool,
+    runtime_ready: bool,
+    pipeline_facts: bool,
+) -> Option<AvailabilityReason> {
+    if !runtime_declares_video {
+        Some(AvailabilityReason::UnsupportedAdapter)
+    } else if !video_model {
+        Some(AvailabilityReason::ModelTaskMismatch)
+    } else if !runtime_ready || !pipeline_facts {
+        Some(AvailabilityReason::RuntimeUnavailable)
+    } else {
+        None
+    }
+}
+
 /// What decides whether a served model can transcribe or speak now.
 struct SpeechFacts<'a> {
     /// `speech_generation` (else `audio_transcription`).

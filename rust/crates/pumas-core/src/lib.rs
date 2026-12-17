@@ -36,6 +36,7 @@ pub mod build_info;
 pub mod cache;
 pub mod cancel;
 pub mod config;
+pub mod connectors;
 pub mod conversion;
 pub mod cuda_libraries;
 pub mod discovery;
@@ -224,7 +225,7 @@ impl PumasApi {
     }
 
     /// The store of secrets this instance keeps between sessions (ADR 0016).
-    pub(crate) fn secret_store(&self) -> secret_store::SecretStore {
+    pub fn secret_store(&self) -> secret_store::SecretStore {
         match &self.inner {
             ApiInner::Primary(state) => state.secret_store.clone(),
             ApiInner::Catalog(_) => secret_store::SecretStore::platform_default(),

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 /// The gateway's request-body bound applies (`server::MAX_REQUEST_BODY_BYTES`).
-const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = crate::server::MAX_REQUEST_BODY_BYTES;
 
 /// Tool-calling fields, refused unless the owner allows tools.
 const TOOL_FIELDS: [&str; 4] = ["tools", "tool_choice", "functions", "function_call"];
@@ -462,7 +462,18 @@ async fn shared_call(
             .record(endpoint, CallOutcome::Busy, Tokens::default());
         return busy();
     }
-    let in_flight = InFlight::enter(shared.clone());
+    // Concurrency from capacity: a model already running a shared call takes
+    // another only when its profile reports a free slot; unknown capacity
+    // means one shared call at a time.
+    if shared.model_in_flight(&model.served_id) > 0
+        && !shared.deps.serving.runs_beside(&model.served_id).await
+    {
+        shared
+            .usage
+            .record(endpoint, CallOutcome::Busy, Tokens::default());
+        return busy();
+    }
+    let in_flight = InFlight::enter(shared.clone(), model.served_id.clone());
 
     // The generation lifetime's disconnect path: the caller leaving, or the
     // owner's generation that cannot run beside this one.
@@ -527,8 +538,29 @@ async fn shared_call(
         return busy();
     };
     let (mut parts, body) = response.into_parts();
+    if !parts.status.is_success() {
+        // The pipeline's own reasons may name a library id or a local path,
+        // so a shared caller gets only a neutral code and the status.
+        drop(body);
+        watcher.abort();
+        shared
+            .usage
+            .record(endpoint, CallOutcome::Failed, Tokens::default());
+        drop(in_flight);
+        let mut neutral = error(
+            parts.status,
+            "call_failed",
+            "The model could not answer this call; retry later.",
+        );
+        if let Some(retry) = parts.headers.get(header::RETRY_AFTER) {
+            neutral
+                .headers_mut()
+                .insert(header::RETRY_AFTER, retry.clone());
+        }
+        return neutral;
+    }
     let record = CallRecord {
-        success: parts.status.is_success(),
+        success: true,
         ..record
     };
     parts.headers.remove(header::CONTENT_LENGTH);

@@ -27,7 +27,6 @@ struct Stub {
     seen: Mutex<Vec<Seen>>,
     /// Hold every generation until released or cancelled.
     hold: AtomicBool,
-    release: tokio::sync::Notify,
     cancelled: AtomicUsize,
     runs_beside: AtomicBool,
 }
@@ -76,12 +75,23 @@ impl ConnectorServingPath for StubPath {
             });
             if stub.hold.load(Ordering::SeqCst) {
                 let mut guard = CountDrop(stub.clone(), false);
-                stub.release.notified().await;
+                while stub.hold.load(Ordering::SeqCst) {
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
                 guard.1 = true;
             }
             let request: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
             // llama.cpp names the model by its library path.
             let path_model = "/library/llm/secret-model/model-q4.gguf";
+            if request["fail"] == json!(true) {
+                return (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(
+                        json!({"error": {"message": format!("model is not served: {path_model}")}}),
+                    ),
+                )
+                    .into_response();
+            }
             if request["stream"] == json!(true) {
                 let events = format!(
                     "data: {{\"model\":\"{path_model}\",\"choices\":[{{\"delta\":{{\"content\":\"hi\"}}}}]}}\n\n\
@@ -623,7 +633,7 @@ async fn a_shared_call_that_can_run_beside_the_owner_finishes() {
     let owner = fixture.owner.enter();
     // Let the watcher observe the owner before the call is released.
     tokio::task::yield_now().await;
-    fixture.stub.release.notify_waiters();
+    fixture.stub.hold.store(false, Ordering::SeqCst);
     let response = tokio::time::timeout(std::time::Duration::from_secs(10), call)
         .await
         .unwrap()
@@ -661,7 +671,7 @@ async fn closed_admission_refuses_new_calls_and_drained_waits_for_calls_in_fligh
         .await;
     assert_eq!(status, 503);
     assert_eq!(body["error"]["code"], "box_busy");
-    fixture.stub.release.notify_waiters();
+    fixture.stub.hold.store(false, Ordering::SeqCst);
     let response = call.await.unwrap();
     assert_eq!(response.status(), 200);
     tokio::time::timeout(std::time::Duration::from_secs(10), fixture.handle.drained())
@@ -750,4 +760,69 @@ async fn the_production_path_serves_the_gateway_handlers_on_the_servers_state() 
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["error"]["code"], "model_unavailable");
     handle.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_pipeline_error_reaches_the_caller_only_as_a_neutral_code() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let (status, body) = fixture
+        .chat(json!({"model": "llama", "messages": [], "fail": true}))
+        .await;
+    assert_eq!(status, 404);
+    assert_eq!(body["error"]["code"], "call_failed");
+    let text = body.to_string();
+    assert!(
+        !text.contains("/library") && !text.contains("secret-model"),
+        "{text}"
+    );
+    assert_eq!(
+        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Failed),
+        1
+    );
+    assert_eq!(fixture.handle.in_flight(), 0);
+}
+
+#[tokio::test]
+async fn a_second_shared_call_on_a_model_needs_a_free_slot() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    fixture.stub.hold.store(true, Ordering::SeqCst);
+    let call = tokio::spawn({
+        let request = fixture
+            .request(reqwest::Method::POST, "/v1/chat/completions")
+            .json(&json!({"model": "llama", "messages": []}));
+        async move { request.send().await.unwrap() }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while fixture.stub.seen.lock().unwrap().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    // Capacity unknown or full: one shared call at a time.
+    let (status, body) = fixture
+        .chat(json!({"model": "llama", "messages": []}))
+        .await;
+    assert_eq!(status, 503);
+    assert_eq!(body["error"]["code"], "box_busy");
+    assert_eq!(fixture.stub.seen.lock().unwrap().len(), 1);
+    // A free slot admits it.
+    fixture.stub.runs_beside.store(true, Ordering::SeqCst);
+    let second = tokio::spawn({
+        let request = fixture
+            .request(reqwest::Method::POST, "/v1/chat/completions")
+            .json(&json!({"model": "llama", "messages": []}));
+        async move { request.send().await.unwrap() }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while fixture.stub.seen.lock().unwrap().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(fixture.handle.in_flight(), 2);
+    fixture.stub.hold.store(false, Ordering::SeqCst);
+    assert_eq!(call.await.unwrap().status(), 200);
+    assert_eq!(second.await.unwrap().status(), 200);
 }

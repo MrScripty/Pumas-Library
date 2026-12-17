@@ -130,13 +130,20 @@ its clients are unchanged.
   connector's origin, in a lower admission class: they hold none of the `/v1`
   gateway's admission and are admitted only while no owner generation is in
   flight. Every `/v1` generation (chat, completions, images, speech,
-  transcriptions, model operations) is the owner's; model lists, status,
+  transcriptions, model operations) and every JSON-RPC
+  `run_model_operation` is the owner's; model lists, status,
   embeddings and artifacts are not generations. While one is in flight, new
   shared calls get 503 `box_busy` with a neutral message, and the listener's
   local status says `paused: owner_active`. Sharing resumes as soon as none
   is in flight. A shared call in flight keeps running when its profile has a
   free slot beside the owner's generation and is cancelled through the
   generation's disconnect path when it does not.
+- A model already running a shared call takes another only when its profile
+  reports a free slot; with unknown capacity it takes one at a time. Beyond
+  that a shared call gets `box_busy`.
+- A pipeline error reaches the shared caller only as its status with the
+  neutral code `call_failed`, because the pipeline's reasons may name local
+  models.
 - Results are returned inline only; nothing is persisted. Answers name the
   model by its shared alias, in JSON answers and in each streamed event.
 - Status counts shared calls per endpoint and outcome this session, and the

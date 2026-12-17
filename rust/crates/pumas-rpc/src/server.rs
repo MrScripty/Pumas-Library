@@ -48,7 +48,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::info;
 
 pub(crate) const MAX_IN_FLIGHT_RPC_REQUESTS: usize = 64;
-const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 #[cfg(feature = "inference-plugins")]
 const GATEWAY_PROXY_TIMEOUT: Duration = Duration::from_secs(120);
 #[cfg(feature = "inference-plugins")]

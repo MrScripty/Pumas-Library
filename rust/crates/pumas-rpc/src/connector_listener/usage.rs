@@ -120,18 +120,36 @@ pub(crate) struct CallRecord {
     pub(crate) preempt: watch::Receiver<bool>,
 }
 
-/// Counts the call in flight until it is recorded.
-pub(crate) struct InFlight(pub(crate) Arc<super::Shared>);
+/// Counts the call in flight, overall and for its model, until it ends.
+pub(crate) struct InFlight(pub(crate) Arc<super::Shared>, String);
 
 impl InFlight {
-    pub(crate) fn enter(shared: Arc<super::Shared>) -> Self {
+    pub(crate) fn enter(shared: Arc<super::Shared>, served_id: String) -> Self {
         shared.in_flight.send_modify(|count| *count += 1);
-        Self(shared)
+        *shared
+            .per_model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(served_id.clone())
+            .or_default() += 1;
+        Self(shared, served_id)
     }
 }
 
 impl Drop for InFlight {
     fn drop(&mut self) {
+        let mut per_model = self
+            .0
+            .per_model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(count) = per_model.get_mut(&self.1) {
+            *count -= 1;
+            if *count == 0 {
+                per_model.remove(&self.1);
+            }
+        }
+        drop(per_model);
         self.0
             .in_flight
             .send_modify(|count| *count = count.saturating_sub(1));

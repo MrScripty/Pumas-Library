@@ -256,6 +256,8 @@ pub(super) struct Shared {
     pub(super) admission_open: AtomicBool,
     pub(super) deps: ConnectorListenerDeps,
     pub(super) in_flight: watch::Sender<usize>,
+    /// Shared calls in flight per served model.
+    pub(super) per_model: std::sync::Mutex<std::collections::HashMap<String, usize>>,
     pub(super) usage: usage::UsageTotals,
 }
 
@@ -265,6 +267,15 @@ impl Shared {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
+    }
+
+    pub(super) fn model_in_flight(&self, served_id: &str) -> usize {
+        self.per_model
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(served_id)
+            .copied()
+            .unwrap_or(0)
     }
 
     fn state(&self) -> ListenerState {
@@ -307,6 +318,7 @@ impl ConnectorListener {
             admission_open: AtomicBool::new(true),
             deps,
             in_flight: watch::Sender::new(0),
+            per_model: Default::default(),
             usage: usage::UsageTotals::default(),
         });
         let shutdown = ShutdownRequest::default();

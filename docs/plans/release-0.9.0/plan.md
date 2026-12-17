@@ -70,9 +70,10 @@ Looped Qwen3.8-Flash-Next.
   machine is available.
 - **trellis.cpp on macOS:** not supported; Pumas refuses it there.
 - **Strata:** serves on Linux with an NVIDIA GPU only (#236).
-- **Ollama and Basalt on Windows and macOS:** not managed there; Pumas
-  refuses their profiles. Basalt publishes Windows builds, but Pumas has not
-  qualified them.
+- **Ollama and Basalt on Windows, Basalt on macOS:** not managed there;
+  Pumas refuses their profiles. Basalt publishes Windows builds, but Pumas
+  has not qualified them. Managed Ollama is offered on Apple Silicon Macs,
+  proven by macOS CI only (no Mac host); Intel Macs stay refused.
 - Carried from 0.8.x: installers are not code-signed or notarized (SF-15).
   Torch text `usage` is placeholder data and `finish_reason` is always
   `"stop"` (SF-07, not gating).

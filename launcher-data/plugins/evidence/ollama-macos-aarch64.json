@@ -1,0 +1,5 @@
+{
+  "id": "ollama-macos-aarch64",
+  "description": "Managed Ollama on Apple Silicon macOS, an owner decision (2026-12-17). Upstream publishes the macOS server archive (ollama-darwin.tgz, or an arch-specific ollama-darwin-arm64 archive), which the Ollama installer selects. No Mac host is available: the evidence is the macOS CI legs (build.yml, label ci:macos) of the pull request that qualified this variant, which build Pumas and run its tests, including the asset selection and platform launch tests, on GitHub's Apple Silicon runners. Intel Macs stay refused before any download (ADR 0014).",
+  "ci": {"workflow": ".github/workflows/build.yml", "label": "ci:macos"}
+}

@@ -229,7 +229,12 @@ fn each_platform_names_the_managed_runtimes_it_qualifies() {
     ] {
         assert_eq!(platform_launch_refusal(provider, "windows"), None);
     }
-    for provider in [Provider::Torch, Provider::OnnxRuntime, Provider::LlamaCpp] {
+    for provider in [
+        Provider::Torch,
+        Provider::OnnxRuntime,
+        Provider::LlamaCpp,
+        Provider::Ollama,
+    ] {
         assert_eq!(platform_launch_refusal(provider, "macos"), None);
     }
 
@@ -250,13 +255,11 @@ fn each_platform_names_the_managed_runtimes_it_qualifies() {
          not offer yet"
     );
     assert_eq!(
-        refusal(Provider::Ollama, "macos"),
-        "Ollama profiles cannot be launched as managed processes on macOS; the managed \
-         runtimes supported there are: Torch, ONNX Runtime, llama.cpp. A managed Ollama is not \
-         planned there: run Ollama yourself and add it as an external profile"
+        refusal(Provider::Basalt, "macos"),
+        "Basalt profiles cannot be launched as managed processes on macOS; the managed \
+         runtimes supported there are: Torch, ONNX Runtime, llama.cpp, Ollama. Basalt is out \
+         of scope on macOS: Basalt publishes no macOS build"
     );
-    assert!(refusal(Provider::Basalt, "macos")
-        .ends_with("Basalt is out of scope on macOS: Basalt publishes no macOS build"));
     assert!(refusal(Provider::TrellisCpp, "macos")
         .ends_with("trellis.cpp is out of scope on macOS: trellis.cpp publishes no macOS build"));
     assert!(refusal(Provider::Torch, "freebsd").ends_with("are: none"));

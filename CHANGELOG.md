@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Managed Ollama on Apple Silicon Macs. Ollama profiles now launch as
+  managed processes on macOS (arm64) and its versions are offered there, as
+  on Linux. Intel Macs stay refused before any download with the existing
+  reason; Windows stays refused with its reason. There is no Mac test host:
+  the macOS CI legs are the evidence (`evidence/ollama-macos-aarch64.json`).
+
 - Plugin manifests (ADR 0014, phase 1). Each shipped runtime is now described
   by one reviewed manifest in `launcher-data/plugins/`, schema version 1,
   which `pumas-rpc` compiles in and checks at build and startup. Native

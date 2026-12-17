@@ -9,6 +9,7 @@
 //! a manifest ([`PluginManifest::plugin_config`]); `PluginLoader` is kept for
 //! library consumers until phase 5 and is no longer read for behavior.
 
+pub mod connector;
 mod ids;
 mod loader;
 pub mod manifest;

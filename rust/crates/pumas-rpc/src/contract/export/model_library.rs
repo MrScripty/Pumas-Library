@@ -26,12 +26,14 @@ use pumas_library::models::{
     ModelLibraryChangeKind, ModelLibraryRefreshScope, ModelLibraryUpdateEvent,
     ModelLibraryUpdateFeed, ModelMetadata, ModelPackageDiagnostic, ModelPackageFactsSummaryResult,
     ModelPackageFactsSummarySnapshot, ModelPackageFactsSummarySnapshotItem,
-    ModelPackageFactsSummaryStatus, ModelRefMigrationDiagnostic, PackageArtifactKind,
-    PackageClassReference, PackageFactStatus, PackageFactValueSource, PackageFileSizeFact,
-    PackageInspectionManifest, PackageInspectionManifestEntry, PackageLogicalSizeFacts,
-    PackageSizeRole, ProcessorComponentFacts, ProcessorComponentKind, PumasModelRef,
-    ResolvedArtifactFacts, ResolvedModelPackageFacts, ResolvedModelPackageFactsSummary,
-    StorageKind, TaskEvidence, TransformersPackageEvidence, PACKAGE_FACTS_CONTRACT_VERSION,
+    ModelPackageFactsSummaryStatus, ModelPreparedFilesResponse, ModelRefMigrationDiagnostic,
+    PackageArtifactKind, PackageClassReference, PackageFactStatus, PackageFactValueSource,
+    PackageFileSizeFact, PackageInspectionManifest, PackageInspectionManifestEntry,
+    PackageLogicalSizeFacts, PackageSizeRole, PreparedFileSet, PreparedFilesPlan,
+    PreparedFilesRefusal, PreparedFilesRefusalCode, ProcessorComponentFacts,
+    ProcessorComponentKind, PumasModelRef, RemovePreparedFilesResponse, ResolvedArtifactFacts,
+    ResolvedModelPackageFacts, ResolvedModelPackageFactsSummary, RuntimeProviderId, StorageKind,
+    TaskEvidence, TransformersPackageEvidence, PACKAGE_FACTS_CONTRACT_VERSION,
     PUMAS_MODEL_REF_CONTRACT_VERSION,
 };
 use std::path::Path;
@@ -287,6 +289,75 @@ pub(super) fn fixtures(
             requires_custom_code: false,
             custom_code_sources: Vec::new(),
             backfill_available: false,
+        })?,
+    );
+
+    put(
+        "model_prepared_files",
+        serde_json::to_value(ModelPreparedFilesResponse {
+            model_id: "llm/example/model".into(),
+            sets: vec![
+                PreparedFileSet {
+                    set_id: "0123456789abcdef0123456789abcdef".into(),
+                    provider: RuntimeProviderId::Strata,
+                    runtime_name: "Strata".into(),
+                    device: Some("1".into()),
+                    size_bytes: 23_000_000_000,
+                    finished: true,
+                    plan: Some(PreparedFilesPlan {
+                        build: Some("qwen4-q4".into()),
+                        context_size: Some(16_384),
+                    }),
+                    in_use_reason: Some(
+                        "the model is running from these files (profile strata-gpu); stop it first"
+                            .into(),
+                    ),
+                },
+                PreparedFileSet {
+                    set_id: "fedcba9876543210fedcba9876543210".into(),
+                    provider: RuntimeProviderId::Strata,
+                    runtime_name: "Strata".into(),
+                    device: None,
+                    size_bytes: 1_024,
+                    finished: false,
+                    plan: None,
+                    in_use_reason: None,
+                },
+            ],
+            total_bytes: 23_000_001_024,
+        })?,
+    );
+    put(
+        "model_prepared_files_empty",
+        serde_json::to_value(ModelPreparedFilesResponse {
+            model_id: "llm/example/model".into(),
+            sets: Vec::new(),
+            total_bytes: 0,
+        })?,
+    );
+    put(
+        "prepared_files_removed",
+        serde_json::to_value(RemovePreparedFilesResponse {
+            model_id: "llm/example/model".into(),
+            set_id: "0123456789abcdef0123456789abcdef".into(),
+            removed: true,
+            freed_bytes: 23_000_000_000,
+            refusal: None,
+        })?,
+    );
+    put(
+        "prepared_files_refused",
+        serde_json::to_value(RemovePreparedFilesResponse {
+            model_id: "llm/example/model".into(),
+            set_id: "0123456789abcdef0123456789abcdef".into(),
+            removed: false,
+            freed_bytes: 0,
+            refusal: Some(PreparedFilesRefusal {
+                code: PreparedFilesRefusalCode::InUse,
+                message:
+                    "the model is loading from these files (profile strata-gpu); stop it first"
+                        .into(),
+            }),
         })?,
     );
 

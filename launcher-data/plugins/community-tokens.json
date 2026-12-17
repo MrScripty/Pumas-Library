@@ -1,0 +1,293 @@
+{
+  "manifestVersion": 1,
+  "kind": "connector",
+  "id": "community-tokens",
+  "displayName": "Community Tokens",
+  "description": "Share models Pumas serves with the Community Tokens network",
+  "icon": "share",
+  "maintainer": "upstream",
+  "license": {
+    "spdx": "AGPL-3.0-only",
+    "source": "https://github.com/economyofwisdom/communitytokens.org"
+  },
+  "release": {
+    "sources": [
+      {
+        "id": "fork-dev",
+        "kind": "git_source",
+        "installer": "source_build",
+        "repo": "MrScripty/communitytokens.org",
+        "ref": "pumas/integration",
+        "build": {
+          "tool": "go",
+          "package": "./cmd/ct-agent",
+          "moduleProxy": "https://proxy.golang.org",
+          "sumdb": "off"
+        }
+      }
+    ],
+    "buildTools": [
+      {
+        "tool": "go",
+        "minVersion": {
+          "from": "go.mod",
+          "directive": "go"
+        }
+      }
+    ],
+    "acquisitionConsumer": "connector.community-tokens",
+    "entry": {
+      "linux": "ct-agent",
+      "macos": "ct-agent"
+    }
+  },
+  "variants": [
+    {
+      "id": "linux-x86_64",
+      "os": "linux",
+      "arch": "x86_64",
+      "source": "fork-dev",
+      "qualification": "qualified",
+      "evidence": "community-tokens-linux-x86_64"
+    },
+    {
+      "id": "linux-aarch64",
+      "os": "linux",
+      "arch": "aarch64",
+      "source": "fork-dev",
+      "qualification": "planned",
+      "reason": "Pumas ships no Linux aarch64 build yet"
+    },
+    {
+      "id": "macos-arm64",
+      "os": "macos",
+      "arch": "aarch64",
+      "source": "fork-dev",
+      "qualification": "planned",
+      "reason": "Qualified once CI on Apple Silicon runners records its evidence"
+    },
+    {
+      "id": "windows",
+      "os": "windows",
+      "qualification": "out_of_scope",
+      "reason": "Community Tokens publishes no Windows ct-agent"
+    }
+  ],
+  "connector": {
+    "network": {
+      "id": "community-tokens",
+      "displayName": "Community Tokens",
+      "homepage": "https://communitytokens.org",
+      "defaultServer": "https://communitytokens.org",
+      "serverOverride": true,
+      "discloses": [
+        "box_name",
+        "engine_name_version",
+        "model_names_capabilities",
+        "per_call_counts_timings"
+      ]
+    },
+    "endpoints": [
+      "chat",
+      "images",
+      "speech",
+      "transcriptions",
+      "videos"
+    ],
+    "secrets": [
+      {
+        "id": "box_token",
+        "persistence": "keychain",
+        "obtain": {
+          "command": "enroll",
+          "type": "enrolled",
+          "field": "/box_token"
+        },
+        "deliver": {
+          "fd": [
+            "--token-fd",
+            "{fd}"
+          ]
+        }
+      },
+      {
+        "id": "engine_key",
+        "persistence": "per_launch",
+        "deliver": {
+          "fd": [
+            "--engine-key-fd",
+            "{fd}"
+          ]
+        }
+      }
+    ],
+    "engineAuth": {
+      "header": "Authorization",
+      "scheme": "Bearer",
+      "secret": "engine_key"
+    },
+    "commands": {
+      "enroll": {
+        "args": [
+          "enroll",
+          "{invite_code}",
+          "--server",
+          "{server_url}",
+          "--engine",
+          "{engine_url}",
+          "--model",
+          "all",
+          "--allow-endpoints",
+          "{allowed_endpoints}",
+          "--no-save-token",
+          "--json",
+          "--config",
+          "{config_path}"
+        ],
+        "secrets": [
+          "engine_key"
+        ]
+      },
+      "configure": {
+        "args": [
+          "configure",
+          "--engine",
+          "{engine_url}",
+          "--model",
+          "all",
+          "--allow-endpoints",
+          "{allowed_endpoints}",
+          "--json",
+          "--config",
+          "{config_path}"
+        ],
+        "secrets": [
+          "engine_key"
+        ]
+      },
+      "run": {
+        "args": [
+          "run",
+          "--allow-endpoints",
+          "{allowed_endpoints}",
+          "--config",
+          "{config_path}"
+        ],
+        "secrets": [
+          "box_token",
+          "engine_key"
+        ]
+      }
+    },
+    "controls": {
+      "concurrency": {
+        "args": [
+          "--slots",
+          "{concurrency}"
+        ],
+        "max": 2
+      },
+      "allowTools": {
+        "args": [
+          "--allow-tools"
+        ]
+      },
+      "vouchedOnly": {
+        "args": [
+          "--vouched-only"
+        ],
+        "default": true
+      }
+    },
+    "events": {
+      "args": [
+        "--events",
+        "json"
+      ],
+      "stream": "stdout",
+      "format": "jsonl",
+      "version": {
+        "field": "/v",
+        "supported": [
+          1
+        ]
+      },
+      "type": "/type",
+      "map": {
+        "starting": "starting",
+        "connected": "online",
+        "engine_detected": {
+          "to": "engine_detected",
+          "engine": "/engine",
+          "capabilities": "/capabilities"
+        },
+        "disconnected": {
+          "to": "reconnecting",
+          "retryInMs": "/retry_in_ms"
+        },
+        "engine_lost": "engine_lost",
+        "call": {
+          "to": "call",
+          "outcome": "/outcome",
+          "endpoint": {
+            "field": "/endpoint",
+            "paths": {
+              "/v1/chat/completions": "chat",
+              "/v1/images/generations": "images",
+              "/v1/audio/speech": "speech",
+              "/v1/audio/transcriptions": "transcriptions",
+              "/v1/videos": "videos"
+            }
+          }
+        },
+        "shutting_down": "stopping",
+        "stopped": {
+          "to": "stopped",
+          "reason": "/reason",
+          "terminalReasons": [
+            "already_serving"
+          ]
+        },
+        "error": {
+          "to": "error",
+          "code": "/error",
+          "message": "/message"
+        }
+      }
+    },
+    "results": {
+      "type": "/type",
+      "confirm": {
+        "type": "confirm",
+        "code": "/confirm_code",
+        "expiresAt": "/expires_at"
+      },
+      "terminal": [
+        "usage",
+        "not_enrolled",
+        "config_invalid",
+        "engine_address",
+        "token_refused",
+        "box_disabled",
+        "confirm_timeout",
+        "locked",
+        "stopped"
+      ],
+      "retry": [
+        "engine_unavailable",
+        "model_unavailable",
+        "gateway_unreachable",
+        "gateway_refused",
+        "internal"
+      ]
+    },
+    "stop": {
+      "drain": {
+        "signal": "SIGTERM"
+      },
+      "abort": {
+        "signal": "SIGINT"
+      }
+    }
+  }
+}

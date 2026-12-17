@@ -445,6 +445,26 @@ impl PumasApi {
         primary.model_library.list_models().await
     }
 
+    /// List the models in the acknowledged index without starting a
+    /// reconciliation.
+    ///
+    /// For read-only projections that follow the library update stream:
+    /// reconciliation already announces its changes there, and a projection
+    /// must not start an owner-wide reconciliation that races the owner's
+    /// own reads.
+    pub async fn list_indexed_models(&self) -> Result<Vec<ModelRecord>> {
+        if let crate::ApiInner::Catalog(state) = &self.inner {
+            let crate::CatalogQueryResponse::List(result) =
+                state.query(crate::CatalogQueryRequest::List).await?
+            else {
+                unreachable!()
+            };
+            return Ok(result);
+        }
+        self.try_primary()?;
+        self.primary().model_library.list_models().await
+    }
+
     /// Search models. Full uses FTS; CatalogQuery uses literal case-insensitive
     /// substring matching of indexed ID, names, type and tags, without reconciliation.
     pub async fn search_models(

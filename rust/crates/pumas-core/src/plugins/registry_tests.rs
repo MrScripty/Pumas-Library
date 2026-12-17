@@ -128,3 +128,64 @@ fn lookups_resolve_ids_aliases_and_provider_ids() {
     assert!(registry.plugin_config("missing").is_none());
     assert!(PluginRegistry::empty().plugins().next().is_none());
 }
+
+#[test]
+fn a_connector_is_registered_but_never_resolves_as_an_inference_backend() {
+    let backend = manifest("alpha", "alpha_serve", 10);
+    let mut connector: serde_json::Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../launcher-data/plugins/community-tokens.json"
+    )))
+    .unwrap();
+    connector["storage"] = serde_json::json!({"appIdAliases": ["ct"]});
+    let connector = connector.to_string();
+    let registry = PluginRegistry::from_sources([
+        source("alpha.json", &backend),
+        source("community-tokens.json", &connector),
+    ]);
+    assert!(
+        registry.unavailable().is_empty(),
+        "{:?}",
+        registry.unavailable()
+    );
+    assert_eq!(registry.plugins().count(), 2);
+    let backends: Vec<_> = registry.inference_backends().map(|p| p.id()).collect();
+    assert_eq!(backends, ["alpha"]);
+    let connectors: Vec<_> = registry.connectors().map(|c| c.id.as_str()).collect();
+    assert_eq!(connectors, ["community-tokens"]);
+    assert!(registry.connector("community-tokens").is_some());
+    assert!(registry.connector("alpha").is_none());
+
+    // Every engine-facing lookup leaves the connector out.
+    assert!(registry.get("community-tokens").is_none());
+    assert!(registry.resolve_app_id("community-tokens").is_none());
+    assert!(registry.resolve_app_id("ct").is_none());
+    let provider = PluginId::parse("community_tokens").unwrap();
+    assert!(registry.by_provider(&provider).is_none());
+    assert!(registry.plugin_config("community-tokens").is_none());
+    let enabled: Vec<_> = registry
+        .enabled_plugin_configs()
+        .into_iter()
+        .map(|config| config.id)
+        .collect();
+    assert_eq!(enabled, ["alpha"]);
+    let projection = crate::plugins::ProviderProjection::from_registry(&registry);
+    // The test backend names no real adapter, so only it is reported; the
+    // connector is never considered.
+    let considered: Vec<_> = projection
+        .unavailable
+        .iter()
+        .map(|(id, _)| id.as_str())
+        .collect();
+    assert_eq!(considered, ["alpha"]);
+
+    // Its id and aliases stay reserved: a backend cannot take them.
+    let clash = manifest("community-tokens", "ct_serve", 10);
+    let registry = PluginRegistry::from_sources([
+        source("community-tokens.json", &connector),
+        source("clash.json", &clash),
+    ]);
+    assert!(registry
+        .unavailable_reason("clash")
+        .is_some_and(|reason| reason.contains("already community-tokens's")));
+}

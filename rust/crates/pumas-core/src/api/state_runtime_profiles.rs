@@ -1189,6 +1189,19 @@ fn prepare_strata_launch<'a>(
     })
 }
 
+/// Strata's own state for Pumas: its settings and the files it prepares
+/// for each model (derived data, rebuilt when missing).
+pub(super) fn strata_home(primary: &PrimaryState) -> crate::strata_distribution::StrataHome {
+    crate::strata_distribution::StrataHome::new(
+        primary
+            .runtime_profile_service
+            .launcher_root()
+            .join("launcher-data")
+            .join(crate::config::PathsConfig::CACHE_DIR_NAME)
+            .join("strata"),
+    )
+}
+
 /// What a Strata launch of `model_id` reads from the library, resolved at
 /// each launch, and Strata's own state for Pumas: its settings and the files
 /// it prepares for each model (derived data, rebuilt when missing).
@@ -1218,14 +1231,7 @@ pub(super) async fn strata_model_source(
     if let Some(components) = &components {
         super::components::check_referenced_models(library, components).await?;
     }
-    let home = crate::strata_distribution::StrataHome::new(
-        primary
-            .runtime_profile_service
-            .launcher_root()
-            .join("launcher-data")
-            .join(crate::config::PathsConfig::CACHE_DIR_NAME)
-            .join("strata"),
-    );
+    let home = strata_home(primary);
     Ok((
         crate::strata_distribution::ModelSource {
             library_root: library.library_root().to_path_buf(),

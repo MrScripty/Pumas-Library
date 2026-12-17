@@ -13,6 +13,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   now lists it in `capabilities`, as other runtimes list theirs. Additive;
   existing labels and `operations` are unchanged.
 
+- Connector supervisor (ADR 0017 sections 2, 3, 5 and 7). Pumas installs a
+  connector by building its development source with the host's Go (never
+  installed; the module proxy and `go.sum` only, scratch Go directories, a
+  development receipt with the commit and digest), enrols the box with an
+  invite after checking the keychain, keeps the box token only in the
+  keychain, and runs the connector under its supervision: every launch
+  configures it against a fresh connector listener and key, then runs it with
+  its secrets on pipes. Sharing starts once the notice is accepted, the box is
+  enrolled and an endpoint is allowed, even before a picked model is loaded;
+  when models load or unload the listener is updated and the connector is
+  sent SIGHUP instead of a restart. Events are decoded and mapped to a closed
+  state set, terminal exits are not restarted, stop and quit drain shared
+  calls, and usage totals persist as counts. The connector's standard error
+  is logged with its secrets redacted, and its last line explains a failed
+  exit. New JSON-RPC methods:
+  `get_connector_status`, `install_connector`, `start_connector_enrollment`,
+  `cancel_connector_enrollment`, `accept_connector_notice`,
+  `set_connector_sharing`, `set_connector_policy` and
+  `remove_connector_enrollment`; `get_connectors` adds the notice and each
+  connector's status; status changes stream on `/events/connector-updates`.
+  The Community Tokens manifest's `run` no longer names `--engine`, and its
+  evidence records the fork's integration head.
+- Connector plugins (ADR 0017, section 1). Plugin manifests gain the
+  `connector` kind: a supervised outbound process that exposes models Pumas
+  serves to an outside network. Its strictly decoded `connector` section
+  declares the network, the endpoints it relays, argv-template commands,
+  secrets delivered on pipes, controls with declared defaults, an event map
+  and stop signals. Release sources gain `git_source` (github.com only) with
+  the `source_build` installer and `release.buildTools` (Go, its floor read
+  from `go.mod`); this release decodes and validates them, and builds
+  nothing yet. The Community Tokens manifest ships with its linux-x86_64
+  evidence record. A connector never appears as an inference backend
+  (`get_plugins`, `get_plugin`, runtime providers and engine lists leave it
+  out). New read-only JSON-RPC `get_connectors` returns each connector's
+  descriptor: network and what it discloses, endpoints with whether each is
+  offered and why not (shared video is never offered), controls with their
+  defaults (`vouched_only` on), secret ids and persistence (never values),
+  sources and variants with this host's qualification.
+- Prepared files of a model can be seen and removed. A runtime that keeps
+  prepared copies of a model outside the library says so in its manifest
+  (the `prepared_files` adapter part, `ProviderBehavior::keeps_prepared_files`);
+  Strata is the first. New `get_model_prepared_files` lists each set with its
+  runtime, GPU, plan (build and context) and size, and why it cannot be
+  removed now when it cannot. New `remove_model_prepared_files` removes one
+  set and reports the bytes freed, or refuses with a reason (`in_use` while
+  an instance of the model is starting, loading, running or stopping from
+  it, or a profile of that runtime runs a process on its GPU; `preparing` while a serve prepares or loads it; `not_found`). The
+  model's details show "Prepared for Strata (GPU 1): 23.00 GB" with a
+  "Remove prepared files" action; the next load prepares the files again.
+- Installing a managed runtime now creates its default preset, so the engine
+  can be picked in the Run panel right away. The preset uses the runtime's
+  declared first provider mode and default device mode (the GPU where the
+  runtime declares it first). Runtimes already installed with no preset get
+  one at startup. Pumas creates it once per runtime: it never replaces or
+  duplicates a user's preset and never brings back one the user deleted.
 - `/v1/models` work labels are runtime-neutral. `capabilities` now carries
   the work label (`image_generation`, `video_generation`,
   `audio_transcription`, `speech_generation`, `text_embedding`, `rerank`)
@@ -635,6 +690,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Ollama on Apple Silicon now selects upstream's macOS server archive
+  (`ollama-darwin.tgz`, or an arch-specific `ollama-darwin-arm64` archive
+  when published). Before, the rule spelled macOS `macos` and never matched.
+  A release with no matching archive is listed and refused with the reason,
+  naming what it looked for and what the release publishes.
 - **Set up** on a run panel engine that has no preset yet (for example a
   newly installed Strata) now opens that engine's page with a new preset in
   the editor, scrolled into view, using the defaults the engine declares.

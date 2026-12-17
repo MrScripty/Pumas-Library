@@ -242,6 +242,12 @@ pub struct ProviderBehavior {
     pub supports_dedicated_model_processes: bool,
     pub supports_launch_on_serve: bool,
     pub supports_default_profile_fallback: bool,
+    /// The runtime keeps prepared copies of a model's files outside the
+    /// library (its manifest's `prepared_files` adapter part), which
+    /// `get_model_prepared_files` lists and `remove_model_prepared_files`
+    /// removes.
+    #[serde(default)]
+    pub keeps_prepared_files: bool,
 }
 
 impl ProviderBehavior {
@@ -295,6 +301,7 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: false,
             supports_launch_on_serve: false,
             supports_default_profile_fallback: true,
+            keeps_prepared_files: false,
         }
     }
 
@@ -366,6 +373,7 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: true,
             supports_launch_on_serve: true,
             supports_default_profile_fallback: true,
+            keeps_prepared_files: false,
         }
     }
 
@@ -411,6 +419,7 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: false,
             supports_launch_on_serve: false,
             supports_default_profile_fallback: false,
+            keeps_prepared_files: false,
         }
     }
 
@@ -455,6 +464,7 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: true,
             supports_launch_on_serve: true,
             supports_default_profile_fallback: false,
+            keeps_prepared_files: false,
         }
     }
 
@@ -510,6 +520,7 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: false,
             supports_launch_on_serve: true,
             supports_default_profile_fallback: false,
+            keeps_prepared_files: false,
         }
     }
 
@@ -551,6 +562,7 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: true,
             supports_launch_on_serve: true,
             supports_default_profile_fallback: false,
+            keeps_prepared_files: false,
         }
     }
 
@@ -595,6 +607,7 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: true,
             supports_launch_on_serve: true,
             supports_default_profile_fallback: false,
+            keeps_prepared_files: true,
         }
     }
 

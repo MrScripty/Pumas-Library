@@ -6,6 +6,9 @@ import type {
   StaleInstanceReleaseResult,
 } from '@pumas/desktop-contract';
 import type {
+  ConnectorCommandResponse,
+  GetConnectorStatusResponse,
+  GetConnectorsResponse,
   GetPluginsResponse,
 } from './api-plugins';
 import type {
@@ -67,6 +70,34 @@ export interface DesktopBridgeUtilityAPI {
   // ========================================
   /** Get all registered plugins */
   get_plugins(): Promise<GetPluginsResponse>;
+  /** Get the connector plugins' descriptors (ADR 0017) */
+  get_connectors(): Promise<GetConnectorsResponse>;
+  /** Each connector's status, or one connector's */
+  get_connector_status(connectorId?: string): Promise<GetConnectorStatusResponse>;
+  /** Build and install the connector from its development source */
+  install_connector(connectorId: string): Promise<ConnectorCommandResponse>;
+  /** Enrol this box with an invite code (and a server where allowed) */
+  start_connector_enrollment(
+    connectorId: string,
+    inviteCode: string,
+    server?: string,
+  ): Promise<ConnectorCommandResponse>;
+  cancel_connector_enrollment(connectorId: string): Promise<ConnectorCommandResponse>;
+  /** Accept the privacy notice version the descriptor reports */
+  accept_connector_notice(connectorId: string, version: string): Promise<ConnectorCommandResponse>;
+  set_connector_sharing(
+    connectorId: string,
+    enabled: boolean,
+    abort?: boolean,
+  ): Promise<ConnectorCommandResponse>;
+  set_connector_policy(policy: {
+    connector_id: string;
+    picked_models?: { model_id: string; alias?: string }[];
+    allowed_endpoints?: string[];
+    allow_tools?: boolean;
+    vouched_only?: boolean;
+  }): Promise<ConnectorCommandResponse>;
+  remove_connector_enrollment(connectorId: string): Promise<ConnectorCommandResponse>;
 
 
 

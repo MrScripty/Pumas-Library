@@ -78,9 +78,15 @@ pub async fn install_version(
     if let Some(vm) = get_version_manager(state, &app_id_str).await {
         // Start the installation (returns a progress receiver)
         match vm.install_version_with_preview(tag, preview_id).await {
-            Ok(_rx) => {
-                // Installation started successfully
-                // Progress can be monitored via get_installation_progress
+            Ok(rx) => {
+                // Progress can be monitored via get_installation_progress.
+                // Once the install succeeds, the runtime gets its default
+                // profile so it can be picked right away.
+                tokio::spawn(seed_profiles_after_install(
+                    state.api.clone(),
+                    state.version_managers.clone(),
+                    rx,
+                ));
                 Ok(InstallVersionOutcome::started(tag))
             }
             Err(e) => {
@@ -90,6 +96,64 @@ pub async fn install_version(
         }
     } else {
         Ok(InstallVersionOutcome::missing_manager(app_id_str))
+    }
+}
+
+type VersionManagers = std::sync::Arc<
+    tokio::sync::RwLock<std::collections::HashMap<String, pumas_app_manager::VersionManager>>,
+>;
+
+async fn seed_profiles_after_install(
+    api: std::sync::Arc<pumas_library::PumasApi>,
+    managers: VersionManagers,
+    progress: tokio::sync::mpsc::Receiver<pumas_app_manager::ProgressUpdate>,
+) {
+    if install_succeeded(progress).await {
+        seed_installed_runtime_profiles(&api, &managers).await;
+    }
+}
+
+/// Reads an install's progress to its end: true only when it reports a
+/// successful completion. An error, a failed completion or a closed channel
+/// is not a success.
+async fn install_succeeded(
+    mut progress: tokio::sync::mpsc::Receiver<pumas_app_manager::ProgressUpdate>,
+) -> bool {
+    while let Some(update) = progress.recv().await {
+        if let pumas_app_manager::ProgressUpdate::Completed { success } = update {
+            return success;
+        }
+    }
+    false
+}
+
+/// Gives every runtime with an installed version its default profile, once
+/// per runtime. Runs at startup for runtimes installed before this existed
+/// and after each successful install.
+pub(crate) async fn seed_default_runtime_profiles(state: &AppState) {
+    seed_installed_runtime_profiles(&state.api, &state.version_managers).await;
+}
+
+async fn seed_installed_runtime_profiles(
+    api: &pumas_library::PumasApi,
+    managers: &VersionManagers,
+) {
+    let managers: Vec<(String, pumas_app_manager::VersionManager)> = managers
+        .read()
+        .await
+        .iter()
+        .map(|(app_id, manager)| (app_id.clone(), manager.clone()))
+        .collect();
+    let mut installed = Vec::new();
+    for (app_id, manager) in managers {
+        match manager.get_installed_versions().await {
+            Ok(versions) if !versions.is_empty() => installed.push(app_id),
+            Ok(_) => {}
+            Err(error) => warn!(%app_id, %error, "could not list installed runtime versions"),
+        }
+    }
+    if let Err(error) = api.seed_default_runtime_profiles(&installed).await {
+        warn!(%error, "could not create default runtime profiles");
     }
 }
 
@@ -223,4 +287,30 @@ pub async fn repair_version(
             RepairVersionOutcome::failed(PublicError::from(&error).message.into())
         }
     })
+}
+
+#[cfg(test)]
+mod install_seed_tests {
+    use super::install_succeeded;
+    use pumas_app_manager::ProgressUpdate;
+
+    async fn outcome(updates: Vec<ProgressUpdate>) -> bool {
+        let (sender, receiver) = tokio::sync::mpsc::channel(8);
+        for update in updates {
+            sender.send(update).await.unwrap();
+        }
+        drop(sender);
+        install_succeeded(receiver).await
+    }
+
+    #[tokio::test]
+    async fn only_a_successful_completion_seeds_profiles() {
+        let error = || ProgressUpdate::Error {
+            message: "failed".to_string(),
+        };
+        assert!(outcome(vec![error(), ProgressUpdate::Completed { success: true }]).await);
+        assert!(!outcome(vec![error(), ProgressUpdate::Completed { success: false }]).await);
+        assert!(!outcome(vec![error()]).await);
+        assert!(!outcome(vec![]).await);
+    }
 }

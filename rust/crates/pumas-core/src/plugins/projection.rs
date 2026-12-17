@@ -99,6 +99,7 @@ impl ProviderBehavior {
                 .iter()
                 .any(|mode| mode.launch_on_serve),
             supports_default_profile_fallback: manifest.access.default_profile_fallback,
+            keeps_prepared_files: keeps_prepared_files(manifest, serving_adapter_kind)?,
         })
     }
 }
@@ -211,6 +212,25 @@ fn placement_policy(
         }
         _ => Err(format!(
             "plugin {plugin} declares request controls {controls:?}, which need a placement part"
+        )),
+    }
+}
+
+/// Whether the plugin's adapter module keeps prepared copies of models
+/// (its `prepared_files` part). Only a module with code that lists and
+/// removes them may declare it.
+fn keeps_prepared_files(
+    manifest: &InferenceBackendManifest,
+    adapter: ProviderServingAdapterKind,
+) -> Result<bool, String> {
+    if !manifest.has_adapter_part(AdapterPart::PreparedFiles) {
+        return Ok(false);
+    }
+    match adapter {
+        ProviderServingAdapterKind::StrataRuntime => Ok(true),
+        _ => Err(format!(
+            "plugin {} declares a prepared_files part that its adapter module does not have",
+            manifest.id
         )),
     }
 }

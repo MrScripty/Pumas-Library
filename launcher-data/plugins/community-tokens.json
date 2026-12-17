@@ -168,8 +168,6 @@
       "run": {
         "args": [
           "run",
-          "--engine",
-          "{engine_url}",
           "--allow-endpoints",
           "{allowed_endpoints}",
           "--config",

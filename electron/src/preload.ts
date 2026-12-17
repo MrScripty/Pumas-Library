@@ -840,6 +840,14 @@ const electronAPI = {
   // ========================================
   get_plugins: () => apiCall('get_plugins'),
   get_connectors: () => apiCall('get_connectors'),
+  get_connector_status: (connectorId?: string) => apiCall('get_connector_status', connectorId ? { connector_id: connectorId } : {}),
+  install_connector: (connectorId: string) => apiCall('install_connector', { connector_id: connectorId }),
+  start_connector_enrollment: (connectorId: string, inviteCode: string, server?: string) => apiCall('start_connector_enrollment', { connector_id: connectorId, invite_code: inviteCode, ...(server ? { server } : {}) }),
+  cancel_connector_enrollment: (connectorId: string) => apiCall('cancel_connector_enrollment', { connector_id: connectorId }),
+  accept_connector_notice: (connectorId: string, version: string) => apiCall('accept_connector_notice', { connector_id: connectorId, version }),
+  set_connector_sharing: (connectorId: string, enabled: boolean, abort = false) => apiCall('set_connector_sharing', { connector_id: connectorId, enabled, abort }),
+  set_connector_policy: (policy: { connector_id: string; picked_models?: { model_id: string; alias?: string }[]; allowed_endpoints?: string[]; allow_tools?: boolean; vouched_only?: boolean }) => apiCall('set_connector_policy', policy),
+  remove_connector_enrollment: (connectorId: string) => apiCall('remove_connector_enrollment', { connector_id: connectorId }),
 
   // ========================================
   // Window Controls (Electron-specific)

@@ -149,6 +149,42 @@ its clients are unchanged.
 - Status counts shared calls per endpoint and outcome this session, and the
   tokens the pipeline reported in `usage` (never estimated).
 
+## Connector supervisor
+
+`src/connector_supervisor/` runs connector plugins (ADR 0017 sections 2, 3,
+5 and 7). One actor task per connector owns its install, enrolment,
+settings, listener and process; the JSON-RPC methods send it commands and
+read the status it publishes.
+
+- **Install** (`install_connector`) builds a `git_source` with the
+  `source_build` installer in `pumas-app-manager`: the declared ref is
+  listed at its head, that commit is fetched and verified, the host's Go is
+  checked against `go.mod`'s `go` line (never installed), and the build runs
+  with `GOTOOLCHAIN=local`, the declared module proxy only, `GOSUMDB=off` and
+  scratch Go directories. The receipt records the source as development.
+- **Enrolment** (`start_connector_enrollment`, `cancel_connector_enrollment`)
+  needs the notice accepted and a usable secret store before the invite is
+  used. The `confirm` line becomes `awaiting_confirmation`; the `enrolled`
+  line's token is stored, read back and compared. If the store fails after
+  that, the token is kept for this session only and the status says so.
+- **Sharing** starts when it is on, the notice is accepted, the box is
+  enrolled and an endpoint is allowed, even with no picked model served yet
+  (`shared_models_reason` says so). Every launch opens a listener with a new
+  key, runs `configure` against it, then `run` (which takes no `--engine`).
+  Secrets travel on their own pipes. When the shared models being served
+  change, the listener is updated and the connector gets SIGHUP; it is not
+  restarted.
+- **Events** are bounded lines decoded at the boundary; an unsupported
+  version stops the instance with both versions. Exits the manifest calls
+  terminal (and `already_serving`) are not restarted; others restart with
+  backoff and jitter.
+- **Stop** closes listener admission, waits for shared calls, then sends the
+  drain signal; quitting Pumas drains. The stale-instance scan stops a
+  connector a crashed Pumas left running.
+- Settings and usage totals (counts only) live in
+  `<launcher data>/connectors/<id>/settings.json`; the token never does.
+  Status changes stream on `/events/connector-updates` (`connector-update`).
+
 ## Explicit S3 model import
 
 The optional `s3` Cargo feature composes the existing native

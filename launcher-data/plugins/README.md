@@ -66,7 +66,10 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   argument vectors, never shell text. Templates use only `{engine_url}`
   `{config_path}` `{server_url}` `{invite_code}` `{shared_models}`
   `{allowed_endpoints}` `{concurrency}` and, only in a secret's `deliver.fd`,
-  `{fd}`. A command's `secrets` name declared secrets.
+  `{fd}`. A command's `secrets` name declared secrets. Pumas runs
+  `configure` against its connector listener before every `run`, so `run`
+  names no engine; when the shared models change it updates the listener and
+  sends the connector SIGHUP, which re-reads the model list.
 - `secrets` are `keychain` (stored in the OS keychain store, with the command
   and JSON pointer they are `obtain`ed from) or `per_launch` (generated for
   each launch). Each is delivered on its own pipe (`deliver.fd`), never on

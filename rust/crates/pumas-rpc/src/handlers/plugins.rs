@@ -37,8 +37,11 @@ pub async fn get_plugins(state: &AppState, _params: &Value) -> pumas_library::Re
 
 /// `get_connectors`: each connector plugin's descriptor (ADR 0017).
 pub async fn get_connectors(state: &AppState, _params: &Value) -> pumas_library::Result<Value> {
+    let supervisor = state.connectors.get();
     Ok(serde_json::to_value(
-        crate::contract::ConnectorsOutcome::from_registry(&state.plugin_registry),
+        crate::contract::ConnectorsOutcome::with_status(&state.plugin_registry, |id| {
+            supervisor.and_then(|supervisor| supervisor.status(id))
+        }),
     )?)
 }
 

@@ -1,4 +1,11 @@
-import type { ConnectorsOutcome, PluginConfig, PluginsOutcome } from '@pumas/desktop-contract';
+import type {
+  ConnectorCommandOutcome,
+  ConnectorsOutcome,
+  ConnectorStatus,
+  ConnectorStatusOutcome,
+  PluginConfig,
+  PluginsOutcome,
+} from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
 
 // ============================================================================
@@ -18,6 +25,12 @@ export type GetPluginsResponse = PluginsOutcome;
 
 // Declared by the backend (`get_connectors`, ADR 0017) and generated.
 export type GetConnectorsResponse = ConnectorsOutcome;
+
+// Connector supervisor (ADR 0017), declared by the backend and generated.
+export type GetConnectorStatusResponse = ConnectorStatusOutcome;
+export type ConnectorCommandResponse = ConnectorCommandOutcome;
+/** One `/events/connector-updates` event's data. */
+export type ConnectorUpdateEvent = ConnectorStatus;
 
 export interface GetPluginResponse extends BaseResponse {
   plugin?: PluginConfigResponse;

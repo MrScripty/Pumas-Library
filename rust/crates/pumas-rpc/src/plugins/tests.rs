@@ -452,5 +452,10 @@ fn the_community_tokens_evidence_records_the_tested_fork_head() {
     assert_eq!(record["plugin"], "community-tokens");
     assert_eq!(record["source"]["repo"], serde_json::json!(source.repo));
     assert_eq!(record["source"]["ref"], serde_json::json!(source.git_ref));
-    assert_eq!(record["source"]["commit"], "5fac9d5");
+    // The evidence follows the integration head; it names a full commit.
+    let commit = record["source"]["commit"].as_str().unwrap();
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "{commit}"
+    );
 }

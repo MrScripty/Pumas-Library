@@ -1,8 +1,9 @@
 //! `get_connectors`: each connector plugin's descriptor (ADR 0017).
 //!
-//! A read-only projection of the connector manifests the registry accepted.
-//! It carries no secret values and no install, enrolment or sharing state;
-//! later slices add those as new fields (additive).
+//! A read-only projection of the connector manifests the registry accepted,
+//! with the privacy notice to accept and, when the supervisor runs, each
+//! connector's install, enrolment and policy state (`status`). It carries no
+//! secret values.
 
 use pumas_library::plugins::connector::{ConnectorEndpoint, ConnectorManifest, SecretPersistence};
 use pumas_library::plugins::manifest::{
@@ -20,12 +21,26 @@ pub(crate) struct ConnectorsOutcome {
 }
 
 impl ConnectorsOutcome {
+    /// The descriptors alone (the contract fixtures).
+    #[cfg_attr(not(any(test, feature = "export-contract")), allow(dead_code))]
     pub(crate) fn from_registry(registry: &PluginRegistry) -> Self {
+        Self::with_status(registry, |_| None)
+    }
+
+    /// The descriptors with each connector's supervisor status.
+    pub(crate) fn with_status(
+        registry: &PluginRegistry,
+        status: impl Fn(&str) -> Option<super::ConnectorStatus>,
+    ) -> Self {
         Self {
             success: true,
             connectors: registry
                 .connectors()
-                .map(ConnectorDescriptor::from_manifest)
+                .map(|manifest| {
+                    let mut descriptor = ConnectorDescriptor::from_manifest(manifest);
+                    descriptor.status = status(&manifest.id);
+                    descriptor
+                })
                 .collect(),
         }
     }
@@ -49,6 +64,22 @@ pub(crate) struct ConnectorDescriptor {
     variants: Vec<ConnectorVariant>,
     /// Whether this host can run the connector, and why not.
     host: ConnectorHostQualification,
+    /// The privacy notice the owner accepts before enrolment or sharing.
+    notice: ConnectorNotice,
+    /// Install, enrolment, policy and run state; absent before the
+    /// connector supervisor has started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<super::ConnectorStatus>,
+}
+
+/// The notice's version and what the network's operator receives. The
+/// wording is the frontend's; the backend owns the version and the facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorNotice {
+    /// Pass this to `accept_connector_notice`.
+    version: String,
+    discloses: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -315,6 +346,11 @@ impl ConnectorDescriptor {
                 .collect(),
             variants: manifest.variants.iter().map(variant).collect(),
             host: host_qualification(&manifest.variants),
+            notice: ConnectorNotice {
+                version: pumas_library::connectors::notice_version(&connector.network.discloses),
+                discloses: connector.network.discloses.clone(),
+            },
+            status: None,
         }
     }
 }

@@ -57,6 +57,11 @@ pub(crate) mod model_operations;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use connectors::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod connector_status;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+#[allow(unused_imports)]
+pub(crate) use connector_status::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod runtime_installs;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod runtime_providers;

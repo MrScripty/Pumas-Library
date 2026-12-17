@@ -6,6 +6,8 @@
 #[cfg(feature = "inference-plugins")]
 mod artifacts;
 mod catalog_projection;
+#[cfg(feature = "inference-plugins")]
+mod connector_listener;
 mod contract;
 mod discovery;
 #[cfg(feature = "inference-plugins")]

@@ -101,6 +101,54 @@ project their outcomes.
 - Features: `inference-plugins` (default), `s3`, `export-contract`,
   `test-support`; see the [Rust guide](../../README.md#features-and-variants).
 
+## Connector listener
+
+A connector plugin (ADR 0017) shares models Pumas serves with an outside
+network. Its calls never use `/v1`: each running connector gets a listener of
+its own (`src/connector_listener/`), opened on `127.0.0.1` at a random port
+before the connector starts and closed after it stops. `/v1`, its routes and
+its clients are unchanged.
+
+- Every request must carry the per-launch key as `Authorization: Bearer
+  <key>`, or it gets 401. The key is generated per launch
+  (`secret_store::generate_ephemeral_key`) and never stored.
+- It serves only `GET /v1/models`, `GET /openapi.json`, `OPTIONS` and the
+  allowed endpoints (`chat`, `images`, `speech`, `transcriptions`; never
+  `videos`). Every other path, including `/rpc`, model operations, artifacts
+  and the event streams, gets 404 with the list of routes served.
+  `/openapi.json` lists exactly the allowed endpoint routes.
+- `/v1/models` lists only the shared models a profile serves now, each named
+  by its shared alias, with `id`, `object`, `created`, `owned_by`, `engine`,
+  `capabilities` (narrowed to the allowed endpoints) and `context_length`.
+- A body that fails to decode is 400 before admission and is not counted.
+  A model that is not shared or not served now, tool-calling fields
+  (`tools`, `tool_choice`, `functions`, `function_call`) unless the owner
+  allows tools, and `integrations` or `mcp_servers` are refused with a code
+  and a short reason that never names a local path, a library id or an
+  unshared model.
+- Admitted calls enter the same handlers as `/v1`, tagged with the
+  connector's origin, in a lower admission class: they hold none of the `/v1`
+  gateway's admission and are admitted only while no owner generation is in
+  flight. Every `/v1` generation (chat, completions, images, speech,
+  transcriptions, model operations) and every JSON-RPC
+  `run_model_operation` is the owner's; model lists, status,
+  embeddings and artifacts are not generations. While one is in flight, new
+  shared calls get 503 `box_busy` with a neutral message, and the listener's
+  local status says `paused: owner_active`. Sharing resumes as soon as none
+  is in flight. A shared call in flight keeps running when its profile has a
+  free slot beside the owner's generation and is cancelled through the
+  generation's disconnect path when it does not.
+- A model already running a shared call takes another only when its profile
+  reports a free slot; with unknown capacity it takes one at a time. Beyond
+  that a shared call gets `box_busy`.
+- A pipeline error reaches the shared caller only as its status with the
+  neutral code `call_failed`, because the pipeline's reasons may name local
+  models.
+- Results are returned inline only; nothing is persisted. Answers name the
+  model by its shared alias, in JSON answers and in each streamed event.
+- Status counts shared calls per endpoint and outcome this session, and the
+  tokens the pipeline reported in `usage` (never estimated).
+
 ## Explicit S3 model import
 
 The optional `s3` Cargo feature composes the existing native

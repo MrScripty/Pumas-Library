@@ -93,6 +93,7 @@ function ConnectorPanel({ descriptor, status, refusal, busy, run, libraryModels 
                   type="button"
                   className="btn quiet"
                   data-testid="connector-stop-now"
+                  disabled={busy}
                   title="Ends calls in progress"
                   onClick={() => void run((api) => api.set_connector_sharing(id, false, true))}
                 >

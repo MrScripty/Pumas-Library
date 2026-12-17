@@ -40,8 +40,11 @@ export function useConnectors(): ConnectorsState {
   const [refusals, setRefusals] = useState<ReadonlyMap<string, string>>(new Map());
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const mounted = useRef(true);
+  // Connectors a streamed update reached while a snapshot was in flight.
+  const streamedSinceSnapshot = useRef(new Set<string>());
 
   const putStatus = useCallback((status: ConnectorStatus) => {
+    streamedSinceSnapshot.current.add(status.connector_id);
     setStatuses((current) => new Map(current).set(status.connector_id, status));
   }, []);
 
@@ -52,12 +55,19 @@ export function useConnectors(): ConnectorsState {
       setDescriptors([]);
       return;
     }
+    streamedSinceSnapshot.current = new Set();
     try {
       const outcome = await api.get_connectors();
       if (!mounted.current) return;
       setDescriptors(outcome.connectors);
-      setStatuses(new Map(
-        outcome.connectors.flatMap((descriptor) => (descriptor.status ? [[descriptor.id, descriptor.status] as const] : [])),
+      const streamed = streamedSinceSnapshot.current;
+      // A streamed status newer than this snapshot is kept.
+      setStatuses((current) => new Map(
+        outcome.connectors.flatMap((descriptor) => {
+          const kept = streamed.has(descriptor.id) ? current.get(descriptor.id) : undefined;
+          const next = kept ?? descriptor.status;
+          return next ? [[descriptor.id, next] as const] : [];
+        }),
       ));
       setLoadError(null);
     } catch (error) {
@@ -87,7 +97,10 @@ export function useConnectors(): ConnectorsState {
 
   const run = useCallback(async (connectorId: string, command: ConnectorCommand) => {
     const api = getElectronAPI();
-    if (!api) return false;
+    if (!api) {
+      setRefusals((current) => new Map(current).set(connectorId, 'Sharing needs the desktop app’s backend.'));
+      return false;
+    }
     setBusy((current) => new Set(current).add(connectorId));
     let refusal: string | null = null;
     try {

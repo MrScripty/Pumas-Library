@@ -167,7 +167,9 @@ describe('SharingPage', () => {
     render(<SharingPage libraryModels={models} />);
     fireEvent.click(await screen.findByTestId('connector-stop'));
     expect(api.set_connector_sharing).toHaveBeenLastCalledWith('community-tokens', false, false);
+    await waitFor(() => expect(screen.getByTestId('connector-stop-now')).toBeEnabled());
     fireEvent.click(screen.getByTestId('connector-stop-now'));
+    expect(screen.getByTestId('connector-stop-now')).toBeDisabled();
     await waitFor(() => expect(api.set_connector_sharing).toHaveBeenLastCalledWith('community-tokens', false, true));
     push(status({ policy: { ...base.policy, sharing: true }, state: { state: 'stopping', waiting_on: ['chat call 1'] } }));
     expect(screen.getByTestId('connector-draining')).toHaveTextContent('waiting on chat call 1');
@@ -222,5 +224,15 @@ describe('SharingPage', () => {
     }));
     expect(screen.getByTestId('connector-state')).toHaveTextContent('Next try in 4 s');
     expect(screen.getByTestId('connector-last-error')).toHaveTextContent('gateway closed the connection');
+  });
+
+  it('keeps a streamed status that arrives while the snapshot is loading', async () => {
+    let resolve: (value: unknown) => void = () => undefined;
+    const { api, push } = installApi(status());
+    api.get_connectors.mockImplementationOnce(() => new Promise((r) => { resolve = r; }) as never);
+    render(<SharingPage libraryModels={models} />);
+    push(status({ state: { state: 'online' } }));
+    await act(async () => resolve({ success: true, connectors: [descriptor(status())] }));
+    expect(screen.getByTestId('connector-state')).toHaveTextContent('Online');
   });
 });

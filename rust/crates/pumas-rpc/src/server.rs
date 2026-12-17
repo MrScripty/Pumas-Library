@@ -445,6 +445,14 @@ pub(crate) async fn start_server_with_startup(
 
     #[cfg(feature = "s3")]
     let s3_worker = crate::s3_imports::S3ImportWorker::start(state.clone(), s3_jobs);
+    // Runtimes installed before default profiles were created get theirs.
+    #[cfg(feature = "inference-plugins")]
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            crate::handlers::seed_default_runtime_profiles(&state).await;
+        });
+    }
 
     // Connector plugins (ADR 0017): one supervisor actor per connector,
     // each beginning with its stale-instance scan.

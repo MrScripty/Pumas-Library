@@ -72,7 +72,7 @@ describe('ModelPreparedFilesPanel', () => {
     render(<ModelPreparedFilesPanel modelId={MODEL} />);
     const button = await screen.findByRole('button', { name: 'Remove prepared files' });
     expect((button as HTMLButtonElement).disabled).toBe(true);
-    expect(screen.getByText(new RegExp(`Can’t remove now: ${reason.replace(/[()]/g, '\\$&')}`))).toBeTruthy();
+    expect(screen.getByText(`Can’t remove now: ${reason}`)).toBeTruthy();
   });
 
   it('shows the backend refusal when a removal is refused', async () => {

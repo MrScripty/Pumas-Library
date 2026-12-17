@@ -257,10 +257,10 @@ pub(crate) struct ConnectorLastError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct ConnectorEngine {
-    /// As the connector reported it (an object such as `{"name": ...}`),
-    /// with each string redacted.
+    /// As the connector reported it (an object such as `{"name": ...}`;
+    /// a bare name becomes `{"name": ...}`), with each string redacted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) engine: Option<serde_json::Value>,
+    pub(crate) engine: Option<serde_json::Map<String, serde_json::Value>>,
     pub(crate) capabilities: Vec<String>,
 }
 

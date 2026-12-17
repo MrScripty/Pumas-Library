@@ -1731,7 +1731,13 @@ impl Actor {
             }
             ConnectorEvent::EngineDetected => {
                 self.engine = Some(ConnectorEngine {
-                    engine: record.engine.as_ref().map(redact_value),
+                    engine: record
+                        .engine
+                        .as_ref()
+                        .map(|engine| match redact_value(engine) {
+                            Value::Object(fields) => fields,
+                            other => serde_json::Map::from_iter([("name".to_owned(), other)]),
+                        }),
                     capabilities: record.capabilities.clone(),
                 });
             }

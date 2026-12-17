@@ -207,3 +207,40 @@ fn go_versions_compare_numerically() {
     assert_eq!(compare_versions("1.27", "1.27.0"), Equal);
     assert_eq!(compare_versions("1.9", "1.27"), Less);
 }
+
+/// The real build of the shipped Community Tokens source. Opt-in: it needs
+/// git, the host's Go on PATH and the network, so it runs only when
+/// `PUMAS_REAL_SOURCE_BUILD_ROOT` names a scratch directory. It prints the
+/// receipt for the evidence record.
+#[test]
+#[ignore = "network and host Go; set PUMAS_REAL_SOURCE_BUILD_ROOT"]
+fn real_build_of_the_shipped_connector_source() {
+    let Some(root) =
+        std::env::var_os("PUMAS_REAL_SOURCE_BUILD_ROOT").filter(|root| !root.is_empty())
+    else {
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let manifest: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../launcher-data/plugins/community-tokens.json"
+    ))
+    .unwrap();
+    let source: pumas_library::plugins::manifest::ReleaseSource =
+        serde_json::from_value(manifest["release"]["sources"][0].clone()).unwrap();
+    let entry = manifest["release"]["entry"]["linux"].as_str().unwrap();
+    let spec = GoSourceSpec::from_source(&source, entry).unwrap();
+    let receipt = build_and_install(
+        &spec,
+        &HostTools::detect(),
+        &root.join("installs"),
+        &root.join("scratch"),
+        &AtomicBool::new(false),
+        |stage| eprintln!("stage {stage:?}"),
+    )
+    .unwrap_or_else(|error| panic!("{:?}: {}", error.stage, error.reason));
+    println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
+    assert_eq!(
+        installed(&root.join("installs")).unwrap().unwrap().commit,
+        receipt.commit
+    );
+}

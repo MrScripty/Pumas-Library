@@ -101,6 +101,7 @@ enum EnrolState {
 enum Event {
     Message(Option<Message>),
     Served,
+    Library,
     Owner,
     Run(Option<ChildMessage>),
     Enrol(Option<ChildMessage>),
@@ -130,6 +131,8 @@ pub(super) struct Actor {
     install_cancel: Option<Arc<AtomicBool>>,
     /// The last standard-error line of a process that failed, redacted.
     stderr_tail: Option<String>,
+    /// The library's models, read with the served set.
+    library: Vec<super::host::LibraryModelFact>,
     enrol: Option<Enrol>,
     enrol_state: EnrolState,
     session_token: Option<(Secret, String)>,
@@ -186,6 +189,7 @@ pub(super) fn spawn(
         install_messages: None,
         install_cancel: None,
         stderr_tail: None,
+        library: Vec::new(),
         enrol: None,
         enrol_state: EnrolState::None,
         session_token: None,
@@ -230,6 +234,7 @@ fn placeholder_status() -> ConnectorStatus {
             allowed_endpoints: Vec::new(),
             endpoints: Vec::new(),
             served_models: Vec::new(),
+            models: Vec::new(),
             allow_tools: false,
             vouched_only: false,
         },
@@ -335,8 +340,10 @@ impl Actor {
         .ok()
         .flatten();
         let mut served_changes = self.host.served_changes();
+        let mut library_changes = self.host.library_changes();
         let mut owner = self.host.owner_activity().subscribe();
         self.refresh_served().await;
+        self.refresh_library().await;
         self.reconcile().await;
         self.publish();
         loop {
@@ -363,6 +370,12 @@ impl Actor {
                         }
                         _ => Event::Served,
                     },
+                    changed = library_changes.recv() => {
+                        if matches!(changed, Err(broadcast::error::RecvError::Closed)) {
+                            library_changes = broadcast::channel(1).1;
+                        }
+                        Event::Library
+                    }
                     Ok(()) = owner.changed() => Event::Owner,
                     message = next(run_messages) => Event::Run(message),
                     message = next(enrol_messages) => Event::Enrol(message),
@@ -400,6 +413,7 @@ impl Actor {
                     continue;
                 }
                 Event::Served => self.refresh_served().await,
+                Event::Library => self.refresh_library().await,
                 Event::Owner => {}
                 Event::Run(message) => self.on_run_message(message).await,
                 Event::Enrol(message) => self.on_enrol_message(message).await,
@@ -588,6 +602,12 @@ impl Actor {
                     .collect(),
                 allowed_endpoints: self.settings.allowed_endpoints.clone(),
                 endpoints: policy::endpoint_eligibility(&self.manifest),
+                models: policy::model_eligibility(
+                    &self.manifest,
+                    &self.settings.allowed_endpoints,
+                    &self.library,
+                    &self.served,
+                ),
                 served_models: self
                     .served
                     .iter()
@@ -632,6 +652,24 @@ impl Actor {
             Ok(served) => self.served = served,
             Err(reason) => {
                 self.last_error = Some((None, redact(&reason), now()));
+            }
+        }
+    }
+
+    /// Re-read the library's models (start and library changes only).
+    async fn refresh_library(&mut self) {
+        match self.host.library_models().await {
+            Ok(library) => self.library = library,
+            Err(reason) => {
+                // Keep an earlier error beside this one rather than replace it.
+                let reason = redact(&reason);
+                let message = match self.last_error.take() {
+                    Some((_, earlier, _)) if !earlier.contains(&reason) => {
+                        format!("{earlier}; {reason}")
+                    }
+                    _ => reason,
+                };
+                self.last_error = Some((None, message, now()));
             }
         }
     }
@@ -952,6 +990,7 @@ impl Actor {
             .map_err(|error| format!("the instance directory cannot be created: {error}"))?;
         let (child, messages) = child::start(ChildSpec {
             label: self.id.to_string(),
+            log_stderr: false,
             program: executable,
             args,
             working_dir: self.instance_dir(),
@@ -1341,6 +1380,7 @@ impl Actor {
                 .map_err(|error| format!("the instance directory cannot be created: {error}"))?;
             Ok::<_, String>(child::start(ChildSpec {
                 label: self.id.to_string(),
+                log_stderr: true,
                 program: executable,
                 args,
                 working_dir: self.instance_dir(),
@@ -1422,6 +1462,7 @@ impl Actor {
         args.extend(policy::run_extra_args(&self.manifest, &run.effective)?);
         let (child, messages) = child::start(ChildSpec {
             label: self.id.to_string(),
+            log_stderr: true,
             program: executable,
             args,
             working_dir: instance_dir,

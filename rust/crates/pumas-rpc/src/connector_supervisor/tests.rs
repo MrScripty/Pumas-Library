@@ -39,6 +39,9 @@ struct FakeHost {
     served: Mutex<Vec<ServedModelFact>>,
     changes: broadcast::Sender<()>,
     owner: OwnerActivity,
+    /// `(model_id, record metadata)`.
+    library: Mutex<Vec<(String, serde_json::Value)>>,
+    library_changes: broadcast::Sender<()>,
 }
 
 impl FakeHost {
@@ -46,8 +49,39 @@ impl FakeHost {
         Arc::new(Self {
             served: Mutex::new(vec![served("llm/qwen/qwen3-8b")]),
             changes: broadcast::channel(8).0,
+            library: Mutex::new(vec![
+                (
+                    "llm/qwen/qwen3-8b".into(),
+                    serde_json::json!({"task_type_primary": "text-generation"}),
+                ),
+                (
+                    "llm/meta/llama-3".into(),
+                    serde_json::json!({"task_type_primary": "text-generation"}),
+                ),
+                (
+                    "diffusion/flux/flux-2".into(),
+                    serde_json::json!({"task_type_primary": "text-to-image"}),
+                ),
+                (
+                    "audio/kokoro/kokoro".into(),
+                    serde_json::json!({"task_type_primary": "text-to-speech"}),
+                ),
+                (
+                    "video/ltx/ltx-2".into(),
+                    serde_json::json!({"task_type_primary": "text-to-video"}),
+                ),
+            ]),
+            library_changes: broadcast::channel(8).0,
             owner: OwnerActivity::default(),
         })
+    }
+
+    fn import(&self, model_id: &str, metadata: serde_json::Value) {
+        self.library
+            .lock()
+            .unwrap()
+            .push((model_id.into(), metadata));
+        let _ = self.library_changes.send(());
     }
 
     fn serve(&self, models: &[&str]) {
@@ -66,6 +100,20 @@ fn served(model_id: &str) -> ServedModelFact {
 }
 
 impl ConnectorHost for FakeHost {
+    fn library_models(
+        &self,
+    ) -> BoxFuture<'static, Result<Vec<super::host::LibraryModelFact>, String>> {
+        let library = self.library.lock().unwrap().clone();
+        Box::pin(async move {
+            Ok(library
+                .into_iter()
+                .map(|(model_id, metadata)| super::host::LibraryModelFact {
+                    endpoints: super::host::declared_endpoints(&metadata),
+                    model_id,
+                })
+                .collect())
+        })
+    }
     fn listener_deps(&self) -> Result<ConnectorListenerDeps, String> {
         Ok(ConnectorListenerDeps {
             serving: Arc::new(NoServing),
@@ -81,6 +129,9 @@ impl ConnectorHost for FakeHost {
     }
     fn served_changes(&self) -> broadcast::Receiver<()> {
         self.changes.subscribe()
+    }
+    fn library_changes(&self) -> broadcast::Receiver<()> {
+        self.library_changes.subscribe()
     }
 }
 
@@ -871,4 +922,72 @@ async fn no_sighup_is_sent_while_the_connector_is_stopping() {
         "",
         "SIGHUP sent while stopping"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_policy_lists_each_library_model_with_whether_it_can_be_picked() {
+    let harness = start(true);
+    harness.host.serve(&["llm/qwen/qwen3-8b"]);
+    let outcome = harness
+        .command(Command::SetPolicy(Box::new(
+            serde_json::from_value(serde_json::json!({
+                "connector_id": CONNECTOR,
+                "allowed_endpoints": ["chat"],
+            }))
+            .unwrap(),
+        )))
+        .await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    let status = harness
+        .wait("the library", |status| {
+            status["policy"]["models"]
+                .as_array()
+                .is_some_and(|models| models.len() == 5)
+        })
+        .await;
+    let model = |id: &str| {
+        status["policy"]["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|model| model["model_id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(model("llm/qwen/qwen3-8b")["eligible"], true);
+    assert_eq!(
+        model("llm/meta/llama-3")["eligible"],
+        true,
+        "not served yet, still pickable"
+    );
+    let flux = model("diffusion/flux/flux-2");
+    assert_eq!(flux["eligible"], false);
+    assert!(
+        flux["reason"]
+            .as_str()
+            .unwrap()
+            .contains("allowed endpoint"),
+        "{flux}"
+    );
+    let video = model("video/ltx/ltx-2");
+    assert_eq!(video["eligible"], false);
+    assert!(video["reason"].is_string(), "{video}");
+    // A text-to-speech model offers speech only, so allowing only
+    // transcriptions does not make it pickable.
+    let kokoro = model("audio/kokoro/kokoro");
+    assert_eq!(kokoro["eligible"], false, "{kokoro}");
+    // A model imported with no serving change appears.
+    harness.host.import(
+        "audio/whisper/whisper",
+        serde_json::json!({"input_modalities": ["audio"], "output_modalities": ["text"]}),
+    );
+    harness
+        .wait("the import", |status| {
+            status["policy"]["models"].as_array().is_some_and(|models| {
+                models
+                    .iter()
+                    .any(|m| m["model_id"] == "audio/whisper/whisper")
+            })
+        })
+        .await;
 }

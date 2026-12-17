@@ -166,6 +166,8 @@ pub(crate) struct ConnectorPolicy {
     endpoints: Vec<ConnectorEndpointEligibility>,
     /// Models served now that can be picked.
     served_models: Vec<ConnectorServedModel>,
+    /// Every library model with whether it can be picked, and why not.
+    models: Vec<ConnectorModelEligibility>,
     allow_tools: bool,
     vouched_only: bool,
 }
@@ -185,6 +187,16 @@ pub(crate) struct ConnectorPickedModel {
     alias: String,
     /// Whether a profile serves it now.
     served: bool,
+}
+
+/// Whether the owner can pick a library model, and why not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorModelEligibility {
+    model_id: String,
+    eligible: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -312,6 +324,8 @@ pub(crate) struct ConnectorPolicyParts {
     pub(crate) endpoints: Vec<(String, Option<String>)>,
     /// `(model_id, endpoints, slots)`.
     pub(crate) served_models: Vec<(String, Vec<String>, Option<u32>)>,
+    /// `(model_id, why not)`.
+    pub(crate) models: Vec<(String, Option<String>)>,
     pub(crate) allow_tools: bool,
     pub(crate) vouched_only: bool,
 }
@@ -384,6 +398,15 @@ impl ConnectorStatus {
                     })
                     .collect(),
                 allowed_endpoints: policy.allowed_endpoints,
+                models: policy
+                    .models
+                    .into_iter()
+                    .map(|(model_id, reason)| ConnectorModelEligibility {
+                        model_id,
+                        eligible: reason.is_none(),
+                        reason,
+                    })
+                    .collect(),
                 endpoints: policy
                     .endpoints
                     .into_iter()

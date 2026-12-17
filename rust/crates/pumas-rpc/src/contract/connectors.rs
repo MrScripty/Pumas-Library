@@ -427,7 +427,7 @@ fn host_qualification(variants: &[Variant]) -> ConnectorHostQualification {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "inference-plugins"))]
 mod tests {
     use super::*;
 

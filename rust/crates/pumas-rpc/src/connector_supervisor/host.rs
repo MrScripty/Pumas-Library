@@ -21,12 +21,69 @@ pub(crate) struct ServedModelFact {
     pub(crate) slots: Option<u32>,
 }
 
+/// A model in the library and the shareable endpoints its own declarations
+/// (task and modalities) name. Empty when it declares none Pumas can map.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LibraryModelFact {
+    pub(crate) model_id: String,
+    pub(crate) endpoints: BTreeSet<ConnectorEndpoint>,
+}
+
+/// The endpoints a model record declares, from its primary task or, without
+/// one, its input and output modalities.
+pub(crate) fn declared_endpoints(metadata: &serde_json::Value) -> BTreeSet<ConnectorEndpoint> {
+    let task = metadata["task_type_primary"].as_str().unwrap_or_default();
+    let by_task = match task {
+        "text-generation" | "image-text-to-text" | "conversational" | "text2text-generation" => {
+            Some(ConnectorEndpoint::Chat)
+        }
+        "text-to-image" | "image-to-image" => Some(ConnectorEndpoint::Images),
+        "text-to-speech" | "text-to-audio" => Some(ConnectorEndpoint::Speech),
+        "automatic-speech-recognition" | "audio-to-text" => Some(ConnectorEndpoint::Transcriptions),
+        _ => None,
+    };
+    if let Some(endpoint) = by_task {
+        return [endpoint].into();
+    }
+    let list = |key: &str| -> Vec<String> {
+        metadata[key]
+            .as_array()
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (inputs, outputs) = (list("input_modalities"), list("output_modalities"));
+    let has = |set: &[String], name: &str| set.iter().any(|value| value == name);
+    let mut endpoints = BTreeSet::new();
+    if has(&inputs, "text") && has(&outputs, "text") {
+        endpoints.insert(ConnectorEndpoint::Chat);
+    }
+    if has(&outputs, "image") {
+        endpoints.insert(ConnectorEndpoint::Images);
+    }
+    if has(&inputs, "text") && has(&outputs, "audio") {
+        endpoints.insert(ConnectorEndpoint::Speech);
+    }
+    if has(&inputs, "audio") && has(&outputs, "text") {
+        endpoints.insert(ConnectorEndpoint::Transcriptions);
+    }
+    endpoints
+}
+
 pub(crate) trait ConnectorHost: Send + Sync + 'static {
+    /// Every model in the library.
+    fn library_models(&self) -> BoxFuture<'static, Result<Vec<LibraryModelFact>, String>>;
     fn listener_deps(&self) -> Result<ConnectorListenerDeps, String>;
     fn owner_activity(&self) -> OwnerActivity;
     fn served_models(&self) -> BoxFuture<'static, Result<Vec<ServedModelFact>, String>>;
     /// Fires whenever what profiles serve may have changed.
     fn served_changes(&self) -> broadcast::Receiver<()>;
+    /// Fires whenever the library's models may have changed.
+    fn library_changes(&self) -> broadcast::Receiver<()>;
 }
 
 /// The production host: the server's own state.
@@ -34,7 +91,9 @@ pub(crate) struct AppConnectorHost {
     state: Weak<AppState>,
     owner_activity: OwnerActivity,
     changes: broadcast::Sender<()>,
+    library: broadcast::Sender<()>,
     _forward: tokio::task::JoinHandle<()>,
+    _library_forward: tokio::task::JoinHandle<()>,
 }
 
 impl AppConnectorHost {
@@ -51,11 +110,67 @@ impl AppConnectorHost {
                 let _ = sender.send(());
             }
         });
+        let (library, _) = broadcast::channel(16);
+        let library_sender = library.clone();
+        let weak = Arc::downgrade(state);
+        // Watches the library's update stream for as long as Pumas runs. A
+        // stream that falls behind or fails is re-subscribed from a fresh
+        // cursor after one change is sent (so the list is re-read); it ends
+        // only when the server state is gone.
+        let library_forward = tokio::spawn(async move {
+            let mut retry = std::time::Duration::from_millis(500);
+            loop {
+                let subscriber = async {
+                    let state = weak
+                        .upgrade()
+                        .ok_or_else(|| "Pumas is shutting down".to_string())?;
+                    let cursor = state
+                        .api
+                        .list_model_library_updates_since(None, 1)
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .cursor;
+                    state
+                        .api
+                        .subscribe_model_library_update_stream_since(&cursor)
+                        .await
+                        .map_err(|error| error.to_string())
+                };
+                match subscriber.await {
+                    Ok(mut subscriber) => {
+                        retry = std::time::Duration::from_millis(500);
+                        let _ = library_sender.send(());
+                        loop {
+                            match subscriber.next_event().await {
+                                Ok(_) => {
+                                    let _ = library_sender.send(());
+                                }
+                                Err(error) => {
+                                    tracing::info!("connector library watch restarts: {error}");
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    Err(reason) => {
+                        if weak.strong_count() == 0 {
+                            return;
+                        }
+                        tracing::warn!("connector library watch could not start: {reason}");
+                    }
+                }
+                let _ = library_sender.send(());
+                tokio::time::sleep(retry).await;
+                retry = (retry * 2).min(std::time::Duration::from_secs(60));
+            }
+        });
         Self {
             state: Arc::downgrade(state),
             owner_activity: state.owner_activity.clone(),
             changes,
+            library,
             _forward: forward,
+            _library_forward: library_forward,
         }
     }
 }
@@ -63,6 +178,7 @@ impl AppConnectorHost {
 impl Drop for AppConnectorHost {
     fn drop(&mut self) {
         self._forward.abort();
+        self._library_forward.abort();
     }
 }
 
@@ -78,6 +194,25 @@ pub(crate) fn endpoint_for_capability(capability: &str) -> Option<ConnectorEndpo
 }
 
 impl ConnectorHost for AppConnectorHost {
+    fn library_models(&self) -> BoxFuture<'static, Result<Vec<LibraryModelFact>, String>> {
+        let state = self.state.upgrade();
+        Box::pin(async move {
+            let state = state.ok_or_else(|| "Pumas is shutting down".to_string())?;
+            let records = state
+                .api
+                .list_models()
+                .await
+                .map_err(|error| format!("the model library could not be read: {error}"))?;
+            Ok(records
+                .into_iter()
+                .map(|record| LibraryModelFact {
+                    endpoints: declared_endpoints(&record.metadata),
+                    model_id: record.id,
+                })
+                .collect())
+        })
+    }
+
     fn listener_deps(&self) -> Result<ConnectorListenerDeps, String> {
         self.state
             .upgrade()
@@ -148,5 +283,9 @@ impl ConnectorHost for AppConnectorHost {
 
     fn served_changes(&self) -> broadcast::Receiver<()> {
         self.changes.subscribe()
+    }
+
+    fn library_changes(&self) -> broadcast::Receiver<()> {
+        self.library.subscribe()
     }
 }

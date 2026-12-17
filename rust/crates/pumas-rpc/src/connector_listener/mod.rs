@@ -375,6 +375,12 @@ impl ConnectorListenerHandle {
         *self.shared.in_flight.borrow()
     }
 
+    /// Watch the count of shared calls in flight (each call entering or
+    /// leaving changes it), so a status can follow it without polling.
+    pub(crate) fn watch_in_flight(&self) -> watch::Receiver<usize> {
+        self.shared.in_flight.subscribe()
+    }
+
     /// Resolves once no shared call is in flight. Callers bound the wait.
     pub(crate) async fn drained(&self) {
         let mut in_flight = self.shared.in_flight.subscribe();

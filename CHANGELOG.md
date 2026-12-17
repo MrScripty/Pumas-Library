@@ -695,6 +695,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Connector status (ADR 0017 section 5): a stop's result stays shown as
+  `stopped` with whether it was complete (an incomplete drain is never shown
+  as a clean stop) until the next start or policy change, instead of turning
+  into `off` at once. `in_flight` follows each shared call entering and
+  leaving the listener. An event type the manifest does not map (such as
+  ct-agent's `models_changed`) is counted in the new `unknown_events`, not
+  shown as the last error. `engine.engine` is the object the connector
+  reported, not that object as a JSON string. Each served model in the
+  policy gains `shared_as`, the name the network sees it by.
+
 - Ollama on Apple Silicon now selects upstream's macOS server archive
   (`ollama-darwin.tgz`, or an arch-specific `ollama-darwin-arm64` archive
   when published). Before, the rule spelled macOS `macos` and never matched.

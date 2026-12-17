@@ -9,7 +9,9 @@
 //! the secret and then end of file. Secrets never travel in the environment
 //! or on standard input.
 
-use crate::platform::managed_child::{ManagedChild, ManagedChildCustodySlot};
+use crate::platform::managed_child::ManagedChild;
+#[cfg(unix)]
+use crate::platform::managed_child::ManagedChildCustodySlot;
 use crate::secret_store::Secret;
 use std::io;
 use std::process::Command;

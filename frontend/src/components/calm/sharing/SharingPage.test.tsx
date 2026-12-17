@@ -45,6 +45,7 @@ function status(overrides: Partial<ConnectorStatus> = {}): ConnectorStatus {
       built_at: '2026-12-17T10:00:00Z',
     },
     malformed_lines: 0,
+    unknown_events: 0,
     policy: {
       allow_tools: false,
       allowed_endpoints: ['chat'],
@@ -106,6 +107,24 @@ describe('SharingPage', () => {
     expect(api.install_connector).toHaveBeenCalledWith('community-tokens');
     push(status({ install: { state: 'installing', stage: 'go build' } }));
     expect(screen.getByTestId('connector-install-progress')).toHaveTextContent('go build');
+  });
+
+  it('names served models by the alias the network sees, never the library id', async () => {
+    const base = status();
+    installApi(
+      status({
+        policy: {
+          ...base.policy,
+          served_models: [
+            { model_id: 'llm/qwen', shared_as: 'qwen', endpoints: ['chat'] },
+            { model_id: 'llm/other', endpoints: ['chat'] },
+          ],
+        },
+      }),
+    );
+    render(<SharingPage libraryModels={models} />);
+    const shared = await screen.findByTestId('connector-shared-served');
+    expect(shared).toHaveTextContent(/^qwen$/);
   });
 
   it('shows provenance and licence once installed', async () => {

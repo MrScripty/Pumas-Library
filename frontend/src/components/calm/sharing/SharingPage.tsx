@@ -163,7 +163,11 @@ function ConnectorStatusFacts({ status }: { status: ConnectorStatus }) {
         <div className="fact"><dt>Server</dt><dd className="mono" data-testid="connector-server-shown">{enrolment?.server ?? '—'}</dd></div>
         <div className="fact">
           <dt>Shared models served</dt>
-          <dd>{status.policy.served_models.map((model) => model.model_id).join(', ') || 'None'}</dd>
+          <dd data-testid="connector-shared-served">
+            {status.policy.served_models
+              .flatMap((model) => (model.shared_as ? [model.shared_as] : []))
+              .join(', ') || 'None'}
+          </dd>
         </div>
         <div className="fact"><dt>Calls in progress</dt><dd data-testid="connector-in-flight">{status.in_flight}</dd></div>
         <div className="fact" title={usageLines(status.session).join('\n')}>

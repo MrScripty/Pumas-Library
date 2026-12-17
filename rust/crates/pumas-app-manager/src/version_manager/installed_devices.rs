@@ -29,7 +29,11 @@ impl VersionManager {
                         .any(|tag| llama_cpp_runtime_has_gpu_backend(&versions_dir.join(tag)))
                 })
                 .await
-                .unwrap_or(false);
+                .map_err(|error| {
+                    crate::PumasError::Other(format!(
+                        "Failed to read the installed llama.cpp backends: {error}"
+                    ))
+                })?;
                 let mut modes = vec![RuntimeDeviceMode::Auto, RuntimeDeviceMode::Cpu];
                 if gpu {
                     modes.extend([

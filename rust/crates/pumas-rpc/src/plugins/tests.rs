@@ -472,3 +472,26 @@ fn the_community_tokens_evidence_records_the_tested_fork_head() {
         "{commit}"
     );
 }
+
+#[test]
+fn only_an_adapter_with_prepared_files_code_may_declare_the_part() {
+    let strata = std::fs::read_to_string(plugins_dir().join("strata.json")).unwrap();
+    let manifest = PluginManifest::decode("strata.json", &strata).unwrap();
+    let projected =
+        ProviderBehavior::from_manifest(manifest.as_inference_backend().unwrap()).unwrap();
+    assert!(projected.keeps_prepared_files);
+
+    let llama = std::fs::read_to_string(plugins_dir().join("llama-cpp.json")).unwrap();
+    let declared = llama.replace(
+        r#""parts": ["placement", "variant_selection", "prepare_launch"]"#,
+        r#""parts": ["placement", "variant_selection", "prepare_launch", "prepared_files"]"#,
+    );
+    assert_ne!(declared, llama);
+    let manifest = PluginManifest::decode("llama-cpp.json", &declared).unwrap();
+    let refusal =
+        ProviderBehavior::from_manifest(manifest.as_inference_backend().unwrap()).unwrap_err();
+    assert!(
+        refusal.contains("prepared_files part that its adapter module does not have"),
+        "{refusal}"
+    );
+}

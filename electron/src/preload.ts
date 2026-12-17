@@ -492,6 +492,10 @@ const electronAPI = {
     apiCall('refetch_model_metadata_from_hf', { model_id: modelId }),
   get_model_documents: (modelId: string) =>
     apiCall('get_model_documents', { model_id: modelId }),
+  get_model_prepared_files: (modelId: string) =>
+    apiCall('get_model_prepared_files', { model_id: modelId }),
+  remove_model_prepared_files: (modelId: string, provider: string, setId: string) =>
+    apiCall('remove_model_prepared_files', { model_id: modelId, provider, set_id: setId }),
   backfill_model_companion_files: (modelId: string, dryRun: boolean) =>
     apiCall('backfill_model_companion_files', { model_id: modelId, dry_run: dryRun }),
   backfill_library_companion_files: (dryRun: boolean) =>

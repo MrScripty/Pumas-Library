@@ -801,6 +801,9 @@ pub enum AdapterPart {
     ModelRegistration,
     VariantSelection,
     PrepareLaunch,
+    /// The module keeps prepared copies of a model's files outside the
+    /// library, which Pumas lists and removes through it.
+    PreparedFiles,
 }
 
 /// A manifest's name for an OpenAI-style gateway endpoint.

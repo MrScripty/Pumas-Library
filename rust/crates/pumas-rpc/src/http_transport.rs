@@ -112,6 +112,13 @@ pub struct RequestDisconnect {
 }
 
 impl RequestDisconnect {
+    /// A disconnect signal raised by its sender: a connector listener joins
+    /// the caller's disconnect with its own cancellation.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) fn from_signal(signal: watch::Receiver<bool>) -> Self {
+        Self { _signal: signal }
+    }
+
     #[cfg(any(feature = "inference-plugins", test))]
     pub(crate) async fn disconnected(mut self) {
         loop {

@@ -1468,6 +1468,13 @@ struct OpenAiGatewayEndpointPolicy {
     request_timeout: Option<Duration>,
 }
 
+/// Whether a `/v1` path runs a generation (a lifetime that holds the
+/// gateway's generation admission). Model lists, embeddings and the other
+/// bounded requests do not.
+pub(crate) fn openai_gateway_generates(path: &str) -> bool {
+    openai_gateway_policy_for_path(path).is_some_and(|policy| policy.generation)
+}
+
 fn openai_gateway_policy_for_path(path: &str) -> Option<OpenAiGatewayEndpointPolicy> {
     match path {
         "/v1/images/generations" => Some(OpenAiGatewayEndpointPolicy {

@@ -290,6 +290,9 @@ pub(super) async fn rpc(
                     ),
                 ),
                 Ok(RunModelOperationParams { request }) => {
+                    // The desktop's operations are the owner's generations,
+                    // as `/v1` ones are: connector listeners pause for them.
+                    let _owner = state.owner_activity.enter();
                     operate(state, disconnect, request).await
                 }
                 Err(error) => reject(

@@ -200,7 +200,10 @@ impl ConnectorHost for AppConnectorHost {
             let state = state.ok_or_else(|| "Pumas is shutting down".to_string())?;
             let records = state
                 .api
-                .list_models()
+                // The index only: the library watch re-reads after each
+                // change, and a full reconciliation from here would race
+                // the owner's own reads of models it has not indexed yet.
+                .list_indexed_models()
                 .await
                 .map_err(|error| format!("the model library could not be read: {error}"))?;
             Ok(records

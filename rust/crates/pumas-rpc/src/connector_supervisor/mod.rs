@@ -34,7 +34,7 @@ mod policy;
 #[cfg(all(test, unix))]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) use host::ServedModelFact;
 pub(crate) use host::{AppConnectorHost, ConnectorHost};
 
@@ -83,6 +83,8 @@ struct Request {
 struct ActorHandle {
     requests: mpsc::UnboundedSender<actor::Message>,
     status: watch::Receiver<ConnectorStatus>,
+    /// Set at quit, so a host read in flight does not hold up the stop.
+    stopping: watch::Sender<bool>,
 }
 
 /// The supervisor: one actor per connector plugin.
@@ -99,6 +101,7 @@ impl ConnectorSupervisor {
         let (updates, _) = broadcast::channel(64);
         let mut actors = BTreeMap::new();
         for manifest in config.registry.connectors() {
+            let (stopping, stop) = watch::channel(false);
             let (requests, status) = actor::spawn(
                 manifest.clone(),
                 config.connectors_dir.join(&manifest.id),
@@ -106,8 +109,16 @@ impl ConnectorSupervisor {
                 config.secrets.clone(),
                 config.tools.clone(),
                 updates.clone(),
+                stop,
             );
-            actors.insert(manifest.id.clone(), ActorHandle { requests, status });
+            actors.insert(
+                manifest.id.clone(),
+                ActorHandle {
+                    requests,
+                    status,
+                    stopping,
+                },
+            );
         }
         Self {
             actors: Arc::new(actors),
@@ -172,6 +183,7 @@ impl ConnectorSupervisor {
     pub(crate) async fn shutdown(&self) {
         let waits = self.actors.values().map(|actor| {
             let (done, wait) = oneshot::channel();
+            actor.stopping.send_replace(true);
             let sent = actor.requests.send(actor::Message::Shutdown(done)).is_ok();
             async move {
                 if sent {

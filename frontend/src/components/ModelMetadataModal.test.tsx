@@ -22,6 +22,8 @@ vi.mock('../api/models', () => ({
     resolveModelPackageFacts: resolveModelPackageFactsMock,
     updateInferenceSettings: updateInferenceSettingsMock,
     updateModelNotes: vi.fn(),
+    // The prepared-files panel has its own tests; here the model has none.
+    getModelPreparedFiles: async (modelId: string) => ({ model_id: modelId, sets: [], total_bytes: 0 }),
   },
 }));
 

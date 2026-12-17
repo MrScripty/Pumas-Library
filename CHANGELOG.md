@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Prepared files of a model can be seen and removed. A runtime that keeps
+  prepared copies of a model outside the library says so in its manifest
+  (the `prepared_files` adapter part, `ProviderBehavior::keeps_prepared_files`);
+  Strata is the first. New `get_model_prepared_files` lists each set with its
+  runtime, GPU, plan (build and context) and size, and why it cannot be
+  removed now when it cannot. New `remove_model_prepared_files` removes one
+  set and reports the bytes freed, or refuses with a reason (`in_use` while
+  an instance of the model is starting, loading, running or stopping from
+  it, or a profile of that runtime runs a process on its GPU; `preparing` while a serve prepares or loads it; `not_found`). The
+  model's details show "Prepared for Strata (GPU 1): 23.00 GB" with a
+  "Remove prepared files" action; the next load prepares the files again.
 - Installing a managed runtime now creates its default preset, so the engine
   can be picked in the Run panel right away. The preset uses the runtime's
   declared first provider mode and default device mode (the GPU where the

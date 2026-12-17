@@ -9,7 +9,8 @@ use super::*;
 mod model_library;
 use pumas_library::models::{
     CompanionBackfillReport, ModelDocumentsResponse, ModelPackageFactsSummaryResult,
-    ModelPackageFactsSummarySnapshot, PumasModelRef, ResolvedModelPackageFacts,
+    ModelPackageFactsSummarySnapshot, ModelPreparedFilesResponse, PumasModelRef,
+    RemovePreparedFilesResponse, ResolvedModelPackageFacts,
 };
 
 // Matches the non-transforming relative identity policy in core and RPC admission.
@@ -1119,6 +1120,9 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         PumasModelRef,
         RefetchModelMetadataOutcome,
         ModelDocumentsResponse,
+        ModelPreparedFilesResponse,
+        RemoveModelPreparedFilesParams,
+        RemovePreparedFilesResponse,
         BackfillModelCompanionFilesParams,
         BackfillLibraryCompanionFilesParams,
         CompanionBackfillReport,

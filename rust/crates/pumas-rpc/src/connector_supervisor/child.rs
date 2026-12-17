@@ -47,6 +47,10 @@ pub(crate) enum ChildMessage {
 pub(crate) struct ChildSpec {
     /// The connector and command, for the log.
     pub(crate) label: String,
+    /// Whether standard-error lines go to the log. Off for enrolment, whose
+    /// output may carry the new box token Pumas cannot redact by value; its
+    /// failure line is still reported, redacted.
+    pub(crate) log_stderr: bool,
     pub(crate) program: PathBuf,
     pub(crate) args: Vec<String>,
     pub(crate) working_dir: PathBuf,
@@ -135,6 +139,7 @@ fn supervise(
     let stderr_reader = child.take_stderr().and_then(|stderr| {
         let tail = stderr_tail.clone();
         let label = spec.label.clone();
+        let log_stderr = spec.log_stderr;
         std::thread::Builder::new()
             .name("connector-stderr".into())
             .spawn(move || {
@@ -151,7 +156,9 @@ fn supervise(
                     if text.is_empty() {
                         continue;
                     }
-                    tracing::info!(target: "pumas::connector", connector = %label, "{text}");
+                    if log_stderr {
+                        tracing::info!(target: "pumas::connector", connector = %label, "{text}");
+                    }
                     if let Ok(mut tail) = tail.lock() {
                         *tail = Some(text);
                     }
@@ -161,7 +168,7 @@ fn supervise(
     });
     let report_tail = |status: &ChildMessage| {
         if let Some(reader) = stderr_reader {
-            let _ = reader.join();
+            join_within(reader, KILL_DEADLINE);
         }
         let failed = matches!(status, ChildMessage::Exited { code, .. } if *code != Some(0));
         if failed {
@@ -189,7 +196,7 @@ fn supervise(
             });
         let status = wait(&mut child, &kill, &signals, &sender);
         if let Ok(reader) = reader {
-            let _ = reader.join();
+            join_within(reader, KILL_DEADLINE);
         }
         report_tail(&status);
         let _ = sender.send(status);
@@ -255,6 +262,20 @@ fn finish(
     }
 }
 
+/// Join a pipe reader, but give up after `deadline`: a process that left
+/// the group (or a group that did not drain) may hold the pipe open, and
+/// the exit must still be reported. The reader then ends with the pipe.
+fn join_within(reader: std::thread::JoinHandle<()>, deadline: Duration) {
+    let until = std::time::Instant::now() + deadline;
+    while !reader.is_finished() {
+        if std::time::Instant::now() >= until {
+            return;
+        }
+        std::thread::sleep(POLL);
+    }
+    let _ = reader.join();
+}
+
 /// One standard-error line as Pumas may log it: every secret of this launch
 /// replaced, then trimmed to public text.
 fn redact_line(line: &str, secrets: &[pumas_library::secret_store::Secret]) -> String {
@@ -277,6 +298,7 @@ mod signal_tests {
         let dir = std::env::temp_dir();
         let (handle, mut messages) = start(ChildSpec {
             label: "test".into(),
+            log_stderr: true,
             program: "/bin/sleep".into(),
             args: vec!["30".into()],
             working_dir: dir,

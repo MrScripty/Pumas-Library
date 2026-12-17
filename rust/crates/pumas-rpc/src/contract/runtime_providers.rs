@@ -6,6 +6,7 @@
 
 use pumas_library::models::{RuntimeDeviceMode, RuntimeProviderId, RuntimeProviderMode};
 use pumas_library::plugins::{PluginId, PluginModeId, PluginRegistry};
+use pumas_library::runtime_profiles::DeviceModeSupport;
 use pumas_library::serving::parallel_requests::{preset_parallel_requests, PresetParallelRequests};
 use pumas_library::serving::ModelRunOptions;
 use pumas_library::{
@@ -49,8 +50,16 @@ pub(crate) struct RuntimeProviderDescriptor {
     /// the build has none or it failed to initialize.
     version_managed: bool,
     provider_modes: Vec<RuntimeProviderMode>,
-    /// Device modes a profile of this provider may request.
+    /// Device modes a profile of this provider may request: the declared
+    /// modes its installed builds support, or every declared mode when the
+    /// runtime records nothing.
     device_modes: Vec<RuntimeDeviceMode>,
+    /// The device mode a new preset of this provider starts on, the one its
+    /// default preset was made with. Absent when the installed builds support
+    /// none of its device modes; `default_device_mode_reason` says why.
+    default_device_mode: Option<RuntimeDeviceMode>,
+    /// Why `default_device_mode` is what it is, for the desktop to show.
+    default_device_mode_reason: String,
     supports_managed_profiles: bool,
     supports_external_profiles: bool,
     /// Primary artifact formats this provider executes.
@@ -99,6 +108,7 @@ impl RuntimeProviderDescriptor {
         let plugin = plugins.by_provider(&PluginId::from(behavior.provider));
         let backend = plugin.and_then(|plugin| plugin.as_inference_backend());
         let provider_name = PluginId::from(behavior.provider).to_string();
+        let support = DeviceModeSupport::narrow(&behavior.device_modes, None);
         Self {
             provider: behavior.provider,
             display_name: plugin
@@ -126,7 +136,9 @@ impl RuntimeProviderDescriptor {
             app_id: behavior.managed_runtime_app_id.clone(),
             version_managed,
             provider_modes: behavior.provider_modes.clone(),
-            device_modes: behavior.device_modes.clone(),
+            device_modes: support.modes,
+            default_device_mode: support.default_mode,
+            default_device_mode_reason: support.reason,
             supports_managed_profiles: behavior.supports_managed_profiles,
             supports_external_profiles: behavior.supports_external_profiles,
             artifact_formats: behavior.local_artifact_formats.clone(),
@@ -175,15 +187,20 @@ impl ModelRunOptionsOutcome {
 }
 
 impl RuntimeProvidersOutcome {
-    /// Offer `modes` for `provider`: the modes its installed runtimes run.
-    pub(crate) fn set_device_modes(
+    /// Narrows the device modes of the providers whose runtime app is
+    /// `app_id` to `installed`, the modes its installed builds record they
+    /// run (see [`DeviceModeSupport::narrow`]), and sets their default.
+    pub(crate) fn apply_installed_device_modes(
         &mut self,
-        provider: RuntimeProviderId,
-        modes: Vec<RuntimeDeviceMode>,
+        app_id: &str,
+        installed: Option<&[RuntimeDeviceMode]>,
     ) {
         for descriptor in &mut self.providers {
-            if descriptor.provider == provider {
-                descriptor.device_modes = modes.clone();
+            if descriptor.app_id == app_id {
+                let support = DeviceModeSupport::narrow(&descriptor.device_modes, installed);
+                descriptor.device_modes = support.modes;
+                descriptor.default_device_mode = support.default_mode;
+                descriptor.default_device_mode_reason = support.reason;
             }
         }
     }
@@ -334,6 +351,8 @@ mod tests {
                 "version_managed": true,
                 "provider_modes": ["onnx_serve"],
                 "device_modes": ["auto", "cpu", "gpu"],
+                "default_device_mode": "auto",
+                "default_device_mode_reason": "The installed runtime records no device support, so the default follows the runtime's declared device order.",
                 "supports_managed_profiles": true,
                 "supports_external_profiles": false,
                 "artifact_formats": ["onnx"],
@@ -385,7 +404,7 @@ mod tests {
             |_| true,
             None,
         );
-        outcome.set_device_modes(RuntimeProviderId::Torch, vec![RuntimeDeviceMode::Cpu]);
+        outcome.apply_installed_device_modes("torch", Some(&[RuntimeDeviceMode::Cpu]));
         let value = serde_json::to_value(&outcome).unwrap();
         let providers = value["providers"].as_array().unwrap();
         let modes = |id: &str| {
@@ -396,6 +415,26 @@ mod tests {
                 .clone()
         };
         assert_eq!(modes("torch"), serde_json::json!(["cpu"]));
+        let torch = providers
+            .iter()
+            .find(|provider| provider["provider"] == "torch")
+            .unwrap();
+        assert_eq!(torch["default_device_mode"], "cpu");
+        // A build that runs none of Torch's modes has no default, with why.
+        outcome.apply_installed_device_modes("torch", Some(&[]));
+        let value = serde_json::to_value(&outcome).unwrap();
+        let torch = value["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|provider| provider["provider"] == "torch")
+            .unwrap()
+            .clone();
+        assert!(torch["default_device_mode"].is_null());
+        assert!(torch["default_device_mode_reason"]
+            .as_str()
+            .unwrap()
+            .contains("no default preset"));
         // Other providers keep their own modes.
         assert_eq!(
             modes("onnx_runtime"),

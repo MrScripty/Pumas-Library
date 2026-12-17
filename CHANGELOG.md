@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   runtime declares it first). Runtimes already installed with no preset get
   one at startup. Pumas creates it once per runtime: it never replaces or
   duplicates a user's preset and never brings back one the user deleted.
+- Default presets, and a new preset in the editor, start on a device mode the
+  installed runtime build runs: a CPU-only Torch build gets a CPU preset, and
+  a llama.cpp archive with no GPU backend gets no GPU preset. The backend
+  reports it as `default_device_mode` on `get_runtime_providers`, with
+  `default_device_mode_reason`; a runtime that records no device support keeps
+  its declared order and says so. A build that runs none of the runtime's
+  device modes gets no default preset, and the editor shows why.
 - Plugin manifests (ADR 0014, phase 1). Each shipped runtime is now described
   by one reviewed manifest in `launcher-data/plugins/`, schema version 1,
   which `pumas-rpc` compiles in and checks at build and startup. Native

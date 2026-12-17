@@ -48,6 +48,7 @@ mod dependencies;
 mod host_support_tests;
 #[cfg(test)]
 mod install_tag_tests;
+mod installed_devices;
 mod installer;
 mod launcher;
 mod managed_depot_lease;
@@ -66,6 +67,7 @@ mod torch_workspace;
 
 pub use constraints::ConstraintsManager;
 pub use dependencies::DependencyManager;
+pub use installed_devices::llama_cpp_runtime_has_gpu_backend;
 pub use installer::{CudaRepairPackage, VersionInstaller};
 
 /// What repairing an installed version would download, and why it needs a

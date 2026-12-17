@@ -991,3 +991,53 @@ async fn the_policy_lists_each_library_model_with_whether_it_can_be_picked() {
         })
         .await;
 }
+
+/// A host whose model reads never answer, like an owner that is draining
+/// while Pumas quits.
+struct StalledHost(Arc<FakeHost>);
+
+impl ConnectorHost for StalledHost {
+    fn library_models(
+        &self,
+    ) -> BoxFuture<'static, Result<Vec<super::host::LibraryModelFact>, String>> {
+        Box::pin(std::future::pending())
+    }
+    fn listener_deps(&self) -> Result<ConnectorListenerDeps, String> {
+        self.0.listener_deps()
+    }
+    fn owner_activity(&self) -> OwnerActivity {
+        self.0.owner_activity()
+    }
+    fn served_models(&self) -> BoxFuture<'static, Result<Vec<ServedModelFact>, String>> {
+        Box::pin(std::future::pending())
+    }
+    fn served_changes(&self) -> broadcast::Receiver<()> {
+        self.0.served_changes()
+    }
+    fn library_changes(&self) -> broadcast::Receiver<()> {
+        self.0.library_changes()
+    }
+}
+
+#[tokio::test]
+async fn quitting_does_not_wait_behind_a_host_read_that_never_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (secrets, _memory) = pumas_library::secret_store::SecretStore::in_memory();
+    let supervisor = ConnectorSupervisor::start(
+        SupervisorConfig {
+            connectors_dir: dir.path().join("connectors"),
+            registry: Arc::new(crate::plugins::registry()),
+            secrets,
+            tools: HostTools {
+                git: None,
+                go: None,
+                path: Default::default(),
+            },
+        },
+        Arc::new(StalledHost(FakeHost::new())),
+    );
+    // The actor is now inside its first served-models read, which never ends.
+    tokio::time::timeout(Duration::from_secs(10), supervisor.shutdown())
+        .await
+        .expect("quit waited behind a stalled host read");
+}

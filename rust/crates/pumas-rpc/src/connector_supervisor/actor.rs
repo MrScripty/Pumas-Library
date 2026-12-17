@@ -123,6 +123,8 @@ pub(super) struct Actor {
     host: Arc<dyn ConnectorHost>,
     secrets: SecretStore,
     tools: HostTools,
+    /// True once Pumas quits (see [`unless_stopping`]).
+    stop: watch::Receiver<bool>,
     settings: ConnectorSettings,
     install: ConnectorInstall,
     executable: Option<PathBuf>,
@@ -161,6 +163,7 @@ pub(super) fn spawn(
     secrets: SecretStore,
     tools: HostTools,
     updates: broadcast::Sender<ConnectorStatus>,
+    stop: watch::Receiver<bool>,
 ) -> (
     mpsc::UnboundedSender<Message>,
     watch::Receiver<ConnectorStatus>,
@@ -183,6 +186,7 @@ pub(super) fn spawn(
         host,
         secrets,
         tools,
+        stop,
         settings,
         install: ConnectorInstall::NotInstalled,
         executable: None,
@@ -216,6 +220,22 @@ pub(super) fn spawn(
     actor.publish();
     tokio::spawn(actor.run_loop(messages));
     (requests, status)
+}
+
+/// Await a host read unless Pumas is quitting. The owners such a read
+/// waits on (the serving status, the library) drain at quit alongside this
+/// actor, so a read begun just before quit can wait on them forever; the
+/// actor's own stop must not wait behind it. `None` means quitting.
+async fn unless_stopping<T>(
+    stop: &mut watch::Receiver<bool>,
+    read: impl std::future::Future<Output = T>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        // A dropped supervisor is a stop as well.
+        _ = stop.wait_for(|stopping| *stopping) => None,
+        value = read => Some(value),
+    }
 }
 
 fn placeholder_status() -> ConnectorStatus {
@@ -648,7 +668,11 @@ impl Actor {
     }
 
     async fn refresh_served(&mut self) {
-        match self.host.served_models().await {
+        let read = self.host.served_models();
+        let Some(read) = unless_stopping(&mut self.stop, read).await else {
+            return;
+        };
+        match read {
             Ok(served) => self.served = served,
             Err(reason) => {
                 self.last_error = Some((None, redact(&reason), now()));
@@ -658,7 +682,11 @@ impl Actor {
 
     /// Re-read the library's models (start and library changes only).
     async fn refresh_library(&mut self) {
-        match self.host.library_models().await {
+        let read = self.host.library_models();
+        let Some(read) = unless_stopping(&mut self.stop, read).await else {
+            return;
+        };
+        match read {
             Ok(library) => self.library = library,
             Err(reason) => {
                 // Keep an earlier error beside this one rather than replace it.

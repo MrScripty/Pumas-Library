@@ -7,6 +7,7 @@
 #   hold-configure   configure waits until a "configure-go" file appears
 #   enroll-fail      enroll fails with confirm_timeout
 #   already-serving  run stops at once with reason already_serving
+#   slow-drain       run takes a second to stop after the drain signal
 #   crash            run exits 1 after connecting
 #   bad-version      run writes a line of protocol version 2
 # Test fixture only: arguments come from the supervisor under test.
@@ -67,12 +68,14 @@ case "$command" in
       V=2 line starting
     fi
     trap 'n=$(cat hup.count 2>/dev/null || echo 0); echo $((n + 1)) > hup.count; line engine_detected ",\"engine\":{\"name\":\"Pumas\"},\"capabilities\":[\"chat\"]"' HUP
-    trap 'line shutting_down ",\"mode\":\"drain\",\"in_flight\":0"; line stopped ",\"box\":\"testbox\",\"reason\":\"drained\""; exit 0' TERM
+    trap 'line shutting_down ",\"mode\":\"drain\",\"in_flight\":0"; [ -e slow-drain ] && sleep 1; line stopped ",\"box\":\"testbox\",\"reason\":\"drained\""; exit 0' TERM
     trap 'line shutting_down ",\"mode\":\"abort\",\"in_flight\":0"; line stopped ",\"box\":\"testbox\",\"reason\":\"stopped\""; exit 0' INT
     line connected ',"box":"testbox","api":"x","models":[]'
     line call ',"endpoint":"/v1/chat/completions","outcome":"refused","status":403,"duration_ms":1,"surprise":true'
     echo "not json"
     if [ -e crash ]; then
+      echo "ct-agent: starting the relay" >&2
+      echo "ct-agent: gateway closed for token $token and key $key; giving up" >&2
       exit 1
     fi
     while :; do sleep 0.05; done

@@ -8,19 +8,78 @@
     "repo": "MrScripty/communitytokens.org",
     "ref": "pumas/integration",
     "commit": "5740cd49833ff95b155df7caed476ad4054d2e61",
-    "branches": ["supervisor-secrets", "agent-json-output", "per-model-engines", "per-model-routing", "live-model-list"]
+    "branches": [
+      "supervisor-secrets",
+      "agent-json-output",
+      "per-model-engines",
+      "per-model-routing",
+      "live-model-list"
+    ]
   },
-  "build": {"tool": "go", "version": "go1.27.5 (the check on 5fac9d5)", "goModGo": "1.27.0", "os": "linux", "arch": "amd64"},
+  "build": {
+    "tool": "go",
+    "version": "go1.27.5",
+    "goModGo": "1.27.0",
+    "os": "linux",
+    "arch": "amd64"
+  },
   "tested": {
-    "dates": ["2026-12-16", "2026-12-17"],
-    "procedure": "./check.sh on the integration head 5740cd4 (7/7 stages passed, reported by the fork agent); run --rescan-every exists but is off and unused: Pumas sends SIGHUP",
-    "result": "7/7 checks passed; models_changed is not mapped (the closed event set has no such event)"
+    "dates": [
+      "2026-12-16",
+      "2026-12-17"
+    ],
+    "procedure": "Pumas's source_build installer (pumas-app-manager real_build_of_the_shipped_connector_source) built the shipped manifest's git_source with go1.27.5 on PATH, in a scratch HOME/XDG/TMPDIR and install root; the fork's ./check.sh passed 7/7 stages on the same head",
+    "result": "built and installed; receipt below; run flags checked against the built binary's -h"
   },
   "flagsChecked": {
     "against": "cmd/ct-agent/main.go at 5740cd4",
-    "enroll": ["--server", "--engine", "--model", "--allow-endpoints", "--allow-tools", "--vouched-only", "--engine-key-fd", "--token-fd", "--no-save-token", "--json", "--config"],
-    "configure": ["--engine", "--model", "--allow-endpoints", "--allow-tools", "--vouched-only", "--engine-key-fd", "--json", "--config"],
-    "run": ["--allow-endpoints", "--allow-tools", "--vouched-only", "--engine-key-fd", "--token-fd", "--slots", "--events", "--config"],
-    "signals": {"SIGHUP": "re-read the engine's /v1/models, withdraw and return models, resend the card", "SIGTERM": "drain", "SIGINT": "abort"}
+    "enroll": [
+      "--server",
+      "--engine",
+      "--model",
+      "--allow-endpoints",
+      "--allow-tools",
+      "--vouched-only",
+      "--engine-key-fd",
+      "--token-fd",
+      "--no-save-token",
+      "--json",
+      "--config"
+    ],
+    "configure": [
+      "--engine",
+      "--model",
+      "--allow-endpoints",
+      "--allow-tools",
+      "--vouched-only",
+      "--engine-key-fd",
+      "--json",
+      "--config"
+    ],
+    "run": [
+      "--allow-endpoints",
+      "--allow-tools",
+      "--vouched-only",
+      "--engine-key-fd",
+      "--token-fd",
+      "--slots",
+      "--events",
+      "--config"
+    ],
+    "signals": {
+      "SIGHUP": "re-read the engine's /v1/models, withdraw and return models, resend the card",
+      "SIGTERM": "drain",
+      "SIGINT": "abort"
+    }
+  },
+  "receipt": {
+    "source": "development",
+    "repo": "MrScripty/communitytokens.org",
+    "ref": "pumas/integration",
+    "commit": "5740cd49833ff95b155df7caed476ad4054d2e61",
+    "go_version": "go1.27.5",
+    "go_mod_go": "1.27.0",
+    "sha256": "2ab72dd7cf4f8fc96d20321a56097e5c7d3f67093d110df49bdc8d9db28b6c2b",
+    "built_at": "2026-12-17T17:11:48Z"
   }
 }

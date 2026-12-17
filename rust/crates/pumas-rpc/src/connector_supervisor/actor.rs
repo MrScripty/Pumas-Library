@@ -128,6 +128,8 @@ pub(super) struct Actor {
     install_messages: Option<mpsc::UnboundedReceiver<InstallMessage>>,
     /// Set on quit so a running build stops.
     install_cancel: Option<Arc<AtomicBool>>,
+    /// The last standard-error line of a process that failed, redacted.
+    stderr_tail: Option<String>,
     enrol: Option<Enrol>,
     enrol_state: EnrolState,
     session_token: Option<(Secret, String)>,
@@ -183,6 +185,7 @@ pub(super) fn spawn(
         executable: None,
         install_messages: None,
         install_cancel: None,
+        stderr_tail: None,
         enrol: None,
         enrol_state: EnrolState::None,
         session_token: None,
@@ -948,6 +951,7 @@ impl Actor {
         std::fs::create_dir_all(self.instance_dir())
             .map_err(|error| format!("the instance directory cannot be created: {error}"))?;
         let (child, messages) = child::start(ChildSpec {
+            label: self.id.to_string(),
             program: executable,
             args,
             working_dir: self.instance_dir(),
@@ -991,8 +995,13 @@ impl Actor {
         };
         let line = match message {
             Some(ChildMessage::Spawned { .. } | ChildMessage::SignalFailed { .. }) => return,
+            Some(ChildMessage::StderrTail { line }) => {
+                self.stderr_tail = Some(line);
+                return;
+            }
             Some(ChildMessage::Line(line)) => line,
             Some(ChildMessage::Exited { code, reason }) => {
+                let reason = self.with_stderr_tail(code, reason);
                 return self.finish_enrolment(code, reason).await;
             }
             None => {
@@ -1331,6 +1340,7 @@ impl Actor {
             std::fs::create_dir_all(self.instance_dir())
                 .map_err(|error| format!("the instance directory cannot be created: {error}"))?;
             Ok::<_, String>(child::start(ChildSpec {
+                label: self.id.to_string(),
                 program: executable,
                 args,
                 working_dir: self.instance_dir(),
@@ -1411,6 +1421,7 @@ impl Actor {
         args.extend(secret_args);
         args.extend(policy::run_extra_args(&self.manifest, &run.effective)?);
         let (child, messages) = child::start(ChildSpec {
+            label: self.id.to_string(),
             program: executable,
             args,
             working_dir: instance_dir,
@@ -1496,6 +1507,9 @@ impl Actor {
             return;
         };
         match message {
+            Some(ChildMessage::StderrTail { line }) => {
+                self.stderr_tail = Some(line);
+            }
             Some(ChildMessage::SignalFailed { reason }) => {
                 self.last_error = Some((
                     None,
@@ -1651,6 +1665,7 @@ impl Actor {
     }
 
     async fn on_exit(&mut self, code: Option<i32>, reason: Option<String>) {
+        let reason = self.with_stderr_tail(code, reason);
         let Some(mut run) = self.run.take() else {
             return;
         };
@@ -1723,6 +1738,24 @@ impl Actor {
                 None => "the connector was ended by a signal".into(),
             })));
         }
+    }
+
+    /// For a non-zero exit, put the process's last standard-error line in
+    /// `last_error` and in the exit reason.
+    fn with_stderr_tail(&mut self, code: Option<i32>, reason: Option<String>) -> Option<String> {
+        let Some(tail) = self.stderr_tail.take() else {
+            return reason;
+        };
+        if code == Some(0) {
+            return reason;
+        }
+        let exited = match code {
+            Some(code) => format!("the connector exited with code {code}"),
+            None => "the connector was ended by a signal".into(),
+        };
+        let message = format!("{}: {tail}", reason.unwrap_or(exited));
+        self.last_error = Some((None, message.clone(), now()));
+        Some(message)
     }
 
     /// Quit: drain the connector (no deadline, as the generation lifetime

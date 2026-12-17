@@ -4,8 +4,9 @@
 //! process if Pumas dies), reads its standard output as bounded lines and
 //! hands them to the supervisor, then observes the exit and reaps the
 //! process group. Standard output is never logged: one-shot results can
-//! carry a secret. Standard error holds the connector's human lines and is
-//! discarded.
+//! carry a secret. Standard error holds the connector's human lines: each
+//! bounded line goes to Pumas's log for that connector with the launch's
+//! secrets redacted, and the last one is reported when the process fails.
 
 use pumas_library::connectors::events::{read_bounded_line, BoundedLine, MAX_LINE_BYTES};
 use pumas_library::connectors::process::{
@@ -25,6 +26,11 @@ pub(crate) enum ChildMessage {
         pid: u32,
     },
     Line(BoundedLine),
+    /// The last line the process wrote on standard error, redacted; sent
+    /// just before `Exited` when the process exited non-zero.
+    StderrTail {
+        line: String,
+    },
     /// A signal Pumas sent could not be delivered.
     SignalFailed {
         reason: String,
@@ -39,6 +45,8 @@ pub(crate) enum ChildMessage {
 
 /// What a process to run is.
 pub(crate) struct ChildSpec {
+    /// The connector and command, for the log.
+    pub(crate) label: String,
     pub(crate) program: PathBuf,
     pub(crate) args: Vec<String>,
     pub(crate) working_dir: PathBuf,
@@ -109,7 +117,9 @@ fn supervise(
         .current_dir(&spec.working_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
+    let redactions: Vec<pumas_library::secret_store::Secret> =
+        spec.secrets.iter().map(|pipe| pipe.value.clone()).collect();
     let mut child = match spawn_with_secret_pipes(&mut command, spec.secrets) {
         Ok(child) => child,
         Err(error) => {
@@ -121,6 +131,45 @@ fn supervise(
         }
     };
     let _ = sender.send(ChildMessage::Spawned { pid: child.id() });
+    let stderr_tail = Arc::new(std::sync::Mutex::new(None::<String>));
+    let stderr_reader = child.take_stderr().and_then(|stderr| {
+        let tail = stderr_tail.clone();
+        let label = spec.label.clone();
+        std::thread::Builder::new()
+            .name("connector-stderr".into())
+            .spawn(move || {
+                let mut stderr = std::io::BufReader::new(stderr);
+                while let Ok(Some(line)) = read_bounded_line(&mut stderr, MAX_LINE_BYTES) {
+                    let text = match line {
+                        BoundedLine::Line(bytes) => {
+                            redact_line(&String::from_utf8_lossy(&bytes), &redactions)
+                        }
+                        BoundedLine::TooLong { bytes } => {
+                            format!("(a line of {bytes} bytes, longer than Pumas reads)")
+                        }
+                    };
+                    if text.is_empty() {
+                        continue;
+                    }
+                    tracing::info!(target: "pumas::connector", connector = %label, "{text}");
+                    if let Ok(mut tail) = tail.lock() {
+                        *tail = Some(text);
+                    }
+                }
+            })
+            .ok()
+    });
+    let report_tail = |status: &ChildMessage| {
+        if let Some(reader) = stderr_reader {
+            let _ = reader.join();
+        }
+        let failed = matches!(status, ChildMessage::Exited { code, .. } if *code != Some(0));
+        if failed {
+            if let Some(line) = stderr_tail.lock().ok().and_then(|mut tail| tail.take()) {
+                let _ = sender.send(ChildMessage::StderrTail { line });
+            }
+        }
+    };
     if let Some(stdout) = child.take_stdout() {
         // Reading blocks this thread; a kill ends the process and with it
         // the pipe, which ends the read.
@@ -142,9 +191,11 @@ fn supervise(
         if let Ok(reader) = reader {
             let _ = reader.join();
         }
+        report_tail(&status);
         let _ = sender.send(status);
     } else {
         let status = wait(&mut child, &kill, &signals, &sender);
+        report_tail(&status);
         let _ = sender.send(status);
     }
 }
@@ -201,5 +252,67 @@ fn finish(
     ChildMessage::Exited {
         code: status.and_then(|status| status.code()),
         reason,
+    }
+}
+
+/// One standard-error line as Pumas may log it: every secret of this launch
+/// replaced, then trimmed to public text.
+fn redact_line(line: &str, secrets: &[pumas_library::secret_store::Secret]) -> String {
+    let mut text = line.trim_end().to_owned();
+    for secret in secrets {
+        let value = secret.expose().trim();
+        if !value.is_empty() {
+            text = text.replace(value, "[redacted]");
+        }
+    }
+    crate::public_text::public_reason_within(&text, 512)
+}
+
+#[cfg(all(test, unix))]
+mod signal_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_signal_sent_before_the_process_starts_is_delivered() {
+        let dir = std::env::temp_dir();
+        let (handle, mut messages) = start(ChildSpec {
+            label: "test".into(),
+            program: "/bin/sleep".into(),
+            args: vec!["30".into()],
+            working_dir: dir,
+            secrets: Vec::new(),
+        });
+        // Sent at once, before the supervising thread has spawned it: the
+        // signal waits in the queue and reaches the process once it exists.
+        handle.signal(ConnectorSignal::Hup);
+        let exited = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                match messages.recv().await {
+                    Some(ChildMessage::Exited { code, .. }) => return code,
+                    Some(_) => continue,
+                    None => panic!("no exit"),
+                }
+            }
+        })
+        .await
+        .expect("the queued SIGHUP ended sleep");
+        assert_eq!(exited, None, "ended by the signal");
+    }
+}
+
+#[cfg(test)]
+mod redact_tests {
+    use super::redact_line;
+    use pumas_library::secret_store::Secret;
+
+    #[test]
+    fn launch_secrets_never_reach_the_log() {
+        let secrets = [Secret::new("ctt_box_token"), Secret::new("engine-key-123")];
+        let line = redact_line("auth ctt_box_token with engine-key-123 failed\n", &secrets);
+        assert!(
+            !line.contains("ctt_box_token") && !line.contains("engine-key-123"),
+            "{line}"
+        );
+        assert!(line.contains("[redacted]"), "{line}");
     }
 }

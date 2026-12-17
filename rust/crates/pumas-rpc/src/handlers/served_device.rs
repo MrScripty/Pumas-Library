@@ -14,12 +14,16 @@ use std::collections::BTreeSet;
 /// `runtime_gpu_kinds` is the set of GPU backends the serving runtime build
 /// carries, when Pumas inspected it (llama.cpp); `None` when not inspected.
 /// - A CPU device mode is `cpu` for the providers whose launch honours it
-///   (llama.cpp `-ngl 0`, Torch, ONNX Runtime CPU provider).
+///   (llama.cpp `--device none` with `-ngl 0`, Torch, ONNX Runtime CPU
+///   provider).
 /// - A GPU, hybrid or specific-device mode with offload is the GPU kind its
 ///   device ID names (`cuda:0`), else the runtime build's only GPU backend.
-/// - Auto placement, zero offloaded layers in a GPU mode, an empty backend
-///   scan (a static build may carry its GPU code inside the binary), or
-///   several possible GPU kinds is unknown.
+/// - Auto placement, zero offloaded layers, a hybrid placement with no layer
+///   count, an empty or ambiguous backend scan is unknown. An empty scan
+///   never yields `cpu` here: the scan reads backend libraries, and only the
+///   CPU launch above is a confirmed CPU placement. (Preset seeding reads the
+///   same empty scan as CPU-only, the safe side there; see
+///   `installed_devices`.)
 pub(crate) fn served_model_device(
     model: &ServedModelStatus,
     runtime_gpu_kinds: Option<&BTreeSet<&'static str>>,
@@ -31,7 +35,11 @@ pub(crate) fn served_model_device(
         )
         .then_some("cpu");
     }
-    if model.gpu_layers == Some(0) {
+    // No offloaded layers, or a hybrid placement that leaves the layer
+    // count to llama.cpp's own default, does not settle where it runs.
+    if model.gpu_layers == Some(0)
+        || (model.device_mode == RuntimeDeviceMode::Hybrid && model.gpu_layers.is_none())
+    {
         return None;
     }
     match model.device_mode {
@@ -92,19 +100,15 @@ mod tests {
         }
     }
 
-    /// The backend kinds the shared scan reports for these library files
-    /// (the scan itself is tested with the version manager).
-    fn runtime_with(files: &[&str]) -> ((), BTreeSet<&'static str>) {
-        let kinds = files
-            .iter()
-            .filter_map(|file| match *file {
-                "libggml-cuda.so" => Some("cuda"),
-                "libggml-hip.so" => Some("rocm"),
-                "libggml-vulkan.so" => Some("vulkan"),
-                _ => None,
-            })
-            .collect();
-        ((), kinds)
+    /// A temp llama.cpp install with these library files, and the kinds the
+    /// shared scan reports for it.
+    fn runtime_with(files: &[&str]) -> (tempfile::TempDir, BTreeSet<&'static str>) {
+        let dir = tempfile::TempDir::new().unwrap();
+        for file in files {
+            std::fs::write(dir.path().join(file), b"").unwrap();
+        }
+        let kinds = pumas_app_manager::version_manager::llama_cpp_runtime_gpu_backends(dir.path());
+        (dir, kinds)
     }
 
     #[test]
@@ -125,7 +129,8 @@ mod tests {
         let gpu = served(RuntimeDeviceMode::Gpu, None);
         assert_eq!(served_model_device(&gpu, Some(&cuda)), Some("cuda"));
         let (_dir, hip) = runtime_with(&["libggml-hip.so"]);
-        let hybrid = served(RuntimeDeviceMode::Hybrid, None);
+        let mut hybrid = served(RuntimeDeviceMode::Hybrid, None);
+        hybrid.gpu_layers = Some(20);
         assert_eq!(served_model_device(&hybrid, Some(&hip)), Some("rocm"));
         // The device ID names the kind without inspecting the runtime.
         let torch = served(RuntimeDeviceMode::SpecificDevice, Some("cuda:1"));
@@ -156,5 +161,8 @@ mod tests {
         let mut no_offload = served(RuntimeDeviceMode::Gpu, Some("cuda:0"));
         no_offload.gpu_layers = Some(0);
         assert_eq!(served_model_device(&no_offload, Some(&cuda)), None);
+        // Hybrid with no layer count: llama.cpp's own default decides.
+        let hybrid = served(RuntimeDeviceMode::Hybrid, Some("cuda:0"));
+        assert_eq!(served_model_device(&hybrid, Some(&cuda)), None);
     }
 }

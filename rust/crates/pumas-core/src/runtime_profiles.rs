@@ -8,7 +8,9 @@ mod launch_specs;
 #[path = "runtime_profiles/launch_strategy.rs"]
 mod launch_strategy;
 pub(crate) mod llama_cpp_placement;
-pub(crate) use launch_specs::llama_cpp_cpu_moe_layers_arg;
+pub(crate) use launch_specs::{
+    llama_cpp_cpu_moe_layers_arg, llama_cpp_device_selection_args, llama_cpp_gpu_layers_arg,
+};
 #[path = "runtime_profiles/mmproj.rs"]
 pub(crate) mod mmproj;
 #[path = "runtime_profiles/process_owner.rs"]

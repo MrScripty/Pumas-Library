@@ -59,8 +59,13 @@ pub fn llama_cpp_runtime_has_gpu_backend(version_dir: &Path) -> bool {
 /// The GPU kinds (`cuda`, `rocm`, `vulkan`, `metal`, `sycl`, `opencl`) a
 /// llama.cpp install under `version_dir` ships a ggml backend library for;
 /// empty for a CPU-only archive. Symlinked directories are not followed, so a
-/// cycle cannot loop. An empty set only says no backend library was found: a
-/// statically linked GPU build has none either.
+/// cycle cannot loop. Pumas installs the official release archives, which
+/// ship each backend as a separate library, so preset seeding reads an empty
+/// set as CPU-only: the safe side, since it never seeds a GPU preset that
+/// cannot run. An empty set is still only "no backend library found" (a
+/// statically linked GPU build has none either), so the model list's
+/// `device` never reports `cpu` from it; only a CPU launch (`--device none`)
+/// is a confirmed CPU placement there.
 pub fn llama_cpp_runtime_gpu_backends(version_dir: &Path) -> BTreeSet<&'static str> {
     let mut kinds = BTreeSet::new();
     let mut stack = vec![version_dir.to_path_buf()];

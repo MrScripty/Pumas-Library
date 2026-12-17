@@ -244,3 +244,16 @@ fn real_build_of_the_shipped_connector_source() {
         receipt.commit
     );
 }
+
+#[test]
+fn a_read_only_module_cache_in_the_scratch_is_removed() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let scratch = dir.path().join("scratch");
+    let module = scratch.join("gomodcache/example.com/m@v1");
+    std::fs::create_dir_all(&module).unwrap();
+    std::fs::write(module.join("go.mod"), "module m").unwrap();
+    std::fs::set_permissions(&module, std::fs::Permissions::from_mode(0o555)).unwrap();
+    remove_scratch(&scratch);
+    assert!(!scratch.exists());
+}

@@ -255,7 +255,7 @@ pub fn build_and_install(
             "Go is not installed; Pumas builds this connector with the Go on your PATH and never installs one. Install Go from your system's package manager or go.dev",
         )
     })?;
-    let _ = std::fs::remove_dir_all(scratch);
+    remove_scratch(scratch);
     let dirs = Scratch::create(scratch).map_err(|reason| fail(BuildStage::DetectTools, reason))?;
     let result = (|| {
         let check = |stage| {
@@ -312,8 +312,36 @@ pub fn build_and_install(
         progress(BuildStage::Install);
         install(spec, install_root, &built, &commit, &go_version, &go_mod_go)
     })();
-    let _ = std::fs::remove_dir_all(scratch);
+    remove_scratch(scratch);
     result
+}
+
+/// Remove the build scratch. Go writes its module cache read-only, so a
+/// plain remove fails part-way; every directory is made writable first.
+fn remove_scratch(scratch: &Path) {
+    fn writable(dir: &Path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        }
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    writable(&entry.path());
+                }
+            }
+        }
+    }
+    if scratch.exists() {
+        writable(scratch);
+        if let Err(error) = std::fs::remove_dir_all(scratch) {
+            tracing::warn!(
+                "the build scratch {} was not removed: {error}",
+                scratch.display()
+            );
+        }
+    }
 }
 
 struct Scratch {

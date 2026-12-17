@@ -46,10 +46,13 @@ export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }
     run((api) => api.set_connector_policy({ connector_id: id, ...change }));
   const picked = new Map(policy.picked_models.map((pick) => [pick.model_id, pick]));
   const names = new Map(libraryModels.map((model) => [model.id, model]));
-  // Picks the library no longer lists stay visible so they can be dropped.
+  // The backend's model list decides what can be picked; the library only names them.
+  // A pick the backend no longer lists stays visible so it can be dropped.
   const rows = [
-    ...libraryModels.map((model) => model.id),
-    ...policy.picked_models.map((pick) => pick.model_id).filter((modelId) => !names.has(modelId)),
+    ...policy.models,
+    ...policy.picked_models
+      .filter((pick) => !policy.models.some((row) => row.model_id === pick.model_id))
+      .map((pick) => ({ model_id: pick.model_id, eligible: false, reason: 'No longer listed by the backend.' })),
   ];
 
   const togglePick = (modelId: string) => {
@@ -76,10 +79,10 @@ export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }
       <section className="section" aria-labelledby="connector-models-h" data-testid="connector-models">
         <div className="sec-h">
           <h2 id="connector-models-h">Shared models</h2>
-          <p>Only a picked model that a preset is serving now is offered; sharing never loads anything</p>
+          <p>Models this connector can share; a pick is offered only while a preset serves it, and sharing never loads anything</p>
         </div>
         <ul className="list">
-          {rows.map((modelId) => {
+          {rows.map(({ model_id: modelId, eligible, reason }) => {
             const model = names.get(modelId);
             const pick = picked.get(modelId);
             return (
@@ -90,11 +93,16 @@ export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }
                     type="checkbox"
                     data-testid={`connector-model-${modelId}`}
                     checked={Boolean(pick)}
-                    disabled={busy}
+                    disabled={busy || (!eligible && !pick)}
                     onChange={() => togglePick(modelId)}
                   />
                   <span>
                     <span className="n1">{model?.name ?? modelId}</span>
+                    {!eligible && (
+                      <span className="n2" data-testid={`connector-model-reason-${modelId}`}>
+                        {reason ?? 'Not available'}
+                      </span>
+                    )}
                     {pick && (
                       <span className="n2" data-testid={`connector-model-served-${modelId}`}>
                         {pick.served ? 'Served now: offered to the network' : 'Not served now: not offered'}

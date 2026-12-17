@@ -52,6 +52,11 @@ function status(overrides: Partial<ConnectorStatus> = {}): ConnectorStatus {
         { endpoint: 'chat', eligible: true },
         { endpoint: 'videos', eligible: false, reason: 'Shared video is not offered: the owner decided not to share video.' },
       ],
+      models: [
+        { model_id: 'llm/qwen', eligible: true },
+        { model_id: 'llm/other', eligible: true },
+        { model_id: 'llm/huge', eligible: false, reason: 'No preset can serve this model on this machine.' },
+      ],
       notice_current: true,
       notice_version: '2026-12-16',
       picked_models: [{ model_id: 'llm/qwen', alias: 'qwen', served: false }],
@@ -234,5 +239,31 @@ describe('SharingPage', () => {
     push(status({ state: { state: 'online' } }));
     await act(async () => resolve({ success: true, connectors: [descriptor(status())] }));
     expect(screen.getByTestId('connector-state')).toHaveTextContent('Online');
+  });
+
+  it('lists only the backend model list, disables ineligible models with their reason, and keeps an ineligible pick removable', async () => {
+    const base = status();
+    const { api } = installApi(status({
+      policy: {
+        ...base.policy,
+        models: [
+          { model_id: 'llm/qwen', eligible: false, reason: 'Its runtime cannot serve shared calls.' },
+          { model_id: 'llm/huge', eligible: false, reason: 'No preset can serve this model on this machine.' },
+        ],
+      },
+    }));
+    // The library holds a model the backend does not list; it must not appear.
+    render(<SharingPage libraryModels={[...models, { id: 'llm/unlisted', name: 'Unlisted', category: 'llm' }]} />);
+    const huge = await screen.findByTestId('connector-model-llm/huge');
+    expect(huge).toBeDisabled();
+    expect(screen.getByTestId('connector-model-reason-llm/huge')).toHaveTextContent('No preset can serve this model');
+    expect(screen.queryByTestId('connector-model-llm/unlisted')).toBeNull();
+    expect(screen.queryByTestId('connector-model-llm/other')).toBeNull();
+    const picked = screen.getByTestId('connector-model-llm/qwen');
+    expect(picked).toBeChecked();
+    expect(picked).toBeEnabled();
+    expect(screen.getByTestId('connector-model-reason-llm/qwen')).toHaveTextContent('Its runtime cannot serve shared calls.');
+    fireEvent.click(picked);
+    expect(api.set_connector_policy).toHaveBeenLastCalledWith({ connector_id: 'community-tokens', picked_models: [] });
   });
 });

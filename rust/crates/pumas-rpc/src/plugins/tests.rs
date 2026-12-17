@@ -136,8 +136,9 @@ fn each_manifest_projects_the_provider_behavior_pumas_had_before_manifests() {
 fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
     // `get_runtime_providers.json` was captured from main before manifests
     // (every runtime installed, no device narrowing) on a build with Basalt.
-    // The descriptor fields ADR 0014 adds are additive: with them removed,
-    // the output is byte-for-byte what main returned.
+    // The descriptor fields ADR 0014 adds, and the serving tasks added for
+    // video and speech, are additive: with them removed, the output is
+    // byte-for-byte what main returned.
     let plugins = registry();
     let projection = ProviderProjection::from_registry(&plugins);
     let outcome = crate::contract::RuntimeProvidersOutcome::from_registry(
@@ -157,6 +158,18 @@ fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
             "provider_mode_labels",
         ] {
             provider.remove(added);
+        }
+        // Serving tasks added since then are additive values.
+        if let Some(tasks) = provider
+            .get_mut("serving_tasks")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            tasks.retain(|task| {
+                !matches!(
+                    task.as_str(),
+                    Some("video_generation" | "speech_generation" | "speech_recognition")
+                )
+            });
         }
     }
     let mut expected = fixture("get_runtime_providers.json");

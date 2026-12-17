@@ -45,6 +45,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   offered and why not (shared video is never offered), controls with their
   defaults (`vouched_only` on), secret ids and persistence (never values),
   sources and variants with this host's qualification.
+- `/v1/models` work labels are runtime-neutral. `capabilities` now carries
+  the work label (`image_generation`, `video_generation`,
+  `audio_transcription`, `speech_generation`, `text_embedding`, `rerank`)
+  of every available capability on any runtime, not only Torch slots, and
+  `operations` lists a Torch label too when it has no endpoint name.
+  Availability of video and speech work follows the serving runtime's
+  manifest: `serving_tasks` gains `video_generation`, `speech_generation`
+  and `speech_recognition` (Torch declares all three, llama.cpp the speech
+  pair), so a plugin such as sd.cpp declares video by its manifest rather
+  than by a gateway special case. Existing labels and fields are unchanged.
 
 - Connector listener and connector credential (ADR 0017 sections 2 to 4),
   the groundwork the connector supervisor uses. A connector's network
@@ -657,6 +667,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Ollama on Apple Silicon now selects upstream's macOS server archive
+  (`ollama-darwin.tgz`, or an arch-specific `ollama-darwin-arm64` archive
+  when published). Before, the rule spelled macOS `macos` and never matched.
+  A release with no matching archive is listed and refused with the reason,
+  naming what it looked for and what the release publishes.
 - **Set up** on a run panel engine that has no preset yet (for example a
   newly installed Strata) now opens that engine's page with a new preset in
   the editor, scrolled into view, using the defaults the engine declares.

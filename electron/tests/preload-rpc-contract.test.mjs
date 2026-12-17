@@ -1710,6 +1710,7 @@ test('every update stream reports transport loss and refused subscribe or unsubs
     ['runtime-profile', 'onRuntimeProfileUpdate'],
     ['serving-status', 'onServingStatusUpdate'],
     ['status-telemetry', 'onStatusTelemetryUpdate'],
+    ['connector', 'onConnectorUpdate'],
   ];
   for (const [stream, subscribe] of streams) {
     const harness = loadCompiledPreload();

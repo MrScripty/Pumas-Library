@@ -45,6 +45,7 @@ export const UPDATE_STREAMS = [
   'runtime-profile',
   'serving-status',
   'status-telemetry',
+  'connector',
 ] as const;
 
 export type UpdateStream = (typeof UPDATE_STREAMS)[number];

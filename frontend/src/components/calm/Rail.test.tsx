@@ -26,4 +26,12 @@ describe('Rail', () => {
     expect(screen.getByRole('button', { name: 'Find models' })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('button', { name: 'Library' })).not.toHaveAttribute('aria-current');
   });
+
+  it('offers Sharing as a place and marks it current in its view', async () => {
+    const onNavigate = renderRail({ kind: 'sharing' });
+    const sharing = screen.getByRole('button', { name: 'Sharing' });
+    expect(sharing).toHaveAttribute('aria-current', 'page');
+    await userEvent.click(sharing);
+    expect(onNavigate).toHaveBeenCalledWith({ kind: 'sharing' });
+  });
 });

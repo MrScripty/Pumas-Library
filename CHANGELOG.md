@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Sharing view for connector plugins (ADR 0017 section 6). A new Sharing
+  place in the rail shows each connector's install (with the build stage, then
+  the development source, repository, commit, licence and source link), the
+  privacy notice whenever it is not current, enrolment with the confirmation
+  code and its expiry, where the box token is kept, sharing with a draining
+  stop and a "stop now", model and endpoint picks, the network options and
+  live status from `/events/connector-updates` (now forwarded by the desktop
+  bridge). The view only renders the backend's descriptors, eligibility and
+  reasons.
 - Connector supervisor (ADR 0017 sections 2, 3, 5 and 7). Pumas installs a
   connector by building its development source with the host's Go (never
   installed; the module proxy and `go.sum` only, scratch Go directories, a

@@ -1,4 +1,4 @@
-import { CloudDownload, LibraryBig } from 'lucide-react';
+import { CloudDownload, LibraryBig, Share2 } from 'lucide-react';
 import { Tooltip } from '../ui';
 import { EngineGlyph } from './EngineGlyph';
 import { engineMemory, engineStateText, type Engine } from './engines';
@@ -40,6 +40,7 @@ export function Rail({ view, engines, ramTotalBytes, vramTotalBytes, showEngines
     <nav className="rail" aria-label="Places">
       {place({ kind: 'library' }, 'Library', <LibraryBig className="i lg" aria-hidden="true" />)}
       {place({ kind: 'discover' }, 'Find models', <CloudDownload className="i lg" aria-hidden="true" />)}
+      {place({ kind: 'sharing' }, 'Sharing', <Share2 className="i lg" aria-hidden="true" />)}
       {showEngines && engines.length > 0 && <span className="rail-sep" role="separator" />}
       {showEngines &&
         engines.map((engine) => {

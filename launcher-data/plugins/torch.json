@@ -53,7 +53,7 @@
   "adapter": {
     "tier": "pumas_protocol",
     "custom": {"id": "torch", "parts": ["variant_selection", "prepare_launch"]},
-    "tasks": ["image_generation", "embedding", "reranking"],
+    "tasks": ["image_generation", "embedding", "reranking", "video_generation", "speech_generation", "speech_recognition"],
     "endpoints": {
       "image_generation": "/v1/images/generations",
       "embedding": "/v1/embeddings",

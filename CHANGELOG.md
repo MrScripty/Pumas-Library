@@ -47,6 +47,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   offered and why not (shared video is never offered), controls with their
   defaults (`vouched_only` on), secret ids and persistence (never values),
   sources and variants with this host's qualification.
+- Installing a managed runtime now creates its default preset, so the engine
+  can be picked in the Run panel right away. The preset uses the runtime's
+  declared first provider mode and default device mode (the GPU where the
+  runtime declares it first). Runtimes already installed with no preset get
+  one at startup. Pumas creates it once per runtime: it never replaces or
+  duplicates a user's preset and never brings back one the user deleted.
 - `/v1/models` work labels are runtime-neutral. `capabilities` now carries
   the work label (`image_generation`, `video_generation`,
   `audio_transcription`, `speech_generation`, `text_embedding`, `rerank`)

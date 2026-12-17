@@ -21,22 +21,57 @@ pub(crate) struct ServedModelFact {
     pub(crate) slots: Option<u32>,
 }
 
-/// A model in the library: its id and type.
+/// A model in the library and the shareable endpoints its own declarations
+/// (task and modalities) name. Empty when it declares none Pumas can map.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LibraryModelFact {
     pub(crate) model_id: String,
-    pub(crate) model_type: String,
+    pub(crate) endpoints: BTreeSet<ConnectorEndpoint>,
 }
 
-/// The shareable endpoints a library model's type can offer when it is
-/// served. What a served model offers comes from its live capabilities.
-pub(crate) fn endpoints_for_model_type(model_type: &str) -> BTreeSet<ConnectorEndpoint> {
-    match model_type {
-        "llm" | "vlm" => [ConnectorEndpoint::Chat].into(),
-        "diffusion" => [ConnectorEndpoint::Images].into(),
-        "audio" => [ConnectorEndpoint::Speech, ConnectorEndpoint::Transcriptions].into(),
-        _ => BTreeSet::new(),
+/// The endpoints a model record declares, from its primary task or, without
+/// one, its input and output modalities.
+pub(crate) fn declared_endpoints(metadata: &serde_json::Value) -> BTreeSet<ConnectorEndpoint> {
+    let task = metadata["task_type_primary"].as_str().unwrap_or_default();
+    let by_task = match task {
+        "text-generation" | "image-text-to-text" | "conversational" | "text2text-generation" => {
+            Some(ConnectorEndpoint::Chat)
+        }
+        "text-to-image" | "image-to-image" => Some(ConnectorEndpoint::Images),
+        "text-to-speech" | "text-to-audio" => Some(ConnectorEndpoint::Speech),
+        "automatic-speech-recognition" | "audio-to-text" => Some(ConnectorEndpoint::Transcriptions),
+        _ => None,
+    };
+    if let Some(endpoint) = by_task {
+        return [endpoint].into();
     }
+    let list = |key: &str| -> Vec<String> {
+        metadata[key]
+            .as_array()
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|v| v.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let (inputs, outputs) = (list("input_modalities"), list("output_modalities"));
+    let has = |set: &[String], name: &str| set.iter().any(|value| value == name);
+    let mut endpoints = BTreeSet::new();
+    if has(&inputs, "text") && has(&outputs, "text") {
+        endpoints.insert(ConnectorEndpoint::Chat);
+    }
+    if has(&outputs, "image") {
+        endpoints.insert(ConnectorEndpoint::Images);
+    }
+    if has(&inputs, "text") && has(&outputs, "audio") {
+        endpoints.insert(ConnectorEndpoint::Speech);
+    }
+    if has(&inputs, "audio") && has(&outputs, "text") {
+        endpoints.insert(ConnectorEndpoint::Transcriptions);
+    }
+    endpoints
 }
 
 pub(crate) trait ConnectorHost: Send + Sync + 'static {
@@ -47,6 +82,8 @@ pub(crate) trait ConnectorHost: Send + Sync + 'static {
     fn served_models(&self) -> BoxFuture<'static, Result<Vec<ServedModelFact>, String>>;
     /// Fires whenever what profiles serve may have changed.
     fn served_changes(&self) -> broadcast::Receiver<()>;
+    /// Fires whenever the library's models may have changed.
+    fn library_changes(&self) -> broadcast::Receiver<()>;
 }
 
 /// The production host: the server's own state.
@@ -54,7 +91,9 @@ pub(crate) struct AppConnectorHost {
     state: Weak<AppState>,
     owner_activity: OwnerActivity,
     changes: broadcast::Sender<()>,
+    library: broadcast::Sender<()>,
     _forward: tokio::task::JoinHandle<()>,
+    _library_forward: tokio::task::JoinHandle<()>,
 }
 
 impl AppConnectorHost {
@@ -71,11 +110,55 @@ impl AppConnectorHost {
                 let _ = sender.send(());
             }
         });
+        let (library, _) = broadcast::channel(16);
+        let library_sender = library.clone();
+        let weak = Arc::downgrade(state);
+        // Ends when the library's update stream does, or fails; the reason
+        // is logged, and the list then refreshes only with serving changes.
+        let library_forward = tokio::spawn(async move {
+            let subscriber = async {
+                let state = weak
+                    .upgrade()
+                    .ok_or("Pumas is shutting down")
+                    .map_err(str::to_owned)?;
+                let cursor = state
+                    .api
+                    .list_model_library_updates_since(None, 1)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .cursor;
+                state
+                    .api
+                    .subscribe_model_library_update_stream_since(&cursor)
+                    .await
+                    .map_err(|error| error.to_string())
+            };
+            let mut subscriber = match subscriber.await {
+                Ok(subscriber) => subscriber,
+                Err(reason) => {
+                    tracing::warn!("connector library watch did not start: {reason}");
+                    return;
+                }
+            };
+            loop {
+                match subscriber.next_event().await {
+                    Ok(_) => {
+                        let _ = library_sender.send(());
+                    }
+                    Err(error) => {
+                        tracing::warn!("connector library watch ended: {error}");
+                        return;
+                    }
+                }
+            }
+        });
         Self {
             state: Arc::downgrade(state),
             owner_activity: state.owner_activity.clone(),
             changes,
+            library,
             _forward: forward,
+            _library_forward: library_forward,
         }
     }
 }
@@ -83,6 +166,7 @@ impl AppConnectorHost {
 impl Drop for AppConnectorHost {
     fn drop(&mut self) {
         self._forward.abort();
+        self._library_forward.abort();
     }
 }
 
@@ -110,8 +194,8 @@ impl ConnectorHost for AppConnectorHost {
             Ok(records
                 .into_iter()
                 .map(|record| LibraryModelFact {
+                    endpoints: declared_endpoints(&record.metadata),
                     model_id: record.id,
-                    model_type: record.model_type,
                 })
                 .collect())
         })
@@ -187,5 +271,9 @@ impl ConnectorHost for AppConnectorHost {
 
     fn served_changes(&self) -> broadcast::Receiver<()> {
         self.changes.subscribe()
+    }
+
+    fn library_changes(&self) -> broadcast::Receiver<()> {
+        self.library.subscribe()
     }
 }

@@ -101,6 +101,7 @@ enum EnrolState {
 enum Event {
     Message(Option<Message>),
     Served,
+    Library,
     Owner,
     Run(Option<ChildMessage>),
     Enrol(Option<ChildMessage>),
@@ -339,8 +340,10 @@ impl Actor {
         .ok()
         .flatten();
         let mut served_changes = self.host.served_changes();
+        let mut library_changes = self.host.library_changes();
         let mut owner = self.host.owner_activity().subscribe();
         self.refresh_served().await;
+        self.refresh_library().await;
         self.reconcile().await;
         self.publish();
         loop {
@@ -367,6 +370,12 @@ impl Actor {
                         }
                         _ => Event::Served,
                     },
+                    changed = library_changes.recv() => {
+                        if matches!(changed, Err(broadcast::error::RecvError::Closed)) {
+                            library_changes = broadcast::channel(1).1;
+                        }
+                        Event::Library
+                    }
                     Ok(()) = owner.changed() => Event::Owner,
                     message = next(run_messages) => Event::Run(message),
                     message = next(enrol_messages) => Event::Enrol(message),
@@ -404,6 +413,7 @@ impl Actor {
                     continue;
                 }
                 Event::Served => self.refresh_served().await,
+                Event::Library => self.refresh_library().await,
                 Event::Owner => {}
                 Event::Run(message) => self.on_run_message(message).await,
                 Event::Enrol(message) => self.on_enrol_message(message).await,
@@ -644,10 +654,22 @@ impl Actor {
                 self.last_error = Some((None, redact(&reason), now()));
             }
         }
+    }
+
+    /// Re-read the library's models (start and library changes only).
+    async fn refresh_library(&mut self) {
         match self.host.library_models().await {
             Ok(library) => self.library = library,
             Err(reason) => {
-                self.last_error = Some((None, redact(&reason), now()));
+                // Keep an earlier error beside this one rather than replace it.
+                let reason = redact(&reason);
+                let message = match self.last_error.take() {
+                    Some((_, earlier, _)) if !earlier.contains(&reason) => {
+                        format!("{earlier}; {reason}")
+                    }
+                    _ => reason,
+                };
+                self.last_error = Some((None, message, now()));
             }
         }
     }

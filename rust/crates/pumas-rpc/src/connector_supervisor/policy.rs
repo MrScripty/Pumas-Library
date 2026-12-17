@@ -281,8 +281,8 @@ pub(super) fn run_extra_args(
 }
 
 /// Every library model with whether the owner can pick it, and why not
-/// (issue #347). A served model offers its live capabilities; any other its
-/// type's. A model is eligible when it offers an endpoint the connector can
+/// (issue #347). A served model offers its live capabilities; any other
+/// what its own record declares (task or modalities). A model is eligible when it offers an endpoint the connector can
 /// route; when the owner has allowed endpoints, it must offer one of those.
 pub(super) fn model_eligibility(
     manifest: &ConnectorManifest,
@@ -313,7 +313,7 @@ pub(super) fn model_eligibility(
         if !ids.iter().any(|(id, _, _)| *id == model.model_id) {
             ids.push((
                 model.model_id.as_str(),
-                super::host::endpoints_for_model_type(&model.model_type),
+                model.endpoints.clone(),
                 "can offer",
             ));
         }
@@ -324,7 +324,7 @@ pub(super) fn model_eligibility(
             let shareable: BTreeSet<_> = offers.intersection(&routable).copied().collect();
             let reason = if shareable.is_empty() {
                 Some(if offers.is_empty() {
-                    "its type offers no endpoint a connector can share".to_string()
+                    "its record declares no task or modalities that map to an endpoint a connector shares".to_string()
                 } else {
                     format!(
                         "it {verb} {}, which this connector does not share",

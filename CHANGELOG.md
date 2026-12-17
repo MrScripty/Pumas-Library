@@ -609,6 +609,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Ollama on Apple Silicon now selects upstream's macOS server archive
+  (`ollama-darwin.tgz`, or an arch-specific `ollama-darwin-arm64` archive
+  when published). Before, the rule spelled macOS `macos` and never matched.
+  A release with no matching archive is listed and refused with the reason,
+  naming what it looked for and what the release publishes.
 - **Set up** on a run panel engine that has no preset yet (for example a
   newly installed Strata) now opens that engine's page with a new preset in
   the editor, scrolled into view, using the defaults the engine declares.

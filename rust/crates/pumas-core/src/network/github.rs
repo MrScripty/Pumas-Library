@@ -1387,8 +1387,13 @@ impl GitHubClient {
         match app_id {
             AppId::Ollama => {
                 for release in releases.iter_mut() {
-                    if let Some(asset) = Self::find_ollama_asset_for_platform(&release.assets) {
-                        release.archive_size = Some(asset.size);
+                    match Self::find_ollama_asset_for_platform(&release.assets) {
+                        Ok(asset) => release.archive_size = Some(asset.size),
+                        Err(refusal) => {
+                            if release.unavailable_reason.is_none() {
+                                release.unavailable_reason = Some(refusal.reason().to_owned());
+                            }
+                        }
                     }
                 }
             }
@@ -1405,7 +1410,9 @@ impl GitHubClient {
 
     /// Find the Ollama binary asset matching the current platform.
     /// Uses exact matching to avoid selecting variant builds (ROCm, Jetpack, etc.).
-    fn find_ollama_asset_for_platform(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
+    fn find_ollama_asset_for_platform(
+        assets: &[GitHubAsset],
+    ) -> std::result::Result<&GitHubAsset, crate::ollama_distribution::ArchiveRefusal> {
         crate::ollama_distribution::select_archive(
             assets,
             std::env::consts::OS,

@@ -118,3 +118,16 @@ the runtime places the weights itself. Any other value replaces that choice.
   "options": {"cpu_components": "text_encoder", "attention": "flash", "mmap": true}
 }}}
 ```
+
+## Live proof
+
+FLUX.3 Image Klein Q8_0 with the Qwen3-VL-4B-Instruct Q8_0 text encoder and
+the FLUX.2 VAE, on an RTX 5090 Laptop GPU (24 GB, shared) with build
+`master-1257-9496c7b+cuda`, three 1024x1024 images at the recipe's defaults
+(16 steps). The record is
+[`evidence/sd-cpp-linux-x86_64.json`](../../launcher-data/plugins/evidence/sd-cpp-linux-x86_64.json).
+
+| Placement | Options | Peak VRAM | Peak RSS | Seconds per image |
+| --- | --- | --- | --- | --- |
+| Automatic (resident) | none | 12.2 GiB | 3.3 GiB | 94 (first, with load), 30, 31 |
+| Split | `weight_placement: offload`, `cpu_components: text_encoder`, `attention: flash`, `mmap` | 6.5 GiB | 9.5 GiB | 42, 35, 38 |

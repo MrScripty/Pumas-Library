@@ -150,6 +150,7 @@ fn profile_refusals(plugin: &crate::plugins::PluginId) -> Option<Arc<dyn Runtime
         "onnx_runtime" => Arc::new(OnnxRuntimeProviderAdapter),
         "torch" => Arc::new(TorchRuntimeProviderAdapter),
         "trellis_cpp" => Arc::new(TrellisCppRuntimeProviderAdapter),
+        "sd_cpp" => Arc::new(SdCppRuntimeProviderAdapter),
         "strata" => Arc::new(StrataRuntimeProviderAdapter),
         "basalt" => Arc::new(BasaltRuntimeProviderAdapter),
         _ => return None,

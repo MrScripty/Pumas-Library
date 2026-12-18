@@ -259,6 +259,14 @@ fn platform_plan(provider: crate::models::RuntimeProviderId, os: &str) -> Option
         (Provider::Basalt, "macos") => {
             "Basalt is out of scope on macOS: Basalt publishes no macOS build"
         }
+        (Provider::SdCpp, "windows") => {
+            "stable-diffusion.cpp on Windows is implemented from upstream's published asset \
+             names but has not run on Windows yet"
+        }
+        (Provider::SdCpp, "macos") => {
+            "stable-diffusion.cpp on macOS is implemented from upstream's published asset \
+             names but has not run on macOS yet"
+        }
         (Provider::TrellisCpp, "macos") => {
             "trellis.cpp is out of scope on macOS: trellis.cpp publishes no macOS build"
         }

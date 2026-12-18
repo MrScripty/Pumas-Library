@@ -4,6 +4,8 @@ use std::{collections::HashMap, path::Path};
 
 use serde::{Deserialize, Serialize};
 
+pub mod preset_options;
+
 use crate::models::{
     RuntimeDeviceMode, RuntimeManagementMode, RuntimeProviderId, RuntimeProviderMode,
 };
@@ -92,6 +94,8 @@ pub enum ProviderBinaryLaunchTarget {
     BasaltServe,
     /// trellis.cpp's `trellis-server` for one model's weights.
     TrellisServe,
+    /// stable-diffusion.cpp's `sd-server` for one model's components.
+    SdServe,
     /// Strata's API server and engine for one model.
     StrataServe,
 }
@@ -139,6 +143,7 @@ pub enum ProviderServingAdapterKind {
     OnnxRuntime,
     BasaltRuntime,
     TrellisCppRuntime,
+    SdCppRuntime,
     StrataRuntime,
 }
 
@@ -248,6 +253,11 @@ pub struct ProviderBehavior {
     /// removes.
     #[serde(default)]
     pub keeps_prepared_files: bool,
+    /// Launch options the runtime's manifest declares for its managed
+    /// presets (`placement.presetOptions`). Only manifests declare them; the
+    /// hand-written constructors declare none.
+    #[serde(default)]
+    pub preset_options: Vec<preset_options::PresetOption>,
 }
 
 impl ProviderBehavior {
@@ -302,6 +312,7 @@ impl ProviderBehavior {
             supports_launch_on_serve: false,
             supports_default_profile_fallback: true,
             keeps_prepared_files: false,
+            preset_options: Vec::new(),
         }
     }
 
@@ -374,6 +385,7 @@ impl ProviderBehavior {
             supports_launch_on_serve: true,
             supports_default_profile_fallback: true,
             keeps_prepared_files: false,
+            preset_options: Vec::new(),
         }
     }
 
@@ -420,6 +432,7 @@ impl ProviderBehavior {
             supports_launch_on_serve: false,
             supports_default_profile_fallback: false,
             keeps_prepared_files: false,
+            preset_options: Vec::new(),
         }
     }
 
@@ -465,6 +478,7 @@ impl ProviderBehavior {
             supports_launch_on_serve: true,
             supports_default_profile_fallback: false,
             keeps_prepared_files: false,
+            preset_options: Vec::new(),
         }
     }
 
@@ -521,6 +535,7 @@ impl ProviderBehavior {
             supports_launch_on_serve: true,
             supports_default_profile_fallback: false,
             keeps_prepared_files: false,
+            preset_options: Vec::new(),
         }
     }
 
@@ -563,6 +578,56 @@ impl ProviderBehavior {
             supports_launch_on_serve: true,
             supports_default_profile_fallback: false,
             keeps_prepared_files: false,
+            preset_options: Vec::new(),
+        }
+    }
+
+    /// stable-diffusion.cpp: one managed `sd-server` per image or video model,
+    /// launched from an installed release with the files the model declares
+    /// for each of its runtime's component slots (ADR 0011).
+    pub fn sd_cpp() -> Self {
+        Self {
+            provider: RuntimeProviderId::SdCpp,
+            display_name: "stable-diffusion.cpp".to_string(),
+            provider_modes: vec![RuntimeProviderMode::SdServe],
+            device_modes: vec![
+                RuntimeDeviceMode::Gpu,
+                RuntimeDeviceMode::SpecificDevice,
+                RuntimeDeviceMode::Cpu,
+            ],
+            local_artifact_formats: vec![
+                ExecutableArtifactFormat::Gguf,
+                ExecutableArtifactFormat::Safetensors,
+            ],
+            serving_tasks: vec![ServingTask::ImageGeneration, ServingTask::VideoGeneration],
+            openai_endpoints: vec![],
+            launch_kinds: vec![ProviderLaunchKind::BinaryProcess],
+            managed_launch_strategies: vec![ProviderManagedLaunchStrategy {
+                provider_mode: RuntimeProviderMode::SdServe,
+                target: ProviderManagedLaunchTarget::BinaryProcess(
+                    ProviderBinaryLaunchTarget::SdServe,
+                ),
+            }],
+            managed_runtime_app_id: "sd-cpp".to_string(),
+            managed_runtime_uninitialized_message:
+                "Version manager not initialized for stable-diffusion.cpp".to_string(),
+            managed_runtime_no_active_version_message:
+                "No stable-diffusion.cpp version is installed and active; install one from the stable-diffusion.cpp versions".to_string(),
+            managed_runtime_path_segment: "sd-cpp".to_string(),
+            managed_runtime_base_port: 20_180,
+            provider_model_id_policy: ProviderModelIdPolicy::LibraryModelId,
+            gateway_alias_policy: ProviderGatewayAliasPolicy::LibraryModelId,
+            serving_adapter_kind: ProviderServingAdapterKind::SdCppRuntime,
+            serving_placement_policy: ProviderServingPlacementPolicy::ProfileOnly,
+            unload_behavior: ProviderUnloadBehavior::DedicatedProcess,
+            supports_managed_profiles: true,
+            supports_external_profiles: false,
+            supports_model_catalog: false,
+            supports_dedicated_model_processes: true,
+            supports_launch_on_serve: true,
+            supports_default_profile_fallback: false,
+            keeps_prepared_files: false,
+            preset_options: Vec::new(),
         }
     }
 
@@ -608,6 +673,7 @@ impl ProviderBehavior {
             supports_launch_on_serve: true,
             supports_default_profile_fallback: false,
             keeps_prepared_files: true,
+            preset_options: Vec::new(),
         }
     }
 
@@ -690,6 +756,7 @@ impl ProviderRegistry {
             ProviderBehavior::onnx_runtime(),
             ProviderBehavior::torch(),
             ProviderBehavior::trellis_cpp(),
+            ProviderBehavior::sd_cpp(),
             ProviderBehavior::strata(),
         ];
         if crate::basalt_distribution::available() {
@@ -722,6 +789,7 @@ impl ProviderRegistry {
             RuntimeProviderId::OnnxRuntime,
             RuntimeProviderId::Torch,
             RuntimeProviderId::TrellisCpp,
+            RuntimeProviderId::SdCpp,
             RuntimeProviderId::Strata,
             RuntimeProviderId::Basalt,
         ] {
@@ -821,6 +889,7 @@ mod tests {
         assert!(registry.contains(RuntimeProviderId::OnnxRuntime));
         assert!(registry.contains(RuntimeProviderId::Torch));
         assert!(registry.contains(RuntimeProviderId::TrellisCpp));
+        assert!(registry.contains(RuntimeProviderId::SdCpp));
         assert!(registry.contains(RuntimeProviderId::Strata));
         assert_eq!(
             registry.contains(RuntimeProviderId::Basalt),
@@ -828,7 +897,7 @@ mod tests {
         );
         assert_eq!(
             registry.providers().len(),
-            6 + usize::from(crate::basalt_distribution::available())
+            7 + usize::from(crate::basalt_distribution::available())
         );
     }
 
@@ -845,6 +914,19 @@ mod tests {
             behavior.unload_behavior,
             ProviderUnloadBehavior::DedicatedProcess
         );
+    }
+
+    #[test]
+    fn sd_cpp_behavior_is_a_managed_dedicated_process_for_image_and_video() {
+        let behavior = ProviderBehavior::sd_cpp();
+        assert!(behavior.supports_mode(RuntimeProviderMode::SdServe));
+        assert!(behavior.supports_serving_task(ServingTask::ImageGeneration));
+        assert!(behavior.supports_serving_task(ServingTask::VideoGeneration));
+        assert!(behavior.supports_artifact_format(ExecutableArtifactFormat::Gguf));
+        assert!(behavior.supports_artifact_format(ExecutableArtifactFormat::Safetensors));
+        assert!(behavior.openai_endpoints.is_empty());
+        assert!(behavior.supports_launch_on_serve(RuntimeProviderMode::SdServe));
+        assert_eq!(behavior.managed_runtime_app_id, "sd-cpp");
     }
 
     #[test]

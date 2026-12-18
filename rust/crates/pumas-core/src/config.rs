@@ -223,6 +223,9 @@ pub enum AppId {
     /// trellis.cpp (`trellis-server`), the managed native runtime that serves
     /// image-to-3D generation (ADR 0010).
     TrellisCpp,
+    /// stable-diffusion.cpp (`sd-server`), the managed native runtime that
+    /// serves multi-component image and video models (ADR 0011).
+    SdCpp,
     /// Strata, installed from its official releases: the headless Control
     /// package and the engines that fit this host (ADR 0012).
     Strata,
@@ -230,7 +233,7 @@ pub enum AppId {
 
 impl AppId {
     /// Every app.
-    pub const ALL: [AppId; 7] = [
+    pub const ALL: [AppId; 8] = [
         AppId::Ollama,
         AppId::LlamaCpp,
         AppId::Torch,
@@ -238,6 +241,7 @@ impl AppId {
         AppId::Basalt,
         AppId::TrellisCpp,
         AppId::Strata,
+        AppId::SdCpp,
     ];
 
     /// Return the lowercase string identifier for this runtime.
@@ -249,6 +253,7 @@ impl AppId {
             AppId::OnnxRuntime => "onnx-runtime",
             AppId::Basalt => "basalt",
             AppId::TrellisCpp => "trellis-cpp",
+            AppId::SdCpp => "sd-cpp",
             AppId::Strata => "strata",
         }
     }
@@ -270,6 +275,7 @@ impl AppId {
                 | AppId::OnnxRuntime
                 | AppId::Basalt
                 | AppId::TrellisCpp
+                | AppId::SdCpp
                 | AppId::Strata
         )
     }
@@ -283,6 +289,7 @@ impl AppId {
             AppId::OnnxRuntime => "microsoft/onnxruntime",
             AppId::Basalt => "jesdga95/basalt",
             AppId::TrellisCpp => "pwilkin/trellis.cpp",
+            AppId::SdCpp => "leejet/stable-diffusion.cpp",
             AppId::Strata => crate::strata_distribution::REPO,
         }
     }
@@ -296,6 +303,7 @@ impl AppId {
             AppId::OnnxRuntime => "onnx-runtime-versions",
             AppId::Basalt => "basalt-versions",
             AppId::TrellisCpp => "trellis-cpp-versions",
+            AppId::SdCpp => "sd-cpp-versions",
             AppId::Strata => "strata-versions",
         }
     }
@@ -307,7 +315,7 @@ impl AppId {
             AppId::LlamaCpp => 18080,
             AppId::Torch => 8400,
             // Managed profiles allocate their ports; no fixed server port.
-            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::Strata => 0,
+            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::SdCpp | AppId::Strata => 0,
             AppId::Basalt => 18091,
         }
     }
@@ -318,7 +326,7 @@ impl AppId {
             AppId::Ollama => "http://127.0.0.1:11434",
             AppId::LlamaCpp => "http://127.0.0.1:18080",
             AppId::Torch => "http://127.0.0.1:8400",
-            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::Strata => "",
+            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::SdCpp | AppId::Strata => "",
             AppId::Basalt => "http://127.0.0.1:18091",
         }
     }
@@ -333,6 +341,7 @@ impl AppId {
             "onnx-runtime" | "onnxruntime" | "onnx_runtime" => Some(AppId::OnnxRuntime),
             "basalt" => Some(AppId::Basalt),
             "trellis-cpp" | "trelliscpp" | "trellis.cpp" | "trellis_cpp" => Some(AppId::TrellisCpp),
+            "sd-cpp" | "sdcpp" | "sd.cpp" | "sd_cpp" | "stable-diffusion.cpp" => Some(AppId::SdCpp),
             "strata" => Some(AppId::Strata),
             _ => None,
         }
@@ -361,6 +370,7 @@ mod tests {
             AppId::Basalt => 4,
             AppId::TrellisCpp => 5,
             AppId::Strata => 6,
+            AppId::SdCpp => 7,
         };
         for (index, app) in AppId::ALL.into_iter().enumerate() {
             assert_eq!(position(app), index, "{app:?}");
@@ -375,6 +385,7 @@ mod tests {
             AppId::Torch,
             AppId::OnnxRuntime,
             AppId::TrellisCpp,
+            AppId::SdCpp,
             AppId::Strata,
         ] {
             let s = app_id.as_str();
@@ -409,6 +420,16 @@ mod tests {
             "trellis-cpp-versions"
         );
         assert_eq!(AppId::from_str("trellis.cpp"), Some(AppId::TrellisCpp));
+    }
+
+    #[test]
+    fn sd_cpp_is_a_downloaded_native_runtime() {
+        assert!(AppId::SdCpp.has_version_manager());
+        assert!(AppId::SdCpp.uses_native_archive_installer());
+        assert_eq!(AppId::SdCpp.github_repo(), "leejet/stable-diffusion.cpp");
+        assert_eq!(AppId::SdCpp.versions_dir_name(), "sd-cpp-versions");
+        assert_eq!(AppId::from_str("stable-diffusion.cpp"), Some(AppId::SdCpp));
+        assert_eq!(AppId::SdCpp.default_port(), 0);
     }
 
     #[test]

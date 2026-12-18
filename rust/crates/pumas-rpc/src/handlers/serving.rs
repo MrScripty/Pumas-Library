@@ -119,6 +119,11 @@ pub(super) async fn serve_validated(
         Some(ProviderServingAdapterKind::TrellisCppRuntime) => {
             super::serving_trellis::serve_trellis_model(state, request, operation).await
         }
+        Some(ProviderServingAdapterKind::SdCppRuntime) => {
+            // Boxed where it is made: its future would otherwise grow every
+            // serve's stack frame.
+            super::serving_sd_cpp::boxed_serve_sd_cpp_model(state, request, operation).await
+        }
         Some(ProviderServingAdapterKind::StrataRuntime) => {
             // Boxed where it is made: its future would otherwise grow every
             // serve's stack frame.
@@ -257,6 +262,19 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
             if served_status.provider == RuntimeProviderId::TrellisCpp =>
         {
             super::serving_trellis::unserve_trellis_model(
+                state,
+                command.request,
+                profile_id,
+                model_alias,
+            )
+            .await
+        }
+        // stable-diffusion.cpp keeps the served process's facts, which its
+        // own adapter forgets when it stops the process.
+        Some(ProviderUnloadBehavior::DedicatedProcess)
+            if served_status.provider == RuntimeProviderId::SdCpp =>
+        {
+            super::serving_sd_cpp::unserve_sd_cpp_model(
                 state,
                 command.request,
                 profile_id,

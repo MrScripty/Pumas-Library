@@ -4,6 +4,8 @@
 //! They intentionally contain no process lifecycle behavior; provider adapters
 //! and services consume these contracts in later implementation slices.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 const RUNTIME_PROFILE_CURSOR_ZERO: &str = "runtime-profiles:0";
@@ -123,6 +125,9 @@ pub enum RuntimeProviderId {
     // trellis.cpp's `trellis-server`, one process per image-to-3D model. A
     // plain comment keeps the contract schema a single enum.
     TrellisCpp,
+    // stable-diffusion.cpp's `sd-server`, one process per multi-component
+    // image or video model (ADR 0011).
+    SdCpp,
     // Strata from its official releases; one API server and engine per
     // model (ADR 0012).
     Strata,
@@ -144,6 +149,8 @@ pub enum RuntimeProviderMode {
     BasaltServe,
     // One managed `trellis-server` process serving one model's weights.
     TrellisServe,
+    // One managed `sd-server` process serving one model's declared components.
+    SdServe,
     // One managed Strata API server and engine serving one model.
     StrataServe,
 }
@@ -295,6 +302,21 @@ pub struct RuntimeProfileConfig {
     /// version it started with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_version: Option<String>,
+    /// Values of the launch options the runtime's plugin declares for its
+    /// presets (`get_runtime_providers` `preset_options`), keyed by option
+    /// id. An unset option takes its declared default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, PresetOptionValue>,
+}
+
+/// The value of one preset launch option: on or off for a flag, the chosen
+/// value's id for a choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(untagged)]
+pub enum PresetOptionValue {
+    Flag(bool),
+    Choice(String),
 }
 
 impl RuntimeProfileConfig {
@@ -311,6 +333,7 @@ impl RuntimeProfileConfig {
             device: RuntimeDeviceSettings::default(),
             scheduler: RuntimeSchedulerSettings::default(),
             runtime_version: None,
+            options: BTreeMap::new(),
         }
     }
 }

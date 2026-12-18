@@ -414,6 +414,7 @@ async fn test_launch_llama_cpp_router_profile_reports_profile_scoped_failure() {
         device: Default::default(),
         scheduler: Default::default(),
         runtime_version: None,
+        options: Default::default(),
     };
     api.upsert_runtime_profile(profile).await.unwrap();
 
@@ -479,6 +480,7 @@ async fn test_launch_llama_cpp_dedicated_profile_requires_model_binding() {
         device: Default::default(),
         scheduler: Default::default(),
         runtime_version: None,
+        options: Default::default(),
     };
     api.upsert_runtime_profile(profile).await.unwrap();
 
@@ -572,6 +574,7 @@ async fn test_onnx_profile_without_a_host_is_refused_and_leaves_no_shutdown_work
         device: Default::default(),
         scheduler: Default::default(),
         runtime_version: None,
+        options: Default::default(),
     };
     api.upsert_runtime_profile(profile).await.unwrap();
     let refusal = api
@@ -1814,6 +1817,7 @@ async fn an_in_process_launch_target_is_refused_with_its_reason() {
         device: Default::default(),
         scheduler: Default::default(),
         runtime_version: None,
+        options: Default::default(),
     };
     api.upsert_runtime_profile(profile).await.unwrap();
     let version_dir = temp_dir.path().join("launcher-data").join("onnx-runtime");

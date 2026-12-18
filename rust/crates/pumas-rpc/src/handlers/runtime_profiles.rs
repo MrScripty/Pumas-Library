@@ -406,6 +406,7 @@ mod tests {
             device: RuntimeDeviceSettings::default(),
             scheduler: Default::default(),
             runtime_version: version.map(str::to_string),
+            options: Default::default(),
         }
     }
 
@@ -476,6 +477,7 @@ mod tests {
             ("onnx_runtime", "onnx-runtime"),
             ("torch", "torch"),
             ("trellis_cpp", "trellis-cpp"),
+            ("sd_cpp", "sd-cpp"),
             ("strata", "strata"),
         ];
         if pumas_library::basalt_distribution::available() {
@@ -614,6 +616,7 @@ mod tests {
                 device: RuntimeDeviceSettings::default(),
                 scheduler: Default::default(),
                 runtime_version: None,
+                options: Default::default(),
             })
             .await
             .unwrap();

@@ -126,6 +126,7 @@ pub(crate) fn default_profile_for(
         },
         scheduler: RuntimeSchedulerSettings::default(),
         runtime_version: None,
+        options: Default::default(),
     })
 }
 

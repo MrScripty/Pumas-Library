@@ -73,6 +73,7 @@ fn the_registry_holds_the_embedded_plugins_in_builtin_order() {
         "onnx-runtime",
         "torch",
         "trellis-cpp",
+        "sd-cpp",
         "strata",
     ];
     if BASALT_EMBEDDED {
@@ -104,14 +105,21 @@ fn each_manifest_projects_the_provider_behavior_pumas_had_before_manifests() {
         ("onnx-runtime.json", ProviderBehavior::onnx_runtime()),
         ("torch.json", ProviderBehavior::torch()),
         ("trellis-cpp.json", ProviderBehavior::trellis_cpp()),
+        ("sd-cpp.json", ProviderBehavior::sd_cpp()),
         ("strata.json", ProviderBehavior::strata()),
         ("basalt.json", ProviderBehavior::basalt()),
     ];
     for (name, expected) in constructors {
         let json = std::fs::read_to_string(plugins_dir().join(name)).unwrap();
         let manifest = PluginManifest::decode(name, &json).unwrap();
-        let projected =
+        let mut projected =
             ProviderBehavior::from_manifest(manifest.as_inference_backend().unwrap()).unwrap();
+        // Preset options exist only in manifests; the constructors declare
+        // none, and every other field must match.
+        if name == "sd-cpp.json" {
+            assert!(!projected.preset_options.is_empty(), "{name}");
+            projected.preset_options.clear();
+        }
         assert_eq!(projected, expected, "{name}");
     }
 
@@ -259,6 +267,7 @@ fn get_runtime_providers_carries_each_plugins_labels_and_engine_image() {
             "torch_serve=Serve",
         ),
         row("trellis_cpp", "trellis.cpp", None, "trellis_serve=Serve"),
+        row("sd_cpp", "stable-diffusion.cpp", None, "sd_serve=Serve"),
         (
             "strata".to_string(),
             "Strata".to_string(),
@@ -312,6 +321,7 @@ fn get_plugins_lists_the_enabled_plugins_with_ties_in_registry_order() {
     if BASALT_EMBEDDED {
         expected.push(("basalt".to_string(), 23));
     }
+    expected.push(("sd-cpp".to_string(), 24));
     expected.push(("torch".to_string(), 25));
     expected.push(("strata".to_string(), 25));
     assert_eq!(ids, expected);
@@ -337,6 +347,7 @@ fn storage_names_are_the_ones_pumas_already_persists() {
                 // provider constructors, checked by the projection test.
                 AppId::OnnxRuntime => 19080,
                 AppId::TrellisCpp => 20080,
+                AppId::SdCpp => 20180,
                 AppId::Strata => 20280,
                 other => other.default_port(),
             })

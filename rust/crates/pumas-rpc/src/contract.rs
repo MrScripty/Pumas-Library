@@ -1551,7 +1551,7 @@ impl ModelDeclarationsOutcome {
     }
 }
 
-/// A model's component declaration (ADR 0012), absent when it has none.
+/// A model's component declaration (ADR 0011, ADR 0012), absent when it has none.
 #[derive(Serialize)]
 pub(crate) struct ModelComponentsOutcome {
     success: bool,

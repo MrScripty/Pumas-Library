@@ -7,6 +7,7 @@ import type {
   RuntimeProviderInfo,
   RuntimeProviderMode,
 } from '../../../types/api-runtime-profiles';
+import { PresetOptionsFields } from './RuntimeProfilePresetOptions';
 import { presetParallelRequests } from './RuntimeProfileSettingsDraft';
 import {
   deviceModeLabel,
@@ -168,6 +169,7 @@ export function RuntimeProfileSettingsFields({
       {showsGpuLayers && <CpuMoeLayersField draft={draft} onUpdateDraft={onUpdateDraft} />}
       {showsGpuLayers && <FitSettingsFields draft={draft} onUpdateDraft={onUpdateDraft} />}
       <ParallelRequestsField draft={draft} onUpdateDraft={onUpdateDraft} providerInfo={providerInfo} />
+      <PresetOptionsFields draft={draft} onUpdateDraft={onUpdateDraft} providerInfo={providerInfo} />
       <label className="flex items-center gap-2 text-xs text-[hsl(var(--launcher-text-muted))]">
         <input
           type="checkbox"

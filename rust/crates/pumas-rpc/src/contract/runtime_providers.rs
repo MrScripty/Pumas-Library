@@ -6,6 +6,7 @@
 
 use pumas_library::models::{RuntimeDeviceMode, RuntimeProviderId, RuntimeProviderMode};
 use pumas_library::plugins::{PluginId, PluginModeId, PluginRegistry};
+use pumas_library::providers::preset_options::PresetOption;
 use pumas_library::runtime_profiles::DeviceModeSupport;
 use pumas_library::serving::parallel_requests::{preset_parallel_requests, PresetParallelRequests};
 use pumas_library::serving::ModelRunOptions;
@@ -76,6 +77,11 @@ pub(crate) struct RuntimeProviderDescriptor {
     /// parallel requests, what the setting means and its default. A mode
     /// absent here takes no such setting.
     preset_parallel_requests: Vec<PresetParallelRequests>,
+    /// Launch options a managed preset of this provider may set, as its
+    /// plugin manifest declares them (`placement.presetOptions`). Absent when
+    /// the provider declares none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    preset_options: Vec<PresetOption>,
 }
 
 /// The display label of one provider mode, such as `Router`.
@@ -164,6 +170,7 @@ impl RuntimeProviderDescriptor {
                     preset_parallel_requests(behavior.serving_adapter_kind, *mode, inherited_ollama)
                 })
                 .collect(),
+            preset_options: behavior.preset_options.clone(),
         }
     }
 }
@@ -329,6 +336,7 @@ mod tests {
             "onnx_runtime",
             "torch",
             "trellis_cpp",
+            "sd_cpp",
             "strata",
         ];
         if pumas_library::basalt_distribution::available() {

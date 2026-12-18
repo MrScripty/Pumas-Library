@@ -4,7 +4,7 @@
 //! The manifests in `launcher-data/plugins/` are compiled in here, and this
 //! module builds the registry from them once. Registry order is embedding
 //! order, which matches `ProviderRegistry::builtin()`: Ollama, llama.cpp,
-//! ONNX Runtime, Torch, trellis.cpp, Strata, then Basalt, then the
+//! ONNX Runtime, Torch, trellis.cpp, stable-diffusion.cpp, Strata, then Basalt, then the
 //! connectors (Community Tokens). `basalt.json` is
 //! embedded only where Basalt is distributed (the `basalt` feature on a Linux
 //! x86_64 build), so other builds list no Basalt plugin. The launcher root's
@@ -30,6 +30,7 @@ pub(crate) fn embedded_manifests() -> Vec<ManifestSource<'static>> {
         manifest!("onnx-runtime.json"),
         manifest!("torch.json"),
         manifest!("trellis-cpp.json"),
+        manifest!("sd-cpp.json"),
         manifest!("strata.json"),
     ];
     #[cfg(all(feature = "basalt", target_os = "linux", target_arch = "x86_64"))]

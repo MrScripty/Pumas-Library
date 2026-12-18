@@ -100,6 +100,16 @@ impl ProviderBehavior {
                 .any(|mode| mode.launch_on_serve),
             supports_default_profile_fallback: manifest.access.default_profile_fallback,
             keeps_prepared_files: keeps_prepared_files(manifest, serving_adapter_kind)?,
+            preset_options: manifest
+                .placement
+                .preset_options
+                .iter()
+                .map(|option| {
+                    option.resolve().map_err(|reason| {
+                        format!("plugin {plugin} cannot be served by this Pumas: {reason}")
+                    })
+                })
+                .collect::<Result<_, _>>()?,
         })
     }
 }
@@ -157,6 +167,7 @@ fn legacy_adapter_kind(
         "torch" => ProviderServingAdapterKind::TorchRuntime,
         "basalt" => ProviderServingAdapterKind::BasaltRuntime,
         "trellis-cpp" => ProviderServingAdapterKind::TrellisCppRuntime,
+        "sd-cpp" => ProviderServingAdapterKind::SdCppRuntime,
         "strata" => ProviderServingAdapterKind::StrataRuntime,
         other => {
             return Err(format!(
@@ -177,6 +188,7 @@ fn launch_target(mode: RuntimeProviderMode) -> ProviderBinaryLaunchTarget {
         RuntimeProviderMode::OnnxServe => ProviderBinaryLaunchTarget::OnnxHost,
         RuntimeProviderMode::BasaltServe => ProviderBinaryLaunchTarget::BasaltServe,
         RuntimeProviderMode::TrellisServe => ProviderBinaryLaunchTarget::TrellisServe,
+        RuntimeProviderMode::SdServe => ProviderBinaryLaunchTarget::SdServe,
         RuntimeProviderMode::StrataServe => ProviderBinaryLaunchTarget::StrataServe,
     }
 }

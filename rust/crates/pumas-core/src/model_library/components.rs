@@ -1,4 +1,4 @@
-//! Component declarations of multi-component models (ADR 0012).
+//! Component declarations of multi-component models (ADR 0011, ADR 0012).
 //!
 //! A model whose runtime loads several files (the weights, a separate table,
 //! a vision projector, or a diffusion model's text encoder and VAE) declares which
@@ -24,7 +24,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelComponents {
-    /// The runtime whose slot vocabulary the declaration uses (`strata`).
+    /// The runtime whose slot vocabulary the declaration uses (`sd-cpp`,
+    /// `strata`).
     pub runtime: String,
     /// The runtime's recipe the model follows, for runtimes that have recipes
     /// (a diffusion runtime's model family). Whether it is required, allowed
@@ -39,7 +40,7 @@ pub struct ModelComponents {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ComponentSlot {
-    /// The runtime's slot id (`shard1`, `mmproj`).
+    /// The runtime's slot id (`diffusion_model`, `vae`, `shard1`, `mmproj`).
     pub slot: String,
     /// The library model whose package holds the file; absent for the
     /// declaring model's own package.
@@ -147,13 +148,22 @@ impl RuntimeSlots {
 }
 
 /// The runtimes that load multi-component models, with their vocabularies.
-pub const RUNTIME_SLOTS: &[RuntimeSlots] = &[RuntimeSlots {
-    runtime: crate::strata_distribution::COMPONENTS_RUNTIME,
-    label: "Strata",
-    recipe: RecipeRule::Absent,
-    slots: crate::strata_distribution::COMPONENT_SLOTS,
-    extra: None,
-}];
+pub const RUNTIME_SLOTS: &[RuntimeSlots] = &[
+    RuntimeSlots {
+        runtime: crate::sd_cpp_distribution::COMPONENTS_RUNTIME,
+        label: "stable-diffusion.cpp",
+        recipe: RecipeRule::Required,
+        slots: crate::sd_cpp_distribution::COMPONENT_SLOTS,
+        extra: Some(crate::sd_cpp_distribution::components_rule),
+    },
+    RuntimeSlots {
+        runtime: crate::strata_distribution::COMPONENTS_RUNTIME,
+        label: "Strata",
+        recipe: RecipeRule::Absent,
+        slots: crate::strata_distribution::COMPONENT_SLOTS,
+        extra: None,
+    },
+];
 
 /// The vocabulary of `runtime`, when a plugin registered one.
 pub fn runtime_slots(runtime: &str) -> Option<&'static RuntimeSlots> {
@@ -339,7 +349,7 @@ impl ModelComponents {
 
     /// The launch arguments that load the resolved files: each slot's option
     /// and path, in declaration order. Refused for a slot its runtime loads
-    /// without an option.
+    /// without an option, or a path that is not Unicode.
     pub fn launch_args(&self, resolved: &[ResolvedComponent]) -> Result<Vec<String>, String> {
         let vocabulary = runtime_slots(&self.runtime)
             .ok_or_else(|| format!("runtime {:?} declares no component slots", self.runtime))?;
@@ -354,8 +364,21 @@ impl ModelComponents {
                         component.slot, vocabulary.label
                     )
                 })?;
+            // As the child process takes it (no Windows verbatim prefix); a
+            // path that is not Unicode cannot be passed on unchanged.
+            let path = crate::platform::child_process_path(&component.path)
+                .into_os_string()
+                .into_string()
+                .map_err(|path| {
+                    format!(
+                        "the {} file of slot {} is not a Unicode path: {}",
+                        vocabulary.label,
+                        component.slot,
+                        std::path::Path::new(&path).display()
+                    )
+                })?;
             args.push(option.to_string());
-            args.push(component.path.to_string_lossy().into_owned());
+            args.push(path);
         }
         Ok(args)
     }
@@ -619,7 +642,7 @@ mod tests {
         assert!(record
             .validate()
             .unwrap_err()
-            .contains("runtimes with slots are strata"));
+            .contains("runtimes with slots are sd-cpp, strata"));
         let mut record = declared();
         record.recipe = Some("flux3-klein".into());
         assert!(record.validate().unwrap_err().contains("name no recipe"));
@@ -712,6 +735,99 @@ mod tests {
             let error = record.resolve(root.path(), BASE, &[]).unwrap_err();
             assert!(error.contains("outside library model"), "{file}: {error}");
         }
+    }
+
+    /// A stable-diffusion.cpp declaration: the diffusion model in its own
+    /// package, the text encoder and VAE in packages other models share.
+    fn klein() -> ModelComponents {
+        ModelComponents {
+            runtime: crate::sd_cpp_distribution::COMPONENTS_RUNTIME.into(),
+            recipe: Some("flux3-klein".into()),
+            slots: vec![
+                slot("diffusion_model", None, "flux-3-image-klein-Q8_0.gguf"),
+                slot(
+                    "llm",
+                    Some("vlm/qwen3vl/qwen3-vl-4b"),
+                    "Qwen3VL-4B-Instruct-Q8_0.gguf",
+                ),
+                slot(
+                    "vae",
+                    Some("diffusion/flux2/vae"),
+                    "split_files/vae/flux2-vae.safetensors",
+                ),
+            ],
+        }
+    }
+
+    #[test]
+    fn an_sd_cpp_declaration_resolves_and_launches_by_slot_option() {
+        let root = tempfile::tempdir().unwrap();
+        for (dir, file) in [
+            ("diffusion/flux3/klein", "flux-3-image-klein-Q8_0.gguf"),
+            ("vlm/qwen3vl/qwen3-vl-4b", "Qwen3VL-4B-Instruct-Q8_0.gguf"),
+            (
+                "diffusion/flux2/vae",
+                "split_files/vae/flux2-vae.safetensors",
+            ),
+        ] {
+            let path = root.path().join(dir).join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, b"weights").unwrap();
+        }
+        let resolved = klein()
+            .resolve(root.path(), "diffusion/flux3/klein", &[])
+            .unwrap();
+        let slots: Vec<_> = resolved.iter().map(|c| c.slot.as_str()).collect();
+        assert_eq!(slots, ["diffusion_model", "llm", "vae"]);
+        assert_eq!(
+            klein().referenced_models(),
+            ["diffusion/flux2/vae", "vlm/qwen3vl/qwen3-vl-4b"]
+        );
+        let args = klein().launch_args(&resolved).unwrap();
+        assert_eq!(args[0], "--diffusion-model");
+        assert_eq!(args[2], "--llm");
+        assert_eq!(args[4], "--vae");
+        assert!(args[5].ends_with("split_files/vae/flux2-vae.safetensors"));
+
+        // tae and taesd are two names for one sd-server option.
+        let mut both = klein();
+        both.slots.push(slot("tae", None, "tae.safetensors"));
+        assert!(both.validate().is_ok());
+        both.slots.push(slot("taesd", None, "taesd.safetensors"));
+        assert!(both.validate().unwrap_err().contains("tae and taesd"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_component_path_that_is_not_unicode_is_refused_by_slot() {
+        use std::os::unix::ffi::OsStrExt;
+        let resolved = [ResolvedComponent {
+            slot: "diffusion_model".into(),
+            path: std::path::PathBuf::from(std::ffi::OsStr::from_bytes(b"/library/\xffklein.gguf")),
+            bytes: 1,
+        }];
+        let refusal = klein().launch_args(&resolved).unwrap_err();
+        assert!(refusal.contains("slot diffusion_model"), "{refusal}");
+        assert!(refusal.contains("not a Unicode path"), "{refusal}");
+    }
+
+    #[test]
+    fn malformed_sd_cpp_records_are_refused_with_the_reason() {
+        let mut record = klein();
+        record.recipe = None;
+        assert!(record.validate().unwrap_err().contains("names the recipe"));
+        let mut record = klein();
+        record.recipe = Some("flux 3".into());
+        assert!(record.validate().unwrap_err().contains("recipe"));
+        let mut record = klein();
+        record.slots[1].slot = "ip_adapter".into();
+        assert!(record
+            .validate()
+            .unwrap_err()
+            .contains("not a stable-diffusion.cpp"));
+        let mut record = klein();
+        record.slots.remove(0);
+        assert!(record.validate().unwrap_err().contains("diffusion_model"));
     }
 
     #[test]

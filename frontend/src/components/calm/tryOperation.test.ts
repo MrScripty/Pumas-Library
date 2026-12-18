@@ -43,6 +43,26 @@ describe('buildRequest', () => {
     expect(buildRequest(stt, draft(stt, {}), target)).toEqual({ ok: false, missing: 'Audio file' });
   });
 
+  it('edits an image only when the model declares image input', () => {
+    const bounds = [
+      { option: 'width', minimum: 64, maximum: 4096, multiple_of: 16, default: 1024 },
+      { option: 'height', minimum: 64, maximum: 4096, multiple_of: 16, default: 1024 },
+      { option: 'seed', minimum: 0, maximum: 4294967295 },
+    ];
+    const edit = descriptor({ capability: 'image_generation', input_formats: ['text', 'prompt'], output_formats: ['png_base64'],
+      input_modalities: ['text', 'image'], output_modalities: ['image'], option_bounds: bounds });
+    const built = buildRequest(edit, draft(edit, { text: 'make it orange', image: png }), target);
+    expect(built.ok && built.request['input']).toEqual({
+      kind: 'prompt', parts: [{ kind: 'text', text: 'make it orange' }, { kind: 'image', encoding: 'png', data_base64: 'iVBORw==' }],
+    });
+    expect(built.ok && built.request['options']).toEqual({ kind: 'image_generation', width: 1024, height: 1024 });
+    expect(built.ok && built.request['output']).toEqual('png_base64');
+    const textOnly = descriptor({ ...edit, input_modalities: ['text'] });
+    const plain = buildRequest(textOnly, draft(textOnly, { text: 'a cat', image: png }), target);
+    expect(plain.ok && plain.request['input']).toEqual({ kind: 'text', text: 'a cat' });
+    expect(buildRequest(edit, draft(edit, { image: png }), target)).toEqual({ ok: false, missing: 'Prompt' });
+  });
+
   it('reranks one document per line with a declared top_n', () => {
     const rerank = descriptor({ capability: 'rerank', input_formats: ['rerank'], output_formats: ['relevance_scores'],
       option_bounds: [{ option: 'top_n', minimum: 1, maximum: 100 }, { option: 'input_tokens', minimum: 1, maximum: 512 }] });
@@ -132,6 +152,9 @@ describe('model operation decoders', () => {
     const mesh = decodeOperationReply({ result: { kind: 'mesh', artifact: { id: 'a'.repeat(32), media_type: 'model/gltf-binary', bytes: 10, sha256: 'b'.repeat(64) }, vertices: 3, faces: 1, seed: 7 } });
     expect(mesh.ok === true && mesh.value.kind).toBe('mesh');
     expect(decodeOperationReply({ result: { kind: 'video', artifact: { id: '../x', media_type: 'video/webm', bytes: 1, sha256: '' }, width: 1, height: 1, frames: 1, fps: 1, seed: 1 } }).ok).toBe(false);
+    const image = decodeOperationReply({ result: { kind: 'image', png_base64: 'iVBORw0KGgoAAAA', seed: 9 } });
+    expect(image.ok === true && image.value).toEqual({ kind: 'image', png_base64: 'iVBORw0KGgoAAAA', seed: 9 });
+    expect(decodeOperationReply({ result: { kind: 'image', png_base64: '/9j/4AAQ', seed: 9 } }).ok).toBe(false);
   });
 
   it('reads the artifact store listing with a limit that is not in force', () => {

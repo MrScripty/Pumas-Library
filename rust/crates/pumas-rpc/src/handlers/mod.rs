@@ -49,6 +49,8 @@ mod serving_ollama;
 #[cfg(feature = "inference-plugins")]
 mod serving_onnx;
 #[cfg(feature = "inference-plugins")]
+mod serving_sd_cpp;
+#[cfg(feature = "inference-plugins")]
 mod serving_strata;
 #[cfg(feature = "inference-plugins")]
 mod serving_torch;
@@ -692,7 +694,7 @@ type BoxedOutcome<'a> = std::pin::Pin<
     Box<dyn std::future::Future<Output = pumas_library::Result<RpcOutcome>> + Send + 'a>,
 >;
 
-/// The component-declaration commands (ADR 0012). A plain function that
+/// The component-declaration commands (ADR 0011, ADR 0012). A plain function that
 /// returns the boxed future: the future is built in this function's own
 /// frame, so the dispatch frame, which every request uses, holds only the
 /// box. (`Box::pin(async_fn(..))` would build it in the caller's frame first
@@ -3191,7 +3193,7 @@ mod tests {
             let providers = wire["result"]["providers"].as_array().unwrap();
             assert_eq!(
                 providers.len(),
-                6 + usize::from(pumas_library::basalt_distribution::available()),
+                7 + usize::from(pumas_library::basalt_distribution::available()),
             );
             assert_eq!(providers[2]["provider"], "onnx_runtime");
             assert_eq!(providers[2]["app_id"], "onnx-runtime");

@@ -1,0 +1,70 @@
+{
+  "id": "sd-cpp-linux-x86_64",
+  "description": "The stable-diffusion.cpp plugin's linux variant (ADR 0011, ADR 0014): the +cuda build installed by Pumas's own runtime install (upstream's container image server layer plus NVIDIA's CUDA 12 wheels into the version's cuda/lib, no host CUDA), serving FLUX.3 Image Klein Q8_0 through Pumas's model operations with the placements the manifest's preset options declare.",
+  "plugin": "sd-cpp",
+  "variant": "linux",
+  "source": {
+    "kind": "github_release",
+    "repo": "leejet/stable-diffusion.cpp",
+    "release": "master-1257-9496c7b",
+    "build": "master-1257-9496c7b+cuda",
+    "image": "ghcr.io/leejet/stable-diffusion.cpp:master-cuda",
+    "cudaWheels": [
+      "nvidia_cuda_runtime_cu12-12.9.79",
+      "nvidia_cublas_cu12-12.9.3.13",
+      "nvidia_nccl_cu12-2.32.7"
+    ],
+    "sdServerSha256": "9b63a8d7ace622385996354eb060b3467c6a5c7a468acc86d4ddf050f697fdd6"
+  },
+  "host": {
+    "os": "Linux Mint (Ubuntu 24.04 base), kernel 7.0.0-31, glibc 2.39",
+    "gpu": "NVIDIA GeForce RTX 5090 Laptop GPU, 24 GB, driver 595.84, shared with other processes",
+    "ram": "62 GiB"
+  },
+  "tested": {
+    "dates": ["2026-12-17", "2026-12-18"],
+    "procedure": "A scratch Pumas (debug pumas-rpc, scratch HOME, XDG, TMPDIR and launcher root) installed the build through install_version, indexed hard links of the library's FLUX.3 Image Klein Q8_0 GGUF, Qwen3-VL-4B-Instruct Q8_0 GGUF (text encoder) and FLUX.2 VAE with scan_shared_storage, declared them with set_model_components (recipe flux3-klein), saved a sd_serve preset per placement with upsert_runtime_profile, served the model with serve_model and generated three 1024x1024 images (seeds 42, 43, 44, recipe defaults: 20 steps as the runtime log records, cfg 1) with POST /v1/model-operations image_generation, then unserve_model. On 2026-12-18 the split placement was run again with the renamed choice and the CPU-only preset (device mode cpu) generated one 512x512 image (seed 42, 20 steps).",
+    "result": "every image generated; per-placement peak VRAM of the sd-server process, its peak RSS and seconds per image below"
+  },
+  "placements": [
+    {
+      "name": "automatic",
+      "options": {},
+      "chosen": "resident: 10.0 GiB of weights and headroom fit in the 22.8 GiB free",
+      "peakVramMiB": 12534,
+      "peakRssGiB": 3.28,
+      "secondsPerImage": [94.3, 30.3, 30.8],
+      "note": "the first image includes reading the weights from disk"
+    },
+    {
+      "name": "split",
+      "options": {"weight_placement": "split", "cpu_components": "text_encoder", "attention": "flash", "mmap": true},
+      "args": ["--offload-to-cpu", "--backend", "te=cpu", "--attn-type", "flash", "--mmap", "--max-vram", "21.8"],
+      "peakVramMiB": 6636,
+      "peakRssGiB": 9.55,
+      "secondsPerImage": [42.2, 35.3, 34.7],
+      "note": "2026-12-18 run; the choice was named offload on 2026-12-17, when the explicit split added no --max-vram (41.8, 35.3, 37.7 s, 6636 MiB). Pumas now sets --max-vram from the free GPU memory less 1 GiB, as the automatic split does."
+    },
+    {
+      "name": "cpu_only",
+      "deviceMode": "cpu",
+      "options": {"attention": "flash", "mmap": true},
+      "args": ["--attn-type", "flash", "--mmap", "--backend", "cpu", "--params-backend", "cpu"],
+      "env": {"CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": "", "ROCR_VISIBLE_DEVICES": ""},
+      "size": "512x512",
+      "peakVramMiB": 0,
+      "peakRssGiB": 10.58,
+      "secondsPerImage": [1558.1],
+      "note": "the sd-server process never appeared among the GPU's compute processes; the GPU's total use stayed at the other processes' 1.07 GiB"
+    }
+  ],
+  "unproven": [
+    "LTX-2.5 video generation: the recipe and requests are unit-tested, but no LTX-2.5 model has been run live (no model downloads in this round). Shipped unproven by owner decision; not part of this qualification.",
+    "MiniMax-H3-Image (with #256): unit-tested only, never run live. Shipped unproven by owner decision.",
+    "custom_sigmas (with #256): whether an empty list leaves the sampler's own schedule in place is not verified against a live server."
+  ],
+  "flagsChecked": {
+    "against": "sd-server --help of master-1257-9496c7b+cuda",
+    "flags": ["--offload-to-cpu", "--max-vram", "--backend", "--params-backend", "--attn-type", "--vae-tiling", "--mmap", "--api-key-file", "--model-dir", "--output-dir", "--dgl-dir", "--no-media-view"]
+  }
+}

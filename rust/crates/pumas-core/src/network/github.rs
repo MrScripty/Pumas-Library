@@ -1333,6 +1333,16 @@ impl GitHubClient {
                 trellis::HostGpu::probe().recommended_build(),
             );
         }
+        if app_id == AppId::SdCpp {
+            use crate::sd_cpp_distribution as sd;
+            let os = std::env::consts::OS;
+            return sd::installable_releases(
+                releases,
+                os,
+                std::env::consts::ARCH,
+                sd::HostGpu::probe().recommended_build(os),
+            );
+        }
         if app_id == AppId::Strata {
             // A release is installed from its update feed. Whether the host
             // can run Strata at all is known before the feed is read.

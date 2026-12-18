@@ -28,7 +28,8 @@ describe('runtime provider presentation from the producer registry', () => {
   it('draws the same engine images the calm shell drew before the backend named them', () => {
     // Before ADR 0014 phase 1 the shell resolved these from its own table and
     // `./{appId}-icon.svg`; trellis.cpp had no shipped file and so shows its
-    // monogram, which a missing image now draws directly. Strata's mark is
+    // monogram, which a missing image now draws directly, as does
+    // stable-diffusion.cpp, which ships no image either. Strata's mark is
     // new; its outer bars suit only one background, so it names one image
     // per theme.
     const common: Record<string, string | null> = {
@@ -38,6 +39,7 @@ describe('runtime provider presentation from the producer registry', () => {
       torch: './torch-icon.svg',
       basalt: './basalt-icon.svg',
       trellis_cpp: null,
+      sd_cpp: null,
     };
     const byTheme = {
       light: { ...common, strata: './strata-icon.svg' },

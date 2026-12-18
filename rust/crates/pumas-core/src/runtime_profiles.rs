@@ -5,6 +5,7 @@ mod default_seed;
 pub use default_seed::{DeviceModeSupport, InstalledRuntime};
 #[path = "runtime_profiles/launch_specs.rs"]
 mod launch_specs;
+pub(crate) use launch_specs::{hide_gpus_for_cpu, CPU_HIDDEN_DEVICE_VARIABLES};
 #[path = "runtime_profiles/launch_strategy.rs"]
 mod launch_strategy;
 pub(crate) mod llama_cpp_placement;
@@ -153,6 +154,7 @@ fn profile_refusals(plugin: &crate::plugins::PluginId) -> Option<Arc<dyn Runtime
         "onnx_runtime" => Arc::new(OnnxRuntimeProviderAdapter),
         "torch" => Arc::new(TorchRuntimeProviderAdapter),
         "trellis_cpp" => Arc::new(TrellisCppRuntimeProviderAdapter),
+        "sd_cpp" => Arc::new(SdCppRuntimeProviderAdapter),
         "strata" => Arc::new(StrataRuntimeProviderAdapter),
         "basalt" => Arc::new(BasaltRuntimeProviderAdapter),
         _ => return None,
@@ -185,6 +187,7 @@ impl RuntimeProviderAdapters {
             Arc::new(OnnxRuntimeProviderAdapter),
             Arc::new(TorchRuntimeProviderAdapter),
             Arc::new(TrellisCppRuntimeProviderAdapter),
+            Arc::new(SdCppRuntimeProviderAdapter),
             Arc::new(StrataRuntimeProviderAdapter),
         ];
         if crate::basalt_distribution::available() {
@@ -563,6 +566,29 @@ impl RuntimeProviderAdapter for TrellisCppRuntimeProviderAdapter {
     }
 }
 
+pub struct SdCppRuntimeProviderAdapter;
+
+#[async_trait]
+impl RuntimeProviderAdapter for SdCppRuntimeProviderAdapter {
+    fn provider(&self) -> RuntimeProviderId {
+        RuntimeProviderId::SdCpp
+    }
+    fn capabilities(&self) -> RuntimeProviderCapabilities {
+        RuntimeProviderCapabilities::from_behavior(&ProviderBehavior::sd_cpp())
+    }
+    async fn validate_profile(&self, profile: &RuntimeProfileConfig) -> Result<()> {
+        if profile.provider != RuntimeProviderId::SdCpp
+            || profile.provider_mode != RuntimeProviderMode::SdServe
+            || profile.management_mode != RuntimeManagementMode::Managed
+        {
+            return Err(PumasError::InvalidParams {
+                message: "stable-diffusion.cpp requires a managed sd_serve profile".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
 pub struct StrataRuntimeProviderAdapter;
 
 #[async_trait]
@@ -698,6 +724,13 @@ pub struct RuntimeProfileLaunchSpec {
     pub health_check_url: RuntimeEndpointUrl,
     /// The profile's device placement the arguments were built from.
     pub device: RuntimeDeviceSettings,
+    /// No preset option chose where the weights live, so the runtime
+    /// adapter's automatic placement applies (`preset_options`).
+    pub automatic_placement: bool,
+    /// Component slots the preset's options run on the CPU from host
+    /// memory; the automatic placement leaves them out of what it fits in
+    /// GPU memory.
+    pub host_slots: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1672,6 +1705,24 @@ fn validate_profile_provider_behavior(
         });
     }
 
+    if !profile.options.is_empty() {
+        if profile.management_mode != RuntimeManagementMode::Managed {
+            return Err(PumasError::InvalidParams {
+                message: "preset options apply only to managed runtime profiles; an external \
+                          profile's runtime is launched outside Pumas"
+                    .to_string(),
+            });
+        }
+        if let Some(message) = crate::providers::preset_options::refusal(
+            &behavior.preset_options,
+            profile.provider_mode,
+            profile.device.mode,
+            &profile.options,
+        ) {
+            return Err(PumasError::InvalidParams { message });
+        }
+    }
+
     if let Some(slots) = profile.scheduler.parallel_requests {
         let runtime = crate::serving::parallel_requests::SlotRuntime::of_profile(
             profile,
@@ -1800,6 +1851,7 @@ mod tests {
             device: RuntimeDeviceSettings::default(),
             scheduler: RuntimeSchedulerSettings::default(),
             runtime_version: None,
+            options: Default::default(),
         }
     }
 
@@ -1819,6 +1871,7 @@ mod tests {
             },
             scheduler: RuntimeSchedulerSettings::default(),
             runtime_version: None,
+            options: Default::default(),
         }
     }
 
@@ -2796,6 +2849,14 @@ mod tests {
             cpu_spec
                 .env_vars
                 .get("ROCR_VISIBLE_DEVICES")
+                .map(String::as_str),
+            Some("")
+        );
+        // ggml's Vulkan backend: an empty list leaves it no device.
+        assert_eq!(
+            cpu_spec
+                .env_vars
+                .get("GGML_VK_VISIBLE_DEVICES")
                 .map(String::as_str),
             Some("")
         );

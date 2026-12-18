@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RuntimeProfileConfig } from '../../../types/api-runtime-profiles';
 import { testRuntimeProvider } from '../../../test/runtimeProviders';
-import { draftToProfile, newProfileDraft, profileToDraft } from './RuntimeProfileSettingsDraft';
+import { draftToProfile, newProfileDraft, presetOptions, profileToDraft } from './RuntimeProfileSettingsDraft';
 
 const pinnedProfile: RuntimeProfileConfig = {
   profile_id: 'llama-pinned',
@@ -92,5 +92,70 @@ describe('runtime profile draft parallel_requests', () => {
     ).toBeNull();
     const torch = { ...newProfileDraft(testRuntimeProvider('torch')), parallel_requests: '3' };
     expect(draftToProfile(torch, testRuntimeProvider('torch')).scheduler.parallel_requests).toBeNull();
+  });
+});
+
+describe('runtime profile draft preset options', () => {
+  const sdCpp = {
+    ...testRuntimeProvider('torch'),
+    provider: 'sd_cpp' as const,
+    provider_modes: ['sd_serve' as const],
+    preset_options: [
+      {
+        id: 'cpu_components',
+        label: 'Components on the CPU',
+        description: 'Runs the text encoder on the CPU.',
+        device_modes: ['gpu' as const, 'specific_device' as const],
+        kind: {
+          type: 'choice' as const,
+          default: 'none',
+          choices: [
+            { id: 'none', label: 'None' },
+            { id: 'text_encoder', label: 'Text encoder', args: ['--backend', 'te=cpu'] },
+          ],
+        },
+      },
+      {
+        id: 'mmap',
+        label: 'Memory-map weights',
+        description: 'Maps the weight files.',
+        modes: ['sd_serve' as const],
+        kind: { type: 'flag' as const, args: ['--mmap'] },
+      },
+    ],
+  };
+  const profile: RuntimeProfileConfig = {
+    ...pinnedProfile,
+    profile_id: 'sd-flux3',
+    provider: 'sd_cpp',
+    provider_mode: 'sd_serve',
+    device: { mode: 'gpu' },
+    runtime_version: null,
+    options: { cpu_components: 'text_encoder', mmap: true },
+  };
+
+  it('round-trips the declared option values', () => {
+    const draft = profileToDraft(profile);
+
+    expect(draft.options).toEqual({ cpu_components: 'text_encoder', mmap: true });
+    expect(draftToProfile(draft, sdCpp).options).toEqual({ cpu_components: 'text_encoder', mmap: true });
+    expect(newProfileDraft(sdCpp).options).toEqual({});
+  });
+
+  it('saves only options the runtime declares for a managed preset', () => {
+    const draft = { ...profileToDraft(profile), options: { cpu_components: 'text_encoder', stale: true } };
+
+    expect(draftToProfile(draft, sdCpp).options).toEqual({ cpu_components: 'text_encoder' });
+    // A choice the runtime no longer offers falls back to its default.
+    const dropped = { ...draft, options: { cpu_components: 'vae', mmap: true } };
+    expect(draftToProfile(dropped, sdCpp).options).toEqual({ mmap: true });
+    expect(draftToProfile({ ...draft, management_mode: 'external' }, sdCpp).options).toEqual({});
+  });
+
+  it('drops GPU-only options from a CPU preset', () => {
+    const draft = { ...profileToDraft(profile), device_mode: 'cpu' as const };
+
+    expect(presetOptions(draft, sdCpp).map((option) => option.id)).toEqual(['mmap']);
+    expect(draftToProfile(draft, sdCpp).options).toEqual({ mmap: true });
   });
 });

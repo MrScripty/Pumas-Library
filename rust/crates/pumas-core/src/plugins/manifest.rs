@@ -864,6 +864,10 @@ pub struct Placement {
     /// each applies to (all modes when `modes` is omitted).
     #[serde(default)]
     pub controls: BTreeMap<ServingRequestControl, PlacementControl>,
+    /// Launch options of the runtime's managed presets, which the desktop
+    /// offers and each launch turns into the arguments declared here.
+    #[serde(default)]
+    pub(crate) preset_options: Vec<crate::providers::preset_options::ManifestPresetOption>,
 }
 
 impl Default for Placement {
@@ -871,6 +875,7 @@ impl Default for Placement {
         Self {
             device_modes: default_device_modes(),
             controls: BTreeMap::new(),
+            preset_options: Vec::new(),
         }
     }
 }
@@ -1353,6 +1358,32 @@ impl InferenceBackendManifest {
                 fail(format!("device mode {mode:?} is listed twice"));
             }
             seen.push(*mode);
+        }
+        let mut option_ids = Vec::new();
+        for option in &self.placement.preset_options {
+            if option_ids.contains(&&option.id) {
+                fail(format!("preset option {:?} is listed twice", option.id));
+            }
+            option_ids.push(&option.id);
+            option.violations(fail);
+            for device_mode in &option.device_modes {
+                if !self.placement.device_modes.contains(device_mode) {
+                    fail(format!(
+                        "preset option {:?} names device mode {device_mode:?}, which \
+                         placement.deviceModes does not declare",
+                        option.id
+                    ));
+                }
+            }
+            for mode in &option.modes {
+                if self.mode(mode).is_none() {
+                    fail(format!(
+                        "preset option {:?} names mode {:?}, which worker.modes does not declare",
+                        option.id,
+                        mode.as_str()
+                    ));
+                }
+            }
         }
         for (control, spec) in &self.placement.controls {
             for mode in spec.modes.iter().flatten() {

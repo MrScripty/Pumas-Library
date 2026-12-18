@@ -215,6 +215,9 @@ fn runtime_profile_binary_launch_config(
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::TrellisServe,
         ) => BinaryLaunchConfig::trellis_server(tag, version_dir),
+        RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::SdServe) => {
+            BinaryLaunchConfig::sd_server(tag, version_dir)
+        }
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::StrataServe,
         ) => BinaryLaunchConfig::strata_server(tag, version_dir),
@@ -421,6 +424,174 @@ async fn prepare_runtime_profile_launch_spec(
             }
             selected_model_path = Some(models_dir);
         }
+        RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::SdServe) => {
+            let model_id = model_id.ok_or_else(|| PumasError::InvalidParams {
+                message: "model_id is required to launch a stable-diffusion.cpp profile".into(),
+            })?;
+            let library = &primary.model_library;
+            if library.get_model(model_id).await?.is_none() {
+                return Err(PumasError::ModelNotFound {
+                    model_id: model_id.to_string(),
+                });
+            }
+            let model_dir = library.library_root().join(model_id);
+            let components = library
+                .load_metadata(&model_dir)?
+                .and_then(|metadata| metadata.components.map(|components| *components))
+                .ok_or_else(|| PumasError::InvalidParams {
+                    message: format!(
+                        "{model_id} declares no components: record which file fills each \
+                         stable-diffusion.cpp slot (diffusion model, text encoder, VAE) with \
+                         set_model_components before serving it"
+                    ),
+                })?;
+            if components.runtime != crate::sd_cpp_distribution::COMPONENTS_RUNTIME {
+                return Err(PumasError::InvalidParams {
+                    message: format!(
+                        "{model_id}'s components are declared for runtime {:?}, not \
+                         stable-diffusion.cpp ({})",
+                        components.runtime,
+                        crate::sd_cpp_distribution::COMPONENTS_RUNTIME
+                    ),
+                });
+            }
+            // Resolved from the library at every launch: a package may have
+            // moved or been removed since the declaration was recorded.
+            crate::api::components::check_referenced_models(library, &components).await?;
+            let components_record = components.clone();
+            let root = library.library_root().to_path_buf();
+            let own = model_id.to_owned();
+            let payload_roots = library.online_volume_payload_roots();
+            let resolved = tokio::task::spawn_blocking(move || {
+                components.resolve(&root, &own, &payload_roots)
+            })
+            .await
+            .map_err(|err| PumasError::Other(format!("component check failed: {err}")))?
+            .map_err(|message| PumasError::InvalidParams { message })?;
+            launch_spec.extra_args.extend(
+                components_record
+                    .launch_args(&resolved)
+                    .map_err(|message| PumasError::InvalidParams { message })?,
+            );
+            if launch_spec.device.mode == RuntimeDeviceMode::Cpu {
+                // A CPU preset: every component and its parameters on the
+                // CPU, like llama.cpp's `--device none`.
+                tracing::info!(model_id, "stable-diffusion.cpp runs on the CPU only");
+                launch_spec
+                    .extra_args
+                    .extend(crate::sd_cpp_distribution::cpu_only_args());
+            } else {
+                // What the GPU must hold: the components the preset does not
+                // run on the CPU.
+                let weights = resolved
+                    .iter()
+                    .filter(|component| !launch_spec.host_slots.contains(&component.slot))
+                    .fold(0u64, |sum, component| sum.saturating_add(component.bytes));
+                // The runtime computes on the first GPU it sees: measure that
+                // one, as the profile's device visibility narrows the set. The
+                // readings are NVIDIA's, so only a CUDA build is measured.
+                let cuda_build =
+                    crate::sd_cpp_distribution::installed_cuda_major(version_dir).is_some();
+                let gpu = if cuda_build {
+                    let pci_order = cuda_pci_order(&launch_spec);
+                    runtime_gpus(primary, &launch_spec)
+                        .await
+                        .and_then(|gpus| sd_cpp_compute_gpu(gpus, pci_order))
+                } else {
+                    Err(
+                        "the installed build is not a CUDA build, and Pumas reads only NVIDIA \
+                         GPU memory"
+                            .to_string(),
+                    )
+                };
+                let gpu = gpu
+                    .as_ref()
+                    .map(|gpu| (gpu.label.as_str(), gpu.free_bytes))
+                    .map_err(String::as_str);
+                if launch_spec.automatic_placement {
+                    let placement = crate::sd_cpp_distribution::memory_placement(weights, gpu);
+                    tracing::info!(
+                        model_id,
+                        reason = placement.reason.as_str(),
+                        "stable-diffusion.cpp weight placement"
+                    );
+                    launch_spec.extra_args.extend(placement.args);
+                } else {
+                    // The preset chose the placement. Weights it keeps in host
+                    // memory get the same GPU budget the automatic offload
+                    // sets, unless the preset sets its own.
+                    // A flag may be spelled `--flag value` or `--flag=value`.
+                    let has = |flag: &str| {
+                        launch_spec.extra_args.iter().any(|arg| {
+                            arg == flag
+                                || arg
+                                    .strip_prefix(flag)
+                                    .is_some_and(|rest| rest.starts_with('='))
+                        })
+                    };
+                    let unbounded_offload = has("--offload-to-cpu") && !has("--max-vram");
+                    if unbounded_offload {
+                        match gpu {
+                            Ok((_, free)) => launch_spec
+                                .extra_args
+                                .extend(crate::sd_cpp_distribution::vram_budget_args(free)),
+                            Err(reason) => tracing::info!(
+                                model_id,
+                                reason,
+                                "stable-diffusion.cpp split without a --max-vram budget: the \
+                                 GPU's free memory is unknown, so the runtime bounds it itself"
+                            ),
+                        }
+                    }
+                    tracing::info!(
+                        model_id,
+                        "stable-diffusion.cpp weight placement chosen by the preset's options"
+                    );
+                }
+            }
+            // The server's catalog, outputs and scripts go to this profile's
+            // own scratch, emptied at every launch; the media view is off.
+            let scratch = launch_spec.runtime_dir.join("work");
+            if async_fs::try_exists(&scratch).await? {
+                async_fs::remove_dir_all(&scratch)
+                    .await
+                    .map_err(|err| PumasError::io_with_path(err, &scratch))?;
+            }
+            for dir in ["models", "output", "dgl"] {
+                async_fs::create_dir_all(scratch.join(dir))
+                    .await
+                    .map_err(|err| PumasError::io_with_path(err, &scratch))?;
+            }
+            // A per-launch key keeps other local users from driving the
+            // server; the serving adapter reads it from the profile's
+            // directory. It is kept off the command line.
+            let key_file = launch_spec
+                .runtime_dir
+                .join(crate::sd_cpp_distribution::API_KEY_FILE);
+            crate::sd_cpp_distribution::write_api_key(&key_file)
+                .map_err(|err| PumasError::io_with_path(err, &key_file))?;
+            launch_spec.extra_args.extend([
+                "--model-dir".to_string(),
+                child_path_arg(&scratch.join("models"))?,
+                "--output-dir".to_string(),
+                child_path_arg(&scratch.join("output"))?,
+                "--dgl-dir".to_string(),
+                child_path_arg(&scratch.join("dgl"))?,
+                "--no-media-view".to_string(),
+                "--api-key-file".to_string(),
+                child_path_arg(&key_file)?,
+            ]);
+            let scratch = child_path_arg(&scratch)?;
+            for variable in ["TMPDIR", "TMP", "TEMP"] {
+                launch_spec
+                    .env_vars
+                    .insert(variable.to_string(), scratch.clone());
+            }
+            selected_model_path = resolved
+                .iter()
+                .find(|component| matches!(component.slot.as_str(), "diffusion_model" | "model"))
+                .map(|component| component.path.clone());
+        }
         // Strata prepares its launch from the installed version once the
         // launch configuration exists (`strata_distribution::prepare_launch`).
         RuntimeProfileLaunchStrategy::BinaryProcess(
@@ -547,23 +718,7 @@ async fn apply_llama_cpp_expert_placement(
     let devices = if device.cpu_moe_layers.is_some() {
         Ok(Vec::new())
     } else {
-        let tracker = primary.resource_tracker.clone();
-        let readings = tokio::task::spawn_blocking(move || tracker.gpu_devices())
-            .await
-            .map_err(|err| err.to_string())
-            .and_then(|result| result.map_err(|err| err.to_string()));
-        let visible = launch_spec
-            .env_vars
-            .get("CUDA_VISIBLE_DEVICES")
-            .cloned()
-            .or_else(|| std::env::var("CUDA_VISIBLE_DEVICES").ok());
-        let pci_order = launch_spec
-            .env_vars
-            .get("CUDA_DEVICE_ORDER")
-            .cloned()
-            .or_else(|| std::env::var("CUDA_DEVICE_ORDER").ok())
-            .is_some_and(|order| order == "PCI_BUS_ID");
-        readings.and_then(|readings| visible_devices(&readings, visible.as_deref(), pci_order))
+        runtime_gpus(primary, launch_spec).await
     };
     let decision = place_llama_cpp_experts(
         &mut launch_spec.extra_args,
@@ -664,6 +819,72 @@ async fn llama_cpp_fit_defaults(
         cache.insert(binary, (modified, defaults.clone()));
     }
     Ok(defaults)
+}
+
+/// `path` as a launched runtime takes it: without a Windows verbatim prefix,
+/// and refused when it is not Unicode, since it cannot be passed on unchanged.
+fn child_path_arg(path: &Path) -> std::result::Result<String, PumasError> {
+    crate::platform::child_process_path(path)
+        .into_os_string()
+        .into_string()
+        .map_err(|_| PumasError::InvalidParams {
+            message: format!(
+                "{} is not a Unicode path, so it cannot be passed to the runtime unchanged",
+                path.display()
+            ),
+        })
+}
+
+/// The GPUs a launched runtime will see, read now, in its device order; or
+/// why they cannot be told.
+async fn runtime_gpus(
+    primary: &PrimaryState,
+    launch_spec: &RuntimeProfileLaunchSpec,
+) -> std::result::Result<Vec<crate::runtime_profiles::llama_cpp_placement::MeasuredDevice>, String>
+{
+    let tracker = primary.resource_tracker.clone();
+    let readings = tokio::task::spawn_blocking(move || tracker.gpu_devices())
+        .await
+        .map_err(|err| err.to_string())
+        .and_then(|result| result.map_err(|err| err.to_string()));
+    let visible = launch_spec
+        .env_vars
+        .get("CUDA_VISIBLE_DEVICES")
+        .cloned()
+        .or_else(|| std::env::var("CUDA_VISIBLE_DEVICES").ok());
+    let pci_order = cuda_pci_order(launch_spec);
+    readings.and_then(|readings| visible_devices(&readings, visible.as_deref(), pci_order))
+}
+
+/// Whether CUDA numbers a launch's devices in PCI bus order, as the readings
+/// are (`CUDA_DEVICE_ORDER=PCI_BUS_ID`); otherwise it puts the fastest first.
+fn cuda_pci_order(launch_spec: &RuntimeProfileLaunchSpec) -> bool {
+    launch_spec
+        .env_vars
+        .get("CUDA_DEVICE_ORDER")
+        .cloned()
+        .or_else(|| std::env::var("CUDA_DEVICE_ORDER").ok())
+        .is_some_and(|order| order == "PCI_BUS_ID")
+}
+
+/// The GPU a stable-diffusion.cpp CUDA build computes on among the GPUs it
+/// sees (in the readings' PCI bus order): CUDA's device 0. With several GPUs
+/// that is the fastest unless CUDA orders them by PCI bus, so which reading
+/// it is cannot be told then.
+fn sd_cpp_compute_gpu(
+    gpus: Vec<crate::runtime_profiles::llama_cpp_placement::MeasuredDevice>,
+    pci_order: bool,
+) -> std::result::Result<crate::runtime_profiles::llama_cpp_placement::MeasuredDevice, String> {
+    if gpus.len() > 1 && !pci_order {
+        return Err(format!(
+            "{} GPUs are visible and CUDA numbers them fastest first, not in the readings' PCI \
+             bus order; set CUDA_DEVICE_ORDER=PCI_BUS_ID or narrow the profile to one device",
+            gpus.len()
+        ));
+    }
+    gpus.into_iter()
+        .next()
+        .ok_or_else(|| "no GPU is visible to the runtime".to_string())
 }
 
 /// The GPUs llama.cpp will see among `devices`: those `CUDA_VISIBLE_DEVICES`
@@ -950,20 +1171,16 @@ fn apply_device_visibility_override_env(
     env_vars: &mut std::collections::HashMap<String, String>,
     device: &RuntimeDeviceSettings,
 ) {
-    for key in [
-        "CUDA_VISIBLE_DEVICES",
-        "CUDA_DEVICE_ORDER",
-        "HIP_VISIBLE_DEVICES",
-        "ROCR_VISIBLE_DEVICES",
-    ] {
+    for key in crate::runtime_profiles::CPU_HIDDEN_DEVICE_VARIABLES
+        .into_iter()
+        .chain(["CUDA_DEVICE_ORDER"])
+    {
         env_vars.remove(key);
     }
 
     match device.mode {
         RuntimeDeviceMode::Cpu => {
-            env_vars.insert("CUDA_VISIBLE_DEVICES".to_string(), String::new());
-            env_vars.insert("HIP_VISIBLE_DEVICES".to_string(), String::new());
-            env_vars.insert("ROCR_VISIBLE_DEVICES".to_string(), String::new());
+            crate::runtime_profiles::hide_gpus_for_cpu(env_vars);
         }
         RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice => {
             if let Some(device_id) = device.device_id.as_deref() {
@@ -1311,6 +1528,8 @@ mod tests {
             log_file: PathBuf::from("/tmp/runtime/runtime.log"),
             health_check_url: endpoint_url,
             device: Default::default(),
+            automatic_placement: true,
+            host_slots: Vec::new(),
         };
 
         apply_llama_cpp_launch_overrides(
@@ -1522,6 +1741,8 @@ mod tests {
             log_file: PathBuf::from("/tmp/runtime/runtime.log"),
             health_check_url: endpoint_url,
             device: Default::default(),
+            automatic_placement: true,
+            host_slots: Vec::new(),
         };
 
         apply_llama_cpp_launch_overrides(
@@ -1576,6 +1797,8 @@ mod tests {
             log_file: PathBuf::from("/tmp/runtime/runtime.log"),
             health_check_url: endpoint_url,
             device: Default::default(),
+            automatic_placement: true,
+            host_slots: Vec::new(),
         };
 
         apply_llama_cpp_launch_overrides(
@@ -1742,12 +1965,23 @@ mod tests {
         args = remove_llama_cpp_device_args(&args);
         apply_llama_cpp_device_override_args(&mut args, &cpu);
         assert_eq!(args, ["--device", "none", "--n-gpu-layers", "0"]);
-        let mut env = std::collections::HashMap::new();
+        let mut env = std::collections::HashMap::from([(
+            "GGML_VK_VISIBLE_DEVICES".to_string(),
+            "0".to_string(),
+        )]);
         apply_device_visibility_override_env(&mut env, &cpu);
-        assert_eq!(
-            env.get("CUDA_VISIBLE_DEVICES").map(String::as_str),
-            Some("")
-        );
+        for variable in [
+            "CUDA_VISIBLE_DEVICES",
+            "HIP_VISIBLE_DEVICES",
+            "ROCR_VISIBLE_DEVICES",
+            "GGML_VK_VISIBLE_DEVICES",
+        ] {
+            assert_eq!(
+                env.get(variable).map(String::as_str),
+                Some(""),
+                "{variable}"
+            );
+        }
 
         // Other placements leave llama.cpp's device choice alone.
         let mut gpu_args = Vec::new();
@@ -1811,6 +2045,36 @@ mod tests {
         .unwrap();
         assert_eq!(args, ["--n-gpu-layers", "-1"]);
         assert!(decision.contains("no GPU memory reading"), "{decision}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_runtime_path_that_is_not_unicode_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+        assert_eq!(
+            child_path_arg(Path::new("/profiles/sd/work")).unwrap(),
+            "/profiles/sd/work"
+        );
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/profiles/\xffsd/work"));
+        let refusal = child_path_arg(path).unwrap_err().to_string();
+        assert!(refusal.contains("not a Unicode path"), "{refusal}");
+    }
+
+    #[test]
+    fn sd_cpp_measures_cuda_device_zero_only_when_it_can_be_told() {
+        use crate::runtime_profiles::llama_cpp_placement::MeasuredDevice;
+        let gpu = |label: &str| MeasuredDevice {
+            label: label.into(),
+            free_bytes: 1,
+        };
+        let one = sd_cpp_compute_gpu(vec![gpu("GPU 1 (b)")], false).unwrap();
+        assert_eq!(one.label, "GPU 1 (b)");
+        let ordered = sd_cpp_compute_gpu(vec![gpu("GPU 0 (a)"), gpu("GPU 1 (b)")], true).unwrap();
+        assert_eq!(ordered.label, "GPU 0 (a)");
+        let reason =
+            sd_cpp_compute_gpu(vec![gpu("GPU 0 (a)"), gpu("GPU 1 (b)")], false).unwrap_err();
+        assert!(reason.contains("CUDA_DEVICE_ORDER=PCI_BUS_ID"), "{reason}");
+        assert!(sd_cpp_compute_gpu(Vec::new(), true).is_err());
     }
 
     fn device(index: u32, uuid: &str, free_mib: u64) -> crate::system::GpuDeviceMemory {

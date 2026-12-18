@@ -49,6 +49,7 @@ pub mod llama_cpp_distribution;
 pub mod metadata;
 pub mod model_library;
 pub mod models;
+pub mod native_elf;
 pub mod network;
 pub mod ollama_distribution;
 #[cfg(feature = "onnx-runtime")]
@@ -60,6 +61,7 @@ pub mod process;
 pub mod providers;
 pub mod registry;
 pub mod runtime_profiles;
+pub mod sd_cpp_distribution;
 pub mod secret_store;
 pub mod serving;
 pub mod sha256;

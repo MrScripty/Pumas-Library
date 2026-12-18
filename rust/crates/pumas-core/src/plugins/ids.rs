@@ -142,6 +142,7 @@ mod tests {
             RuntimeProviderId::OnnxRuntime,
             RuntimeProviderId::Basalt,
             RuntimeProviderId::TrellisCpp,
+            RuntimeProviderId::SdCpp,
             RuntimeProviderId::Strata,
         ] {
             let id = PluginId::from(provider);
@@ -166,6 +167,7 @@ mod tests {
             RuntimeProviderMode::OnnxServe,
             RuntimeProviderMode::BasaltServe,
             RuntimeProviderMode::TrellisServe,
+            RuntimeProviderMode::SdServe,
             RuntimeProviderMode::StrataServe,
         ] {
             let id = PluginModeId::from(mode);

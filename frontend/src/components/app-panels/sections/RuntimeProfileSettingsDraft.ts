@@ -25,6 +25,7 @@ export function profileToDraft(profile: RuntimeProfileConfig): RuntimeProfileDra
     ubatch_size: profile.device.ubatch_size?.toString() ?? '',
     runtime_version: profile.runtime_version ?? '',
     parallel_requests: profile.scheduler.parallel_requests?.toString() ?? '',
+    options: { ...(profile.options ?? {}) },
   };
 }
 
@@ -53,6 +54,7 @@ export function newProfileDraft(providerInfo: RuntimeProviderInfo): RuntimeProfi
     ubatch_size: '',
     runtime_version: '',
     parallel_requests: '',
+    options: {},
   };
 }
 
@@ -95,7 +97,48 @@ export function draftToProfile(
         : null,
     },
     runtime_version: draftRuntimeVersion(draft),
+    options: draftPresetOptions(draft, providerInfo),
   };
+}
+
+/**
+ * The launch options the backend declares for the draft's mode and device
+ * mode, for a preset Pumas launches; none for an external preset.
+ */
+export function presetOptions(
+  draft: Pick<RuntimeProfileDraft, 'provider_mode' | 'management_mode' | 'device_mode'>,
+  providerInfo: RuntimeProviderInfo | undefined
+) {
+  if (draft.management_mode !== 'managed') {
+    return [];
+  }
+  return (providerInfo?.preset_options ?? []).filter(
+    (option) =>
+      (!option.modes?.length || option.modes.includes(draft.provider_mode)) &&
+      (!option.device_modes?.length || option.device_modes.includes(draft.device_mode))
+  );
+}
+
+// Only values of options that apply to the draft's mode and device mode are
+// saved; the backend refuses any other.
+function draftPresetOptions(
+  draft: RuntimeProfileDraft,
+  providerInfo: RuntimeProviderInfo | undefined
+): Record<string, boolean | string> {
+  const values: Record<string, boolean | string> = {};
+  for (const option of presetOptions(draft, providerInfo)) {
+    const value = draft.options[option.id];
+    // A value the declaration no longer offers is dropped, so the option
+    // falls back to its default instead of blocking the save.
+    const valid =
+      option.kind.type === 'flag'
+        ? typeof value === 'boolean'
+        : typeof value === 'string' && option.kind.choices.some((choice) => choice.id === value);
+    if (valid && value !== undefined) {
+      values[option.id] = value;
+    }
+  }
+  return values;
 }
 
 /**

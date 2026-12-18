@@ -131,6 +131,37 @@ pub(super) fn derive_managed_profile_launch_specs(
             &profile.profile_id,
         );
         let launch_strategy = RuntimeProfileLaunchStrategy::for_profile(profile, behavior)?;
+        // The options the runtime's manifest declares for its presets. A
+        // stored value this registry does not declare (a plugin update
+        // dropped it, or the registry has no manifest options) is refused
+        // with the reason, never dropped silently.
+        if let Some(reason) = crate::providers::preset_options::refusal(
+            &behavior.preset_options,
+            profile.provider_mode,
+            profile.device.mode,
+            &profile.options,
+        ) {
+            return Err(PumasError::InvalidParams {
+                message: format!(
+                    "runtime profile {} cannot launch: {reason}; edit the preset's options",
+                    profile.profile_id.as_str()
+                ),
+            });
+        }
+        let preset = crate::providers::preset_options::launch_args(
+            &behavior.preset_options,
+            profile.provider_mode,
+            profile.device.mode,
+            &profile.options,
+        );
+        let mut extra_args = profile_runtime_extra_args(
+            launcher_root,
+            profile,
+            &endpoint_url,
+            port,
+            launch_strategy,
+        )?;
+        extra_args.extend(preset.args);
 
         specs.push(RuntimeProfileLaunchSpec {
             profile_id: profile.profile_id.clone(),
@@ -139,13 +170,7 @@ pub(super) fn derive_managed_profile_launch_specs(
             launch_strategy,
             endpoint_url: endpoint_url.clone(),
             port,
-            extra_args: profile_runtime_extra_args(
-                launcher_root,
-                profile,
-                &endpoint_url,
-                port,
-                launch_strategy,
-            )?,
+            extra_args,
             env_vars: profile_runtime_env_vars(profile, &endpoint_url, port, launch_strategy)?,
             parallel_requests: launched_parallel_requests(profile, launch_strategy),
             pid_file: runtime_dir.join("runtime.pid"),
@@ -168,6 +193,8 @@ pub(super) fn derive_managed_profile_launch_specs(
             },
             runtime_dir,
             device: profile.device.clone(),
+            automatic_placement: preset.automatic_placement,
+            host_slots: preset.host_slots,
         });
     }
 
@@ -278,6 +305,7 @@ fn profile_runtime_env_vars(
             | RuntimeProfileBinaryLaunchKind::LlamaCppDedicated
             | RuntimeProfileBinaryLaunchKind::BasaltServe
             | RuntimeProfileBinaryLaunchKind::TrellisServe
+            | RuntimeProfileBinaryLaunchKind::SdServe
             | RuntimeProfileBinaryLaunchKind::StrataServe,
         )
         | RuntimeProfileLaunchStrategy::InProcessRuntime(_)
@@ -369,6 +397,16 @@ fn profile_runtime_extra_args(
             let mut args = runtime_listener_args(endpoint_url, port)?;
             args.push("--require-gpu".to_string());
             Ok(args)
+        }
+        RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::SdServe) => {
+            // The component, memory and access arguments are added per model
+            // at launch. `sd-server` names its listener options differently.
+            Ok(vec![
+                "--listen-ip".to_string(),
+                runtime_host(endpoint_url)?.to_string(),
+                "--listen-port".to_string(),
+                port.value().to_string(),
+            ])
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::StrataServe,
@@ -638,16 +676,33 @@ fn runtime_host_port(endpoint_url: &RuntimeEndpointUrl, port: RuntimePort) -> Re
     Ok(format!("{host}:{}", port.value()))
 }
 
+/// The device-visibility variables a CPU profile sets empty, so that no GPU
+/// backend of the runtime sees a device: CUDA, ROCm/HIP and ggml's Vulkan
+/// backend (`GGML_VK_VISIBLE_DEVICES`; an empty list leaves ggml with no
+/// Vulkan device, checked with `llama-server --list-devices`). Intel's SYCL
+/// selector is not set: an empty `ONEAPI_DEVICE_SELECTOR` is not verified to
+/// hide every device, so only the listed backends are known to stay off the
+/// GPU.
+pub(crate) const CPU_HIDDEN_DEVICE_VARIABLES: [&str; 4] = [
+    "CUDA_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "GGML_VK_VISIBLE_DEVICES",
+];
+
+/// Hide every GPU the listed backends could use from a CPU launch.
+pub(crate) fn hide_gpus_for_cpu(env_vars: &mut HashMap<String, String>) {
+    for variable in CPU_HIDDEN_DEVICE_VARIABLES {
+        env_vars.insert(variable.to_string(), String::new());
+    }
+}
+
 fn apply_device_visibility_env(
     env_vars: &mut HashMap<String, String>,
     profile: &RuntimeProfileConfig,
 ) {
     match profile.device.mode {
-        RuntimeDeviceMode::Cpu => {
-            env_vars.insert("CUDA_VISIBLE_DEVICES".to_string(), String::new());
-            env_vars.insert("HIP_VISIBLE_DEVICES".to_string(), String::new());
-            env_vars.insert("ROCR_VISIBLE_DEVICES".to_string(), String::new());
-        }
+        RuntimeDeviceMode::Cpu => hide_gpus_for_cpu(env_vars),
         RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice => {
             if let Some(device_id) = profile.device.device_id.as_deref() {
                 env_vars.insert("CUDA_VISIBLE_DEVICES".to_string(), device_id.to_string());

@@ -45,6 +45,9 @@ async fn serving_test_state() -> (TempDir, AppState) {
                 reqwest::Client::new().into(),
                 crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),
             ),
+            sd_cpp_runtimes: crate::sd_cpp_runtime::SdCppRuntimes::new(
+                reqwest::Client::new().into(),
+            ),
         },
     )
 }
@@ -146,6 +149,7 @@ async fn serving_without_an_installed_onnx_runtime_is_refused_with_the_reason() 
             device: Default::default(),
             scheduler: Default::default(),
             runtime_version: None,
+            options: Default::default(),
         })
         .await
         .unwrap();

@@ -131,6 +131,8 @@ fn runtime_launch(root: &Path, address: std::net::SocketAddr, runtime: Runtime) 
         log_file: root.join("server.log"),
         health_check_url: RuntimeEndpointUrl::parse(format!("http://{address}/health")).unwrap(),
         device: Default::default(),
+        automatic_placement: true,
+        host_slots: Vec::new(),
     };
     let config = BinaryLaunchConfig {
         tag: "fixture+cpu".into(),
@@ -188,20 +190,37 @@ fn vacant_address() -> std::net::SocketAddr {
         .unwrap()
 }
 
+/// The body of `GET path`, retried until [`WAIT`] while the connection
+/// fails: a connection the kernel queued for a listener whose process is
+/// being stopped or replaced is reset (`BrokenPipe`, `ConnectionReset`), and
+/// that says nothing about the process now listening.
 fn get(address: std::net::SocketAddr, path: &str) -> String {
-    let mut stream = std::net::TcpStream::connect(address).unwrap();
-    stream.set_read_timeout(Some(WAIT)).unwrap();
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match try_get(address, path) {
+            Ok(body) => return body,
+            Err(error) if Instant::now() < deadline => {
+                eprintln!("GET {path} on {address} failed ({error}); retrying");
+                std::thread::sleep(OBSERVATION_INTERVAL);
+            }
+            Err(error) => panic!("GET {path} on {address} kept failing: {error}"),
+        }
+    }
+}
+
+fn try_get(address: std::net::SocketAddr, path: &str) -> std::io::Result<String> {
+    let mut stream = std::net::TcpStream::connect(address)?;
+    stream.set_read_timeout(Some(WAIT))?;
     write!(
         stream,
         "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n"
-    )
-    .unwrap();
+    )?;
     let mut reply = String::new();
-    stream.read_to_string(&mut reply).unwrap();
-    reply
+    stream.read_to_string(&mut reply)?;
+    Ok(reply
         .split_once("\r\n\r\n")
         .map(|(_, body)| body.to_string())
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 async fn eventually(what: &str, mut condition: impl FnMut() -> bool) {
@@ -528,6 +547,7 @@ fn platform_table_matches_the_plugin_manifests() {
         Provider::OnnxRuntime,
         Provider::Torch,
         Provider::TrellisCpp,
+        Provider::SdCpp,
         Provider::Strata,
         Provider::Basalt,
     ] {

@@ -31,6 +31,11 @@ export type RuntimeProfileDraft = {
   runtime_version: string;
   /** Requests the preset's runtime serves at once; empty keeps the backend default. */
   parallel_requests: string;
+  /**
+   * Values of the launch options the runtime's plugin declares for presets
+   * (`preset_options`), keyed by option id; an absent key takes the default.
+   */
+  options: Record<string, boolean | string>;
 };
 
 export { deviceModeLabel, modeLabel };

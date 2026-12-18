@@ -223,6 +223,7 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
         Provider::OnnxRuntime => "ONNX Runtime",
         Provider::Basalt => "Basalt",
         Provider::TrellisCpp => "trellis.cpp",
+        Provider::SdCpp => "stable-diffusion.cpp",
         Provider::Strata => "Strata",
     };
     (!qualified.contains(&provider)).then(|| {
@@ -263,6 +264,14 @@ fn platform_plan(provider: crate::models::RuntimeProviderId, os: &str) -> Option
         }
         (Provider::Basalt, "macos") => {
             "Basalt is out of scope on macOS: Basalt publishes no macOS build"
+        }
+        (Provider::SdCpp, "windows") => {
+            "stable-diffusion.cpp on Windows is implemented from upstream's published asset \
+             names but has not run on Windows yet"
+        }
+        (Provider::SdCpp, "macos") => {
+            "stable-diffusion.cpp on macOS is implemented from upstream's published asset \
+             names but has not run on macOS yet"
         }
         (Provider::TrellisCpp, "macos") => {
             "trellis.cpp is out of scope on macOS: trellis.cpp publishes no macOS build"
@@ -1378,6 +1387,8 @@ mod tests {
                 log_file: root.join("runtime.log"),
                 health_check_url: endpoint,
                 device: Default::default(),
+                automatic_placement: true,
+                host_slots: Vec::new(),
             };
             let config = BinaryLaunchConfig {
                 tag: "fixture".into(),

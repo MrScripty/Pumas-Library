@@ -159,6 +159,9 @@ pub struct AppState {
     /// Admission and restart policy of the managed trellis.cpp runtimes.
     #[cfg(feature = "inference-plugins")]
     pub(crate) trellis_runtimes: crate::trellis_runtime::TrellisRuntimes,
+    /// Served facts and the loopback client of the managed stable-diffusion.cpp runtimes.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) sd_cpp_runtimes: crate::sd_cpp_runtime::SdCppRuntimes,
     /// Last answers of owned runtime sessions to read-only probes, so a busy
     /// runtime is never described as having lost its loaded model.
     #[cfg(feature = "inference-plugins")]
@@ -433,6 +436,8 @@ pub(crate) async fn start_server_with_startup(
             provider_http_client.clone(),
             crate::trellis_runtime::RestartPolicy::from_env(),
         ),
+        #[cfg(feature = "inference-plugins")]
+        sd_cpp_runtimes: crate::sd_cpp_runtime::SdCppRuntimes::new(provider_http_client.clone()),
         #[cfg(feature = "inference-plugins")]
         llama_cpp_router_client: LlamaCppRouterClient::new(provider_http_client),
         #[cfg(feature = "inference-plugins")]

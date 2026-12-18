@@ -1063,6 +1063,10 @@ impl VersionState {
                 let entry = pumas_library::trellis_cpp_distribution::entry_relative_path();
                 vec![version_path.join(entry)]
             }
+            AppId::SdCpp => {
+                let entry = pumas_library::sd_cpp_distribution::entry_relative_path();
+                vec![version_path.join(entry)]
+            }
             AppId::Strata => pumas_library::strata_distribution::REQUIRED_FILES
                 .iter()
                 .map(|file| version_path.join(file))

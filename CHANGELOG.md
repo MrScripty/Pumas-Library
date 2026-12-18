@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Managed Ollama on Apple Silicon Macs. Ollama profiles now launch as
+  managed processes on macOS (arm64) and its versions are offered there, as
+  on Linux. Intel Macs stay refused before any download with the existing
+  reason; Windows stays refused with its reason. There is no Mac test host:
+  the macOS CI legs are the evidence (`evidence/ollama-macos-aarch64.json`).
+
 - `/v1/models` entries, and the connector listener's model list, carry an
   optional `device`: `cpu` or the GPU kind (`cuda`, `rocm`, `vulkan`,
   `metal`, ...) the model is served on, derived from the serving's device

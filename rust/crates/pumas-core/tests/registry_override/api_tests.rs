@@ -323,14 +323,18 @@ async fn test_runtime_profile_snapshot_preserves_singleton_ollama_status() {
 }
 
 // Linux launches every binary runtime. Windows and macOS launch the runtimes
-// supported there (llama.cpp among them) and refuse the others before anything
-// is spawned, with a reason that names the provider and the platform (the
-// exact lists are unit-tested in `process_owner_platform_tests`).
+// supported there (llama.cpp on both, Ollama on Apple Silicon macOS) and
+// refuse the others before anything is spawned, with a reason that names the
+// provider and the platform (the exact lists are unit-tested in
+// `process_owner_platform_tests`).
 fn expect_binary_launch_result(
     result: pumas_library::Result<pumas_library::models::LaunchResponse>,
     provider: &str,
 ) -> Option<pumas_library::models::LaunchResponse> {
-    if cfg!(target_os = "linux") || provider == "llama.cpp" {
+    let launches = cfg!(target_os = "linux")
+        || provider == "llama.cpp"
+        || (provider == "Ollama" && cfg!(target_os = "macos"));
+    if launches {
         return Some(result.unwrap());
     }
     let platform = if cfg!(windows) { "Windows" } else { "macOS" };

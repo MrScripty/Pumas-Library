@@ -135,7 +135,7 @@ evidence in its PR; the release notes should list them.
   connector list ([#349], open).
 - **Prepared files:** show and remove a model's prepared files [#340].
 - **Ollama on macOS:** upstream's darwin archive on Apple Silicon [#336];
-  managed Ollama offered on Apple Silicon Macs ([#343], open).
+  managed Ollama offered on Apple Silicon Macs ([#343]).
 - **Work labels:** runtime-neutral generation work labels [#338];
   `mesh_generation` in the `/v1/models` labels ([#342], open).
 - Also: library volumes ([ADR 0013](../../adr/0013-library-volumes.md),
@@ -161,10 +161,9 @@ evidence in its PR; the release notes should list them.
 - **Basalt on Windows and macOS, trellis.cpp and Strata on macOS, Strata
   on Windows:** not managed there; Pumas refuses their profiles. Basalt
   publishes Windows builds, but Pumas has not qualified them.
-- **Ollama on Windows and macOS:** not managed there; Pumas refuses its
-  profiles (`platform_launch_refusal` on `dd59f2f5`). [#336] selects
-  upstream's darwin archive on Apple Silicon, and [#343] (open) would offer
-  managed Ollama on Apple Silicon Macs; this line changes if it merges.
+- **Ollama on Windows and on Intel Macs:** not managed there; Pumas refuses
+  its profiles. Managed Ollama is offered on Apple Silicon Macs ([#343]),
+  proven by macOS CI only (no Mac host).
 - **Import A2b:** a truncated file has been resumed live only at 1 MB, unless
   the owner allows a larger run.
 - Carried from 0.8.x: installers are not code-signed or notarized (SF-15).

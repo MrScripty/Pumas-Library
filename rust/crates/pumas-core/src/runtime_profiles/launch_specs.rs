@@ -131,7 +131,22 @@ pub(super) fn derive_managed_profile_launch_specs(
             &profile.profile_id,
         );
         let launch_strategy = RuntimeProfileLaunchStrategy::for_profile(profile, behavior)?;
-        // The options the runtime's manifest declares for its presets.
+        // The options the runtime's manifest declares for its presets. A
+        // stored value this registry does not declare (a plugin update
+        // dropped it, or the registry has no manifest options) is refused
+        // with the reason, never dropped silently.
+        if let Some(reason) = crate::providers::preset_options::refusal(
+            &behavior.preset_options,
+            profile.provider_mode,
+            &profile.options,
+        ) {
+            return Err(PumasError::InvalidParams {
+                message: format!(
+                    "runtime profile {} cannot launch: {reason}; edit the preset's options",
+                    profile.profile_id.as_str()
+                ),
+            });
+        }
         let preset = crate::providers::preset_options::launch_args(
             &behavior.preset_options,
             profile.provider_mode,

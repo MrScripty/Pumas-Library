@@ -130,9 +130,12 @@ describe('runtime profile draft preset options', () => {
   });
 
   it('saves only options the runtime declares for a managed preset', () => {
-    const draft = { ...profileToDraft(profile), options: { cpu_components: 'vae', stale: true } };
+    const draft = { ...profileToDraft(profile), options: { cpu_components: 'text_encoder', stale: true } };
 
-    expect(draftToProfile(draft, sdCpp).options).toEqual({ cpu_components: 'vae' });
+    expect(draftToProfile(draft, sdCpp).options).toEqual({ cpu_components: 'text_encoder' });
+    // A choice the runtime no longer offers falls back to its default.
+    const dropped = { ...draft, options: { cpu_components: 'vae', mmap: true } };
+    expect(draftToProfile(dropped, sdCpp).options).toEqual({ mmap: true });
     expect(draftToProfile({ ...draft, management_mode: 'external' }, sdCpp).options).toEqual({});
   });
 });

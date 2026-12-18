@@ -8,4 +8,4 @@
 | CG-I4 | medium | Live run: llama.cpp reports no `memory_bytes`, so the band shows no per-model segment for it (G4) | Defer to the serving providers | Serving providers; trigger: per-model VRAM/RAM measurement | `open` |
 | CG-I5 | low | Find models keeps the previous result-row presentation (`RemoteModelsList`) inside the calm page frame | Next slice M6 | Calm GUI | `open` |
 | CG-I6 | low | Refusal text comes from serving validation ("Selected provider does not support this model artifact format") | Accept; a later backend wording pass can name the format | Serving | `open` |
-| CG-I7 | low | Live verification used an isolated launcher root with llama.cpp only; Ollama, ONNX Runtime and Torch were exercised in their not-installed state | Record; owner verification on the real library covers the rest | Owner | `open` |
+| CG-I7 | low | Live verification used an isolated launcher root with llama.cpp only; Ollama, ONNX Runtime and Torch were exercised in their not-installed state | Record; owner verification on the real library covers the rest | Owner | `closed` (owner reviewed the real library, 2026-12-18) |

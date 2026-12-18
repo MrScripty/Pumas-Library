@@ -4,7 +4,12 @@
 
 **Current phase:** M6, Find models result rows (2026-12-01)
 
-**Next slice:** M6: calm result rows for Find models (CG-I5), then owner review on the real library
+**Next slice:** M6: calm result rows for Find models (CG-I5). Whether M6
+gates 0.9.0 is an open question to the owner (2026-12-18).
+
+**Owner decision (2026-12-18):** the owner reviewed the calm GUI on the real
+library and accepts it for 0.9.0 (A1, A2; closes CG-I7). The screen-reader
+pass (A6) and the light-theme engine page screenshot (A7) do not gate 0.9.0.
 
 **Release sign-off (2026-12-17, `main` at `dd59f2f5`):** A3, A4 and A5 still
 hold. In a scratch HOME: frontend `vitest run` 154 files, 1149 passed (1
@@ -55,13 +60,13 @@ new capability value.
 
 | ID | Observable criterion | Kind | Environment | Mode | Status | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| A1 | Every screen in the mockup exists in the built Electron app against the real backend: Library (filters, groups, rows), Find models, each engine page (installed and not installed), the run panel (setup, loading, running), and the memory band. Screenshots of each are attached to the PR. | `user-workflow` | `representative` | `manual` | `partial` | Library, engine (installed and not), run panel setup/loading/running, Find models, light and narrow: [screenshots](reports/screenshots). Find models rows are M6 |
-| A2 | Every function reachable in the v0.8.0 GUI is still reachable: import (picker, drop, S3), Hugging Face search and download with pause/resume/cancel, metadata/notes/documents, conversion, hold-to-delete, star, Ollama link, runtime versions (install, switch, default, remove), runtime profiles (create, edit, delete, start, stop), serving start/stop, Torch probe/trial/install preview, link health, migration reports, companion backfill, launcher update, HF sign-in, library-root chooser. The reachability table in this plan names where each lives. | `user-workflow` | `representative` | `manual` | `partial` | Reachability table below; the live click-through covered library, run, stop, engine install state, presets, versions and Find models search |
+| A1 | Every screen in the mockup exists in the built Electron app against the real backend: Library (filters, groups, rows), Find models, each engine page (installed and not installed), the run panel (setup, loading, running), and the memory band. Screenshots of each are attached to the PR. | `user-workflow` | `representative` | `manual` | `accepted` | Library, engine (installed and not), run panel setup/loading/running, Find models, light and narrow: [screenshots](reports/screenshots). Owner review on the real library, 2026-12-18. Find models rows are M6 (open question to the owner) |
+| A2 | Every function reachable in the v0.8.0 GUI is still reachable: import (picker, drop, S3), Hugging Face search and download with pause/resume/cancel, metadata/notes/documents, conversion, hold-to-delete, star, Ollama link, runtime versions (install, switch, default, remove), runtime profiles (create, edit, delete, start, stop), serving start/stop, Torch probe/trial/install preview, link health, migration reports, companion backfill, launcher update, HF sign-in, library-root chooser. The reachability table in this plan names where each lives. | `user-workflow` | `representative` | `manual` | `accepted` | Reachability table below; the live click-through covered library, run, stop, engine install state, presets, versions and Find models search; owner review on the real library, 2026-12-18 |
 | A3 | The run panel's engine choices, their refusal reasons, the placements offered, and the memory fit verdict come from backend RPCs. No frontend module maps formats or tasks to engines. | `contract` | `simulated` | `automated` | `satisfied` | `runPanelModel.test.ts`, `RunPanel.test.tsx`, `engines.test.ts`; `utils/runtimeProviderDescriptors.ts` keeps labels only |
 | A4 | New RPC fields and methods are additive. Existing v1 payloads decode unchanged; the generated desktop contract matches a fresh export. | `contract` | `simulated` | `automated` | `satisfied` | Rust `run_options` tests and `advertised_request_controls_match_placement_validation`; Electron conformance 47/47 and Electron tests 305/305 after regeneration |
 | A5 | Frontend unit tests, lint and typecheck pass; Electron and desktop-contract tests pass. | `focused` | `not-applicable` | `automated` | `satisfied` | Frontend 131 files / 878 tests, library-only 4, `test:desktop-contract` 65/65, lint, typecheck; Electron test, validate, conformance (ledger) |
-| A6 | Keyboard: every control in the rail, library rows, run panel and engine pages is reachable and operable by keyboard with a visible focus ring; `/` focuses search; Escape closes the run panel; background updates do not move focus. Reduced motion stops the request ripple and transitions. | `user-workflow` | `representative` | `manual` | `partial` | Real Electron: `/` focuses search, the panel opens on the selected engine radio, Escape closes it and focus returns. A screen-reader pass is pending |
-| A7 | Light and dark themes both render every screen; the theme follows the OS until the user picks one. | `user-workflow` | `representative` | `manual` | `partial` | Dark and light screenshots of library and run panel; engine page in light is pending |
+| A6 | Keyboard: every control in the rail, library rows, run panel and engine pages is reachable and operable by keyboard with a visible focus ring; `/` focuses search; Escape closes the run panel; background updates do not move focus. Reduced motion stops the request ripple and transitions. | `user-workflow` | `representative` | `manual` | `partial` (not gating 0.9.0, owner decision 2026-12-18) | Real Electron: `/` focuses search, the panel opens on the selected engine radio, Escape closes it and focus returns. A screen-reader pass is pending |
+| A7 | Light and dark themes both render every screen; the theme follows the OS until the user picks one. | `user-workflow` | `representative` | `manual` | `partial` (not gating 0.9.0, owner decision 2026-12-18) | Dark and light screenshots of library and run panel; engine page in light is pending |
 
 ## Constraints
 

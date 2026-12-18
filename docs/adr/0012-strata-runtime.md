@@ -1,6 +1,6 @@
 # ADR 0012: Strata from its official releases, with component declarations
 
-Status: Proposed (2026-12-15).
+Status: Accepted (2026-12-18, by the owner; proposed 2026-12-15). The live proof is in [#236](https://github.com/MrScripty/Pumas-Library/pull/236).
 
 The first draft of this ADR (2026-12-03) built the looped-adapter fork
 `alesha-pro/Strata` (`feat/looped-qwen4exp`) from source. At that time

@@ -26,22 +26,19 @@ export function PresetOptionsFields({ draft, onUpdateDraft, providerInfo }: Pres
         const kind = option.kind;
         if (kind.type === 'flag') {
           return (
-            <label
-              key={option.id}
-              className="flex items-start gap-2 text-xs text-[hsl(var(--launcher-text-muted))]"
-            >
-              <input
-                type="checkbox"
-                checked={draft.options[option.id] === true}
-                onChange={(event) => setValue(option.id, event.target.checked)}
-              />
-              <span>
-                <span className="block text-[hsl(var(--launcher-text-primary))]">{option.label}</span>
-                <span className="block text-[hsl(var(--launcher-text-muted)/0.75)]">
-                  {option.description}
-                </span>
+            <div key={option.id} className="space-y-1 text-xs text-[hsl(var(--launcher-text-muted))]">
+              <label className="flex items-center gap-2 text-[hsl(var(--launcher-text-primary))]">
+                <input
+                  type="checkbox"
+                  checked={draft.options[option.id] === true}
+                  onChange={(event) => setValue(option.id, event.target.checked)}
+                />
+                {option.label}
+              </label>
+              <span className="block text-[hsl(var(--launcher-text-muted)/0.75)]">
+                {option.description}
               </span>
-            </label>
+            </div>
           );
         }
         const current = draft.options[option.id];

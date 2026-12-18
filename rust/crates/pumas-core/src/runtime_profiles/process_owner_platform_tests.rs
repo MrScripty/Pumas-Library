@@ -516,6 +516,7 @@ fn platform_table_matches_the_plugin_manifests() {
         Provider::OnnxRuntime,
         Provider::Torch,
         Provider::TrellisCpp,
+        Provider::SdCpp,
         Provider::Strata,
         Provider::Basalt,
     ] {

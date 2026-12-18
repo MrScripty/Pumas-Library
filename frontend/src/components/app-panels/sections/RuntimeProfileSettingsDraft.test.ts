@@ -82,3 +82,57 @@ describe('runtime profile draft parallel_requests', () => {
     expect(draftToProfile(torch, testRuntimeProvider('torch')).scheduler.parallel_requests).toBeNull();
   });
 });
+
+describe('runtime profile draft preset options', () => {
+  const sdCpp = {
+    ...testRuntimeProvider('torch'),
+    provider: 'sd_cpp' as const,
+    provider_modes: ['sd_serve' as const],
+    preset_options: [
+      {
+        id: 'cpu_components',
+        label: 'Components on the CPU',
+        description: 'Runs the text encoder on the CPU.',
+        kind: {
+          type: 'choice' as const,
+          default: 'none',
+          choices: [
+            { id: 'none', label: 'None' },
+            { id: 'text_encoder', label: 'Text encoder', args: ['--backend', 'te=cpu'] },
+          ],
+        },
+      },
+      {
+        id: 'mmap',
+        label: 'Memory-map weights',
+        description: 'Maps the weight files.',
+        modes: ['sd_serve' as const],
+        kind: { type: 'flag' as const, args: ['--mmap'] },
+      },
+    ],
+  };
+  const profile: RuntimeProfileConfig = {
+    ...pinnedProfile,
+    profile_id: 'sd-flux3',
+    provider: 'sd_cpp',
+    provider_mode: 'sd_serve',
+    device: { mode: 'gpu' },
+    runtime_version: null,
+    options: { cpu_components: 'text_encoder', mmap: true },
+  };
+
+  it('round-trips the declared option values', () => {
+    const draft = profileToDraft(profile);
+
+    expect(draft.options).toEqual({ cpu_components: 'text_encoder', mmap: true });
+    expect(draftToProfile(draft, sdCpp).options).toEqual({ cpu_components: 'text_encoder', mmap: true });
+    expect(newProfileDraft(sdCpp).options).toEqual({});
+  });
+
+  it('saves only options the runtime declares for a managed preset', () => {
+    const draft = { ...profileToDraft(profile), options: { cpu_components: 'vae', stale: true } };
+
+    expect(draftToProfile(draft, sdCpp).options).toEqual({ cpu_components: 'vae' });
+    expect(draftToProfile({ ...draft, management_mode: 'external' }, sdCpp).options).toEqual({});
+  });
+});

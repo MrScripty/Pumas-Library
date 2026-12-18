@@ -1,9 +1,9 @@
-//! The managed-process lifecycle of trellis.cpp and llama.cpp (dedicated and
-//! router) profiles on each platform.
+//! The managed-process lifecycle of trellis.cpp, llama.cpp (dedicated and
+//! router) and Ollama profiles on each platform.
 //!
-//! The test executable stands in for `trellis-server` and `llama-server`: it
-//! starts a descendant, listens on the profile's endpoint, prints a ready line
-//! and answers every request (`/health`) with `ok`. The owner must launch it,
+//! The test executable stands in for `trellis-server`, `llama-server` and
+//! `ollama serve`: it starts a descendant, listens on the profile's endpoint,
+//! prints a ready line and answers every request (`/health`) with `ok`. The owner must launch it,
 //! attribute the listener to it, and on stop leave neither it nor its
 //! descendant running; a restart (stop, then launch again) owns a new process.
 //! On a platform that does not qualify the runtime the launch is refused with
@@ -96,6 +96,11 @@ const LLAMA_CPP_ROUTER: Runtime = Runtime {
     provider: RuntimeProviderId::LlamaCpp,
     mode: RuntimeProviderMode::LlamaCppRouter,
     kind: RuntimeProfileBinaryLaunchKind::LlamaCppRouter,
+};
+const OLLAMA: Runtime = Runtime {
+    provider: RuntimeProviderId::Ollama,
+    mode: RuntimeProviderMode::OllamaServe,
+    kind: RuntimeProfileBinaryLaunchKind::OllamaServe,
 };
 
 struct Launch {
@@ -387,6 +392,11 @@ async fn llama_cpp_dedicated_profile_starts_listens_restarts_and_stops_its_whole
 #[tokio::test]
 async fn llama_cpp_router_profile_starts_listens_restarts_and_stops_its_whole_tree() {
     starts_listens_restarts_and_stops_its_whole_tree(LLAMA_CPP_ROUTER).await;
+}
+
+#[tokio::test]
+async fn ollama_profile_starts_listens_restarts_and_stops_its_whole_tree() {
+    starts_listens_restarts_and_stops_its_whole_tree(OLLAMA).await;
 }
 
 /// A router preset edit is committed only while the launched process still

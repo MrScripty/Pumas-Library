@@ -16,11 +16,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Tokens' ct-agent uses it to leave the GPU off the box card when every shared
   model runs on the CPU.
 
-### Fixed
-
-- A llama.cpp CPU profile now launches with `--device none` as well as
-  `--n-gpu-layers 0`, so a Vulkan, Metal, SYCL or OpenCL build no longer
-  offloads work a CPU profile asked to keep on the CPU.
 - Sharing view for connector plugins (ADR 0017 section 6). A new Sharing
   place in the rail shows each connector's install (with the build stage, then
   the development source, repository, commit, licence and source link), the
@@ -714,6 +709,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A llama.cpp CPU profile now launches with `--device none` as well as
+  `--n-gpu-layers 0`, so a Vulkan, Metal, SYCL or OpenCL build no longer
+  offloads work a CPU profile asked to keep on the CPU.
 - Connector status (ADR 0017 section 5): a stop's result stays shown as
   `stopped` with whether it was complete (an incomplete drain is never shown
   as a clean stop) until the next start or policy change, instead of turning

@@ -8,23 +8,101 @@ use super::route_config::load_or_initialize_config;
 use super::{bump_cursor, validate_profile_config, RuntimeProfileService};
 use crate::metadata::atomic_write_json;
 use crate::models::{
-    RuntimeDeviceSettings, RuntimeManagementMode, RuntimeProfileConfig, RuntimeProfileId,
-    RuntimeProfileUpdateFeed, RuntimeSchedulerSettings,
+    RuntimeDeviceMode, RuntimeDeviceSettings, RuntimeManagementMode, RuntimeProfileConfig,
+    RuntimeProfileId, RuntimeProfileUpdateFeed, RuntimeSchedulerSettings,
 };
 use crate::providers::ProviderBehavior;
 use crate::{PumasError, Result};
 
-/// The default profile a provider declares: its first provider mode and its
-/// first (default) device mode, launched by Pumas, following the runtime's
-/// active version. `None` when the provider has no Pumas-launched profile.
-pub(crate) fn default_profile_for(behavior: &ProviderBehavior) -> Option<RuntimeProfileConfig> {
+/// One installed runtime and the device modes its installed builds record
+/// they run. `device_modes` is `None` when the runtime records nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledRuntime {
+    /// The managed runtime app id, such as `torch`.
+    pub app_id: String,
+    pub device_modes: Option<Vec<RuntimeDeviceMode>>,
+}
+
+/// A runtime's declared device modes narrowed to what its installed builds
+/// support, with the mode a new preset defaults to and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceModeSupport {
+    /// Declared modes the installed builds support, in declared order. The
+    /// declared list when the runtime records nothing.
+    pub modes: Vec<RuntimeDeviceMode>,
+    /// The first of `modes`; `None` when the installed builds support none
+    /// of the declared modes, and then no default preset is made.
+    pub default_mode: Option<RuntimeDeviceMode>,
+    /// Why `default_mode` is what it is, for the GUI to show.
+    pub reason: String,
+}
+
+impl DeviceModeSupport {
+    /// Narrows `declared` to `installed`, the modes the installed builds
+    /// record they run. `None` means nothing is recorded: the declared order
+    /// stands and the reason says so. Nothing is guessed beyond the record.
+    pub fn narrow(declared: &[RuntimeDeviceMode], installed: Option<&[RuntimeDeviceMode]>) -> Self {
+        let Some(installed) = installed else {
+            return Self {
+                modes: declared.to_vec(),
+                default_mode: declared.first().copied(),
+                reason: "The installed runtime records no device support, so the default \
+                         follows the runtime's declared device order."
+                    .to_string(),
+            };
+        };
+        let modes: Vec<_> = declared
+            .iter()
+            .copied()
+            .filter(|mode| installed.contains(mode))
+            .collect();
+        let reason = if modes.is_empty() {
+            format!(
+                "The installed runtime build supports none of this runtime's device modes \
+                 ({}), so no default preset was made; install a build that runs one of them.",
+                mode_names(declared)
+            )
+        } else {
+            format!(
+                "The default is the first device mode the installed runtime build supports ({}).",
+                mode_names(&modes)
+            )
+        };
+        Self {
+            default_mode: modes.first().copied(),
+            modes,
+            reason,
+        }
+    }
+}
+
+fn mode_names(modes: &[RuntimeDeviceMode]) -> String {
+    modes
+        .iter()
+        .map(|mode| match mode {
+            RuntimeDeviceMode::Auto => "auto",
+            RuntimeDeviceMode::Cpu => "CPU",
+            RuntimeDeviceMode::Gpu => "GPU",
+            RuntimeDeviceMode::Hybrid => "hybrid",
+            RuntimeDeviceMode::SpecificDevice => "specific device",
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The default profile a provider declares: its first provider mode and
+/// `device_mode`, launched by Pumas, following the runtime's active version.
+/// `None` when the provider has no Pumas-launched profile.
+pub(crate) fn default_profile_for(
+    behavior: &ProviderBehavior,
+    device_mode: RuntimeDeviceMode,
+) -> Option<RuntimeProfileConfig> {
     if !behavior.supports_managed_profiles
         || !behavior.supports_management_mode(RuntimeManagementMode::Managed)
     {
         return None;
     }
     let provider_mode = *behavior.provider_modes.first()?;
-    let device_mode = *behavior.device_modes.first()?;
     let profile_id =
         RuntimeProfileId::parse(format!("{}-default", behavior.managed_runtime_path_segment))
             .ok()?;
@@ -52,21 +130,37 @@ pub(crate) fn default_profile_for(behavior: &ProviderBehavior) -> Option<Runtime
 }
 
 impl RuntimeProfileService {
-    /// Gives each provider whose runtime is installed (named by its managed
-    /// runtime app id) one default profile, once. A provider that already
+    /// Gives each provider whose runtime is installed one default profile,
+    /// once, on the first device mode its installed builds support (see
+    /// [`DeviceModeSupport::narrow`]). A runtime whose builds support none of
+    /// its device modes gets none, and is not marked seeded, so a later
+    /// install of a build that does still seeds it. A provider that already
     /// has a profile keeps it, and a provider seeded before never gets
     /// another, so a deleted default stays deleted. Returns the profiles
     /// created.
     pub async fn seed_default_profiles(
         &self,
-        installed_app_ids: &[String],
+        installed: &[InstalledRuntime],
     ) -> Result<Vec<RuntimeProfileId>> {
         let mut candidates = Vec::new();
         for behavior in self.provider_registry.providers() {
-            if !installed_app_ids.contains(&behavior.managed_runtime_app_id) {
+            let Some(runtime) = installed
+                .iter()
+                .find(|runtime| runtime.app_id == behavior.managed_runtime_app_id)
+            else {
                 continue;
-            }
-            let Some(profile) = default_profile_for(behavior) else {
+            };
+            let support =
+                DeviceModeSupport::narrow(&behavior.device_modes, runtime.device_modes.as_deref());
+            let Some(device_mode) = support.default_mode else {
+                warn!(
+                    app_id = runtime.app_id.as_str(),
+                    reason = support.reason.as_str(),
+                    "no default profile was created"
+                );
+                continue;
+            };
+            let Some(profile) = default_profile_for(behavior, device_mode) else {
                 continue;
             };
             match validate_profile_config(

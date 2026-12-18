@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `/v1/models` entries, and the connector listener's model list, carry an
+  optional `device`: `cpu` or the GPU kind (`cuda`, `rocm`, `vulkan`,
+  `metal`, ...) the model is served on, derived from the serving's device
+  mode, device ID and llama.cpp runtime build; omitted when unknown. Community
+  Tokens' ct-agent uses it to leave the GPU off the box card when every shared
+  model runs on the CPU.
+
 - `/v1/models` work labels gain `mesh_generation`: a trellis.cpp mesh model
   now lists it in `capabilities`, as other runtimes list theirs. Additive;
   existing labels and `operations` are unchanged.
@@ -99,6 +106,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   alias, returns results inline only, and pauses with 503 `box_busy` while
   any owner generation is in flight on `/v1`. `/v1` is unchanged. See
   [the pumas-rpc README](rust/crates/pumas-rpc/README.md#connector-listener).
+- Default presets, and a new preset in the editor, start on a device mode the
+  installed runtime build runs: a CPU-only Torch build gets a CPU preset, and
+  a llama.cpp archive with no GPU backend gets no GPU preset. The backend
+  reports it as `default_device_mode` on `get_runtime_providers`, with
+  `default_device_mode_reason`; a runtime that records no device support keeps
+  its declared order and says so. A build that runs none of the runtime's
+  device modes gets no default preset, and the editor shows why.
 - Plugin manifests (ADR 0014, phase 1). Each shipped runtime is now described
   by one reviewed manifest in `launcher-data/plugins/`, schema version 1,
   which `pumas-rpc` compiles in and checks at build and startup. Native
@@ -699,6 +713,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A llama.cpp CPU profile now launches with `--device none` as well as
+  `--n-gpu-layers 0`, so a Vulkan, Metal, SYCL or OpenCL build no longer
+  offloads work a CPU profile asked to keep on the CPU.
+
 - The HTTP server logs why it refused to start (event
   `http_startup_refused`, with the reason: a stop requested during startup,
   the listener exiting early, or a failed custody handoff or publication) as
@@ -709,7 +727,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   only to that drain (under 0.1 s even beside the full test suite), not to
   building the server's TLS clients, which took over 7 s on a busy host
   (#275).
-
 - Connector status (ADR 0017 section 5): a stop's result stays shown as
   `stopped` with whether it was complete (an incomplete drain is never shown
   as a clean stop) until the next start or policy change, instead of turning

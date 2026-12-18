@@ -1298,6 +1298,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The Torch engine's description no longer says it has an
   "OpenAI-compatible API". The sidecar's own `/v1` routes are a private,
   OpenAI-shaped text subset; clients use the Pumas `/v1` gateway.
+- The sentence-transformers declarations reactor no longer resolves a
+  model twice when a change to it is read while its first resolution
+  finishes. Enqueuing now checks the settled set under the same lock that
+  settles and dequeues a model, so the stale "not settled" read taken before
+  the record lookup cannot queue it again.
 
 ### Security
 

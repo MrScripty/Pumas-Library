@@ -28,7 +28,10 @@ export function profileToDraft(profile: RuntimeProfileConfig): RuntimeProfileDra
   };
 }
 
-/** A new profile's defaults: the first mode of each kind the backend offers. */
+/**
+ * A new profile's defaults: the first mode of each kind the backend offers,
+ * and the device mode the backend chose from what the installed build runs.
+ */
 export function newProfileDraft(providerInfo: RuntimeProviderInfo): RuntimeProfileDraft {
   const { provider } = providerInfo;
 
@@ -41,7 +44,7 @@ export function newProfileDraft(providerInfo: RuntimeProviderInfo): RuntimeProfi
     enabled: true,
     endpoint_url: '',
     port: '',
-    device_mode: providerInfo.device_modes[0] ?? 'auto',
+    device_mode: providerInfo.default_device_mode ?? 'auto',
     device_id: '',
     gpu_layers: '',
     cpu_moe_layers: '',

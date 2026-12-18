@@ -22,10 +22,11 @@ struct RuntimeProfileUpdateParams {
 /// The registered runtime providers, each with the runtime app a managed
 /// profile launches and whether this server version-manages that app.
 ///
-/// Torch offers the device modes its installed builds run, so a CPU-only
-/// build gets a CPU preset rather than GPU ones it cannot load onto.
+/// Each version-managed runtime offers the device modes its installed
+/// builds run, so a CPU-only build gets a CPU preset rather than GPU ones it
+/// cannot load onto.
 pub async fn get_runtime_providers(state: &AppState) -> crate::contract::RuntimeProvidersOutcome {
-    let (mut outcome, torch) = {
+    let (mut outcome, managers) = {
         let managers = state.version_managers.read().await;
         let outcome = crate::contract::RuntimeProvidersOutcome::from_registry(
             &state.provider_registry,
@@ -33,14 +34,19 @@ pub async fn get_runtime_providers(state: &AppState) -> crate::contract::Runtime
             |app_id| managers.contains_key(app_id),
             pumas_library::serving::parallel_requests::inherited_ollama_slots(),
         );
-        (outcome, managers.get("torch").cloned())
+        let managers: Vec<_> = managers
+            .iter()
+            .map(|(app_id, manager)| (app_id.clone(), manager.clone()))
+            .collect();
+        (outcome, managers)
     };
-    if let Some(torch) = torch {
-        match torch.torch_device_modes().await {
-            Ok(Some(modes)) => outcome.set_device_modes(RuntimeProviderId::Torch, modes),
-            Ok(None) => {}
+    for (app_id, manager) in managers {
+        match manager.installed_device_modes().await {
+            Ok(modes) => outcome.apply_installed_device_modes(&app_id, modes.as_deref()),
             // The provider's own list stands; serving reports its own reason.
-            Err(error) => tracing::warn!(%error, "Installed Torch device modes are unreadable"),
+            Err(error) => {
+                tracing::warn!(%app_id, %error, "Installed device modes are unreadable")
+            }
         }
     }
     outcome

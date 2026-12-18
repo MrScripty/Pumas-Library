@@ -892,7 +892,15 @@ fn apply_llama_cpp_launch_overrides(
 }
 
 fn remove_llama_cpp_device_args(args: &[String]) -> Vec<String> {
-    remove_args_with_values(args, &["--n-gpu-layers", "--tensor-split", "--n-cpu-moe"])
+    remove_args_with_values(
+        args,
+        &[
+            "--device",
+            "--n-gpu-layers",
+            "--tensor-split",
+            "--n-cpu-moe",
+        ],
+    )
 }
 
 fn remove_arg_with_value(args: &[String], flag: &str) -> Vec<String> {
@@ -914,7 +922,10 @@ fn remove_args_with_values(args: &[String], flags: &[&str]) -> Vec<String> {
 }
 
 fn apply_llama_cpp_device_override_args(args: &mut Vec<String>, device: &RuntimeDeviceSettings) {
-    if let Some(gpu_layers) = llama_cpp_gpu_layers_arg(device) {
+    args.extend(crate::runtime_profiles::llama_cpp_device_selection_args(
+        device,
+    ));
+    if let Some(gpu_layers) = crate::runtime_profiles::llama_cpp_gpu_layers_arg(device) {
         args.extend(["--n-gpu-layers".to_string(), gpu_layers.to_string()]);
     }
     if let Some(layers) = crate::runtime_profiles::llama_cpp_cpu_moe_layers_arg(device) {
@@ -932,16 +943,6 @@ fn apply_llama_cpp_device_override_args(args: &mut Vec<String>, device: &Runtime
                     .join(","),
             ]);
         }
-    }
-}
-
-fn llama_cpp_gpu_layers_arg(device: &RuntimeDeviceSettings) -> Option<i32> {
-    match device.mode {
-        RuntimeDeviceMode::Cpu => Some(0),
-        RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice => {
-            Some(device.gpu_layers.unwrap_or(-1))
-        }
-        RuntimeDeviceMode::Auto | RuntimeDeviceMode::Hybrid => device.gpu_layers,
     }
 }
 
@@ -1722,6 +1723,36 @@ mod tests {
             ..Default::default()
         }));
         assert!(!expert_placement_applies(&RuntimeDeviceSettings::default()));
+    }
+
+    #[test]
+    fn a_cpu_placement_disables_every_llama_cpp_device() {
+        // `--device none` keeps a Vulkan, Metal, SYCL or OpenCL build off
+        // the GPU too; `-ngl 0` and the visibility variables stay.
+        let mut args = vec![
+            "--device".to_string(),
+            "Vulkan0".to_string(),
+            "--n-gpu-layers".to_string(),
+            "-1".to_string(),
+        ];
+        let cpu = RuntimeDeviceSettings {
+            mode: RuntimeDeviceMode::Cpu,
+            ..Default::default()
+        };
+        args = remove_llama_cpp_device_args(&args);
+        apply_llama_cpp_device_override_args(&mut args, &cpu);
+        assert_eq!(args, ["--device", "none", "--n-gpu-layers", "0"]);
+        let mut env = std::collections::HashMap::new();
+        apply_device_visibility_override_env(&mut env, &cpu);
+        assert_eq!(
+            env.get("CUDA_VISIBLE_DEVICES").map(String::as_str),
+            Some("")
+        );
+
+        // Other placements leave llama.cpp's device choice alone.
+        let mut gpu_args = Vec::new();
+        apply_llama_cpp_device_override_args(&mut gpu_args, &gpu_device());
+        assert!(!gpu_args.iter().any(|arg| arg == "--device"));
     }
 
     #[test]

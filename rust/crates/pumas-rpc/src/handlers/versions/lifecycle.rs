@@ -147,9 +147,21 @@ async fn seed_installed_runtime_profiles(
     let mut installed = Vec::new();
     for (app_id, manager) in managers {
         match manager.get_installed_versions().await {
-            Ok(versions) if !versions.is_empty() => installed.push(app_id),
-            Ok(_) => {}
-            Err(error) => warn!(%app_id, %error, "could not list installed runtime versions"),
+            Ok(versions) if !versions.is_empty() => {}
+            Ok(_) => continue,
+            Err(error) => {
+                warn!(%app_id, %error, "could not list installed runtime versions");
+                continue;
+            }
+        }
+        // The default preset uses only devices the installed build runs; an
+        // unreadable record seeds nothing rather than guessing.
+        match manager.installed_device_modes().await {
+            Ok(device_modes) => installed.push(pumas_library::runtime_profiles::InstalledRuntime {
+                app_id,
+                device_modes,
+            }),
+            Err(error) => warn!(%app_id, %error, "could not read installed device modes"),
         }
     }
     if let Err(error) = api.seed_default_runtime_profiles(&installed).await {

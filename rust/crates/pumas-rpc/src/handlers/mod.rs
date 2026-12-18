@@ -33,6 +33,8 @@ pub(crate) mod runtime_probes;
 #[cfg(feature = "inference-plugins")]
 mod runtime_profiles;
 #[cfg(feature = "inference-plugins")]
+mod served_device;
+#[cfg(feature = "inference-plugins")]
 mod serving;
 #[cfg(feature = "inference-plugins")]
 mod serving_basalt;

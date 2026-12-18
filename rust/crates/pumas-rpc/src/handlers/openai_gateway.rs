@@ -554,6 +554,8 @@ struct ModelListFacts {
     engine_version: Option<String>,
     /// The model's capabilities that are available now.
     available: Vec<Capability>,
+    /// Where the model runs (`cpu` or a GPU kind); see `served_device`.
+    device: Option<&'static str>,
 }
 
 /// Facts keyed by library model ID and profile.
@@ -577,6 +579,7 @@ async fn model_list_facts(
     // bounded by its budget and then answered from the session's last answer
     // (`runtime_probes`), which a shorter cut would discard, so a busy
     // runtime would lose its capabilities on every poll.
+    let gpu_kinds = llama_cpp_gpu_kinds_by_profile(state, models, &versions).await;
     let described = futures::future::join_all(
         models
             .iter()
@@ -589,7 +592,13 @@ async fn model_list_facts(
         .map(|(model, descriptors)| {
             (
                 (model.model_id.clone(), model.profile_id.as_str().to_owned()),
-                model_list_facts_for(&state.provider_registry, &versions, model, descriptors),
+                model_list_facts_for(
+                    &state.provider_registry,
+                    &versions,
+                    model,
+                    descriptors,
+                    gpu_kinds.get(&model.profile_id),
+                ),
             )
         })
         .collect()
@@ -603,6 +612,7 @@ fn model_list_facts_for(
     versions: &std::collections::HashMap<pumas_library::models::RuntimeProfileId, String>,
     model: &ServedModelStatus,
     descriptors: Vec<crate::contract::model_operations::CapabilityDescriptor>,
+    runtime_gpu_kinds: Option<&std::collections::BTreeSet<&'static str>>,
 ) -> ModelListFacts {
     let engine_name = registry
         .get(model.provider)
@@ -618,7 +628,57 @@ fn model_list_facts_for(
             .filter(|descriptor| matches!(descriptor.availability, Availability::Available))
             .map(|descriptor| descriptor.capability)
             .collect(),
+        device: super::served_device::served_model_device(model, runtime_gpu_kinds),
     }
+}
+
+/// The GPU backends each llama.cpp profile's running runtime build carries,
+/// read from the version it launched; a profile whose version or directory
+/// is unknown is left out.
+async fn llama_cpp_gpu_kinds_by_profile(
+    state: &AppState,
+    models: &[ServedModelStatus],
+    versions: &std::collections::HashMap<pumas_library::models::RuntimeProfileId, String>,
+) -> std::collections::HashMap<
+    pumas_library::models::RuntimeProfileId,
+    std::collections::BTreeSet<&'static str>,
+> {
+    let mut dirs = Vec::new();
+    if models
+        .iter()
+        .any(|model| model.provider == RuntimeProviderId::LlamaCpp)
+    {
+        if let Some(manager) = super::get_version_manager(state, "llama-cpp").await {
+            for model in models {
+                if model.provider != RuntimeProviderId::LlamaCpp
+                    || dirs.iter().any(|(profile, _)| profile == &model.profile_id)
+                {
+                    continue;
+                }
+                let Some(version) = versions.get(&model.profile_id) else {
+                    continue;
+                };
+                if let Ok(dir) = manager.version_path(version) {
+                    dirs.push((model.profile_id.clone(), dir));
+                }
+            }
+        }
+    }
+    if dirs.is_empty() {
+        return std::collections::HashMap::new();
+    }
+    tokio::task::spawn_blocking(move || {
+        dirs.into_iter()
+            .filter(|(_, dir)| dir.is_dir())
+            .map(|(profile, dir)| {
+                let kinds =
+                    pumas_app_manager::version_manager::llama_cpp_runtime_gpu_backends(&dir);
+                (profile, kinds)
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// The model list, labelling each Torch model with the work it was observed
@@ -728,8 +788,8 @@ fn openai_model_entries<T>(
 }
 
 /// One entry lists an ID served by several profiles; it states only what is
-/// true of all of them. An `engine` version, `context_length` or `engine`
-/// that differs is omitted, and `capabilities` and `operations` keep only the
+/// true of all of them. An `engine` version, `context_length`, `device` or
+/// `engine` that differs is omitted, and `capabilities` and `operations` keep only the
 /// names every profile has (the field is omitted when none is shared).
 fn keep_facts_every_profile_shares(entry: &mut Value, other: &Value) {
     let Some(entry) = entry.as_object_mut() else {
@@ -744,8 +804,10 @@ fn keep_facts_every_profile_shares(entry: &mut Value, other: &Value) {
             engine.remove("version");
         }
     }
-    if entry.get("context_length") != other.get("context_length") {
-        entry.remove("context_length");
+    for key in ["context_length", "device"] {
+        if entry.get(key) != other.get(key) {
+            entry.remove(key);
+        }
     }
     for key in ["capabilities", "operations"] {
         let shared: Vec<Value> = match (entry.get(key), other.get(key)) {
@@ -1615,6 +1677,9 @@ fn openai_model_entry_with(
     }
     if let Some(context) = model.context_size {
         entry["context_length"] = json!(context);
+    }
+    if let Some(device) = facts.and_then(|facts| facts.device) {
+        entry["device"] = json!(device);
     }
     entry
 }

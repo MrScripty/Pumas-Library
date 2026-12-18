@@ -47,8 +47,20 @@ describe('runtime profile draft runtime_version', () => {
         ...testRuntimeProvider('ollama'),
         supports_managed_profiles: false,
         device_modes: ['cpu'],
+        default_device_mode: 'cpu',
       })
     ).toMatchObject({ management_mode: 'external', device_mode: 'cpu' });
+  });
+
+  it('starts on the device mode the backend chose for the installed build', () => {
+    // A CPU-only Torch build: the backend narrows and picks the CPU.
+    expect(
+      newProfileDraft({
+        ...testRuntimeProvider('torch'),
+        device_modes: ['gpu', 'hybrid', 'cpu'],
+        default_device_mode: 'cpu',
+      }).device_mode
+    ).toBe('cpu');
   });
 
   it('never sends a pin for an external profile', () => {

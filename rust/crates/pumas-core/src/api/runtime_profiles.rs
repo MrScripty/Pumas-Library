@@ -180,17 +180,17 @@ impl PumasApi {
             .await
     }
 
-    /// Gives each installed runtime (by managed runtime app id) one default
-    /// profile the first time it is seen installed; see
+    /// Gives each installed runtime one default profile the first time it is
+    /// seen installed, on a device mode its installed builds support; see
     /// [`crate::runtime_profiles::RuntimeProfileService::seed_default_profiles`].
     pub async fn seed_default_runtime_profiles(
         &self,
-        installed_app_ids: &[String],
+        installed: &[crate::runtime_profiles::InstalledRuntime],
     ) -> Result<Vec<RuntimeProfileId>> {
         self.try_primary()?;
         self.primary()
             .runtime_profile_service
-            .seed_default_profiles(installed_app_ids)
+            .seed_default_profiles(installed)
             .await
     }
 

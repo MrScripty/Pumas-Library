@@ -2,7 +2,7 @@
 //! strictly, the registry holds exactly the embedded plugins in order, and
 //! what the registry projects equals what Pumas returned before manifests.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use pumas_library::config::AppId;
@@ -144,9 +144,9 @@ fn each_manifest_projects_the_provider_behavior_pumas_had_before_manifests() {
 fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
     // `get_runtime_providers.json` was captured from main before manifests
     // (every runtime installed, no device narrowing) on a build with Basalt.
-    // The descriptor fields ADR 0014 adds, and the serving tasks added for
-    // video and speech, are additive: with them removed, the output is
-    // byte-for-byte what main returned.
+    // The descriptor fields ADR 0014 and the installed-build device default
+    // add, and the serving tasks added for video and speech, are additive:
+    // with them removed, the output is byte-for-byte what main returned.
     let plugins = registry();
     let projection = ProviderProjection::from_registry(&plugins);
     let outcome = crate::contract::RuntimeProvidersOutcome::from_registry(
@@ -164,6 +164,8 @@ fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
             "engine_image",
             "engine_image_dark",
             "provider_mode_labels",
+            "default_device_mode",
+            "default_device_mode_reason",
         ] {
             provider.remove(added);
         }
@@ -373,21 +375,25 @@ fn manifests_on_disk() -> Vec<PluginManifest> {
 
 #[test]
 fn every_cited_evidence_record_is_committed_and_the_legacy_one_matches_the_variants() {
-    let mut cited = BTreeSet::new();
+    // Each record, with the (plugin, variant) pairs that cite it.
+    let mut cited: BTreeMap<String, BTreeSet<(String, String)>> = BTreeMap::new();
     let mut legacy_qualified = BTreeSet::new();
     for manifest in manifests_on_disk() {
         for variant in manifest.variants() {
             let Some(evidence) = &variant.evidence else {
                 continue;
             };
-            cited.insert(evidence.clone());
+            cited
+                .entry(evidence.clone())
+                .or_default()
+                .insert((manifest.id().to_string(), variant.id.clone()));
             if evidence == "legacy-platform-qualification" {
                 legacy_qualified
                     .insert((variant.os.as_str().to_string(), manifest.id().to_string()));
             }
         }
     }
-    for evidence in &cited {
+    for (evidence, citing) in &cited {
         let path = plugins_dir()
             .join("evidence")
             .join(format!("{evidence}.json"));
@@ -395,6 +401,17 @@ fn every_cited_evidence_record_is_committed_and_the_legacy_one_matches_the_varia
             .unwrap_or_else(|error| panic!("evidence {evidence}: {}: {error}", path.display()));
         let record: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(record["id"], serde_json::json!(evidence));
+        // A record that names its plugin and variant names the one citing it.
+        if let (Some(plugin), Some(variant)) =
+            (record["plugin"].as_str(), record["variant"].as_str())
+        {
+            let named = (plugin.to_string(), variant.to_string());
+            assert_eq!(
+                citing,
+                &BTreeSet::from([named]),
+                "evidence {evidence} names the variant that cites it"
+            );
+        }
     }
 
     let path = plugins_dir().join("evidence/legacy-platform-qualification.json");

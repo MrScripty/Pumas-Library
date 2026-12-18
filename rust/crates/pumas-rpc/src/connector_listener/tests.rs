@@ -130,6 +130,7 @@ fn served_entry(id: &str) -> Value {
         "operations": ["decision"],
         "profiles": ["local-gpu"],
         "context_length": 8192,
+        "device": "cpu",
     })
 }
 
@@ -411,6 +412,8 @@ async fn the_model_list_has_only_shared_models_served_now_with_the_allowed_field
             // Narrowed to the allowed endpoints: images is not allowed.
             "capabilities": ["chat"],
             "context_length": 8192,
+            // The gateway entry's device, unchanged.
+            "device": "cpu",
         }])
     );
     let text = list.to_string();

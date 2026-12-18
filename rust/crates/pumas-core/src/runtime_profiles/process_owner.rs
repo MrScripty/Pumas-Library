@@ -185,7 +185,8 @@ fn failure(message: impl Into<String>) -> PumasError {
 /// - Windows qualifies Torch, ONNX Runtime, trellis.cpp and llama.cpp. Their
 ///   whole lifecycle rests on the Job: start, listener attribution from the
 ///   Job's TCP table, and stop and restart by terminating the Job.
-/// - macOS qualifies Torch, ONNX Runtime and llama.cpp.
+/// - macOS (Apple Silicon) qualifies Torch, ONNX Runtime, llama.cpp and
+///   Ollama.
 ///
 /// A refusal names the supported runtimes. It also says whether the refused
 /// runtime is planned for that platform or out of scope there, and why. The
@@ -206,7 +207,12 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
         ),
         "macos" => (
             "macOS",
-            &[Provider::Torch, Provider::OnnxRuntime, Provider::LlamaCpp],
+            &[
+                Provider::Torch,
+                Provider::OnnxRuntime,
+                Provider::LlamaCpp,
+                Provider::Ollama,
+            ],
         ),
         other => (other, &[]),
     };
@@ -248,7 +254,7 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
 fn platform_plan(provider: crate::models::RuntimeProviderId, os: &str) -> Option<&'static str> {
     use crate::models::RuntimeProviderId as Provider;
     Some(match (provider, os) {
-        (Provider::Ollama, "windows" | "macos") => {
+        (Provider::Ollama, "windows") => {
             "A managed Ollama is not planned there: run Ollama yourself and add it as an \
              external profile"
         }

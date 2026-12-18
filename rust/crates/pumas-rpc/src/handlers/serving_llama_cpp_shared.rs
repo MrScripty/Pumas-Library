@@ -2,16 +2,14 @@
 
 use super::serving::serving_error;
 use crate::server::AppState;
+use pumas_app_manager::version_manager::llama_cpp_runtime_has_gpu_backend;
 use pumas_library::models::{
     ModelServeError, ModelServeErrorCode, RuntimeDeviceMode, RuntimeDeviceSettings,
     ServeModelRequest,
 };
 use pumas_library::runtime_profiles::RuntimeProfileLaunchOverrides;
 use pumas_library::ProviderRegistry;
-use std::{
-    ffi::OsStr,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 use tracing::warn;
 
 pub(super) fn provider_request_model_id(
@@ -142,45 +140,6 @@ fn llama_cpp_request_needs_gpu_runtime(request: &ServeModelRequest) -> bool {
             .is_some_and(|split| !split.is_empty())
 }
 
-fn llama_cpp_runtime_has_gpu_backend(version_dir: &Path) -> bool {
-    let mut stack = vec![version_dir.to_path_buf()];
-    while let Some(path) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&path) else {
-            continue;
-        };
-        for entry in entries.filter_map(std::result::Result::ok) {
-            let entry_path = entry.path();
-            if entry_path.is_dir() {
-                stack.push(entry_path);
-                continue;
-            }
-            if llama_cpp_backend_filename_is_gpu(entry_path.file_name()) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn llama_cpp_backend_filename_is_gpu(file_name: Option<&OsStr>) -> bool {
-    let Some(file_name) = file_name else {
-        return false;
-    };
-    let file_name = file_name.to_string_lossy().to_ascii_lowercase();
-    [
-        "ggml-vulkan",
-        "ggml-cuda",
-        "ggml-hip",
-        "ggml-rocm",
-        "ggml-sycl",
-        "ggml-metal",
-        "ggml-kompute",
-        "ggml-opencl",
-    ]
-    .iter()
-    .any(|backend| file_name.contains(backend))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,18 +193,6 @@ mod tests {
             provider_request_model_id(&ollama_request, &registry),
             "qwen-gpu"
         );
-    }
-
-    #[test]
-    fn llama_cpp_runtime_gpu_backend_detection_requires_gpu_library() {
-        let temp_dir = tempfile::TempDir::new().unwrap();
-        std::fs::write(temp_dir.path().join("libggml-cpu-alderlake.so"), b"cpu").unwrap();
-
-        assert!(!llama_cpp_runtime_has_gpu_backend(temp_dir.path()));
-
-        std::fs::write(temp_dir.path().join("libggml-vulkan.so"), b"vulkan").unwrap();
-
-        assert!(llama_cpp_runtime_has_gpu_backend(temp_dir.path()));
     }
 
     #[test]

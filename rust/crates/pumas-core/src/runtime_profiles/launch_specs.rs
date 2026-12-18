@@ -520,6 +520,7 @@ fn runtime_listener_args(
 }
 
 fn apply_llama_cpp_device_args(args: &mut Vec<String>, profile: &RuntimeProfileConfig) {
+    args.extend(llama_cpp_device_selection_args(&profile.device));
     if let Some(gpu_layers) = llama_cpp_gpu_layers_arg(&profile.device) {
         args.extend(["--n-gpu-layers".to_string(), gpu_layers.to_string()]);
     }
@@ -541,7 +542,18 @@ fn apply_llama_cpp_device_args(args: &mut Vec<String>, profile: &RuntimeProfileC
     }
 }
 
-fn llama_cpp_gpu_layers_arg(device: &RuntimeDeviceSettings) -> Option<i32> {
+/// `--device none` for a CPU placement: llama-server then uses no backend
+/// device at all, so a Vulkan, Metal, SYCL or OpenCL build cannot offload
+/// either (`-ngl 0` and the CUDA/HIP visibility variables alone do not stop
+/// those). Other placements leave llama.cpp's device choice alone.
+pub(crate) fn llama_cpp_device_selection_args(device: &RuntimeDeviceSettings) -> Vec<String> {
+    match device.mode {
+        RuntimeDeviceMode::Cpu => vec!["--device".to_string(), "none".to_string()],
+        _ => Vec::new(),
+    }
+}
+
+pub(crate) fn llama_cpp_gpu_layers_arg(device: &RuntimeDeviceSettings) -> Option<i32> {
     match device.mode {
         RuntimeDeviceMode::Cpu => Some(0),
         RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice => {

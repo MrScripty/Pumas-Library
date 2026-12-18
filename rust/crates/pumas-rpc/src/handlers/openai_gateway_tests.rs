@@ -1105,6 +1105,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
             Capability::TextEmbedding,
             Capability::Decision,
         ],
+        device: None,
     };
     // The field names are the contract Community Tokens' ct-agent parses:
     // `engine` {name, version}, `capabilities` holding only the OpenAI names
@@ -1129,6 +1130,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
         engine_name: Some("llama.cpp".into()),
         engine_version: Some("v".repeat(65)),
         available: vec![],
+        device: None,
     };
     let entry = openai_model_entry_with(chat.clone(), None, Some(&long));
     assert_eq!(entry["engine"], json!({"name": "llama.cpp"}));
@@ -1142,6 +1144,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
         engine_name: Some("n".repeat(65)),
         engine_version: Some("1".into()),
         available: vec![],
+        device: None,
     };
     let entry = openai_model_entry_with(chat.clone(), None, Some(&unnamed));
     assert!(entry.get("engine").is_none(), "{entry}");
@@ -1163,8 +1166,18 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
         })
     );
     assert_eq!(
-        openai_model_entry_with(chat, None, None),
+        openai_model_entry_with(chat.clone(), None, None),
         json!({"id": "chat", "object": "model", "created": 0, "owned_by": "pumas"})
+    );
+
+    // Where the model runs is listed only when known (ct-agent reads it).
+    let on_cpu = ModelListFacts {
+        device: Some("cpu"),
+        ..ModelListFacts::default()
+    };
+    assert_eq!(
+        openai_model_entry_with(chat, None, Some(&on_cpu))["device"],
+        json!("cpu")
     );
 
     // A Torch entry keeps its slot's label first, then the endpoint.
@@ -1174,6 +1187,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
         engine_name: Some("Torch".into()),
         engine_version: None,
         available: vec![Capability::ImageGeneration],
+        device: None,
     };
     let entry = openai_model_entry_with(image, Some(TorchWork::Image), Some(&facts));
     assert_eq!(entry["capabilities"], json!(["image_generation", "images"]));
@@ -1223,6 +1237,7 @@ fn model_facts_come_from_the_registry_the_running_profile_and_available_descript
                 },
             ),
         ],
+        None,
     );
     // The engine is the provider's declared name, the version that of the
     // model's own profile, and only available capabilities count.
@@ -1235,7 +1250,7 @@ fn model_facts_come_from_the_registry_the_running_profile_and_available_descript
 
     // A profile with no running instance reports no version.
     let unlaunched = loaded_status("chat", "external", None);
-    let facts = model_list_facts_for(&registry, &versions, &unlaunched, vec![]);
+    let facts = model_list_facts_for(&registry, &versions, &unlaunched, vec![], None);
     assert_eq!(facts.engine_name.as_deref(), Some("llama.cpp"));
     assert_eq!(facts.engine_version, None);
 }
@@ -1251,6 +1266,7 @@ fn an_id_served_by_several_profiles_states_only_what_they_share() {
         engine_name: Some("llama.cpp".into()),
         engine_version: Some(version.into()),
         available,
+        device: None,
     };
     let by_profile = std::collections::HashMap::from([
         (
@@ -1307,6 +1323,7 @@ fn a_torch_label_is_also_listed_in_operations() {
         engine_name: Some("Torch".into()),
         engine_version: None,
         available: vec![Capability::TextEmbedding],
+        device: None,
     };
     let entry = openai_model_entry_with(embedding, Some(TorchWork::TextEmbedding), Some(&facts));
     assert_eq!(entry["capabilities"], json!(["text_embedding"]));
@@ -1343,6 +1360,7 @@ fn work_labels_are_the_same_on_every_runtime() {
             engine_name: None,
             engine_version: None,
             available,
+            device: None,
         };
         let mut torch = loaded_status("m", "torch-profile", None);
         torch.provider = RuntimeProviderId::Torch;
@@ -1389,12 +1407,33 @@ fn work_labels_are_the_closed_vocabulary_torch_shipped() {
         Capability::TextGeneration,
         Capability::ImageToText,
         Capability::MultimodalEmbedding,
-        Capability::MeshGeneration,
         Capability::Decision,
         Capability::AudioClassification,
     ] {
         assert_eq!(work_label(capability), None, "{capability:?}");
     }
+    // trellis.cpp's mesh work joins the closed vocabulary by its
+    // model-operations name.
+    assert_eq!(
+        work_label(Capability::MeshGeneration),
+        Some("mesh_generation")
+    );
+}
+
+#[test]
+fn a_trellis_mesh_model_lists_its_work_label() {
+    use crate::contract::model_operations::Capability;
+    let facts = ModelListFacts {
+        engine_name: Some("trellis.cpp".to_owned()),
+        engine_version: None,
+        available: vec![Capability::MeshGeneration],
+        device: None,
+    };
+    let mut mesh = loaded_status("trellis-2", "trellis-profile", None);
+    mesh.provider = RuntimeProviderId::TrellisCpp;
+    let entry = openai_model_entry_with(mesh, None, Some(&facts));
+    assert_eq!(entry["capabilities"], json!(["mesh_generation"]));
+    assert_eq!(entry["operations"], json!(["mesh_generation"]));
 }
 
 #[test]
@@ -2517,6 +2556,7 @@ fn a_model_serves_its_endpoint_names_then_its_other_operations() {
             Capability::ChatGeneration,
             Capability::TextGeneration,
         ],
+        device: None,
     };
     assert_eq!(
         served_work_names(&facts),

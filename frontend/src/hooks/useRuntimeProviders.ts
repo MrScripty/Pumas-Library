@@ -55,6 +55,12 @@ export function refreshRuntimeProviders(): Promise<void> {
   if (inFlight) {
     return inFlight;
   }
+  if (!__FEATURE_INFERENCE_PLUGINS__) {
+    // A library-only backend registers no runtime providers and has no
+    // `get_runtime_providers` method; its registry is empty, not unavailable.
+    setState({ providers: [], isLoading: false, error: null });
+    return Promise.resolve();
+  }
   const electronAPI = getElectronAPI();
   if (!electronAPI?.get_runtime_providers) {
     setState({ ...currentState, isLoading: false, error: 'Runtime provider API unavailable' });

@@ -1,3 +1,4 @@
+import type { Ref } from 'react';
 import type { InstalledRuntimeVersionsState } from '../../../hooks/useInstalledRuntimeVersions';
 import { runtimeProviderManagementModes } from '../../../hooks/useRuntimeProviders';
 import type {
@@ -10,7 +11,6 @@ import { presetParallelRequests } from './RuntimeProfileSettingsDraft';
 import {
   deviceModeLabel,
   modeLabel,
-  providerLabel,
   type RuntimeProfileDraft,
   type RuntimeProfileDraftUpdater,
 } from './RuntimeProfileSettingsShared';
@@ -22,6 +22,7 @@ type RuntimeProfileSettingsFieldsProps = {
   isManagedProfile: boolean;
   onUpdateDraft: RuntimeProfileDraftUpdater;
   providerInfo: RuntimeProviderInfo;
+  nameInputRef?: Ref<HTMLInputElement> | undefined;
 };
 
 // The backend's offered modes, plus the draft's own value when a saved
@@ -58,6 +59,7 @@ export function RuntimeProfileSettingsFields({
   isManagedProfile,
   onUpdateDraft,
   providerInfo,
+  nameInputRef,
 }: RuntimeProfileSettingsFieldsProps) {
   const deviceModes = getDeviceModes(draft, providerInfo);
   const managementModes = getManagementModes(draft, providerInfo);
@@ -75,6 +77,7 @@ export function RuntimeProfileSettingsFields({
       <label className="space-y-1 text-xs text-[hsl(var(--launcher-text-muted))]">
         <span>Name</span>
         <input
+          ref={nameInputRef}
           value={draft.name}
           onChange={(event) => onUpdateDraft('name', event.target.value)}
           className="w-full px-2 py-1.5 rounded bg-[hsl(var(--launcher-bg-secondary))] border border-[hsl(var(--launcher-border)/0.3)] text-[hsl(var(--launcher-text-primary))]"
@@ -97,7 +100,7 @@ export function RuntimeProfileSettingsFields({
       <div className="space-y-1 text-xs text-[hsl(var(--launcher-text-muted))]">
         <span>Runtime</span>
         <div className="w-full px-2 py-1.5 rounded bg-[hsl(var(--launcher-bg-secondary)/0.55)] border border-[hsl(var(--launcher-border)/0.3)] text-[hsl(var(--launcher-text-primary))]">
-          {providerLabel(draft.provider)}
+          {providerInfo.display_name}
         </div>
       </div>
       <label className="space-y-1 text-xs text-[hsl(var(--launcher-text-muted))]">
@@ -111,7 +114,7 @@ export function RuntimeProfileSettingsFields({
         >
           {providerModes.map((mode) => (
             <option key={mode} value={mode}>
-              {modeLabel(mode)}
+              {modeLabel(providerInfo, mode)}
             </option>
           ))}
         </select>
@@ -153,6 +156,7 @@ export function RuntimeProfileSettingsFields({
           draft={draft}
           installedVersions={installedVersions}
           onUpdateDraft={onUpdateDraft}
+          providerName={providerInfo.display_name}
         />
       )}
       <EndpointFields draft={draft} isManagedProfile={isManagedProfile} onUpdateDraft={onUpdateDraft} />
@@ -225,7 +229,8 @@ function RuntimeVersionField({
   draft,
   installedVersions,
   onUpdateDraft,
-}: DraftFieldProps & { installedVersions: InstalledRuntimeVersionsState }) {
+  providerName,
+}: DraftFieldProps & { installedVersions: InstalledRuntimeVersionsState; providerName: string }) {
   const { versions, isLoading, error } = installedVersions;
   const pinnedVersion = draft.runtime_version;
   // Keep a saved pin visible even when that version is no longer installed;
@@ -239,7 +244,7 @@ function RuntimeVersionField({
   } else if (pinIsMissing) {
     hint = `${pinnedVersion} is not installed. Install it or choose another version.`;
   } else if (!isLoading && versions.length === 0) {
-    hint = `No ${providerLabel(draft.provider)} versions are installed.`;
+    hint = `No ${providerName} versions are installed.`;
   }
 
   return (

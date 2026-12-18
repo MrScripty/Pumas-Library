@@ -9,6 +9,114 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Sharing view for connector plugins (ADR 0017 section 6). A new Sharing
+  place in the rail shows each connector's install (with the build stage, then
+  the development source, repository, commit, licence and source link), the
+  privacy notice whenever it is not current, enrolment with the confirmation
+  code and its expiry, where the box token is kept, sharing with a draining
+  stop and a "stop now", model and endpoint picks, the network options and
+  live status from `/events/connector-updates` (now forwarded by the desktop
+  bridge). The view only renders the backend's descriptors, eligibility and
+  reasons.
+- Connector supervisor (ADR 0017 sections 2, 3, 5 and 7). Pumas installs a
+  connector by building its development source with the host's Go (never
+  installed; the module proxy and `go.sum` only, scratch Go directories, a
+  development receipt with the commit and digest), enrols the box with an
+  invite after checking the keychain, keeps the box token only in the
+  keychain, and runs the connector under its supervision: every launch
+  configures it against a fresh connector listener and key, then runs it with
+  its secrets on pipes. Sharing starts once the notice is accepted, the box is
+  enrolled and an endpoint is allowed, even before a picked model is loaded;
+  when models load or unload the listener is updated and the connector is
+  sent SIGHUP instead of a restart. Events are decoded and mapped to a closed
+  state set, terminal exits are not restarted, stop and quit drain shared
+  calls, and usage totals persist as counts. The connector's standard error
+  is logged with its secrets redacted, and its last line explains a failed
+  exit. New JSON-RPC methods:
+  `get_connector_status`, `install_connector`, `start_connector_enrollment`,
+  `cancel_connector_enrollment`, `accept_connector_notice`,
+  `set_connector_sharing`, `set_connector_policy` and
+  `remove_connector_enrollment`; `get_connectors` adds the notice and each
+  connector's status; status changes stream on `/events/connector-updates`.
+  The Community Tokens manifest's `run` no longer names `--engine`, and its
+  evidence records the fork's integration head.
+- Connector plugins (ADR 0017, section 1). Plugin manifests gain the
+  `connector` kind: a supervised outbound process that exposes models Pumas
+  serves to an outside network. Its strictly decoded `connector` section
+  declares the network, the endpoints it relays, argv-template commands,
+  secrets delivered on pipes, controls with declared defaults, an event map
+  and stop signals. Release sources gain `git_source` (github.com only) with
+  the `source_build` installer and `release.buildTools` (Go, its floor read
+  from `go.mod`); this release decodes and validates them, and builds
+  nothing yet. The Community Tokens manifest ships with its linux-x86_64
+  evidence record. A connector never appears as an inference backend
+  (`get_plugins`, `get_plugin`, runtime providers and engine lists leave it
+  out). New read-only JSON-RPC `get_connectors` returns each connector's
+  descriptor: network and what it discloses, endpoints with whether each is
+  offered and why not (shared video is never offered), controls with their
+  defaults (`vouched_only` on), secret ids and persistence (never values),
+  sources and variants with this host's qualification.
+- Prepared files of a model can be seen and removed. A runtime that keeps
+  prepared copies of a model outside the library says so in its manifest
+  (the `prepared_files` adapter part, `ProviderBehavior::keeps_prepared_files`);
+  Strata is the first. New `get_model_prepared_files` lists each set with its
+  runtime, GPU, plan (build and context) and size, and why it cannot be
+  removed now when it cannot. New `remove_model_prepared_files` removes one
+  set and reports the bytes freed, or refuses with a reason (`in_use` while
+  an instance of the model is starting, loading, running or stopping from
+  it, or a profile of that runtime runs a process on its GPU; `preparing` while a serve prepares or loads it; `not_found`). The
+  model's details show "Prepared for Strata (GPU 1): 23.00 GB" with a
+  "Remove prepared files" action; the next load prepares the files again.
+- Installing a managed runtime now creates its default preset, so the engine
+  can be picked in the Run panel right away. The preset uses the runtime's
+  declared first provider mode and default device mode (the GPU where the
+  runtime declares it first). Runtimes already installed with no preset get
+  one at startup. Pumas creates it once per runtime: it never replaces or
+  duplicates a user's preset and never brings back one the user deleted.
+- `/v1/models` work labels are runtime-neutral. `capabilities` now carries
+  the work label (`image_generation`, `video_generation`,
+  `audio_transcription`, `speech_generation`, `text_embedding`, `rerank`)
+  of every available capability on any runtime, not only Torch slots, and
+  `operations` lists a Torch label too when it has no endpoint name.
+  Availability of video and speech work follows the serving runtime's
+  manifest: `serving_tasks` gains `video_generation`, `speech_generation`
+  and `speech_recognition` (Torch declares all three, llama.cpp the speech
+  pair), so a plugin such as sd.cpp declares video by its manifest rather
+  than by a gateway special case. Existing labels and fields are unchanged.
+
+- Connector listener and connector credential (ADR 0017 sections 2 to 4),
+  the groundwork the connector supervisor uses. A connector's network
+  credential is a new secret kind, `pumas-library.connector-token`, with the
+  account `<plugin id>:<gateway origin>:<box>`, kept only in the OS keychain.
+  `pumas-rpc` gains a per-connector listener on a random loopback port with a
+  per-launch key: it serves only the shared models a profile serves now and
+  the allowed endpoints (never `videos`), refuses tool-calling fields unless
+  allowed and server-side integrations always, names models by their shared
+  alias, returns results inline only, and pauses with 503 `box_busy` while
+  any owner generation is in flight on `/v1`. `/v1` is unchanged. See
+  [the pumas-rpc README](rust/crates/pumas-rpc/README.md#connector-listener).
+- Plugin manifests (ADR 0014, phase 1). Each shipped runtime is now described
+  by one reviewed manifest in `launcher-data/plugins/`, schema version 1,
+  which `pumas-rpc` compiles in and checks at build and startup. Native
+  consumers can read the registry through `pumas_library::plugins`
+  (`PluginManifest`, `PluginRegistry`, `PluginId`, `PluginModeId`).
+  `get_plugins`, `get_plugin` and `get_runtime_providers` return what they
+  did, except as listed under Changed.
+  - Pumas now serves the providers its manifests describe:
+    `get_runtime_providers`, launch and serving read the projected registry,
+    and the runtime-profile adapters take their capabilities from it.
+    Library consumers can do the same with
+    `PumasApiBuilder::with_provider_registry` and
+    `RuntimeProviderAdapters::for_providers`.
+  - `get_runtime_providers` gains `display_name`, `description`,
+    `engine_image` (when the plugin ships one) and `provider_mode_labels`
+    for each provider, so the desktop needs no label or icon tables.
+  - A manifest may name a second image for the dark theme
+    (`presentation.engineImageDark`, sent as `engine_image_dark`), for a
+    mark whose colours suit only a light background. Strata now shows its
+    own mark (MIT, from the Strata project) in place of its monogram, with
+    one image per theme.
+
 - A client of the OpenAI-compatible gateway can tell what is behind Pumas.
   Every HTTP response carries `Server: Pumas/<version>`. Each `/v1/models`
   entry adds `engine` (the runtime's name, such as `llama.cpp` or `ONNX
@@ -338,6 +446,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Plugins come only from the manifests compiled into Pumas (ADR 0014). A
+  launcher root's `launcher-data/plugins/*.json` is no longer read, so editing
+  it changes nothing.
+  - `get_plugins` lists exactly the compiled-in plugins: builds without
+    Basalt no longer list it even if a `basalt.json` sits in the launcher
+    root, and `get_plugin("basalt")` reports it not found there. Plugins with
+    the same `sidebarPriority` are listed in registry order (trellis.cpp
+    before Basalt, Torch before Strata) instead of an arbitrary one.
+  - The `darwin-amd64` `platformAssets` entries of Ollama and llama.cpp are
+    gone: Pumas ships for Apple Silicon only.
+  - `check_plugin_health` and `call_plugin_endpoint` reach the runtime Pumas
+    runs for the plugin (the default profile's, else the most recently
+    started) or the saved local address of the plugin's default profile,
+    instead of `localhost:{defaultPort}`. With neither, health reports not
+    healthy and the call is refused, each with a `reason`.
+    `check_plugin_health` also returns the `profileId` it probed.
+  - A managed launch refused on Windows or macOS now lists the runtimes
+    "supported there", and Basalt's Windows reason reads as a plan.
+  - A runtime profile whose launch strategy is in-process is refused with
+    the reason: no runtime runs inside the Pumas process any more. The
+    in-process types stay, deprecated, for library consumers.
+  - When a compiled-in manifest is refused, `get_plugin`,
+    `check_plugin_health` and `call_plugin_endpoint` report the plugin as
+    unavailable with the manifest's reason, not just as not found.
+  - The desktop takes provider names, mode labels and engine images from the
+    backend (`get_runtime_providers`) instead of its own tables. The engine
+    images look as before, apart from Strata's new mark; a provider the
+    backend gives no image keeps its monogram. The library-only build has no provider registry, so its
+    inference-settings notes name runtimes by id (`llama_cpp`).
+- Torch qualification is now recorded as evidence, not shown as a status
+  label (ADR 0014, phase 1). The `qualification` field of
+  `preview_torch_runtime`'s preview and of each `installed` runtime in
+  `get_torch_runtime_options` changes meaning: it is now always `qualified`,
+  meaning supported (offered for install and launch), and no longer implies
+  that the version matches a verified record. `unverified` is deprecated and
+  never sent; it stays in the `TorchRuntimePreviewQualification` enum so typed
+  consumers still compile. Both `qualification` fields are deprecated: read
+  the new optional `evidence` field instead. On an installed runtime it names
+  the verified record (`tag`, `build`, `python`, `extras`, `verifiedOn`,
+  `scope`) its installed packages match; on a preview it is present only with
+  `verified_versions`, naming the record whose versions the install pins. It
+  is omitted when there is no record. The GUI no longer shows "Unverified
+  release" or a qualification in the installed summary; an installed version
+  whose packages match a record shows that record, and others show nothing.
+  New installs no longer write `"qualification": "not verified by Pumas"`
+  into `runtime.json`; nothing read it, and older installs load unchanged.
 - Gateway answers name the model the way the client did. A chat, completion
   or embedding answer from a proxied runtime (llama.cpp, Ollama, Basalt)
   carried the runtime's own name for the model, such as its library ID or file
@@ -551,6 +705,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   only to that drain (under 0.1 s even beside the full test suite), not to
   building the server's TLS clients, which took over 7 s on a busy host
   (#275).
+
+- Connector status (ADR 0017 section 5): a stop's result stays shown as
+  `stopped` with whether it was complete (an incomplete drain is never shown
+  as a clean stop) until the next start or policy change, instead of turning
+  into `off` at once. `in_flight` follows each shared call entering and
+  leaving the listener. An event type the manifest does not map (such as
+  ct-agent's `models_changed`) is counted in the new `unknown_events`, not
+  shown as the last error. `engine.engine` is the object the connector
+  reported, not that object as a JSON string. Each served model in the
+  policy gains `shared_as`, the name the network sees it by.
+
+- Ollama on Apple Silicon now selects upstream's macOS server archive
+  (`ollama-darwin.tgz`, or an arch-specific `ollama-darwin-arm64` archive
+  when published). Before, the rule spelled macOS `macos` and never matched.
+  A release with no matching archive is listed and refused with the reason,
+  naming what it looked for and what the release publishes.
+- **Set up** on a run panel engine that has no preset yet (for example a
+  newly installed Strata) now opens that engine's page with a new preset in
+  the editor, scrolled into view, using the defaults the engine declares.
+  Saving it returns to the run panel on that engine with the new preset
+  chosen; **Cancel** returns to the run panel unchanged. Before, the button
+  only closed the panel, and when the panel was opened from that engine's
+  page nothing else changed. **Install** on a missing engine opens its
+  version list.
 - Debug builds of the backend no longer run within about 50 KB of a stack
   overflow while serving a model. Unoptimized code reserves stack for every
   handler future that a request dispatcher could build, so the two RPC

@@ -2574,7 +2574,6 @@ impl VersionInstaller {
                 "recipe_id": format!("upstream-install-{}-{}-{}-{}", selection.tag, build, minor, extras_label),
                 "protocol": SUPPORTED_TORCH_PROTOCOL,
                 "capabilities": [],
-                "qualification": "not verified by Pumas",
                 "build": build,
                 "python": format!("python{minor}"),
                 "modalities": resolution.modalities,

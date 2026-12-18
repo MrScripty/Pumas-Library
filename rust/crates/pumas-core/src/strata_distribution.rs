@@ -630,7 +630,9 @@ pub struct InstallRecord {
     pub skipped: Vec<(String, Vec<String>)>,
 }
 
+mod prepared_files;
 mod serving;
+pub use prepared_files::*;
 pub use serving::*;
 
 #[cfg(test)]

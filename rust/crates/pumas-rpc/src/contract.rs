@@ -46,12 +46,21 @@ pub(crate) use model_import::*;
 mod desktop_runtime;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
 pub(crate) use desktop_runtime::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod connectors;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
 #[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
 pub(crate) mod generated_artifacts;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
 #[cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
 pub(crate) mod model_operations;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+pub(crate) use connectors::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod connector_status;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+#[allow(unused_imports)]
+pub(crate) use connector_status::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod runtime_installs;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
@@ -5553,7 +5562,14 @@ pub(crate) struct TorchRuntimePreview {
     /// Optional extras the install adds to the general modalities.
     extras: Vec<String>,
     artifacts: Vec<TorchRuntimePreviewArtifact>,
+    /// Deprecated: always `qualified`, meaning supported (offered for install
+    /// and launch); it does not imply a verified record. Use `evidence`.
     qualification: TorchRuntimePreviewQualification,
+    /// The verified record whose package versions this selection installs,
+    /// present only for a `verified_versions` preview. Otherwise packages are
+    /// resolved when installed and the field is omitted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    evidence: Option<Box<TorchRuntimeEvidence>>,
     expires_in_seconds: u64,
     /// For `build: "auto"`: the builds the install tries, and why only the
     /// CPU build when that is all it tries.
@@ -5585,21 +5601,17 @@ pub(crate) struct TorchRuntimeAutomaticBuilds {
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) enum TorchRuntimePreviewQualification {
+    /// Supported: offered for install and launch. Every offered or installed
+    /// version is sent as `qualified`; a verified record is `evidence`.
     Qualified,
+    /// Deprecated and never sent. Kept so typed consumers that compare
+    /// against it still compile; removed only with the `qualification`
+    /// fields, in an announced breaking release.
+    #[allow(
+        dead_code,
+        reason = "deprecated wire value kept in the exported enum, never sent"
+    )]
     Unverified,
-}
-
-#[cfg(feature = "inference-plugins")]
-impl TryFrom<&str> for TorchRuntimePreviewQualification {
-    type Error = PumasError;
-
-    fn try_from(value: &str) -> Result<Self, Self::Error> {
-        match value {
-            "qualified" => Ok(Self::Qualified),
-            "unverified" => Ok(Self::Unverified),
-            _ => Err(invalid_domain_outcome("Torch preview qualification")),
-        }
-    }
 }
 
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
@@ -5629,6 +5641,7 @@ fn torch_runtime_preview_fixture() -> TorchRuntimePreview {
             sha256: "a".repeat(64),
         }],
         qualification: TorchRuntimePreviewQualification::Qualified,
+        evidence: None,
         expires_in_seconds: 1800,
         automatic: None,
     }
@@ -5660,8 +5673,6 @@ impl TryFrom<pumas_app_manager::version_manager::TorchPreview> for TorchRuntimeP
     fn try_from(
         preview: pumas_app_manager::version_manager::TorchPreview,
     ) -> Result<Self, Self::Error> {
-        let qualification =
-            TorchRuntimePreviewQualification::try_from(preview.qualification.as_str())?;
         Ok(Self {
             preview_id: preview.preview_id,
             tag: preview.tag,
@@ -5679,7 +5690,12 @@ impl TryFrom<pumas_app_manager::version_manager::TorchPreview> for TorchRuntimeP
                     sha256: artifact.sha256,
                 })
                 .collect(),
-            qualification,
+            // Every offered version is supported; whether the selection
+            // installs a verified record's versions is `evidence`.
+            qualification: TorchRuntimePreviewQualification::Qualified,
+            evidence: preview
+                .evidence
+                .map(|record| Box::new(TorchRuntimeEvidence::from(*record))),
             expires_in_seconds: preview.expires_in_seconds,
             automatic: preview
                 .automatic
@@ -5809,14 +5825,14 @@ mod torch_preview_contract_tests {
         quick_selection.python = "auto".into();
         quick_selection.adapter = "none".into();
         quick_selection.artifacts.clear();
-        quick_selection.qualification = TorchRuntimePreviewQualification::Unverified;
         let ready = serde_json::to_value(TorchRuntimePreviewOutcome::Ready {
             preview: quick_selection,
         })
         .unwrap();
         assert_eq!(ready["status"], "ready");
         assert_eq!(ready["preview"]["artifacts"], serde_json::json!([]));
-        assert_eq!(ready["preview"]["qualification"], "unverified");
+        assert_eq!(ready["preview"]["qualification"], "qualified");
+        assert!(ready["preview"].get("evidence").is_none());
         assert_eq!(ready["preview"]["build"], "auto");
         assert_eq!(ready.as_object().unwrap().len(), 2);
 
@@ -5925,7 +5941,7 @@ mod torch_preview_contract_tests {
             adapter: "none".into(),
             extras: Vec::new(),
             artifacts: Vec::new(),
-            qualification: "unverified".into(),
+            evidence: None,
             expires_in_seconds: 1800,
             automatic: Some(TorchAutomaticBuilds {
                 candidates: vec!["cpu".into()],
@@ -5954,7 +5970,7 @@ mod torch_preview_contract_tests {
 
     #[cfg(feature = "inference-plugins")]
     #[test]
-    fn manager_ready_selection_keeps_empty_artifacts_and_unverified_qualification() {
+    fn manager_ready_selection_keeps_empty_artifacts_and_is_qualified_without_evidence() {
         use pumas_app_manager::version_manager::{TorchPreview, TorchPreviewOutcome};
 
         let preview = TorchPreview {
@@ -5965,7 +5981,7 @@ mod torch_preview_contract_tests {
             adapter: "none".into(),
             extras: Vec::new(),
             artifacts: Vec::new(),
-            qualification: "unverified".into(),
+            evidence: None,
             expires_in_seconds: 1800,
             automatic: None,
         };
@@ -5975,7 +5991,11 @@ mod torch_preview_contract_tests {
         assert_eq!(value["status"], "ready");
         assert_eq!(value["preview"]["previewId"], "retained-selection");
         assert_eq!(value["preview"]["artifacts"], serde_json::json!([]));
-        assert_eq!(value["preview"]["qualification"], "unverified");
+        // Formerly `unverified`: packages resolved at install may match no
+        // record, which is the absence of `evidence`, not a status label.
+        assert_eq!(value["preview"]["qualification"], "qualified");
+        assert!(value["preview"].get("evidence").is_none());
+        assert!(!value.to_string().contains("unverified"));
     }
 
     #[cfg(feature = "inference-plugins")]
@@ -6076,43 +6096,52 @@ mod torch_preview_contract_tests {
 
     #[cfg(feature = "inference-plugins")]
     #[test]
-    fn manager_preview_qualification_must_be_known() {
-        use pumas_app_manager::version_manager::{TorchPreview, TorchPreviewOutcome};
-        for (source, wire) in [("qualified", "qualified"), ("unverified", "unverified")] {
-            let preview = TorchPreview {
-                preview_id: "retained".into(),
-                tag: "v2.9.1".into(),
-                build: "cpu".into(),
-                python: "python3.12".into(),
-                adapter: "none".into(),
-                extras: Vec::new(),
-                artifacts: Vec::new(),
-                qualification: source.into(),
-                expires_in_seconds: 1800,
-                automatic: None,
-            };
-            let projected =
-                TorchRuntimePreviewOutcome::try_from(TorchPreviewOutcome::Ready { preview })
-                    .unwrap();
-            assert_eq!(
-                serde_json::to_value(projected).unwrap()["preview"]["qualification"],
-                wire
-            );
-        }
+    fn a_verified_versions_preview_projects_its_record_as_evidence() {
+        use pumas_app_manager::version_manager::{
+            TorchPreview, TorchPreviewOutcome, TorchVerifiedPackage, TorchVerifiedRuntime,
+        };
         let preview = TorchPreview {
             preview_id: "retained".into(),
             tag: "v2.9.1".into(),
-            build: "cpu".into(),
+            build: "cu130".into(),
             python: "python3.12".into(),
-            adapter: "none".into(),
-            extras: Vec::new(),
+            adapter: "nunchaku".into(),
+            extras: vec!["nunchaku".into()],
             artifacts: Vec::new(),
-            qualification: "unexpected qualification".into(),
+            evidence: Some(Box::new(TorchVerifiedRuntime {
+                tag: "v2.9.1".into(),
+                build: "cu130".into(),
+                python: "python3.12".into(),
+                adapters: vec!["nunchaku".into()],
+                extras: vec!["nunchaku".into()],
+                verified_on: "2026-09-23".into(),
+                scope: "adapter imports".into(),
+                source_commit: "5d373bf8".into(),
+                packages: vec![TorchVerifiedPackage {
+                    name: "nunchaku".into(),
+                    version: "1.2.0+torch2.9".into(),
+                }],
+            })),
             expires_in_seconds: 1800,
             automatic: None,
         };
-        assert!(
-            TorchRuntimePreviewOutcome::try_from(TorchPreviewOutcome::Ready { preview }).is_err()
+        let value = serde_json::to_value(
+            TorchRuntimePreviewOutcome::try_from(TorchPreviewOutcome::Ready { preview }).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(value["preview"]["qualification"], "qualified");
+        // The record's identity and what it verified; its package pins stay
+        // with the install selection and the options' `verified` list.
+        assert_eq!(
+            value["preview"]["evidence"],
+            serde_json::json!({
+                "tag": "v2.9.1",
+                "build": "cu130",
+                "python": "python3.12",
+                "extras": ["nunchaku"],
+                "verifiedOn": "2026-09-23",
+                "scope": "adapter imports",
+            })
         );
     }
 
@@ -6127,6 +6156,7 @@ mod torch_preview_contract_tests {
         assert!(schema["schemas"]["TorchRuntimePreview"].is_object());
         assert!(schema["schemas"]["TorchRuntimePreviewArtifact"].is_object());
         assert!(schema["schemas"]["TorchRuntimePreviewQualification"].is_object());
+        assert!(schema["schemas"]["TorchRuntimeEvidence"].is_object());
         assert!(schema["schemas"]["TorchRuntimePreviewRejectionReason"].is_object());
         let fixtures = desktop_contract_fixtures().unwrap();
         assert_eq!(fixtures["torch_runtime_preview_ready"]["status"], "ready");

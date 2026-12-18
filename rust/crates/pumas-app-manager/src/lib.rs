@@ -12,6 +12,7 @@
 pub mod api_proxy;
 pub mod ollama_client;
 mod provider_http;
+pub mod source_build;
 pub mod torch_client;
 pub mod version_manager;
 
@@ -26,7 +27,9 @@ pub use torch_client::{
     TorchServerConfig, TorchServerStatus, GENERATION_CONNECT_TIMEOUT, SUPPORTED_TORCH_PROTOCOL,
     TORCH_IMAGE_GENERATION_CAPABILITY, TORCH_IMAGE_SAMPLING_CAPABILITY,
 };
-pub use version_manager::{ReleaseSize, SizeBreakdown, SizeCalculator, VersionManager};
+pub use version_manager::{
+    ProgressUpdate, ReleaseSize, SizeBreakdown, SizeCalculator, VersionManager,
+};
 
 // Re-export pumas-core types that are commonly needed with app manager
 pub use pumas_library::config::AppId;

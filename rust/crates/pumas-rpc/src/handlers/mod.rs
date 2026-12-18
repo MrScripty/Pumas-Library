@@ -1,5 +1,7 @@
 //! JSON-RPC request handlers, split by domain.
 
+#[cfg(feature = "inference-plugins")]
+pub(crate) mod connectors;
 mod conversion;
 #[cfg(feature = "inference-plugins")]
 mod gateway_stream;
@@ -21,6 +23,8 @@ mod openai_gateway_model_echo;
 mod openai_gateway_onnx;
 #[cfg(feature = "inference-plugins")]
 mod openai_gateway_torch_text;
+#[cfg(feature = "inference-plugins")]
+mod plugin_target;
 #[cfg(feature = "inference-plugins")]
 mod plugins;
 mod process;
@@ -58,6 +62,8 @@ pub(crate) mod test_support;
 mod torch;
 #[cfg(feature = "inference-plugins")]
 mod versions;
+#[cfg(feature = "inference-plugins")]
+pub(crate) use versions::seed_default_runtime_profiles;
 
 use crate::contract::{
     AdmittedRpcRequest, GitHubTokenOutcome, HealthOutcome, HfAuthOutcome, PublicError, RpcCommand,
@@ -103,9 +109,13 @@ pub(crate) use gateway_stream::ACTIVE_GENERATIONS;
 #[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
+pub(crate) use openai_gateway::openai_gateway_generates;
+#[cfg(feature = "inference-plugins")]
 pub use openai_gateway::{handle_openai_models, handle_openai_proxy};
 #[cfg(feature = "inference-plugins")]
 pub use openai_gateway_audio::{handle_audio_speech, handle_audio_transcriptions};
+#[cfg(feature = "inference-plugins")]
+pub(crate) use openai_gateway_model_echo::{echo_in_json, SseModelEcho};
 
 /// Request declarations the desktop contract export projects.
 #[cfg(feature = "export-contract")]
@@ -2142,6 +2152,12 @@ async fn dispatch_method(
             boxed(|| models::refetch_model_metadata_from_hf(state, params)).await
         }
         "get_model_documents" => boxed(|| models::get_model_documents(state, params)).await,
+        "get_model_prepared_files" => {
+            boxed(|| models::get_model_prepared_files(state, params)).await
+        }
+        "remove_model_prepared_files" => {
+            boxed(|| models::remove_model_prepared_files(state, params)).await
+        }
         "backfill_model_companion_files" => {
             boxed(|| models::backfill_model_companion_files(state, params)).await
         }
@@ -2235,6 +2251,32 @@ async fn dispatch_method(
         "get_plugins" => boxed(|| plugins::get_plugins(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "get_plugin" => boxed(|| plugins::get_plugin(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "get_connectors" => boxed(|| plugins::get_connectors(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "get_connector_status" => boxed(|| connectors::get_connector_status(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "install_connector" => boxed(|| connectors::install_connector(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "start_connector_enrollment" => {
+            boxed(|| connectors::start_connector_enrollment(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "cancel_connector_enrollment" => {
+            boxed(|| connectors::cancel_connector_enrollment(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "accept_connector_notice" => {
+            boxed(|| connectors::accept_connector_notice(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "set_connector_sharing" => boxed(|| connectors::set_connector_sharing(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_connector_policy" => boxed(|| connectors::set_connector_policy(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "remove_connector_enrollment" => {
+            boxed(|| connectors::remove_connector_enrollment(state, params)).await
+        }
         #[cfg(feature = "inference-plugins")]
         "call_plugin_endpoint" => boxed(|| plugins::call_plugin_endpoint(state, params)).await,
         #[cfg(feature = "inference-plugins")]

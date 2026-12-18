@@ -110,10 +110,6 @@ async fn exercise_shutdown(include_native: bool) {
                 managers,
                 #[cfg(feature = "inference-plugins")]
                 SizeCalculator::new_with_cache(temp.path().join("launcher-data/cache")).await,
-                #[cfg(feature = "inference-plugins")]
-                PluginLoader::new_async(temp.path().join("launcher-data/plugins"))
-                    .await
-                    .unwrap(),
                 LoopbackHost::parse("127.0.0.1").unwrap(),
                 0,
                 crate::http_transport::HttpShutdownPolicy::default(),

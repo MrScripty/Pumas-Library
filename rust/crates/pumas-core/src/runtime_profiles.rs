@@ -1,5 +1,7 @@
 //! Provider-neutral runtime profile service contracts.
 
+#[path = "runtime_profiles/default_seed.rs"]
+mod default_seed;
 #[path = "runtime_profiles/launch_specs.rs"]
 mod launch_specs;
 #[path = "runtime_profiles/launch_strategy.rs"]
@@ -114,7 +116,65 @@ pub struct RuntimeProviderAdapters {
     adapters: Arc<HashMap<RuntimeProviderId, Arc<dyn RuntimeProviderAdapter>>>,
 }
 
+/// One provider's adapter as ADR 0014 phase 1 derives it: capabilities from
+/// the provider's projected behavior (its manifest), and the profile refusals
+/// it keeps as code, keyed by the plugin id, with unchanged messages, until a
+/// generic access rule covers them.
+struct DerivedRuntimeProviderAdapter {
+    capabilities: RuntimeProviderCapabilities,
+    provider: RuntimeProviderId,
+    refusals: Arc<dyn RuntimeProviderAdapter>,
+}
+
+#[async_trait]
+impl RuntimeProviderAdapter for DerivedRuntimeProviderAdapter {
+    fn provider(&self) -> RuntimeProviderId {
+        self.provider
+    }
+
+    fn capabilities(&self) -> RuntimeProviderCapabilities {
+        self.capabilities.clone()
+    }
+
+    async fn validate_profile(&self, profile: &RuntimeProfileConfig) -> Result<()> {
+        self.refusals.validate_profile(profile).await
+    }
+}
+
+/// The `validate_profile` refusals each plugin keeps as code, keyed by its
+/// plugin id.
+fn profile_refusals(plugin: &crate::plugins::PluginId) -> Option<Arc<dyn RuntimeProviderAdapter>> {
+    Some(match plugin.as_str() {
+        "ollama" => Arc::new(OllamaRuntimeProviderAdapter),
+        "llama_cpp" => Arc::new(LlamaCppRuntimeProviderAdapter),
+        "onnx_runtime" => Arc::new(OnnxRuntimeProviderAdapter),
+        "torch" => Arc::new(TorchRuntimeProviderAdapter),
+        "trellis_cpp" => Arc::new(TrellisCppRuntimeProviderAdapter),
+        "strata" => Arc::new(StrataRuntimeProviderAdapter),
+        "basalt" => Arc::new(BasaltRuntimeProviderAdapter),
+        _ => return None,
+    })
+}
+
 impl RuntimeProviderAdapters {
+    /// The adapter of each provider in `providers` (the projection of the
+    /// plugin registry): its capabilities from its behavior, its profile
+    /// refusals from code keyed by plugin id. A provider without such code is
+    /// left out and its profiles are refused as unsupported.
+    pub fn for_providers(providers: &crate::providers::ProviderRegistry) -> Self {
+        Self::from_adapters(providers.providers().into_iter().filter_map(|behavior| {
+            let plugin = crate::plugins::PluginId::from(behavior.provider);
+            let refusals = profile_refusals(&plugin)?;
+            Some(Arc::new(DerivedRuntimeProviderAdapter {
+                capabilities: RuntimeProviderCapabilities::from_behavior(behavior),
+                provider: behavior.provider,
+                refusals,
+            }) as Arc<dyn RuntimeProviderAdapter>)
+        }))
+    }
+
+    /// Deprecated (ADR 0014): use [`Self::for_providers`] with the projected
+    /// plugin registry. Kept for library consumers until phase 5.
     pub fn builtin() -> Self {
         let mut adapters: Vec<Arc<dyn RuntimeProviderAdapter>> = vec![
             Arc::new(OllamaRuntimeProviderAdapter),
@@ -1822,6 +1882,34 @@ mod tests {
             .validate_profile(&managed_onnx_runtime_profile("onnx-managed"))
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn derived_adapters_keep_each_plugins_capabilities_and_refusals() {
+        let providers = crate::providers::ProviderRegistry::builtin();
+        let derived = RuntimeProviderAdapters::for_providers(&providers);
+        let builtin = RuntimeProviderAdapters::builtin();
+        let ids = |adapters: &RuntimeProviderAdapters| {
+            let mut ids: Vec<_> = adapters.adapters.keys().copied().collect();
+            ids.sort_by_key(|id| format!("{id:?}"));
+            ids
+        };
+        assert_eq!(ids(&derived), ids(&builtin));
+        for (provider, adapter) in builtin.adapters.iter() {
+            assert_eq!(
+                derived.adapters[provider].capabilities(),
+                adapter.capabilities(),
+                "{provider:?}"
+            );
+        }
+        // Refusals stay the plugin's own code, with unchanged messages.
+        let mut profile = managed_onnx_runtime_profile("onnx-invalid");
+        profile.management_mode = RuntimeManagementMode::External;
+        let refusal = derived.validate_profile(&profile).await.unwrap_err();
+        assert!(
+            refusal.to_string().contains("managed in-process"),
+            "{refusal}"
+        );
     }
 
     #[tokio::test]

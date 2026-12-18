@@ -239,20 +239,20 @@ fn each_platform_names_the_managed_runtimes_it_qualifies() {
     assert_eq!(
         refusal(Provider::Ollama, "windows"),
         "Ollama profiles cannot be launched as managed processes on Windows; the managed \
-         runtimes qualified there are: Torch, ONNX Runtime, trellis.cpp, llama.cpp. A managed \
+         runtimes supported there are: Torch, ONNX Runtime, trellis.cpp, llama.cpp. A managed \
          Ollama is not planned there: run Ollama yourself and add it as an external profile"
     );
     assert_eq!(
         refusal(Provider::Basalt, "windows"),
         "Basalt profiles cannot be launched as managed processes on Windows; the managed \
-         runtimes qualified there are: Torch, ONNX Runtime, trellis.cpp, llama.cpp. Basalt is \
-         not yet qualified on Windows: Basalt publishes Windows x64 builds, but Pumas has not \
-         qualified them"
+         runtimes supported there are: Torch, ONNX Runtime, trellis.cpp, llama.cpp. Basalt \
+         support on Windows is planned: Basalt publishes Windows x64 builds, which Pumas does \
+         not offer yet"
     );
     assert_eq!(
         refusal(Provider::Ollama, "macos"),
         "Ollama profiles cannot be launched as managed processes on macOS; the managed \
-         runtimes qualified there are: Torch, ONNX Runtime, llama.cpp. A managed Ollama is not \
+         runtimes supported there are: Torch, ONNX Runtime, llama.cpp. A managed Ollama is not \
          planned there: run Ollama yourself and add it as an external profile"
     );
     assert!(refusal(Provider::Basalt, "macos")
@@ -500,4 +500,55 @@ fn kill_leader(pid: u32) {
         .args(["/F", "/PID", &pid.to_string()])
         .status();
     assert!(status.unwrap().success());
+}
+
+#[test]
+fn platform_table_matches_the_plugin_manifests() {
+    // ADR 0014 phase 1: a plugin is launched on Windows or macOS exactly
+    // where its manifest has a `qualified` variant, and a refusal ends with
+    // the reason its `planned` or `out_of_scope` variant gives.
+    use crate::models::RuntimeProviderId as Provider;
+    use crate::plugins::manifest::{Qualification, VariantArch};
+    for provider in [
+        Provider::Ollama,
+        Provider::LlamaCpp,
+        Provider::OnnxRuntime,
+        Provider::Torch,
+        Provider::TrellisCpp,
+        Provider::Strata,
+        Provider::Basalt,
+    ] {
+        let app = crate::plugins::PluginId::from(provider)
+            .as_str()
+            .replace('_', "-");
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../launcher-data/plugins")
+            .join(format!("{app}.json"));
+        let json = std::fs::read_to_string(&path).unwrap();
+        let manifest = crate::plugins::PluginManifest::decode(&app, &json).unwrap();
+        let backend = manifest.as_inference_backend().unwrap();
+        for (os, name) in [("windows", "windows"), ("macos", "macos")] {
+            // Pumas ships Windows on x86_64 and macOS on Apple Silicon only.
+            let shipped_arch = if os == "macos" {
+                VariantArch::Aarch64
+            } else {
+                VariantArch::X86_64
+            };
+            let variant = backend.variants.iter().find(|variant| {
+                variant.os.as_str() == name && variant.arch.is_none_or(|arch| arch == shipped_arch)
+            });
+            let refusal = platform_launch_refusal(provider, os);
+            match variant.map(|variant| variant.qualification) {
+                Some(Qualification::Qualified) => {
+                    assert_eq!(refusal, None, "{app} on {os}")
+                }
+                _ => {
+                    let refusal = refusal.unwrap_or_else(|| panic!("{app} on {os}"));
+                    if let Some(reason) = variant.and_then(|variant| variant.reason.as_deref()) {
+                        assert!(refusal.ends_with(reason), "{app} on {os}: {refusal}");
+                    }
+                }
+            }
+        }
+    }
 }

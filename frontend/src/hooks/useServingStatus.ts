@@ -3,7 +3,6 @@ import { getElectronAPI } from '../api/adapter';
 import type { ServingStatusSnapshot } from '../types/api-serving';
 import type { ModelServeErrorCode } from '../types/api-serving';
 import type { RouterProfileSyncStatus } from '../types/api-serving';
-import type { RuntimeProviderId } from '../types/api-runtime-profiles';
 import { decodeRouterProfileSyncStatus } from '@pumas/desktop-contract';
 import { getLogger } from '../utils/logger';
 
@@ -24,18 +23,6 @@ export type ServingControlObservation =
   | { kind: 'known'; rows: ServingControlStatus[] }
   | { kind: 'unavailable'; message: string };
 
-// Keyed by the generated provider union, so a provider the backend adds fails
-// type checking here instead of making every snapshot that serves it unreadable.
-const PROVIDER_IDS: Record<RuntimeProviderId, true> = {
-  ollama: true,
-  llama_cpp: true,
-  onnx_runtime: true,
-  torch: true,
-  trellis_cpp: true,
-  strata: true,
-  basalt: true,
-};
-const PROVIDERS = new Set<string>(Object.keys(PROVIDER_IDS));
 const LOAD_STATES = new Set(['requested', 'loading', 'loaded', 'unloading', 'unloaded', 'failed']);
 const ERROR_CODES = new Set<ModelServeErrorCode>([
   'invalid_request',
@@ -73,7 +60,10 @@ function readControlObservation(value: unknown): ServingControlStatus[] | null {
     if (
       typeof row['model_id'] !== 'string' || !row['model_id'] ||
       typeof row['profile_id'] !== 'string' || !row['profile_id'] ||
-      typeof row['provider'] !== 'string' || !PROVIDERS.has(row['provider']) ||
+      // Which providers exist is the backend's to say: the desktop contract
+      // decoder has already checked this id against the backend's own
+      // declaration, so the renderer keeps no list of its own.
+      typeof row['provider'] !== 'string' || !row['provider'] ||
       typeof row['load_state'] !== 'string' || !LOAD_STATES.has(row['load_state']) ||
       !(
         row['model_alias'] === undefined ||

@@ -1,0 +1,445 @@
+[
+  {
+    "id": "basalt",
+    "displayName": "Basalt",
+    "description": "Local text and vision inference on NVIDIA Blackwell GPUs",
+    "icon": "circuit-board",
+    "githubRepo": "jesdga95/basalt",
+    "installationType": "binary",
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": false,
+      "hasConnectionUrl": false,
+      "hasModelLibrary": true,
+      "hasStats": false
+    },
+    "connection": null,
+    "versionFilter": null,
+    "modelCompatibility": {
+      "supportedFormats": [
+        "basalt"
+      ],
+      "importCommand": null
+    },
+    "pythonConfig": null,
+    "api": {},
+    "panelLayout": [
+      {
+        "type": "version_manager",
+        "config": null
+      },
+      {
+        "type": "runtime_profiles",
+        "config": {
+          "provider": "basalt"
+        }
+      },
+      {
+        "type": "model_library",
+        "config": {
+          "filter": "basalt"
+        }
+      }
+    ],
+    "sidebarPriority": 23,
+    "enabledByDefault": true
+  },
+  {
+    "id": "llama-cpp",
+    "displayName": "llama.cpp",
+    "description": "Native GGUF runtime and OpenAI-compatible model server",
+    "icon": "circuit-board",
+    "githubRepo": "ggml-org/llama.cpp",
+    "installationType": "binary",
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": false,
+      "hasConnectionUrl": true,
+      "hasModelLibrary": true,
+      "hasStats": true
+    },
+    "connection": {
+      "defaultPort": 18080,
+      "protocol": "http",
+      "healthEndpoint": "/health"
+    },
+    "versionFilter": {
+      "includePrereleases": false,
+      "excludePatterns": [
+        "source",
+        "cudart",
+        "cuda",
+        "vulkan",
+        "rocm",
+        "hip",
+        "sycl",
+        "openvino"
+      ],
+      "platformAssets": {
+        "linux-amd64": "llama-*-bin-ubuntu-x64",
+        "windows-amd64": "llama-*-bin-win-x64",
+        "darwin-arm64": "llama-*-bin-macos-arm64",
+        "linux-arm64": "llama-*-bin-ubuntu-arm64"
+      }
+    },
+    "modelCompatibility": {
+      "supportedFormats": [
+        "gguf"
+      ],
+      "importCommand": null
+    },
+    "pythonConfig": null,
+    "api": {
+      "stats": {
+        "method": "GET",
+        "endpoint": "/props",
+        "bodyTemplate": null,
+        "responseMapping": {},
+        "pollingIntervalMs": 2000
+      },
+      "listModels": {
+        "method": "GET",
+        "endpoint": "/v1/models",
+        "bodyTemplate": null,
+        "responseMapping": {},
+        "pollingIntervalMs": null
+      }
+    },
+    "panelLayout": [
+      {
+        "type": "version_manager",
+        "config": null
+      },
+      {
+        "type": "connection_info",
+        "config": null
+      },
+      {
+        "type": "runtime_profiles",
+        "config": {
+          "provider": "llama_cpp"
+        }
+      },
+      {
+        "type": "model_library",
+        "config": null
+      }
+    ],
+    "sidebarPriority": 21,
+    "enabledByDefault": true
+  },
+  {
+    "id": "ollama",
+    "displayName": "Ollama",
+    "description": "Local LLM runtime and model server",
+    "icon": "cpu",
+    "githubRepo": "ollama/ollama",
+    "installationType": "binary",
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": false,
+      "hasConnectionUrl": true,
+      "hasModelLibrary": true,
+      "hasStats": true
+    },
+    "connection": {
+      "defaultPort": 11434,
+      "protocol": "http",
+      "healthEndpoint": "/api/version"
+    },
+    "versionFilter": {
+      "includePrereleases": false,
+      "excludePatterns": [
+        "source",
+        "debug",
+        "rocm"
+      ],
+      "platformAssets": {
+        "linux-arm64": "ollama-linux-arm64",
+        "darwin-arm64": "ollama-darwin",
+        "linux-amd64": "ollama-linux-amd64",
+        "windows-amd64": "ollama-windows-amd64.exe"
+      }
+    },
+    "modelCompatibility": {
+      "supportedFormats": [
+        "gguf"
+      ],
+      "importCommand": "ollama create {{model_name}} -f {{modelfile_path}}"
+    },
+    "pythonConfig": null,
+    "api": {
+      "loadModel": {
+        "method": "POST",
+        "endpoint": "/api/generate",
+        "bodyTemplate": {
+          "keep_alive": "5m",
+          "model": "{{model_name}}",
+          "prompt": ""
+        },
+        "responseMapping": {},
+        "pollingIntervalMs": null
+      },
+      "unloadModel": {
+        "method": "POST",
+        "endpoint": "/api/generate",
+        "bodyTemplate": {
+          "keep_alive": "0",
+          "model": "{{model_name}}"
+        },
+        "responseMapping": {},
+        "pollingIntervalMs": null
+      },
+      "listModels": {
+        "method": "GET",
+        "endpoint": "/api/tags",
+        "bodyTemplate": null,
+        "responseMapping": {
+          "models": "$.models[*]"
+        },
+        "pollingIntervalMs": null
+      },
+      "stats": {
+        "method": "GET",
+        "endpoint": "/api/ps",
+        "bodyTemplate": null,
+        "responseMapping": {
+          "loadedModels": "$.models[*]",
+          "memoryUsed": "$.models[*].size_vram"
+        },
+        "pollingIntervalMs": 2000
+      }
+    },
+    "panelLayout": [
+      {
+        "type": "version_manager",
+        "config": null
+      },
+      {
+        "type": "connection_info",
+        "config": null
+      },
+      {
+        "type": "stats",
+        "config": {
+          "showMemory": true
+        }
+      },
+      {
+        "type": "model_selector",
+        "config": {
+          "filter": "gguf"
+        }
+      },
+      {
+        "type": "model_library",
+        "config": null
+      }
+    ],
+    "sidebarPriority": 20,
+    "enabledByDefault": true
+  },
+  {
+    "id": "onnx-runtime",
+    "displayName": "ONNX Runtime",
+    "description": "Downloaded ONNX Runtime, hosted per profile, for ONNX embeddings",
+    "icon": "cpu",
+    "githubRepo": "microsoft/onnxruntime",
+    "installationType": "binary",
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": false,
+      "hasConnectionUrl": false,
+      "hasModelLibrary": true,
+      "hasStats": false
+    },
+    "connection": null,
+    "versionFilter": null,
+    "modelCompatibility": {
+      "supportedFormats": [
+        "onnx"
+      ],
+      "importCommand": null
+    },
+    "pythonConfig": null,
+    "api": {},
+    "panelLayout": [
+      {
+        "type": "version_manager",
+        "config": null
+      },
+      {
+        "type": "runtime_profiles",
+        "config": {
+          "provider": "onnx_runtime"
+        }
+      },
+      {
+        "type": "model_library",
+        "config": {
+          "filter": "onnx"
+        }
+      }
+    ],
+    "sidebarPriority": 22,
+    "enabledByDefault": true
+  },
+  {
+    "id": "strata",
+    "displayName": "Strata",
+    "description": "Strata from its official releases: one server per GGUF chat model, streaming the experts that do not fit in VRAM or RAM from disk",
+    "icon": "layers",
+    "githubRepo": "Niko1221/Strata",
+    "installationType": "binary",
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": false,
+      "hasConnectionUrl": false,
+      "hasModelLibrary": true,
+      "hasStats": false
+    },
+    "connection": null,
+    "versionFilter": null,
+    "modelCompatibility": {
+      "supportedFormats": [
+        "gguf"
+      ],
+      "importCommand": null
+    },
+    "pythonConfig": null,
+    "api": {},
+    "panelLayout": [
+      {
+        "type": "version_manager",
+        "config": null
+      },
+      {
+        "type": "runtime_profiles",
+        "config": {
+          "provider": "strata"
+        }
+      },
+      {
+        "type": "model_library",
+        "config": {
+          "filter": "gguf"
+        }
+      }
+    ],
+    "sidebarPriority": 25,
+    "enabledByDefault": true
+  },
+  {
+    "id": "torch",
+    "displayName": "Torch",
+    "description": "PyTorch runtime for Transformers and Diffusers models, served through the Pumas gateway",
+    "icon": "flame",
+    "githubRepo": "MrScripty/Pumas-Library",
+    "installationType": "python-venv",
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": true,
+      "hasConnectionUrl": true,
+      "hasModelLibrary": true,
+      "hasStats": true
+    },
+    "connection": {
+      "defaultPort": 8400,
+      "protocol": "http",
+      "healthEndpoint": "/health"
+    },
+    "versionFilter": {
+      "includePrereleases": false,
+      "excludePatterns": [],
+      "platformAssets": {}
+    },
+    "modelCompatibility": {
+      "supportedFormats": [
+        "safetensors"
+      ],
+      "importCommand": null
+    },
+    "pythonConfig": {
+      "requirementsFile": "requirements.txt",
+      "entryPoint": "serve.py",
+      "pythonVersion": "3.12"
+    },
+    "api": {},
+    "panelLayout": [
+      {
+        "type": "version_manager",
+        "config": null
+      },
+      {
+        "type": "connection_info",
+        "config": null
+      },
+      {
+        "type": "torch_model_slots",
+        "config": null
+      },
+      {
+        "type": "torch_server_config",
+        "config": null
+      },
+      {
+        "type": "model_library",
+        "config": null
+      }
+    ],
+    "sidebarPriority": 25,
+    "enabledByDefault": true
+  },
+  {
+    "id": "trellis-cpp",
+    "displayName": "trellis.cpp",
+    "description": "Downloaded trellis.cpp server, one process per image-to-3D model, for textured GLB meshes",
+    "icon": "box",
+    "githubRepo": "pwilkin/trellis.cpp",
+    "installationType": "binary",
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": false,
+      "hasConnectionUrl": false,
+      "hasModelLibrary": true,
+      "hasStats": false
+    },
+    "connection": null,
+    "versionFilter": null,
+    "modelCompatibility": {
+      "supportedFormats": [
+        "gguf"
+      ],
+      "importCommand": null
+    },
+    "pythonConfig": null,
+    "api": {},
+    "panelLayout": [
+      {
+        "type": "version_manager",
+        "config": null
+      },
+      {
+        "type": "runtime_profiles",
+        "config": {
+          "provider": "trellis_cpp"
+        }
+      },
+      {
+        "type": "model_library",
+        "config": {
+          "filter": "gguf"
+        }
+      }
+    ],
+    "sidebarPriority": 23,
+    "enabledByDefault": true
+  }
+]

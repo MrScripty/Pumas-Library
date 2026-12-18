@@ -1,0 +1,346 @@
+//! The sharing policy (ADR 0017 section 3): what is shared now, which
+//! endpoints may be allowed, and the argument vectors that mirror it.
+
+use super::host::ServedModelFact;
+use crate::connector_listener::{ConnectorEndpoint, SharedModel};
+use pumas_library::connectors::process::{secret_fds, SecretPipe};
+use pumas_library::connectors::settings::{ConnectorSettings, PickedModel};
+use pumas_library::connectors::template::{render, TemplateValues};
+use pumas_library::plugins::connector::{CommandTemplate, ConnectorManifest};
+use pumas_library::secret_store::Secret;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// The manifest's endpoints that have a gateway route (never `videos`).
+pub(super) fn routable_endpoints(manifest: &ConnectorManifest) -> BTreeSet<ConnectorEndpoint> {
+    manifest
+        .connector
+        .endpoints
+        .iter()
+        .filter_map(|endpoint| ConnectorEndpoint::parse(endpoint.as_str()).ok())
+        .collect()
+}
+
+/// What sharing would serve now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Effective {
+    /// Picked models a profile serves now.
+    pub(super) shared: Vec<SharedModel>,
+    /// Allowed endpoints that a shared model's capabilities give.
+    pub(super) endpoints: BTreeSet<ConnectorEndpoint>,
+    /// `--slots`: the largest capacity among shared models (1 when unknown),
+    /// bounded by the connector's maximum.
+    pub(super) slots: Option<u32>,
+    pub(super) allow_tools: bool,
+    pub(super) vouched_only: bool,
+}
+
+impl Effective {
+    /// The owner's choices in the connector's argv; a change needs a new
+    /// launch. `--slots` is fixed at launch: model loads and unloads only
+    /// update the listener and send SIGHUP, and the listener enforces each
+    /// model's free slots live.
+    pub(super) fn launch_key(&self) -> (Vec<&'static str>, bool, bool) {
+        (
+            self.endpoints
+                .iter()
+                .map(|endpoint| endpoint.name())
+                .collect(),
+            self.allow_tools,
+            self.vouched_only,
+        )
+    }
+}
+
+pub(super) fn allow_tools(manifest: &ConnectorManifest, settings: &ConnectorSettings) -> bool {
+    manifest
+        .connector
+        .controls
+        .allow_tools
+        .as_ref()
+        .is_some_and(|control| settings.controls.allow_tools.unwrap_or(control.default))
+}
+
+pub(super) fn vouched_only(manifest: &ConnectorManifest, settings: &ConnectorSettings) -> bool {
+    manifest
+        .connector
+        .controls
+        .vouched_only
+        .as_ref()
+        .is_some_and(|control| settings.controls.vouched_only.unwrap_or(control.default))
+}
+
+pub(super) fn effective(
+    manifest: &ConnectorManifest,
+    settings: &ConnectorSettings,
+    served: &[ServedModelFact],
+) -> Effective {
+    let mut shared = Vec::new();
+    let mut slots: Option<u32> = None;
+    for pick in &settings.picked_models {
+        if let Some(fact) = served.iter().find(|fact| fact.model_id == pick.model_id) {
+            shared.push(SharedModel {
+                alias: pick.alias.clone(),
+                served_id: fact.served_id.clone(),
+            });
+            let capacity = fact.slots.unwrap_or(1).max(1);
+            slots = Some(slots.map_or(capacity, |slots| slots.max(capacity)));
+        }
+    }
+    // Sharing starts with zero served models (owner decision 2026-12-17):
+    // the allowed endpoints do not depend on what is loaded now, and the
+    // listener narrows each model's capabilities itself.
+    let routable = routable_endpoints(manifest);
+    let endpoints = settings
+        .allowed_endpoints
+        .iter()
+        .filter_map(|name| ConnectorEndpoint::parse(name).ok())
+        .filter(|endpoint| routable.contains(endpoint))
+        .collect();
+    let max = manifest
+        .connector
+        .controls
+        .concurrency
+        .as_ref()
+        .map(|control| control.max);
+    Effective {
+        shared,
+        endpoints,
+        slots: match (slots, max) {
+            (Some(slots), Some(max)) => Some(slots.min(max)),
+            (slots, _) => slots,
+        },
+        allow_tools: allow_tools(manifest, settings),
+        vouched_only: vouched_only(manifest, settings),
+    }
+}
+
+/// Every endpoint the manifest declares, with why it cannot be allowed. A
+/// model served later may bring a capability, so only an endpoint without a
+/// gateway route (never `videos`) is ineligible.
+pub(super) fn endpoint_eligibility(manifest: &ConnectorManifest) -> Vec<(String, Option<String>)> {
+    manifest
+        .connector
+        .endpoints
+        .iter()
+        .map(|declared| {
+            let reason = ConnectorEndpoint::parse(declared.as_str())
+                .err()
+                .map(|error| error.reason().to_owned());
+            (declared.as_str().to_owned(), reason)
+        })
+        .collect()
+}
+
+/// The name a model is shared under when the owner gives none: the last
+/// part of its library id, so the library layout is not disclosed.
+pub(super) fn default_alias(model_id: &str) -> String {
+    model_id.rsplit('/').next().unwrap_or(model_id).to_owned()
+}
+
+fn valid_alias(alias: &str) -> bool {
+    !alias.is_empty()
+        && alias.len() <= 128
+        && alias
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+}
+
+/// The picks, or why they are refused.
+pub(super) fn validate_picks(
+    picks: &[crate::contract::ConnectorModelPick],
+) -> Result<Vec<PickedModel>, String> {
+    let mut aliases = BTreeSet::new();
+    let mut models = BTreeSet::new();
+    let mut out = Vec::new();
+    for pick in picks {
+        let model_id = pick.model_id.trim();
+        if model_id.is_empty() {
+            return Err("a picked model needs its library model id".into());
+        }
+        if !models.insert(model_id.to_owned()) {
+            return Err(format!("{model_id} is picked twice"));
+        }
+        let alias = pick
+            .alias
+            .clone()
+            .unwrap_or_else(|| default_alias(model_id));
+        if !valid_alias(&alias) {
+            return Err(format!(
+                "the shared name {alias:?} must be 1 to 128 letters, digits, '-', '_', '.' or ':'"
+            ));
+        }
+        if !aliases.insert(alias.clone()) {
+            return Err(format!(
+                "the shared name {alias:?} names more than one model; give each its own"
+            ));
+        }
+        out.push(PickedModel {
+            model_id: model_id.to_owned(),
+            alias,
+        });
+    }
+    Ok(out)
+}
+
+/// The endpoint names, or why one is refused (`videos` always is).
+pub(super) fn validate_endpoints(
+    manifest: &ConnectorManifest,
+    names: &[String],
+) -> Result<Vec<String>, String> {
+    let routable = routable_endpoints(manifest);
+    let mut out = BTreeSet::new();
+    for name in names {
+        let endpoint = ConnectorEndpoint::parse(name).map_err(|error| error.reason().to_owned())?;
+        if !routable.contains(&endpoint) {
+            return Err(format!(
+                "{} does not relay {}",
+                manifest.display_name,
+                endpoint.name()
+            ));
+        }
+        out.insert(endpoint.name().to_owned());
+    }
+    Ok(out.into_iter().collect())
+}
+
+/// The argv a command's secrets add, and the pipes that carry them. Secrets
+/// get descriptors from 3 in the order the command names them.
+pub(super) fn secret_delivery(
+    manifest: &ConnectorManifest,
+    command: &CommandTemplate,
+    values: &BTreeMap<&str, Secret>,
+) -> Result<(Vec<String>, Vec<SecretPipe>), String> {
+    let fds = secret_fds(command.secrets.len());
+    let mut args = Vec::new();
+    let mut pipes = Vec::new();
+    for (id, fd) in command.secrets.iter().zip(fds) {
+        let secret = manifest
+            .secret(id)
+            .ok_or_else(|| format!("the manifest declares no secret {id:?}"))?;
+        let value = values
+            .get(id.as_str())
+            .ok_or_else(|| format!("the secret {id:?} is not available for this command"))?;
+        args.extend(render(
+            &secret.deliver.fd,
+            &TemplateValues {
+                fd: Some(fd),
+                ..Default::default()
+            },
+        )?);
+        pipes.push(SecretPipe {
+            fd,
+            value: value.clone(),
+        });
+    }
+    Ok((args, pipes))
+}
+
+/// The list values a command may use.
+pub(super) fn list_values(effective: &Effective) -> (Vec<String>, Vec<String>) {
+    (
+        effective
+            .shared
+            .iter()
+            .map(|model| model.alias.clone())
+            .collect(),
+        effective
+            .endpoints
+            .iter()
+            .map(|endpoint| endpoint.name().to_owned())
+            .collect(),
+    )
+}
+
+/// `run`'s argv after its template: the event stream and the controls.
+pub(super) fn run_extra_args(
+    manifest: &ConnectorManifest,
+    effective: &Effective,
+) -> Result<Vec<String>, String> {
+    let connector = &manifest.connector;
+    let mut args = connector.events.args.clone();
+    if effective.vouched_only {
+        if let Some(control) = &connector.controls.vouched_only {
+            args.extend(control.args.iter().cloned());
+        }
+    }
+    if effective.allow_tools {
+        if let Some(control) = &connector.controls.allow_tools {
+            args.extend(control.args.iter().cloned());
+        }
+    }
+    if let (Some(control), Some(slots)) = (&connector.controls.concurrency, effective.slots) {
+        args.extend(render(
+            &control.args,
+            &TemplateValues {
+                concurrency: Some(slots),
+                ..Default::default()
+            },
+        )?);
+    }
+    Ok(args)
+}
+
+/// Every library model with whether the owner can pick it, and why not
+/// (issue #347). A served model offers its live capabilities; any other
+/// what its own record declares (task or modalities). A model is eligible when it offers an endpoint the connector can
+/// route; when the owner has allowed endpoints, it must offer one of those.
+pub(super) fn model_eligibility(
+    manifest: &ConnectorManifest,
+    allowed: &[String],
+    library: &[super::host::LibraryModelFact],
+    served: &[ServedModelFact],
+) -> Vec<(String, Option<String>)> {
+    let routable = routable_endpoints(manifest);
+    let allowed: BTreeSet<ConnectorEndpoint> = allowed
+        .iter()
+        .filter_map(|name| ConnectorEndpoint::parse(name).ok())
+        .collect();
+    let names = |set: &BTreeSet<ConnectorEndpoint>| {
+        set.iter()
+            .map(|endpoint| endpoint.name())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut ids: Vec<(&str, BTreeSet<ConnectorEndpoint>, &str)> = Vec::new();
+    for fact in served {
+        ids.push((
+            fact.model_id.as_str(),
+            fact.endpoints.clone(),
+            "is served with",
+        ));
+    }
+    for model in library {
+        if !ids.iter().any(|(id, _, _)| *id == model.model_id) {
+            ids.push((
+                model.model_id.as_str(),
+                model.endpoints.clone(),
+                "can offer",
+            ));
+        }
+    }
+    ids.sort_by(|a, b| a.0.cmp(b.0));
+    ids.into_iter()
+        .map(|(id, offers, verb)| {
+            let shareable: BTreeSet<_> = offers.intersection(&routable).copied().collect();
+            let reason = if shareable.is_empty() {
+                Some(if offers.is_empty() {
+                    "its record declares no task or modalities that map to an endpoint a connector shares".to_string()
+                } else {
+                    format!(
+                        "it {verb} {}, which this connector does not share",
+                        names(&offers)
+                    )
+                })
+            } else if !allowed.is_empty() && shareable.is_disjoint(&allowed) {
+                Some(format!(
+                    "it {verb} {}, and none is an allowed endpoint ({})",
+                    names(&shareable),
+                    names(&allowed)
+                ))
+            } else {
+                None
+            };
+            (id.to_owned(), reason)
+        })
+        .collect()
+}

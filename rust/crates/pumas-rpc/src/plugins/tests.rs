@@ -1,0 +1,497 @@
+//! The registry test (ADR 0014 section 1): every shipped manifest decodes
+//! strictly, the registry holds exactly the embedded plugins in order, and
+//! what the registry projects equals what Pumas returned before manifests.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use pumas_library::config::AppId;
+use pumas_library::plugins::{PluginManifest, ProviderProjection};
+use pumas_library::{ProviderBehavior, ProviderRegistry};
+
+use super::{embedded_manifests, registry};
+
+fn plugins_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../launcher-data/plugins")
+}
+
+fn fixture(name: &str) -> serde_json::Value {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/adr-0014-phase-1")
+        .join(name);
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+    serde_json::from_str(&text).unwrap()
+}
+
+const BASALT_EMBEDDED: bool = cfg!(all(
+    feature = "basalt",
+    target_os = "linux",
+    target_arch = "x86_64"
+));
+
+#[test]
+fn every_shipped_manifest_decodes_and_is_embedded_where_its_build_allows() {
+    let mut on_disk = BTreeSet::new();
+    for entry in std::fs::read_dir(plugins_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let json = std::fs::read_to_string(&path).unwrap();
+        if let Err(error) = PluginManifest::decode(&name, &json) {
+            panic!("{error}");
+        }
+        on_disk.insert(name);
+    }
+    let embedded: BTreeSet<_> = embedded_manifests()
+        .iter()
+        .map(|source| source.name.to_string())
+        .collect();
+    let mut expected = on_disk.clone();
+    if !BASALT_EMBEDDED {
+        expected.remove("basalt.json");
+    }
+    assert_eq!(
+        embedded, expected,
+        "every manifest in launcher-data/plugins is embedded"
+    );
+}
+
+#[test]
+fn the_registry_holds_the_embedded_plugins_in_builtin_order() {
+    let registry = registry();
+    assert!(
+        registry.unavailable().is_empty(),
+        "{:?}",
+        registry.unavailable()
+    );
+    let mut expected = vec![
+        "ollama",
+        "llama-cpp",
+        "onnx-runtime",
+        "torch",
+        "trellis-cpp",
+        "strata",
+    ];
+    if BASALT_EMBEDDED {
+        expected.push("basalt");
+    }
+    let ids: Vec<_> = registry
+        .inference_backends()
+        .map(PluginManifest::id)
+        .collect();
+    assert_eq!(ids, expected);
+    expected.push("community-tokens");
+    let ids: Vec<_> = registry.plugins().map(PluginManifest::id).collect();
+    assert_eq!(ids, expected, "connectors follow the inference backends");
+    assert_eq!(
+        registry.get("basalt").is_some(),
+        BASALT_EMBEDDED,
+        "basalt is registered exactly where it is distributed"
+    );
+}
+
+#[test]
+fn each_manifest_projects_the_provider_behavior_pumas_had_before_manifests() {
+    // The hand-written constructors are the pre-manifest truth; every field
+    // of every provider must match, so serving and launch are unchanged.
+    #[allow(deprecated)]
+    let constructors = [
+        ("ollama.json", ProviderBehavior::ollama()),
+        ("llama-cpp.json", ProviderBehavior::llama_cpp()),
+        ("onnx-runtime.json", ProviderBehavior::onnx_runtime()),
+        ("torch.json", ProviderBehavior::torch()),
+        ("trellis-cpp.json", ProviderBehavior::trellis_cpp()),
+        ("strata.json", ProviderBehavior::strata()),
+        ("basalt.json", ProviderBehavior::basalt()),
+    ];
+    for (name, expected) in constructors {
+        let json = std::fs::read_to_string(plugins_dir().join(name)).unwrap();
+        let manifest = PluginManifest::decode(name, &json).unwrap();
+        let projected =
+            ProviderBehavior::from_manifest(manifest.as_inference_backend().unwrap()).unwrap();
+        assert_eq!(projected, expected, "{name}");
+    }
+
+    let projection = ProviderProjection::from_registry(&registry());
+    assert!(
+        projection.unavailable.is_empty(),
+        "{:?}",
+        projection.unavailable
+    );
+    let builtin = ProviderRegistry::builtin();
+    let order = |providers: &ProviderRegistry| {
+        providers
+            .providers()
+            .into_iter()
+            .map(|behavior| behavior.provider)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(order(&projection.providers), order(&builtin));
+}
+
+#[test]
+fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
+    // `get_runtime_providers.json` was captured from main before manifests
+    // (every runtime installed, no device narrowing) on a build with Basalt.
+    // The descriptor fields ADR 0014 adds, and the serving tasks added for
+    // video and speech, are additive: with them removed, the output is
+    // byte-for-byte what main returned.
+    let plugins = registry();
+    let projection = ProviderProjection::from_registry(&plugins);
+    let outcome = crate::contract::RuntimeProvidersOutcome::from_registry(
+        &projection.providers,
+        &plugins,
+        |_| true,
+        None,
+    );
+    let mut actual = serde_json::to_value(outcome).unwrap();
+    for provider in actual["providers"].as_array_mut().unwrap() {
+        let provider = provider.as_object_mut().unwrap();
+        for added in [
+            "display_name",
+            "description",
+            "engine_image",
+            "engine_image_dark",
+            "provider_mode_labels",
+        ] {
+            provider.remove(added);
+        }
+        // Serving tasks added since then are additive values.
+        if let Some(tasks) = provider
+            .get_mut("serving_tasks")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            tasks.retain(|task| {
+                !matches!(
+                    task.as_str(),
+                    Some("video_generation" | "speech_generation" | "speech_recognition")
+                )
+            });
+        }
+    }
+    let mut expected = fixture("get_runtime_providers.json");
+    if !BASALT_EMBEDDED {
+        expected["providers"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|provider| provider["provider"] != "basalt");
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
+fn get_runtime_providers_carries_each_plugins_labels_and_engine_image() {
+    // These replace the desktop's own provider and mode label tables and its
+    // shipped-icon map (ADR 0014 section 10), with the same values. Strata's
+    // mark is new, with a separate image for the dark theme.
+    let plugins = registry();
+    let projection = ProviderProjection::from_registry(&plugins);
+    let outcome = crate::contract::RuntimeProvidersOutcome::from_registry(
+        &projection.providers,
+        &plugins,
+        |_| true,
+        None,
+    );
+    let value = serde_json::to_value(outcome).unwrap();
+    let presented: Vec<_> = value["providers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|provider| {
+            (
+                provider["provider"].as_str().unwrap().to_string(),
+                provider["display_name"].as_str().unwrap().to_string(),
+                provider["engine_image"].as_str().map(str::to_string),
+                provider["engine_image_dark"].as_str().map(str::to_string),
+                provider["provider_mode_labels"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|mode| {
+                        format!(
+                            "{}={}",
+                            mode["provider_mode"].as_str().unwrap(),
+                            mode["label"].as_str().unwrap()
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(","),
+            )
+        })
+        .collect();
+    let row = |provider: &str, name: &str, image: Option<&str>, modes: &str| {
+        (
+            provider.to_string(),
+            name.to_string(),
+            image.map(str::to_string),
+            None,
+            modes.to_string(),
+        )
+    };
+    let mut expected = vec![
+        row(
+            "ollama",
+            "Ollama",
+            Some("ollama-icon.svg"),
+            "ollama_serve=Serve",
+        ),
+        row(
+            "llama_cpp",
+            "llama.cpp",
+            Some("llama-cpp-icon.svg"),
+            "llama_cpp_router=Router,llama_cpp_dedicated=Dedicated",
+        ),
+        row(
+            "onnx_runtime",
+            "ONNX Runtime",
+            Some("onnx-runtime-icon.svg"),
+            "onnx_serve=Serve",
+        ),
+        row(
+            "torch",
+            "Torch",
+            Some("torch-icon.svg"),
+            "torch_serve=Serve",
+        ),
+        row("trellis_cpp", "trellis.cpp", None, "trellis_serve=Serve"),
+        (
+            "strata".to_string(),
+            "Strata".to_string(),
+            Some("strata-icon.svg".to_string()),
+            Some("strata-icon-dark.svg".to_string()),
+            "strata_serve=Serve".to_string(),
+        ),
+    ];
+    if BASALT_EMBEDDED {
+        expected.push(row(
+            "basalt",
+            "Basalt",
+            Some("basalt-icon.svg"),
+            "basalt_serve=Serve",
+        ));
+    }
+    assert_eq!(presented, expected);
+}
+
+#[test]
+fn get_plugin_returns_the_former_plugin_files_minus_intel_mac_assets() {
+    // `get_plugin_all.json` is each plugin's `get_plugin` result captured
+    // from main before manifests, with the `darwin-amd64` `platformAssets`
+    // entries removed (ADR 0014 phase 1 exit criteria).
+    let registry = registry();
+    let expected = fixture("get_plugin_all.json");
+    for expected in expected.as_array().unwrap() {
+        let id = expected["id"].as_str().unwrap();
+        let Some(config) = registry.plugin_config(id) else {
+            assert_eq!(id, "basalt", "{id} is missing");
+            assert!(registry.get("basalt").is_none());
+            continue;
+        };
+        assert_eq!(&serde_json::to_value(config).unwrap(), expected, "{id}");
+    }
+}
+
+#[test]
+fn get_plugins_lists_the_enabled_plugins_with_ties_in_registry_order() {
+    let ids: Vec<_> = registry()
+        .enabled_plugin_configs()
+        .into_iter()
+        .map(|config| (config.id, config.sidebar_priority))
+        .collect();
+    let mut expected = vec![
+        ("ollama".to_string(), 20),
+        ("llama-cpp".to_string(), 21),
+        ("onnx-runtime".to_string(), 22),
+        ("trellis-cpp".to_string(), 23),
+    ];
+    if BASALT_EMBEDDED {
+        expected.push(("basalt".to_string(), 23));
+    }
+    expected.push(("torch".to_string(), 25));
+    expected.push(("strata".to_string(), 25));
+    assert_eq!(ids, expected);
+}
+
+#[test]
+fn storage_names_are_the_ones_pumas_already_persists() {
+    for plugin in registry().inference_backends() {
+        let backend = plugin.as_inference_backend().unwrap();
+        let storage = backend.storage();
+        let app = AppId::from_str(plugin.id()).unwrap();
+        assert_eq!(app.as_str(), plugin.id());
+        assert_eq!(
+            storage.versions_dir,
+            app.versions_dir_name(),
+            "{}",
+            plugin.id()
+        );
+        assert_eq!(
+            backend.worker.base_port,
+            Some(match app {
+                // Base ports that `AppId::default_port` reports as 0 live in the
+                // provider constructors, checked by the projection test.
+                AppId::OnnxRuntime => 19080,
+                AppId::TrellisCpp => 20080,
+                AppId::Strata => 20280,
+                other => other.default_port(),
+            })
+        );
+        for alias in &storage.app_id_aliases {
+            assert_eq!(AppId::from_str(alias), Some(app), "{alias}");
+        }
+    }
+}
+
+/// Every manifest in `launcher-data/plugins`, built or not on this target.
+fn manifests_on_disk() -> Vec<PluginManifest> {
+    let mut manifests = Vec::new();
+    for entry in std::fs::read_dir(plugins_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_str().unwrap().to_string();
+        let json = std::fs::read_to_string(&path).unwrap();
+        manifests.push(PluginManifest::decode(&name, &json).unwrap());
+    }
+    manifests
+}
+
+#[test]
+fn every_cited_evidence_record_is_committed_and_the_legacy_one_matches_the_variants() {
+    let mut cited = BTreeSet::new();
+    let mut legacy_qualified = BTreeSet::new();
+    for manifest in manifests_on_disk() {
+        for variant in manifest.variants() {
+            let Some(evidence) = &variant.evidence else {
+                continue;
+            };
+            cited.insert(evidence.clone());
+            if evidence == "legacy-platform-qualification" {
+                legacy_qualified
+                    .insert((variant.os.as_str().to_string(), manifest.id().to_string()));
+            }
+        }
+    }
+    for evidence in &cited {
+        let path = plugins_dir()
+            .join("evidence")
+            .join(format!("{evidence}.json"));
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("evidence {evidence}: {}: {error}", path.display()));
+        let record: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(record["id"], serde_json::json!(evidence));
+    }
+
+    let path = plugins_dir().join("evidence/legacy-platform-qualification.json");
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut recorded = BTreeSet::new();
+    for (os, plugins) in record["qualified"].as_object().unwrap() {
+        for plugin in plugins.as_array().unwrap() {
+            recorded.insert((os.clone(), plugin.as_str().unwrap().to_string()));
+        }
+    }
+    assert_eq!(
+        legacy_qualified, recorded,
+        "the variants citing the legacy record are the platforms it lists"
+    );
+}
+
+#[test]
+fn native_archive_sources_are_the_runtimes_pumas_installs_from_archives() {
+    use pumas_library::plugins::manifest::InstallerStrategy;
+    for manifest in manifests_on_disk() {
+        let Some(backend) = manifest.as_inference_backend() else {
+            continue;
+        };
+        let app = AppId::from_str(manifest.id()).unwrap();
+        let declared = backend
+            .release
+            .sources
+            .iter()
+            .any(|source| source.installer == InstallerStrategy::NativeArchive);
+        // Ollama installs through its own `install_ollama_binary`, which is
+        // the native archive path in all but name: the publisher's digest
+        // checked through the shared asset resolver, then extraction. Phase 3
+        // folds it into the `native_archive` strategy (ADR 0014).
+        let installs_from_archive = app.uses_native_archive_installer() || app == AppId::Ollama;
+        assert_eq!(declared, installs_from_archive, "{}", manifest.id());
+    }
+}
+
+#[test]
+fn the_community_tokens_connector_is_never_an_inference_backend() {
+    let registry = registry();
+    let connector = registry.connector("community-tokens").expect("embedded");
+    assert_eq!(connector.connector.network.id, "community-tokens");
+    // Engine lookups, `get_plugin`, `get_plugins` and the provider projection
+    // (runtime lists and engine choices) all leave it out.
+    assert!(registry.get("community-tokens").is_none());
+    assert!(registry.plugin_config("community-tokens").is_none());
+    assert!(registry
+        .enabled_plugin_configs()
+        .iter()
+        .all(|config| config.id != "community-tokens"));
+    let projection = ProviderProjection::from_registry(&registry);
+    assert!(projection.unavailable.is_empty());
+    assert!(projection
+        .providers
+        .providers()
+        .iter()
+        .all(|behavior| behavior.managed_runtime_app_id != "community-tokens"));
+    let descriptors = crate::contract::RuntimeProvidersOutcome::from_registry(
+        &projection.providers,
+        &registry,
+        |_| true,
+        None,
+    );
+    assert!(!serde_json::to_string(&descriptors)
+        .unwrap()
+        .contains("community-tokens"));
+}
+
+#[test]
+fn the_community_tokens_evidence_records_the_tested_fork_head() {
+    let path = plugins_dir().join("evidence/community-tokens-linux-x86_64.json");
+    let record: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let manifest = registry();
+    let connector = manifest.connector("community-tokens").unwrap();
+    let source = &connector.release.sources[0];
+    assert_eq!(record["plugin"], "community-tokens");
+    assert_eq!(record["source"]["repo"], serde_json::json!(source.repo));
+    assert_eq!(record["source"]["ref"], serde_json::json!(source.git_ref));
+    // The evidence follows the integration head; it names a full commit.
+    let commit = record["source"]["commit"].as_str().unwrap();
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "{commit}"
+    );
+}
+
+#[test]
+fn only_an_adapter_with_prepared_files_code_may_declare_the_part() {
+    let strata = std::fs::read_to_string(plugins_dir().join("strata.json")).unwrap();
+    let manifest = PluginManifest::decode("strata.json", &strata).unwrap();
+    let projected =
+        ProviderBehavior::from_manifest(manifest.as_inference_backend().unwrap()).unwrap();
+    assert!(projected.keeps_prepared_files);
+
+    let llama = std::fs::read_to_string(plugins_dir().join("llama-cpp.json")).unwrap();
+    let declared = llama.replace(
+        r#""parts": ["placement", "variant_selection", "prepare_launch"]"#,
+        r#""parts": ["placement", "variant_selection", "prepare_launch", "prepared_files"]"#,
+    );
+    assert_ne!(declared, llama);
+    let manifest = PluginManifest::decode("llama-cpp.json", &declared).unwrap();
+    let refusal =
+        ProviderBehavior::from_manifest(manifest.as_inference_backend().unwrap()).unwrap_err();
+    assert!(
+        refusal.contains("prepared_files part that its adapter module does not have"),
+        "{refusal}"
+    );
+}

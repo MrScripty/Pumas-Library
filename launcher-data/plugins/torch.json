@@ -1,42 +1,107 @@
 {
+  "manifestVersion": 1,
+  "kind": "inference_backend",
   "id": "torch",
   "displayName": "Torch",
   "description": "PyTorch runtime for Transformers and Diffusers models, served through the Pumas gateway",
   "icon": "flame",
-  "githubRepo": "MrScripty/Pumas-Library",
-  "installationType": "python-venv",
-  "versionFilter": {
-    "includePrereleases": false,
-    "excludePatterns": []
+  "maintainer": "pumas",
+  "license": {"spdx": "BSD-3-Clause", "source": "https://github.com/pytorch/pytorch"},
+
+  "release": {
+    "sources": [
+      {"id": "torch", "kind": "python_index", "installer": "python_index", "project": "torch", "venv": true}
+    ],
+    "acquisitionConsumer": "runtime.torch"
   },
-  "capabilities": {
-    "hasVersionManagement": true,
-    "supportsShortcuts": false,
-    "hasDependencies": true,
-    "hasConnectionUrl": true,
-    "hasModelLibrary": true,
-    "hasStats": true
+
+  "storage": {
+    "versionsDir": "torch-versions",
+    "activeVersionMarker": ".active-version-torch",
+    "runtimeDirSegment": "torch"
   },
-  "connection": {
-    "defaultPort": 8400,
-    "protocol": "http",
-    "healthEndpoint": "/health"
-  },
-  "modelCompatibility": {
-    "supportedFormats": ["safetensors"]
-  },
-  "pythonConfig": {
-    "requirementsFile": "requirements.txt",
-    "entryPoint": "serve.py",
-    "pythonVersion": "3.12"
-  },
-  "panelLayout": [
-    { "type": "version_manager" },
-    { "type": "connection_info" },
-    { "type": "torch_model_slots" },
-    { "type": "torch_server_config" },
-    { "type": "model_library" }
+
+  "variants": [
+    {"id": "linux", "os": "linux", "qualification": "qualified",
+     "evidence": "legacy-platform-qualification"},
+    {"id": "windows", "os": "windows", "qualification": "qualified",
+     "evidence": "legacy-platform-qualification"},
+    {"id": "macos", "os": "macos", "arch": "aarch64", "qualification": "qualified",
+     "evidence": "legacy-platform-qualification"}
   ],
-  "sidebarPriority": 25,
-  "enabledByDefault": true
+
+  "worker": {
+    "program": "pumas",
+    "modes": [
+      {"id": "torch_serve", "label": "Serve", "processPerModel": false, "launchOnServe": true}
+    ],
+    "basePort": 8400,
+    "messages": {
+      "uninitialized": "Torch runtime manager is not initialized",
+      "noActiveVersion": "Install and activate a qualified Torch runtime first"
+    },
+    "unload": "protocol_unload"
+  },
+
+  "access": {
+    "managed": true,
+    "modelCatalog": true,
+    "defaultProfileFallback": false,
+    "external": {"supported": false}
+  },
+
+  "adapter": {
+    "tier": "pumas_protocol",
+    "custom": {"id": "torch", "parts": ["variant_selection", "prepare_launch"]},
+    "tasks": ["image_generation", "embedding", "reranking", "video_generation", "speech_generation", "speech_recognition"],
+    "endpoints": {
+      "image_generation": "/v1/images/generations",
+      "embedding": "/v1/embeddings",
+      "rerank": "/v1/rerank"
+    },
+    "modelIdPolicy": "library_model_id"
+  },
+
+  "models": {"formats": ["safetensors"]},
+
+  "placement": {"deviceModes": ["gpu", "hybrid", "cpu"]},
+
+  "presentation": {"sidebarPriority": 25, "enabledByDefault": true, "engineImage": "torch-icon.svg"},
+
+  "legacy": {
+    "githubRepo": "MrScripty/Pumas-Library",
+    "installationType": "python-venv",
+    "versionFilter": {
+      "includePrereleases": false,
+      "excludePatterns": []
+    },
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": true,
+      "hasConnectionUrl": true,
+      "hasModelLibrary": true,
+      "hasStats": true
+    },
+    "connection": {
+      "defaultPort": 8400,
+      "protocol": "http",
+      "healthEndpoint": "/health"
+    },
+    "modelCompatibility": {
+      "supportedFormats": ["safetensors"]
+    },
+    "pythonConfig": {
+      "requirementsFile": "requirements.txt",
+      "entryPoint": "serve.py",
+      "pythonVersion": "3.12"
+    },
+    "panelLayout": [
+      {"type": "version_manager"},
+      {"type": "connection_info"},
+      {"type": "torch_model_slots"},
+      {"type": "torch_server_config"},
+      {"type": "model_library"}
+    ]
+  }
 }

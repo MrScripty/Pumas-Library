@@ -10,7 +10,7 @@ use pumas_library::models::{
     ServedModelLoadState, ServingEndpointStatus, ServingStatusSnapshot,
 };
 use pumas_library::{
-    OnnxEmbeddingBackendKind, OnnxLoadOptions, OnnxLoadRequest, OnnxSessionManager, PluginLoader,
+    OnnxEmbeddingBackendKind, OnnxLoadOptions, OnnxLoadRequest, OnnxSessionManager,
     ProviderBehavior,
 };
 use serde_json::{json, Value};
@@ -69,9 +69,6 @@ async fn gateway_test_state_with_clients(
     let temp_dir = TempDir::new().unwrap();
     let launcher_root = temp_dir.path().to_path_buf();
     let api = crate::handlers::test_support::build_test_api(&launcher_root).await;
-    let plugin_loader = PluginLoader::new_async(launcher_root.join("launcher-data/plugins"))
-        .await
-        .unwrap();
     let onnx_session_manager = OnnxSessionManager::new(onnx_backend, 2).unwrap();
     let state = Arc::new(AppState {
         #[cfg(feature = "s3")]
@@ -83,7 +80,7 @@ async fn gateway_test_state_with_clients(
         size_calculator: Arc::new(Mutex::new(
             SizeCalculator::new_with_cache(launcher_root.join("launcher-data/cache")).await,
         )),
-        plugin_loader: Arc::new(plugin_loader),
+        plugin_registry: Arc::new(crate::plugins::registry()),
         gateway_http_client: gateway_http_client.into(),
         gateway_base_url: pumas_library::models::RuntimeEndpointUrl::parse(
             "http://127.0.0.1:3456/v1",
@@ -96,6 +93,9 @@ async fn gateway_test_state_with_clients(
         ),
         onnx_session_manager,
         runtime_probes: Default::default(),
+        owner_activity: Default::default(),
+        #[cfg(feature = "inference-plugins")]
+        connectors: Default::default(),
         trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
             reqwest::Client::new().into(),
             crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),
@@ -1116,7 +1116,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
             "created": 0,
             "owned_by": "pumas",
             "engine": {"name": "llama.cpp", "version": "b9082+cuda-12"},
-            "capabilities": ["chat"],
+            "capabilities": ["chat", "text_embedding"],
             "operations": ["text_embedding", "decision"],
             "context_length": 8192
         })
@@ -1298,7 +1298,7 @@ fn an_id_served_by_several_profiles_states_only_what_they_share() {
 }
 
 #[test]
-fn a_torch_label_is_not_repeated_in_operations() {
+fn a_torch_label_is_also_listed_in_operations() {
     use crate::contract::model_operations::Capability;
     let mut embedding = loaded_status("embed", "torch-profile", None);
     embedding.provider = RuntimeProviderId::Torch;
@@ -1309,7 +1309,91 @@ fn a_torch_label_is_not_repeated_in_operations() {
     };
     let entry = openai_model_entry_with(embedding, Some(TorchWork::TextEmbedding), Some(&facts));
     assert_eq!(entry["capabilities"], json!(["text_embedding"]));
-    assert!(entry.get("operations").is_none(), "{entry}");
+    assert_eq!(entry["operations"], json!(["text_embedding"]));
+}
+
+#[test]
+fn work_labels_are_the_same_on_every_runtime() {
+    use crate::contract::model_operations::Capability;
+    // Equivalent speech and video models, served by Torch and by another
+    // runtime, report the same work labels: they follow what the model can
+    // do now, not which runtime serves it.
+    for (work, available, labels, operations) in [
+        (
+            TorchWork::Speech,
+            vec![Capability::SpeechGeneration],
+            json!(["speech_generation", "speech"]),
+            None,
+        ),
+        (
+            TorchWork::Transcription,
+            vec![Capability::AudioTranscription],
+            json!(["audio_transcription", "transcriptions"]),
+            None,
+        ),
+        (
+            TorchWork::Video,
+            vec![Capability::VideoGeneration],
+            json!(["video_generation"]),
+            Some(json!(["video_generation"])),
+        ),
+    ] {
+        let facts = ModelListFacts {
+            engine_name: None,
+            engine_version: None,
+            available,
+        };
+        let mut torch = loaded_status("m", "torch-profile", None);
+        torch.provider = RuntimeProviderId::Torch;
+        let torch_entry = openai_model_entry_with(torch, Some(work), Some(&facts));
+        for provider in [RuntimeProviderId::LlamaCpp, RuntimeProviderId::Strata] {
+            let mut other = loaded_status("m", "other-profile", None);
+            other.provider = provider;
+            let entry = openai_model_entry_with(other, None, Some(&facts));
+            assert_eq!(entry["capabilities"], labels, "{provider:?} {entry}");
+            assert_eq!(entry["capabilities"], torch_entry["capabilities"]);
+            assert_eq!(entry.get("operations"), operations.as_ref(), "{entry}");
+            assert_eq!(entry.get("operations"), torch_entry.get("operations"));
+        }
+    }
+}
+
+#[test]
+fn work_labels_are_the_closed_vocabulary_torch_shipped() {
+    use crate::contract::model_operations::Capability;
+    for work in [
+        TorchWork::Image,
+        TorchWork::Video,
+        TorchWork::Transcription,
+        TorchWork::Speech,
+        TorchWork::TextEmbedding,
+        TorchWork::TextRerank,
+    ] {
+        let capability = match work {
+            TorchWork::Image => Capability::ImageGeneration,
+            TorchWork::Video => Capability::VideoGeneration,
+            TorchWork::Transcription => Capability::AudioTranscription,
+            TorchWork::Speech => Capability::SpeechGeneration,
+            TorchWork::TextEmbedding => Capability::TextEmbedding,
+            TorchWork::TextRerank => Capability::Rerank,
+        };
+        assert_eq!(work_label(capability), Some(work.label()), "{work:?}");
+        assert_eq!(
+            work_label(capability).map(str::to_owned),
+            Some(crate::handlers::model_operations::enum_name(&capability))
+        );
+    }
+    for capability in [
+        Capability::ChatGeneration,
+        Capability::TextGeneration,
+        Capability::ImageToText,
+        Capability::MultimodalEmbedding,
+        Capability::MeshGeneration,
+        Capability::Decision,
+        Capability::AudioClassification,
+    ] {
+        assert_eq!(work_label(capability), None, "{capability:?}");
+    }
 }
 
 #[test]

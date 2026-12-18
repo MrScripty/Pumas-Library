@@ -1,0 +1,181 @@
+//! A connector's persisted settings and usage totals (ADR 0017 sections 3
+//! and 5).
+//!
+//! One JSON file per connector, `<launcher data>/connectors/<id>/settings.json`.
+//! It holds the owner's decisions (the accepted notice, the sharing switch,
+//! the picked models, allowed endpoints and controls), the enrolment's
+//! public facts (server, box, keychain account) and usage totals as counts.
+//! It never holds a secret: the box token lives only in the secret store.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+/// The version of the settings file's shape.
+pub const SETTINGS_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectorSettings {
+    pub version: u32,
+    /// The notice the owner accepted; `None` until then.
+    #[serde(default)]
+    pub notice: Option<NoticeAcceptance>,
+    #[serde(default)]
+    pub sharing: bool,
+    /// The models the owner picked, by library model id, with the name the
+    /// network sees.
+    #[serde(default)]
+    pub picked_models: Vec<PickedModel>,
+    /// Endpoint names the owner allows (`chat`, `images`, ...).
+    #[serde(default)]
+    pub allowed_endpoints: Vec<String>,
+    #[serde(default)]
+    pub controls: ControlSettings,
+    #[serde(default)]
+    pub enrolment: Option<Enrolment>,
+    #[serde(default)]
+    pub usage: UsageTotals,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NoticeAcceptance {
+    pub version: String,
+    /// RFC 3339.
+    pub accepted_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PickedModel {
+    /// The library model id.
+    pub model_id: String,
+    /// The name the network sees.
+    pub alias: String,
+}
+
+/// The owner's control choices. `None` takes the manifest's default.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlSettings {
+    #[serde(default)]
+    pub allow_tools: Option<bool>,
+    #[serde(default)]
+    pub vouched_only: Option<bool>,
+}
+
+/// An enrolment's public facts. The token is in the secret store under
+/// `account`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Enrolment {
+    pub server: String,
+    pub box_name: String,
+    /// The secret store account of the box token.
+    pub account: String,
+    pub enrolled_at: String,
+}
+
+/// Usage totals of one enrolment, as counts only.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageTotals {
+    /// Shared calls that reached Pumas, by `<endpoint>:<outcome>`.
+    #[serde(default)]
+    pub calls: BTreeMap<String, u64>,
+    /// Calls the connector refused before Pumas saw them, by endpoint.
+    #[serde(default)]
+    pub refused_by_connector: BTreeMap<String, u64>,
+    #[serde(default)]
+    pub tokens_in: u64,
+    #[serde(default)]
+    pub tokens_out: u64,
+}
+
+impl UsageTotals {
+    pub fn add(&mut self, other: &UsageTotals) {
+        for (key, count) in &other.calls {
+            *self.calls.entry(key.clone()).or_default() += count;
+        }
+        for (key, count) in &other.refused_by_connector {
+            *self.refused_by_connector.entry(key.clone()).or_default() += count;
+        }
+        self.tokens_in = self.tokens_in.saturating_add(other.tokens_in);
+        self.tokens_out = self.tokens_out.saturating_add(other.tokens_out);
+    }
+}
+
+/// Where a connector's settings live.
+pub fn settings_path(connector_dir: &Path) -> PathBuf {
+    connector_dir.join("settings.json")
+}
+
+/// The saved settings, or the defaults when none are saved. A file that does
+/// not decode is an error with its reason, never silently reset.
+pub fn load(connector_dir: &Path) -> Result<ConnectorSettings, String> {
+    let path = settings_path(connector_dir);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let settings: ConnectorSettings = serde_json::from_slice(&bytes).map_err(|error| {
+                format!(
+                    "the connector settings at {} do not decode: {error}",
+                    path.display()
+                )
+            })?;
+            if settings.version != SETTINGS_VERSION {
+                return Err(format!(
+                    "the connector settings at {} are version {}; this Pumas reads version {SETTINGS_VERSION}",
+                    path.display(),
+                    settings.version
+                ));
+            }
+            Ok(settings)
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ConnectorSettings {
+            version: SETTINGS_VERSION,
+            ..Default::default()
+        }),
+        Err(error) => Err(format!(
+            "the connector settings at {} cannot be read: {error}",
+            path.display()
+        )),
+    }
+}
+
+/// Save `settings` atomically (a temporary file renamed over the old one).
+pub fn save(connector_dir: &Path, settings: &ConnectorSettings) -> Result<(), String> {
+    std::fs::create_dir_all(connector_dir)
+        .map_err(|error| format!("{} cannot be created: {error}", connector_dir.display()))?;
+    let path = settings_path(connector_dir);
+    let temporary = connector_dir.join("settings.json.tmp");
+    let bytes = serde_json::to_vec_pretty(settings)
+        .map_err(|error| format!("the connector settings do not encode: {error}"))?;
+    std::fs::write(&temporary, bytes)
+        .and_then(|()| std::fs::rename(&temporary, &path))
+        .map_err(|error| format!("the connector settings cannot be saved: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip_and_default_when_absent() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = load(dir.path()).unwrap();
+        assert_eq!(settings.version, SETTINGS_VERSION);
+        assert!(!settings.sharing);
+        settings.sharing = true;
+        settings.usage.calls.insert("chat:completed".into(), 2);
+        save(dir.path(), &settings).unwrap();
+        assert_eq!(load(dir.path()).unwrap(), settings);
+    }
+
+    #[test]
+    fn a_corrupt_file_is_an_error_not_a_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(settings_path(dir.path()), b"{").unwrap();
+        assert!(load(dir.path()).unwrap_err().contains("do not decode"));
+    }
+}

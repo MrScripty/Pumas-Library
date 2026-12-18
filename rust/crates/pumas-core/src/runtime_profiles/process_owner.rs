@@ -187,8 +187,10 @@ fn failure(message: impl Into<String>) -> PumasError {
 ///   Job's TCP table, and stop and restart by terminating the Job.
 /// - macOS qualifies Torch, ONNX Runtime and llama.cpp.
 ///
-/// A refusal names the qualified runtimes. It also says whether the refused
-/// runtime is planned for that platform or out of scope there, and why.
+/// A refusal names the supported runtimes. It also says whether the refused
+/// runtime is planned for that platform or out of scope there, and why. The
+/// table equals each plugin manifest's `variants` (ADR 0014; checked by
+/// `platform_table_matches_the_plugin_manifests`).
 fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str) -> Option<String> {
     use crate::models::RuntimeProviderId as Provider;
     let (platform, qualified): (&str, &[Provider]) = match os {
@@ -229,7 +231,7 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
         };
         let mut reason = format!(
             "{} profiles cannot be launched as managed processes on {platform}; the managed \
-             runtimes qualified there are: {supported}",
+             runtimes supported there are: {supported}",
             name(provider)
         );
         if let Some(plan) = platform_plan(provider, os) {
@@ -250,8 +252,8 @@ fn platform_plan(provider: crate::models::RuntimeProviderId, os: &str) -> Option
              external profile"
         }
         (Provider::Basalt, "windows") => {
-            "Basalt is not yet qualified on Windows: Basalt publishes Windows x64 builds, but \
-             Pumas has not qualified them"
+            "Basalt support on Windows is planned: Basalt publishes Windows x64 builds, which \
+             Pumas does not offer yet"
         }
         (Provider::Basalt, "macos") => {
             "Basalt is out of scope on macOS: Basalt publishes no macOS build"

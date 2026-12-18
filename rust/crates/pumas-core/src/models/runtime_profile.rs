@@ -106,6 +106,11 @@ impl RuntimePort {
     }
 }
 
+/// A provider's persisted id.
+///
+/// Deprecated (ADR 0014): [`crate::plugins::PluginId`] replaces this closed
+/// enum and serializes identically; a plugin added by a manifest has no
+/// variant here. Kept, with its conversions, until phase 5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -123,6 +128,10 @@ pub enum RuntimeProviderId {
     Strata,
 }
 
+/// A provider mode's persisted id.
+///
+/// Deprecated (ADR 0014): [`crate::plugins::PluginModeId`] replaces this
+/// closed enum and serializes identically. Kept until phase 5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -376,6 +385,11 @@ pub struct RuntimeProfilesConfigFile {
     pub routes: Vec<ModelRuntimeRoute>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_profile_id: Option<RuntimeProfileId>,
+    /// Providers Pumas has already given a default profile after their
+    /// runtime was installed. A provider listed here never gets another, so
+    /// a default profile the user deleted stays deleted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seeded_default_providers: Vec<RuntimeProviderId>,
 }
 
 impl RuntimeProfilesConfigFile {
@@ -387,6 +401,7 @@ impl RuntimeProfilesConfigFile {
             default_profile_id: Some(default_profile.profile_id.clone()),
             profiles: vec![default_profile],
             routes: Vec::new(),
+            seeded_default_providers: Vec::new(),
         }
     }
 

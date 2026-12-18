@@ -1,26 +1,90 @@
 {
+  "manifestVersion": 1,
+  "kind": "inference_backend",
   "id": "basalt",
   "displayName": "Basalt",
   "description": "Local text and vision inference on NVIDIA Blackwell GPUs",
   "icon": "circuit-board",
-  "githubRepo": "jesdga95/basalt",
-  "installationType": "binary",
-  "capabilities": {
-    "hasVersionManagement": true,
-    "supportsShortcuts": false,
-    "hasDependencies": false,
-    "hasConnectionUrl": false,
-    "hasModelLibrary": true,
-    "hasStats": false
+  "maintainer": "upstream",
+  "license": {"spdx": "MIT", "source": "https://github.com/jesdga95/basalt"},
+
+  "release": {
+    "sources": [
+      {"id": "github", "kind": "github_release", "installer": "native_archive", "repo": "jesdga95/basalt"}
+    ],
+    "acquisitionConsumer": "runtime.basalt"
   },
-  "modelCompatibility": {
-    "supportedFormats": ["basalt"]
+
+  "storage": {
+    "versionsDir": "basalt-versions",
+    "activeVersionMarker": ".active-version-basalt",
+    "runtimeDirSegment": "basalt"
   },
-  "panelLayout": [
-    {"type": "version_manager"},
-    {"type": "runtime_profiles", "config": {"provider": "basalt"}},
-    {"type": "model_library", "config": {"filter": "basalt"}}
+
+  "variants": [
+    {"id": "linux-x86-64", "os": "linux", "arch": "x86_64", "qualification": "qualified",
+     "evidence": "legacy-platform-qualification"},
+    {"id": "windows", "os": "windows", "qualification": "planned",
+     "reason": "Basalt support on Windows is planned: Basalt publishes Windows x64 builds, which Pumas does not offer yet"},
+    {"id": "macos", "os": "macos", "arch": "aarch64", "qualification": "out_of_scope",
+     "reason": "Basalt is out of scope on macOS: Basalt publishes no macOS build"}
   ],
-  "sidebarPriority": 23,
-  "enabledByDefault": true
+
+  "worker": {
+    "program": "upstream",
+    "modes": [
+      {"id": "basalt_serve", "label": "Serve", "processPerModel": true, "launchOnServe": true}
+    ],
+    "basePort": 18091,
+    "messages": {
+      "uninitialized": "Basalt version manager is unavailable",
+      "noActiveVersion": "Install and activate a Basalt version first"
+    },
+    "unload": "stop_process"
+  },
+
+  "access": {
+    "managed": true,
+    "modelCatalog": true,
+    "defaultProfileFallback": false,
+    "external": {"supported": false}
+  },
+
+  "adapter": {
+    "tier": "custom",
+    "custom": {"id": "basalt", "parts": ["placement", "variant_selection", "prepare_launch"]},
+    "tasks": ["chat", "image_to_text"],
+    "endpoints": {"chat": "/v1/chat/completions"},
+    "modelIdPolicy": "library_model_id"
+  },
+
+  "models": {"formats": ["basalt"]},
+
+  "placement": {
+    "deviceModes": ["auto", "gpu", "specific_device"],
+    "controls": {"context_size": {}}
+  },
+
+  "presentation": {"sidebarPriority": 23, "enabledByDefault": true, "engineImage": "basalt-icon.svg"},
+
+  "legacy": {
+    "githubRepo": "jesdga95/basalt",
+    "installationType": "binary",
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": false,
+      "hasConnectionUrl": false,
+      "hasModelLibrary": true,
+      "hasStats": false
+    },
+    "modelCompatibility": {
+      "supportedFormats": ["basalt"]
+    },
+    "panelLayout": [
+      {"type": "version_manager"},
+      {"type": "runtime_profiles", "config": {"provider": "basalt"}},
+      {"type": "model_library", "config": {"filter": "basalt"}}
+    ]
+  }
 }

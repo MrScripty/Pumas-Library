@@ -1,5 +1,6 @@
 import type { DesktopBridgeAPI } from './api-bridge';
 import type {
+  ConnectorStatus,
   ModelDownloadUpdateOutcome,
   ModelLibraryUpdateNotification,
   RuntimeProfileUpdateFeed,
@@ -49,6 +50,11 @@ export interface ElectronWindowAPI {
   /** Subscribe to backend-owned status/resource telemetry notifications. */
   onStatusTelemetryUpdate(
     callback: (notification: StatusTelemetryUpdateNotification) => void,
+    onError: UpdateStreamErrorHandler
+  ): () => void;
+  /** Subscribe to connector status updates (ADR 0017), one connector per event. */
+  onConnectorUpdate(
+    callback: (status: ConnectorStatus) => void,
     onError: UpdateStreamErrorHandler
   ): () => void;
 }

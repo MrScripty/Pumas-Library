@@ -5,6 +5,7 @@
 //! provider registry. Adding a provider or a field is additive.
 
 use pumas_library::models::{RuntimeDeviceMode, RuntimeProviderId, RuntimeProviderMode};
+use pumas_library::plugins::{PluginId, PluginModeId, PluginRegistry};
 use pumas_library::serving::parallel_requests::{preset_parallel_requests, PresetParallelRequests};
 use pumas_library::serving::ModelRunOptions;
 use pumas_library::{
@@ -26,6 +27,21 @@ pub(crate) struct RuntimeProvidersOutcome {
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct RuntimeProviderDescriptor {
     provider: RuntimeProviderId,
+    /// The plugin's name for display, such as `llama.cpp` (ADR 0014).
+    display_name: String,
+    /// One sentence about the plugin.
+    description: String,
+    /// A branded image the desktop ships for this plugin, such as
+    /// `torch-icon.svg`. Absent: the desktop draws a monogram.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engine_image: Option<String>,
+    /// The engine image drawn on a dark background, when the plugin's mark
+    /// needs one. Absent: the desktop shows `engine_image` on both themes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    engine_image_dark: Option<String>,
+    /// What the desktop shows for each provider mode, in `provider_modes`
+    /// order.
+    provider_mode_labels: Vec<ProviderModeLabel>,
     /// Version-manager app id whose installed versions a managed profile of
     /// this provider launches.
     app_id: String,
@@ -53,6 +69,14 @@ pub(crate) struct RuntimeProviderDescriptor {
     preset_parallel_requests: Vec<PresetParallelRequests>,
 }
 
+/// The display label of one provider mode, such as `Router`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ProviderModeLabel {
+    provider_mode: RuntimeProviderMode,
+    label: String,
+}
+
 /// The serve-request fields one provider mode accepts per load.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -66,11 +90,39 @@ impl RuntimeProviderDescriptor {
     /// an Ollama preset that sets none.
     pub(crate) fn from_behavior(
         behavior: &ProviderBehavior,
+        plugins: &PluginRegistry,
         version_managed: bool,
         inherited_ollama: Option<u32>,
     ) -> Self {
+        // Every served provider comes from a manifest; the fallbacks only
+        // cover a registry built without one (tests of other fields).
+        let plugin = plugins.by_provider(&PluginId::from(behavior.provider));
+        let backend = plugin.and_then(|plugin| plugin.as_inference_backend());
+        let provider_name = PluginId::from(behavior.provider).to_string();
         Self {
             provider: behavior.provider,
+            display_name: plugin
+                .map(|plugin| plugin.display_name().to_string())
+                .unwrap_or_else(|| provider_name.clone()),
+            description: plugin
+                .map(|plugin| plugin.description().to_string())
+                .unwrap_or_default(),
+            engine_image: plugin.and_then(|plugin| plugin.presentation().engine_image),
+            engine_image_dark: plugin.and_then(|plugin| plugin.presentation().engine_image_dark),
+            provider_mode_labels: behavior
+                .provider_modes
+                .iter()
+                .map(|mode| {
+                    let id = PluginModeId::from(*mode);
+                    ProviderModeLabel {
+                        provider_mode: *mode,
+                        label: backend
+                            .and_then(|backend| backend.mode(&id))
+                            .map(|declared| declared.label.clone())
+                            .unwrap_or_else(|| id.to_string()),
+                    }
+                })
+                .collect(),
             app_id: behavior.managed_runtime_app_id.clone(),
             version_managed,
             provider_modes: behavior.provider_modes.clone(),
@@ -141,6 +193,7 @@ impl RuntimeProvidersOutcome {
     /// (fixtures and tests pass `None`).
     pub(crate) fn from_registry(
         registry: &ProviderRegistry,
+        plugins: &PluginRegistry,
         is_version_managed: impl Fn(&str) -> bool,
         inherited_ollama: Option<u32>,
     ) -> Self {
@@ -151,7 +204,12 @@ impl RuntimeProvidersOutcome {
                 .into_iter()
                 .map(|behavior| {
                     let managed = is_version_managed(&behavior.managed_runtime_app_id);
-                    RuntimeProviderDescriptor::from_behavior(behavior, managed, inherited_ollama)
+                    RuntimeProviderDescriptor::from_behavior(
+                        behavior,
+                        plugins,
+                        managed,
+                        inherited_ollama,
+                    )
                 })
                 .collect(),
         }
@@ -161,15 +219,18 @@ impl RuntimeProvidersOutcome {
 /// Producer-made samples for the desktop conformance tests.
 #[cfg(feature = "export-contract")]
 pub(crate) fn runtime_provider_fixtures() -> serde_json::Result<serde_json::Value> {
-    let registry = ProviderRegistry::builtin();
+    let plugins = crate::plugins::registry();
+    let registry = pumas_library::plugins::ProviderProjection::from_registry(&plugins).providers;
     Ok(serde_json::json!({
         "runtime_providers": RuntimeProvidersOutcome::from_registry(
             &registry,
+            &plugins,
             |app_id| app_id != "torch",
             None,
         ),
         "runtime_providers_empty": RuntimeProvidersOutcome::from_registry(
             &ProviderRegistry::from_behaviors([]),
+            &PluginRegistry::empty(),
             |_| true,
             None,
         ),
@@ -233,6 +294,7 @@ mod tests {
         let registry = ProviderRegistry::builtin();
         let outcome = RuntimeProvidersOutcome::from_registry(
             &registry,
+            &PluginRegistry::empty(),
             |app_id| app_id == "onnx-runtime",
             None,
         );
@@ -262,6 +324,12 @@ mod tests {
             onnx,
             &serde_json::json!({
                 "provider": "onnx_runtime",
+                // No manifest in this registry: the raw ids stand in.
+                "display_name": "onnx_runtime",
+                "description": "",
+                "provider_mode_labels": [
+                    {"provider_mode": "onnx_serve", "label": "onnx_serve"}
+                ],
                 "app_id": "onnx-runtime",
                 "version_managed": true,
                 "provider_modes": ["onnx_serve"],
@@ -311,7 +379,12 @@ mod tests {
     #[test]
     fn a_cpu_only_torch_install_narrows_torch_to_the_cpu() {
         let registry = ProviderRegistry::builtin();
-        let mut outcome = RuntimeProvidersOutcome::from_registry(&registry, |_| true, None);
+        let mut outcome = RuntimeProvidersOutcome::from_registry(
+            &registry,
+            &PluginRegistry::empty(),
+            |_| true,
+            None,
+        );
         outcome.set_device_modes(RuntimeProviderId::Torch, vec![RuntimeDeviceMode::Cpu]);
         let value = serde_json::to_value(&outcome).unwrap();
         let providers = value["providers"].as_array().unwrap();

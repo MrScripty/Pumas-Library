@@ -207,6 +207,11 @@ async fn models(shared: &Shared, config: &ConnectorListenerConfig) -> Response {
         if let Some(context) = entry.get("context_length") {
             listed["context_length"] = context.clone();
         }
+        // Where the gateway says the model runs (ct-agent leaves the GPU
+        // off the card when every shared model is on the CPU).
+        if let Some(device) = entry.get("device") {
+            listed["device"] = device.clone();
+        }
         data.push(listed);
     }
     Json(json!({ "object": "list", "data": data })).into_response()

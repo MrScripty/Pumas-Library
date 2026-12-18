@@ -438,6 +438,58 @@ async fn wait_for_download_settlement<F, Fut>(
     }
 }
 
+/// Which models the declarations reactor has settled or queued this run.
+///
+/// Both sets sit under one lock so that dequeuing and settling a model is a
+/// single step, and enqueuing checks both. Event handling reads a model's
+/// state, then awaits its record before enqueuing it; a resolution can finish
+/// in that gap, so enqueuing must refuse a model settled meanwhile rather
+/// than trust the earlier read.
+#[derive(Default)]
+struct ReactorState(std::sync::Mutex<ReactorSets>);
+
+#[derive(Default)]
+struct ReactorSets {
+    /// Models whose declarations are recorded or known to be absent.
+    settled: HashSet<String>,
+    /// Models queued or being resolved.
+    queued: HashSet<String>,
+}
+
+impl ReactorState {
+    fn is_settled(&self, model_id: &str) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|sets| sets.settled.contains(model_id))
+    }
+
+    fn settle(&self, model_id: String) {
+        if let Ok(mut sets) = self.0.lock() {
+            sets.settled.insert(model_id);
+        }
+    }
+
+    /// Queue `model_id` unless it is settled or already queued; true when
+    /// the caller should send it to the worker.
+    fn enqueue(&self, model_id: &str) -> bool {
+        self.0.lock().is_ok_and(|mut sets| {
+            !sets.settled.contains(model_id) && sets.queued.insert(model_id.to_string())
+        })
+    }
+
+    /// Dequeue a resolved model, settling it in the same step when its
+    /// outcome is final. An unsettled model is queued again by its next
+    /// change.
+    fn finish(&self, model_id: &str, settled: bool) {
+        if let Ok(mut sets) = self.0.lock() {
+            sets.queued.remove(model_id);
+            if settled {
+                sets.settled.insert(model_id.to_string());
+            }
+        }
+    }
+}
+
 /// Follow the update feed and resolve each model that needs declarations.
 ///
 /// Receiving never waits on a resolution: models are queued (once each) for
@@ -453,22 +505,10 @@ where
     use tokio::sync::broadcast::error::RecvError;
 
     let mut updates = library.index().subscribe_model_library_update_events();
-    // Models whose declarations are recorded or known to be absent this run.
-    let settled = std::sync::Mutex::new(HashSet::<String>::new());
-    // Models queued or being resolved.
-    let queued = std::sync::Mutex::new(HashSet::<String>::new());
-    let is_settled = |model_id: &str| settled.lock().is_ok_and(|set| set.contains(model_id));
-    let settle = |model_id: String| {
-        if let Ok(mut set) = settled.lock() {
-            set.insert(model_id);
-        }
-    };
+    let state = ReactorState::default();
     let (queue, mut work) = tokio::sync::mpsc::unbounded_channel::<String>();
     let enqueue = |model_id: String| {
-        if queued
-            .lock()
-            .is_ok_and(|mut set| set.insert(model_id.clone()))
-        {
+        if state.enqueue(&model_id) {
             let _ = queue.send(model_id);
         }
     };
@@ -485,7 +525,7 @@ where
                     match library.list_models().await {
                         Ok(records) => {
                             for record in records {
-                                if needs_declarations(&record) && !is_settled(&record.id) {
+                                if needs_declarations(&record) && !state.is_settled(&record.id) {
                                     enqueue(record.id);
                                 }
                             }
@@ -498,7 +538,7 @@ where
                 }
                 Err(RecvError::Closed) => return,
             };
-            if is_settled(&event.model_id) {
+            if state.is_settled(&event.model_id) {
                 continue;
             }
             let record = match library.get_model(&event.model_id).await {
@@ -516,26 +556,25 @@ where
                 .get("sentence_transformers")
                 .is_some_and(|value| !value.is_null())
             {
-                settle(event.model_id);
+                state.settle(event.model_id);
             }
         }
     };
     let resolve_queued = async {
         while let Some(model_id) = work.recv().await {
             let outcome = resolve_model(model_id.clone()).await;
-            if let Ok(mut set) = queued.lock() {
-                set.remove(&model_id);
-            }
-            match outcome {
+            let settled = match outcome {
                 Ok(DeclarationResolution::Resolved { .. }) => {
                     tracing::info!("Recorded sentence-transformers declarations for {model_id}");
-                    settle(model_id);
+                    true
                 }
-                Ok(DeclarationResolution::NotDeclared { .. }) => settle(model_id),
+                Ok(DeclarationResolution::NotDeclared { .. }) => true,
                 Err(error) => {
                     tracing::warn!("Declarations for {model_id} not resolved: {error}");
+                    false
                 }
-            }
+            };
+            state.finish(&model_id, settled);
         }
     };
     // The worker waits on the queue for as long as the feed is open; the
@@ -578,6 +617,35 @@ mod tests {
         .await;
         assert!(started.elapsed() >= std::time::Duration::from_secs(5));
         assert!(started.elapsed() < std::time::Duration::from_secs(6));
+    }
+
+    #[test]
+    fn a_change_read_before_a_resolution_settles_does_not_queue_the_model_again() {
+        let state = ReactorState::default();
+        let id = "embedding/acme/encoder";
+        assert!(state.enqueue(id), "the completed download is queued");
+
+        // A later change arrives while the model is being resolved: the
+        // receiver reads it as unsettled, then awaits the model's record.
+        assert!(!state.is_settled(id));
+        // The resolution finishes during that await.
+        state.finish(id, true);
+        // The receiver's enqueue must see the settlement, not its stale read.
+        assert!(
+            !state.enqueue(id),
+            "a model settled while its change was being read is not resolved again"
+        );
+    }
+
+    #[test]
+    fn a_failed_resolution_is_queued_again_by_the_next_change() {
+        let state = ReactorState::default();
+        let id = "embedding/acme/encoder";
+        assert!(state.enqueue(id));
+        assert!(!state.enqueue(id), "a queued model is queued once");
+        state.finish(id, false);
+        assert!(!state.is_settled(id));
+        assert!(state.enqueue(id), "the next change retries the failure");
     }
 
     #[tokio::test]

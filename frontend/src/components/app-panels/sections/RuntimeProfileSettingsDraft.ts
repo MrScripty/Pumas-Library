@@ -29,7 +29,10 @@ export function profileToDraft(profile: RuntimeProfileConfig): RuntimeProfileDra
   };
 }
 
-/** A new profile's defaults: the first mode of each kind the backend offers. */
+/**
+ * A new profile's defaults: the first mode of each kind the backend offers,
+ * and the device mode the backend chose from what the installed build runs.
+ */
 export function newProfileDraft(providerInfo: RuntimeProviderInfo): RuntimeProfileDraft {
   const { provider } = providerInfo;
 
@@ -42,7 +45,7 @@ export function newProfileDraft(providerInfo: RuntimeProviderInfo): RuntimeProfi
     enabled: true,
     endpoint_url: '',
     port: '',
-    device_mode: providerInfo.device_modes[0] ?? 'auto',
+    device_mode: providerInfo.default_device_mode ?? 'auto',
     device_id: '',
     gpu_layers: '',
     cpu_moe_layers: '',
@@ -99,23 +102,25 @@ export function draftToProfile(
 }
 
 /**
- * The launch options the backend declares for the draft's mode, for a preset
- * Pumas launches; none for an external preset.
+ * The launch options the backend declares for the draft's mode and device
+ * mode, for a preset Pumas launches; none for an external preset.
  */
 export function presetOptions(
-  draft: Pick<RuntimeProfileDraft, 'provider_mode' | 'management_mode'>,
+  draft: Pick<RuntimeProfileDraft, 'provider_mode' | 'management_mode' | 'device_mode'>,
   providerInfo: RuntimeProviderInfo | undefined
 ) {
   if (draft.management_mode !== 'managed') {
     return [];
   }
   return (providerInfo?.preset_options ?? []).filter(
-    (option) => !option.modes?.length || option.modes.includes(draft.provider_mode)
+    (option) =>
+      (!option.modes?.length || option.modes.includes(draft.provider_mode)) &&
+      (!option.device_modes?.length || option.device_modes.includes(draft.device_mode))
   );
 }
 
-// Only values of options that apply to the draft's mode are saved; the
-// backend refuses any other.
+// Only values of options that apply to the draft's mode and device mode are
+// saved; the backend refuses any other.
 function draftPresetOptions(
   draft: RuntimeProfileDraft,
   providerInfo: RuntimeProviderInfo | undefined

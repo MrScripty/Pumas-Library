@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::models::{PresetOptionValue, RuntimeProviderMode};
+use crate::models::{PresetOptionValue, RuntimeDeviceMode, RuntimeProviderMode};
 use crate::plugins::PluginModeId;
 
 /// One launch option of a managed preset.
@@ -26,6 +26,10 @@ pub struct PresetOption {
     /// Provider modes the option applies to; empty means every mode.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modes: Vec<RuntimeProviderMode>,
+    /// Device modes the option applies to; empty means every device mode. A
+    /// GPU placement option does not apply to a CPU preset.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_modes: Vec<RuntimeDeviceMode>,
     /// The option chooses where weights live, replacing the runtime adapter's
     /// automatic placement whenever its value carries arguments.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -58,6 +62,11 @@ pub struct PresetOptionChoice {
     /// placement option, the runtime adapter's automatic placement applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub args: Option<Vec<String>>,
+    /// Component slots (`llm`, `vae`) this value runs from host memory on
+    /// the CPU. The automatic placement leaves them out of the weights it
+    /// fits in GPU memory.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_slots: Vec<String>,
 }
 
 /// The manifest form (camelCase keys), converted into [`PresetOption`].
@@ -69,6 +78,8 @@ pub(crate) struct ManifestPresetOption {
     pub description: String,
     #[serde(default)]
     pub modes: Vec<PluginModeId>,
+    #[serde(default)]
+    pub device_modes: Vec<RuntimeDeviceMode>,
     #[serde(default)]
     pub placement: bool,
     pub kind: ManifestPresetOptionKind,
@@ -93,6 +104,8 @@ pub(crate) struct ManifestPresetOptionChoice {
     pub label: String,
     #[serde(default)]
     pub args: Option<Vec<String>>,
+    #[serde(default)]
+    pub host_slots: Vec<String>,
 }
 
 impl ManifestPresetOption {
@@ -116,6 +129,7 @@ impl ManifestPresetOption {
                         id: choice.id.clone(),
                         label: choice.label.clone(),
                         args: choice.args.clone(),
+                        host_slots: choice.host_slots.clone(),
                     })
                     .collect(),
             },
@@ -125,6 +139,7 @@ impl ManifestPresetOption {
             label: self.label.clone(),
             description: self.description.clone(),
             modes,
+            device_modes: self.device_modes.clone(),
             placement: self.placement,
             kind,
         })
@@ -160,7 +175,8 @@ impl ManifestPresetOption {
                             choice.id
                         ));
                     }
-                    if choice.args.as_deref().is_some_and(bad_args) {
+                    if choice.args.as_deref().is_some_and(bad_args) || bad_args(&choice.host_slots)
+                    {
                         fail(format!(
                             "preset option {id:?} choice {:?} has an empty argument",
                             choice.id
@@ -192,33 +208,49 @@ pub struct PresetLaunchArgs {
     /// No placement option chose a placement, so the runtime adapter's
     /// automatic placement applies.
     pub automatic_placement: bool,
+    /// Component slots the chosen values run on the CPU from host memory.
+    pub host_slots: Vec<String>,
 }
 
-/// The options that apply to `mode`.
+/// The options that apply to a preset in `mode` on `device_mode`.
 pub fn options_for_mode(
     options: &[PresetOption],
     mode: RuntimeProviderMode,
+    device_mode: RuntimeDeviceMode,
 ) -> impl Iterator<Item = &PresetOption> {
-    options
-        .iter()
-        .filter(move |option| option.modes.is_empty() || option.modes.contains(&mode))
+    options.iter().filter(move |option| {
+        (option.modes.is_empty() || option.modes.contains(&mode))
+            && (option.device_modes.is_empty() || option.device_modes.contains(&device_mode))
+    })
 }
 
-/// Why `values` cannot be stored for a preset in `mode`, if they cannot.
+/// Why `values` cannot be stored for a preset in `mode` on `device_mode`,
+/// if they cannot.
 pub fn refusal(
     options: &[PresetOption],
     mode: RuntimeProviderMode,
+    device_mode: RuntimeDeviceMode,
     values: &BTreeMap<String, PresetOptionValue>,
 ) -> Option<String> {
     for (key, value) in values {
-        let Some(option) = options_for_mode(options, mode).find(|option| &option.id == key) else {
-            let known: Vec<_> = options_for_mode(options, mode)
+        let Some(option) =
+            options_for_mode(options, mode, device_mode).find(|option| &option.id == key)
+        else {
+            let known: Vec<_> = options_for_mode(options, mode, device_mode)
                 .map(|option| option.id.as_str())
                 .collect();
-            return Some(format!(
-                "preset option {key:?} is not one this runtime declares for this mode; \
-                 it declares {known:?}"
-            ));
+            let elsewhere = options.iter().any(|option| &option.id == key);
+            return Some(if elsewhere {
+                format!(
+                    "preset option {key:?} does not apply to a preset on this device mode \
+                     ({device_mode:?}); it applies here to {known:?}"
+                )
+            } else {
+                format!(
+                    "preset option {key:?} is not one this runtime declares for this mode; \
+                     it declares {known:?}"
+                )
+            });
         };
         match (&option.kind, value) {
             (PresetOptionKind::Flag { .. }, PresetOptionValue::Flag(_)) => {}
@@ -244,19 +276,21 @@ pub fn refusal(
     None
 }
 
-/// The arguments `values` add to a launch in `mode`, in declaration order.
-/// Values were checked by [`refusal`] when the preset was saved; one that no
-/// longer matches the runtime's declaration is skipped.
+/// The arguments `values` add to a launch in `mode` on `device_mode`, in
+/// declaration order. The launch refuses values [`refusal`] refuses before
+/// it gets here; one that no longer matches the declaration adds nothing.
 pub fn launch_args(
     options: &[PresetOption],
     mode: RuntimeProviderMode,
+    device_mode: RuntimeDeviceMode,
     values: &BTreeMap<String, PresetOptionValue>,
 ) -> PresetLaunchArgs {
     let mut launch = PresetLaunchArgs {
         args: Vec::new(),
         automatic_placement: true,
+        host_slots: Vec::new(),
     };
-    for option in options_for_mode(options, mode) {
+    for option in options_for_mode(options, mode, device_mode) {
         let chosen = match (&option.kind, values.get(&option.id)) {
             (PresetOptionKind::Flag { args }, Some(PresetOptionValue::Flag(true))) => {
                 Some(args.clone())
@@ -267,10 +301,15 @@ pub fn launch_args(
                     Some(PresetOptionValue::Choice(id)) => id,
                     _ => default,
                 };
-                choices
-                    .iter()
-                    .find(|choice| &choice.id == id)
-                    .and_then(|choice| choice.args.clone())
+                let choice = choices.iter().find(|choice| &choice.id == id);
+                if let Some(choice) = choice {
+                    for slot in &choice.host_slots {
+                        if !launch.host_slots.contains(slot) {
+                            launch.host_slots.push(slot.clone());
+                        }
+                    }
+                }
+                choice.and_then(|choice| choice.args.clone())
             }
         };
         if let Some(args) = chosen {
@@ -294,6 +333,7 @@ mod tests {
                 label: "Weights".into(),
                 description: "Where weights live".into(),
                 modes: vec![],
+                device_modes: vec![RuntimeDeviceMode::Gpu],
                 placement: true,
                 kind: PresetOptionKind::Choice {
                     default: "auto".into(),
@@ -302,16 +342,19 @@ mod tests {
                             id: "auto".into(),
                             label: "Automatic".into(),
                             args: None,
+                            host_slots: vec![],
                         },
                         PresetOptionChoice {
                             id: "resident".into(),
                             label: "GPU".into(),
                             args: Some(vec![]),
+                            host_slots: vec![],
                         },
                         PresetOptionChoice {
                             id: "offload".into(),
                             label: "Offload".into(),
                             args: Some(vec!["--offload-to-cpu".into()]),
+                            host_slots: vec![],
                         },
                     ],
                 },
@@ -321,13 +364,41 @@ mod tests {
                 label: "Encoder on CPU".into(),
                 description: "Keeps the encoder in RAM".into(),
                 modes: vec![RuntimeProviderMode::SdServe],
+                device_modes: vec![],
                 placement: false,
                 kind: PresetOptionKind::Flag {
                     args: vec!["--clip-on-cpu".into()],
                 },
             },
+            PresetOption {
+                id: "cpu_components".into(),
+                label: "On the CPU".into(),
+                description: "Runs components on the CPU".into(),
+                modes: vec![],
+                device_modes: vec![RuntimeDeviceMode::Gpu],
+                placement: false,
+                kind: PresetOptionKind::Choice {
+                    default: "none".into(),
+                    choices: vec![
+                        PresetOptionChoice {
+                            id: "none".into(),
+                            label: "None".into(),
+                            args: None,
+                            host_slots: vec![],
+                        },
+                        PresetOptionChoice {
+                            id: "encoder".into(),
+                            label: "Encoder".into(),
+                            args: Some(vec!["--backend".into(), "te=cpu".into()]),
+                            host_slots: vec!["llm".into(), "clip_l".into()],
+                        },
+                    ],
+                },
+            },
         ]
     }
+
+    const GPU: RuntimeDeviceMode = RuntimeDeviceMode::Gpu;
 
     fn values(pairs: &[(&str, PresetOptionValue)]) -> BTreeMap<String, PresetOptionValue> {
         pairs
@@ -338,7 +409,12 @@ mod tests {
 
     #[test]
     fn unset_options_keep_the_automatic_placement_and_add_nothing() {
-        let launch = launch_args(&options(), RuntimeProviderMode::SdServe, &BTreeMap::new());
+        let launch = launch_args(
+            &options(),
+            RuntimeProviderMode::SdServe,
+            GPU,
+            &BTreeMap::new(),
+        );
         assert!(launch.automatic_placement);
         assert!(launch.args.is_empty());
     }
@@ -349,13 +425,13 @@ mod tests {
             ("encoder_cpu", PresetOptionValue::Flag(true)),
             ("weights", PresetOptionValue::Choice("offload".into())),
         ]);
-        let launch = launch_args(&options(), RuntimeProviderMode::SdServe, &chosen);
+        let launch = launch_args(&options(), RuntimeProviderMode::SdServe, GPU, &chosen);
         assert!(!launch.automatic_placement);
         assert_eq!(launch.args, ["--offload-to-cpu", "--clip-on-cpu"]);
 
         // A choice with empty arguments still replaces the automatic placement.
         let resident = values(&[("weights", PresetOptionValue::Choice("resident".into()))]);
-        let launch = launch_args(&options(), RuntimeProviderMode::SdServe, &resident);
+        let launch = launch_args(&options(), RuntimeProviderMode::SdServe, GPU, &resident);
         assert!(!launch.automatic_placement);
         assert!(launch.args.is_empty());
     }
@@ -363,9 +439,9 @@ mod tests {
     #[test]
     fn options_of_another_mode_do_not_apply() {
         let chosen = values(&[("encoder_cpu", PresetOptionValue::Flag(true))]);
-        let launch = launch_args(&options(), RuntimeProviderMode::TrellisServe, &chosen);
+        let launch = launch_args(&options(), RuntimeProviderMode::TrellisServe, GPU, &chosen);
         assert!(launch.args.is_empty());
-        let reason = refusal(&options(), RuntimeProviderMode::TrellisServe, &chosen).unwrap();
+        let reason = refusal(&options(), RuntimeProviderMode::TrellisServe, GPU, &chosen).unwrap();
         assert!(reason.contains("encoder_cpu"), "{reason}");
     }
 
@@ -375,12 +451,14 @@ mod tests {
         let unknown = refusal(
             &options(),
             mode,
+            GPU,
             &values(&[("x", PresetOptionValue::Flag(true))]),
         );
         assert!(unknown.unwrap().contains("\"weights\""));
         let bad_choice = refusal(
             &options(),
             mode,
+            GPU,
             &values(&[("weights", PresetOptionValue::Choice("cpu".into()))]),
         )
         .unwrap();
@@ -388,6 +466,7 @@ mod tests {
         let wrong_type = refusal(
             &options(),
             mode,
+            GPU,
             &values(&[("encoder_cpu", PresetOptionValue::Choice("on".into()))]),
         )
         .unwrap();
@@ -395,8 +474,35 @@ mod tests {
         assert!(refusal(
             &options(),
             mode,
+            GPU,
             &values(&[("weights", PresetOptionValue::Choice("auto".into()))])
         )
         .is_none());
+    }
+
+    #[test]
+    fn gpu_options_do_not_apply_to_a_cpu_preset() {
+        let chosen = values(&[("weights", PresetOptionValue::Choice("offload".into()))]);
+        let cpu = RuntimeDeviceMode::Cpu;
+        let launch = launch_args(&options(), RuntimeProviderMode::SdServe, cpu, &chosen);
+        assert!(launch.automatic_placement);
+        assert!(launch.args.is_empty());
+        let reason = refusal(&options(), RuntimeProviderMode::SdServe, cpu, &chosen).unwrap();
+        assert!(reason.contains("does not apply"), "{reason}");
+        assert!(reason.contains("encoder_cpu"), "{reason}");
+    }
+
+    #[test]
+    fn chosen_values_name_the_slots_they_run_on_the_cpu() {
+        let chosen = values(&[(
+            "cpu_components",
+            PresetOptionValue::Choice("encoder".into()),
+        )]);
+        let launch = launch_args(&options(), RuntimeProviderMode::SdServe, GPU, &chosen);
+        // Not a placement option: the automatic placement still applies,
+        // without the slots the preset keeps on the CPU.
+        assert!(launch.automatic_placement);
+        assert_eq!(launch.host_slots, ["llm", "clip_l"]);
+        assert_eq!(launch.args, ["--backend", "te=cpu"]);
     }
 }

@@ -151,6 +151,9 @@ export function RuntimeProfileSettingsFields({
             </option>
           ))}
         </select>
+        {providerInfo.default_device_mode == null && (
+          <span className="block">{providerInfo.default_device_mode_reason}</span>
+        )}
       </label>
       {isManagedProfile && (
         <RuntimeVersionField

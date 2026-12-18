@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Managed Ollama on Apple Silicon Macs. Ollama profiles now launch as
+  managed processes on macOS (arm64) and its versions are offered there, as
+  on Linux. Intel Macs stay refused before any download with the existing
+  reason; Windows stays refused with its reason. There is no Mac test host:
+  the macOS CI legs are the evidence (`evidence/ollama-macos-aarch64.json`).
+
+- `/v1/models` entries, and the connector listener's model list, carry an
+  optional `device`: `cpu` or the GPU kind (`cuda`, `rocm`, `vulkan`,
+  `metal`, ...) the model is served on, derived from the serving's device
+  mode, device ID and llama.cpp runtime build; omitted when unknown. Community
+  Tokens' ct-agent uses it to leave the GPU off the box card when every shared
+  model runs on the CPU.
+
+- `/v1/models` work labels gain `mesh_generation`: a trellis.cpp mesh model
+  now lists it in `capabilities`, as other runtimes list theirs. Additive;
+  existing labels and `operations` are unchanged.
+
 - Sharing view for connector plugins (ADR 0017 section 6). A new Sharing
   place in the rail shows each connector's install (with the build stage, then
   the development source, repository, commit, licence and source link), the
@@ -95,6 +112,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   alias, returns results inline only, and pauses with 503 `box_busy` while
   any owner generation is in flight on `/v1`. `/v1` is unchanged. See
   [the pumas-rpc README](rust/crates/pumas-rpc/README.md#connector-listener).
+- Default presets, and a new preset in the editor, start on a device mode the
+  installed runtime build runs: a CPU-only Torch build gets a CPU preset, and
+  a llama.cpp archive with no GPU backend gets no GPU preset. The backend
+  reports it as `default_device_mode` on `get_runtime_providers`, with
+  `default_device_mode_reason`; a runtime that records no device support keeps
+  its declared order and says so. A build that runs none of the runtime's
+  device modes gets no default preset, and the editor shows why.
 - Plugin manifests (ADR 0014, phase 1). Each shipped runtime is now described
   by one reviewed manifest in `launcher-data/plugins/`, schema version 1,
   which `pumas-rpc` compiles in and checks at build and startup. Native
@@ -253,41 +277,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   model, so a shared component is stored once. A runtime plugin registers its
   slot vocabulary; the record is checked when it is set and resolved again at
   every launch, and a missing package or file is named.
-- Preset options declared by runtime plugins: a plugin manifest's
-  `placement.presetOptions` lists launch options (a flag, or a choice of
-  values) with the arguments each value adds. `get_runtime_providers` reports
-  them as `preset_options`, a runtime profile stores the chosen values in
-  `options`, the preset editor shows them, and saving an undeclared option or
-  value is refused with the accepted ones. stable-diffusion.cpp declares weight
-  placement (automatic, all on the GPU, or offloaded to RAM), text encoder and
-  VAE on the CPU, the attention kernel, tiled VAE decode and memory-mapped
-  weights.
-- stable-diffusion.cpp image and video requests take the model's saved
-  inference settings (seed, inference steps, guidance scale, frame rate) for
-  options the request leaves out.
-- stable-diffusion.cpp as a managed runtime (ADR 0011), declared by its plugin
-  manifest (`launcher-data/plugins/sd-cpp.json`, ADR 0014) with
-  `image_generation` and `video_generation` work: install upstream's
-  current builds (Linux CUDA from upstream's container image with NVIDIA's
-  CUDA 12 wheels, Vulkan, ROCm and CPU zips; Windows CUDA 12 with its runtime, Vulkan, ROCm and CPU; macOS
-  Metal), with a refusal naming the library and versions when the host's C or
-  C++ runtime or NVIDIA driver is too old or a build would load a library it
-  does not ship, and serve one `sd-server` per model. Its plugin registers
-  its recipe slots as component slots (`runtime: "sd-cpp"` with a `recipe`),
-  so a shared VAE or text encoder is stored once; serving checks the record
-  against the runtime's own recipe and names any missing slot.
-- `image_generation` accepts a `prompt` with one reference image for models
-  whose runtime declares editing, and stable-diffusion.cpp video models
-  generate text-to-video and image-to-video clips with sound when they declare
-  an audio VAE; the descriptor then lists `audio` among the outputs. The
-  desktop "Try it" panel offers image generation and editing.
-- stable-diffusion.cpp generation options: `steps`, `guidance`,
-  `sampling_method` and `scheduler` for `image_generation` and
-  `video_generation`, with the samplers and schedulers the installed build
-  offers reported as `option_choices`, refused with the offered list
-  otherwise, and offered in the **Try it** panel. MiniMax-H3-Image (text to
-  image and reference-image editing) serves through its upstream recipe from a
-  component declaration.
 - Speech output: the new `speech_generation` capability turns text into
   audio (`pcm_s16le` or `pcm_f32le`, with its sample rate in the result).
   llama.cpp models that declare speech output, such as LFM3-Audio and
@@ -478,6 +467,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   watcher that reconciles the model library in the background (on by
   default), for a host that drives the library itself and needs consecutive
   operations to see only its own changes.
+- Preset options declared by runtime plugins: a plugin manifest's
+  `placement.presetOptions` lists launch options (a flag, or a choice of
+  values) with the arguments each value adds, the device modes each applies
+  to, and the component slots a value runs on the CPU. `get_runtime_providers`
+  reports them as `preset_options`, a runtime profile stores the chosen values
+  in `options`, the preset editor shows those for the preset's mode and device
+  mode, and saving an undeclared option or value, or one for another device
+  mode, is refused with the accepted ones. stable-diffusion.cpp runs a model
+  GPU only, split (weights in RAM, loaded onto the GPU per component within
+  the free GPU memory) or CPU only (device mode CPU: `--backend cpu` with the
+  GPUs hidden), and declares the text encoder and VAE on the CPU, the attention
+  kernel, tiled VAE decode and memory-mapped weights. Automatic placement
+  leaves the components a preset runs on the CPU out of what it fits in GPU
+  memory.
+- stable-diffusion.cpp image and video requests take the model's saved
+  inference settings (seed, inference steps, guidance scale, frame rate) for
+  options the request leaves out.
+- stable-diffusion.cpp as a managed runtime (ADR 0011), declared by its plugin
+  manifest (`launcher-data/plugins/sd-cpp.json`, ADR 0014) with
+  `image_generation` and `video_generation` work: install upstream's
+  current builds (Linux CUDA from upstream's container image with NVIDIA's
+  CUDA 12 wheels, Vulkan, ROCm and CPU zips; Windows CUDA 12 with its runtime, Vulkan, ROCm and CPU; macOS
+  Metal), with a refusal naming the library and versions when the host's C or
+  C++ runtime or NVIDIA driver is too old or a build would load a library it
+  does not ship, and serve one `sd-server` per model. Its plugin registers
+  its recipe slots as component slots (`runtime: "sd-cpp"` with a `recipe`),
+  so a shared VAE or text encoder is stored once; serving checks the record
+  against the runtime's own recipe and names any missing slot.
+- `image_generation` accepts a `prompt` with one reference image for models
+  whose runtime declares editing, and stable-diffusion.cpp video models
+  generate text-to-video and image-to-video clips with sound when they declare
+  an audio VAE; the descriptor then lists `audio` among the outputs. The
+  desktop "Try it" panel offers image generation and editing.
+- stable-diffusion.cpp generation options: `steps`, `guidance`,
+  `sampling_method` and `scheduler` for `image_generation` and
+  `video_generation`, with the samplers and schedulers the installed build
+  offers reported as `option_choices`, refused with the offered list
+  otherwise, and offered in the **Try it** panel. MiniMax-H3-Image (text to
+  image and reference-image editing) serves through its upstream recipe from a
+  component declaration.
 
 ### Changed
 
@@ -727,9 +756,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The declaration-driven Nunchaku SVDQuant path is unit-tested and refuses
   with its reasons live, but has not yet generated an image on a runtime with
   the Nunchaku extra installed.
+- stable-diffusion.cpp ships its video generation (LTX-2.5) and
+  MiniMax-H3-Image unproven: their recipes and requests are unit-tested, but
+  no LTX-2.5 or MiniMax-H3-Image model has been run live, and neither is
+  marked qualified. Whether an empty `custom_sigmas` list leaves the sampler's
+  own schedule in place is unproven too. The Linux variant is qualified on the
+  FLUX.3 Image Klein run in
+  [`evidence/sd-cpp-linux-x86_64.json`](launcher-data/plugins/evidence/sd-cpp-linux-x86_64.json).
 
 ### Fixed
 
+- A llama.cpp CPU profile now launches with `--device none` as well as
+  `--n-gpu-layers 0`, so a Vulkan, Metal, SYCL or OpenCL build no longer
+  offloads work a CPU profile asked to keep on the CPU.
+
+- The HTTP server logs why it refused to start (event
+  `http_startup_refused`, with the reason: a stop requested during startup,
+  the listener exiting early, or a failed custody handoff or publication) as
+  soon as it decides, before it drains. Before, the reason was reported only
+  after the drain had finished, so a stalled drain left no record of it. The
+  test `latched_stop_before_publication_settles_constructor_without_deadlock`
+  no longer fails under parallel load: its 5-second deadlock bound now applies
+  only to that drain (under 0.1 s even beside the full test suite), not to
+  building the server's TLS clients, which took over 7 s on a busy host
+  (#275).
 - Connector status (ADR 0017 section 5): a stop's result stays shown as
   `stopped` with whether it was complete (an incomplete drain is never shown
   as a clean stop) until the next start or policy change, instead of turning
@@ -761,10 +811,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   boxes the handler it calls, so its frame is 4 to 164 KB. A Torch serve in a
   debug build needed about 1995 KiB of stack and now needs about 780 KiB.
   Release builds are unaffected apart from one allocation per request.
-- A download from a source that closes every connection part-way (as
-  GitHub's package CDN does on long files) now completes: an attempt that
-  extends the verified prefix starts the retry count again, so the budget
-  bounds consecutive failed attempts after the last progress.
 - The model gateway no longer drops a loaded model for a moment every 30
   seconds. A managed llama.cpp router sends nothing on its model event stream
   while no model changes state, and Pumas took that silence for a lost router:
@@ -1299,6 +1345,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The Torch engine's description no longer says it has an
   "OpenAI-compatible API". The sidecar's own `/v1` routes are a private,
   OpenAI-shaped text subset; clients use the Pumas `/v1` gateway.
+- The sentence-transformers declarations reactor no longer resolves a
+  model twice when a change to it is read while its first resolution
+  finishes. Enqueuing now checks the settled set under the same lock that
+  settles and dequeues a model, so the stale "not settled" read taken before
+  the record lookup cannot queue it again.
+- A download from a source that closes every connection part-way (as
+  GitHub's package CDN does on long files) now completes: an attempt that
+  extends the verified prefix starts the retry count again, so the budget
+  bounds consecutive failed attempts after the last progress.
 
 ### Security
 

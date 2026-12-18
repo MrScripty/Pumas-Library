@@ -583,11 +583,8 @@ pub fn memory_placement(weights_bytes: u64, gpu: Result<(&str, u64), &str>) -> M
             ),
         },
         Ok((label, free)) => {
-            let budget = free.saturating_sub(OTHER_PROCESSES_RESERVE_GIB * GIB);
             let mut args = vec!["--offload-to-cpu".to_string()];
-            if budget >= GIB {
-                args.extend(["--max-vram".to_string(), format!("{:.1}", gib(budget))]);
-            }
+            args.extend(vram_budget_args(free));
             MemoryPlacement {
                 args,
                 reason: format!(
@@ -606,6 +603,31 @@ pub fn memory_placement(weights_bytes: u64, gpu: Result<(&str, u64), &str>) -> M
             ),
         },
     }
+}
+
+/// The `--max-vram` budget for weights offloaded to host memory: what is
+/// free on the GPU less [`OTHER_PROCESSES_RESERVE_GIB`], so the runtime leaves
+/// the memory other processes hold alone. Nothing below 1 GiB, where the
+/// runtime's own live-free-memory reading is the better bound.
+pub fn vram_budget_args(free_bytes: u64) -> Vec<String> {
+    let budget = free_bytes.saturating_sub(OTHER_PROCESSES_RESERVE_GIB * GIB);
+    if budget >= GIB {
+        vec![
+            "--max-vram".to_string(),
+            format!("{:.1}", budget as f64 / GIB as f64),
+        ]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The arguments a CPU preset adds: every component computes on the CPU with
+/// its parameters in host memory, so the GPU is not used.
+pub fn cpu_only_args() -> Vec<String> {
+    ["--backend", "cpu", "--params-backend", "cpu"]
+        .into_iter()
+        .map(str::to_string)
+        .collect()
 }
 
 /// The host libraries a Linux build may load from the host: the C runtime,

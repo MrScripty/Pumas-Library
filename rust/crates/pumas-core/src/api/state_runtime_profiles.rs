@@ -468,48 +468,72 @@ async fn prepare_runtime_profile_launch_spec(
             .await
             .map_err(|err| PumasError::Other(format!("component check failed: {err}")))?
             .map_err(|message| PumasError::InvalidParams { message })?;
-            let weights = resolved
-                .iter()
-                .fold(0u64, |sum, component| sum.saturating_add(component.bytes));
             launch_spec.extra_args.extend(
                 components_record
                     .launch_args(&resolved)
                     .map_err(|message| PumasError::InvalidParams { message })?,
             );
-            // The runtime computes on the first GPU it sees: measure that one,
-            // as the profile's device visibility narrows the set. The
-            // readings are NVIDIA's, so only a CUDA build is measured.
-            let cuda_build =
-                crate::sd_cpp_distribution::installed_cuda_major(version_dir).is_some();
-            let gpu = if cuda_build {
-                let pci_order = cuda_pci_order(&launch_spec);
-                runtime_gpus(primary, &launch_spec)
-                    .await
-                    .and_then(|gpus| sd_cpp_compute_gpu(gpus, pci_order))
+            if launch_spec.device.mode == RuntimeDeviceMode::Cpu {
+                // A CPU preset: every component and its parameters on the
+                // CPU, like llama.cpp's `--device none`.
+                tracing::info!(model_id, "stable-diffusion.cpp runs on the CPU only");
+                launch_spec
+                    .extra_args
+                    .extend(crate::sd_cpp_distribution::cpu_only_args());
             } else {
-                Err(
-                    "the installed build is not a CUDA build, and Pumas reads only NVIDIA GPU \
-                     memory"
-                        .to_string(),
-                )
-            };
-            let gpu = gpu
-                .as_ref()
-                .map(|gpu| (gpu.label.as_str(), gpu.free_bytes))
-                .map_err(String::as_str);
-            if launch_spec.automatic_placement {
-                let placement = crate::sd_cpp_distribution::memory_placement(weights, gpu);
-                tracing::info!(
-                    model_id,
-                    reason = placement.reason.as_str(),
-                    "stable-diffusion.cpp weight placement"
-                );
-                launch_spec.extra_args.extend(placement.args);
-            } else {
-                tracing::info!(
-                    model_id,
-                    "stable-diffusion.cpp weight placement chosen by the preset's options"
-                );
+                // What the GPU must hold: the components the preset does not
+                // run on the CPU.
+                let weights = resolved
+                    .iter()
+                    .filter(|component| !launch_spec.host_slots.contains(&component.slot))
+                    .fold(0u64, |sum, component| sum.saturating_add(component.bytes));
+                // The runtime computes on the first GPU it sees: measure that
+                // one, as the profile's device visibility narrows the set. The
+                // readings are NVIDIA's, so only a CUDA build is measured.
+                let cuda_build =
+                    crate::sd_cpp_distribution::installed_cuda_major(version_dir).is_some();
+                let gpu = if cuda_build {
+                    let pci_order = cuda_pci_order(&launch_spec);
+                    runtime_gpus(primary, &launch_spec)
+                        .await
+                        .and_then(|gpus| sd_cpp_compute_gpu(gpus, pci_order))
+                } else {
+                    Err(
+                        "the installed build is not a CUDA build, and Pumas reads only NVIDIA \
+                         GPU memory"
+                            .to_string(),
+                    )
+                };
+                let gpu = gpu
+                    .as_ref()
+                    .map(|gpu| (gpu.label.as_str(), gpu.free_bytes))
+                    .map_err(String::as_str);
+                if launch_spec.automatic_placement {
+                    let placement = crate::sd_cpp_distribution::memory_placement(weights, gpu);
+                    tracing::info!(
+                        model_id,
+                        reason = placement.reason.as_str(),
+                        "stable-diffusion.cpp weight placement"
+                    );
+                    launch_spec.extra_args.extend(placement.args);
+                } else {
+                    // The preset chose the placement. Weights it keeps in host
+                    // memory get the same GPU budget the automatic offload
+                    // sets, unless the preset sets its own.
+                    let has = |flag: &str| launch_spec.extra_args.iter().any(|arg| arg == flag);
+                    let unbounded_offload = has("--offload-to-cpu") && !has("--max-vram");
+                    if unbounded_offload {
+                        if let Ok((_, free)) = gpu {
+                            launch_spec
+                                .extra_args
+                                .extend(crate::sd_cpp_distribution::vram_budget_args(free));
+                        }
+                    }
+                    tracing::info!(
+                        model_id,
+                        "stable-diffusion.cpp weight placement chosen by the preset's options"
+                    );
+                }
             }
             // The server's catalog, outputs and scripts go to this profile's
             // own scratch, emptied at every launch; the media view is off.
@@ -1075,7 +1099,15 @@ fn apply_llama_cpp_launch_overrides(
 }
 
 fn remove_llama_cpp_device_args(args: &[String]) -> Vec<String> {
-    remove_args_with_values(args, &["--n-gpu-layers", "--tensor-split", "--n-cpu-moe"])
+    remove_args_with_values(
+        args,
+        &[
+            "--device",
+            "--n-gpu-layers",
+            "--tensor-split",
+            "--n-cpu-moe",
+        ],
+    )
 }
 
 fn remove_arg_with_value(args: &[String], flag: &str) -> Vec<String> {
@@ -1097,7 +1129,10 @@ fn remove_args_with_values(args: &[String], flags: &[&str]) -> Vec<String> {
 }
 
 fn apply_llama_cpp_device_override_args(args: &mut Vec<String>, device: &RuntimeDeviceSettings) {
-    if let Some(gpu_layers) = llama_cpp_gpu_layers_arg(device) {
+    args.extend(crate::runtime_profiles::llama_cpp_device_selection_args(
+        device,
+    ));
+    if let Some(gpu_layers) = crate::runtime_profiles::llama_cpp_gpu_layers_arg(device) {
         args.extend(["--n-gpu-layers".to_string(), gpu_layers.to_string()]);
     }
     if let Some(layers) = crate::runtime_profiles::llama_cpp_cpu_moe_layers_arg(device) {
@@ -1115,16 +1150,6 @@ fn apply_llama_cpp_device_override_args(args: &mut Vec<String>, device: &Runtime
                     .join(","),
             ]);
         }
-    }
-}
-
-fn llama_cpp_gpu_layers_arg(device: &RuntimeDeviceSettings) -> Option<i32> {
-    match device.mode {
-        RuntimeDeviceMode::Cpu => Some(0),
-        RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice => {
-            Some(device.gpu_layers.unwrap_or(-1))
-        }
-        RuntimeDeviceMode::Auto | RuntimeDeviceMode::Hybrid => device.gpu_layers,
     }
 }
 
@@ -1494,6 +1519,7 @@ mod tests {
             health_check_url: endpoint_url,
             device: Default::default(),
             automatic_placement: true,
+            host_slots: Vec::new(),
         };
 
         apply_llama_cpp_launch_overrides(
@@ -1706,6 +1732,7 @@ mod tests {
             health_check_url: endpoint_url,
             device: Default::default(),
             automatic_placement: true,
+            host_slots: Vec::new(),
         };
 
         apply_llama_cpp_launch_overrides(
@@ -1761,6 +1788,7 @@ mod tests {
             health_check_url: endpoint_url,
             device: Default::default(),
             automatic_placement: true,
+            host_slots: Vec::new(),
         };
 
         apply_llama_cpp_launch_overrides(
@@ -1908,6 +1936,36 @@ mod tests {
             ..Default::default()
         }));
         assert!(!expert_placement_applies(&RuntimeDeviceSettings::default()));
+    }
+
+    #[test]
+    fn a_cpu_placement_disables_every_llama_cpp_device() {
+        // `--device none` keeps a Vulkan, Metal, SYCL or OpenCL build off
+        // the GPU too; `-ngl 0` and the visibility variables stay.
+        let mut args = vec![
+            "--device".to_string(),
+            "Vulkan0".to_string(),
+            "--n-gpu-layers".to_string(),
+            "-1".to_string(),
+        ];
+        let cpu = RuntimeDeviceSettings {
+            mode: RuntimeDeviceMode::Cpu,
+            ..Default::default()
+        };
+        args = remove_llama_cpp_device_args(&args);
+        apply_llama_cpp_device_override_args(&mut args, &cpu);
+        assert_eq!(args, ["--device", "none", "--n-gpu-layers", "0"]);
+        let mut env = std::collections::HashMap::new();
+        apply_device_visibility_override_env(&mut env, &cpu);
+        assert_eq!(
+            env.get("CUDA_VISIBLE_DEVICES").map(String::as_str),
+            Some("")
+        );
+
+        // Other placements leave llama.cpp's device choice alone.
+        let mut gpu_args = Vec::new();
+        apply_llama_cpp_device_override_args(&mut gpu_args, &gpu_device());
+        assert!(!gpu_args.iter().any(|arg| arg == "--device"));
     }
 
     #[test]

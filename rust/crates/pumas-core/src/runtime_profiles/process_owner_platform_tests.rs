@@ -1,9 +1,9 @@
-//! The managed-process lifecycle of trellis.cpp and llama.cpp (dedicated and
-//! router) profiles on each platform.
+//! The managed-process lifecycle of trellis.cpp, llama.cpp (dedicated and
+//! router) and Ollama profiles on each platform.
 //!
-//! The test executable stands in for `trellis-server` and `llama-server`: it
-//! starts a descendant, listens on the profile's endpoint, prints a ready line
-//! and answers every request (`/health`) with `ok`. The owner must launch it,
+//! The test executable stands in for `trellis-server`, `llama-server` and
+//! `ollama serve`: it starts a descendant, listens on the profile's endpoint,
+//! prints a ready line and answers every request (`/health`) with `ok`. The owner must launch it,
 //! attribute the listener to it, and on stop leave neither it nor its
 //! descendant running; a restart (stop, then launch again) owns a new process.
 //! On a platform that does not qualify the runtime the launch is refused with
@@ -97,6 +97,11 @@ const LLAMA_CPP_ROUTER: Runtime = Runtime {
     mode: RuntimeProviderMode::LlamaCppRouter,
     kind: RuntimeProfileBinaryLaunchKind::LlamaCppRouter,
 };
+const OLLAMA: Runtime = Runtime {
+    provider: RuntimeProviderId::Ollama,
+    mode: RuntimeProviderMode::OllamaServe,
+    kind: RuntimeProfileBinaryLaunchKind::OllamaServe,
+};
 
 struct Launch {
     config: BinaryLaunchConfig,
@@ -127,6 +132,7 @@ fn runtime_launch(root: &Path, address: std::net::SocketAddr, runtime: Runtime) 
         health_check_url: RuntimeEndpointUrl::parse(format!("http://{address}/health")).unwrap(),
         device: Default::default(),
         automatic_placement: true,
+        host_slots: Vec::new(),
     };
     let config = BinaryLaunchConfig {
         tag: "fixture+cpu".into(),
@@ -230,7 +236,12 @@ fn each_platform_names_the_managed_runtimes_it_qualifies() {
     ] {
         assert_eq!(platform_launch_refusal(provider, "windows"), None);
     }
-    for provider in [Provider::Torch, Provider::OnnxRuntime, Provider::LlamaCpp] {
+    for provider in [
+        Provider::Torch,
+        Provider::OnnxRuntime,
+        Provider::LlamaCpp,
+        Provider::Ollama,
+    ] {
         assert_eq!(platform_launch_refusal(provider, "macos"), None);
     }
 
@@ -251,13 +262,11 @@ fn each_platform_names_the_managed_runtimes_it_qualifies() {
          not offer yet"
     );
     assert_eq!(
-        refusal(Provider::Ollama, "macos"),
-        "Ollama profiles cannot be launched as managed processes on macOS; the managed \
-         runtimes supported there are: Torch, ONNX Runtime, llama.cpp. A managed Ollama is not \
-         planned there: run Ollama yourself and add it as an external profile"
+        refusal(Provider::Basalt, "macos"),
+        "Basalt profiles cannot be launched as managed processes on macOS; the managed \
+         runtimes supported there are: Torch, ONNX Runtime, llama.cpp, Ollama. Basalt is out \
+         of scope on macOS: Basalt publishes no macOS build"
     );
-    assert!(refusal(Provider::Basalt, "macos")
-        .ends_with("Basalt is out of scope on macOS: Basalt publishes no macOS build"));
     assert!(refusal(Provider::TrellisCpp, "macos")
         .ends_with("trellis.cpp is out of scope on macOS: trellis.cpp publishes no macOS build"));
     assert!(refusal(Provider::Torch, "freebsd").ends_with("are: none"));
@@ -385,6 +394,11 @@ async fn llama_cpp_dedicated_profile_starts_listens_restarts_and_stops_its_whole
 #[tokio::test]
 async fn llama_cpp_router_profile_starts_listens_restarts_and_stops_its_whole_tree() {
     starts_listens_restarts_and_stops_its_whole_tree(LLAMA_CPP_ROUTER).await;
+}
+
+#[tokio::test]
+async fn ollama_profile_starts_listens_restarts_and_stops_its_whole_tree() {
+    starts_listens_restarts_and_stops_its_whole_tree(OLLAMA).await;
 }
 
 /// A router preset edit is committed only while the launched process still

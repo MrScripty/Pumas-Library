@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { RuntimeProfileConfig } from '../../../types/api-runtime-profiles';
 import { testRuntimeProvider } from '../../../test/runtimeProviders';
-import { draftToProfile, newProfileDraft, profileToDraft } from './RuntimeProfileSettingsDraft';
+import { draftToProfile, newProfileDraft, presetOptions, profileToDraft } from './RuntimeProfileSettingsDraft';
 
 const pinnedProfile: RuntimeProfileConfig = {
   profile_id: 'llama-pinned',
@@ -47,8 +47,20 @@ describe('runtime profile draft runtime_version', () => {
         ...testRuntimeProvider('ollama'),
         supports_managed_profiles: false,
         device_modes: ['cpu'],
+        default_device_mode: 'cpu',
       })
     ).toMatchObject({ management_mode: 'external', device_mode: 'cpu' });
+  });
+
+  it('starts on the device mode the backend chose for the installed build', () => {
+    // A CPU-only Torch build: the backend narrows and picks the CPU.
+    expect(
+      newProfileDraft({
+        ...testRuntimeProvider('torch'),
+        device_modes: ['gpu', 'hybrid', 'cpu'],
+        default_device_mode: 'cpu',
+      }).device_mode
+    ).toBe('cpu');
   });
 
   it('never sends a pin for an external profile', () => {
@@ -93,6 +105,7 @@ describe('runtime profile draft preset options', () => {
         id: 'cpu_components',
         label: 'Components on the CPU',
         description: 'Runs the text encoder on the CPU.',
+        device_modes: ['gpu' as const, 'specific_device' as const],
         kind: {
           type: 'choice' as const,
           default: 'none',
@@ -137,5 +150,12 @@ describe('runtime profile draft preset options', () => {
     const dropped = { ...draft, options: { cpu_components: 'vae', mmap: true } };
     expect(draftToProfile(dropped, sdCpp).options).toEqual({ mmap: true });
     expect(draftToProfile({ ...draft, management_mode: 'external' }, sdCpp).options).toEqual({});
+  });
+
+  it('drops GPU-only options from a CPU preset', () => {
+    const draft = { ...profileToDraft(profile), device_mode: 'cpu' as const };
+
+    expect(presetOptions(draft, sdCpp).map((option) => option.id)).toEqual(['mmap']);
+    expect(draftToProfile(draft, sdCpp).options).toEqual({ mmap: true });
   });
 });

@@ -6,6 +6,29 @@
 
 **Next slice:** M6: calm result rows for Find models (CG-I5), then owner review on the real library
 
+**Release sign-off (2026-12-17, `main` at `dd59f2f5`):** A3, A4 and A5 still
+hold. In a scratch HOME: frontend `vitest run` 154 files, 1149 passed (1
+skipped); `test:library-only` 6 passed; `test:desktop-contract` 61 passed; Electron
+`test:desktop-contract-conformance` 55 passed, 0 failed; lint and `check:types` clean;
+Electron `test` 490 passed, 0 failed. SF-08 (startup screens, reveal barrier,
+external links) is satisfied on candidate runs ([issues](../standards-follow-ups-2026-12/issues.md)).
+What A1, A2, A6 and A7 still need, none of which an agent can supply:
+
+- **Code:** M6, the calm Find models result rows (CG-I5).
+  `frontend/src/components/RemoteModelsList.tsx` is unchanged since before
+  the calm GUI.
+- **Owner review on the real library** (A1, A2; CG-I7): a click-through of
+  every function in the reachability table with Ollama, ONNX Runtime and Torch
+  installed, not only llama.cpp in a scratch root.
+- **A6:** a screen-reader pass.
+- **A7:** the engine page in the light theme (screenshot).
+
+Since the last update the calm GUI also gained, outside this plan's
+milestones: the compact Library header and Library maintenance page
+([#288]), engine marks ([#293]), runtime presets created on install
+([#337]), prepared files ([#340]) and the Sharing view for connector plugins
+([#346]).
+
 **Acceptance status:** `partial`
 
 **Execution ledger:** [execution-ledger.md](execution-ledger.md); **issues:** [issues.md](issues.md);
@@ -146,7 +169,7 @@ Mockup element, the frontend view it replaces, and the backend data it needs.
 
 ## Superseded Remediation Items
 
-From [frontend-and-ui](../current-standards-remediation-2026-09-03/frontend-and-ui/issues.md):
+From [frontend-and-ui](https://github.com/MrScripty/Pumas-Library/blob/b5f31c5ce7181a827b6777b44ef2e517547dc8bf/docs/plans/current-standards-remediation-2026-09-03/frontend-and-ui/issues.md) (retired; at `b5f31c5c`):
 
 - FE-I12 (Link Health and Migration Reports disclosures lack expanded
   relationships): the panels move under "Library maintenance" unchanged; the
@@ -179,3 +202,9 @@ needed: the backend creates that folder under any launcher root.
 - A backend gap turns out to need a contract change that is not additive.
 - An accepted serving or download behavior cannot be preserved by the new layout.
 - Another agent lands a provider or modality the extension points do not cover.
+
+[#288]: https://github.com/MrScripty/Pumas-Library/pull/288
+[#293]: https://github.com/MrScripty/Pumas-Library/pull/293
+[#337]: https://github.com/MrScripty/Pumas-Library/pull/337
+[#340]: https://github.com/MrScripty/Pumas-Library/pull/340
+[#346]: https://github.com/MrScripty/Pumas-Library/pull/346

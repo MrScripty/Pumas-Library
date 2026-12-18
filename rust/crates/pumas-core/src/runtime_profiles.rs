@@ -2,12 +2,15 @@
 
 #[path = "runtime_profiles/default_seed.rs"]
 mod default_seed;
+pub use default_seed::{DeviceModeSupport, InstalledRuntime};
 #[path = "runtime_profiles/launch_specs.rs"]
 mod launch_specs;
 #[path = "runtime_profiles/launch_strategy.rs"]
 mod launch_strategy;
 pub(crate) mod llama_cpp_placement;
-pub(crate) use launch_specs::llama_cpp_cpu_moe_layers_arg;
+pub(crate) use launch_specs::{
+    llama_cpp_cpu_moe_layers_arg, llama_cpp_device_selection_args, llama_cpp_gpu_layers_arg,
+};
 #[path = "runtime_profiles/mmproj.rs"]
 pub(crate) mod mmproj;
 #[path = "runtime_profiles/process_owner.rs"]
@@ -723,6 +726,10 @@ pub struct RuntimeProfileLaunchSpec {
     /// No preset option chose where the weights live, so the runtime
     /// adapter's automatic placement applies (`preset_options`).
     pub automatic_placement: bool,
+    /// Component slots the preset's options run on the CPU from host
+    /// memory; the automatic placement leaves them out of what it fits in
+    /// GPU memory.
+    pub host_slots: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1708,6 +1715,7 @@ fn validate_profile_provider_behavior(
         if let Some(message) = crate::providers::preset_options::refusal(
             &behavior.preset_options,
             profile.provider_mode,
+            profile.device.mode,
             &profile.options,
         ) {
             return Err(PumasError::InvalidParams { message });

@@ -699,6 +699,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The HTTP server logs why it refused to start (event
+  `http_startup_refused`, with the reason: a stop requested during startup,
+  the listener exiting early, or a failed custody handoff or publication) as
+  soon as it decides, before it drains. Before, the reason was reported only
+  after the drain had finished, so a stalled drain left no record of it. The
+  test `latched_stop_before_publication_settles_constructor_without_deadlock`
+  no longer fails under parallel load: its 5-second deadlock bound now applies
+  only to that drain (under 0.1 s even beside the full test suite), not to
+  building the server's TLS clients, which took over 7 s on a busy host
+  (#275).
+
 - Connector status (ADR 0017 section 5): a stop's result stays shown as
   `stopped` with whether it was complete (an incomplete drain is never shown
   as a clean stop) until the next start or policy change, instead of turning

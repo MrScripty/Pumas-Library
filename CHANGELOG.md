@@ -500,6 +500,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   generate text-to-video and image-to-video clips with sound when they declare
   an audio VAE; the descriptor then lists `audio` among the outputs. The
   desktop "Try it" panel offers image generation and editing.
+- stable-diffusion.cpp generation options: `steps`, `guidance`,
+  `sampling_method` and `scheduler` for `image_generation` and
+  `video_generation`, with the samplers and schedulers the installed build
+  offers reported as `option_choices`, refused with the offered list
+  otherwise, and offered in the **Try it** panel. MiniMax-H3-Image (text to
+  image and reference-image editing) serves through its upstream recipe from a
+  component declaration.
 
 ### Changed
 
@@ -749,9 +756,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The declaration-driven Nunchaku SVDQuant path is unit-tested and refuses
   with its reasons live, but has not yet generated an image on a runtime with
   the Nunchaku extra installed.
-- stable-diffusion.cpp ships its video generation (LTX-2.5) unproven: the
-  recipe and requests are unit-tested, but no LTX-2.5 model has been run
-  live, and it is not marked qualified. The Linux variant is qualified on the
+- stable-diffusion.cpp ships its video generation (LTX-2.5) and
+  MiniMax-H3-Image unproven: their recipes and requests are unit-tested, but
+  no LTX-2.5 or MiniMax-H3-Image model has been run live, and neither is
+  marked qualified. Whether an empty `custom_sigmas` list leaves the sampler's
+  own schedule in place is unproven too. The Linux variant is qualified on the
   FLUX.3 Image Klein run in
   [`evidence/sd-cpp-linux-x86_64.json`](launcher-data/plugins/evidence/sd-cpp-linux-x86_64.json).
 

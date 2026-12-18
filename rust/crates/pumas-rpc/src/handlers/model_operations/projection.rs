@@ -163,9 +163,23 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
                 width,
                 height,
                 seed,
+                steps,
+                guidance,
+                sampling_method,
+                scheduler,
             },
             OutputFormat::PngBase64,
         ) => {
+            if steps.is_some()
+                || guidance.is_some()
+                || sampling_method.is_some()
+                || scheduler.is_some()
+            {
+                return Err(Rejection::invalid(
+                    "this image runtime takes only width, height and seed; omit steps, \
+                     guidance, sampling_method and scheduler",
+                ));
+            }
             body["prompt"] = json!(text);
             body["width"] = json!(width);
             body["height"] = json!(height);

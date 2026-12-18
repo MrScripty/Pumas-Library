@@ -50,6 +50,7 @@ import {
   decodeRuntimeProfileUpdateFeed,
   decodeServingStatusUpdateFeed,
   decodeStatusTelemetryUpdateNotification,
+  decodeConnectorStatus,
   decodeUpdateStreamError,
   decodeDownloadResolutionRequest,
   type DownloadResolutionRequest,
@@ -82,6 +83,7 @@ import {
   type RuntimeProfileUpdateFeed,
   type ServingStatusUpdateFeed,
   type StatusTelemetryUpdateNotification,
+  type ConnectorStatus,
 } from './desktop-contract';
 
 const launcherRootPresentationTimeoutListeners = new Set<() => void>();
@@ -883,6 +885,11 @@ const electronAPI = {
     callback: (notification: StatusTelemetryUpdateNotification) => void,
     onError: (message: string) => void
   ): (() => void) => subscribeUpdateStream('status-telemetry', decodeStatusTelemetryUpdateNotification,
+    { callback, onError }),
+  onConnectorUpdate: (
+    callback: (status: ConnectorStatus) => void,
+    onError: (message: string) => void
+  ): (() => void) => subscribeUpdateStream('connector', decodeConnectorStatus,
     { callback, onError }),
 
   // ========================================

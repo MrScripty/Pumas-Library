@@ -100,6 +100,7 @@ export type ModelDownloadUpdateListener = (payload: unknown) => void;
 export type RuntimeProfileUpdateListener = (payload: unknown) => void;
 export type ServingStatusUpdateListener = (payload: unknown) => void;
 export type StatusTelemetryUpdateListener = (payload: unknown) => void;
+export type ConnectorUpdateListener = (payload: unknown) => void;
 export type StreamErrorListener = (message: string) => void;
 
 export interface ParsedSseChunk {
@@ -178,6 +179,13 @@ export function parseStatusTelemetryUpdateSseChunk(
   chunk: string
 ): ParsedSseChunk {
   return parseNamedSseChunk(previousBuffer, chunk, 'status-telemetry-update', 'status telemetry');
+}
+
+export function parseConnectorUpdateSseChunk(
+  previousBuffer: string,
+  chunk: string
+): ParsedSseChunk {
+  return parseNamedSseChunk(previousBuffer, chunk, 'connector-update', 'connector');
 }
 
 interface NamedSseStreamSpec {
@@ -439,6 +447,7 @@ export class PythonBridge {
   private runtimeProfileUpdateStream: NamedSseStreamOwner;
   private servingStatusUpdateStream: NamedSseStreamOwner;
   private statusTelemetryUpdateStream: NamedSseStreamOwner;
+  private connectorUpdateStream: NamedSseStreamOwner;
 
   constructor(options: PythonBridgeOptions) {
     const { timerController, onReady, onExit, ...runtimeOptions } = options;
@@ -496,6 +505,14 @@ export class PythonBridge {
       expectedEventName: 'status-telemetry-update',
       warningLabel: 'status telemetry',
       supportsCursor: true,
+    }, this.timerController, streamRuntime);
+    // Connector plugins (ADR 0017): each event is one connector's whole status.
+    this.connectorUpdateStream = new NamedSseStreamOwner({
+      label: 'Connector update',
+      path: '/events/connector-updates',
+      expectedEventName: 'connector-update',
+      warningLabel: 'connector',
+      supportsCursor: false,
     }, this.timerController, streamRuntime);
 
     log.info(`Backend bridge initialized: ${this.options.rustBinaryPath}`);
@@ -884,6 +901,7 @@ export class PythonBridge {
       this.stopRuntimeProfileUpdateStream();
       this.stopServingStatusUpdateStream();
       this.stopStatusTelemetryUpdateStream();
+      this.stopConnectorUpdateStream();
       for (const cancel of [...this.pendingRpcCalls]) cancel();
       if (!child && !starting) return;
 
@@ -1039,12 +1057,24 @@ export class PythonBridge {
     this.statusTelemetryUpdateStream.stop();
   }
 
+  startConnectorUpdateStream(
+    listener: ConnectorUpdateListener,
+    errorListener?: StreamErrorListener
+  ): void {
+    this.connectorUpdateStream.start(listener, errorListener);
+  }
+
+  stopConnectorUpdateStream(): void {
+    this.connectorUpdateStream.stop();
+  }
+
   private resumeListeningUpdateStreams(): void {
     this.modelLibraryUpdateStream.resumeIfListening();
     this.modelDownloadUpdateStream.resumeIfListening();
     this.runtimeProfileUpdateStream.resumeIfListening();
     this.servingStatusUpdateStream.resumeIfListening();
     this.statusTelemetryUpdateStream.resumeIfListening();
+    this.connectorUpdateStream.resumeIfListening();
   }
 
   private closeAllUpdateStreams(): void {
@@ -1053,6 +1083,7 @@ export class PythonBridge {
     this.runtimeProfileUpdateStream.close();
     this.servingStatusUpdateStream.close();
     this.statusTelemetryUpdateStream.close();
+    this.connectorUpdateStream.close();
   }
 
   private clearAllUpdateStreamReconnectTimers(): void {
@@ -1061,6 +1092,7 @@ export class PythonBridge {
     this.runtimeProfileUpdateStream.clearReconnectTimer();
     this.servingStatusUpdateStream.clearReconnectTimer();
     this.statusTelemetryUpdateStream.clearReconnectTimer();
+    this.connectorUpdateStream.clearReconnectTimer();
   }
 
   private clearHealthCheckTimer(): void {

@@ -65,6 +65,8 @@ enum StopMode {
 struct Run {
     phase: Phase,
     listener: ConnectorListenerHandle,
+    /// The listener's in-flight count; each change republishes the status.
+    in_flight: watch::Receiver<usize>,
     key: Secret,
     effective: Effective,
     child: ChildHandle,
@@ -109,6 +111,7 @@ enum Event {
     RestartDue,
     KillDue,
     Drained,
+    InFlight,
 }
 
 enum InstallMessage {
@@ -152,6 +155,12 @@ pub(super) struct Actor {
     /// Connector-refused calls not yet added to the persisted totals.
     pending_refused: BTreeMap<String, u64>,
     shutting_down: bool,
+    /// The last stop's result (`stopped`) is shown until the next start or
+    /// policy change, not replaced by `off` (ADR 0017 section 5: an
+    /// incomplete drain is reported as such).
+    keep_stopped: bool,
+    /// Event lines of a type the manifest does not map.
+    unknown_events: u64,
     status: watch::Sender<ConnectorStatus>,
     updates: broadcast::Sender<ConnectorStatus>,
 }
@@ -212,6 +221,8 @@ pub(super) fn spawn(
         session: Default::default(),
         pending_refused: BTreeMap::new(),
         shutting_down: false,
+        keep_stopped: false,
+        unknown_events: 0,
         status: watch::Sender::new(placeholder_status()),
         updates,
     };
@@ -235,6 +246,22 @@ async fn unless_stopping<T>(
         // A dropped supervisor is a stop as well.
         _ = stop.wait_for(|stopping| *stopping) => None,
         value = read => Some(value),
+    }
+}
+
+/// A connector-reported JSON value with every string redacted, keeping its
+/// shape (objects stay objects).
+fn redact_value(value: &Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(redact(text)),
+        Value::Array(items) => Value::Array(items.iter().map(redact_value).collect()),
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (redact(key), redact_value(value)))
+                .collect(),
+        ),
+        other => other.clone(),
     }
 }
 
@@ -265,6 +292,7 @@ fn placeholder_status() -> ConnectorStatus {
         totals: Default::default(),
         last_error: None,
         malformed_lines: 0,
+        unknown_events: 0,
         reconciled: None,
         models_note: None,
     })
@@ -373,11 +401,14 @@ impl Actor {
                     Some(StopMode::Drain { signalled: false })
                 );
                 let kill_at = self.run.as_ref().and_then(|run| run.kill_at);
-                let (run_messages, listener) = match self.run.as_mut() {
+                let (run_messages, listener, in_flight) = match self.run.as_mut() {
                     Some(Run {
-                        messages, listener, ..
-                    }) => (Some(messages), Some(&*listener)),
-                    None => (None, None),
+                        messages,
+                        listener,
+                        in_flight,
+                        ..
+                    }) => (Some(messages), Some(&*listener), Some(in_flight)),
+                    None => (None, None, None),
                 };
                 let enrol_messages = self.enrol.as_mut().map(|enrol| &mut enrol.messages);
                 let install_messages = self.install_messages.as_mut();
@@ -408,6 +439,15 @@ impl Actor {
                             _ => std::future::pending().await,
                         }
                     } => Event::Drained,
+                    () = async {
+                        let changed = match in_flight {
+                            Some(in_flight) => in_flight.changed().await.is_ok(),
+                            None => false,
+                        };
+                        if !changed {
+                            std::future::pending::<()>().await;
+                        }
+                    } => Event::InFlight,
                 }
             };
             match event {
@@ -446,6 +486,8 @@ impl Actor {
                     }
                 }
                 Event::Drained => self.signal_drain(),
+                // Only the published count changes.
+                Event::InFlight => {}
             }
             self.reconcile().await;
             self.publish();
@@ -634,6 +676,11 @@ impl Actor {
                     .map(|fact| {
                         (
                             fact.model_id.clone(),
+                            effective
+                                .shared
+                                .iter()
+                                .find(|shared| shared.served_id == fact.served_id)
+                                .map(|shared| shared.alias.clone()),
                             fact.endpoints.iter().map(|endpoint| endpoint.name().to_owned()).collect(),
                             fact.slots,
                         )
@@ -649,6 +696,7 @@ impl Actor {
             totals: usage_parts(&self.settings.usage),
             last_error: self.last_error.clone(),
             malformed_lines: self.malformed,
+            unknown_events: self.unknown_events,
             reconciled: self.reconciled.clone(),
             models_note: (self.run.is_some() && effective.shared.is_empty()).then(|| {
                 if self.settings.picked_models.is_empty() {
@@ -708,6 +756,8 @@ impl Actor {
         if self.shutting_down {
             return Err("Pumas is shutting down".into());
         }
+        // A command is a policy change: the status shows what follows it.
+        self.keep_stopped = false;
         match command {
             Command::Install => self.start_install(),
             Command::StartEnrollment {
@@ -1301,7 +1351,9 @@ impl Actor {
                 }
             } else if self.held.is_none() {
                 self.restart_at = None;
-                self.state = ConnectorState::Off { missing: blockers };
+                if !self.keep_stopped {
+                    self.state = ConnectorState::Off { missing: blockers };
+                }
             }
             return;
         };
@@ -1347,6 +1399,7 @@ impl Actor {
     }
 
     async fn launch(&mut self, effective: Effective) {
+        self.keep_stopped = false;
         let (Some(executable), Some(enrolment)) =
             (self.executable.clone(), self.settings.enrolment.clone())
         else {
@@ -1425,6 +1478,7 @@ impl Actor {
         self.state = ConnectorState::Starting;
         self.run = Some(Run {
             phase: Phase::Configuring { token },
+            in_flight: listener.watch_in_flight(),
             listener,
             key,
             effective,
@@ -1634,15 +1688,15 @@ impl Actor {
                     run.configured = true;
                 }
             }
+            // Recorded as unknown, not an error: a newer connector may add
+            // types (ADR 0017 section 5).
             DecodedLine::Unknown { source_type } => {
-                self.last_error = Some((
-                    None,
-                    format!(
-                        "the connector reported an event type this Pumas does not know: {}",
-                        redact(&source_type)
-                    ),
-                    now(),
-                ));
+                self.unknown_events += 1;
+                tracing::debug!(
+                    connector = %self.id,
+                    "the connector reported an event type this Pumas does not map: {}",
+                    redact(&source_type)
+                );
             }
             DecodedLine::Malformed { reason } => {
                 self.malformed += 1;
@@ -1677,10 +1731,13 @@ impl Actor {
             }
             ConnectorEvent::EngineDetected => {
                 self.engine = Some(ConnectorEngine {
-                    engine: record.engine.as_ref().map(|engine| match engine {
-                        Value::String(text) => redact(text),
-                        other => redact(&other.to_string()),
-                    }),
+                    engine: record
+                        .engine
+                        .as_ref()
+                        .map(|engine| match redact_value(engine) {
+                            Value::Object(fields) => fields,
+                            other => serde_json::Map::from_iter([("name".to_owned(), other)]),
+                        }),
                     capabilities: record.capabilities.clone(),
                 });
             }
@@ -1785,6 +1842,7 @@ impl Actor {
                 },
             };
             self.state = ConnectorState::Stopped { reason, complete };
+            self.keep_stopped = !run.relaunch;
             if run.relaunch {
                 self.state = ConnectorState::Starting;
             }

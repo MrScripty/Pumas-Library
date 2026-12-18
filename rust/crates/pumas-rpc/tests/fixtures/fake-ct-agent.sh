@@ -67,7 +67,7 @@ case "$command" in
     if [ -e bad-version ]; then
       V=2 line starting
     fi
-    trap 'n=$(cat hup.count 2>/dev/null || echo 0); echo $((n + 1)) > hup.count; line engine_detected ",\"engine\":{\"name\":\"Pumas\"},\"capabilities\":[\"chat\"]"' HUP
+    trap 'n=$(cat hup.count 2>/dev/null || echo 0); echo $((n + 1)) > hup.count; line models_changed ",\"models\":[]"; line engine_detected ",\"engine\":{\"name\":\"Pumas\"},\"capabilities\":[\"chat\"]"' HUP
     trap 'line shutting_down ",\"mode\":\"drain\",\"in_flight\":0"; [ -e slow-drain ] && sleep 1; line stopped ",\"box\":\"testbox\",\"reason\":\"drained\""; exit 0' TERM
     trap 'line shutting_down ",\"mode\":\"abort\",\"in_flight\":0"; line stopped ",\"box\":\"testbox\",\"reason\":\"stopped\""; exit 0' INT
     line connected ',"box":"testbox","api":"x","models":[]'

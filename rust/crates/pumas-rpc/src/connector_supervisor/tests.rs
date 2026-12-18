@@ -21,14 +21,24 @@ use std::time::Duration;
 const CONNECTOR: &str = "community-tokens";
 const COMMIT: &str = "5fac9d5e1e7634965a0c94bc5128f2ec8a0e24a9";
 
-struct NoServing;
+/// Serves nothing; a call waits while a test holds `hold`.
+struct NoServing {
+    hold: Arc<tokio::sync::Mutex<()>>,
+    /// The `/v1/models` entries of what the host served at launch.
+    served: Vec<Value>,
+}
 
 impl ConnectorServingPath for NoServing {
     fn served_models(&self) -> BoxFuture<'static, Result<Vec<Value>, String>> {
-        Box::pin(async { Ok(Vec::new()) })
+        let served = self.served.clone();
+        Box::pin(async move { Ok(served) })
     }
     fn serve(&self, _request: Request<Body>) -> BoxFuture<'static, Response> {
-        Box::pin(async { Response::new(Body::empty()) })
+        let hold = self.hold.clone();
+        Box::pin(async move {
+            let _held = hold.lock().await;
+            Response::new(Body::empty())
+        })
     }
     fn runs_beside(&self, _served_id: &str, _shared_running: usize) -> BoxFuture<'static, bool> {
         Box::pin(async { false })
@@ -42,6 +52,8 @@ struct FakeHost {
     /// `(model_id, record metadata)`.
     library: Mutex<Vec<(String, serde_json::Value)>>,
     library_changes: broadcast::Sender<()>,
+    /// Held by a test to keep shared calls in flight.
+    hold: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl FakeHost {
@@ -73,6 +85,7 @@ impl FakeHost {
             ]),
             library_changes: broadcast::channel(8).0,
             owner: OwnerActivity::default(),
+            hold: Default::default(),
         })
     }
 
@@ -116,7 +129,16 @@ impl ConnectorHost for FakeHost {
     }
     fn listener_deps(&self) -> Result<ConnectorListenerDeps, String> {
         Ok(ConnectorListenerDeps {
-            serving: Arc::new(NoServing),
+            serving: Arc::new(NoServing {
+                hold: self.hold.clone(),
+                served: self
+                    .served
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .map(|fact| json!({"id": fact.served_id}))
+                    .collect(),
+            }),
             owner_activity: self.owner.clone(),
         })
     }
@@ -400,6 +422,34 @@ async fn enrols_shares_reports_events_reloads_models_and_drains() {
     harness
         .wait("SIGHUP", |_| harness.read("hup.count").trim() == "1")
         .await;
+    // The reload's `models_changed` is a type the manifest does not map:
+    // counted, never shown as the last error. The engine stays an object,
+    // and a served model shows the name it is shared under.
+    let reloaded = harness
+        .wait("the reload's events", |status| {
+            status["unknown_events"] == 1 && status["engine"]["engine"].is_object()
+        })
+        .await;
+    assert_eq!(
+        reloaded["engine"]["engine"]["name"], "Pumas",
+        "{reloaded:#}"
+    );
+    assert!(
+        !reloaded["last_error"]["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("event type"),
+        "{reloaded:#}"
+    );
+    let served = reloaded["policy"]["served_models"].as_array().unwrap();
+    let shared_as = |model: &str| {
+        served
+            .iter()
+            .find(|entry| entry["model_id"] == model)
+            .map(|entry| entry["shared_as"].clone())
+    };
+    assert_eq!(shared_as("llm/qwen/qwen3-8b"), Some(json!("qwen3-8b")));
+    assert_eq!(shared_as("llm/other/second"), Some(json!("second")));
     assert_eq!(harness.read("run.count").trim(), "1");
     assert_eq!(harness.status()["listener"], listener);
     harness.host.serve(&["llm/qwen/qwen3-8b"]);
@@ -415,15 +465,26 @@ async fn enrols_shares_reports_events_reloads_models_and_drains() {
         })
         .await;
     assert_eq!(outcome["success"], true);
+    // The stop's result stays shown (not replaced by `off`) until the
+    // next start or policy change.
     let stopped = harness
-        .wait("stopped", |status| status["state"]["state"] == "off")
+        .wait("stopped", |status| status["state"]["state"] == "stopped")
         .await;
+    assert_eq!(stopped["state"]["complete"], true, "{stopped:#}");
+    assert!(stopped["state"]["reason"].is_string(), "{stopped:#}");
     assert!(stopped.get("listener").is_none());
     assert_eq!(
         stopped["totals"]["refused_by_connector"][0]["count"], 1,
         "{stopped:#}"
     );
     assert!(!harness.instance().join("connector.pid").exists());
+    // A policy change replaces the stop's result with what now holds.
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness
+        .wait("off after a policy change", |status| {
+            status["state"]["state"] == "off"
+        })
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1040,4 +1101,52 @@ async fn quitting_does_not_wait_behind_a_host_read_that_never_answers() {
     tokio::time::timeout(Duration::from_secs(10), supervisor.shutdown())
         .await
         .expect("quit waited behind a stalled host read");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_status_follows_shared_calls_in_flight() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    harness.share().await;
+    let online = harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    assert_eq!(online["in_flight"], 0, "{online:#}");
+    let url = online["listener"].as_str().unwrap().to_owned();
+    let key = harness
+        .read("run.secrets")
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    let hold = harness.host.hold.clone().lock_owned().await;
+    let call = tokio::spawn(async move {
+        reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("{url}/v1/chat/completions"))
+            .bearer_auth(key)
+            .json(&json!({
+                "model": "qwen3-8b",
+                "messages": [{"role": "user", "content": "hi"}],
+            }))
+            .send()
+            .await
+            .map(|response| response.status())
+    });
+    // Nothing else wakes the actor: only the call entering the listener.
+    harness
+        .wait("one call in flight", |status| status["in_flight"] == 1)
+        .await;
+    drop(hold);
+    call.await.unwrap().unwrap();
+    harness
+        .wait("no call in flight", |status| status["in_flight"] == 0)
+        .await;
 }

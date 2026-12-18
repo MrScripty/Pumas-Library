@@ -1,15 +1,15 @@
 # Plan: Audio end to end (speech to text and text to speech)
 
-**Plan status:** `Verifying`
+**Plan status:** `Accepted` (2026-12-17, release sign-off)
 
-**Current phase:** A3, review and CI of the pull request (2026-12-01)
+**Current phase:** none; every claim is satisfied on `main`.
 
-**Next slice:** A3: resolve review comments and CI on the PR; then delete
-this plan, keeping the pending owner decisions in ADR 0005 or the release
-plan.
+**Next slice:** none. The plan can be deleted once 0.9.0 ships; ADR 0005 and
+the [model operations contract](../../contracts/model-operations-v1.md#speech)
+are the durable record.
 
-**Acceptance status:** `partial` (A1–A4 satisfied live and locally; A5
-awaits CI on the PR)
+**Acceptance status:** `satisfied` (A1–A4 live and locally; A5 on `main`,
+2026-12-17)
 
 **Decisions:** [ADR 0005](../../adr/0005-modality-primitives.md) (speech as
 a modality primitive, amended 2026-12-01), [ADR 0007](../../adr/0007-model-declarations.md)
@@ -48,7 +48,7 @@ chat about a clip. Speech output was not available anywhere.
 | A2 | Text synthesized through `POST /v1/audio/speech` round-trips through the STT of A1 to the same words, on llama.cpp (LFM3-Audio-2B) and on Torch (MMS-TTS). | `system` | `required-real` | `manual` | `satisfied` | [ledger](execution-ledger.md#2026-12-01-a2-live-qualification): LFM3-Audio, LFM3-Omni and MMS-TTS speech came back as the same words through Whisper (and LFM3-Audio through itself) |
 | A3 | `GET /v1/served-models` reports `audio_transcription` and `speech_generation` available for the models above, with llama.cpp voices listed, and unavailable with a specific reason for models that cannot (a decision model, a vision model, a transcription-only model asked to speak). | `system` | `required-real` | `manual` | `satisfied` | [ledger](execution-ledger.md#2026-12-01-a2-live-qualification): discovery table and 503 `speech_generation: model_task_mismatch` for d1-Omni and Whisper |
 | A4 | Typed operations: WAV reading, PCM conversion, the multipart form, the speech projection, availability reasons and the gateway projections are covered by focused tests; the sidecar speech loader by unit tests. | `focused` | `not-applicable` | `automated` | `satisfied` | `cargo test -p pumas-rpc -- model_operations openai_gateway` (170 passed); sidecar unit tests (234 passed); clippy and ruff clean |
-| A5 | Existing v1 requests and results are unchanged; model-operations, vision and consumer tests pass; new values are additive. | `contract` | `simulated` | `automated` | `pending` | PR CI |
+| A5 | Existing v1 requests and results are unchanged; model-operations, vision and consumer tests pass; new values are additive. | `contract` | `simulated` | `automated` | `satisfied` | [#191] and [#207] merged. `main` Build [50167768115](https://github.com/MrScripty/Pumas-Library/actions/runs/50167768115) (push, `028ca5c4`) green. Release sign-off 2026-12-17 on `dd59f2f5`, scratch HOME: `cargo test -p pumas-rpc -- model_operations openai_gateway artifacts runtime_profiles` 272 passed (speech, vision, video and audio-gateway tests among them); frontend 1149 passed, Electron 490 passed |
 
 ## Scope
 
@@ -98,8 +98,8 @@ follow-up (A4):
 | --- | --- | --- | --- | --- |
 | A1 | Typed speech capability, adapters, gateway and RPC | see In scope | `cargo test -p pumas-rpc` (model operations, gateway), sidecar unit tests, clippy | `Accepted` |
 | A2 | Live qualification | this plan, ledger | Acceptance A1–A3 | `Accepted` |
-| A3 | Review and CI | PR | Acceptance A5, review comments resolved | `Verifying` |
-| A4 | Owner follow-up: FFmpeg audio in and out, axum multipart, CodeQL #127, declared voices | `model_operations/{ffmpeg,audio,speech,modality}.rs`, `openai_gateway{,_audio}.rs`, `pumas-core/model_library/{voices,library}.rs`, sidecar speech loader, docs | model-operations, gateway and voices tests; live MP3/OGG/WAV in and out | `Active` |
+| A3 | Review and CI | PR | Acceptance A5, review comments resolved | `Accepted` (A5 satisfied 2026-12-17) |
+| A4 | Owner follow-up: FFmpeg audio in and out, axum multipart, CodeQL #127, declared voices | `model_operations/{ffmpeg,audio,speech,modality}.rs`, `openai_gateway{,_audio}.rs`, `pumas-core/model_library/{voices,library}.rs`, sidecar speech loader, docs | model-operations, gateway and voices tests; live MP3/OGG/WAV in and out | `Accepted` ([#207], merged) |
 
 ## Re-plan triggers
 
@@ -113,3 +113,6 @@ follow-up (A4):
 - [Execution ledger](execution-ledger.md)
 - Modality primitives plan: closed and deleted by this work; see the
   [ledger](execution-ledger.md#2026-12-01-modality-primitives-plan-closed)
+
+[#191]: https://github.com/MrScripty/Pumas-Library/pull/191
+[#207]: https://github.com/MrScripty/Pumas-Library/pull/207

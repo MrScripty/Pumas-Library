@@ -46,7 +46,11 @@ export function PresetOptionsFields({ draft, onUpdateDraft, providerInfo }: Pres
           <label key={option.id} className="space-y-1 text-xs text-[hsl(var(--launcher-text-muted))]">
             <span>{option.label}</span>
             <select
-              value={typeof current === 'string' ? current : kind.default}
+              value={
+                typeof current === 'string' && kind.choices.some((choice) => choice.id === current)
+                  ? current
+                  : kind.default
+              }
               onChange={(event) => setValue(option.id, event.target.value)}
               className={fieldClass}
             >

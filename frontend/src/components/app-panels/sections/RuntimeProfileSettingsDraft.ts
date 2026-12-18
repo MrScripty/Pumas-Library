@@ -123,7 +123,13 @@ function draftPresetOptions(
   const values: Record<string, boolean | string> = {};
   for (const option of presetOptions(draft, providerInfo)) {
     const value = draft.options[option.id];
-    if (value !== undefined) {
+    // A value the declaration no longer offers is dropped, so the option
+    // falls back to its default instead of blocking the save.
+    const valid =
+      option.kind.type === 'flag'
+        ? typeof value === 'boolean'
+        : typeof value === 'string' && option.kind.choices.some((choice) => choice.id === value);
+    if (valid && value !== undefined) {
       values[option.id] = value;
     }
   }

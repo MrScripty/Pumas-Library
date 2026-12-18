@@ -15,7 +15,7 @@ use std::collections::BTreeSet;
 /// carries, when Pumas inspected it (llama.cpp); `None` when not inspected.
 /// - A CPU device mode is `cpu` for the providers whose launch honours it
 ///   (llama.cpp `--device none` with `-ngl 0`, Torch, ONNX Runtime CPU
-///   provider).
+///   provider, stable-diffusion.cpp `--backend cpu` with the GPUs hidden).
 /// - A GPU, hybrid or specific-device mode with offload is the GPU kind its
 ///   device ID names (`cuda:0`), else the runtime build's only GPU backend.
 /// - Auto placement, zero offloaded layers, a hybrid placement with no layer
@@ -31,7 +31,10 @@ pub(crate) fn served_model_device(
     if model.device_mode == RuntimeDeviceMode::Cpu {
         return matches!(
             model.provider,
-            RuntimeProviderId::LlamaCpp | RuntimeProviderId::Torch | RuntimeProviderId::OnnxRuntime
+            RuntimeProviderId::LlamaCpp
+                | RuntimeProviderId::Torch
+                | RuntimeProviderId::OnnxRuntime
+                | RuntimeProviderId::SdCpp
         )
         .then_some("cpu");
     }
@@ -121,6 +124,20 @@ mod tests {
         let mut ollama = served(RuntimeDeviceMode::Cpu, None);
         ollama.provider = RuntimeProviderId::Ollama;
         assert_eq!(served_model_device(&ollama, None), None);
+    }
+
+    #[test]
+    fn stable_diffusion_cpp_reports_cpu_and_omits_an_unsettled_gpu() {
+        let mut cpu = served(RuntimeDeviceMode::Cpu, None);
+        cpu.provider = RuntimeProviderId::SdCpp;
+        assert_eq!(served_model_device(&cpu, None), Some("cpu"));
+        // Pumas does not inspect an sd.cpp build's backends: a GPU preset
+        // without a device id that names its kind is unknown, so omitted.
+        let mut gpu = served(RuntimeDeviceMode::Gpu, None);
+        gpu.provider = RuntimeProviderId::SdCpp;
+        assert_eq!(served_model_device(&gpu, None), None);
+        gpu.device_id = Some("cuda:0".into());
+        assert_eq!(served_model_device(&gpu, None), Some("cuda"));
     }
 
     #[test]

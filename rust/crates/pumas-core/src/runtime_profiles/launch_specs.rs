@@ -138,6 +138,7 @@ pub(super) fn derive_managed_profile_launch_specs(
         if let Some(reason) = crate::providers::preset_options::refusal(
             &behavior.preset_options,
             profile.provider_mode,
+            profile.device.mode,
             &profile.options,
         ) {
             return Err(PumasError::InvalidParams {
@@ -150,6 +151,7 @@ pub(super) fn derive_managed_profile_launch_specs(
         let preset = crate::providers::preset_options::launch_args(
             &behavior.preset_options,
             profile.provider_mode,
+            profile.device.mode,
             &profile.options,
         );
         let mut extra_args = profile_runtime_extra_args(
@@ -192,6 +194,7 @@ pub(super) fn derive_managed_profile_launch_specs(
             runtime_dir,
             device: profile.device.clone(),
             automatic_placement: preset.automatic_placement,
+            host_slots: preset.host_slots,
         });
     }
 

@@ -61,22 +61,27 @@
   "models": {"formats": ["gguf", "safetensors"]},
 
   "placement": {
-    "deviceModes": ["gpu", "specific_device"],
+    "deviceModes": ["gpu", "specific_device", "cpu"],
     "presetOptions": [
       {"id": "weight_placement", "label": "Weight placement", "placement": true,
-       "description": "Where the model's weights live. Automatic keeps them on the GPU when they and an activation headroom fit in the GPU memory free at launch; otherwise they stay in RAM and each component is loaded onto the GPU while it runs.",
+       "description": "Where a GPU preset's weights live. GPU only keeps every component resident in GPU memory. Split keeps the weights in RAM and loads each component onto the GPU while it runs, within the GPU memory free at launch. Automatic chooses GPU only when the components the GPU runs and an activation headroom fit in the GPU memory free at launch, else split. A CPU preset (device mode CPU) runs everything on the CPU from RAM and does not use the GPU.",
+       "deviceModes": ["gpu", "specific_device"],
        "kind": {"type": "choice", "default": "auto", "choices": [
          {"id": "auto", "label": "Automatic (by free GPU memory)"},
-         {"id": "gpu", "label": "All on the GPU", "args": []},
-         {"id": "offload", "label": "In RAM, loaded per component", "args": ["--offload-to-cpu"]}
+         {"id": "gpu", "label": "GPU only", "args": []},
+         {"id": "split", "label": "Split: weights in RAM, loaded onto the GPU per component", "args": ["--offload-to-cpu"]}
        ]}},
       {"id": "cpu_components", "label": "Components on the CPU",
-       "description": "Runs the text encoder, the VAE or both on the CPU from RAM, so they never take GPU memory. Prompt encoding and decoding are slower there.",
+       "description": "Runs the text encoder, the VAE or both of a GPU preset on the CPU from RAM, so they never take GPU memory and the automatic placement leaves them out of what must fit. Prompt encoding and decoding are slower there.",
+       "deviceModes": ["gpu", "specific_device"],
        "kind": {"type": "choice", "default": "none", "choices": [
          {"id": "none", "label": "None (all on the GPU)"},
-         {"id": "text_encoder", "label": "Text encoder", "args": ["--backend", "te=cpu"]},
-         {"id": "vae", "label": "VAE", "args": ["--backend", "vae=cpu"]},
-         {"id": "text_encoder_and_vae", "label": "Text encoder and VAE", "args": ["--backend", "te=cpu,vae=cpu"]}
+         {"id": "text_encoder", "label": "Text encoder", "args": ["--backend", "te=cpu"],
+          "hostSlots": ["clip_l", "clip_g", "t5xxl", "llm", "llm_vision"]},
+         {"id": "vae", "label": "VAE", "args": ["--backend", "vae=cpu"],
+          "hostSlots": ["vae", "tae", "taesd"]},
+         {"id": "text_encoder_and_vae", "label": "Text encoder and VAE", "args": ["--backend", "te=cpu,vae=cpu"],
+          "hostSlots": ["clip_l", "clip_g", "t5xxl", "llm", "llm_vision", "vae", "tae", "taesd"]}
        ]}},
       {"id": "attention", "label": "Attention",
        "description": "The attention kernel. Flash attention lowers the diffusion model's GPU memory and is usually faster on CUDA.",

@@ -726,6 +726,10 @@ pub struct RuntimeProfileLaunchSpec {
     /// No preset option chose where the weights live, so the runtime
     /// adapter's automatic placement applies (`preset_options`).
     pub automatic_placement: bool,
+    /// Component slots the preset's options run on the CPU from host
+    /// memory; the automatic placement leaves them out of what it fits in
+    /// GPU memory.
+    pub host_slots: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1711,6 +1715,7 @@ fn validate_profile_provider_behavior(
         if let Some(message) = crate::providers::preset_options::refusal(
             &behavior.preset_options,
             profile.provider_mode,
+            profile.device.mode,
             &profile.options,
         ) {
             return Err(PumasError::InvalidParams { message });

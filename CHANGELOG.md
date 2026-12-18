@@ -277,34 +277,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   model, so a shared component is stored once. A runtime plugin registers its
   slot vocabulary; the record is checked when it is set and resolved again at
   every launch, and a missing package or file is named.
-- Preset options declared by runtime plugins: a plugin manifest's
-  `placement.presetOptions` lists launch options (a flag, or a choice of
-  values) with the arguments each value adds. `get_runtime_providers` reports
-  them as `preset_options`, a runtime profile stores the chosen values in
-  `options`, the preset editor shows them, and saving an undeclared option or
-  value is refused with the accepted ones. stable-diffusion.cpp declares weight
-  placement (automatic, all on the GPU, or offloaded to RAM), text encoder and
-  VAE on the CPU, the attention kernel, tiled VAE decode and memory-mapped
-  weights.
-- stable-diffusion.cpp image and video requests take the model's saved
-  inference settings (seed, inference steps, guidance scale, frame rate) for
-  options the request leaves out.
-- stable-diffusion.cpp as a managed runtime (ADR 0011), declared by its plugin
-  manifest (`launcher-data/plugins/sd-cpp.json`, ADR 0014) with
-  `image_generation` and `video_generation` work: install upstream's
-  current builds (Linux CUDA from upstream's container image with NVIDIA's
-  CUDA 12 wheels, Vulkan, ROCm and CPU zips; Windows CUDA 12 with its runtime, Vulkan, ROCm and CPU; macOS
-  Metal), with a refusal naming the library and versions when the host's C or
-  C++ runtime or NVIDIA driver is too old or a build would load a library it
-  does not ship, and serve one `sd-server` per model. Its plugin registers
-  its recipe slots as component slots (`runtime: "sd-cpp"` with a `recipe`),
-  so a shared VAE or text encoder is stored once; serving checks the record
-  against the runtime's own recipe and names any missing slot.
-- `image_generation` accepts a `prompt` with one reference image for models
-  whose runtime declares editing, and stable-diffusion.cpp video models
-  generate text-to-video and image-to-video clips with sound when they declare
-  an audio VAE; the descriptor then lists `audio` among the outputs. The
-  desktop "Try it" panel offers image generation and editing.
 - Speech output: the new `speech_generation` capability turns text into
   audio (`pcm_s16le` or `pcm_f32le`, with its sample rate in the result).
   llama.cpp models that declare speech output, such as LFM3-Audio and
@@ -495,6 +467,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   watcher that reconciles the model library in the background (on by
   default), for a host that drives the library itself and needs consecutive
   operations to see only its own changes.
+- Preset options declared by runtime plugins: a plugin manifest's
+  `placement.presetOptions` lists launch options (a flag, or a choice of
+  values) with the arguments each value adds, the device modes each applies
+  to, and the component slots a value runs on the CPU. `get_runtime_providers`
+  reports them as `preset_options`, a runtime profile stores the chosen values
+  in `options`, the preset editor shows those for the preset's mode and device
+  mode, and saving an undeclared option or value, or one for another device
+  mode, is refused with the accepted ones. stable-diffusion.cpp runs a model
+  GPU only, split (weights in RAM, loaded onto the GPU per component within
+  the free GPU memory) or CPU only (device mode CPU: `--backend cpu` with the
+  GPUs hidden), and declares the text encoder and VAE on the CPU, the attention
+  kernel, tiled VAE decode and memory-mapped weights. Automatic placement
+  leaves the components a preset runs on the CPU out of what it fits in GPU
+  memory.
+- stable-diffusion.cpp image and video requests take the model's saved
+  inference settings (seed, inference steps, guidance scale, frame rate) for
+  options the request leaves out.
+- stable-diffusion.cpp as a managed runtime (ADR 0011), declared by its plugin
+  manifest (`launcher-data/plugins/sd-cpp.json`, ADR 0014) with
+  `image_generation` and `video_generation` work: install upstream's
+  current builds (Linux CUDA from upstream's container image with NVIDIA's
+  CUDA 12 wheels, Vulkan, ROCm and CPU zips; Windows CUDA 12 with its runtime, Vulkan, ROCm and CPU; macOS
+  Metal), with a refusal naming the library and versions when the host's C or
+  C++ runtime or NVIDIA driver is too old or a build would load a library it
+  does not ship, and serve one `sd-server` per model. Its plugin registers
+  its recipe slots as component slots (`runtime: "sd-cpp"` with a `recipe`),
+  so a shared VAE or text encoder is stored once; serving checks the record
+  against the runtime's own recipe and names any missing slot.
+- `image_generation` accepts a `prompt` with one reference image for models
+  whose runtime declares editing, and stable-diffusion.cpp video models
+  generate text-to-video and image-to-video clips with sound when they declare
+  an audio VAE; the descriptor then lists `audio` among the outputs. The
+  desktop "Try it" panel offers image generation and editing.
 
 ### Changed
 
@@ -744,6 +749,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The declaration-driven Nunchaku SVDQuant path is unit-tested and refuses
   with its reasons live, but has not yet generated an image on a runtime with
   the Nunchaku extra installed.
+- stable-diffusion.cpp ships its video generation (LTX-2.5) unproven: the
+  recipe and requests are unit-tested, but no LTX-2.5 model has been run
+  live, and it is not marked qualified. The Linux variant is qualified on the
+  FLUX.3 Image Klein run in
+  [`evidence/sd-cpp-linux-x86_64.json`](launcher-data/plugins/evidence/sd-cpp-linux-x86_64.json).
 
 ### Fixed
 
@@ -792,10 +802,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   boxes the handler it calls, so its frame is 4 to 164 KB. A Torch serve in a
   debug build needed about 1995 KiB of stack and now needs about 780 KiB.
   Release builds are unaffected apart from one allocation per request.
-- A download from a source that closes every connection part-way (as
-  GitHub's package CDN does on long files) now completes: an attempt that
-  extends the verified prefix starts the retry count again, so the budget
-  bounds consecutive failed attempts after the last progress.
 - The model gateway no longer drops a loaded model for a moment every 30
   seconds. A managed llama.cpp router sends nothing on its model event stream
   while no model changes state, and Pumas took that silence for a lost router:
@@ -1335,6 +1341,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   finishes. Enqueuing now checks the settled set under the same lock that
   settles and dequeues a model, so the stale "not settled" read taken before
   the record lookup cannot queue it again.
+- A download from a source that closes every connection part-way (as
+  GitHub's package CDN does on long files) now completes: an attempt that
+  extends the verified prefix starts the retry count again, so the budget
+  bounds consecutive failed attempts after the last progress.
 
 ### Security
 

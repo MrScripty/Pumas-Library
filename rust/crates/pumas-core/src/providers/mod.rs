@@ -590,7 +590,11 @@ impl ProviderBehavior {
             provider: RuntimeProviderId::SdCpp,
             display_name: "stable-diffusion.cpp".to_string(),
             provider_modes: vec![RuntimeProviderMode::SdServe],
-            device_modes: vec![RuntimeDeviceMode::Gpu, RuntimeDeviceMode::SpecificDevice],
+            device_modes: vec![
+                RuntimeDeviceMode::Gpu,
+                RuntimeDeviceMode::SpecificDevice,
+                RuntimeDeviceMode::Cpu,
+            ],
             local_artifact_formats: vec![
                 ExecutableArtifactFormat::Gguf,
                 ExecutableArtifactFormat::Safetensors,

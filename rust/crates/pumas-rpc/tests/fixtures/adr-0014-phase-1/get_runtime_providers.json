@@ -211,7 +211,8 @@
       ],
       "device_modes": [
         "gpu",
-        "specific_device"
+        "specific_device",
+        "cpu"
       ],
       "supports_managed_profiles": true,
       "supports_external_profiles": false,
@@ -236,8 +237,12 @@
         {
           "id": "weight_placement",
           "label": "Weight placement",
+          "description": "Where a GPU preset's weights live. GPU only keeps every component resident in GPU memory. Split keeps the weights in RAM and loads each component onto the GPU while it runs, within the GPU memory free at launch. Automatic chooses GPU only when the components the GPU runs and an activation headroom fit in the GPU memory free at launch, else split. A CPU preset (device mode CPU) runs everything on the CPU from RAM and does not use the GPU.",
+          "device_modes": [
+            "gpu",
+            "specific_device"
+          ],
           "placement": true,
-          "description": "Where the model's weights live. Automatic keeps them on the GPU when they and an activation headroom fit in the GPU memory free at launch; otherwise they stay in RAM and each component is loaded onto the GPU while it runs.",
           "kind": {
             "type": "choice",
             "default": "auto",
@@ -248,12 +253,12 @@
               },
               {
                 "id": "gpu",
-                "label": "All on the GPU",
+                "label": "GPU only",
                 "args": []
               },
               {
-                "id": "offload",
-                "label": "In RAM, loaded per component",
+                "id": "split",
+                "label": "Split: weights in RAM, loaded onto the GPU per component",
                 "args": [
                   "--offload-to-cpu"
                 ]
@@ -264,7 +269,11 @@
         {
           "id": "cpu_components",
           "label": "Components on the CPU",
-          "description": "Runs the text encoder, the VAE or both on the CPU from RAM, so they never take GPU memory. Prompt encoding and decoding are slower there.",
+          "description": "Runs the text encoder, the VAE or both of a GPU preset on the CPU from RAM, so they never take GPU memory and the automatic placement leaves them out of what must fit. Prompt encoding and decoding are slower there.",
+          "device_modes": [
+            "gpu",
+            "specific_device"
+          ],
           "kind": {
             "type": "choice",
             "default": "none",
@@ -279,6 +288,13 @@
                 "args": [
                   "--backend",
                   "te=cpu"
+                ],
+                "host_slots": [
+                  "clip_l",
+                  "clip_g",
+                  "t5xxl",
+                  "llm",
+                  "llm_vision"
                 ]
               },
               {
@@ -287,6 +303,11 @@
                 "args": [
                   "--backend",
                   "vae=cpu"
+                ],
+                "host_slots": [
+                  "vae",
+                  "tae",
+                  "taesd"
                 ]
               },
               {
@@ -295,6 +316,16 @@
                 "args": [
                   "--backend",
                   "te=cpu,vae=cpu"
+                ],
+                "host_slots": [
+                  "clip_l",
+                  "clip_g",
+                  "t5xxl",
+                  "llm",
+                  "llm_vision",
+                  "vae",
+                  "tae",
+                  "taesd"
                 ]
               }
             ]

@@ -132,6 +132,7 @@ fn runtime_launch(root: &Path, address: std::net::SocketAddr, runtime: Runtime) 
         health_check_url: RuntimeEndpointUrl::parse(format!("http://{address}/health")).unwrap(),
         device: Default::default(),
         automatic_placement: true,
+        host_slots: Vec::new(),
     };
     let config = BinaryLaunchConfig {
         tag: "fixture+cpu".into(),

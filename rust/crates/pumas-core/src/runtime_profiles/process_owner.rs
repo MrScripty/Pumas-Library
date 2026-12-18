@@ -1388,6 +1388,7 @@ mod tests {
                 health_check_url: endpoint,
                 device: Default::default(),
                 automatic_placement: true,
+                host_slots: Vec::new(),
             };
             let config = BinaryLaunchConfig {
                 tag: "fixture".into(),

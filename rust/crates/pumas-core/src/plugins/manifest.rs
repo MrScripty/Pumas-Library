@@ -1366,6 +1366,15 @@ impl InferenceBackendManifest {
             }
             option_ids.push(&option.id);
             option.violations(fail);
+            for device_mode in &option.device_modes {
+                if !self.placement.device_modes.contains(device_mode) {
+                    fail(format!(
+                        "preset option {:?} names device mode {device_mode:?}, which \
+                         placement.deviceModes does not declare",
+                        option.id
+                    ));
+                }
+            }
             for mode in &option.modes {
                 if self.mode(mode).is_none() {
                     fail(format!(

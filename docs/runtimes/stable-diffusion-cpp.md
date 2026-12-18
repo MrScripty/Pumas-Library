@@ -67,19 +67,38 @@ set. The desktop renders them from `get_runtime_providers`
 launch appends the arguments the manifest gives them. Saving a profile with
 an undeclared option or value is refused with the accepted ones.
 
-| Option | Values | Arguments |
-| --- | --- | --- |
-| `weight_placement` | `auto` (default), `gpu`, `offload` | none, none, `--offload-to-cpu` |
-| `cpu_components` | `none` (default), `text_encoder`, `vae`, `text_encoder_and_vae` | none, `--backend te=cpu`, `--backend vae=cpu`, `--backend te=cpu,vae=cpu` |
-| `attention` | `auto` (default), `flash`, `off` | none, `--attn-type flash`, `--attn-type off` |
-| `vae_tiling` | on or off | `--vae-tiling` |
-| `mmap` | on or off | `--mmap` |
+A model runs GPU only, split, or CPU only:
 
-With `weight_placement` `auto`, Pumas places the weights from the memory free
-at launch on the GPU the runtime uses: resident when they fit, otherwise kept
-in host memory and loaded one component at a time (`--offload-to-cpu`) within
-the free memory (`--max-vram`). When Pumas cannot read that GPU's free memory,
-the runtime places the weights itself. Any other value replaces that choice.
+- **GPU only**: a GPU preset with `weight_placement` `gpu`. Every component
+  stays resident in GPU memory.
+- **Split**: a GPU preset with `weight_placement` `split`. The weights stay in
+  host memory and each component is loaded onto the GPU while it runs
+  (`--offload-to-cpu`), within the GPU memory free at launch less 1 GiB for
+  other processes (`--max-vram`, the same budget the automatic split sets).
+  `cpu_components` also splits by component: the text encoder, the VAE or
+  both run on the CPU from host memory.
+- **CPU only**: a preset with device mode `cpu`. Every component computes on
+  the CPU with its parameters in host memory (`--backend cpu --params-backend
+  cpu`), and the GPUs are hidden from the process (`CUDA_VISIBLE_DEVICES`,
+  `HIP_VISIBLE_DEVICES` and `ROCR_VISIBLE_DEVICES` empty), as llama.cpp's CPU
+  preset runs with `--device none`. The GPU placement options do not apply to
+  it, and saving one for a CPU preset is refused with the reason.
+
+| Option | Device modes | Values | Arguments |
+| --- | --- | --- | --- |
+| `weight_placement` | GPU | `auto` (default), `gpu`, `split` | none, none, `--offload-to-cpu` (plus `--max-vram`) |
+| `cpu_components` | GPU | `none` (default), `text_encoder`, `vae`, `text_encoder_and_vae` | none, `--backend te=cpu`, `--backend vae=cpu`, `--backend te=cpu,vae=cpu` |
+| `attention` | all | `auto` (default), `flash`, `off` | none, `--attn-type flash`, `--attn-type off` |
+| `vae_tiling` | all | on or off | `--vae-tiling` |
+| `mmap` | all | on or off | `--mmap` |
+
+GPU means the `gpu` and `specific_device` device modes. With
+`weight_placement` `auto`, Pumas places the weights from the memory free at
+launch on the GPU the runtime uses: resident when they fit, otherwise split
+as above. The weights it fits leave out the components `cpu_components` runs
+on the CPU (each choice names its slots in the manifest, `hostSlots`). When
+Pumas cannot read that GPU's free memory, the runtime places the weights
+itself. `gpu` and `split` replace that choice.
 
 ```json
 {"jsonrpc": "2.0", "id": 2, "method": "upsert_runtime_profile", "params": {"profile": {
@@ -94,11 +113,16 @@ the runtime places the weights itself. Any other value replaces that choice.
 
 FLUX.3 Image Klein Q8_0 with the Qwen3-VL-4B-Instruct Q8_0 text encoder and
 the FLUX.2 VAE, on an RTX 5090 Laptop GPU (24 GB, shared) with build
-`master-1257-9496c7b+cuda`, three 1024x1024 images at the recipe's defaults
-(16 steps). The record is
+`master-1257-9496c7b+cuda`, at the recipe's defaults (20 steps, cfg 1): three
+1024x1024 images per GPU placement, and one 512x512 image CPU only. The record
+is
 [`evidence/sd-cpp-linux-x86_64.json`](../../launcher-data/plugins/evidence/sd-cpp-linux-x86_64.json).
 
-| Placement | Options | Peak VRAM | Peak RSS | Seconds per image |
+| Placement | Preset | Peak VRAM | Peak RSS | Seconds per image |
 | --- | --- | --- | --- | --- |
-| Automatic (resident) | none | 12.2 GiB | 3.3 GiB | 94 (first, with load), 30, 31 |
-| Split | `weight_placement: offload`, `cpu_components: text_encoder`, `attention: flash`, `mmap` | 6.5 GiB | 9.5 GiB | 42, 35, 38 |
+| Automatic (chose GPU only) | device mode `gpu`, no options | 12.2 GiB | 3.3 GiB | 94 (first, with load), 30, 31 |
+| Split | device mode `gpu`; `weight_placement: split`, `cpu_components: text_encoder`, `attention: flash`, `mmap` | 6.5 GiB | 9.5 GiB | 42, 35, 35 |
+| CPU only, 512x512 | device mode `cpu`; `attention: flash`, `mmap` | none | 10.6 GiB | 1558 |
+
+Unproven: LTX-2.5 video generation has not been run live and is not part of
+the Linux qualification.

@@ -4,9 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { Rail } from './Rail';
 import type { CalmView } from './navigation';
 
-function renderRail(view: CalmView, onNavigate = vi.fn()) {
+function renderRail(view: CalmView, onNavigate = vi.fn(), showSharing = false) {
   render(
-    <Rail view={view} engines={[]} showEngines={false} ramTotalBytes={null} vramTotalBytes={null} onNavigate={onNavigate} />
+    <Rail view={view} engines={[]} showEngines={false} showSharing={showSharing} ramTotalBytes={null} vramTotalBytes={null} onNavigate={onNavigate} />
   );
   return onNavigate;
 }
@@ -25,5 +25,13 @@ describe('Rail', () => {
     renderRail({ kind: 'discover' });
     expect(screen.getByRole('button', { name: 'Find models' })).toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('button', { name: 'Library' })).not.toHaveAttribute('aria-current');
+  });
+
+  it('offers Sharing as a place and marks it current in its view', async () => {
+    const onNavigate = renderRail({ kind: 'sharing' }, vi.fn(), true);
+    const sharing = screen.getByRole('button', { name: 'Sharing' });
+    expect(sharing).toHaveAttribute('aria-current', 'page');
+    await userEvent.click(sharing);
+    expect(onNavigate).toHaveBeenCalledWith({ kind: 'sharing' });
   });
 });

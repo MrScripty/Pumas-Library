@@ -175,10 +175,15 @@ impl ManifestPresetOption {
                             choice.id
                         ));
                     }
-                    if choice.args.as_deref().is_some_and(bad_args) || bad_args(&choice.host_slots)
-                    {
+                    if choice.args.as_deref().is_some_and(bad_args) {
                         fail(format!(
                             "preset option {id:?} choice {:?} has an empty argument",
+                            choice.id
+                        ));
+                    }
+                    if bad_args(&choice.host_slots) {
+                        fail(format!(
+                            "preset option {id:?} choice {:?} has an empty hostSlots entry",
                             choice.id
                         ));
                     }

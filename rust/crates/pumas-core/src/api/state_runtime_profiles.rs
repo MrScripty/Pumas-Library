@@ -520,13 +520,27 @@ async fn prepare_runtime_profile_launch_spec(
                     // The preset chose the placement. Weights it keeps in host
                     // memory get the same GPU budget the automatic offload
                     // sets, unless the preset sets its own.
-                    let has = |flag: &str| launch_spec.extra_args.iter().any(|arg| arg == flag);
+                    // A flag may be spelled `--flag value` or `--flag=value`.
+                    let has = |flag: &str| {
+                        launch_spec.extra_args.iter().any(|arg| {
+                            arg == flag
+                                || arg
+                                    .strip_prefix(flag)
+                                    .is_some_and(|rest| rest.starts_with('='))
+                        })
+                    };
                     let unbounded_offload = has("--offload-to-cpu") && !has("--max-vram");
                     if unbounded_offload {
-                        if let Ok((_, free)) = gpu {
-                            launch_spec
+                        match gpu {
+                            Ok((_, free)) => launch_spec
                                 .extra_args
-                                .extend(crate::sd_cpp_distribution::vram_budget_args(free));
+                                .extend(crate::sd_cpp_distribution::vram_budget_args(free)),
+                            Err(reason) => tracing::info!(
+                                model_id,
+                                reason,
+                                "stable-diffusion.cpp split without a --max-vram budget: the \
+                                 GPU's free memory is unknown, so the runtime bounds it itself"
+                            ),
                         }
                     }
                     tracing::info!(

@@ -1426,6 +1426,7 @@ fn a_trellis_mesh_model_lists_its_work_label() {
         engine_name: Some("trellis.cpp".to_owned()),
         engine_version: None,
         available: vec![Capability::MeshGeneration],
+        device: None,
     };
     let mut mesh = loaded_status("trellis-2", "trellis-profile", None);
     mesh.provider = RuntimeProviderId::TrellisCpp;

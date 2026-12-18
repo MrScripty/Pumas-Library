@@ -295,8 +295,9 @@ struct Prepared {
     guidance: Option<f64>,
     sampling_method: Option<String>,
     scheduler: Option<String>,
-    /// The request chose a scheduler or a step count, which replaces the
-    /// recipe's fixed sigma schedule.
+    /// The request, or for steps the model's saved Inference Steps when the
+    /// request omits them, chose a scheduler or a step count other than the
+    /// recipe's, which replaces the recipe's fixed sigma schedule.
     generated_schedule: bool,
 }
 

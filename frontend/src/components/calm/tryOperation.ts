@@ -46,10 +46,18 @@ export interface TryDraft {
   choices: Record<string, string>;
 }
 
+/**
+ * Options a model's saved inference settings fill when a request omits them,
+ * so the panel leaves them empty instead of sending the runtime's default.
+ */
+const SAVED_SETTING_OPTIONS: readonly string[] = ['steps', 'guidance', 'seed', 'fps'];
+
 export function emptyDraft(descriptor: CapabilityDescriptor): TryDraft {
   const numbers: Record<string, string> = {};
   for (const bound of descriptor.option_bounds) {
-    if (bound.default !== undefined) numbers[bound.option] = String(bound.default);
+    if (bound.default !== undefined && !SAVED_SETTING_OPTIONS.includes(bound.option)) {
+      numbers[bound.option] = String(bound.default);
+    }
   }
   return {
     text: '',

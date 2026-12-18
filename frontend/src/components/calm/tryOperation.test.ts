@@ -114,7 +114,15 @@ describe('buildRequest', () => {
       ],
     });
     expect(numericOptions(image).map((bound) => bound.option)).toEqual(['width', 'height', 'steps', 'guidance']);
-    const built = buildRequest(image, draft(image, { text: 'a lake', choices: { sampling_method: 'lcm', scheduler: '' } }), target);
+    // Steps and guidance start empty so the model's saved settings apply.
+    const omitted = buildRequest(image, draft(image, { text: 'a lake' }), target);
+    expect(omitted.ok && omitted.request['options']).toEqual({ kind: 'image_generation', width: 1024, height: 1024 });
+    const start = emptyDraft(image);
+    const built = buildRequest(
+      image,
+      { ...start, text: 'a lake', numbers: { ...start.numbers, steps: '6', guidance: '1' }, choices: { sampling_method: 'lcm', scheduler: '' } },
+      target,
+    );
     expect(built.ok && built.request['options']).toEqual({
       kind: 'image_generation', width: 1024, height: 1024, steps: 6, guidance: 1, sampling_method: 'lcm',
     });

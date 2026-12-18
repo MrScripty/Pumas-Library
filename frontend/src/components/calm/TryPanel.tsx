@@ -341,7 +341,13 @@ function CapabilityForm({
                 id={id}
                 className="input"
                 inputMode="decimal"
-                placeholder={required ? '' : 'Runtime default'}
+                placeholder={
+                  required
+                    ? ''
+                    : bound.default !== undefined
+                      ? `Saved setting, else ${bound.default}`
+                      : 'Saved setting, else runtime default'
+                }
                 value={draft.numbers[bound.option] ?? ''}
                 onChange={(event) => setNumber(bound.option, event.target.value)}
               />

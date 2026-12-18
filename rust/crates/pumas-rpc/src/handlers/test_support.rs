@@ -5,7 +5,7 @@ use crate::server::AppState;
 use pumas_app_manager::SizeCalculator;
 use pumas_library::PumasApi;
 #[cfg(feature = "inference-plugins")]
-use pumas_library::{OnnxEmbeddingBackendKind, OnnxSessionManager, PluginLoader, ProviderRegistry};
+use pumas_library::{OnnxEmbeddingBackendKind, OnnxSessionManager, ProviderRegistry};
 use std::path::Path;
 #[cfg(feature = "inference-plugins")]
 use std::sync::Arc;
@@ -73,9 +73,6 @@ pub(crate) async fn build_test_app_state(launcher_root: &Path) -> AppState {
 
     #[cfg(feature = "inference-plugins")]
     {
-        let plugin_loader = PluginLoader::new_async(launcher_root.join("launcher-data/plugins"))
-            .await
-            .unwrap();
         let onnx_session_manager =
             OnnxSessionManager::new(OnnxEmbeddingBackendKind::fake(), 2).unwrap();
 
@@ -89,7 +86,7 @@ pub(crate) async fn build_test_app_state(launcher_root: &Path) -> AppState {
             size_calculator: Arc::new(Mutex::new(
                 SizeCalculator::new_with_cache(launcher_root.join("launcher-data/cache")).await,
             )),
-            plugin_loader: Arc::new(plugin_loader),
+            plugin_registry: Arc::new(crate::plugins::registry()),
             gateway_http_client: reqwest::Client::new().into(),
             gateway_base_url: pumas_library::models::RuntimeEndpointUrl::parse(
                 "http://127.0.0.1:3456/v1",
@@ -102,6 +99,9 @@ pub(crate) async fn build_test_app_state(launcher_root: &Path) -> AppState {
             ),
             onnx_session_manager,
             runtime_probes: Default::default(),
+            owner_activity: Default::default(),
+            #[cfg(feature = "inference-plugins")]
+            connectors: Default::default(),
             trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
                 reqwest::Client::new().into(),
                 crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),

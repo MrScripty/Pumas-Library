@@ -4,6 +4,8 @@
 //! They intentionally contain no process lifecycle behavior; provider adapters
 //! and services consume these contracts in later implementation slices.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 const RUNTIME_PROFILE_CURSOR_ZERO: &str = "runtime-profiles:0";
@@ -106,6 +108,11 @@ impl RuntimePort {
     }
 }
 
+/// A provider's persisted id.
+///
+/// Deprecated (ADR 0014): [`crate::plugins::PluginId`] replaces this closed
+/// enum and serializes identically; a plugin added by a manifest has no
+/// variant here. Kept, with its conversions, until phase 5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -126,6 +133,10 @@ pub enum RuntimeProviderId {
     Strata,
 }
 
+/// A provider mode's persisted id.
+///
+/// Deprecated (ADR 0014): [`crate::plugins::PluginModeId`] replaces this
+/// closed enum and serializes identically. Kept until phase 5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
@@ -291,6 +302,21 @@ pub struct RuntimeProfileConfig {
     /// version it started with.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_version: Option<String>,
+    /// Values of the launch options the runtime's plugin declares for its
+    /// presets (`get_runtime_providers` `preset_options`), keyed by option
+    /// id. An unset option takes its declared default.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub options: BTreeMap<String, PresetOptionValue>,
+}
+
+/// The value of one preset launch option: on or off for a flag, the chosen
+/// value's id for a choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(untagged)]
+pub enum PresetOptionValue {
+    Flag(bool),
+    Choice(String),
 }
 
 impl RuntimeProfileConfig {
@@ -307,6 +333,7 @@ impl RuntimeProfileConfig {
             device: RuntimeDeviceSettings::default(),
             scheduler: RuntimeSchedulerSettings::default(),
             runtime_version: None,
+            options: BTreeMap::new(),
         }
     }
 }
@@ -381,6 +408,11 @@ pub struct RuntimeProfilesConfigFile {
     pub routes: Vec<ModelRuntimeRoute>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_profile_id: Option<RuntimeProfileId>,
+    /// Providers Pumas has already given a default profile after their
+    /// runtime was installed. A provider listed here never gets another, so
+    /// a default profile the user deleted stays deleted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seeded_default_providers: Vec<RuntimeProviderId>,
 }
 
 impl RuntimeProfilesConfigFile {
@@ -392,6 +424,7 @@ impl RuntimeProfilesConfigFile {
             default_profile_id: Some(default_profile.profile_id.clone()),
             profiles: vec![default_profile],
             routes: Vec::new(),
+            seeded_default_providers: Vec::new(),
         }
     }
 

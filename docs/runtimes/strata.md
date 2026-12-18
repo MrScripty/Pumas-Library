@@ -71,7 +71,11 @@ are kept. When a
 model is removed from the library, or the library is moved, its old place
 is gone and it holds the model again at the new place (the same library,
 by its id), its prepared files are removed at the next Strata serve (not
-while the library's drive is unmounted). While a
+while the library's drive is unmounted). The model's details list its
+prepared folders (GPU, build, context and size) and remove one on request
+(`get_model_prepared_files`, `remove_model_prepared_files`); removal is
+refused while the model is starting, loading, running or stopping from
+it, or while a serve prepares it, and the next serve prepares it again. While a
 model is being prepared, its Strata version cannot be removed. Setup keeps
 finish marks of the model files it checked in the version's `marks/`
 folder. The model's prepared folder also holds Strata's install folder,

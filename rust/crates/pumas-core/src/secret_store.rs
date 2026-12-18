@@ -71,6 +71,11 @@ pub enum SecretKind {
     HuggingFaceToken,
     /// The GitHub API token.
     GitHubToken,
+    /// A connector plugin's credential on one network (ADR 0017 section 2),
+    /// such as Community Tokens' box token. The account is built by
+    /// [`connector_token_account`]. It reaches the connector on a pipe and is
+    /// never written to a file, a log, an event or the desktop contract.
+    ConnectorToken,
 }
 
 impl SecretKind {
@@ -82,6 +87,7 @@ impl SecretKind {
             Self::S3Source => "pumas-library.s3-source",
             Self::HuggingFaceToken => "pumas-library.huggingface-token",
             Self::GitHubToken => "pumas-library.github-token",
+            Self::ConnectorToken => "pumas-library.connector-token",
         }
     }
 
@@ -95,8 +101,85 @@ impl SecretKind {
                 "set the HF_TOKEN environment variable or sign in with the Hugging Face CLI (`hf auth login`) instead"
             }
             Self::GitHubToken => "set the PUMAS_GITHUB_TOKEN environment variable instead",
+            Self::ConnectorToken => {
+                "a connector's credential is kept only in the keychain, so enrol once a keychain is available"
+            }
         }
     }
+}
+
+/// Why a connector token account could not be built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectorAccountRefusal(&'static str);
+
+impl ConnectorAccountRefusal {
+    pub fn reason(&self) -> &'static str {
+        self.0
+    }
+}
+
+impl std::fmt::Display for ConnectorAccountRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+
+impl std::error::Error for ConnectorAccountRefusal {}
+
+/// The keychain account of a [`SecretKind::ConnectorToken`]:
+/// `<plugin id>:<gateway origin>:<box>`.
+///
+/// The plugin id and box are single tokens without `:` or whitespace. The
+/// gateway origin is an `http` or `https` origin (scheme, host and an
+/// optional port; no user, path, query or fragment), so the account names
+/// one enrolment on one network without ambiguity.
+pub fn connector_token_account(
+    plugin_id: &str,
+    gateway_origin: &str,
+    box_name: &str,
+) -> std::result::Result<String, ConnectorAccountRefusal> {
+    let token = |value: &str| {
+        !value.is_empty()
+            && !value
+                .chars()
+                .any(|c| c == ':' || c.is_whitespace() || c.is_control())
+    };
+    if !token(plugin_id) {
+        return Err(ConnectorAccountRefusal(
+            "the connector's plugin id must be non-empty with no ':' or whitespace",
+        ));
+    }
+    if !token(box_name) {
+        return Err(ConnectorAccountRefusal(
+            "the box name must be non-empty with no ':' or whitespace",
+        ));
+    }
+    let origin = url::Url::parse(gateway_origin)
+        .map_err(|_| ConnectorAccountRefusal("the gateway origin must be an http or https URL"))?;
+    let is_origin = matches!(origin.scheme(), "http" | "https")
+        && origin.host_str().is_some_and(|host| !host.is_empty())
+        && origin.username().is_empty()
+        && origin.password().is_none()
+        && origin.path() == "/"
+        && origin.query().is_none()
+        && origin.fragment().is_none()
+        && !gateway_origin.trim_end_matches('/').ends_with(':');
+    if !is_origin || gateway_origin.chars().any(char::is_whitespace) {
+        return Err(ConnectorAccountRefusal(
+            "the gateway origin must be a scheme, host and optional port, with no user, path, query or fragment",
+        ));
+    }
+    // The serialized origin has no trailing slash, so the same gateway is
+    // always one account.
+    let origin = origin.origin().ascii_serialization();
+    Ok(format!("{plugin_id}:{origin}:{box_name}"))
+}
+
+/// A fresh per-launch key from the OS-seeded CSPRNG: 32 random bytes in hex.
+/// It is an ephemeral secret (ADR 0016) and never enters the store.
+pub fn generate_ephemeral_key() -> Secret {
+    use rand::RngExt;
+    Secret::new(hex::encode(rand::rng().random::<[u8; 32]>()))
 }
 
 /// Whether secrets of a kind can be saved on this host, with the reason when not.
@@ -614,6 +697,99 @@ mod tests {
             SecretKind::GitHubToken.service(),
             "pumas-library.github-token"
         );
+    }
+
+    #[test]
+    fn connector_tokens_have_their_own_service_and_one_account_per_enrolment() {
+        assert_eq!(
+            SecretKind::ConnectorToken.service(),
+            "pumas-library.connector-token"
+        );
+        let account =
+            connector_token_account("community-tokens", "https://communitytokens.org/", "box-1")
+                .unwrap();
+        assert_eq!(
+            account,
+            "community-tokens:https://communitytokens.org:box-1"
+        );
+        // Default ports are dropped; other ports are kept.
+        assert_eq!(
+            connector_token_account("ct", "http://127.0.0.1:8080", "b").unwrap(),
+            "ct:http://127.0.0.1:8080:b"
+        );
+        assert_eq!(
+            connector_token_account("ct", "https://example.org:443", "b").unwrap(),
+            "ct:https://example.org:b"
+        );
+        let (store, memory) = SecretStore::in_memory();
+        store
+            .store(SecretKind::ConnectorToken, &account, &"box-token".into())
+            .unwrap();
+        assert_eq!(
+            store
+                .load(SecretKind::ConnectorToken, &account)
+                .unwrap()
+                .unwrap()
+                .expose(),
+            "box-token"
+        );
+        assert_eq!(
+            memory.get(SecretKind::ConnectorToken, &account).as_deref(),
+            Some("box-token")
+        );
+        assert!(store
+            .load(SecretKind::GitHubToken, &account)
+            .unwrap()
+            .is_none());
+        store.delete(SecretKind::ConnectorToken, &account).unwrap();
+        assert!(memory.services().is_empty());
+    }
+
+    #[test]
+    fn a_connector_account_refuses_ambiguous_parts_with_a_reason() {
+        for (plugin, origin, box_name) in [
+            ("", "https://a.org", "b"),
+            ("a:b", "https://a.org", "b"),
+            ("ct", "https://a.org", ""),
+            ("ct", "https://a.org", "b c"),
+            ("ct", "https://a.org", "b:c"),
+            ("ct", "ftp://a.org", "b"),
+            ("ct", "https://user@a.org", "b"),
+            ("ct", "https://a.org/path", "b"),
+            ("ct", "https://a.org?q=1", "b"),
+            ("ct", "https://a.org#f", "b"),
+            ("ct", "not a url", "b"),
+        ] {
+            let refusal = connector_token_account(plugin, origin, box_name).unwrap_err();
+            assert!(!refusal.reason().is_empty(), "{plugin} {origin} {box_name}");
+        }
+    }
+
+    #[test]
+    fn a_connector_token_without_a_keychain_is_refused_without_a_plain_text_fallback() {
+        let (store, memory) = SecretStore::in_memory();
+        memory.set_available(false);
+        let refusal = store
+            .store(
+                SecretKind::ConnectorToken,
+                "ct:https://a.org:b",
+                &"tok".into(),
+            )
+            .unwrap_err();
+        assert!(refusal
+            .reason()
+            .contains("enrol once a keychain is available"));
+        assert!(!refusal.reason().contains("tok"));
+        assert!(memory.services().is_empty());
+    }
+
+    #[test]
+    fn ephemeral_keys_are_long_random_and_redacted() {
+        let a = generate_ephemeral_key();
+        let b = generate_ephemeral_key();
+        assert_eq!(a.expose().len(), 64);
+        assert_ne!(a.expose(), b.expose());
+        assert_eq!(format!("{a:?}"), "Secret(<redacted>)");
     }
 
     #[test]

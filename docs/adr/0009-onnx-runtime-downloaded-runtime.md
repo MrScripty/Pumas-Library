@@ -382,3 +382,13 @@ of Microsoft's builds.
 - A wheel names the oldest macOS it supports (`macosx_14_0_arm64`). Pumas does
   not compare it with the host; on an older macOS the loader refuses the
   library and the host's refusal carries that reason.
+
+## Amendment 2026-12-16: Apple Silicon only
+
+[ADR 0014](0014-inference-backend-plugin-system.md) (section 1) makes macOS
+mean Apple Silicon only, for every runtime. ONNX Runtime's Intel Mac builds are
+no longer offered: the GitHub fallback no longer lists `osx-x86_64`, nor
+`osx-universal2` for an Intel Mac. Apple Silicon lists `osx-arm64`, then
+`osx-universal2` for older releases without it. An Intel Mac is refused with
+its reason before any listing or download, so "such a host lists from GitHub
+or not at all" above no longer applies. The decisions above otherwise stand.

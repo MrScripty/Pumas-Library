@@ -1,7 +1,9 @@
 import { useId } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import type { InferenceParamSchema } from '../types/api';
+import { useRuntimeProviders } from '../hooks/useRuntimeProviders';
 import type { InferenceSettingRuntime } from '../types/api-models';
+import type { RuntimeProviderInfo } from '../types/api-runtime-profiles';
 import { providerLabel } from '../utils/runtimeProviderDescriptors';
 import {
   normalizeAllowedOption,
@@ -45,19 +47,23 @@ interface ModelInferenceSettingsEditorProps {
 
 /**
  * The runtimes the backend declares, in its own words: one line per note,
- * naming every runtime that shares it.
+ * naming every runtime that shares it by the name the backend gives it.
  */
-function runtimeLines(runtimes: readonly InferenceSettingRuntime[]): string[] {
+function runtimeLines(
+  runtimes: readonly InferenceSettingRuntime[],
+  providers: readonly RuntimeProviderInfo[] | null
+): string[] {
+  const name = (runtime: InferenceSettingRuntime) => providerLabel(providers, runtime.provider);
   const plain = runtimes.filter((runtime) => runtime.applied && !runtime.note);
   const lines = plain.length > 0
-    ? [`Sent to ${plain.map((runtime) => providerLabel(runtime.provider)).join(' and ')}`]
+    ? [`Sent to ${plain.map(name).join(' and ')}`]
     : [];
   const noted = new Map<string, { applied: boolean; note: string; labels: string[] }>();
   for (const runtime of runtimes) {
     if (!runtime.note) continue;
     const key = `${runtime.applied}:${runtime.note}`;
     const entry = noted.get(key) ?? { applied: runtime.applied, note: runtime.note, labels: [] };
-    entry.labels.push(providerLabel(runtime.provider));
+    entry.labels.push(name(runtime));
     noted.set(key, entry);
   }
   for (const { applied, note, labels } of noted.values()) {
@@ -83,6 +89,7 @@ export function ModelInferenceSettingsEditor({
   onSetAddingParam,
 }: ModelInferenceSettingsEditorProps) {
   const idPrefix = useId();
+  const { providers } = useRuntimeProviders();
   // Settings Pumas applies have a schema the backend owns. Settings kept for
   // other apps (every runtime declares it does not receive them) may be
   // added and removed here.
@@ -109,7 +116,7 @@ export function ModelInferenceSettingsEditor({
               .filter((option): option is SelectAllowedOption => option !== null);
 
             const controlId = `${idPrefix}-${param.key}`;
-            const notes = runtimeLines(param.runtimes ?? []);
+            const notes = runtimeLines(param.runtimes ?? [], providers);
             return (
               <div key={param.key} className="flex items-center gap-2">
                 <div className="flex-1 min-w-0">

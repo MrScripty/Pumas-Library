@@ -28,8 +28,8 @@ use pumas_app_manager::{SizeCalculator, VersionManager};
 use pumas_library::PumasApi;
 #[cfg(feature = "inference-plugins")]
 use pumas_library::{
-    models::RuntimeEndpointUrl, OnnxEmbeddingBackendKind, OnnxSessionManager, PluginLoader,
-    ProviderRegistry,
+    models::RuntimeEndpointUrl, plugins::PluginRegistry, OnnxEmbeddingBackendKind,
+    OnnxSessionManager, ProviderRegistry,
 };
 #[cfg(feature = "inference-plugins")]
 use std::collections::HashMap;
@@ -48,7 +48,7 @@ use tower_http::cors::{AllowOrigin, CorsLayer};
 use tracing::info;
 
 pub(crate) const MAX_IN_FLIGHT_RPC_REQUESTS: usize = 64;
-const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const MAX_REQUEST_BODY_BYTES: usize = 32 * 1024 * 1024;
 #[cfg(feature = "inference-plugins")]
 const GATEWAY_PROXY_TIMEOUT: Duration = Duration::from_secs(120);
 #[cfg(feature = "inference-plugins")]
@@ -131,9 +131,9 @@ pub struct AppState {
     /// Size calculator for release size estimates
     #[cfg(feature = "inference-plugins")]
     pub size_calculator: Arc<Mutex<SizeCalculator>>,
-    /// Plugin configuration loader
+    /// The plugins this build embeds (ADR 0014).
     #[cfg(feature = "inference-plugins")]
-    pub plugin_loader: Arc<PluginLoader>,
+    pub plugin_registry: Arc<PluginRegistry>,
     /// Shared HTTP clients for OpenAI-compatible gateway proxying.
     #[cfg(feature = "inference-plugins")]
     pub gateway_http_client: ProviderHttp,
@@ -162,6 +162,13 @@ pub struct AppState {
     /// runtime is never described as having lost its loaded model.
     #[cfg(feature = "inference-plugins")]
     pub(crate) runtime_probes: crate::handlers::runtime_probes::RuntimeProbes,
+    /// The owner's generations in flight on `/v1`; connector listeners
+    /// pause shared calls while any is (ADR 0017 section 3).
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) owner_activity: crate::connector_listener::OwnerActivity,
+    /// The connector supervisor (ADR 0017), set once the state exists.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) connectors: crate::connector_supervisor::ConnectorSlot,
 }
 
 /// Owned handle for the running HTTP server task.
@@ -303,7 +310,6 @@ pub async fn start_server(
     api: impl Into<Arc<PumasApi>>,
     #[cfg(feature = "inference-plugins")] version_managers: HashMap<String, VersionManager>,
     #[cfg(feature = "inference-plugins")] size_calculator: SizeCalculator,
-    #[cfg(feature = "inference-plugins")] plugin_loader: PluginLoader,
     host: LoopbackHost,
     port: u16,
     http_policy: crate::http_transport::HttpShutdownPolicy,
@@ -314,8 +320,6 @@ pub async fn start_server(
         version_managers,
         #[cfg(feature = "inference-plugins")]
         size_calculator,
-        #[cfg(feature = "inference-plugins")]
-        plugin_loader,
         ServerStartup {
             host,
             port,
@@ -341,7 +345,6 @@ pub(crate) async fn start_server_with_startup(
     api: Arc<PumasApi>,
     #[cfg(feature = "inference-plugins")] version_managers: HashMap<String, VersionManager>,
     #[cfg(feature = "inference-plugins")] size_calculator: SizeCalculator,
-    #[cfg(feature = "inference-plugins")] plugin_loader: PluginLoader,
     startup: ServerStartup,
 ) -> anyhow::Result<ServerHandle> {
     let ServerStartup {
@@ -389,7 +392,10 @@ pub(crate) async fn start_server_with_startup(
     )
     .map_err(|err| anyhow::anyhow!("failed to build ONNX session manager: {err}"))?;
     #[cfg(feature = "inference-plugins")]
-    let provider_registry = ProviderRegistry::builtin();
+    let plugin_registry = crate::plugins::registry();
+    #[cfg(feature = "inference-plugins")]
+    let provider_registry =
+        pumas_library::plugins::ProviderProjection::from_registry(&plugin_registry).providers;
     // Prepared registration is invisible; its custody receipt keeps the core
     // generation until this supervisor observes all HTTP-owned effects.
     let mut advertisement = api.prepare_http_service(
@@ -414,7 +420,7 @@ pub(crate) async fn start_server_with_startup(
         #[cfg(feature = "inference-plugins")]
         size_calculator: Arc::new(Mutex::new(size_calculator)),
         #[cfg(feature = "inference-plugins")]
-        plugin_loader: Arc::new(plugin_loader),
+        plugin_registry: Arc::new(plugin_registry),
         #[cfg(feature = "inference-plugins")]
         gateway_http_client,
         #[cfg(feature = "inference-plugins")]
@@ -436,10 +442,37 @@ pub(crate) async fn start_server_with_startup(
         onnx_session_manager,
         #[cfg(feature = "inference-plugins")]
         runtime_probes: Default::default(),
+        #[cfg(feature = "inference-plugins")]
+        owner_activity: Default::default(),
+        #[cfg(feature = "inference-plugins")]
+        connectors: Default::default(),
     });
 
     #[cfg(feature = "s3")]
     let s3_worker = crate::s3_imports::S3ImportWorker::start(state.clone(), s3_jobs);
+    // Runtimes installed before default profiles were created get theirs.
+    #[cfg(feature = "inference-plugins")]
+    {
+        let state = state.clone();
+        tokio::spawn(async move {
+            crate::handlers::seed_default_runtime_profiles(&state).await;
+        });
+    }
+
+    // Connector plugins (ADR 0017): one supervisor actor per connector,
+    // each beginning with its stale-instance scan.
+    #[cfg(feature = "inference-plugins")]
+    state
+        .connectors
+        .set(crate::connector_supervisor::ConnectorSupervisor::start(
+            crate::connector_supervisor::SupervisorConfig {
+                connectors_dir: state.api.launcher_data_dir().join("connectors"),
+                registry: state.plugin_registry.clone(),
+                secrets: state.api.secret_store(),
+                tools: pumas_app_manager::source_build::HostTools::detect(),
+            },
+            std::sync::Arc::new(crate::connector_supervisor::AppConnectorHost::new(&state)),
+        ));
 
     // Configure CORS for local development and packaged renderer diagnostics.
     let cors = CorsLayer::new()
@@ -495,15 +528,20 @@ pub(crate) async fn start_server_with_startup(
         .route(
             "/events/serving-status-updates",
             get(handle_serving_status_update_events),
+        )
+        .route(
+            "/events/connector-updates",
+            get(crate::handlers::connectors::handle_connector_update_events),
         );
 
     // The desktop's routes keep their own per-route in-flight bound; the
-    // OpenAI-compatible gateway below has a separate admission, so neither's
-    // in-flight work can take the other's share of the listener.
+    // OpenAI-compatible gateway below has separate admissions, one for
+    // inference and one for artifact transfers, so no one kind of in-flight
+    // work can take another's share of the listener.
     let app = app.layer(ConcurrencyLimitLayer::new(MAX_IN_FLIGHT_RPC_REQUESTS));
 
     #[cfg(feature = "inference-plugins")]
-    let gateway = Router::new()
+    let inference = Router::new()
         .route("/v1/served-models", get(handle_served_models))
         .route("/v1/capabilities", get(handle_capabilities))
         .route("/v1/model-operations", post(handle_model_operations))
@@ -518,18 +556,22 @@ pub(crate) async fn start_server_with_startup(
             post(handle_audio_transcriptions),
         )
         .route("/v1/audio/speech", post(handle_audio_speech))
+        // Every `/v1` generation is the owner's; connector listeners pause
+        // while one is in flight. Their own calls never pass this layer.
+        .route_layer(middleware::from_fn_with_state(
+            state.owner_activity.clone(),
+            crate::connector_listener::track_owner_generation,
+        ));
+    #[cfg(feature = "inference-plugins")]
+    let artifacts = Router::new()
         .route("/v1/artifacts", get(crate::handlers::handle_list_artifacts))
         .route(
             "/v1/artifacts/{id}",
             get(crate::handlers::handle_get_artifact)
                 .delete(crate::handlers::handle_delete_artifact),
-        )
-        .route_layer(axum::middleware::from_fn_with_state(
-            crate::gateway_admission::GatewayAdmission::new(
-                crate::gateway_admission::GATEWAY_IN_FLIGHT,
-            ),
-            crate::gateway_admission::admit_gateway_request,
-        ));
+        );
+    #[cfg(feature = "inference-plugins")]
+    let gateway = crate::gateway_admission::admitted(inference, artifacts);
     #[cfg(feature = "inference-plugins")]
     let app = app.merge(gateway);
 
@@ -619,6 +661,10 @@ pub(crate) async fn start_server_with_startup(
         let installation_cleanup = async {
             #[cfg(feature = "inference-plugins")]
             {
+                // Quitting drains shared calls before connectors stop.
+                if let Some(connectors) = state.connectors.get() {
+                    connectors.shutdown().await;
+                }
                 let managers = state.version_managers.read().await;
                 let mut errors = Vec::new();
                 let outcomes = futures::future::join_all(
@@ -1119,19 +1165,12 @@ mod tests {
         #[cfg(feature = "inference-plugins")]
         let size_calculator = SizeCalculator::new_with_cache(cache_dir).await;
 
-        #[cfg(feature = "inference-plugins")]
-        let plugins_dir = launcher_root.join("launcher-data").join("plugins");
-        #[cfg(feature = "inference-plugins")]
-        let plugin_loader = PluginLoader::new_async(plugins_dir).await.unwrap();
-
         start_server(
             api,
             #[cfg(feature = "inference-plugins")]
             version_managers,
             #[cfg(feature = "inference-plugins")]
             size_calculator,
-            #[cfg(feature = "inference-plugins")]
-            plugin_loader,
             LoopbackHost::parse("127.0.0.1").unwrap(),
             0,
             crate::http_transport::HttpShutdownPolicy::default(),
@@ -2641,14 +2680,10 @@ mod tests {
         .unwrap();
         let managers = HashMap::from([("llama-cpp".into(), manager.clone())]);
         let sizes = SizeCalculator::new_with_cache(root.path().join("launcher-data/cache")).await;
-        let plugins = PluginLoader::new_async(root.path().join("launcher-data/plugins"))
-            .await
-            .unwrap();
         let server = match start_server(
             api,
             managers,
             sizes,
-            plugins,
             LoopbackHost::parse("127.0.0.1").unwrap(),
             0,
             crate::http_transport::HttpShutdownPolicy::default(),
@@ -2686,6 +2721,81 @@ mod tests {
         let addr = server.addr();
         assert!(addr.port() > 0);
         server.shutdown().await.unwrap();
+        server.shutdown().await.unwrap();
+    }
+
+    /// Through the real listener, admission and handler: one llama.cpp
+    /// router's observation is lost while another model is healthy.
+    #[cfg(feature = "inference-plugins")]
+    #[tokio::test]
+    async fn gateway_model_list_keeps_healthy_models_while_a_router_is_lost() {
+        use pumas_library::models::{
+            RouterCatalogState, RouterObservationState, RouterProfileSyncStatus, RuntimeDeviceMode,
+            RuntimeProfileId, RuntimeProviderId, ServedModelLoadState, ServedModelStatus,
+        };
+        let temp_dir = TempDir::new().unwrap();
+        let api = crate::handlers::test_support::build_test_api(temp_dir.path()).await;
+        for (model, profile) in [("router-model", "router"), ("healthy-model", "other")] {
+            api.record_served_model(ServedModelStatus {
+                model_id: model.into(),
+                model_alias: None,
+                provider: RuntimeProviderId::LlamaCpp,
+                profile_id: RuntimeProfileId::parse(profile).unwrap(),
+                load_state: ServedModelLoadState::Loaded,
+                device_mode: RuntimeDeviceMode::Auto,
+                device_id: None,
+                gpu_layers: None,
+                tensor_split: None,
+                context_size: Some(8192),
+                keep_loaded: false,
+                endpoint_url: None,
+                memory_bytes: None,
+                loaded_at: None,
+                last_error: None,
+            })
+            .await
+            .unwrap();
+        }
+        api.record_router_profile_sync_for_test(RouterProfileSyncStatus {
+            profile_id: RuntimeProfileId::parse("router").unwrap(),
+            generation: 1,
+            observation_state: RouterObservationState::Unavailable,
+            catalog_state: RouterCatalogState::Current,
+            pending_model_ids: vec![],
+            last_error: Some("Router has not answered for 30s".into()),
+        })
+        .unwrap();
+        let server = match start_test_server(api, temp_dir.path()).await {
+            Ok(server) => server,
+            Err(err) if is_socket_bind_permission_error(&err) => return,
+            Err(err) => panic!("gateway test server failed: {err:#}"),
+        };
+        let response = reqwest::get(format!("http://{}/v1/models", server.addr()))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            response.headers()[reqwest::header::SERVER],
+            concat!("Pumas/", env!("CARGO_PKG_VERSION"))
+        );
+        let body: serde_json::Value = response.json().await.unwrap();
+        let listed: Vec<_> = body["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, ["healthy-model"]);
+        // The engine comes from the provider registry; no instance was
+        // launched, so no version is known and none is reported. Without an
+        // endpoint no capability is available now, so none is listed.
+        let healthy = &body["data"][0];
+        assert_eq!(healthy["owned_by"], "pumas");
+        assert_eq!(healthy["engine"], serde_json::json!({"name": "llama.cpp"}));
+        assert_eq!(healthy["context_length"], 8192);
+        assert!(healthy.get("capabilities").is_none(), "{healthy}");
+        assert_eq!(body["unavailable"][0]["id"], "router-model");
+        assert_eq!(body["unavailable"][0]["code"], "endpoint_unavailable");
         server.shutdown().await.unwrap();
     }
 
@@ -2806,8 +2916,6 @@ mod http_discovery_tests {
             HashMap::new(),
             #[cfg(feature = "inference-plugins")]
             SizeCalculator::new_with_cache(root.join("launcher-data/cache")).await,
-            #[cfg(feature = "inference-plugins")]
-            PluginLoader::new_async(root.join("launcher-data/plugins")).await?,
             LoopbackHost::parse("127.0.0.1")?,
             port,
             crate::http_transport::HttpShutdownPolicy::default(),
@@ -2830,8 +2938,6 @@ mod http_discovery_tests {
             HashMap::new(),
             #[cfg(feature = "inference-plugins")]
             SizeCalculator::new_with_cache(root.join("launcher-data/cache")).await,
-            #[cfg(feature = "inference-plugins")]
-            PluginLoader::new_async(root.join("launcher-data/plugins")).await?,
             ServerStartup {
                 host: LoopbackHost::parse("127.0.0.1")?,
                 port,

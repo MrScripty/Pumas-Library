@@ -51,12 +51,12 @@ function RailHarness() {
   const runtimeProfiles = useRuntimeProfiles();
   const engines = projectEngines({
     providers: TEST_RUNTIME_PROVIDERS.filter((provider) => provider.provider === 'llama_cpp'),
-    plugins: new Map([['llama-cpp', { displayName: 'llama.cpp', description: null }]]),
     profiles: runtimeProfiles.profiles,
     statuses: runtimeProfiles.statuses,
     servedModels: [],
     installedVersionsByAppId: { 'llama-cpp': ['b1'] },
     legacyIconStates: {},
+    theme: 'dark',
   });
   return <Rail view={{ kind: 'library' }} engines={engines} ramTotalBytes={null} vramTotalBytes={null} showEngines onNavigate={() => {}} />;
 }

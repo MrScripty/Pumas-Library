@@ -8,7 +8,7 @@ use crate::model_library::download_recovery::{
 };
 use crate::model_library::download_store::{
     DownloadAdmissionDomain, DownloadPersistence, HfCompletionReceipt, HfCompletionReceiptRequest,
-    PersistedDestinationIdentity,
+    PersistedDestinationIdentity, PersistedDownloadInventory,
 };
 use crate::{PumasError, Result};
 use std::path::{Path, PathBuf};
@@ -440,10 +440,25 @@ impl LibraryMutationAuthority {
         model_dir: &Path,
         context: crate::api::RuntimeTaskContext,
     ) -> Result<Arc<LibraryImportGuard>> {
+        self.protect_import_noting(model_dir, context, &CustodyRefusal::default())
+    }
+
+    /// [`Self::protect_import`], recording in `refusal` the import's target
+    /// when download custody, not a held root, refuses it.
+    pub(crate) fn protect_import_noting(
+        &self,
+        model_dir: &Path,
+        context: crate::api::RuntimeTaskContext,
+        refusal: &CustodyRefusal,
+    ) -> Result<Arc<LibraryImportGuard>> {
         let grant = Arc::new(self.root.try_acquire_execution_grant()?);
         let destination = self.root.resolve(model_dir)?;
         let identity = destination.persisted_identity()?;
-        self.require_no_download_custody(&[identity])?;
+        let target = [(
+            destination.library_model_id().to_string(),
+            model_dir.to_path_buf(),
+        )];
+        self.require_no_download_custody_noting(&[identity], &target, refusal)?;
         // Bind the existing directory now, rather than accepting a replacement
         // first encountered by a later metadata worker.
         destination.read_model_metadata()?;
@@ -510,16 +525,40 @@ impl LibraryMutationAuthority {
         index: &ModelIndex,
         targets: &[(String, PathBuf)],
     ) -> Result<LibraryMutationGuard> {
+        self.acquire_noting(index, targets, &CustodyRefusal::default())
+    }
+
+    /// [`Self::acquire`], recording in `refusal` when download custody (not
+    /// a held library root) refuses it.
+    pub(crate) fn acquire_noting(
+        &self,
+        index: &ModelIndex,
+        targets: &[(String, PathBuf)],
+        refusal: &CustodyRefusal,
+    ) -> Result<LibraryMutationGuard> {
         let grant = Arc::new(self.root.try_acquire_execution_grant()?);
-        self.acquire_under_grant(index, targets, grant)
+        self.acquire_under_grant_noting(index, targets, grant, refusal)
     }
 
     pub(crate) fn protect_metadata(
         &self,
         targets: &[(String, PathBuf)],
     ) -> Result<LibraryMutationGuard> {
+        self.protect_metadata_noting(targets, &CustodyRefusal::default())
+    }
+
+    /// [`Self::protect_metadata`], recording in `refusal` when download
+    /// custody (not a held library root) refuses it.
+    pub(crate) fn protect_metadata_noting(
+        &self,
+        targets: &[(String, PathBuf)],
+        refusal: &CustodyRefusal,
+    ) -> Result<LibraryMutationGuard> {
         let grant = Arc::new(self.root.try_acquire_execution_grant()?);
-        self.protect_metadata_under_grant(targets, grant)
+        grant.validate_root(&self.root)?;
+        let identities = self.validate_targets(targets)?;
+        self.require_no_download_custody_noting(&identities, targets, refusal)?;
+        Ok(Self::metadata_guard(grant))
     }
 
     pub(crate) fn protect_metadata_under_grant(
@@ -530,13 +569,17 @@ impl LibraryMutationAuthority {
         grant.validate_root(&self.root)?;
         let identities = self.validate_targets(targets)?;
         self.require_no_download_custody(&identities)?;
-        Ok(LibraryMutationGuard {
+        Ok(Self::metadata_guard(grant))
+    }
+
+    fn metadata_guard(grant: Arc<RootExecutionGrant>) -> LibraryMutationGuard {
+        LibraryMutationGuard {
             index: None,
             claims: Vec::new(),
             _grant: grant,
             _deletion_execution: None,
             mutation_started: false,
-        })
+        }
     }
 
     pub(crate) fn acquire_under_grant(
@@ -545,9 +588,19 @@ impl LibraryMutationAuthority {
         targets: &[(String, PathBuf)],
         grant: Arc<RootExecutionGrant>,
     ) -> Result<LibraryMutationGuard> {
+        self.acquire_under_grant_noting(index, targets, grant, &CustodyRefusal::default())
+    }
+
+    pub(crate) fn acquire_under_grant_noting(
+        &self,
+        index: &ModelIndex,
+        targets: &[(String, PathBuf)],
+        grant: Arc<RootExecutionGrant>,
+        refusal: &CustodyRefusal,
+    ) -> Result<LibraryMutationGuard> {
         grant.validate_root(&self.root)?;
         let identities = self.validate_targets(targets)?;
-        self.require_no_download_custody(&identities)?;
+        self.require_no_download_custody_noting(&identities, targets, refusal)?;
 
         let mut model_ids = targets
             .iter()
@@ -614,42 +667,89 @@ impl LibraryMutationAuthority {
             .collect()
     }
 
+    fn require_no_download_custody_noting(
+        &self,
+        identities: &[PersistedDestinationIdentity],
+        targets: &[(String, PathBuf)],
+        refusal: &CustodyRefusal,
+    ) -> Result<()> {
+        let result = self.require_no_download_custody(identities);
+        if matches!(result, Err(PumasError::DownloadRootBusy)) {
+            refusal.note(targets);
+        }
+        result
+    }
+
+    /// For each of `deferrals` (the targets of one refused change), whether
+    /// download custody holds any of them now: the check a mutation of them
+    /// makes once it holds the library root. Reads the download store once.
+    /// A deferral whose targets no longer resolve counts as released, so a
+    /// pass retries it and reports what it meets.
+    pub(crate) fn download_custody_holds_each(
+        &self,
+        deferrals: &[MutationTargets],
+    ) -> Result<Vec<bool>> {
+        let (inventory, acquisitions) = self.downloads.load_import_custody_strict(None)?;
+        Ok(deferrals
+            .iter()
+            .map(|targets| {
+                self.validate_targets(targets)
+                    .is_ok_and(|identities| custody_refuses(&inventory, &acquisitions, &identities))
+            })
+            .collect())
+    }
+
+    /// Changes whenever this process publishes the download store, which
+    /// holds every download custody record. Subscribe before checking
+    /// custody, so a change in between is not missed.
+    pub(crate) fn custody_change_signal(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.downloads.acquisition_store().change_signal()
+    }
+
     fn require_no_download_custody(&self, targets: &[PersistedDestinationIdentity]) -> Result<()> {
         let (inventory, acquisitions) = self.downloads.load_import_custody_strict(None)?;
-        let queued = inventory
-            .queue_admissions
-            .values()
-            .any(|admission| targets.contains(&admission.destination));
-        let hidden = inventory
-            .hidden_admissions
-            .values()
-            .any(|admission| targets.contains(&admission.request.destination));
-        let acquiring = acquisitions.values().any(|record| {
-            !matches!(
-                record.phase,
-                crate::acquisition::AcquisitionPhase::Adopted { .. }
-                    | crate::acquisition::AcquisitionPhase::Withdrawn
-            ) && targets.iter().any(|target| {
-                target.library_root == record.workspace.root_identity
-                    && target.relative_target == record.workspace.relative_target
-            })
-        });
-        // Settled quarantine records do not retain a trustworthy destination
-        // identity. Preserve all model bytes until explicit recovery resolves
-        // that custody.
-        if queued
-            || hidden
-            || acquiring
-            || !inventory.quarantines.is_empty()
-            || inventory
-                .unconfirmed_resolution_targets
-                .iter()
-                .any(|target| targets.contains(target))
-        {
+        if custody_refuses(&inventory, &acquisitions, targets) {
             return Err(PumasError::DownloadRootBusy);
         }
         Ok(())
     }
+}
+
+/// Whether the loaded download custody refuses changes to `targets`.
+fn custody_refuses(
+    inventory: &PersistedDownloadInventory,
+    acquisitions: &std::collections::BTreeMap<Uuid, crate::acquisition::AcquisitionRecord>,
+    targets: &[PersistedDestinationIdentity],
+) -> bool {
+    let queued = inventory
+        .queue_admissions
+        .values()
+        .any(|admission| targets.contains(&admission.destination));
+    let hidden = inventory
+        .hidden_admissions
+        .values()
+        .any(|admission| targets.contains(&admission.request.destination));
+    let acquiring = acquisitions.values().any(|record| {
+        !matches!(
+            record.phase,
+            crate::acquisition::AcquisitionPhase::Adopted { .. }
+                | crate::acquisition::AcquisitionPhase::Withdrawn
+        ) && targets.iter().any(|target| {
+            target.library_root == record.workspace.root_identity
+                && target.relative_target == record.workspace.relative_target
+        })
+    });
+    // Settled quarantine records do not retain a trustworthy destination
+    // identity. Preserve all model bytes until explicit recovery resolves
+    // that custody.
+    queued
+        || hidden
+        || acquiring
+        || !inventory.quarantines.is_empty()
+        || inventory
+            .unconfirmed_resolution_targets
+            .iter()
+            .any(|target| targets.contains(target))
 }
 
 /// One scoped import retains the existing exclusion and held destination.
@@ -924,6 +1024,122 @@ pub(crate) fn owned_mutation_outcome<T>(result: Result<T>) -> Result<Result<T>> 
     }
 }
 
+/// Filled where a change is refused: the targets download custody held when
+/// it refused them. Both refusals surface as `DownloadRootBusy`, but only a
+/// held library root is ended by the root's release; custody ends when its
+/// download or recovery does. Empty when the change was not refused for
+/// custody. Shared by clones, so a refusal inside owned work reaches its
+/// caller.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct CustodyRefusal(Arc<std::sync::Mutex<Option<MutationTargets>>>);
+
+/// The models a mutation changes, each with its folder in the library.
+pub(crate) type MutationTargets = Vec<(String, PathBuf)>;
+
+impl CustodyRefusal {
+    fn note(&self, targets: &[(String, PathBuf)]) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(targets.to_vec());
+    }
+
+    /// The targets download custody refused, if it refused the change.
+    pub(crate) fn held_targets(&self) -> Option<MutationTargets> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+}
+
+#[cfg(test)]
+impl LibraryMutationAuthority {
+    /// Record a download transferring into `model_id`'s folder, so the folder
+    /// is in download custody until the returned acquisition settles.
+    pub(crate) fn begin_transfer_into(&self, model_id: &str, path: &Path) -> Uuid {
+        use crate::acquisition::{
+            AcquisitionDemand, AcquisitionPhase, AcquisitionRecord, ArtifactFile, ArtifactManifest,
+            ArtifactRevisionEvidence, ArtifactSourceIdentity, FileVerificationRequirement,
+            RevisionStrength, WorkspaceIdentity,
+        };
+        let target = self
+            .validate_targets(&[(model_id.to_string(), path.to_path_buf())])
+            .unwrap()
+            .remove(0);
+        let operation = Uuid::new_v4();
+        let record = AcquisitionRecord {
+            id: operation,
+            demand: AcquisitionDemand {
+                consumer: "fixture.consumer".into(),
+                // One demand per transfer, so several can be in flight.
+                operation: format!("retained-demand-{operation}"),
+            },
+            manifest: ArtifactManifest::new(
+                ArtifactSourceIdentity::new(
+                    "fixture",
+                    "object",
+                    ArtifactRevisionEvidence::new(
+                        "fixture.revision",
+                        "v1",
+                        RevisionStrength::Immutable,
+                    )
+                    .unwrap(),
+                )
+                .unwrap(),
+                vec![ArtifactFile::new(
+                    "weights.gguf",
+                    "weights",
+                    Some(4),
+                    None,
+                    FileVerificationRequirement::SizeAndImmutableRevision,
+                )
+                .unwrap()],
+            )
+            .unwrap(),
+            workspace: WorkspaceIdentity {
+                root_identity: target.library_root,
+                relative_target: target.relative_target,
+            },
+            phase: AcquisitionPhase::Transferring,
+            files: Vec::new(),
+        };
+        self.downloads
+            .acquisition_store()
+            .update_acquisitions(|records| {
+                records.insert(operation, record);
+                Ok(())
+            })
+            .unwrap();
+        operation
+    }
+
+    /// Withdraw the transfer [`Self::begin_transfer_into`] recorded, ending
+    /// its custody.
+    pub(crate) fn end_transfer(&self, operation: Uuid) {
+        Self::withdraw(&self.downloads.acquisition_store(), operation);
+    }
+
+    /// [`Self::end_transfer`] as another process would: through its own
+    /// handle on the store, so this process gets no change signal.
+    pub(crate) fn end_transfer_elsewhere(&self, operation: Uuid) {
+        Self::withdraw(
+            &self.downloads.acquisition_store().detached_for_test(),
+            operation,
+        );
+    }
+
+    fn withdraw(store: &crate::acquisition::store::AcquisitionStore, operation: Uuid) {
+        store
+            .update_acquisitions(|records| {
+                records.get_mut(&operation).unwrap().phase =
+                    crate::acquisition::AcquisitionPhase::Withdrawn;
+                Ok(())
+            })
+            .unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[tokio::test]
@@ -986,11 +1202,6 @@ mod tests {
 
     #[tokio::test]
     async fn canonical_acquisition_custody_blocks_model_mutation_until_withdrawal() {
-        use crate::acquisition::{
-            AcquisitionDemand, AcquisitionPhase, AcquisitionRecord, ArtifactFile, ArtifactManifest,
-            ArtifactRevisionEvidence, ArtifactSourceIdentity, FileVerificationRequirement,
-            RevisionStrength, WorkspaceIdentity,
-        };
         let temp = tempfile::TempDir::new().unwrap();
         let library_root = temp.path().join("library");
         let model = library_root.join("llm/family/model");
@@ -1004,62 +1215,57 @@ mod tests {
         )
         .unwrap();
         let targets = authority
-            .validate_targets(&[("llm/family/model".into(), model)])
+            .validate_targets(&[("llm/family/model".into(), model.clone())])
             .unwrap();
-        let operation = Uuid::new_v4();
-        let record = AcquisitionRecord {
-            id: operation,
-            demand: AcquisitionDemand {
-                consumer: "fixture.consumer".into(),
-                operation: "retained-demand".into(),
-            },
-            manifest: ArtifactManifest::new(
-                ArtifactSourceIdentity::new(
-                    "fixture",
-                    "object",
-                    ArtifactRevisionEvidence::new(
-                        "fixture.revision",
-                        "v1",
-                        RevisionStrength::Immutable,
-                    )
-                    .unwrap(),
-                )
+        let claim = [("llm/family/model".to_string(), model.clone())];
+        authority.require_no_download_custody(&targets).unwrap();
+        assert_eq!(
+            authority
+                .download_custody_holds_each(&[claim.to_vec()])
                 .unwrap(),
-                vec![ArtifactFile::new(
-                    "weights.gguf",
-                    "weights",
-                    Some(4),
-                    None,
-                    FileVerificationRequirement::SizeAndImmutableRevision,
-                )
-                .unwrap()],
-            )
-            .unwrap(),
-            workspace: WorkspaceIdentity {
-                root_identity: targets[0].library_root.clone(),
-                relative_target: targets[0].relative_target.clone(),
-            },
-            phase: AcquisitionPhase::Transferring,
-            files: Vec::new(),
-        };
-        downloads
-            .acquisition_store()
-            .update_acquisitions(|records| {
-                records.insert(operation, record);
-                Ok(())
-            })
-            .unwrap();
+            [false]
+        );
+        let mut changed = authority.custody_change_signal();
+        let operation = authority.begin_transfer_into("llm/family/model", &model);
+        assert!(
+            changed.has_changed().unwrap(),
+            "custody changes are signalled"
+        );
+        changed.mark_unchanged();
         assert!(matches!(
             authority.require_no_download_custody(&targets),
             Err(PumasError::DownloadRootBusy)
         ));
-        downloads
-            .acquisition_store()
-            .update_acquisitions(|records| {
-                records.get_mut(&operation).unwrap().phase = AcquisitionPhase::Withdrawn;
-                Ok(())
-            })
-            .unwrap();
+        assert_eq!(
+            authority
+                .download_custody_holds_each(&[claim.to_vec()])
+                .unwrap(),
+            [true]
+        );
+        // The refusal is recorded as custody's, with the targets it held.
+        let refusal = CustodyRefusal::default();
+        assert!(matches!(
+            authority.protect_metadata_noting(&claim, &refusal),
+            Err(PumasError::DownloadRootBusy)
+        ));
+        assert_eq!(refusal.held_targets(), Some(claim.to_vec()));
+        // A held root refuses before custody is consulted, so nothing is noted.
+        let grant = authority.root().try_acquire_execution_grant().unwrap();
+        let refusal = CustodyRefusal::default();
+        assert!(matches!(
+            authority.protect_metadata_noting(&claim, &refusal),
+            Err(PumasError::DownloadRootBusy)
+        ));
+        assert_eq!(refusal.held_targets(), None);
+        drop(grant);
+        authority.end_transfer(operation);
+        assert!(changed.has_changed().unwrap());
         authority.require_no_download_custody(&targets).unwrap();
+        assert_eq!(
+            authority
+                .download_custody_holds_each(&[claim.to_vec()])
+                .unwrap(),
+            [false]
+        );
     }
 }

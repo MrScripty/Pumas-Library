@@ -4560,33 +4560,21 @@ impl VersionInstaller {
     /// Select the appropriate Ollama binary asset for the current platform.
     /// Uses exact matching to avoid selecting variant builds (ROCm, Jetpack, etc.).
     fn select_ollama_asset<'a>(&self, assets: &'a [GitHubAsset]) -> Result<&'a GitHubAsset> {
-        let os = std::env::consts::OS;
-        let arch = match std::env::consts::ARCH {
-            "x86_64" => "amd64",
-            "aarch64" => "arm64",
-            _ => std::env::consts::ARCH,
-        };
+        Self::select_ollama_asset_for_platform(assets, std::env::consts::OS, std::env::consts::ARCH)
+    }
 
-        // Exact patterns for standard binaries (excludes -rocm, -jetpack variants)
-        let exact_patterns = [
-            format!("ollama-{}-{}.tar.zst", os, arch), // Primary (current format)
-            format!("ollama-{}-{}.tgz", os, arch),     // Legacy format
-            format!("ollama-{}-{}.tar.gz", os, arch),  // Legacy format
-            format!("ollama-{}-{}.zip", os, arch),     // Windows
-        ];
-
-        assets
-            .iter()
-            .find(|a| exact_patterns.contains(&a.name))
-            .ok_or_else(|| PumasError::InstallationFailed {
-                message: format!(
-                    "No Ollama binary found for {}-{}. Looking for: {:?}. Available assets: {:?}",
-                    os,
-                    arch,
-                    exact_patterns,
-                    assets.iter().map(|a| &a.name).collect::<Vec<_>>()
-                ),
-            })
+    fn select_ollama_asset_for_platform<'a>(
+        assets: &'a [GitHubAsset],
+        os: &str,
+        arch: &str,
+    ) -> Result<&'a GitHubAsset> {
+        use pumas_library::ollama_distribution::{select_archive, ArchiveRefusal};
+        select_archive(assets, os, arch).map_err(|refusal| match refusal {
+            ArchiveRefusal::Host(reason) => PumasError::UnsupportedPlatform {
+                reason: reason.to_owned(),
+            },
+            ArchiveRefusal::NoArchive(message) => PumasError::InstallationFailed { message },
+        })
     }
 
     /// Select the llama.cpp binary asset for the current platform.
@@ -4611,12 +4599,11 @@ impl VersionInstaller {
         arch: &str,
         prefer_gpu_asset: bool,
     ) -> Result<&'a GitHubAsset> {
-        let platform = match os {
-            "linux" => "ubuntu",
-            "macos" => "macos",
-            "windows" => "win",
-            _ => os,
-        };
+        let platform = pumas_library::llama_cpp_distribution::archive_platform(os, arch).map_err(
+            |reason| PumasError::UnsupportedPlatform {
+                reason: reason.to_owned(),
+            },
+        )?;
         // A runtime variant (`b1234+cuda-12`) carries only the archive the user
         // chose; install exactly that one, whatever its flavor.
         let mut platform_archives = assets.iter().filter(|asset| {
@@ -4715,7 +4702,7 @@ impl VersionInstaller {
     /// Ollama releases are distributed as:
     /// - Linux: ollama-linux-amd64.tar.zst (Zstandard compressed tar, current format)
     /// - Linux (legacy): ollama-linux-amd64.tgz (gzip compressed tar)
-    /// - macOS: ollama-darwin-arm64.tar.zst
+    /// - macOS: ollama-darwin.tgz (universal; older releases: ollama-darwin-arm64)
     /// - Windows: ollama-windows-amd64.zip (containing ollama.exe)
     fn extract_ollama_binary_from(
         archive: File,
@@ -7229,6 +7216,113 @@ mod tests {
                 .unwrap();
                 assert_eq!(selected.name, name);
             }
+        }
+    }
+
+    /// The archive installed on each platform from upstream's b12994 names.
+    /// Dropping Intel Mac builds (ADR 0014) left the others as they were;
+    /// an Intel Mac is refused with the reason, before any download.
+    #[test]
+    fn llama_cpp_asset_selection_per_platform_refuses_intel_macs() {
+        let assets: Vec<_> = [
+            "llama-b12994-bin-ubuntu-x64.tar.gz",
+            "llama-b12994-bin-ubuntu-vulkan-x64.tar.gz",
+            "llama-b12994-bin-ubuntu-arm64.tar.gz",
+            "llama-b12994-bin-macos-arm64.tar.gz",
+            "llama-b12994-bin-macos-x64.tar.gz",
+            "llama-b12994-bin-win-cpu-arm64.zip",
+            "llama-b12994-bin-win-cpu-x64.zip",
+            "llama-b12994-bin-win-cuda-13.5-x64.zip",
+        ]
+        .into_iter()
+        .map(github_asset)
+        .collect();
+        let select = |os, arch, prefer_gpu| {
+            VersionInstaller::select_llama_cpp_asset_for_platform(&assets, os, arch, prefer_gpu)
+                .map(|asset| asset.name.clone())
+        };
+        for (os, arch, prefer_gpu, expected) in [
+            ("linux", "x64", false, "llama-b12994-bin-ubuntu-x64.tar.gz"),
+            (
+                "linux",
+                "x64",
+                true,
+                "llama-b12994-bin-ubuntu-vulkan-x64.tar.gz",
+            ),
+            (
+                "linux",
+                "arm64",
+                false,
+                "llama-b12994-bin-ubuntu-arm64.tar.gz",
+            ),
+            ("windows", "x64", false, "llama-b12994-bin-win-cpu-x64.zip"),
+            (
+                "windows",
+                "x64",
+                true,
+                "llama-b12994-bin-win-cuda-13.5-x64.zip",
+            ),
+            (
+                "windows",
+                "arm64",
+                false,
+                "llama-b12994-bin-win-cpu-arm64.zip",
+            ),
+            (
+                "macos",
+                "arm64",
+                false,
+                "llama-b12994-bin-macos-arm64.tar.gz",
+            ),
+        ] {
+            assert_eq!(
+                select(os, arch, prefer_gpu).unwrap(),
+                expected,
+                "{os}-{arch}"
+            );
+        }
+        match select("macos", "x64", false).unwrap_err() {
+            PumasError::UnsupportedPlatform { reason } => {
+                assert_eq!(reason, pumas_library::platform::INTEL_MAC_RUNTIME_REFUSAL);
+            }
+            other => panic!("an Intel Mac was not refused: {other:?}"),
+        }
+    }
+
+    /// The Ollama archive installed on each platform; an Intel Mac is refused
+    /// with the reason.
+    #[test]
+    fn ollama_asset_selection_per_platform_refuses_intel_macs() {
+        let assets: Vec<_> = [
+            "ollama-linux-amd64.tar.zst",
+            "ollama-linux-amd64-rocm.tar.zst",
+            "ollama-linux-arm64.tgz",
+            "ollama-windows-amd64.zip",
+            "ollama-windows-arm64.zip",
+            "ollama-darwin.tgz",
+            "ollama-macos-amd64.tgz",
+        ]
+        .into_iter()
+        .map(github_asset)
+        .collect();
+        let select = |os, arch| {
+            VersionInstaller::select_ollama_asset_for_platform(&assets, os, arch)
+                .map(|asset| asset.name.clone())
+        };
+        for (os, arch, expected) in [
+            ("linux", "x86_64", "ollama-linux-amd64.tar.zst"),
+            ("linux", "aarch64", "ollama-linux-arm64.tgz"),
+            ("windows", "x86_64", "ollama-windows-amd64.zip"),
+            ("windows", "aarch64", "ollama-windows-arm64.zip"),
+            ("macos", "aarch64", "ollama-darwin.tgz"),
+        ] {
+            assert_eq!(select(os, arch).unwrap(), expected, "{os}-{arch}");
+        }
+        match select("macos", "x86_64").unwrap_err() {
+            PumasError::UnsupportedPlatform { reason } => {
+                assert_eq!(reason, pumas_library::platform::INTEL_MAC_RUNTIME_REFUSAL);
+            }
+            other => panic!("an Intel Mac was not refused: {other:?}"),
         }
     }
 

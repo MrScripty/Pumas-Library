@@ -36,6 +36,7 @@ pub mod build_info;
 pub mod cache;
 pub mod cancel;
 pub mod config;
+pub mod connectors;
 pub mod conversion;
 pub mod cuda_libraries;
 pub mod discovery;
@@ -50,6 +51,7 @@ pub mod model_library;
 pub mod models;
 pub mod native_elf;
 pub mod network;
+pub mod ollama_distribution;
 #[cfg(feature = "onnx-runtime")]
 pub mod onnx_runtime;
 pub mod onnx_runtime_distribution;
@@ -101,7 +103,9 @@ pub use onnx_runtime::{
     OnnxSessionStatus, OnnxSessionTask, OnnxTokenizedBatch, OnnxTokenizedInput, OnnxTokenizer,
     RealOnnxEmbeddingBackend, RemoteOnnxEmbeddingBackend,
 };
-pub use plugins::{PluginConfig, PluginLoader};
+pub use plugins::{
+    PluginConfig, PluginId, PluginLoader, PluginManifest, PluginModeId, PluginRegistry,
+};
 pub use process::ProcessManager;
 pub use providers::{
     ExecutableArtifactFormat, OpenAiGatewayEndpoint, ProviderBehavior, ProviderBinaryLaunchTarget,
@@ -223,7 +227,7 @@ impl PumasApi {
     }
 
     /// The store of secrets this instance keeps between sessions (ADR 0016).
-    pub(crate) fn secret_store(&self) -> secret_store::SecretStore {
+    pub fn secret_store(&self) -> secret_store::SecretStore {
         match &self.inner {
             ApiInner::Primary(state) => state.secret_store.clone(),
             ApiInner::Catalog(_) => secret_store::SecretStore::platform_default(),

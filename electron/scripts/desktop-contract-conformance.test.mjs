@@ -335,9 +335,24 @@ test('runtime-provider discovery decodes producer descriptors and rejects malfor
   const onnx = fixtures.runtime_providers.providers.find((entry) => entry.provider === 'onnx_runtime');
   assert.equal(onnx.app_id, 'onnx-runtime');
   assert.ok(onnx.device_modes.includes('gpu'));
+  // Names, mode labels and engine images come from the plugin manifests.
+  assert.equal(onnx.display_name, 'ONNX Runtime');
+  assert.equal(onnx.engine_image, 'onnx-runtime-icon.svg');
+  assert.deepEqual(onnx.provider_mode_labels, [{ provider_mode: 'onnx_serve', label: 'Serve' }]);
+  for (const provider of fixtures.runtime_providers.providers) {
+    assert.deepEqual(provider.provider_mode_labels.map((entry) => entry.provider_mode), provider.provider_modes);
+  }
+  const trellis = fixtures.runtime_providers.providers.find((entry) => entry.provider === 'trellis_cpp');
+  assert.equal(Object.hasOwn(trellis, 'engine_image'), false);
+  // A plugin names a dark-theme image only when its mark needs one.
+  assert.equal(Object.hasOwn(onnx, 'engine_image_dark'), false);
+  const strata = fixtures.runtime_providers.providers.find((entry) => entry.provider === 'strata');
+  assert.equal(strata.engine_image, 'strata-icon.svg');
+  assert.equal(strata.engine_image_dark, 'strata-icon-dark.svg');
   const [first] = fixtures.runtime_providers.providers;
   for (const patch of [{ provider: 'unknown_runtime' }, { app_id: 42 }, { version_managed: 'yes' },
-    { device_modes: ['warp_drive'] }, { provider_modes: null }, { extra: true }]) {
+    { device_modes: ['warp_drive'] }, { provider_modes: null }, { extra: true }, { display_name: null },
+    { engine_image: 7 }, { engine_image_dark: false }, { provider_mode_labels: [{ provider_mode: 'warp_drive', label: 'Warp' }] }]) {
     const providers = [{ ...first, ...patch }];
     assert.equal(contract.decodeRuntimeProvidersOutcome({ ...fixtures.runtime_providers, providers }).status, 'invalid');
   }
@@ -932,12 +947,19 @@ test('Torch inspection outcomes made by Rust decode exactly and reject contradic
     assert.equal(decode({...fixtures[key], extra: true}).status, 'invalid', `${key} is closed`);
   }
   const options = fixtures.torch_runtime_options;
+  // Every installed runtime is `qualified`; a verified record is `evidence`.
+  assert.ok(options.installed.every((runtime) => runtime.qualification === 'qualified'));
+  assert.equal(options.installed[0].evidence.verifiedOn, '2026-09-23');
+  assert.equal('evidence' in options.installed[1], false);
   const probe = fixtures.torch_runtime_probe;
   const alternatives = fixtures.torch_alternatives;
   const trial = fixtures.torch_trial_failed;
   for (const [decode, value] of [
     [decoders.torch_runtime_options, {...options, defaultAdapter: 'cohere-asr'}],
     [decoders.torch_runtime_options, {...options, installed: [{...options.installed[0], qualification: 'maybe'}]}],
+    // Evidence is a closed, complete record identity.
+    [decoders.torch_runtime_options, {...options, installed: [{...options.installed[0], evidence: {...options.installed[0].evidence, scope: undefined}}]}],
+    [decoders.torch_runtime_options, {...options, installed: [{...options.installed[0], evidence: {...options.installed[0].evidence, packages: []}}]}],
     [decoders.torch_runtime_probe, {...probe, adapter_status: 'passed'}],
     [decoders.torch_runtime_probe, {...probe, staleReasons: undefined}],
     [decoders.torch_runtime_probe, {...probe, capabilities: {torch_import: {status: 'passed'}}}],
@@ -1116,6 +1138,10 @@ test('model-library and link replies decode the actual producer values (SF-01 fa
     refetch_model_metadata: contract.decodeRefetchModelMetadataOutcome,
     model_documents: contract.decodeModelDocumentsResponse,
     model_documents_empty: contract.decodeModelDocumentsResponse,
+    model_prepared_files: contract.decodeModelPreparedFilesResponse,
+    model_prepared_files_empty: contract.decodeModelPreparedFilesResponse,
+    prepared_files_removed: contract.decodeRemovePreparedFilesResponse,
+    prepared_files_refused: contract.decodeRemovePreparedFilesResponse,
     companion_backfill: contract.decodeCompanionBackfillReport,
     companion_backfill_dry_run_empty: contract.decodeCompanionBackfillReport,
     scan_shared_storage: contract.decodeSharedStorageScanOutcome,
@@ -1217,6 +1243,7 @@ test('runtime, serving, model-operation, artifact, Ollama, plugin and version re
     ['launcher_update_check', contract.decodeUpdateCheckResult],
     ['plugins', contract.decodePluginsOutcome],
     ['plugins_every_field', contract.decodePluginsOutcome],
+    ['connectors', contract.decodeConnectorsOutcome],
     ['operation_status_success', contract.decodeOperationStatusOutcome],
     ['operation_status_failed', contract.decodeOperationStatusOutcome],
     ['operation_status_failed_because', contract.decodeOperationStatusOutcome],

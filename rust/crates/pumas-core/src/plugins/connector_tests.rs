@@ -1,0 +1,456 @@
+use super::*;
+use crate::plugins::manifest::{
+    BuildTool, InstallerStrategy, ManifestError, PluginManifest, Qualification, ReleaseSourceKind,
+    SumDb,
+};
+
+const COMMUNITY_TOKENS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../launcher-data/plugins/community-tokens.json"
+));
+
+fn shipped() -> serde_json::Value {
+    serde_json::from_str(COMMUNITY_TOKENS).unwrap()
+}
+
+fn decode(value: &serde_json::Value) -> Result<PluginManifest, ManifestError> {
+    PluginManifest::decode("community-tokens.json", &value.to_string())
+}
+
+fn reasons(value: &serde_json::Value) -> String {
+    decode(value).unwrap_err().reason()
+}
+
+/// Asserts that changing the shipped manifest with `edit` is refused with a
+/// reason containing `expected`.
+fn refused(edit: impl FnOnce(&mut serde_json::Value), expected: &str) {
+    let mut value = shipped();
+    edit(&mut value);
+    let reason = reasons(&value);
+    assert!(
+        reason.contains(expected),
+        "expected {expected:?} in: {reason}"
+    );
+}
+
+#[test]
+fn the_community_tokens_manifest_decodes_into_typed_sections() {
+    let manifest = decode(&shipped()).unwrap();
+    assert_eq!(manifest.kind(), PluginKind::Connector);
+    assert!(manifest.as_inference_backend().is_none());
+    assert!(
+        manifest.plugin_config().is_none(),
+        "a connector is no engine"
+    );
+    assert!(manifest.mode_ids().is_empty());
+    assert!(!manifest.presentation().enabled_by_default);
+    let connector = manifest.as_connector().unwrap();
+    assert_eq!(connector.id, "community-tokens");
+
+    let source = &connector.release.sources[0];
+    assert_eq!(source.kind, ReleaseSourceKind::GitSource);
+    assert_eq!(source.installer, InstallerStrategy::SourceBuild);
+    assert_eq!(source.git_ref.as_deref(), Some("pumas/integration"));
+    let build = source.build.as_ref().unwrap();
+    assert_eq!(build.tool, BuildTool::Go);
+    assert_eq!(build.package, "./cmd/ct-agent");
+    assert_eq!(build.sumdb, SumDb::Off);
+    assert_eq!(connector.release.build_tools[0].tool, BuildTool::Go);
+
+    let section = &connector.connector;
+    assert_eq!(section.endpoints.len(), 5);
+    assert_eq!(
+        connector.secret("box_token").unwrap().persistence,
+        SecretPersistence::Keychain
+    );
+    assert_eq!(section.engine_auth.secret, "engine_key");
+    assert_eq!(
+        section.commands.get(CommandName::Run).secrets,
+        ["box_token", "engine_key"]
+    );
+    // Declared defaults: vouched-only on, tool calls off.
+    assert!(section.controls.vouched_only.as_ref().unwrap().default);
+    assert!(!section.controls.allow_tools.as_ref().unwrap().default);
+    assert_eq!(section.controls.concurrency.as_ref().unwrap().max, 2);
+    assert_eq!(
+        section.events.map["connected"].event(),
+        ConnectorEvent::Online
+    );
+    assert_eq!(section.stop.drain.signal, Signal::Term);
+
+    let windows = connector
+        .variants
+        .iter()
+        .find(|variant| variant.id == "windows")
+        .unwrap();
+    assert_eq!(windows.qualification, Qualification::OutOfScope);
+}
+
+#[test]
+fn shared_video_and_routeless_endpoints_are_never_offered_and_say_why() {
+    assert_eq!(
+        ConnectorEndpoint::Chat.offer(),
+        Ok(OpenAiGatewayEndpoint::ChatCompletions)
+    );
+    assert_eq!(
+        ConnectorEndpoint::Images.offer(),
+        Ok(OpenAiGatewayEndpoint::ImagesGenerations)
+    );
+    let videos = ConnectorEndpoint::Videos.offer().unwrap_err();
+    assert!(videos.contains("shared video is not offered"), "{videos}");
+    let speech = ConnectorEndpoint::Speech.offer().unwrap_err();
+    assert!(speech.contains("/v1/audio/speech"), "{speech}");
+}
+
+#[test]
+fn a_connector_with_a_backend_section_or_no_connector_section_is_refused() {
+    for section in [
+        "worker",
+        "access",
+        "adapter",
+        "models",
+        "placement",
+        "pipeline",
+    ] {
+        refused(
+            |value| value[section] = serde_json::json!({}),
+            &format!("takes no `{section}` section"),
+        );
+    }
+    refused(
+        |value| {
+            value.as_object_mut().unwrap().remove("connector");
+        },
+        "needs a `connector` section",
+    );
+}
+
+#[test]
+fn an_inference_backend_with_a_connector_section_is_refused() {
+    refused(
+        |value| value["kind"] = "inference_backend".into(),
+        "an inference_backend manifest takes no `connector` section",
+    );
+}
+
+#[test]
+fn unknown_fields_are_refused_at_every_level() {
+    for pointer in [
+        "/connector",
+        "/connector/network",
+        "/connector/secrets/0",
+        "/connector/secrets/0/obtain",
+        "/connector/secrets/0/deliver",
+        "/connector/engineAuth",
+        "/connector/commands",
+        "/connector/commands/run",
+        "/connector/controls",
+        "/connector/controls/concurrency",
+        "/connector/controls/vouchedOnly",
+        "/connector/events",
+        "/connector/events/version",
+        "/connector/events/map/call",
+        "/connector/events/map/call/endpoint",
+        "/connector/results",
+        "/connector/results/confirm",
+        "/connector/stop",
+        "/connector/stop/drain",
+        "/release",
+        "/release/sources/0",
+        "/release/sources/0/build",
+        "/release/buildTools/0",
+        "/release/buildTools/0/minVersion",
+        "/variants/0",
+    ] {
+        refused(
+            |value| {
+                value.pointer_mut(pointer).unwrap()["surprise"] = true.into();
+            },
+            "unknown field `surprise`",
+        );
+    }
+}
+
+#[test]
+fn templates_name_only_the_closed_variable_set() {
+    refused(
+        |value| value["connector"]["commands"]["run"]["args"][1] = "{home}".into(),
+        "{home}, which is not a template variable",
+    );
+    refused(
+        |value| value["connector"]["commands"]["run"]["args"][1] = "{engine_url".into(),
+        "with no matching '}'",
+    );
+    refused(
+        |value| value["connector"]["commands"]["run"]["args"][1] = "engine}".into(),
+        "with no '{'",
+    );
+    refused(
+        |value| value["connector"]["commands"]["run"]["args"][1] = "{fd}".into(),
+        "appears only in a secret's deliver",
+    );
+    refused(
+        |value| value["connector"]["events"]["args"][1] = "{engine_url}".into(),
+        "connector.events.args may not name {engine_url}",
+    );
+    refused(
+        |value| value["connector"]["controls"]["allowTools"]["args"][0] = "{concurrency}".into(),
+        "may not name {concurrency}",
+    );
+    refused(
+        |value| value["connector"]["commands"]["run"]["args"] = "run --engine x".into(),
+        "invalid type: string",
+    );
+    // Embedded variables are allowed where the variable is.
+    let mut value = shipped();
+    value["connector"]["commands"]["run"]["args"][1] = "--engine={engine_url}".into();
+    decode(&value).unwrap();
+    assert_eq!(
+        template_variables("{server_url}/x/{invite_code}").unwrap(),
+        [TemplateVariable::ServerUrl, TemplateVariable::InviteCode]
+    );
+}
+
+#[test]
+fn secrets_are_declared_delivered_by_fd_and_used_as_their_persistence_allows() {
+    refused(
+        |value| value["connector"]["commands"]["run"]["secrets"][0] = "api_key".into(),
+        "names secret \"api_key\", which connector.secrets does not declare",
+    );
+    refused(
+        |value| {
+            value["connector"]["secrets"][0]["deliver"]["fd"] = serde_json::json!(["--token-fd"])
+        },
+        "must name {fd} exactly once",
+    );
+    refused(
+        |value| {
+            value["connector"]["secrets"][0]["deliver"]["fd"] =
+                serde_json::json!(["--token-fd", "{config_path}"])
+        },
+        "may not name {config_path}",
+    );
+    refused(
+        |value| {
+            value["connector"]["secrets"][0]["deliver"] = serde_json::json!({"env": "CT_TOKEN"})
+        },
+        "unknown field `env`",
+    );
+    refused(
+        |value| {
+            value["connector"]["secrets"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("obtain");
+        },
+        "keychain secret \"box_token\" must say how it is obtained",
+    );
+    refused(
+        |value| {
+            value["connector"]["secrets"][1]["obtain"] =
+                serde_json::json!({"command": "enroll", "type": "enrolled", "field": "/k"})
+        },
+        "per_launch secret \"engine_key\" is generated by Pumas and takes no obtain",
+    );
+    refused(
+        |value| {
+            value["connector"]["commands"]["enroll"]["secrets"]
+                .as_array_mut()
+                .unwrap()
+                .push("box_token".into())
+        },
+        "is obtained from enroll, which cannot also receive it",
+    );
+    refused(
+        |value| value["connector"]["secrets"][0]["obtain"]["field"] = "box_token".into(),
+        "must be a JSON pointer",
+    );
+    refused(
+        |value| value["connector"]["secrets"][1]["id"] = "box_token".into(),
+        "connector secret \"box_token\" is declared twice",
+    );
+}
+
+#[test]
+fn engine_auth_names_a_per_launch_secret() {
+    refused(
+        |value| value["connector"]["engineAuth"]["secret"] = "box_token".into(),
+        "must be a per_launch secret",
+    );
+    refused(
+        |value| value["connector"]["engineAuth"]["secret"] = "missing".into(),
+        "is not a declared secret",
+    );
+    refused(
+        |value| value["connector"]["engineAuth"]["header"] = "Auth orization".into(),
+        "must be an HTTP header name",
+    );
+}
+
+#[test]
+fn endpoints_controls_events_results_and_stop_are_checked() {
+    refused(
+        |value| value["connector"]["endpoints"][0] = "embeddings".into(),
+        "unknown variant `embeddings`",
+    );
+    refused(
+        |value| value["connector"]["endpoints"][1] = "chat".into(),
+        "connector endpoint chat is listed twice",
+    );
+    refused(
+        |value| {
+            value["connector"]["controls"]["concurrency"]["args"] = serde_json::json!(["--slots"])
+        },
+        "must name {concurrency}",
+    );
+    refused(
+        |value| value["connector"]["controls"]["concurrency"]["max"] = 0.into(),
+        "max must be at least 1",
+    );
+    refused(
+        |value| value["connector"]["controls"]["vouchedOnly"]["default"] = "yes".into(),
+        "invalid type",
+    );
+    refused(
+        |value| value["connector"]["events"]["map"]["connected"] = "online_now".into(),
+        "unknown variant `online_now`",
+    );
+    refused(
+        |value| value["connector"]["events"]["map"]["disconnected"]["outcome"] = "/o".into(),
+        "maps to reconnecting, which carries no `outcome`",
+    );
+    refused(
+        |value| value["connector"]["events"]["map"]["call"]["outcome"] = "outcome".into(),
+        "must be a JSON pointer",
+    );
+    refused(
+        |value| value["connector"]["events"]["format"] = "json".into(),
+        "unknown variant `json`",
+    );
+    refused(
+        |value| value["connector"]["events"]["version"]["supported"] = serde_json::json!([]),
+        "must name at least one version",
+    );
+    refused(
+        |value| value["connector"]["results"]["retry"][0] = "usage".into(),
+        "is listed twice; a code is terminal or retried, not both",
+    );
+    refused(
+        |value| value["connector"]["stop"]["abort"]["signal"] = "SIGTERM".into(),
+        "must be different signals",
+    );
+    refused(
+        |value| value["connector"]["stop"]["abort"]["signal"] = "SIGKILL".into(),
+        "unknown variant `SIGKILL`",
+    );
+    refused(
+        |value| value["connector"]["network"]["discloses"] = serde_json::json!([]),
+        "must name what the network's operator receives",
+    );
+    refused(
+        |value| value["connector"]["network"]["defaultServer"] = "http://x.invalid".into(),
+        "must be an https URL",
+    );
+}
+
+#[test]
+fn git_sources_build_from_github_with_a_declared_go_and_nothing_else() {
+    let source = "/release/sources/0";
+    let edit = |pointer: &'static str, new: serde_json::Value| {
+        move |value: &mut serde_json::Value| *value.pointer_mut(pointer).unwrap() = new
+    };
+    refused(
+        edit("/release/sources/0/repo", "gitlab.com/a/b".into()),
+        "fetched from github.com only",
+    );
+    refused(
+        |value| {
+            value
+                .pointer_mut(source)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("ref");
+        },
+        "needs a ref",
+    );
+    refused(
+        edit("/release/sources/0/ref", "--upload-pack=x".into()),
+        "is not a valid branch or tag name",
+    );
+    refused(
+        |value| {
+            value
+                .pointer_mut(source)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .remove("build");
+        },
+        "needs a build section",
+    );
+    refused(
+        edit("/release/sources/0/installer", "native_archive".into()),
+        "must use the source_build installer",
+    );
+    refused(
+        edit("/release/sources/0/build/tool", "cargo".into()),
+        "unknown variant `cargo`, expected `go`",
+    );
+    refused(
+        edit("/release/sources/0/build/sumdb", "on".into()),
+        "unknown variant `on`",
+    );
+    refused(
+        edit(
+            "/release/sources/0/build/moduleProxy",
+            "https://proxy.golang.org,direct".into(),
+        ),
+        "must be one https URL with no fallback list",
+    );
+    refused(
+        edit("/release/sources/0/build/package", "../cmd/x".into()),
+        "must be a package path inside the repository",
+    );
+    refused(
+        edit(
+            "/release/buildTools/0/minVersion/directive",
+            "toolchain".into(),
+        ),
+        "unknown variant `toolchain`",
+    );
+    refused(
+        edit("/release/buildTools/0/minVersion/from", "1.22".into()),
+        "unknown variant `1.22`",
+    );
+    refused(
+        edit("/release/buildTools", serde_json::json!([])),
+        "builds with go, which release.buildTools does not declare",
+    );
+    refused(
+        edit("/release/entry/linux", "bin/ct-agent".into()),
+        "must be one plain file name",
+    );
+    refused(
+        edit("/variants/0/source", "upstream".into()),
+        "names source \"upstream\", which release.sources does not declare",
+    );
+    refused(
+        |value| {
+            value["release"]["sources"][0] = serde_json::json!({
+                "id": "gh", "kind": "github_release", "installer": "source_build",
+                "repo": "example/engine"
+            })
+        },
+        "only builds a git_source",
+    );
+    refused(
+        |value| {
+            value["release"]["sources"][0] = serde_json::json!({
+                "id": "gh", "kind": "github_release", "installer": "native_archive",
+                "repo": "example/engine", "ref": "main"
+            })
+        },
+        "github_release source \"gh\" takes no ref",
+    );
+}

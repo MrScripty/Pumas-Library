@@ -232,6 +232,24 @@ pub(crate) struct PrimaryState {
     pub(crate) instance_claim: tokio::sync::Mutex<Option<registry::PrimaryInstanceClaim>>,
 }
 
+/// Build one IPC method's future in this function's own frame and box it.
+///
+/// An unoptimized build gives each future an `async fn` builds its own stack
+/// slots, and every poll of that function reserves all of them. The dispatcher
+/// below builds one future per method, so its poll frame was 1 MB, held under
+/// every IPC request on a 2 MiB tokio worker stack. Through this helper a
+/// method costs the dispatcher a closure and a box pointer. Optimized builds
+/// reuse the slots, so this changes nothing there but one allocation per call.
+/// (`pumas-rpc` boxes its RPC dispatch arms the same way.)
+fn boxed<'a, F>(
+    make: impl FnOnce() -> F,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = F::Output> + Send + 'a>>
+where
+    F: std::future::Future + Send + 'a,
+{
+    Box::pin(make())
+}
+
 /// IPC dispatch implementation for the primary state.
 ///
 /// Routes incoming JSON-RPC method calls to the appropriate PrimaryState methods.
@@ -266,35 +284,39 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let requirement = parse_ipc_param(&params, "requirement")?;
                 let intent = crate::intent::IntentApi::new(&self.intent_service);
                 Ok(serde_json::to_value(
-                    intent.query_models(&requirement).await?,
+                    boxed(|| intent.query_models(&requirement)).await?,
                 )?)
             }
             "intent_get_model" => {
                 validate_local_client_connection_token(self, &params)?;
                 let requirement = parse_ipc_param(&params, "requirement")?;
                 let intent = crate::intent::IntentApi::new(&self.intent_service);
-                Ok(serde_json::to_value(intent.get_model(&requirement).await?)?)
+                Ok(serde_json::to_value(
+                    boxed(|| intent.get_model(&requirement)).await?,
+                )?)
             }
             "intent_get_model_status" => {
                 validate_local_client_connection_token(self, &params)?;
                 let requirement = parse_ipc_param(&params, "requirement")?;
                 let intent = crate::intent::IntentApi::new(&self.intent_service);
                 Ok(serde_json::to_value(
-                    intent.get_model_status(&requirement).await?,
+                    boxed(|| intent.get_model_status(&requirement)).await?,
                 )?)
             }
             "intent_ensure_model" => {
                 validate_local_client_connection_token(self, &params)?;
                 let request = parse_ipc_param(&params, "request")?;
                 let intent = crate::intent::IntentApi::new(&self.intent_service);
-                Ok(serde_json::to_value(intent.ensure_model(&request).await?)?)
+                Ok(serde_json::to_value(
+                    boxed(|| intent.ensure_model(&request)).await?,
+                )?)
             }
             "intent_release_model" => {
                 validate_local_client_connection_token(self, &params)?;
                 let reference = parse_ipc_param(&params, "reference")?;
                 let intent = crate::intent::IntentApi::new(&self.intent_service);
                 Ok(serde_json::to_value(
-                    intent.release_model(&reference).await?,
+                    boxed(|| intent.release_model(&reference)).await?,
                 )?)
             }
             "intent_get_ensure_status" => {
@@ -302,18 +324,22 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let reference = parse_ipc_param(&params, "reference")?;
                 let intent = crate::intent::IntentApi::new(&self.intent_service);
                 Ok(serde_json::to_value(
-                    intent.get_ensure_status(&reference).await?,
+                    boxed(|| intent.get_ensure_status(&reference)).await?,
                 )?)
             }
             "intent_list_declarations" => {
                 validate_local_client_connection_token(self, &params)?;
                 let intent = crate::intent::IntentApi::new(&self.intent_service);
-                Ok(serde_json::to_value(intent.list_declarations().await?)?)
+                Ok(serde_json::to_value(
+                    boxed(|| intent.list_declarations()).await?,
+                )?)
             }
             "list_models" => {
-                let _ =
-                    reconcile_on_demand(self, ReconcileScope::AllModels, "ipc-list-models").await?;
-                let models = self.model_library.list_models().await?;
+                let _ = boxed(|| {
+                    reconcile_on_demand(self, ReconcileScope::AllModels, "ipc-list-models")
+                })
+                .await?;
+                let models = boxed(|| self.model_library.list_models()).await?;
                 Ok(serde_json::to_value(models)?)
             }
             "search_models" => {
@@ -322,20 +348,18 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let offset = params["offset"].as_u64().unwrap_or(0) as usize;
 
                 let result = if query.trim().is_empty() {
-                    let _ = reconcile_on_demand(
-                        self,
-                        ReconcileScope::AllModels,
-                        "ipc-search-empty-query",
-                    )
+                    let _ = boxed(|| {
+                        reconcile_on_demand(
+                            self,
+                            ReconcileScope::AllModels,
+                            "ipc-search-empty-query",
+                        )
+                    })
                     .await?;
-                    self.model_library
-                        .search_models(query, limit, offset)
-                        .await?
+                    boxed(|| self.model_library.search_models(query, limit, offset)).await?
                 } else {
-                    let mut result = self
-                        .model_library
-                        .search_models(query, limit, offset)
-                        .await?;
+                    let mut result =
+                        boxed(|| self.model_library.search_models(query, limit, offset)).await?;
                     let mut model_ids = HashSet::new();
                     for model in &result.models {
                         model_ids.insert(model.id.clone());
@@ -343,11 +367,13 @@ impl ipc::server::IpcDispatch for PrimaryState {
 
                     let mut reconciled_any = false;
                     for model_id in model_ids {
-                        if reconcile_on_demand(
-                            self,
-                            ReconcileScope::Model(model_id),
-                            "ipc-search-model-hit",
-                        )
+                        if boxed(|| {
+                            reconcile_on_demand(
+                                self,
+                                ReconcileScope::Model(model_id),
+                                "ipc-search-model-hit",
+                            )
+                        })
                         .await?
                         {
                             reconciled_any = true;
@@ -355,9 +381,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                     }
 
                     if reconciled_any {
-                        result = self
-                            .model_library
-                            .search_models(query, limit, offset)
+                        result = boxed(|| self.model_library.search_models(query, limit, offset))
                             .await?;
                     }
 
@@ -372,13 +396,15 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "model_id is required".to_string(),
                         })?;
-                let _ = reconcile_on_demand(
-                    self,
-                    ReconcileScope::Model(model_id.to_string()),
-                    "ipc-get-model",
-                )
+                let _ = boxed(|| {
+                    reconcile_on_demand(
+                        self,
+                        ReconcileScope::Model(model_id.to_string()),
+                        "ipc-get-model",
+                    )
+                })
                 .await?;
-                let model = self.model_library.get_model(model_id).await?;
+                let model = boxed(|| self.model_library.get_model(model_id)).await?;
                 Ok(serde_json::to_value(model)?)
             }
             "delete_model_with_cascade" => {
@@ -388,7 +414,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "model_id is required".to_string(),
                         })?;
-                self.delete_library_model(model_id).await?;
+                boxed(|| self.delete_library_model(model_id)).await?;
                 Ok(serde_json::to_value(models::DeleteModelResponse {
                     success: true,
                     error: None,
@@ -401,7 +427,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid import spec: {e}"),
                         }
                     })?;
-                let result = super::models::import_copy(self, &spec).await?;
+                let result = boxed(|| super::models::import_copy(self, &spec)).await?;
                 Ok(serde_json::to_value(result)?)
             }
             "import_models_batch" => {
@@ -411,12 +437,12 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid import specs: {e}"),
                         }
                     })?;
-                let result = super::models::import_copies(self, specs).await;
+                let result = boxed(|| super::models::import_copies(self, specs)).await;
                 Ok(serde_json::to_value(result)?)
             }
             "rebuild_model_index" => {
-                super::reconcile_required_model_index(self, "ipc-rebuild-index").await?;
-                let model_count = load_model_count(self.model_library.clone()).await?;
+                boxed(|| super::reconcile_required_model_index(self, "ipc-rebuild-index")).await?;
+                let model_count = boxed(|| load_model_count(self.model_library.clone())).await?;
                 Ok(serde_json::to_value(model_count)?)
             }
             "reclassify_model" => {
@@ -426,11 +452,11 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "model_id is required".to_string(),
                         })?;
-                let result = self.model_library.reclassify_model(model_id).await?;
+                let result = boxed(|| self.model_library.reclassify_model(model_id)).await?;
                 Ok(serde_json::to_value(result)?)
             }
             "reclassify_all_models" => {
-                let result = self.model_library.reclassify_all_models().await?;
+                let result = boxed(|| self.model_library.reclassify_all_models()).await?;
                 Ok(serde_json::to_value(result)?)
             }
             "get_inference_settings" => {
@@ -440,7 +466,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "model_id is required".to_string(),
                         })?;
-                let settings = load_inference_settings(self, model_id).await?;
+                let settings = boxed(|| load_inference_settings(self, model_id)).await?;
                 Ok(serde_json::to_value(settings)?)
             }
             "get_inference_settings_batch" => {
@@ -448,7 +474,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let model_ids = parse_model_ids_param(&params)?;
                 let mut items = Vec::with_capacity(model_ids.len());
                 for model_id in model_ids {
-                    match load_inference_settings(self, &model_id).await {
+                    match boxed(|| load_inference_settings(self, &model_id)).await {
                         Ok(settings) => items.push(models::ModelInferenceSettingsBatchItem {
                             model_id,
                             settings,
@@ -481,7 +507,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid inference settings: {e}"),
                         }
                     })?;
-                store_inference_settings(self, model_id, settings).await?;
+                boxed(|| store_inference_settings(self, model_id, settings)).await?;
                 Ok(serde_json::json!({ "success": true }))
             }
             "update_model_notes" => {
@@ -492,15 +518,19 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: "model_id is required".to_string(),
                         })?;
                 let notes = params["notes"].as_str().map(ToOwned::to_owned);
-                let response = store_model_notes(self, model_id, notes).await?;
+                let response = boxed(|| store_model_notes(self, model_id, notes)).await?;
                 Ok(serde_json::to_value(response)?)
             }
             "get_library_status" => {
-                let _ =
+                let _ = boxed(|| {
                     reconcile_on_demand(self, ReconcileScope::AllModels, "ipc-get-library-status")
-                        .await?;
-                let model_count = load_model_count(self.model_library.clone()).await? as u32;
-                let pending_lookups = self.model_library.get_pending_lookups().await?.len() as u32;
+                })
+                .await?;
+                let model_count =
+                    boxed(|| load_model_count(self.model_library.clone())).await? as u32;
+                let pending_lookups = boxed(|| self.model_library.get_pending_lookups())
+                    .await?
+                    .len() as u32;
                 Ok(serde_json::to_value(models::LibraryStatusResponse {
                     success: true,
                     error: None,
@@ -524,10 +554,14 @@ impl ipc::server::IpcDispatch for PrimaryState {
                     }
                 })?;
                 let backend_key = params["backend_key"].as_str();
-                let resolution = self
-                    .model_library
-                    .resolve_model_dependency_requirements(model_id, platform_context, backend_key)
-                    .await?;
+                let resolution = boxed(|| {
+                    self.model_library.resolve_model_dependency_requirements(
+                        model_id,
+                        platform_context,
+                        backend_key,
+                    )
+                })
+                .await?;
                 Ok(serde_json::to_value(resolution)?)
             }
             "resolve_model_execution_descriptor" => {
@@ -537,10 +571,11 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "model_id is required".to_string(),
                         })?;
-                let descriptor = self
-                    .model_library
-                    .resolve_model_execution_descriptor(model_id)
-                    .await?;
+                let descriptor = boxed(|| {
+                    self.model_library
+                        .resolve_model_execution_descriptor(model_id)
+                })
+                .await?;
                 Ok(serde_json::to_value(descriptor)?)
             }
             "resolve_model_artifact_load_target" => {
@@ -556,19 +591,21 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         ),
                         source: Some(err),
                     })?;
-                let response = self
-                    .model_library
-                    .resolve_model_artifact_load_target(request)
-                    .await?;
+                let response = boxed(|| {
+                    self.model_library
+                        .resolve_model_artifact_load_target(request)
+                })
+                .await?;
                 Ok(serde_json::to_value(response)?)
             }
             "resolve_model_execution_descriptors_batch" => {
                 validate_local_client_connection_token(self, &params)?;
                 let model_ids = parse_model_ids_param(&params)?;
-                let descriptors = self
-                    .model_library
-                    .resolve_model_execution_descriptors_batch(&model_ids)
-                    .await?;
+                let descriptors = boxed(|| {
+                    self.model_library
+                        .resolve_model_execution_descriptors_batch(&model_ids)
+                })
+                .await?;
                 Ok(serde_json::to_value(descriptors)?)
             }
             "resolve_model_package_facts" => {
@@ -583,10 +620,8 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         message: "model_id must be a bounded relative model identity".to_string(),
                     }
                 })?;
-                let facts = self
-                    .model_library
-                    .resolve_model_package_facts(&model_id)
-                    .await?;
+                let facts =
+                    boxed(|| self.model_library.resolve_model_package_facts(&model_id)).await?;
                 Ok(serde_json::to_value(facts)?)
             }
             "list_model_library_updates_since" => {
@@ -596,10 +631,11 @@ impl ipc::server::IpcDispatch for PrimaryState {
                     .and_then(|value| value.as_u64())
                     .map(|value| value as usize)
                     .unwrap_or(100);
-                let updates = self
-                    .model_library
-                    .list_model_library_updates_since(cursor, limit)
-                    .await?;
+                let updates = boxed(|| {
+                    self.model_library
+                        .list_model_library_updates_since(cursor, limit)
+                })
+                .await?;
                 Ok(serde_json::to_value(updates)?)
             }
             "model_library_selector_snapshot" => {
@@ -613,22 +649,18 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         message: format!("Invalid model_library_selector_snapshot request: {err}"),
                         source: Some(err),
                     })?;
-                let snapshot = self
-                    .model_library
-                    .model_library_selector_snapshot(request)
-                    .await?;
+                let snapshot =
+                    boxed(|| self.model_library.model_library_selector_snapshot(request)).await?;
                 Ok(serde_json::to_value(snapshot)?)
             }
             "get_runtime_profiles_snapshot" => {
-                let snapshot = self.runtime_profile_service.snapshot().await?;
+                let snapshot = boxed(|| self.runtime_profile_service.snapshot()).await?;
                 Ok(serde_json::to_value(snapshot)?)
             }
             "list_runtime_profile_updates_since" => {
                 let cursor = params["cursor"].as_str();
-                let feed = self
-                    .runtime_profile_service
-                    .list_updates_since(cursor)
-                    .await?;
+                let feed =
+                    boxed(|| self.runtime_profile_service.list_updates_since(cursor)).await?;
                 Ok(serde_json::to_value(feed)?)
             }
             "upsert_runtime_profile" => {
@@ -638,7 +670,8 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid runtime profile: {e}"),
                         }
                     })?;
-                let response = self.runtime_profile_service.upsert_profile(profile).await?;
+                let response =
+                    boxed(|| self.runtime_profile_service.upsert_profile(profile)).await?;
                 Ok(serde_json::to_value(response)?)
             }
             "delete_runtime_profile" => {
@@ -648,10 +681,8 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid runtime profile id: {e}"),
                         }
                     })?;
-                let response = self
-                    .runtime_profile_service
-                    .delete_profile(profile_id)
-                    .await?;
+                let response =
+                    boxed(|| self.runtime_profile_service.delete_profile(profile_id)).await?;
                 Ok(serde_json::to_value(response)?)
             }
             "set_model_runtime_route" => {
@@ -661,7 +692,8 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid model runtime route: {e}"),
                         }
                     })?;
-                let response = self.runtime_profile_service.set_model_route(route).await?;
+                let response =
+                    boxed(|| self.runtime_profile_service.set_model_route(route)).await?;
                 Ok(serde_json::to_value(response)?)
             }
             "clear_model_runtime_route" => {
@@ -677,10 +709,11 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "model_id is required".to_string(),
                         })?;
-                let response = self
-                    .runtime_profile_service
-                    .clear_model_route(provider, model_id.to_string())
-                    .await?;
+                let response = boxed(|| {
+                    self.runtime_profile_service
+                        .clear_model_route(provider, model_id.to_string())
+                })
+                .await?;
                 Ok(serde_json::to_value(response)?)
             }
             "resolve_runtime_profile_endpoint" => {
@@ -701,10 +734,11 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         })?,
                     )
                 };
-                let endpoint = self
-                    .runtime_profile_service
-                    .resolve_profile_endpoint(provider, profile_id)
-                    .await?;
+                let endpoint = boxed(|| {
+                    self.runtime_profile_service
+                        .resolve_profile_endpoint(provider, profile_id)
+                })
+                .await?;
                 Ok(serde_json::to_value(endpoint)?)
             }
             "resolve_runtime_profile_endpoint_for_operation" => {
@@ -725,10 +759,11 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         })?,
                     )
                 };
-                let endpoint = self
-                    .runtime_profile_service
-                    .resolve_profile_endpoint_for_operation(provider, profile_id)
-                    .await?;
+                let endpoint = boxed(|| {
+                    self.runtime_profile_service
+                        .resolve_profile_endpoint_for_operation(provider, profile_id)
+                })
+                .await?;
                 Ok(serde_json::to_value(endpoint)?)
             }
             "resolve_model_runtime_profile_endpoint" => {
@@ -755,10 +790,11 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         })?,
                     )
                 };
-                let endpoint = self
-                    .runtime_profile_service
-                    .resolve_model_endpoint(provider, model_id, profile_id)
-                    .await?;
+                let endpoint = boxed(|| {
+                    self.runtime_profile_service
+                        .resolve_model_endpoint(provider, model_id, profile_id)
+                })
+                .await?;
                 Ok(serde_json::to_value(endpoint)?)
             }
             "resolve_model_runtime_profile_endpoint_for_operation" => {
@@ -785,10 +821,11 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         })?,
                     )
                 };
-                let endpoint = self
-                    .runtime_profile_service
-                    .resolve_model_endpoint_for_operation(provider, model_id, profile_id)
-                    .await?;
+                let endpoint = boxed(|| {
+                    self.runtime_profile_service
+                        .resolve_model_endpoint_for_operation(provider, model_id, profile_id)
+                })
+                .await?;
                 Ok(serde_json::to_value(endpoint)?)
             }
             "model_runtime_route_auto_load" => {
@@ -804,10 +841,11 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "model_id is required".to_string(),
                         })?;
-                let auto_load = self
-                    .runtime_profile_service
-                    .model_route_auto_load(provider, model_id)
-                    .await?;
+                let auto_load = boxed(|| {
+                    self.runtime_profile_service
+                        .model_route_auto_load(provider, model_id)
+                })
+                .await?;
                 Ok(serde_json::to_value(auto_load)?)
             }
             "resolve_model_package_facts_summary" => {
@@ -817,19 +855,21 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "model_id is required".to_string(),
                         })?;
-                let summary = self
-                    .model_library
-                    .resolve_model_package_facts_summary(model_id)
-                    .await?;
+                let summary = boxed(|| {
+                    self.model_library
+                        .resolve_model_package_facts_summary(model_id)
+                })
+                .await?;
                 Ok(serde_json::to_value(summary)?)
             }
             "resolve_model_package_facts_summaries" => {
                 validate_local_client_connection_token(self, &params)?;
                 let model_ids = parse_model_ids_param(&params)?;
-                let summaries = self
-                    .model_library
-                    .resolve_model_package_facts_summaries(&model_ids)
-                    .await?;
+                let summaries = boxed(|| {
+                    self.model_library
+                        .resolve_model_package_facts_summaries(&model_ids)
+                })
+                .await?;
                 Ok(serde_json::to_value(summaries)?)
             }
             "model_package_facts_summary_snapshot" => {
@@ -843,10 +883,11 @@ impl ipc::server::IpcDispatch for PrimaryState {
                     .and_then(|value| value.as_u64())
                     .map(|value| value as usize)
                     .unwrap_or(0);
-                let snapshot = self
-                    .model_library
-                    .model_package_facts_summary_snapshot(limit, offset)
-                    .await?;
+                let snapshot = boxed(|| {
+                    self.model_library
+                        .model_package_facts_summary_snapshot(limit, offset)
+                })
+                .await?;
                 Ok(serde_json::to_value(snapshot)?)
             }
             "resolve_pumas_model_ref" => {
@@ -855,11 +896,11 @@ impl ipc::server::IpcDispatch for PrimaryState {
                     .ok_or_else(|| PumasError::InvalidParams {
                         message: "input is required".to_string(),
                     })?;
-                let model_ref = self.model_library.resolve_pumas_model_ref(input).await?;
+                let model_ref = boxed(|| self.model_library.resolve_pumas_model_ref(input)).await?;
                 Ok(serde_json::to_value(model_ref)?)
             }
             "audit_dependency_pin_compliance" => {
-                let report = self.model_library.audit_dependency_pin_compliance().await?;
+                let report = boxed(|| self.model_library.audit_dependency_pin_compliance()).await?;
                 Ok(serde_json::to_value(report)?)
             }
             "list_models_needing_review" => {
@@ -869,10 +910,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid review filter: {e}"),
                         }
                     })?;
-                let items = self
-                    .model_library
-                    .list_models_needing_review(filter)
-                    .await?;
+                let items = boxed(|| self.model_library.list_models_needing_review(filter)).await?;
                 Ok(serde_json::to_value(items)?)
             }
             "submit_model_review" => {
@@ -890,10 +928,11 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: "reviewer is required".to_string(),
                         })?;
                 let reason = params["reason"].as_str();
-                let result = self
-                    .model_library
-                    .submit_model_review(model_id, patch, reviewer, reason)
-                    .await?;
+                let result = boxed(|| {
+                    self.model_library
+                        .submit_model_review(model_id, patch, reviewer, reason)
+                })
+                .await?;
                 Ok(serde_json::to_value(result)?)
             }
             "reset_model_review" => {
@@ -910,10 +949,11 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: "reviewer is required".to_string(),
                         })?;
                 let reason = params["reason"].as_str();
-                let reset = self
-                    .model_library
-                    .reset_model_review(model_id, reviewer, reason)
-                    .await?;
+                let reset = boxed(|| {
+                    self.model_library
+                        .reset_model_review(model_id, reviewer, reason)
+                })
+                .await?;
                 Ok(serde_json::to_value(reset)?)
             }
             "get_effective_model_metadata" => {
@@ -923,15 +963,18 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "model_id is required".to_string(),
                         })?;
-                let _ = reconcile_on_demand(
-                    self,
-                    ReconcileScope::Model(model_id.to_string()),
-                    "ipc-get-effective-metadata",
-                )
+                let _ = boxed(|| {
+                    reconcile_on_demand(
+                        self,
+                        ReconcileScope::Model(model_id.to_string()),
+                        "ipc-get-effective-metadata",
+                    )
+                })
                 .await?;
-                let metadata =
+                let metadata = boxed(|| {
                     load_effective_model_metadata(self.model_library.clone(), model_id.to_string())
-                        .await?;
+                })
+                .await?;
                 Ok(serde_json::to_value(metadata)?)
             }
             "import_external_diffusers_directory" => {
@@ -941,10 +984,11 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid external diffusers import spec: {e}"),
                         }
                     })?;
-                let result = self
-                    .model_importer
-                    .import_external_diffusers_directory(&spec)
-                    .await?;
+                let result = boxed(|| {
+                    self.model_importer
+                        .import_external_diffusers_directory(&spec)
+                })
+                .await?;
                 Ok(serde_json::to_value(result)?)
             }
             "import_model_in_place" => {
@@ -954,23 +998,26 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid in-place import spec: {e}"),
                         }
                     })?;
-                let result = super::models::import_in_place_with_source(self, &spec).await?;
+                let result =
+                    boxed(|| super::models::import_in_place_with_source(self, &spec)).await?;
                 Ok(serde_json::to_value(result)?)
             }
             "adopt_orphan_models" => {
-                let result = self.model_importer.adopt_orphans(false).await;
+                let result = boxed(|| self.model_importer.adopt_orphans(false)).await;
                 Ok(serde_json::to_value(result)?)
             }
             "get_link_health" => {
                 let registry = self.model_library.link_registry().read().await;
-                Ok(serde_json::to_value(registry.health().await?)?)
+                Ok(serde_json::to_value(boxed(|| registry.health()).await?)?)
             }
             "clean_broken_links" => {
                 let registry = self.model_library.link_registry().write().await;
-                let broken = registry.cleanup_broken().await?;
+                let broken = boxed(|| registry.cleanup_broken()).await?;
                 for entry in &broken {
-                    if path_exists(&entry.target).await? || path_is_symlink(&entry.target).await? {
-                        let _ = self.model_library.remove_link_file(&entry.target).await;
+                    if boxed(|| path_exists(&entry.target)).await?
+                        || boxed(|| path_is_symlink(&entry.target)).await?
+                    {
+                        let _ = boxed(|| self.model_library.remove_link_file(&entry.target)).await;
                     }
                 }
                 Ok(serde_json::to_value(models::CleanBrokenLinksResponse {
@@ -986,7 +1033,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: "model_id is required".to_string(),
                         })?;
                 let registry = self.model_library.link_registry().read().await;
-                let links = registry.get_links_for_model(model_id).await;
+                let links = boxed(|| registry.get_links_for_model(model_id)).await;
 
                 let link_info: Vec<models::LinkInfo> = links
                     .into_iter()
@@ -1042,25 +1089,27 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 })?)
             }
             "generate_model_migration_dry_run_report" => {
-                let report = super::migration::generate_migration_dry_run_report_with_artifacts(
-                    self.model_library.clone(),
-                )
+                let report = boxed(|| {
+                    super::migration::generate_migration_dry_run_report_with_artifacts(
+                        self.model_library.clone(),
+                    )
+                })
                 .await?;
                 Ok(serde_json::to_value(report)?)
             }
             "execute_model_migration" => {
-                let mut report = self
-                    .model_library
-                    .execute_migration_with_checkpoint()
-                    .await?;
+                let mut report =
+                    boxed(|| self.model_library.execute_migration_with_checkpoint()).await?;
                 let mutated =
                     super::migration::mark_partial_download_moves_unsupported(&mut report);
                 if mutated {
                     super::migration::recompute_execution_report_counts(&mut report);
-                    super::migration::rewrite_migration_execution_report(
-                        self.model_library.clone(),
-                        report.clone(),
-                    )
+                    boxed(|| {
+                        super::migration::rewrite_migration_execution_report(
+                            self.model_library.clone(),
+                            report.clone(),
+                        )
+                    })
                     .await?;
                 }
                 self.model_library
@@ -1069,7 +1118,8 @@ impl ipc::server::IpcDispatch for PrimaryState {
             }
             "list_model_migration_reports" => {
                 let reports =
-                    super::migration::list_migration_reports(self.model_library.clone()).await?;
+                    boxed(|| super::migration::list_migration_reports(self.model_library.clone()))
+                        .await?;
                 Ok(serde_json::to_value(reports)?)
             }
             "delete_model_migration_report" => {
@@ -1083,10 +1133,12 @@ impl ipc::server::IpcDispatch for PrimaryState {
                     self.model_library.library_root(),
                     report_path,
                 )?;
-                let deleted = super::migration::delete_migration_report(
-                    self.model_library.clone(),
-                    report_path.to_string_lossy().to_string(),
-                )
+                let deleted = boxed(|| {
+                    super::migration::delete_migration_report(
+                        self.model_library.clone(),
+                        report_path.to_string_lossy().to_string(),
+                    )
+                })
                 .await?;
                 Ok(serde_json::to_value(deleted)?)
             }
@@ -1097,10 +1149,12 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "keep_latest is required".to_string(),
                         })? as usize;
-                let pruned = super::migration::prune_migration_reports(
-                    self.model_library.clone(),
-                    keep_latest,
-                )
+                let pruned = boxed(|| {
+                    super::migration::prune_migration_reports(
+                        self.model_library.clone(),
+                        keep_latest,
+                    )
+                })
                 .await?;
                 Ok(serde_json::to_value(pruned)?)
             }
@@ -1108,7 +1162,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let query = params["query"].as_str().unwrap_or("");
                 let kind = params["kind"].as_str();
                 let limit = params["limit"].as_u64().unwrap_or(50) as usize;
-                let models = search_hf_models(self, query, kind, limit).await?;
+                let models = boxed(|| search_hf_models(self, query, kind, limit)).await?;
                 Ok(serde_json::to_value(models)?)
             }
             "search_hf_models_with_hydration" => {
@@ -1117,9 +1171,10 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let limit = params["limit"].as_u64().unwrap_or(50) as usize;
                 let hydrate_limit =
                     params["hydrate_limit"].as_u64().unwrap_or(limit as u64) as usize;
-                let models =
+                let models = boxed(|| {
                     search_hf_models_with_hydration(self, query, kind, limit, hydrate_limit)
-                        .await?;
+                })
+                .await?;
                 Ok(serde_json::to_value(models)?)
             }
             "get_hf_download_details" => {
@@ -1133,7 +1188,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                     .map_err(|e| PumasError::InvalidParams {
                         message: format!("Invalid quants: {e}"),
                     })?;
-                let details = get_hf_download_details(self, repo_id, &quants).await?;
+                let details = boxed(|| get_hf_download_details(self, repo_id, &quants)).await?;
                 Ok(serde_json::to_value(details)?)
             }
             "start_hf_download" => {
@@ -1143,7 +1198,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid download request: {e}"),
                         }
                     })?;
-                let download_id = start_hf_download(self, &request).await?;
+                let download_id = boxed(|| start_hf_download(self, &request)).await?;
                 Ok(serde_json::to_value(download_id)?)
             }
             "get_hf_download_progress" => {
@@ -1153,7 +1208,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "download_id is required".to_string(),
                         })?;
-                let progress = get_hf_download_progress(self, download_id).await?;
+                let progress = boxed(|| get_hf_download_progress(self, download_id)).await?;
                 Ok(serde_json::to_value(progress)?)
             }
             "cancel_hf_download" => {
@@ -1163,7 +1218,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "download_id is required".to_string(),
                         })?;
-                let cancelled = cancel_hf_download(self, download_id).await?;
+                let cancelled = boxed(|| cancel_hf_download(self, download_id)).await?;
                 Ok(serde_json::to_value(cancelled)?)
             }
             "pause_hf_download" => {
@@ -1173,7 +1228,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "download_id is required".to_string(),
                         })?;
-                let paused = pause_hf_download(self, download_id).await?;
+                let paused = boxed(|| pause_hf_download(self, download_id)).await?;
                 Ok(serde_json::to_value(paused)?)
             }
             "resume_hf_download" => {
@@ -1183,15 +1238,15 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "download_id is required".to_string(),
                         })?;
-                let resumed = resume_hf_download(self, download_id).await?;
+                let resumed = boxed(|| resume_hf_download(self, download_id)).await?;
                 Ok(serde_json::to_value(resumed)?)
             }
             "list_hf_downloads" => {
-                let downloads = list_hf_downloads(self).await?;
+                let downloads = boxed(|| list_hf_downloads(self)).await?;
                 Ok(serde_json::to_value(downloads)?)
             }
             "list_interrupted_downloads" => {
-                let downloads = list_interrupted_downloads(self).await?;
+                let downloads = boxed(|| list_interrupted_downloads(self)).await?;
                 Ok(serde_json::to_value(downloads)?)
             }
             "recover_download" => {
@@ -1207,7 +1262,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "dest_dir is required".to_string(),
                         })?;
-                let download_id = recover_download(self, repo_id, dest_dir).await?;
+                let download_id = boxed(|| recover_download(self, repo_id, dest_dir)).await?;
                 Ok(serde_json::to_value(download_id)?)
             }
             "resume_partial_download" => {
@@ -1223,7 +1278,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "dest_dir is required".to_string(),
                         })?;
-                let action = resume_partial_download(self, repo_id, dest_dir).await?;
+                let action = boxed(|| resume_partial_download(self, repo_id, dest_dir)).await?;
                 Ok(serde_json::to_value(action)?)
             }
             "refetch_metadata_from_hf" => {
@@ -1233,7 +1288,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "model_id is required".to_string(),
                         })?;
-                let metadata = refetch_metadata_from_hf(self, model_id).await?;
+                let metadata = boxed(|| refetch_metadata_from_hf(self, model_id)).await?;
                 Ok(serde_json::to_value(metadata)?)
             }
             "lookup_hf_metadata_for_file" => {
@@ -1243,7 +1298,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "file_path is required".to_string(),
                         })?;
-                let result = lookup_hf_metadata_for_file(self, file_path).await?;
+                let result = boxed(|| lookup_hf_metadata_for_file(self, file_path)).await?;
                 Ok(serde_json::to_value(result)?)
             }
             "lookup_hf_metadata_for_bundle_directory" => {
@@ -1253,7 +1308,8 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "dir_path is required".to_string(),
                         })?;
-                let result = lookup_hf_metadata_for_bundle_directory(self, dir_path).await?;
+                let result =
+                    boxed(|| lookup_hf_metadata_for_bundle_directory(self, dir_path)).await?;
                 Ok(serde_json::to_value(result)?)
             }
             "set_hf_token" => {
@@ -1262,15 +1318,15 @@ impl ipc::server::IpcDispatch for PrimaryState {
                     .ok_or_else(|| PumasError::InvalidParams {
                         message: "token is required".to_string(),
                     })?;
-                set_hf_token(self, token).await?;
+                boxed(|| set_hf_token(self, token)).await?;
                 Ok(serde_json::json!({ "success": true }))
             }
             "clear_hf_token" => {
-                clear_hf_token(self).await?;
+                boxed(|| clear_hf_token(self)).await?;
                 Ok(serde_json::json!({ "success": true }))
             }
             "get_hf_auth_status" => {
-                let status = get_hf_auth_status(self).await?;
+                let status = boxed(|| get_hf_auth_status(self)).await?;
                 Ok(serde_json::to_value(status)?)
             }
             "get_hf_repo_files" => {
@@ -1280,38 +1336,40 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "repo_id is required".to_string(),
                         })?;
-                let tree = get_hf_repo_files(self, repo_id).await?;
+                let tree = boxed(|| get_hf_repo_files(self, repo_id)).await?;
                 Ok(serde_json::to_value(tree)?)
             }
             "is_online" => Ok(serde_json::to_value(self.network_manager.is_online())?),
             "connectivity_state" => Ok(serde_json::to_value(self.network_manager.connectivity())?),
             "check_connectivity" => {
-                let state = self.network_manager.check_connectivity().await;
+                let state = boxed(|| self.network_manager.check_connectivity()).await;
                 Ok(serde_json::to_value(state)?)
             }
             "network_status" => {
-                let status = self.network_manager.status().await;
+                let status = boxed(|| self.network_manager.status()).await;
                 Ok(serde_json::to_value(status)?)
             }
             "get_network_status_response" => {
-                let response = network_status_response(self).await;
+                let response = boxed(|| network_status_response(self)).await;
                 Ok(serde_json::to_value(response)?)
             }
             "get_disk_space" => {
-                let response = disk_space_response(self).await?;
+                let response = boxed(|| disk_space_response(self)).await?;
                 Ok(serde_json::to_value(response)?)
             }
             "get_status_response" => {
-                let response = status_response(self).await?;
+                let response = boxed(|| status_response(self)).await?;
                 Ok(serde_json::to_value(response)?)
             }
             "get_system_resources" => {
-                let response = system_resources_response(self).await?;
+                let response = boxed(|| system_resources_response(self)).await?;
                 Ok(serde_json::to_value(response)?)
             }
-            "is_ollama_running" => Ok(serde_json::to_value(is_ollama_running(self).await)?),
+            "is_ollama_running" => Ok(serde_json::to_value(
+                boxed(|| is_ollama_running(self)).await,
+            )?),
             "stop_ollama" => {
-                let stopped = stop_ollama(self).await?;
+                let stopped = boxed(|| stop_ollama(self)).await?;
                 Ok(serde_json::to_value(stopped)?)
             }
             "launch_ollama" => {
@@ -1327,8 +1385,9 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: "version_dir is required".to_string(),
                         })?;
                 let version_dir =
-                    validate_local_directory_target_path(version_dir, "version_dir").await?;
-                let response = launch_ollama(self, tag, version_dir.as_path()).await?;
+                    boxed(|| validate_local_directory_target_path(version_dir, "version_dir"))
+                        .await?;
+                let response = boxed(|| launch_ollama(self, tag, version_dir.as_path())).await?;
                 Ok(serde_json::to_value(response)?)
             }
             "launch_runtime_profile" => {
@@ -1350,16 +1409,19 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: "version_dir is required".to_string(),
                         })?;
                 let version_dir =
-                    validate_local_directory_target_path(version_dir, "version_dir").await?;
+                    boxed(|| validate_local_directory_target_path(version_dir, "version_dir"))
+                        .await?;
                 let model_id = params["model_id"].as_str().map(ToOwned::to_owned);
-                let response = launch_runtime_profile(
-                    self,
-                    profile_id,
-                    tag,
-                    version_dir.as_path(),
-                    model_id,
-                    None,
-                )
+                let response = boxed(|| {
+                    launch_runtime_profile(
+                        self,
+                        profile_id,
+                        tag,
+                        version_dir.as_path(),
+                        model_id,
+                        None,
+                    )
+                })
                 .await?;
                 Ok(serde_json::to_value(response)?)
             }
@@ -1370,12 +1432,14 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid runtime profile id: {e}"),
                         }
                     })?;
-                let stopped = stop_runtime_profile(self, profile_id).await?;
+                let stopped = boxed(|| stop_runtime_profile(self, profile_id)).await?;
                 Ok(serde_json::to_value(stopped)?)
             }
-            "is_torch_running" => Ok(serde_json::to_value(is_torch_running(self).await)?),
+            "is_torch_running" => Ok(serde_json::to_value(
+                boxed(|| is_torch_running(self)).await,
+            )?),
             "stop_torch" => {
-                let stopped = stop_torch(self).await?;
+                let stopped = boxed(|| stop_torch(self)).await?;
                 Ok(serde_json::to_value(stopped)?)
             }
             "launch_torch" => {
@@ -1391,16 +1455,17 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: "version_dir is required".to_string(),
                         })?;
                 let version_dir =
-                    validate_local_directory_target_path(version_dir, "version_dir").await?;
-                let response = launch_torch(self, tag, version_dir.as_path()).await?;
+                    boxed(|| validate_local_directory_target_path(version_dir, "version_dir"))
+                        .await?;
+                let response = boxed(|| launch_torch(self, tag, version_dir.as_path())).await?;
                 Ok(serde_json::to_value(response)?)
             }
             "get_last_launch_log" => {
-                let log = get_last_launch_log(self).await;
+                let log = boxed(|| get_last_launch_log(self)).await;
                 Ok(serde_json::to_value(log)?)
             }
             "get_last_launch_error" => {
-                let error = get_last_launch_error(self).await;
+                let error = boxed(|| get_last_launch_error(self)).await;
                 Ok(serde_json::to_value(error)?)
             }
             "get_status" => Ok(serde_json::json!({
@@ -1435,13 +1500,13 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let force_refresh = params["force_refresh"].as_bool().unwrap_or(false);
                 let updater =
                     crate::launcher::LauncherUpdater::new(launcher_root_from_primary(self));
-                let result = updater.check_for_updates(force_refresh).await;
+                let result = boxed(|| updater.check_for_updates(force_refresh)).await;
                 Ok(serde_json::to_value(result)?)
             }
             "apply_launcher_update" => {
                 let updater =
                     crate::launcher::LauncherUpdater::new(launcher_root_from_primary(self));
-                let result = updater.apply_update().await;
+                let result = boxed(|| updater.apply_update()).await;
                 Ok(serde_json::to_value(result)?)
             }
             "ping" => Ok(serde_json::json!("pong")),
@@ -1451,7 +1516,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                     .map_err(|e| PumasError::InvalidParams {
                         message: format!("Invalid conversion request: {e}"),
                     })?;
-                let id = self.conversion_manager.start_conversion(request).await?;
+                let id = boxed(|| self.conversion_manager.start_conversion(request)).await?;
                 Ok(serde_json::json!({ "conversion_id": id }))
             }
             "get_conversion_progress" => {
@@ -1471,7 +1536,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                         .ok_or_else(|| PumasError::InvalidParams {
                             message: "conversion_id is required".to_string(),
                         })?;
-                let cancelled = self.conversion_manager.cancel_conversion(id).await?;
+                let cancelled = boxed(|| self.conversion_manager.cancel_conversion(id)).await?;
                 Ok(serde_json::json!({ "cancelled": cancelled }))
             }
             "list_conversions" => {
@@ -1479,23 +1544,20 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 Ok(serde_json::to_value(conversions)?)
             }
             "is_conversion_environment_ready" => {
-                let ready = self.conversion_manager.is_environment_ready_async().await?;
+                let ready = boxed(|| self.conversion_manager.is_environment_ready_async()).await?;
                 Ok(serde_json::json!({ "ready": ready }))
             }
             "ensure_conversion_environment" => {
-                self.conversion_manager.ensure_environment().await?;
+                boxed(|| self.conversion_manager.ensure_environment()).await?;
                 Ok(serde_json::json!({ "success": true }))
             }
             "supported_quant_types" => {
-                let types = self
-                    .conversion_manager
-                    .supported_quant_types_async()
-                    .await?;
+                let types = boxed(|| self.conversion_manager.supported_quant_types_async()).await?;
                 Ok(serde_json::to_value(types)?)
             }
             // Quantization backend methods
             "backend_status" => {
-                let status = self.conversion_manager.backend_status_async().await?;
+                let status = boxed(|| self.conversion_manager.backend_status_async()).await?;
                 Ok(serde_json::to_value(status)?)
             }
             "ensure_backend_environment" => {
@@ -1511,9 +1573,7 @@ impl ipc::server::IpcDispatch for PrimaryState {
                             message: format!("Invalid backend: {e}"),
                         }
                     })?;
-                self.conversion_manager
-                    .ensure_backend_environment(backend)
-                    .await?;
+                boxed(|| self.conversion_manager.ensure_backend_environment(backend)).await?;
                 Ok(serde_json::json!({ "success": true }))
             }
             _ => Err(PumasError::InvalidParams {
@@ -1760,6 +1820,36 @@ async fn store_model_notes(
 mod tests {
     use super::validate_local_directory_target_path;
     use tempfile::TempDir;
+
+    /// Every IPC request runs through the dispatcher, so its poll frame comes
+    /// out of the stack the method has. In an unoptimized build it took 1 MB
+    /// of a tokio worker's 2 MiB stack. An unknown method passes through it
+    /// and stops; that must fit in a quarter of a worker stack. (Overflowing
+    /// aborts the test process with "thread 'ipc-dispatch-stack-budget' has
+    /// overflowed its stack".)
+    #[tokio::test]
+    async fn ipc_dispatch_leaves_the_worker_stack_to_the_method() {
+        use crate::ipc::server::IpcDispatch;
+        const DISPATCH_STACK_BUDGET: usize = 512 * 1024;
+        let root = TempDir::new().unwrap();
+        let owner = super::PrimaryState::package_facts_test_owner(root.path()).await;
+        // The last reference stays here, so the owner drops on the runtime.
+        let dispatched = owner.clone();
+        let error = std::thread::Builder::new()
+            .name("ipc-dispatch-stack-budget".into())
+            .stack_size(DISPATCH_STACK_BUDGET)
+            .spawn(move || {
+                futures::executor::block_on(
+                    dispatched.dispatch("no_such_method", serde_json::json!({})),
+                )
+            })
+            .unwrap()
+            .join()
+            .unwrap()
+            .unwrap_err();
+        assert!(error.to_string().contains("Unknown IPC method"), "{error}");
+        drop(owner);
+    }
 
     #[tokio::test]
     async fn validate_local_directory_target_path_canonicalizes_existing_directory() {

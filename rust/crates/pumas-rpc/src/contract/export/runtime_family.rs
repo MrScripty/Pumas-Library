@@ -28,7 +28,6 @@ use pumas_library::models::{
     UnserveModelResponse,
 };
 use pumas_library::plugins::{ApiEndpoint, PanelSection};
-use pumas_library::PluginLoader;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -219,10 +218,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
     let mut serve_failed = ServeModelResponse::non_critical_failure(serve_error.clone());
     serve_failed.snapshot = Some(serving.clone());
 
-    let shipped_plugins = PluginLoader::new(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../launcher-data/plugins"),
-    )?
-    .get_enabled();
+    let shipped_plugins = crate::plugins::registry().enabled_plugin_configs();
     if shipped_plugins.is_empty() {
         anyhow::bail!("The shipped plugin manifests did not load");
     }
@@ -356,6 +352,9 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         },
         "plugins": serde_json::to_value(PluginsOutcome::new(shipped_plugins))?,
         "plugins_every_field": serde_json::to_value(PluginsOutcome::new(vec![every_field]))?,
+        "connectors": serde_json::to_value(super::super::ConnectorsOutcome::from_registry(
+            &crate::plugins::registry()
+        ))?,
         "operation_status_success": serde_json::to_value(OperationStatusOutcome::success())?,
         "operation_status_failed": serde_json::to_value(OperationStatusOutcome::failed())?,
         "operation_status_failed_because": serde_json::to_value(

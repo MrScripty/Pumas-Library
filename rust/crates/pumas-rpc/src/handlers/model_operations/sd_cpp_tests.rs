@@ -117,6 +117,7 @@ fn an_edit_is_an_image_generation_with_a_reference_image() {
             },
         ),
         &klein(),
+        &[],
         || unreachable!(),
     )
     .unwrap();
@@ -126,6 +127,37 @@ fn an_edit_is_an_image_generation_with_a_reference_image() {
     assert_eq!(body["ref_images"][0], "data:image/png;base64,iVBORw0KGgo=");
     assert_eq!(body["output_format"], "png");
     assert!(body.get("sample_params").is_none());
+}
+
+#[test]
+fn saved_settings_fill_what_the_request_leaves_out() {
+    use pumas_library::models::InferenceParamSchema;
+    let saved: Vec<InferenceParamSchema> = serde_json::from_value(serde_json::json!([
+        {"key": "seed", "label": "Seed", "param_type": "Integer", "default": 11},
+        {"key": "num_inference_steps", "label": "Inference Steps", "param_type": "Integer", "default": 4},
+        {"key": "guidance_scale", "label": "Guidance Scale", "param_type": "Number", "default": 1.5}
+    ]))
+    .unwrap();
+    let request = |seed| {
+        request(
+            Capability::ImageGeneration,
+            OperationInput::Text {
+                text: "a fox".into(),
+            },
+            OperationOptions::ImageGeneration {
+                width: 1024,
+                height: 1024,
+                seed,
+            },
+        )
+    };
+    let prepared = prepare(&request(None), &klein(), &saved, || unreachable!()).unwrap();
+    assert_eq!(prepared.seed, 11);
+    assert_eq!(prepared.steps, Some(4));
+    assert_eq!(prepared.guidance, Some(1.5));
+    // A stated option wins over the saved one.
+    let prepared = prepare(&request(Some(3)), &klein(), &saved, || unreachable!()).unwrap();
+    assert_eq!(prepared.seed, 3);
 }
 
 #[test]
@@ -145,6 +177,7 @@ fn image_to_video_sends_the_start_frame_and_the_declared_rate() {
             },
         ),
         &ltx(),
+        &[],
         || 42,
     )
     .unwrap();
@@ -177,19 +210,19 @@ fn requests_the_runtime_does_not_declare_are_refused_with_the_reason() {
             },
         )
     };
-    let wrong_size = prepare(&video(770, 33), &ltx(), || 0).unwrap_err();
+    let wrong_size = prepare(&video(770, 33), &ltx(), &[], || 0).unwrap_err();
     assert!(
         wrong_size.message.contains("multiples of 32"),
         "{}",
         wrong_size.message
     );
-    let wrong_frames = prepare(&video(768, 32), &ltx(), || 0).unwrap_err();
+    let wrong_frames = prepare(&video(768, 32), &ltx(), &[], || 0).unwrap_err();
     assert!(
         wrong_frames.message.contains("1 more than a multiple of 8"),
         "{}",
         wrong_frames.message
     );
-    let too_large = prepare(&video(8192, 33), &ltx(), || 0).unwrap_err();
+    let too_large = prepare(&video(8192, 33), &ltx(), &[], || 0).unwrap_err();
     assert_eq!(too_large.code, ErrorCode::RequestLimit);
     // A model whose runtime takes no reference image refuses one.
     let mut text_only = klein();
@@ -208,12 +241,13 @@ fn requests_the_runtime_does_not_declare_are_refused_with_the_reason() {
             },
         ),
         &text_only,
+        &[],
         || 0,
     )
     .unwrap_err();
     assert_eq!(refused.code, ErrorCode::UnsupportedModality);
     // The image model does not generate video.
-    let wrong_mode = prepare(&video(768, 33), &klein(), || 0).unwrap_err();
+    let wrong_mode = prepare(&video(768, 33), &klein(), &[], || 0).unwrap_err();
     assert_eq!(wrong_mode.code, ErrorCode::CapabilityUnavailable);
 }
 
@@ -337,7 +371,7 @@ async fn image_generation(
             seed: Some(7),
         },
     );
-    let prepared = prepare(&request, &facts, || 0).unwrap();
+    let prepared = prepare(&request, &facts, &[], || 0).unwrap();
     let (events, received) = tokio::sync::mpsc::unbounded_channel();
     let generation = Generation {
         state: state.clone(),

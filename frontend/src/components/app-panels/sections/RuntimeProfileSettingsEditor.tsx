@@ -1,3 +1,4 @@
+import type { Ref } from 'react';
 import type { InstalledRuntimeVersionsState } from '../../../hooks/useInstalledRuntimeVersions';
 import type {
   RuntimeProfileStatus,
@@ -24,6 +25,9 @@ type RuntimeProfileEditorProps = {
   onSave: () => void;
   onStop: () => void;
   onUpdateDraft: RuntimeProfileDraftUpdater;
+  nameInputRef?: Ref<HTMLInputElement>;
+  /** Leaves the editor without saving; offered only when given. */
+  onCancel?: (() => void) | undefined;
 };
 
 export function RuntimeProfileEditor({
@@ -40,6 +44,8 @@ export function RuntimeProfileEditor({
   onSave,
   onStop,
   onUpdateDraft,
+  nameInputRef,
+  onCancel,
 }: RuntimeProfileEditorProps) {
   const isExistingProfile = selectedProfileId !== null;
   const isManagedProfile = draft.management_mode === 'managed';
@@ -53,6 +59,7 @@ export function RuntimeProfileEditor({
         isManagedProfile={isManagedProfile}
         onUpdateDraft={onUpdateDraft}
         providerInfo={providerInfo}
+        nameInputRef={nameInputRef}
       />
 
       {(error || saveError) && (
@@ -65,6 +72,7 @@ export function RuntimeProfileEditor({
         selectedStatus={selectedStatus}
         isManagedProfile={isManagedProfile}
         isSaving={isSaving}
+        onCancel={onCancel}
         onDelete={onDelete}
         onLaunch={onLaunch}
         onSave={onSave}
@@ -75,8 +83,4 @@ export function RuntimeProfileEditor({
 }
 
 export type { RuntimeProfileDraft } from './RuntimeProfileSettingsShared';
-export {
-  modeLabel,
-  providerLabel,
-} from './RuntimeProfileSettingsShared';
 export { RuntimeProfileList } from './RuntimeProfileSettingsList';

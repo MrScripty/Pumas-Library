@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   reason; Windows stays refused with its reason. There is no Mac test host:
   the macOS CI legs are the evidence (`evidence/ollama-macos-aarch64.json`).
 
+- `/v1/models` work labels gain `mesh_generation`: a trellis.cpp mesh model
+  now lists it in `capabilities`, as other runtimes list theirs. Additive;
+  existing labels and `operations` are unchanged.
+
 - Sharing view for connector plugins (ADR 0017 section 6). A new Sharing
   place in the rail shows each connector's install (with the build stage, then
   the development source, repository, commit, licence and source link), the
@@ -700,6 +704,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the Nunchaku extra installed.
 
 ### Fixed
+
+- The HTTP server logs why it refused to start (event
+  `http_startup_refused`, with the reason: a stop requested during startup,
+  the listener exiting early, or a failed custody handoff or publication) as
+  soon as it decides, before it drains. Before, the reason was reported only
+  after the drain had finished, so a stalled drain left no record of it. The
+  test `latched_stop_before_publication_settles_constructor_without_deadlock`
+  no longer fails under parallel load: its 5-second deadlock bound now applies
+  only to that drain (under 0.1 s even beside the full test suite), not to
+  building the server's TLS clients, which took over 7 s on a busy host
+  (#275).
 
 - Connector status (ADR 0017 section 5): a stop's result stays shown as
   `stopped` with whether it was complete (an incomplete drain is never shown

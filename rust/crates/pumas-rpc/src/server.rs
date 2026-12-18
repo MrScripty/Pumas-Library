@@ -57,6 +57,10 @@ const PROVIDER_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const ONNX_MAX_CONCURRENT_OPERATIONS: usize = 4;
 #[cfg(feature = "inference-plugins")]
 const ONNX_SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
+/// Name of the event the HTTP supervisor logs when it refuses startup (a
+/// latched stop, an early listener exit, a failed custody handoff or
+/// publication), before it drains the server.
+pub(crate) const HTTP_STARTUP_REFUSED_EVENT: &str = "http_startup_refused";
 
 /// A validated desktop RPC bind host.
 ///
@@ -629,7 +633,14 @@ pub(crate) async fn start_server_with_startup(
                 advertisement.publish().map_err(|error| error.to_string())
             }
         };
-        if startup.is_err() {
+        if let Err(reason) = &startup {
+            // Logged when decided, not only once the drain below has finished:
+            // if that drain stalls, the log still says why startup was refused.
+            info!(
+                name: HTTP_STARTUP_REFUSED_EVENT,
+                %reason,
+                "HTTP startup refused; draining the server before reporting it"
+            );
             shutdown_request.request();
         }
         let _ = startup_tx.send(startup);
@@ -2944,18 +2955,65 @@ mod http_discovery_tests {
         .await
     }
 
-    #[tokio::test]
+    /// Wakes the test when the HTTP supervisor logs its startup refusal.
+    struct StartupRefusal(Arc<tokio::sync::Notify>);
+
+    impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for StartupRefusal {
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            if event.metadata().name() == HTTP_STARTUP_REFUSED_EVENT {
+                self.0.notify_one();
+            }
+        }
+    }
+
+    /// Construction (TLS clients, listener, router) waits on no other owner,
+    /// so it cannot deadlock; it is CPU work that slows with machine load:
+    /// 0.35 s alone, over 7 s beside the full suite on a busy 24-core host.
+    /// This bound only names the phase if construction hangs.
+    const CONSTRUCTION_BOUND: std::time::Duration = std::time::Duration::from_secs(120);
+    /// After the refusal the supervisor settles custody, drains owners that
+    /// are all empty here and releases the instance: under 0.1 s even beside
+    /// the full suite. Not settling in 5 s is the deadlock this test catches.
+    const SETTLE_BOUND: std::time::Duration = std::time::Duration::from_secs(5);
+
+    // Current-thread on purpose: the refusal is observed through a
+    // thread-local subscriber, so the spawned supervisor must run on this
+    // thread for the event to reach it.
+    #[tokio::test(flavor = "current_thread")]
     async fn latched_stop_before_publication_settles_constructor_without_deadlock() {
+        use tracing_subscriber::layer::SubscriberExt as _;
         let (_temp, registry, root, api) = api_fixture().await;
         let api = Arc::new(api);
         let stop = ShutdownRequest::default();
         stop.request();
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            start_custodied(api.clone(), &root, 0, stop),
-        )
-        .await
-        .unwrap();
+        // The supervisor task runs on this current-thread runtime, so a
+        // subscriber set for this thread sees its events.
+        let refused = Arc::new(tokio::sync::Notify::new());
+        let _events = tracing::subscriber::set_default(
+            tracing_subscriber::registry().with(StartupRefusal(refused.clone())),
+        );
+        let start = start_custodied(api.clone(), &root, 0, stop);
+        tokio::pin!(start);
+        tokio::select! {
+            biased;
+            () = refused.notified() => {}
+            result = &mut start => panic!(
+                "startup settled without the supervisor refusing it: {:?}",
+                result.err()
+            ),
+            () = tokio::time::sleep(CONSTRUCTION_BOUND) => panic!(
+                "server construction did not reach the startup decision in {CONSTRUCTION_BOUND:?}"
+            ),
+        }
+        let result = tokio::time::timeout(SETTLE_BOUND, start)
+            .await
+            .unwrap_or_else(|_| {
+                panic!("refused startup did not settle in {SETTLE_BOUND:?}: the drain is stuck")
+            });
         assert!(result
             .err()
             .unwrap()

@@ -106,12 +106,14 @@ function installActualPreload(
         if (method === 'get_installed_versions') return installedVersions();
         if (method === 'get_active_version' || method === 'get_default_version') return selectedVersion();
         if (method === 'get_inference_settings') return inferenceRead;
+        if (method === 'get_runtime_providers') return fixture['runtime_providers'];
         if (method === 'update_inference_settings') return mutationResponses.settings ? mutationResponses.settings() : fixture['update_inference_settings'];
         if (method === 'update_model_notes' && mutationResponses.notes) return mutationResponses.notes();
         if (method === 'update_model_notes' && typeof params === 'object' && params !== null && 'notes' in params) {
           return params.notes === null ? fixture['update_model_notes_clear'] : fixture['update_model_notes_text'];
         }
         if (method === 'get_library_model_metadata') return metadataRead;
+        if (method === 'get_model_prepared_files') return fixture['model_prepared_files_empty'];
         if (method === 'search_hf_models' && hfReads) return { success: true, models: hfReads.models };
         if (method === 'get_hf_download_details' && hfReads) return hfReads.details;
         if (['get_conversion_setup', 'start_conversion_setup', 'get_backend_setup', 'start_backend_setup'].includes(method)) return setupResponse;

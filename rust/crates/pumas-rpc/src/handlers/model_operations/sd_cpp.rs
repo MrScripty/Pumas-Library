@@ -21,7 +21,10 @@ use axum::{
     Extension, Json,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
-use pumas_library::models::{RuntimeLifecycleState, RuntimeProviderId, ServedModelStatus};
+use pumas_library::models::{
+    saved_f64, saved_u32, InferenceParamSchema, RuntimeLifecycleState, RuntimeProviderId,
+    ServedModelStatus,
+};
 use std::{convert::Infallible, sync::Arc, time::Duration};
 
 /// How often a running job is polled for progress.
@@ -38,12 +41,24 @@ const VIDEO_FORMAT: &str = "webm";
 const VIDEO_FILE: &str = "video.webm";
 const VIDEO_MEDIA_TYPE: &str = "video/webm";
 
+/// Whether `provider`'s manifest names the stable-diffusion.cpp adapter
+/// module (`adapter.custom.id` `sd-cpp`), whose jobs and recipe facts this
+/// module speaks.
+pub(crate) fn speaks(state: &AppState, provider: RuntimeProviderId) -> bool {
+    state
+        .provider_registry
+        .get(provider)
+        .is_some_and(|behavior| {
+            behavior.serving_adapter_kind == pumas_library::ProviderServingAdapterKind::SdCppRuntime
+        })
+}
+
 /// The facts of a served model whose process still runs at its endpoint.
 pub(super) async fn facts(
     state: &AppState,
     served: &ServedModelStatus,
 ) -> Option<Arc<ServedFacts>> {
-    if served.provider != RuntimeProviderId::SdCpp {
+    if !speaks(state, served.provider) {
         return None;
     }
     let endpoint = served.endpoint_url.as_ref()?;
@@ -290,10 +305,13 @@ fn random_seed() -> u32 {
     u32::from_str_radix(&id[..8], 16).unwrap_or_default()
 }
 
-/// Check a request against what the served model declares.
+/// Check a request against what the served model declares. An option the
+/// request leaves out takes the model's saved inference setting (seed,
+/// inference steps, guidance scale, frame rate), then the runtime's default.
 fn prepare(
     request: &OperationRequest,
     facts: &ServedFacts,
+    saved: &[InferenceParamSchema],
     seed_source: impl FnOnce() -> u32,
 ) -> Result<Prepared, Rejection> {
     let mode = mode_of(request.capability)
@@ -387,6 +405,11 @@ fn prepare(
                 ))
             }
         };
+    // An option the request leaves out takes the model's saved setting,
+    // checked like a stated one.
+    let seed = seed.or_else(|| saved_u32(saved, "seed"));
+    let steps = steps.or_else(|| saved_u32(saved, "num_inference_steps"));
+    let guidance = guidance.or_else(|| saved_f64(saved, "guidance_scale"));
     if steps == Some(0) {
         return Err(Rejection::invalid("options.steps must be at least 1"));
     }
@@ -434,7 +457,8 @@ fn prepare(
     }
     let fps = match mode {
         Mode::Video => Some(
-            fps.or_else(|| facts.default_u32(Mode::Video, "fps"))
+            fps.or_else(|| saved_u32(saved, "fps"))
+                .or_else(|| facts.default_u32(Mode::Video, "fps"))
                 .ok_or_else(|| {
                     Rejection::invalid("this model declares no frame rate; supply options.fps")
                 })?,
@@ -549,7 +573,19 @@ pub(super) async fn dispatch(
             ),
         );
     };
-    let prepared = match prepare(&request, &facts, random_seed) {
+    let saved = match state
+        .api
+        .get_applied_inference_settings(&served.model_id)
+        .await
+    {
+        Ok(saved) => saved,
+        // An unreadable record leaves the request as stated.
+        Err(error) => {
+            tracing::warn!("Sending no saved settings for {}: {error}", served.model_id);
+            Vec::new()
+        }
+    };
+    let prepared = match prepare(&request, &facts, &saved, random_seed) {
         Ok(prepared) => prepared,
         Err(rejection) => return reject(id, rejection),
     };

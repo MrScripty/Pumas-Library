@@ -114,6 +114,17 @@ pub(crate) struct BackfillModelCompanionFilesParams {
     pub(crate) dry_run: Option<bool>,
 }
 
+/// `remove_model_prepared_files` request: one set of a model's prepared
+/// files, as `get_model_prepared_files` lists it (its runtime and id).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct RemoveModelPreparedFilesParams {
+    pub(crate) model_id: String,
+    pub(crate) provider: pumas_library::models::RuntimeProviderId,
+    pub(crate) set_id: String,
+}
+
 /// `backfill_library_companion_files` request; `dry_run` defaults to true.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]

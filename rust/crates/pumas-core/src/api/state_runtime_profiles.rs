@@ -3,10 +3,7 @@
 use super::runtime_profiles::ManagedRuntimeShutdownSummary;
 use super::state::PrimaryState;
 use crate::error::PumasError;
-use crate::models::{
-    LaunchResponse, RuntimeDeviceMode, RuntimeDeviceSettings, RuntimeLifecycleState,
-    RuntimeProfileId, RuntimeProfileStatus,
-};
+use crate::models::{LaunchResponse, RuntimeDeviceMode, RuntimeDeviceSettings, RuntimeProfileId};
 use crate::process::BinaryLaunchConfig;
 use crate::providers::ExecutableArtifactFormat;
 use crate::runtime_profiles::{
@@ -72,9 +69,12 @@ pub(super) async fn launch_runtime_profile_with_receipt(
         spec.launch_strategy,
         RuntimeProfileLaunchStrategy::InProcessRuntime(_)
     ) {
-        return Ok(crate::runtime_profiles::OwnedRuntimeProfileLaunchReceipt {
-            response: launch_in_process_runtime_profile(primary, profile_id, spec).await?,
-            observation: None,
+        // No provider runs inside the Pumas process any more (ADR 0014): the
+        // variant stays public, deprecated, but nothing launches it.
+        return Err(PumasError::InvalidParams {
+            message: "in-process runtime profiles are not supported; every managed runtime \
+                      runs as its own process"
+                .to_string(),
         });
     }
 
@@ -131,31 +131,6 @@ pub(super) async fn launch_runtime_profile_with_receipt(
             ),
         )
         .await
-}
-
-async fn launch_in_process_runtime_profile(
-    primary: &PrimaryState,
-    profile_id: RuntimeProfileId,
-    spec: RuntimeProfileLaunchSpec,
-) -> std::result::Result<LaunchResponse, PumasError> {
-    primary
-        .runtime_profile_service
-        .record_profile_lifecycle_status(RuntimeProfileStatus {
-            profile_id,
-            state: RuntimeLifecycleState::Running,
-            endpoint_url: Some(spec.endpoint_url),
-            pid: None,
-            log_path: None,
-            last_error: None,
-            runtime_version: None,
-        })?;
-
-    Ok(LaunchResponse {
-        success: true,
-        error: None,
-        log_path: None,
-        ready: Some(true),
-    })
 }
 
 #[cfg(feature = "onnx-runtime")]
@@ -522,13 +497,20 @@ async fn prepare_runtime_profile_launch_spec(
                 .as_ref()
                 .map(|gpu| (gpu.label.as_str(), gpu.free_bytes))
                 .map_err(String::as_str);
-            let placement = crate::sd_cpp_distribution::memory_placement(weights, gpu);
-            tracing::info!(
-                model_id,
-                reason = placement.reason.as_str(),
-                "stable-diffusion.cpp weight placement"
-            );
-            launch_spec.extra_args.extend(placement.args);
+            if launch_spec.automatic_placement {
+                let placement = crate::sd_cpp_distribution::memory_placement(weights, gpu);
+                tracing::info!(
+                    model_id,
+                    reason = placement.reason.as_str(),
+                    "stable-diffusion.cpp weight placement"
+                );
+                launch_spec.extra_args.extend(placement.args);
+            } else {
+                tracing::info!(
+                    model_id,
+                    "stable-diffusion.cpp weight placement chosen by the preset's options"
+                );
+            }
             // The server's catalog, outputs and scripts go to this profile's
             // own scratch, emptied at every launch; the media view is off.
             let scratch = launch_spec.runtime_dir.join("work");
@@ -1264,35 +1246,14 @@ pub(super) async fn stop_runtime_profile(
         .runtime_profile_service
         .managed_profile_launch_spec(profile_id.clone())
         .await?;
-    if !matches!(
-        spec.launch_strategy,
-        RuntimeProfileLaunchStrategy::InProcessRuntime(_)
-    ) {
-        if async_fs::try_exists(&spec.pid_file)
-            .await
-            .map_err(|e| PumasError::io_with_path(e, &spec.pid_file))?
-        {
-            return Err(PumasError::Other(
-                "Runtime PID metadata is unowned; refusing to signal or remove it".to_string(),
-            ));
-        }
-        return Ok(false);
+    if async_fs::try_exists(&spec.pid_file)
+        .await
+        .map_err(|e| PumasError::io_with_path(e, &spec.pid_file))?
+    {
+        return Err(PumasError::Other(
+            "Runtime PID metadata is unowned; refusing to signal or remove it".to_string(),
+        ));
     }
-    primary
-        .runtime_profile_service
-        .record_profile_lifecycle_status(RuntimeProfileStatus {
-            profile_id: profile_id.clone(),
-            state: RuntimeLifecycleState::Stopped,
-            endpoint_url: Some(spec.endpoint_url),
-            pid: None,
-            log_path: None,
-            last_error: None,
-            runtime_version: None,
-        })?;
-    primary
-        .serving_service
-        .record_profile_unavailable(&profile_id)
-        .await;
     Ok(false)
 }
 
@@ -1378,23 +1339,6 @@ pub(super) async fn stop_all_managed_runtime_profiles(
                 .push(format!("{}: {error}", profile_id.as_str())),
         }
     }
-    for spec in primary
-        .runtime_profile_service
-        .list_managed_profile_launch_specs()
-        .await?
-    {
-        if matches!(
-            spec.launch_strategy,
-            RuntimeProfileLaunchStrategy::InProcessRuntime(_)
-        ) {
-            summary.profiles_processed += 1;
-            if let Err(error) = stop_runtime_profile(primary, spec.profile_id.clone()).await {
-                summary
-                    .errors
-                    .push(format!("{}: {error}", spec.profile_id.as_str()));
-            }
-        }
-    }
     Ok(summary)
 }
 
@@ -1428,6 +1372,19 @@ fn prepare_strata_launch<'a>(
     })
 }
 
+/// Strata's own state for Pumas: its settings and the files it prepares
+/// for each model (derived data, rebuilt when missing).
+pub(super) fn strata_home(primary: &PrimaryState) -> crate::strata_distribution::StrataHome {
+    crate::strata_distribution::StrataHome::new(
+        primary
+            .runtime_profile_service
+            .launcher_root()
+            .join("launcher-data")
+            .join(crate::config::PathsConfig::CACHE_DIR_NAME)
+            .join("strata"),
+    )
+}
+
 /// What a Strata launch of `model_id` reads from the library, resolved at
 /// each launch, and Strata's own state for Pumas: its settings and the files
 /// it prepares for each model (derived data, rebuilt when missing).
@@ -1457,14 +1414,7 @@ pub(super) async fn strata_model_source(
     if let Some(components) = &components {
         super::components::check_referenced_models(library, components).await?;
     }
-    let home = crate::strata_distribution::StrataHome::new(
-        primary
-            .runtime_profile_service
-            .launcher_root()
-            .join("launcher-data")
-            .join(crate::config::PathsConfig::CACHE_DIR_NAME)
-            .join("strata"),
-    );
+    let home = strata_home(primary);
     Ok((
         crate::strata_distribution::ModelSource {
             library_root: library.library_root().to_path_buf(),
@@ -1543,6 +1493,7 @@ mod tests {
             log_file: PathBuf::from("/tmp/runtime/runtime.log"),
             health_check_url: endpoint_url,
             device: Default::default(),
+            automatic_placement: true,
         };
 
         apply_llama_cpp_launch_overrides(
@@ -1754,6 +1705,7 @@ mod tests {
             log_file: PathBuf::from("/tmp/runtime/runtime.log"),
             health_check_url: endpoint_url,
             device: Default::default(),
+            automatic_placement: true,
         };
 
         apply_llama_cpp_launch_overrides(
@@ -1808,6 +1760,7 @@ mod tests {
             log_file: PathBuf::from("/tmp/runtime/runtime.log"),
             health_check_url: endpoint_url,
             device: Default::default(),
+            automatic_placement: true,
         };
 
         apply_llama_cpp_launch_overrides(

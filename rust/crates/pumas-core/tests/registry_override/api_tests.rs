@@ -323,10 +323,9 @@ async fn test_runtime_profile_snapshot_preserves_singleton_ollama_status() {
 }
 
 // Linux launches every binary runtime. Windows and macOS launch the runtimes
-// qualified there (llama.cpp among them) and refuse the others before anything
+// supported there (llama.cpp among them) and refuse the others before anything
 // is spawned, with a reason that names the provider and the platform (the
-// exact lists are unit-tested in `process_owner_platform_tests`). In-process
-// profiles still run.
+// exact lists are unit-tested in `process_owner_platform_tests`).
 fn expect_binary_launch_result(
     result: pumas_library::Result<pumas_library::models::LaunchResponse>,
     provider: &str,
@@ -339,7 +338,7 @@ fn expect_binary_launch_result(
         format!("{provider} profiles cannot be launched as managed processes on {platform};");
     assert!(
         matches!(&result, Err(PumasError::Other(message))
-            if message.starts_with(&refusal) && message.contains("the managed runtimes qualified there are: ")),
+            if message.starts_with(&refusal) && message.contains("the managed runtimes supported there are: ")),
         "expected the {platform} refusal for {provider} profiles, got {result:?}"
     );
     None
@@ -411,6 +410,7 @@ async fn test_launch_llama_cpp_router_profile_reports_profile_scoped_failure() {
         device: Default::default(),
         scheduler: Default::default(),
         runtime_version: None,
+        options: Default::default(),
     };
     api.upsert_runtime_profile(profile).await.unwrap();
 
@@ -476,6 +476,7 @@ async fn test_launch_llama_cpp_dedicated_profile_requires_model_binding() {
         device: Default::default(),
         scheduler: Default::default(),
         runtime_version: None,
+        options: Default::default(),
     };
     api.upsert_runtime_profile(profile).await.unwrap();
 
@@ -569,6 +570,7 @@ async fn test_onnx_profile_without_a_host_is_refused_and_leaves_no_shutdown_work
         device: Default::default(),
         scheduler: Default::default(),
         runtime_version: None,
+        options: Default::default(),
     };
     api.upsert_runtime_profile(profile).await.unwrap();
     let refusal = api
@@ -1734,4 +1736,98 @@ async fn unreadable_download_state_disables_downloads_without_blocking_startup()
         api.shutdown_instance().await.unwrap();
         assert_eq!(std::fs::read(&store).unwrap(), saved);
     }
+}
+
+#[tokio::test]
+async fn an_injected_provider_registry_decides_which_providers_take_profiles() {
+    use pumas_library::providers::{ProviderBehavior, ProviderRegistry};
+
+    let temp_dir = create_test_env();
+    let _registry = registry_test_guard(temp_dir.path());
+    let without_ollama = ProviderRegistry::from_behaviors(
+        ProviderRegistry::builtin()
+            .providers()
+            .into_iter()
+            .filter(|behavior| behavior.provider != RuntimeProviderId::Ollama)
+            .cloned()
+            .collect::<Vec<ProviderBehavior>>(),
+    );
+    let api = PumasApi::builder(temp_dir.path())
+        .with_provider_registry(without_ollama)
+        .build()
+        .await
+        .unwrap();
+
+    let mut ollama = RuntimeProfileConfig::default_ollama();
+    ollama.profile_id = RuntimeProfileId::parse("ollama-unregistered").unwrap();
+    // The builtin registry accepts this profile; the injected one does not
+    // know Ollama, so the refusal proves the builder used it.
+    let refusal = api.upsert_runtime_profile(ollama).await;
+    assert!(
+        matches!(&refusal, Err(PumasError::InvalidParams { message })
+            if message == "runtime profile provider is not registered"),
+        "{refusal:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_in_process_launch_target_is_refused_with_its_reason() {
+    use pumas_library::providers::{
+        ProviderBehavior, ProviderInProcessRuntimeTarget, ProviderManagedLaunchStrategy,
+        ProviderManagedLaunchTarget, ProviderRegistry,
+    };
+
+    let temp_dir = create_test_env();
+    let _registry = registry_test_guard(temp_dir.path());
+    let mut in_process = ProviderBehavior::onnx_runtime();
+    in_process.managed_launch_strategies = vec![ProviderManagedLaunchStrategy {
+        provider_mode: RuntimeProviderMode::OnnxServe,
+        target: ProviderManagedLaunchTarget::InProcessRuntime(
+            ProviderInProcessRuntimeTarget::OnnxRuntime,
+        ),
+    }];
+    let providers = ProviderRegistry::from_behaviors(
+        ProviderRegistry::builtin()
+            .providers()
+            .into_iter()
+            .filter(|behavior| behavior.provider != RuntimeProviderId::OnnxRuntime)
+            .cloned()
+            .chain([in_process])
+            .collect::<Vec<ProviderBehavior>>(),
+    );
+    let api = PumasApi::builder(temp_dir.path())
+        .with_provider_registry(providers)
+        .build()
+        .await
+        .unwrap();
+
+    let profile = RuntimeProfileConfig {
+        profile_id: RuntimeProfileId::parse("onnx-in-process").unwrap(),
+        provider: RuntimeProviderId::OnnxRuntime,
+        provider_mode: RuntimeProviderMode::OnnxServe,
+        management_mode: RuntimeManagementMode::Managed,
+        name: "ONNX Runtime".to_string(),
+        enabled: true,
+        endpoint_url: RuntimeEndpointUrl::parse("http://127.0.0.1:19555").ok(),
+        port: RuntimePort::parse(19555).ok(),
+        device: Default::default(),
+        scheduler: Default::default(),
+        runtime_version: None,
+        options: Default::default(),
+    };
+    api.upsert_runtime_profile(profile).await.unwrap();
+    let version_dir = temp_dir.path().join("launcher-data").join("onnx-runtime");
+    std::fs::create_dir_all(&version_dir).unwrap();
+    let result = api
+        .launch_runtime_profile(
+            RuntimeProfileId::parse("onnx-in-process").unwrap(),
+            "local-build",
+            &version_dir,
+        )
+        .await;
+    assert!(
+        matches!(&result, Err(PumasError::InvalidParams { message })
+            if message.starts_with("in-process runtime profiles are not supported")),
+        "{result:?}"
+    );
 }

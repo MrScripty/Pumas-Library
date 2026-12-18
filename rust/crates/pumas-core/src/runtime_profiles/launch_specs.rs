@@ -131,6 +131,20 @@ pub(super) fn derive_managed_profile_launch_specs(
             &profile.profile_id,
         );
         let launch_strategy = RuntimeProfileLaunchStrategy::for_profile(profile, behavior)?;
+        // The options the runtime's manifest declares for its presets.
+        let preset = crate::providers::preset_options::launch_args(
+            &behavior.preset_options,
+            profile.provider_mode,
+            &profile.options,
+        );
+        let mut extra_args = profile_runtime_extra_args(
+            launcher_root,
+            profile,
+            &endpoint_url,
+            port,
+            launch_strategy,
+        )?;
+        extra_args.extend(preset.args);
 
         specs.push(RuntimeProfileLaunchSpec {
             profile_id: profile.profile_id.clone(),
@@ -139,13 +153,7 @@ pub(super) fn derive_managed_profile_launch_specs(
             launch_strategy,
             endpoint_url: endpoint_url.clone(),
             port,
-            extra_args: profile_runtime_extra_args(
-                launcher_root,
-                profile,
-                &endpoint_url,
-                port,
-                launch_strategy,
-            )?,
+            extra_args,
             env_vars: profile_runtime_env_vars(profile, &endpoint_url, port, launch_strategy)?,
             parallel_requests: launched_parallel_requests(profile, launch_strategy),
             pid_file: runtime_dir.join("runtime.pid"),
@@ -168,6 +176,7 @@ pub(super) fn derive_managed_profile_launch_specs(
             },
             runtime_dir,
             device: profile.device.clone(),
+            automatic_placement: preset.automatic_placement,
         });
     }
 

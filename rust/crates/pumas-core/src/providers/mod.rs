@@ -4,6 +4,8 @@ use std::{collections::HashMap, path::Path};
 
 use serde::{Deserialize, Serialize};
 
+pub mod preset_options;
+
 use crate::models::{
     RuntimeDeviceMode, RuntimeManagementMode, RuntimeProviderId, RuntimeProviderMode,
 };
@@ -50,8 +52,12 @@ pub enum ServingTask {
     Decision,
     /// Image-to-3D generation into the artifact store (ADR 0010).
     MeshGeneration,
-    /// Video generation into the artifact store (ADR 0010, ADR 0011).
+    /// Text- or image-to-video generation into the artifact store (ADR 0010).
     VideoGeneration,
+    /// Speech synthesis (`speech_generation`).
+    SpeechGeneration,
+    /// Speech recognition (`audio_transcription`).
+    SpeechRecognition,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -155,7 +161,8 @@ pub enum ProviderServingPlacementPolicy {
 /// A field of a serve request that may differ from the selected runtime
 /// profile. Fields not listed for a mode must be left unset (or Auto for the
 /// device mode); serving validation refuses them with `unsupported_placement`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// Ordered by declaration, the canonical order descriptors list them in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ServingRequestControl {
@@ -212,6 +219,11 @@ pub enum ProviderUnloadBehavior {
 #[serde(rename_all = "snake_case")]
 pub struct ProviderBehavior {
     pub provider: RuntimeProviderId,
+    /// The runtime's own name as people know it, such as `llama.cpp` or
+    /// `ONNX Runtime`; the gateway reports it as the engine behind a model.
+    /// Empty when a behaviour does not declare one.
+    #[serde(default)]
+    pub display_name: String,
     pub provider_modes: Vec<RuntimeProviderMode>,
     pub device_modes: Vec<RuntimeDeviceMode>,
     pub local_artifact_formats: Vec<ExecutableArtifactFormat>,
@@ -235,12 +247,24 @@ pub struct ProviderBehavior {
     pub supports_dedicated_model_processes: bool,
     pub supports_launch_on_serve: bool,
     pub supports_default_profile_fallback: bool,
+    /// The runtime keeps prepared copies of a model's files outside the
+    /// library (its manifest's `prepared_files` adapter part), which
+    /// `get_model_prepared_files` lists and `remove_model_prepared_files`
+    /// removes.
+    #[serde(default)]
+    pub keeps_prepared_files: bool,
+    /// Launch options the runtime's manifest declares for its managed
+    /// presets (`placement.presetOptions`). Only manifests declare them; the
+    /// hand-written constructors declare none.
+    #[serde(default)]
+    pub preset_options: Vec<preset_options::PresetOption>,
 }
 
 impl ProviderBehavior {
     pub fn ollama() -> Self {
         Self {
             provider: RuntimeProviderId::Ollama,
+            display_name: "Ollama".to_string(),
             provider_modes: vec![RuntimeProviderMode::OllamaServe],
             device_modes: vec![
                 RuntimeDeviceMode::Auto,
@@ -287,12 +311,15 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: false,
             supports_launch_on_serve: false,
             supports_default_profile_fallback: true,
+            keeps_prepared_files: false,
+            preset_options: Vec::new(),
         }
     }
 
     pub fn llama_cpp() -> Self {
         Self {
             provider: RuntimeProviderId::LlamaCpp,
+            display_name: "llama.cpp".to_string(),
             provider_modes: vec![
                 RuntimeProviderMode::LlamaCppRouter,
                 RuntimeProviderMode::LlamaCppDedicated,
@@ -311,6 +338,8 @@ impl ProviderBehavior {
                 ServingTask::Reranking,
                 ServingTask::ImageToText,
                 ServingTask::Decision,
+                ServingTask::SpeechGeneration,
+                ServingTask::SpeechRecognition,
             ],
             openai_endpoints: vec![
                 OpenAiGatewayEndpoint::Models,
@@ -355,12 +384,15 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: true,
             supports_launch_on_serve: true,
             supports_default_profile_fallback: true,
+            keeps_prepared_files: false,
+            preset_options: Vec::new(),
         }
     }
 
     pub fn onnx_runtime() -> Self {
         Self {
             provider: RuntimeProviderId::OnnxRuntime,
+            display_name: "ONNX Runtime".to_string(),
             provider_modes: vec![RuntimeProviderMode::OnnxServe],
             device_modes: vec![
                 RuntimeDeviceMode::Auto,
@@ -399,6 +431,8 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: false,
             supports_launch_on_serve: false,
             supports_default_profile_fallback: false,
+            keeps_prepared_files: false,
+            preset_options: Vec::new(),
         }
     }
 
@@ -406,6 +440,7 @@ impl ProviderBehavior {
         let app = crate::config::AppId::Basalt;
         Self {
             provider: RuntimeProviderId::Basalt,
+            display_name: "Basalt".to_string(),
             provider_modes: vec![RuntimeProviderMode::BasaltServe],
             device_modes: vec![
                 RuntimeDeviceMode::Auto,
@@ -442,12 +477,15 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: true,
             supports_launch_on_serve: true,
             supports_default_profile_fallback: false,
+            keeps_prepared_files: false,
+            preset_options: Vec::new(),
         }
     }
 
     pub fn torch() -> Self {
         Self {
             provider: RuntimeProviderId::Torch,
+            display_name: "Torch".to_string(),
             provider_modes: vec![RuntimeProviderMode::TorchServe],
             // Every Torch build runs on the CPU. The RPC narrows this to what
             // the installed builds run, so a CPU-only build offers the CPU.
@@ -461,6 +499,9 @@ impl ProviderBehavior {
                 ServingTask::ImageGeneration,
                 ServingTask::Embedding,
                 ServingTask::Reranking,
+                ServingTask::VideoGeneration,
+                ServingTask::SpeechGeneration,
+                ServingTask::SpeechRecognition,
             ],
             openai_endpoints: vec![
                 OpenAiGatewayEndpoint::Models,
@@ -493,6 +534,8 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: false,
             supports_launch_on_serve: true,
             supports_default_profile_fallback: false,
+            keeps_prepared_files: false,
+            preset_options: Vec::new(),
         }
     }
 
@@ -501,6 +544,7 @@ impl ProviderBehavior {
     pub fn trellis_cpp() -> Self {
         Self {
             provider: RuntimeProviderId::TrellisCpp,
+            display_name: "trellis.cpp".to_string(),
             provider_modes: vec![RuntimeProviderMode::TrellisServe],
             // The CPU path is not a supported serving mode: the server is
             // launched with `--require-gpu`.
@@ -533,6 +577,8 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: true,
             supports_launch_on_serve: true,
             supports_default_profile_fallback: false,
+            keeps_prepared_files: false,
+            preset_options: Vec::new(),
         }
     }
 
@@ -542,6 +588,7 @@ impl ProviderBehavior {
     pub fn sd_cpp() -> Self {
         Self {
             provider: RuntimeProviderId::SdCpp,
+            display_name: "stable-diffusion.cpp".to_string(),
             provider_modes: vec![RuntimeProviderMode::SdServe],
             device_modes: vec![RuntimeDeviceMode::Gpu, RuntimeDeviceMode::SpecificDevice],
             local_artifact_formats: vec![
@@ -575,6 +622,8 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: true,
             supports_launch_on_serve: true,
             supports_default_profile_fallback: false,
+            keeps_prepared_files: false,
+            preset_options: Vec::new(),
         }
     }
 
@@ -584,6 +633,7 @@ impl ProviderBehavior {
     pub fn strata() -> Self {
         Self {
             provider: RuntimeProviderId::Strata,
+            display_name: "Strata".to_string(),
             provider_modes: vec![RuntimeProviderMode::StrataServe],
             device_modes: vec![RuntimeDeviceMode::Gpu, RuntimeDeviceMode::SpecificDevice],
             local_artifact_formats: vec![ExecutableArtifactFormat::Gguf],
@@ -618,6 +668,8 @@ impl ProviderBehavior {
             supports_dedicated_model_processes: true,
             supports_launch_on_serve: true,
             supports_default_profile_fallback: false,
+            keeps_prepared_files: true,
+            preset_options: Vec::new(),
         }
     }
 
@@ -687,6 +739,12 @@ pub struct ProviderRegistry {
 }
 
 impl ProviderRegistry {
+    /// The providers the hand-written constructors describe.
+    ///
+    /// Deprecated (ADR 0014): the composition root projects its providers
+    /// from the plugin registry (`plugins::ProviderProjection`); the shipped
+    /// manifests are tested to project exactly these values. Kept as the
+    /// default for library consumers until phase 5.
     pub fn builtin() -> Self {
         let mut behaviors = vec![
             ProviderBehavior::ollama(),
@@ -748,6 +806,75 @@ impl Default for ProviderRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_provider_behaviour_names_its_runtime() {
+        let names: Vec<_> = [
+            ProviderBehavior::ollama(),
+            ProviderBehavior::llama_cpp(),
+            ProviderBehavior::onnx_runtime(),
+            ProviderBehavior::basalt(),
+            ProviderBehavior::torch(),
+            ProviderBehavior::trellis_cpp(),
+            ProviderBehavior::strata(),
+        ]
+        .into_iter()
+        .map(|behavior| behavior.display_name)
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "Ollama",
+                "llama.cpp",
+                "ONNX Runtime",
+                "Basalt",
+                "Torch",
+                "trellis.cpp",
+                "Strata"
+            ]
+        );
+    }
+
+    #[test]
+    fn generation_work_is_declared_by_the_runtimes_that_execute_it() {
+        use ServingTask::{SpeechGeneration, SpeechRecognition, VideoGeneration};
+        let declares = |behavior: ProviderBehavior| {
+            [VideoGeneration, SpeechGeneration, SpeechRecognition]
+                .into_iter()
+                .filter(|task| behavior.supports_serving_task(*task))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            declares(ProviderBehavior::torch()),
+            [VideoGeneration, SpeechGeneration, SpeechRecognition]
+        );
+        assert_eq!(
+            declares(ProviderBehavior::llama_cpp()),
+            [SpeechGeneration, SpeechRecognition]
+        );
+        for behavior in [
+            ProviderBehavior::ollama(),
+            ProviderBehavior::onnx_runtime(),
+            ProviderBehavior::basalt(),
+            ProviderBehavior::trellis_cpp(),
+            ProviderBehavior::strata(),
+        ] {
+            assert!(
+                declares(behavior.clone()).is_empty(),
+                "{:?}",
+                behavior.provider
+            );
+        }
+        // The names are additive, snake_case like the rest.
+        assert_eq!(
+            serde_json::to_value([VideoGeneration, SpeechGeneration, SpeechRecognition]).unwrap(),
+            serde_json::json!([
+                "video_generation",
+                "speech_generation",
+                "speech_recognition"
+            ])
+        );
+    }
 
     #[test]
     fn builtin_registry_contains_existing_runtime_providers() {

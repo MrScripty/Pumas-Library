@@ -145,6 +145,7 @@ pub use library::{
     PackageFactsCacheMigrationPlannedWork, PackageFactsCacheMigrationValidationReport,
     ReclassifyResult, RetainedImportOutcome,
 };
+pub(crate) use library::{ReclassifyPlacement, ScanReclassification};
 pub use link_registry::LinkRegistry;
 pub use mapper::ModelMapper;
 pub use merge::{LibraryMerger, MergeResult};
@@ -157,6 +158,7 @@ pub use model_type_resolver::{
     resolve_model_type_from_huggingface_evidence, resolve_model_type_with_rules,
     ModelTypeResolution,
 };
+pub(crate) use mutation_authority::{CustodyRefusal, MutationTargets};
 pub use naming::normalize_name;
 #[cfg(test)]
 pub(crate) use package_facts::gguf::test_gguf_with_string_keys;

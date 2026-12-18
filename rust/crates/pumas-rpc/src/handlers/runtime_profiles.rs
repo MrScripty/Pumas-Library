@@ -10,11 +10,9 @@ use crate::server::AppState;
 use pumas_library::models::{
     LaunchResponse, RuntimeProfileConfig, RuntimeProfileId, RuntimeProviderId,
 };
-use pumas_library::ProviderManagedLaunchTarget;
 use pumas_library::PumasError;
 use serde::Deserialize;
 use serde_json::Value;
-use std::path::Path;
 
 #[derive(Debug, Deserialize)]
 struct RuntimeProfileUpdateParams {
@@ -31,6 +29,7 @@ pub async fn get_runtime_providers(state: &AppState) -> crate::contract::Runtime
         let managers = state.version_managers.read().await;
         let outcome = crate::contract::RuntimeProvidersOutcome::from_registry(
             &state.provider_registry,
+            &state.plugin_registry,
             |app_id| managers.contains_key(app_id),
             pumas_library::serving::parallel_requests::inherited_ollama_slots(),
         );
@@ -193,26 +192,6 @@ pub async fn launch_runtime_profile(
             message: "runtime profile provider is not registered".to_string(),
         });
     };
-    if behavior.managed_launch_strategies.iter().any(|strategy| {
-        strategy.provider_mode == profile.provider_mode
-            && matches!(
-                strategy.target,
-                ProviderManagedLaunchTarget::InProcessRuntime(_)
-            )
-    }) {
-        return Ok(serde_json::to_value(
-            state
-                .api
-                .launch_runtime_profile_for_model(
-                    command.profile_id,
-                    "in-process",
-                    Path::new(""),
-                    command.model_id.as_deref(),
-                )
-                .await?,
-        )?);
-    }
-
     let app_id = behavior.managed_runtime_app_id.as_str();
     let Some(version_manager) = super::get_version_manager(state, app_id).await else {
         return Ok(launch_refused(
@@ -421,6 +400,7 @@ mod tests {
             device: RuntimeDeviceSettings::default(),
             scheduler: Default::default(),
             runtime_version: version.map(str::to_string),
+            options: Default::default(),
         }
     }
 
@@ -630,6 +610,7 @@ mod tests {
                 device: RuntimeDeviceSettings::default(),
                 scheduler: Default::default(),
                 runtime_version: None,
+                options: Default::default(),
             })
             .await
             .unwrap();

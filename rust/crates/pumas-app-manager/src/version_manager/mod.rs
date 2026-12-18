@@ -45,6 +45,8 @@
 mod constraints;
 mod dependencies;
 #[cfg(test)]
+mod host_support_tests;
+#[cfg(test)]
 mod install_tag_tests;
 mod installer;
 mod launcher;
@@ -394,6 +396,10 @@ pub struct VersionManager {
     selection_proceeded: Option<Arc<AtomicBool>>,
     #[cfg(test)]
     default_selection_proceeded: Option<Arc<AtomicBool>>,
+    /// The `(os, arch)` host tests present to the runtime host check, so a
+    /// refused host is exercised on any machine.
+    #[cfg(test)]
+    host_platform_override: Option<(&'static str, &'static str)>,
     /// Lock for serializing installations.
     install_lock: Arc<Mutex<()>>,
     /// Lock for serializing active/default selection with removal without waiting for downloads.
@@ -561,6 +567,8 @@ impl VersionManager {
             selection_proceeded: None,
             #[cfg(test)]
             default_selection_proceeded: None,
+            #[cfg(test)]
+            host_platform_override: None,
             install_lock: Arc::new(Mutex::new(())),
             lifecycle_lock: Arc::new(Mutex::new(())),
             installing_tag: Arc::new(Mutex::new(None)),
@@ -1019,6 +1027,7 @@ impl VersionManager {
         &self,
         force_refresh: bool,
     ) -> Result<pumas_library::network::ReleaseListing> {
+        self.ensure_runtime_host_supported()?;
         if self.app_id == AppId::OnnxRuntime {
             if force_refresh {
                 self.cuda_availability.refresh();
@@ -1057,6 +1066,7 @@ impl VersionManager {
         tag: &str,
         force_refresh: bool,
     ) -> Result<Option<pumas_library::network::GitHubRelease>> {
+        self.ensure_runtime_host_supported()?;
         let release = self
             .github_client
             .get_release_by_tag(self.app_id.github_repo(), tag, force_refresh)
@@ -1270,6 +1280,7 @@ impl VersionManager {
         tag: &str,
         preview_id: Option<&str>,
     ) -> Result<mpsc::Receiver<ProgressUpdate>> {
+        self.ensure_runtime_host_supported()?;
         // The tag names the version directory. Refuse a traversal, absolute or
         // multi-component tag before release lookup, admission or any write.
         validate_version_tag(tag)?;
@@ -1594,6 +1605,7 @@ impl VersionManager {
     /// returned channel and the installation progress of `tag`. A cancelled
     /// or failed repair leaves the version as it was.
     pub async fn repair_version(&self, tag: &str) -> Result<mpsc::Receiver<ProgressUpdate>> {
+        self.ensure_runtime_host_supported()?;
         if self.app_id != AppId::LlamaCpp {
             return Err(PumasError::InvalidParams {
                 message: format!("{:?} versions have no repair", self.app_id),
@@ -1695,6 +1707,34 @@ impl VersionManager {
     {
         self.torch_stage_override = Some(Arc::new(stage));
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_host_platform(mut self, os: &'static str, arch: &'static str) -> Self {
+        self.host_platform_override = Some((os, arch));
+        self
+    }
+
+    /// Refuse a host no managed runtime runs on, with the reason, before any
+    /// listing request, variant fit, admission or download. Every runtime
+    /// listing and install path of this manager starts here, so a refused
+    /// host is decided once rather than by each runtime's build selection.
+    pub(crate) fn ensure_runtime_host_supported(&self) -> Result<()> {
+        match self.runtime_host_refusal() {
+            Some(reason) => Err(PumasError::UnsupportedPlatform {
+                reason: reason.to_owned(),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Why no managed runtime runs on this host, if none does.
+    pub(crate) fn runtime_host_refusal(&self) -> Option<&'static str> {
+        #[cfg(test)]
+        if let Some((os, arch)) = self.host_platform_override {
+            return pumas_library::platform::runtime_host_refusal_for(os, arch);
+        }
+        pumas_library::platform::runtime_host_refusal()
     }
 
     async fn resolve_installable_release(
@@ -1929,6 +1969,7 @@ impl VersionManager {
         tag: &str,
         progress_tx: Option<mpsc::Sender<ProgressUpdate>>,
     ) -> Result<bool> {
+        self.ensure_runtime_host_supported()?;
         let dep_manager = DependencyManager::new(
             self.launcher_root.clone(),
             self.app_id,
@@ -2006,6 +2047,10 @@ pub struct LaunchResult {
     pub error: Option<String>,
     pub ready: Option<bool>,
 }
+
+#[cfg(test)]
+#[path = "plugin_storage_tests.rs"]
+mod plugin_storage_tests;
 
 #[cfg(test)]
 mod tests {
@@ -6340,7 +6385,7 @@ mod tests {
             panic!("a valid selection must be ready without artifact resolution");
         };
         assert!(preview.artifacts.is_empty());
-        assert_eq!(preview.qualification, "unverified");
+        assert!(preview.evidence.is_none());
         assert!(!root.path().join("launcher-data/managed-python").exists());
         assert!(manager
             .consume_torch_install_selection(&preview.preview_id, "v2.14.1")
@@ -7188,6 +7233,73 @@ mod tests {
         owner.remove_version("v2.14.0").await.unwrap();
         let options = observer.torch_runtime_options().await.unwrap();
         assert!(options.installed.is_empty());
+    }
+
+    /// An installed runtime carries the record its packages match as evidence
+    /// and nothing otherwise; a recipe written before the installer dropped
+    /// its `qualification` text still loads, and that text is never read.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[tokio::test]
+    async fn installed_torch_evidence_is_the_record_its_packages_match() {
+        let (manager, _root) = create_torch_test_manager().await;
+        let record = manager
+            .torch_runtime_options()
+            .await
+            .unwrap()
+            .verified
+            .into_iter()
+            .find(|record| record.extras.is_empty())
+            .expect("a general record for this platform");
+        let artifacts = |packages: &[TorchVerifiedPackage]| {
+            serde_json::json!({
+                "torch": "2.9.1+cu130",
+                "artifacts": packages.iter().map(|package| serde_json::json!({
+                    "name": package.name,
+                    "version": package.version,
+                    "url": format!("https://files.pythonhosted.org/{}.whl", package.name),
+                    "sha256": "a".repeat(64),
+                })).collect::<Vec<_>>(),
+            })
+            .to_string()
+        };
+        let install = |tag: &str, recipe: serde_json::Value, resolution: String| {
+            let runtime = manager.version_path(tag).unwrap();
+            std::fs::write(runtime.join("runtime.json"), recipe.to_string()).unwrap();
+            std::fs::write(runtime.join("resolution.json"), resolution).unwrap();
+        };
+        register_test_version(&manager, "v2.9.1").await;
+        install(
+            "v2.9.1",
+            serde_json::json!({
+                "build": record.build,
+                "python": record.python,
+                "extras": [],
+                "qualification": "not verified by Pumas",
+            }),
+            artifacts(&record.packages),
+        );
+        let installed = manager.torch_runtime_options().await.unwrap().installed;
+        assert_eq!(installed[0].evidence.as_ref(), Some(&record));
+        assert_eq!(installed[0].build.as_deref(), Some("cu130"));
+
+        // A newer package than the record's: the same selection, no evidence.
+        let mut newer = record.packages.clone();
+        newer
+            .iter_mut()
+            .find(|package| package.name == "pillow")
+            .unwrap()
+            .version = "13.0.0".into();
+        install(
+            "v2.9.1",
+            serde_json::json!({
+                "build": record.build,
+                "python": record.python,
+                "extras": [],
+            }),
+            artifacts(&newer),
+        );
+        let installed = manager.torch_runtime_options().await.unwrap().installed;
+        assert!(installed[0].evidence.is_none());
     }
 
     #[tokio::test]

@@ -8,14 +8,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt as _};
 
 const TAG: &str = "v0.1.2";
 
-/// The asset name `select_ollama_asset` picks on this host, as a `.tgz`.
+/// A `.tgz` asset name `select_ollama_asset` picks on this host, taken from
+/// the shared naming rule.
 fn host_ollama_asset() -> String {
-    let arch = match std::env::consts::ARCH {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        other => other,
-    };
-    format!("ollama-{}-{arch}.tgz", std::env::consts::OS)
+    pumas_library::ollama_distribution::archive_names(std::env::consts::OS, std::env::consts::ARCH)
+        .expect("the test host runs runtimes")
+        .into_iter()
+        .find(|name| name.ends_with(".tgz"))
+        .expect("the rule names a .tgz archive")
 }
 
 fn ollama_binary_name() -> &'static str {

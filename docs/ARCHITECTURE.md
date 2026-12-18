@@ -100,7 +100,7 @@ Important launcher-root paths are:
 | `shared-resources/cache/search.sqlite` | Hugging Face search cache |
 | `launcher-data/cache/` | Download and runtime cache state |
 | `launcher-data/metadata/` | Launcher metadata |
-| `launcher-data/plugins/` | Source/runtime plugin descriptors |
+| `launcher-data/plugins/` | Plugin manifests, compiled into `pumas-rpc` (ADR 0014) |
 | `<app>-versions/` | Managed external runtime installations |
 
 Import, download, reconciliation, migration, and deletion must keep filesystem,

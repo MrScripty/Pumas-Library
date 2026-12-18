@@ -89,6 +89,11 @@ Run the smallest evidence set that proves the change. Common baselines are:
 exact claims, proof limits, blocking authority, environments, and schedules of
 the retained permanent gates.
 
+A pull request runs only the CI jobs its changed paths can affect, and skips
+the macOS legs unless it carries the `ci:macos` label or changes a
+macOS-sensitive path. [Pull request job selection](docs/DEVELOPMENT.md#pull-request-job-selection)
+states the rules.
+
 Tests must isolate filesystem, database, process, port, and environment state.
 For cross-process changes, include producer and consumer evidence. For UI
 changes, verify the interaction in a representative Electron/browser runtime;

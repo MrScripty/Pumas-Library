@@ -1,30 +1,119 @@
 {
+  "manifestVersion": 1,
+  "kind": "inference_backend",
   "id": "sd-cpp",
   "displayName": "stable-diffusion.cpp",
   "description": "Downloaded stable-diffusion.cpp server, one process per image or video model, loading the components each model declares",
   "icon": "image",
-  "githubRepo": "leejet/stable-diffusion.cpp",
-  "installationType": "binary",
+  "maintainer": "upstream",
+  "license": {"spdx": "MIT", "source": "https://github.com/leejet/stable-diffusion.cpp"},
 
-  "capabilities": {
-    "hasVersionManagement": true,
-    "supportsShortcuts": false,
-    "hasDependencies": false,
-    "hasConnectionUrl": false,
-    "hasModelLibrary": true,
-    "hasStats": false
+  "release": {
+    "sources": [
+      {"id": "github", "kind": "github_release", "installer": "native_archive", "repo": "leejet/stable-diffusion.cpp"}
+    ],
+    "acquisitionConsumer": "runtime.sd-cpp"
   },
 
-  "modelCompatibility": {
-    "supportedFormats": ["gguf", "safetensors"]
+  "storage": {
+    "versionsDir": "sd-cpp-versions",
+    "activeVersionMarker": ".active-version-sd-cpp",
+    "runtimeDirSegment": "sd-cpp",
+    "appIdAliases": ["sdcpp", "sd.cpp", "sd_cpp", "stable-diffusion.cpp"]
   },
 
-  "panelLayout": [
-    {"type": "version_manager"},
-    {"type": "runtime_profiles", "config": {"provider": "sd_cpp"}},
-    {"type": "model_library", "config": {"filter": "gguf"}}
+  "variants": [
+    {"id": "linux", "os": "linux", "qualification": "qualified",
+     "evidence": "sd-cpp-linux-x86_64"},
+    {"id": "windows", "os": "windows", "qualification": "planned",
+     "reason": "stable-diffusion.cpp on Windows is implemented from upstream's published asset names but has not run on Windows yet"},
+    {"id": "macos", "os": "macos", "arch": "aarch64", "qualification": "planned",
+     "reason": "stable-diffusion.cpp on macOS is implemented from upstream's published asset names but has not run on macOS yet"}
   ],
 
-  "sidebarPriority": 24,
-  "enabledByDefault": true
+  "worker": {
+    "program": "upstream",
+    "modes": [
+      {"id": "sd_serve", "label": "Serve", "processPerModel": true, "launchOnServe": true}
+    ],
+    "basePort": 20180,
+    "messages": {
+      "uninitialized": "Version manager not initialized for stable-diffusion.cpp",
+      "noActiveVersion": "No stable-diffusion.cpp version is installed and active; install one from the stable-diffusion.cpp versions"
+    },
+    "unload": "stop_process"
+  },
+
+  "access": {
+    "managed": true,
+    "modelCatalog": false,
+    "defaultProfileFallback": false,
+    "external": {"supported": false}
+  },
+
+  "adapter": {
+    "tier": "custom",
+    "custom": {"id": "sd-cpp", "parts": ["variant_selection", "prepare_launch"]},
+    "tasks": ["image_generation", "video_generation"],
+    "modelIdPolicy": "library_model_id"
+  },
+
+  "models": {"formats": ["gguf", "safetensors"]},
+
+  "placement": {
+    "deviceModes": ["gpu", "specific_device"],
+    "presetOptions": [
+      {"id": "weight_placement", "label": "Weight placement", "placement": true,
+       "description": "Where the model's weights live. Automatic keeps them on the GPU when they and an activation headroom fit in the GPU memory free at launch; otherwise they stay in RAM and each component is loaded onto the GPU while it runs.",
+       "kind": {"type": "choice", "default": "auto", "choices": [
+         {"id": "auto", "label": "Automatic (by free GPU memory)"},
+         {"id": "gpu", "label": "All on the GPU", "args": []},
+         {"id": "offload", "label": "In RAM, loaded per component", "args": ["--offload-to-cpu"]}
+       ]}},
+      {"id": "cpu_components", "label": "Components on the CPU",
+       "description": "Runs the text encoder, the VAE or both on the CPU from RAM, so they never take GPU memory. Prompt encoding and decoding are slower there.",
+       "kind": {"type": "choice", "default": "none", "choices": [
+         {"id": "none", "label": "None (all on the GPU)"},
+         {"id": "text_encoder", "label": "Text encoder", "args": ["--backend", "te=cpu"]},
+         {"id": "vae", "label": "VAE", "args": ["--backend", "vae=cpu"]},
+         {"id": "text_encoder_and_vae", "label": "Text encoder and VAE", "args": ["--backend", "te=cpu,vae=cpu"]}
+       ]}},
+      {"id": "attention", "label": "Attention",
+       "description": "The attention kernel. Flash attention lowers the diffusion model's GPU memory and is usually faster on CUDA.",
+       "kind": {"type": "choice", "default": "auto", "choices": [
+         {"id": "auto", "label": "Runtime default"},
+         {"id": "flash", "label": "Flash attention", "args": ["--attn-type", "flash"]},
+         {"id": "off", "label": "Plain attention", "args": ["--attn-type", "off"]}
+       ]}},
+      {"id": "vae_tiling", "label": "Tiled VAE decode",
+       "description": "Decodes the image in tiles, which lowers the decode's peak memory.",
+       "kind": {"type": "flag", "args": ["--vae-tiling"]}},
+      {"id": "mmap", "label": "Memory-map weights",
+       "description": "Maps the weight files instead of reading them into RAM, so weights kept in RAM share the page cache.",
+       "kind": {"type": "flag", "args": ["--mmap"]}}
+    ]
+  },
+
+  "presentation": {"sidebarPriority": 24, "enabledByDefault": true},
+
+  "legacy": {
+    "githubRepo": "leejet/stable-diffusion.cpp",
+    "installationType": "binary",
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": false,
+      "hasConnectionUrl": false,
+      "hasModelLibrary": true,
+      "hasStats": false
+    },
+    "modelCompatibility": {
+      "supportedFormats": ["gguf", "safetensors"]
+    },
+    "panelLayout": [
+      {"type": "version_manager"},
+      {"type": "runtime_profiles", "config": {"provider": "sd_cpp"}},
+      {"type": "model_library", "config": {"filter": "gguf"}}
+    ]
+  }
 }

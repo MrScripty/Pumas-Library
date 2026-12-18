@@ -50,6 +50,7 @@ import {
   decodeRuntimeProfileUpdateFeed,
   decodeServingStatusUpdateFeed,
   decodeStatusTelemetryUpdateNotification,
+  decodeConnectorStatus,
   decodeUpdateStreamError,
   decodeDownloadResolutionRequest,
   type DownloadResolutionRequest,
@@ -82,6 +83,7 @@ import {
   type RuntimeProfileUpdateFeed,
   type ServingStatusUpdateFeed,
   type StatusTelemetryUpdateNotification,
+  type ConnectorStatus,
 } from './desktop-contract';
 
 const launcherRootPresentationTimeoutListeners = new Set<() => void>();
@@ -490,6 +492,10 @@ const electronAPI = {
     apiCall('refetch_model_metadata_from_hf', { model_id: modelId }),
   get_model_documents: (modelId: string) =>
     apiCall('get_model_documents', { model_id: modelId }),
+  get_model_prepared_files: (modelId: string) =>
+    apiCall('get_model_prepared_files', { model_id: modelId }),
+  remove_model_prepared_files: (modelId: string, provider: string, setId: string) =>
+    apiCall('remove_model_prepared_files', { model_id: modelId, provider, set_id: setId }),
   backfill_model_companion_files: (modelId: string, dryRun: boolean) =>
     apiCall('backfill_model_companion_files', { model_id: modelId, dry_run: dryRun }),
   backfill_library_companion_files: (dryRun: boolean) =>
@@ -839,6 +845,15 @@ const electronAPI = {
   // Plugin System
   // ========================================
   get_plugins: () => apiCall('get_plugins'),
+  get_connectors: () => apiCall('get_connectors'),
+  get_connector_status: (connectorId?: string) => apiCall('get_connector_status', connectorId ? { connector_id: connectorId } : {}),
+  install_connector: (connectorId: string) => apiCall('install_connector', { connector_id: connectorId }),
+  start_connector_enrollment: (connectorId: string, inviteCode: string, server?: string) => apiCall('start_connector_enrollment', { connector_id: connectorId, invite_code: inviteCode, ...(server ? { server } : {}) }),
+  cancel_connector_enrollment: (connectorId: string) => apiCall('cancel_connector_enrollment', { connector_id: connectorId }),
+  accept_connector_notice: (connectorId: string, version: string) => apiCall('accept_connector_notice', { connector_id: connectorId, version }),
+  set_connector_sharing: (connectorId: string, enabled: boolean, abort = false) => apiCall('set_connector_sharing', { connector_id: connectorId, enabled, abort }),
+  set_connector_policy: (policy: { connector_id: string; picked_models?: { model_id: string; alias?: string }[]; allowed_endpoints?: string[]; allow_tools?: boolean; vouched_only?: boolean }) => apiCall('set_connector_policy', policy),
+  remove_connector_enrollment: (connectorId: string) => apiCall('remove_connector_enrollment', { connector_id: connectorId }),
 
   // ========================================
   // Window Controls (Electron-specific)
@@ -870,6 +885,11 @@ const electronAPI = {
     callback: (notification: StatusTelemetryUpdateNotification) => void,
     onError: (message: string) => void
   ): (() => void) => subscribeUpdateStream('status-telemetry', decodeStatusTelemetryUpdateNotification,
+    { callback, onError }),
+  onConnectorUpdate: (
+    callback: (status: ConnectorStatus) => void,
+    onError: (message: string) => void
+  ): (() => void) => subscribeUpdateStream('connector', decodeConnectorStatus,
     { callback, onError }),
 
   // ========================================

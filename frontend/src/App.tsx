@@ -7,7 +7,7 @@ import { ModelManager } from './components/ModelManager';
 import { ModelImportDialog } from './components/ModelImportDialog';
 import { ModelImportDropZone } from './components/ModelImportDropZone';
 import { StatusNoticesBanner } from './components/StatusNoticesBanner';
-import { EnginePage } from './components/calm/EnginePage';
+import { EnginePage, type PresetSetup } from './components/calm/EnginePage';
 import { MemoryBand, type MemoryPreview } from './components/calm/MemoryBand';
 import { Rail } from './components/calm/Rail';
 import { RunPanel } from './components/calm/RunPanel';
@@ -15,8 +15,8 @@ import { StopServedButton } from './components/calm/StopServedButton';
 import { TitleBar } from './components/calm/TitleBar';
 import { Toasts, useToasts } from './components/calm/Toasts';
 import { projectEngines, type Engine } from './components/calm/engines';
-import type { CalmView, LibraryFilter } from './components/calm/navigation';
-import { useEnginePlugins } from './components/calm/useEnginePlugins';
+import { SharingPage } from './components/calm/sharing/SharingPage';
+import type { CalmView, EngineSetupNeed, LibraryFilter } from './components/calm/navigation';
 import { useThemePreference } from './components/calm/useThemePreference';
 import { useStatus } from './hooks/useStatus';
 import { useDiskSpace } from './hooks/useDiskSpace';
@@ -41,6 +41,17 @@ import type { AppIconState } from './types/apps';
 interface RunTarget {
   model: ModelInfo;
   provider: Engine['provider'] | null;
+  /** Start on this preset of `provider`. */
+  profileId?: string | null;
+}
+
+/** A run waiting on a new preset of `provider`, made on its engine page. */
+interface PendingPresetSetup {
+  provider: Engine['provider'];
+  request: number;
+  /** The run panel and the view it was opened over, restored on save or cancel. */
+  returnTarget: RunTarget;
+  returnView: CalmView;
 }
 
 /** The calm desktop: title bar, rail, one main view, the run panel and the memory band. */
@@ -63,6 +74,13 @@ export default function InferencePluginsApp() {
     }
     setRunTargetState(next);
   }, []);
+  const [presetSetup, setPresetSetup] = useState<PendingPresetSetup | null>(null);
+  const presetSetupRequests = useRef(0);
+  // The open setup's request, read after the awaited refresh below.
+  const activePresetRequest = useRef<number | null>(null);
+  useEffect(() => {
+    activePresetRequest.current = presetSetup?.request ?? null;
+  }, [presetSetup]);
   const [preview, setPreview] = useState<MemoryPreview | null>(null);
   const [versionManagerOpen, setVersionManagerOpen] = useState<Record<string, boolean>>({});
   const theme = useThemePreference();
@@ -87,7 +105,6 @@ export default function InferencePluginsApp() {
   const servingStatus = useServingStatus();
   const { providers } = useRuntimeProviders();
   const { installs: runtimeInstalls, error: runtimeInstallsError } = useRuntimeInstalls();
-  const plugins = useEnginePlugins();
 
   const selectedProvider = view.kind === 'engine' ? view.provider : null;
   const selectedAppId = selectedProvider
@@ -133,21 +150,21 @@ export default function InferencePluginsApp() {
     () =>
       projectEngines({
         providers: providers ?? [],
-        plugins,
         profiles: runtimeProfiles.profiles,
         statuses: runtimeProfiles.statuses,
         servedModels: servingStatus.servedModels,
         installedVersionsByAppId,
         legacyIconStates,
+        theme: theme.resolved,
       }),
     [
       installedVersionsByAppId,
       legacyIconStates,
-      plugins,
       providers,
       runtimeProfiles.profiles,
       runtimeProfiles.statuses,
       servingStatus.servedModels,
+      theme.resolved,
     ]
   );
   const engineByProvider = useMemo(() => new Map(engines.map((engine) => [engine.provider, engine])), [engines]);
@@ -171,6 +188,49 @@ export default function InferencePluginsApp() {
     },
     [providers]
   );
+  // "Install" or "Set up" on a run panel engine tile. A missing engine opens
+  // its versions; a missing preset opens the engine's new-preset editor, and
+  // saving or cancelling it returns to this run panel.
+  const setUpEngine = useCallback(
+    (provider: Engine['provider'], need: EngineSetupNeed) => {
+      const appId = engineByProvider.get(provider)?.appId;
+      if (need === 'install' || !runTarget) {
+        setRunTarget(null);
+        if (appId) setVersionManagerOpen((current) => ({ ...current, [appId]: true }));
+        setView({ kind: 'engine', provider });
+        return;
+      }
+      presetSetupRequests.current += 1;
+      setPresetSetup({ provider, request: presetSetupRequests.current, returnTarget: runTarget, returnView: view });
+      if (appId) setVersionManagerOpen((current) => ({ ...current, [appId]: false }));
+      // Focus moves into the editor; it returns to the panel's opener once
+      // the panel, reopened after the preset, closes.
+      setRunTargetState(null);
+      setView({ kind: 'engine', provider });
+    },
+    [engineByProvider, runTarget, setRunTarget, view]
+  );
+  const finishPresetSetup = useCallback(
+    async (profileId: string | null) => {
+      const setup = presetSetup;
+      if (!setup) return;
+      // The shell's engines must list the new preset before the panel offers it.
+      if (profileId) await runtimeProfiles.refreshRuntimeProfiles();
+      // The user may have left the engine page meanwhile.
+      if (activePresetRequest.current !== setup.request) return;
+      setPresetSetup(null);
+      setView(setup.returnView);
+      setRunTargetState(
+        profileId ? { model: setup.returnTarget.model, provider: setup.provider, profileId } : setup.returnTarget
+      );
+    },
+    [presetSetup, runtimeProfiles]
+  );
+  // Leaving the engine page abandons the preset setup.
+  if (presetSetup && !(view.kind === 'engine' && view.provider === presetSetup.provider)) {
+    setPresetSetup(null);
+  }
+
   const libraryModels = useMemo(() => modelGroups.flatMap((group) => group.models), [modelGroups]);
   const modelNames = useMemo(() => new Map(libraryModels.map((model) => [model.id, model.name])), [libraryModels]);
   const engineInfo = useCallback(
@@ -256,6 +316,15 @@ export default function InferencePluginsApp() {
   });
   const gateway = servingStatus.endpoint?.endpoint_mode === 'pumas_gateway' ? servingStatus.endpoint.endpoint_url ?? null : null;
   const engine = selectedProvider ? engineByProvider.get(selectedProvider) : undefined;
+  const enginePresetSetup: PresetSetup | null =
+    presetSetup && engine && presetSetup.provider === engine.provider
+      ? {
+          request: presetSetup.request,
+          modelName: presetSetup.returnTarget.model.name,
+          onSaved: (profileId) => void finishPresetSetup(profileId),
+          onCancel: () => void finishPresetSetup(null),
+        }
+      : null;
   const legacy = (appId: string, running: boolean, busy: boolean) => ({
     running,
     busy,
@@ -308,6 +377,7 @@ export default function InferencePluginsApp() {
         view={view}
         engines={engines}
         showEngines={true}
+        showSharing={true}
         ramTotalBytes={systemResources?.ram.total ?? null}
         vramTotalBytes={systemResources?.gpu.memory_total ?? null}
         onNavigate={navigate}
@@ -329,7 +399,10 @@ export default function InferencePluginsApp() {
             onStopServed={renderStop}
             onCopy={copy}
             onProfilesChanged={refreshServing}
+            presetSetup={enginePresetSetup}
           />
+        ) : view.kind === 'sharing' ? (
+          <SharingPage libraryModels={libraryModels} />
         ) : view.kind === 'engine' ? (
           <div className="view">
             <p className="note">This engine is not registered by the backend.</p>
@@ -370,15 +443,17 @@ export default function InferencePluginsApp() {
         )}
         {runTarget && (
           <RunPanel
-            key={`${runTarget.model.id}:${runTarget.provider ?? ''}`}
+            key={`${runTarget.model.id}:${runTarget.provider ?? ''}:${runTarget.profileId ?? ''}`}
             model={runTarget.model}
             engines={engines}
             initialProvider={runTarget.provider}
+            initialProfileId={runTarget.profileId ?? null}
             onClose={() => setRunTarget(null)}
             onOpenEngine={(provider) => {
               setRunTarget(null);
               setView({ kind: 'engine', provider });
             }}
+            onSetUpEngine={setUpEngine}
             onCopy={copy}
             onPreviewChange={setPreview}
           />

@@ -4,10 +4,7 @@ import type {
   RuntimeProviderInfo,
 } from '../../../types/api-runtime-profiles';
 import { providerPlacesGpuLayers } from '../../../utils/runtimeProviderDescriptors';
-import {
-  providerLabel,
-  type RuntimeProfileDraft,
-} from './RuntimeProfileSettingsShared';
+import type { RuntimeProfileDraft } from './RuntimeProfileSettingsShared';
 
 export function profileToDraft(profile: RuntimeProfileConfig): RuntimeProfileDraft {
   return {
@@ -28,6 +25,7 @@ export function profileToDraft(profile: RuntimeProfileConfig): RuntimeProfileDra
     ubatch_size: profile.device.ubatch_size?.toString() ?? '',
     runtime_version: profile.runtime_version ?? '',
     parallel_requests: profile.scheduler.parallel_requests?.toString() ?? '',
+    options: { ...(profile.options ?? {}) },
   };
 }
 
@@ -40,7 +38,7 @@ export function newProfileDraft(providerInfo: RuntimeProviderInfo): RuntimeProfi
     provider,
     provider_mode: providerInfo.provider_modes[0] ?? 'ollama_serve',
     management_mode: runtimeProviderManagementModes(providerInfo)[0] ?? 'managed',
-    name: `New ${providerLabel(provider)} Profile`,
+    name: `New ${providerInfo.display_name} Profile`,
     enabled: true,
     endpoint_url: '',
     port: '',
@@ -53,6 +51,7 @@ export function newProfileDraft(providerInfo: RuntimeProviderInfo): RuntimeProfi
     ubatch_size: '',
     runtime_version: '',
     parallel_requests: '',
+    options: {},
   };
 }
 
@@ -95,7 +94,40 @@ export function draftToProfile(
         : null,
     },
     runtime_version: draftRuntimeVersion(draft),
+    options: draftPresetOptions(draft, providerInfo),
   };
+}
+
+/**
+ * The launch options the backend declares for the draft's mode, for a preset
+ * Pumas launches; none for an external preset.
+ */
+export function presetOptions(
+  draft: Pick<RuntimeProfileDraft, 'provider_mode' | 'management_mode'>,
+  providerInfo: RuntimeProviderInfo | undefined
+) {
+  if (draft.management_mode !== 'managed') {
+    return [];
+  }
+  return (providerInfo?.preset_options ?? []).filter(
+    (option) => !option.modes?.length || option.modes.includes(draft.provider_mode)
+  );
+}
+
+// Only values of options that apply to the draft's mode are saved; the
+// backend refuses any other.
+function draftPresetOptions(
+  draft: RuntimeProfileDraft,
+  providerInfo: RuntimeProviderInfo | undefined
+): Record<string, boolean | string> {
+  const values: Record<string, boolean | string> = {};
+  for (const option of presetOptions(draft, providerInfo)) {
+    const value = draft.options[option.id];
+    if (value !== undefined) {
+      values[option.id] = value;
+    }
+  }
+  return values;
 }
 
 /**

@@ -119,7 +119,51 @@ stores them. Pumas downloads weights for its user and does not
 redistribute them; the terms are the publisher's, and the consumer decides
 whether its use complies. Consumers select models from this list instead of
 configuring aliases or profiles by hand. `/v1/models` remains the
-OpenAI-compatible list: each ID appears once, with its `profiles`.
+OpenAI-compatible list: each ID appears once, with its `profiles`, and
+`data` holds only models a request can be routed to now. A loaded model
+that cannot be routed now (its llama.cpp router's model observation is
+reconnecting or uncertain, or its Torch runtime is not ready) is left out of
+`data` and listed in the additive `unavailable` array as
+`{"id", "profiles", "code", "reason"}`, so one lost runtime never hides the
+others. `unavailable` has one entry per ID and profile, each with its own
+reason, so an ID served by several profiles may appear more than once.
+`unavailable` is absent when every loaded model is routable. Only when
+nothing can be routed while a router observation reconnects does the list
+answer `503` `endpoint_unavailable` with `Retry-After`. An OpenAI-compatible
+request for a model its llama.cpp router cannot route now is refused `503`
+`endpoint_unavailable` with the same reason; it carries `Retry-After` only
+while the router's observation reconnects (not for an uncertain catalog,
+which needs its runtime profile restarted). `/v1/capabilities` and
+`/v1/model-operations` refuse it `503` `capability_unavailable` with
+`<model> cannot be routed now: <the same reason>`, without `Retry-After`.
+
+Each `/v1/models` entry keeps OpenAI's `id`, `object`, `created` and
+`owned_by` (`"pumas"`) and adds what serves the model and what it can do,
+each field omitted when unknown:
+
+| Field | Meaning |
+| --- | --- |
+| `engine` | `{"name", "version"}`: the runtime serving the model as its provider names it (`llama.cpp`, `Ollama`, `ONNX Runtime`, `Basalt`, `Torch`, `trellis.cpp`, `Strata`) and the installed runtime version the serving instance was launched from. Each is at most 64 bytes; a longer value is omitted, not cut. `version` is omitted when Pumas did not launch the instance or does not know it. |
+| `capabilities` | The OpenAI chat and media endpoints the model can be called through now, using only these names: `chat` (`/v1/chat/completions`), `images` (`/v1/images/generations`), `transcriptions` (`/v1/audio/transcriptions`) and `speech` (`/v1/audio/speech`). They are the capabilities this contract reports `available` for the model, whose endpoint this gateway serves for its provider. `videos` is reserved for an OpenAI video route, which this gateway does not have. `capabilities` also holds the work label of each available capability, from one closed vocabulary that is the same on every runtime: `image_generation`, `video_generation`, `audio_transcription`, `speech_generation`, `text_embedding` and `rerank`, each the capability's name in this contract. A capability is available when the model declares the work (its modalities or task) and the serving runtime's provider manifest declares the serving task (`get_runtime_providers` `serving_tasks`: `image_generation`, `video_generation`, `speech_generation`, `speech_recognition`, `embedding`, `reranking`), so any runtime that serves a speech or video model reports the same label. A Torch model's entry keeps its slot's label first, as before; see [image generation](image-generation.md). |
+| `operations` | Every other capability available now, by its name in this contract, such as `text_generation`, `text_embedding`, `rerank`, `mesh_generation`, `video_generation` or `decision`. Each can be called through `POST /v1/model-operations`, and the text ones also through their OpenAI endpoint. A work label in `capabilities` is listed here too when the capability has no endpoint name, so `operations` reads the same on every runtime. Models are described at once; each runtime status probe is bounded by its own budget and then answered from the session's last answer, so the list waits at most as long as `/v1/capabilities` does for its slowest model. |
+| `context_length` | The context window in tokens, as an integer, that the model is served with: the context size its serving was launched with, which is what `context_tokens` reports here. Omitted when the serving does not set one (the runtime's own default applies). |
+
+An entry for an ID served by several profiles states only what is true of
+all of them: `engine` loses its `version`, or is omitted, when they differ;
+`context_length` is omitted when they differ; `capabilities` and
+`operations` keep only the names every profile has, and are omitted when
+none is shared.
+
+Every response from the Pumas HTTP listener, the gateway included, carries
+`Server: Pumas/<version>`, where `<version>` is the release of the
+`pumas-rpc` server. A response a runtime produced carries it too, because
+Pumas is the server the client reached.
+
+An OpenAI-compatible answer names the model by the ID the request used (the
+`id` `/v1/models` lists), as OpenAI-compatible servers echo it, not by the
+runtime's own name for it (a library ID or file path). For a proxied runtime
+the gateway rewrites the top-level `model` of a JSON object answer, and of
+each streamed `data:` event; every other field keeps its bytes and order.
 
 `GET /v1/capabilities?model=<served-alias>&profile=<optional-exact-profile>`
 requires an explicitly selected serving identity. It returns

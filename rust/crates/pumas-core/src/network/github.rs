@@ -1395,13 +1395,11 @@ impl GitHubClient {
     /// For Ollama, this selects the binary for the current platform (e.g., ollama-linux-amd64.tgz).
     fn populate_archive_sizes(releases: &mut [GitHubRelease], app_id: AppId) {
         match app_id {
-            AppId::Ollama => {
-                for release in releases.iter_mut() {
-                    if let Some(asset) = Self::find_ollama_asset_for_platform(&release.assets) {
-                        release.archive_size = Some(asset.size);
-                    }
-                }
-            }
+            AppId::Ollama => Self::populate_ollama_archive_sizes_for(
+                releases,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            ),
             _ => {
                 // Default: use the largest asset as the archive size
                 for release in releases.iter_mut() {
@@ -1413,25 +1411,19 @@ impl GitHubClient {
         }
     }
 
-    /// Find the Ollama binary asset matching the current platform.
-    /// Uses exact matching to avoid selecting variant builds (ROCm, Jetpack, etc.).
-    fn find_ollama_asset_for_platform(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
-        let os = std::env::consts::OS;
-        let arch = match std::env::consts::ARCH {
-            "x86_64" => "amd64",
-            "aarch64" => "arm64",
-            _ => std::env::consts::ARCH,
-        };
-
-        // Exact patterns for standard binaries (excludes -rocm, -jetpack variants)
-        let exact_patterns = [
-            format!("ollama-{}-{}.tar.zst", os, arch), // Primary (current format)
-            format!("ollama-{}-{}.tgz", os, arch),     // Legacy format
-            format!("ollama-{}-{}.tar.gz", os, arch),  // Legacy format
-            format!("ollama-{}-{}.zip", os, arch),     // Windows
-        ];
-
-        assets.iter().find(|a| exact_patterns.contains(&a.name))
+    /// Size each Ollama release by its archive for `os`/`arch`, or record why
+    /// it has none, keeping a reason the listing already set.
+    fn populate_ollama_archive_sizes_for(releases: &mut [GitHubRelease], os: &str, arch: &str) {
+        for release in releases.iter_mut() {
+            match crate::ollama_distribution::select_archive(&release.assets, os, arch) {
+                Ok(asset) => release.archive_size = Some(asset.size),
+                Err(refusal) => {
+                    if release.unavailable_reason.is_none() {
+                        release.unavailable_reason = Some(refusal.reason().to_owned());
+                    }
+                }
+            }
+        }
     }
 
     fn expand_llama_cpp_release_variants(releases: Vec<GitHubRelease>) -> Vec<GitHubRelease> {
@@ -1480,8 +1472,11 @@ impl GitHubClient {
                     // A release that installs nothing here is listed with the
                     // reason, never dropped silently.
                     let tag = &release.tag_name;
-                    let reason = release.unavailable_reason.clone().unwrap_or_else(|| {
-                        match (paired, build) {
+                    let refusal = crate::llama_cpp_distribution::archive_platform(os, arch).err();
+                    let reason = refusal
+                        .map(str::to_owned)
+                        .or_else(|| release.unavailable_reason.clone())
+                        .unwrap_or_else(|| match (paired, build) {
                             (Some(paired), Some(_)) => format!(
                                 "llama.cpp {tag} installs the binaries of build release \
                                  {paired}, which publishes no build for {os}-{arch}"
@@ -1499,8 +1494,7 @@ impl GitHubClient {
                             (None, _) => {
                                 format!("llama.cpp {tag} publishes no build for {os}-{arch}")
                             }
-                        }
-                    });
+                        });
                     return vec![GitHubRelease {
                         unavailable_reason: Some(reason),
                         install_availability: Some(crate::models::InstallAvailability::Unavailable),
@@ -1543,11 +1537,9 @@ impl GitHubClient {
         os: &str,
         arch: &str,
     ) -> Vec<GitHubRelease> {
-        let platform = match os {
-            "linux" => "ubuntu",
-            "macos" => "macos",
-            "windows" => "win",
-            _ => os,
+        // An Intel Mac is offered no build (ADR 0014); the listing says why.
+        let Ok(platform) = crate::llama_cpp_distribution::archive_platform(os, arch) else {
+            return Vec::new();
         };
         let mut variants = release
             .assets
@@ -3021,7 +3013,45 @@ mod tests {
                 vec!["llama-b12994-bin-macos-arm64.tar.gz".to_string()]
             )]
         );
-        assert_eq!(listed("macos", "x64")[0].0, "b+cpu");
+        // An Intel Mac is offered no build, not even upstream's macos-x64.
+        assert_eq!(listed("macos", "x64"), []);
+        let intel_mac =
+            GitHubClient::expand_llama_cpp_releases_for_platform(vec![release()], "macos", "x64");
+        assert_eq!(intel_mac.len(), 1);
+        assert!(intel_mac[0].assets.is_empty());
+        assert_eq!(
+            intel_mac[0].unavailable_reason.as_deref(),
+            Some(crate::platform::INTEL_MAC_RUNTIME_REFUSAL)
+        );
+
+        // Windows on ARM keeps its builds.
+        let windows_arm = listed("windows", "arm64");
+        assert_eq!(
+            windows_arm
+                .iter()
+                .map(|(tag, _, assets)| (tag.as_str(), assets.clone()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    "b+cpu",
+                    vec!["llama-b12994-bin-win-cpu-arm64.zip".to_string()]
+                ),
+                (
+                    "b+vulkan",
+                    vec!["llama-b12994-bin-win-vulkan-arm64.zip".to_string()]
+                ),
+                (
+                    "b+cuda-13",
+                    vec![
+                        "llama-b12994-bin-win-cuda-13.5-arm64.zip".to_string(),
+                        "cudart-llama-bin-win-cuda-13.5-arm64.zip".to_string()
+                    ]
+                ),
+            ]
+        );
+        // Linux on ARM: upstream's one arm64 archive here is a Snapdragon
+        // build, which is not an Ubuntu build, so nothing is listed, as before.
+        assert_eq!(listed("linux", "arm64"), []);
     }
 
     #[test]
@@ -3228,6 +3258,27 @@ mod tests {
             download_url: format!("https://example.invalid/{name}"),
             content_type: None,
         }
+    }
+
+    #[test]
+    fn ollama_listing_records_why_a_release_has_no_host_archive() {
+        let mut releases = vec![
+            github_release(vec![github_asset("ollama-darwin", 7)]),
+            github_release(vec![github_asset("ollama-darwin.tgz", 9)]),
+            github_release(vec![github_asset("Ollama.dmg", 5)]),
+        ];
+        releases[2].unavailable_reason = Some("set earlier".to_string());
+        GitHubClient::populate_ollama_archive_sizes_for(&mut releases, "macos", "aarch64");
+
+        let reason = releases[0].unavailable_reason.as_deref().unwrap();
+        assert!(reason.contains("publishes no server archive"), "{reason}");
+        assert_eq!(releases[0].archive_size, None);
+        assert_eq!(releases[1].unavailable_reason, None);
+        assert_eq!(releases[1].archive_size, Some(9));
+        assert_eq!(
+            releases[2].unavailable_reason.as_deref(),
+            Some("set earlier")
+        );
     }
 
     fn github_release(assets: Vec<GitHubAsset>) -> GitHubRelease {

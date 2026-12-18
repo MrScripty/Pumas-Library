@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, RefreshCw, Server } from 'lucide-react';
 import { getElectronAPI } from '../../../api/adapter';
 import { useInstalledRuntimeVersions } from '../../../hooks/useInstalledRuntimeVersions';
@@ -14,13 +14,24 @@ import {
   profileToDraft,
 } from './RuntimeProfileSettingsDraft';
 import {
-  providerLabel,
   RuntimeProfileEditor,
   RuntimeProfileList,
   type RuntimeProfileDraft,
 } from './RuntimeProfileSettingsEditor';
 
-type RuntimeProfileSettingsSectionProps = {
+type NewPresetRequestProps = {
+  /**
+   * Opens the editor on a new preset with the provider's declared defaults
+   * and focuses it, once for each distinct value.
+   */
+  newPresetRequest?: number | null;
+  /** Called with the saved preset's id after a save made for the request. */
+  onPresetSaved?: (profileId: string) => void;
+  /** Offered as Cancel in the editor while the request is open. */
+  onCancelNewPreset?: () => void;
+};
+
+type RuntimeProfileSettingsSectionProps = NewPresetRequestProps & {
   provider: RuntimeProviderId;
 };
 
@@ -28,12 +39,12 @@ type RuntimeProfileSettingsSectionProps = {
  * Runtime profiles of one provider. The provider's modes and runtime app come
  * from the backend registry, so the editor waits for it rather than guessing.
  */
-export function RuntimeProfileSettingsSection({ provider }: RuntimeProfileSettingsSectionProps) {
+export function RuntimeProfileSettingsSection({ provider, ...request }: RuntimeProfileSettingsSectionProps) {
   const { providers, isLoading, error, refresh } = useRuntimeProviders();
   const providerInfo = findRuntimeProvider(providers, provider);
 
   if (providerInfo) {
-    return <RuntimeProfileSettingsBody providerInfo={providerInfo} />;
+    return <RuntimeProfileSettingsBody providerInfo={providerInfo} {...request} />;
   }
 
   const waiting = providers === null && (isLoading || error === null);
@@ -52,7 +63,7 @@ export function RuntimeProfileSettingsSection({ provider }: RuntimeProfileSettin
           <span>
             {error
               ? `Runtime provider details unavailable: ${error}`
-              : `${providerLabel(provider)} is not a runtime provider of this backend.`}
+              : `${provider} is not a runtime provider of this backend.`}
           </span>
           <button
             type="button"
@@ -68,7 +79,12 @@ export function RuntimeProfileSettingsSection({ provider }: RuntimeProfileSettin
   );
 }
 
-function RuntimeProfileSettingsBody({ providerInfo }: { providerInfo: RuntimeProviderInfo }) {
+function RuntimeProfileSettingsBody({
+  providerInfo,
+  newPresetRequest = null,
+  onPresetSaved,
+  onCancelNewPreset,
+}: NewPresetRequestProps & { providerInfo: RuntimeProviderInfo }) {
   const { provider } = providerInfo;
   const {
     profiles,
@@ -86,6 +102,9 @@ function RuntimeProfileSettingsBody({ providerInfo }: { providerInfo: RuntimePro
   const [isSaving, setIsSaving] = useState(false);
   const [isRuntimeActionRunning, setIsRuntimeActionRunning] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const handledRequestRef = useRef<number | null>(null);
+  const focusNameRef = useRef(false);
 
   const providerProfiles = useMemo(
     () => profiles.filter((profile) => profile.provider === provider),
@@ -140,6 +159,28 @@ function RuntimeProfileSettingsBody({ providerInfo }: { providerInfo: RuntimePro
       setDraft(profileToDraft(selectedProfile));
     }
   }, [isCreatingProfile, selectedProfile]);
+
+  // A new-preset request opens a fresh draft and puts the cursor in its name.
+  useEffect(() => {
+    if (newPresetRequest === null || handledRequestRef.current === newPresetRequest) {
+      return;
+    }
+    handledRequestRef.current = newPresetRequest;
+    setIsCreatingProfile(true);
+    setSelectedProfileId(null);
+    setDraft(newProfileDraft(providerInfo));
+    setSaveError(null);
+    focusNameRef.current = true;
+  }, [newPresetRequest, providerInfo]);
+  // Once the new draft is rendered, so its whole name is selected.
+  useEffect(() => {
+    if (!focusNameRef.current) {
+      return;
+    }
+    focusNameRef.current = false;
+    nameInputRef.current?.focus({ preventScroll: true });
+    nameInputRef.current?.select();
+  }, [draft]);
 
   const updateDraft = <Key extends keyof RuntimeProfileDraft>(
     key: Key,
@@ -204,6 +245,9 @@ function RuntimeProfileSettingsBody({ providerInfo }: { providerInfo: RuntimePro
       setIsCreatingProfile(false);
       setSelectedProfileId(profile.profile_id);
       await refreshRuntimeProfiles();
+      if (newPresetRequest !== null) {
+        onPresetSaved?.(profile.profile_id);
+      }
     } catch (caught) {
       setSaveError(caught instanceof Error ? caught.message : 'Failed to save runtime profile');
     } finally {
@@ -312,6 +356,7 @@ function RuntimeProfileSettingsBody({ providerInfo }: { providerInfo: RuntimePro
 
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(180px,240px)_1fr] gap-3">
         <RuntimeProfileList
+          providerInfo={providerInfo}
           profiles={providerProfiles}
           statuses={providerStatuses}
           selectedProfileId={selectedProfileId}
@@ -332,6 +377,8 @@ function RuntimeProfileSettingsBody({ providerInfo }: { providerInfo: RuntimePro
           onSave={() => void handleSave()}
           onStop={() => void handleStopRuntime()}
           onUpdateDraft={updateDraft}
+          nameInputRef={nameInputRef}
+          onCancel={newPresetRequest !== null ? onCancelNewPreset : undefined}
         />
       </div>
     </section>

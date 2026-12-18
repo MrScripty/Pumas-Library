@@ -95,6 +95,7 @@ fn migrate_runtime_profiles_config(raw_config: Value) -> Result<(RuntimeProfiles
             profiles: legacy.profiles,
             routes,
             default_profile_id: legacy.default_profile_id,
+            seeded_default_providers: Vec::new(),
         },
         true,
     ))

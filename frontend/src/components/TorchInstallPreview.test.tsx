@@ -54,7 +54,7 @@ function readySelection(request: TorchRuntimePreviewRequest): ReadySelection {
       adapter: adapter ?? (extras?.[0] ?? 'none'),
       extras: extras ?? [],
       previewId: 'selection-token', expiresInSeconds: 300,
-      qualification: 'unverified', artifacts: [],
+      qualification: 'qualified', artifacts: [],
     },
   };
 }
@@ -232,7 +232,11 @@ describe('TorchInstallPreview', () => {
     expect(shortcut).toHaveAttribute('aria-pressed', 'false');
     fireEvent.click(shortcut);
     expect(shortcut).toHaveAttribute('aria-pressed', 'true');
-    expect(screen.getByText(/Tested as working on 2026-09-23 with diffusers 0.37.0/)).toHaveTextContent('Installing resolves current package versions');
+    const note = screen.getByText(/Tested as working on 2026-09-23 with diffusers 0.37.0/);
+    expect(note).toHaveTextContent('Installing resolves current package versions');
+    // The record is evidence shown on a match, not a "marked verified" status.
+    expect(note).toHaveTextContent('shown as evidence for the installed runtime only when its installed versions match it');
+    expect(note).not.toHaveTextContent('marked verified');
     expect(screen.getByRole('checkbox', { name: 'Nunchaku' })).toBeChecked();
     fireEvent.click(await readyInstallButton());
     await waitFor(() => expect(onInstall).toHaveBeenCalledWith('selection-token'));

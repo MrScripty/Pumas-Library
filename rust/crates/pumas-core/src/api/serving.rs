@@ -339,6 +339,20 @@ impl PumasApi {
             .await)
     }
 
+    /// Publish a llama.cpp router profile's observation status as its owned
+    /// observer would, without a router process: gateway fixtures only.
+    #[cfg(feature = "test-support")]
+    pub fn record_router_profile_sync_for_test(
+        &self,
+        sync: crate::models::RouterProfileSyncStatus,
+    ) -> Result<()> {
+        self.try_primary()?;
+        self.primary()
+            .serving_service
+            .record_router_sync_for_test(sync);
+        Ok(())
+    }
+
     /// Publish a loaded model only while the exact admitted process remains current.
     pub async fn record_served_model_for_owned_profile(
         &self,

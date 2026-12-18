@@ -315,13 +315,13 @@ pub(super) async fn dispatch_video(
     let (client, slot): (TorchClient, _) =
         match openai_gateway::live_torch_slot(&state, served, endpoint, TorchWork::Video).await {
             Ok(found) => found,
-            Err(openai_gateway::TorchLiveCheckError::Unanswered) => {
+            Err(error) => {
                 return unavailable(
-                    "the Torch runtime did not answer its status check in time; it may be busy, \
-                     so retry shortly",
+                    error
+                        .retry_reason()
+                        .unwrap_or("the video model is not loaded in its Torch runtime"),
                 )
             }
-            Err(_) => return unavailable("the video model is not loaded in its Torch runtime"),
         };
     let Some(facts) = slot.generation else {
         return unavailable("the video model's slot declares no generation facts");

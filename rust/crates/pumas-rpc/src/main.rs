@@ -6,6 +6,10 @@
 #[cfg(feature = "inference-plugins")]
 mod artifacts;
 mod catalog_projection;
+#[cfg(feature = "inference-plugins")]
+mod connector_listener;
+#[cfg(feature = "inference-plugins")]
+mod connector_supervisor;
 mod contract;
 mod discovery;
 #[cfg(feature = "inference-plugins")]
@@ -19,6 +23,8 @@ mod local_enumeration;
 #[cfg(feature = "inference-plugins")]
 mod onnx_host;
 mod owner_retention;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract"))]
+mod plugins;
 #[cfg(feature = "inference-plugins")]
 mod provider_clients;
 mod public_text;

@@ -5,11 +5,7 @@ import type {
   RuntimeProviderId,
   RuntimeProviderMode,
 } from '../../../types/api-runtime-profiles';
-import {
-  deviceModeLabel,
-  modeLabel,
-  providerLabel,
-} from '../../../utils/runtimeProviderDescriptors';
+import { deviceModeLabel, modeLabel } from '../../../utils/runtimeProviderDescriptors';
 
 export type RuntimeProfileDraft = {
   profile_id: string;
@@ -35,9 +31,14 @@ export type RuntimeProfileDraft = {
   runtime_version: string;
   /** Requests the preset's runtime serves at once; empty keeps the backend default. */
   parallel_requests: string;
+  /**
+   * Values of the launch options the runtime's plugin declares for presets
+   * (`preset_options`), keyed by option id; an absent key takes the default.
+   */
+  options: Record<string, boolean | string>;
 };
 
-export { deviceModeLabel, modeLabel, providerLabel };
+export { deviceModeLabel, modeLabel };
 
 export type RuntimeProfileDraftUpdater = <Key extends keyof RuntimeProfileDraft>(
   key: Key,

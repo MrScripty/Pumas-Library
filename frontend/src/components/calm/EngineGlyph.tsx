@@ -52,10 +52,11 @@ export function EngineGlyph({
   ramShare = 0,
   vramShare = 0,
 }: EngineGlyphProps) {
-  const [imageFailed, setImageFailed] = useState(false);
+  // Keyed by image, so a theme switch to another image tries it afresh.
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   const left = arcPath(ramShare, 'left');
   const right = arcPath(vramShare, 'right');
-  const showImage = Boolean(iconSrc) && !imageFailed;
+  const showImage = Boolean(iconSrc) && failedSrc !== iconSrc;
 
   return (
     <span
@@ -64,7 +65,7 @@ export function EngineGlyph({
       style={hueStyle(provider)}
       aria-hidden="true"
     >
-      {showImage && iconSrc && <EngineIcon src={iconSrc} onError={() => setImageFailed(true)} />}
+      {showImage && iconSrc && <EngineIcon src={iconSrc} onError={() => setFailedSrc(iconSrc)} />}
       <span className="mono-glyph">{label.slice(0, 1).toUpperCase()}</span>
       <svg className="engine-ring" viewBox="0 0 40 40">
         <circle className="engine-ring-base" cx={C} cy={C} r={R} />

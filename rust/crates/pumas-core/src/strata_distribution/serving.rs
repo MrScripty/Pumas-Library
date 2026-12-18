@@ -722,6 +722,17 @@ pub(super) fn prepare_lock(data_dir: &Path) -> std::sync::Arc<tokio::sync::Mutex
     locks.entry(data_dir.to_path_buf()).or_default().clone()
 }
 
+/// Whether anything holds the lock of `data_dir` (or is about to take it):
+/// a serve preparing or launching from it, or a removal. Read without
+/// taking the lock, so asking never refuses a serve.
+pub(super) fn prepare_lock_in_use(data_dir: &Path) -> bool {
+    PREPARE_LOCKS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(data_dir)
+        .is_some_and(|lock| std::sync::Arc::strong_count(lock) > 1)
+}
+
 /// The record a model's prepared folder keeps of the package it serves.
 pub const MODEL_SOURCE_FILE: &str = "pumas-source.json";
 

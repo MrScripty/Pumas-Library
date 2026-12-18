@@ -3,7 +3,7 @@
 use crate::contract::{
     BackfillLibraryCompanionFilesParams, BackfillModelCompanionFilesParams,
     ModelIndexRefreshOutcome, ModelLookupOutcome, ModelsOutcome, RefetchModelMetadataOutcome,
-    SharedStorageScanOutcome,
+    RemoveModelPreparedFilesParams, SharedStorageScanOutcome,
 };
 use crate::handlers::{parse_params, require_str_param};
 use crate::server::AppState;
@@ -56,6 +56,33 @@ pub async fn get_model_documents(state: &AppState, params: &Value) -> pumas_libr
     let model_id = require_str_param(params, "model_id", "modelId")?;
     Ok(serde_json::to_value(
         state.api.get_model_documents(&model_id).await?,
+    )?)
+}
+
+/// The prepared files runtimes keep for a library model.
+pub async fn get_model_prepared_files(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let model_id = require_str_param(params, "model_id", "modelId")?;
+    Ok(serde_json::to_value(
+        state.api.get_model_prepared_files(&model_id).await?,
+    )?)
+}
+
+/// Remove one set of a model's prepared files: the reply says whether it was
+/// removed, or why not.
+pub async fn remove_model_prepared_files(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: RemoveModelPreparedFilesParams =
+        parse_params("remove_model_prepared_files", params)?;
+    Ok(serde_json::to_value(
+        state
+            .api
+            .remove_model_prepared_files(&params.model_id, params.provider, &params.set_id)
+            .await?,
     )?)
 }
 

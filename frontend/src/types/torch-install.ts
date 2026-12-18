@@ -50,9 +50,18 @@ export function torchInstalledSummary(config: TorchInstalledConfig): string {
     config.build ?? 'unknown build',
     config.python ?? 'unknown Python',
     torchExtrasLabel(config.extras),
-    config.qualification,
     capabilities,
   ].join(' · ');
+}
+
+/**
+ * The verified record an installed runtime's packages match, as one line, or
+ * `null` when it matches none: a runtime without a record shows nothing.
+ */
+export function torchEvidenceLabel(config: TorchInstalledConfig): string | null {
+  return config.evidence
+    ? `Matches the combination tested as working on ${config.evidence.verifiedOn}`
+    : null;
 }
 
 export interface TorchRuntimePreviewRequest {

@@ -449,14 +449,20 @@ The sidecar's `/health` reports protocol `3` and the `image_generation`,
 capability before it routes image or speech requests. No runtime recipe
 pins a dependency set by default: each install resolves current package
 versions and records them, and `torch-server/runtime/verified-runtimes.json`
-records verified combinations as evidence. An installed runtime is *verified*
-when every package its combination recorded is installed at exactly the
+records verified combinations as evidence. An installed runtime matches a
+record when every package its combination recorded is installed at exactly the
 recorded version; a recorded package that is absent fails the match. This is a
 version comparison only, not a hash or provenance claim (the per-install hash
-lock separately binds the downloaded wheels). `preview_torch_runtime` accepts
-an optional `verified_versions: true` for a selection that exactly matches a
-verified combination; that install is then constrained to the record's
-versions, and the desktop offers it as "Install the verified package versions".
+lock separately binds the downloaded wheels). `get_torch_runtime_options`
+reports a matched record as the installed runtime's optional `evidence`
+(`tag`, `build`, `python`, `extras`, `verifiedOn`, `scope`), omitted when it
+matches none. `preview_torch_runtime` accepts an optional
+`verified_versions: true` for a selection that exactly matches a verified
+combination; that install is then constrained to the record's versions, the
+preview carries the record as `evidence`, and the desktop offers it as
+"Install the verified package versions". The `qualification` field of both
+is deprecated: it is always `qualified` (supported) and never `unverified`,
+and does not imply a record (ADR 0014, section 12).
 
 ## Verification locations
 

@@ -5,8 +5,9 @@ import { TEST_RUNTIME_PROVIDERS } from '../../test/runtimeProviders';
 import { projectEngines } from './engines';
 import { formatTokenCount } from './format';
 
-const { getRunOptions, serveModel, profileState, actionState, servingState } = vi.hoisted(() => ({
+const { getRunOptions, serveModel, setUpEngine, profileState, actionState, servingState } = vi.hoisted(() => ({
   getRunOptions: vi.fn(),
+  setUpEngine: vi.fn(),
   serveModel: vi.fn(),
   profileState: { profiles: [] as RuntimeProfileConfig[], statuses: [] as Array<Record<string, unknown>> },
   servingState: { rows: [] as Array<Record<string, unknown>> },
@@ -105,12 +106,12 @@ function options(fitGpu: 'fits' | 'exceeds_gpu_memory', trained: number | null =
 function engines() {
   return projectEngines({
     providers: TEST_RUNTIME_PROVIDERS,
-    plugins: new Map([['llama-cpp', { displayName: 'llama.cpp', description: null }]]),
     profiles: profileState.profiles,
     statuses: [],
     servedModels: [],
     installedVersionsByAppId: { 'llama-cpp': ['b1'], ollama: [] },
     legacyIconStates: {},
+    theme: 'dark',
   });
 }
 
@@ -131,6 +132,7 @@ function panel(onOpenEngine = vi.fn(), onPreviewChange = vi.fn()) {
         engines={engines()}
         onClose={vi.fn()}
         onOpenEngine={onOpenEngine}
+        onSetUpEngine={setUpEngine}
         onCopy={vi.fn()}
         onPreviewChange={onPreviewChange}
       />
@@ -143,6 +145,7 @@ describe('RunPanel', () => {
     profileState.profiles = [preset('gpu-preset', 'gpu'), preset('cpu-preset', 'cpu')];
     getRunOptions.mockReset().mockResolvedValue({ success: true, options: options('fits') });
     serveModel.mockReset().mockResolvedValue(undefined);
+    setUpEngine.mockReset();
     actionState.phase = 'idle';
     actionState.message = null;
     actionState.messageSource = null;
@@ -186,7 +189,18 @@ describe('RunPanel', () => {
     await waitFor(() => expect(screen.getByRole('radio', { name: /llama\.cpp/ })).toBeChecked());
     // Ollama can run it but is not installed: it offers install on its page.
     fireEvent.click(screen.getByRole('button', { name: 'Install' }));
-    expect(onOpenEngine).toHaveBeenCalledWith('ollama');
+    expect(setUpEngine).toHaveBeenCalledWith('ollama', 'install');
+    expect(onOpenEngine).not.toHaveBeenCalled();
+  });
+
+  it('asks for a preset when an installed engine that can run the model has none', async () => {
+    profileState.profiles = [];
+    const { onOpenEngine } = mount();
+    expect(await screen.findByText('No preset yet')).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: /llama\.cpp/ })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Set up' }));
+    expect(setUpEngine).toHaveBeenCalledWith('llama_cpp', 'preset');
+    expect(onOpenEngine).not.toHaveBeenCalled();
   });
 
   it('offers one placement per preset, shows the fit verdict and previews memory on the band', async () => {

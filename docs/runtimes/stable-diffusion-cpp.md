@@ -79,11 +79,42 @@ refused with the list.
 1. Open **stable-diffusion.cpp** in the sidebar, install a build and activate
    it.
 2. In **Runtime Profiles**, add a managed `sd_serve` profile.
-3. Serve the model with that profile. Pumas places the weights from the
-   memory free at launch on the GPU the runtime uses: resident when they fit,
-   otherwise kept in host memory and loaded one component at a time
-   (`--offload-to-cpu`) within the free memory (`--max-vram`). When Pumas
-   cannot read that GPU's free memory, the runtime places the weights itself.
+3. Choose the profile's placement options (below), then serve the model with
+   that profile.
 4. Use the model's **Try it** panel or `POST /v1/model-operations` with
    `image_generation` (a reference image makes it an edit) or
-   `video_generation` (a start image makes it image-to-video).
+   `video_generation` (a start image makes it image-to-video). A request
+   option left out takes the model's saved inference setting (seed, inference
+   steps, guidance scale, frame rate), then the runtime's default.
+
+## Placement options
+
+The plugin manifest ([`sd-cpp.json`](../../launcher-data/plugins/sd-cpp.json),
+`placement.presetOptions`) declares the launch options a managed profile may
+set. The desktop renders them from `get_runtime_providers`
+(`preset_options`); a profile stores the chosen values in `options`, and each
+launch appends the arguments the manifest gives them. Saving a profile with
+an undeclared option or value is refused with the accepted ones.
+
+| Option | Values | Arguments |
+| --- | --- | --- |
+| `weight_placement` | `auto` (default), `gpu`, `offload` | none, none, `--offload-to-cpu` |
+| `cpu_components` | `none` (default), `text_encoder`, `vae`, `text_encoder_and_vae` | none, `--backend te=cpu`, `--backend vae=cpu`, `--backend te=cpu,vae=cpu` |
+| `attention` | `auto` (default), `flash`, `off` | none, `--attn-type flash`, `--attn-type off` |
+| `vae_tiling` | on or off | `--vae-tiling` |
+| `mmap` | on or off | `--mmap` |
+
+With `weight_placement` `auto`, Pumas places the weights from the memory free
+at launch on the GPU the runtime uses: resident when they fit, otherwise kept
+in host memory and loaded one component at a time (`--offload-to-cpu`) within
+the free memory (`--max-vram`). When Pumas cannot read that GPU's free memory,
+the runtime places the weights itself. Any other value replaces that choice.
+
+```json
+{"jsonrpc": "2.0", "id": 2, "method": "upsert_runtime_profile", "params": {"profile": {
+  "profile_id": "sd-flux3", "provider": "sd_cpp", "provider_mode": "sd_serve",
+  "management_mode": "managed", "name": "FLUX.3 text encoder on CPU",
+  "device": {"mode": "gpu"},
+  "options": {"cpu_components": "text_encoder", "attention": "flash", "mmap": true}
+}}}
+```

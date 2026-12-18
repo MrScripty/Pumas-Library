@@ -1171,20 +1171,16 @@ fn apply_device_visibility_override_env(
     env_vars: &mut std::collections::HashMap<String, String>,
     device: &RuntimeDeviceSettings,
 ) {
-    for key in [
-        "CUDA_VISIBLE_DEVICES",
-        "CUDA_DEVICE_ORDER",
-        "HIP_VISIBLE_DEVICES",
-        "ROCR_VISIBLE_DEVICES",
-    ] {
+    for key in crate::runtime_profiles::CPU_HIDDEN_DEVICE_VARIABLES
+        .into_iter()
+        .chain(["CUDA_DEVICE_ORDER"])
+    {
         env_vars.remove(key);
     }
 
     match device.mode {
         RuntimeDeviceMode::Cpu => {
-            env_vars.insert("CUDA_VISIBLE_DEVICES".to_string(), String::new());
-            env_vars.insert("HIP_VISIBLE_DEVICES".to_string(), String::new());
-            env_vars.insert("ROCR_VISIBLE_DEVICES".to_string(), String::new());
+            crate::runtime_profiles::hide_gpus_for_cpu(env_vars);
         }
         RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice => {
             if let Some(device_id) = device.device_id.as_deref() {
@@ -1969,12 +1965,23 @@ mod tests {
         args = remove_llama_cpp_device_args(&args);
         apply_llama_cpp_device_override_args(&mut args, &cpu);
         assert_eq!(args, ["--device", "none", "--n-gpu-layers", "0"]);
-        let mut env = std::collections::HashMap::new();
+        let mut env = std::collections::HashMap::from([(
+            "GGML_VK_VISIBLE_DEVICES".to_string(),
+            "0".to_string(),
+        )]);
         apply_device_visibility_override_env(&mut env, &cpu);
-        assert_eq!(
-            env.get("CUDA_VISIBLE_DEVICES").map(String::as_str),
-            Some("")
-        );
+        for variable in [
+            "CUDA_VISIBLE_DEVICES",
+            "HIP_VISIBLE_DEVICES",
+            "ROCR_VISIBLE_DEVICES",
+            "GGML_VK_VISIBLE_DEVICES",
+        ] {
+            assert_eq!(
+                env.get(variable).map(String::as_str),
+                Some(""),
+                "{variable}"
+            );
+        }
 
         // Other placements leave llama.cpp's device choice alone.
         let mut gpu_args = Vec::new();

@@ -676,16 +676,33 @@ fn runtime_host_port(endpoint_url: &RuntimeEndpointUrl, port: RuntimePort) -> Re
     Ok(format!("{host}:{}", port.value()))
 }
 
+/// The device-visibility variables a CPU profile sets empty, so that no GPU
+/// backend of the runtime sees a device: CUDA, ROCm/HIP and ggml's Vulkan
+/// backend (`GGML_VK_VISIBLE_DEVICES`; an empty list leaves ggml with no
+/// Vulkan device, checked with `llama-server --list-devices`). Intel's SYCL
+/// selector is not set: an empty `ONEAPI_DEVICE_SELECTOR` is not verified to
+/// hide every device, so only the listed backends are known to stay off the
+/// GPU.
+pub(crate) const CPU_HIDDEN_DEVICE_VARIABLES: [&str; 4] = [
+    "CUDA_VISIBLE_DEVICES",
+    "HIP_VISIBLE_DEVICES",
+    "ROCR_VISIBLE_DEVICES",
+    "GGML_VK_VISIBLE_DEVICES",
+];
+
+/// Hide every GPU the listed backends could use from a CPU launch.
+pub(crate) fn hide_gpus_for_cpu(env_vars: &mut HashMap<String, String>) {
+    for variable in CPU_HIDDEN_DEVICE_VARIABLES {
+        env_vars.insert(variable.to_string(), String::new());
+    }
+}
+
 fn apply_device_visibility_env(
     env_vars: &mut HashMap<String, String>,
     profile: &RuntimeProfileConfig,
 ) {
     match profile.device.mode {
-        RuntimeDeviceMode::Cpu => {
-            env_vars.insert("CUDA_VISIBLE_DEVICES".to_string(), String::new());
-            env_vars.insert("HIP_VISIBLE_DEVICES".to_string(), String::new());
-            env_vars.insert("ROCR_VISIBLE_DEVICES".to_string(), String::new());
-        }
+        RuntimeDeviceMode::Cpu => hide_gpus_for_cpu(env_vars),
         RuntimeDeviceMode::Gpu | RuntimeDeviceMode::SpecificDevice => {
             if let Some(device_id) = profile.device.device_id.as_deref() {
                 env_vars.insert("CUDA_VISIBLE_DEVICES".to_string(), device_id.to_string());

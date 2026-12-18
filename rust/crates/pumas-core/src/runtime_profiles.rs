@@ -5,6 +5,7 @@ mod default_seed;
 pub use default_seed::{DeviceModeSupport, InstalledRuntime};
 #[path = "runtime_profiles/launch_specs.rs"]
 mod launch_specs;
+pub(crate) use launch_specs::{hide_gpus_for_cpu, CPU_HIDDEN_DEVICE_VARIABLES};
 #[path = "runtime_profiles/launch_strategy.rs"]
 mod launch_strategy;
 pub(crate) mod llama_cpp_placement;
@@ -2848,6 +2849,14 @@ mod tests {
             cpu_spec
                 .env_vars
                 .get("ROCR_VISIBLE_DEVICES")
+                .map(String::as_str),
+            Some("")
+        );
+        // ggml's Vulkan backend: an empty list leaves it no device.
+        assert_eq!(
+            cpu_spec
+                .env_vars
+                .get("GGML_VK_VISIBLE_DEVICES")
                 .map(String::as_str),
             Some("")
         );

@@ -39,7 +39,7 @@
     {
       "name": "split",
       "options": {"weight_placement": "split", "cpu_components": "text_encoder", "attention": "flash", "mmap": true},
-      "args": ["--offload-to-cpu", "--backend", "--params-backend", "te=cpu", "--attn-type", "flash", "--mmap", "--max-vram", "21.8"],
+      "args": ["--offload-to-cpu", "--backend", "te=cpu", "--attn-type", "flash", "--mmap", "--max-vram", "21.8"],
       "peakVramMiB": 6636,
       "peakRssGiB": 9.55,
       "secondsPerImage": [42.2, 35.3, 34.7],
@@ -49,7 +49,7 @@
       "name": "cpu_only",
       "deviceMode": "cpu",
       "options": {"attention": "flash", "mmap": true},
-      "args": ["--attn-type", "flash", "--mmap", "--backend", "--params-backend", "cpu", "--params-backend", "cpu"],
+      "args": ["--attn-type", "flash", "--mmap", "--backend", "cpu", "--params-backend", "cpu"],
       "env": {"CUDA_VISIBLE_DEVICES": "", "HIP_VISIBLE_DEVICES": "", "ROCR_VISIBLE_DEVICES": ""},
       "size": "512x512",
       "peakVramMiB": 0,

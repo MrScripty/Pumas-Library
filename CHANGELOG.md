@@ -1345,6 +1345,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   GitHub's package CDN does on long files) now completes: an attempt that
   extends the verified prefix starts the retry count again, so the budget
   bounds consecutive failed attempts after the last progress.
+- A CPU runtime preset also hides Vulkan devices from ggml-based runtimes
+  (`GGML_VK_VISIBLE_DEVICES` empty, beside the CUDA and ROCm variables), so a
+  ggml Vulkan build (llama.cpp, stable-diffusion.cpp) sees no GPU device.
 
 ### Security
 

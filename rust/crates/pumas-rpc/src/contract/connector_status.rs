@@ -212,6 +212,9 @@ pub(crate) struct ConnectorEndpointEligibility {
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct ConnectorServedModel {
     model_id: String,
+    /// The name the network sees it by, when it is shared now.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    shared_as: Option<String>,
     /// Shareable endpoint names its capabilities give.
     endpoints: Vec<String>,
     /// Requests it serves at once, when known.
@@ -254,8 +257,10 @@ pub(crate) struct ConnectorLastError {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct ConnectorEngine {
+    /// As the connector reported it (an object such as `{"name": ...}`;
+    /// a bare name becomes `{"name": ...}`), with each string redacted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) engine: Option<String>,
+    pub(crate) engine: Option<serde_json::Map<String, serde_json::Value>>,
     pub(crate) capabilities: Vec<String>,
 }
 
@@ -286,6 +291,9 @@ pub(crate) struct ConnectorStatus {
     last_error: Option<ConnectorLastError>,
     /// Lines from the connector that did not decode.
     malformed_lines: u64,
+    /// Event lines of a type the connector manifest does not map (a newer
+    /// connector may add types); recorded, not an error.
+    unknown_events: u64,
     /// What the stale-instance scan found at startup, if anything.
     #[serde(skip_serializing_if = "Option::is_none")]
     reconciled: Option<String>,
@@ -309,6 +317,7 @@ pub(crate) struct ConnectorStatusParts {
     pub(crate) totals: ConnectorUsageParts,
     pub(crate) last_error: Option<(Option<String>, String, String)>,
     pub(crate) malformed_lines: u64,
+    pub(crate) unknown_events: u64,
     pub(crate) reconciled: Option<String>,
     pub(crate) models_note: Option<String>,
 }
@@ -322,8 +331,9 @@ pub(crate) struct ConnectorPolicyParts {
     pub(crate) allowed_endpoints: Vec<String>,
     /// `(endpoint, why not)`.
     pub(crate) endpoints: Vec<(String, Option<String>)>,
-    /// `(model_id, endpoints, slots)`.
-    pub(crate) served_models: Vec<(String, Vec<String>, Option<u32>)>,
+    /// `(model_id, shared_as, endpoints, slots)`.
+    #[allow(clippy::type_complexity)]
+    pub(crate) served_models: Vec<(String, Option<String>, Vec<String>, Option<u32>)>,
     /// `(model_id, why not)`.
     pub(crate) models: Vec<(String, Option<String>)>,
     pub(crate) allow_tools: bool,
@@ -419,11 +429,14 @@ impl ConnectorStatus {
                 served_models: policy
                     .served_models
                     .into_iter()
-                    .map(|(model_id, endpoints, slots)| ConnectorServedModel {
-                        model_id,
-                        endpoints,
-                        slots,
-                    })
+                    .map(
+                        |(model_id, shared_as, endpoints, slots)| ConnectorServedModel {
+                            model_id,
+                            shared_as,
+                            endpoints,
+                            slots,
+                        },
+                    )
                     .collect(),
                 allow_tools: policy.allow_tools,
                 vouched_only: policy.vouched_only,
@@ -441,6 +454,7 @@ impl ConnectorStatus {
                     time,
                 }),
             malformed_lines: parts.malformed_lines,
+            unknown_events: parts.unknown_events,
             reconciled: parts.reconciled,
             shared_models_reason: parts.models_note,
         }

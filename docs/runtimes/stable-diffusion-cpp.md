@@ -109,8 +109,12 @@ A model runs GPU only, split, or CPU only:
 - **CPU only**: a preset with device mode `cpu`. Every component computes on
   the CPU with its parameters in host memory (`--backend cpu --params-backend
   cpu`), and the GPUs are hidden from the process (`CUDA_VISIBLE_DEVICES`,
-  `HIP_VISIBLE_DEVICES` and `ROCR_VISIBLE_DEVICES` empty), as llama.cpp's CPU
-  preset runs with `--device none`. The GPU placement options do not apply to
+  `HIP_VISIBLE_DEVICES`, `ROCR_VISIBLE_DEVICES` and ggml's
+  `GGML_VK_VISIBLE_DEVICES` empty, as for every runtime's CPU preset), as
+  llama.cpp's CPU preset runs with `--device none`. Only the CUDA build is
+  measured staying off the GPU; an empty `GGML_VK_VISIBLE_DEVICES` was checked
+  to leave a ggml Vulkan build no device. Intel's SYCL selector is not set,
+  because an empty one is not verified to hide every device. The GPU placement options do not apply to
   it, and saving one for a CPU preset is refused with the reason.
 
 | Option | Device modes | Values | Arguments |

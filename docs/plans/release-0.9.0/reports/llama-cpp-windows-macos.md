@@ -6,14 +6,19 @@ pattern of [S5b, trellis.cpp on Windows](../../video-and-3d/reports/s5b-trellis-
 
 ## Claims
 
+Owner decision 2026-12-18: L5 and L6 are accepted as known limitations for
+0.9.0, because no Windows NVIDIA GPU or Apple silicon Mac is available to
+test on. Both stay in the release notes' known limitations. The steps below
+still close them when such hardware is available.
+
 | ID | Claim | Kind | Environment | Mode | Status |
 | --- | --- | --- | --- | --- | --- |
 | L1 | Today's llama.cpp release installs through Pumas on Windows (`+cpu`, and `+cuda-12` with its CUDA runtime DLLs beside the server) and macOS (`+metal`) | `release-artifact` | `representative`: `windows-2025` and `macos-15` CI, the real GitHub listing | `automated` | `satisfied` |
 | L2 | A dedicated and a router profile serve a GGUF, answer `/health` and a completion, restart with new processes, and stop, leaving no `llama-server` and freeing both ports | `system` | `representative`: Windows and macOS CI, CPU or Metal | `automated` | `satisfied` |
 | L3 | A killed `pumas-rpc` leaves no `llama-server`: the Windows Job on Windows, the new process-group watcher on macOS | `system` | `representative`: Windows and macOS CI | `automated` | `satisfied` |
 | L4 | Linux with CUDA did not regress: the same L2 and L3 checks pass | `system` | `required-real`: RTX 5090 Laptop GPU, `gpu.sh` | `automated` | `satisfied` |
-| L5 | llama.cpp generates on a Windows NVIDIA GPU (the CUDA backend with the bundled cudart) | `system` | `required-real`: Windows with an NVIDIA GPU | either | `blocked`: no Windows GPU machine |
-| L6 | Metal offload and memory placement on real Apple silicon | `system` | `required-real`: an Apple silicon Mac | either | `partial`: Metal ran in the `macos-15` VM only |
+| L5 | llama.cpp generates on a Windows NVIDIA GPU (the CUDA backend with the bundled cudart) | `system` | `required-real`: Windows with an NVIDIA GPU | either | `accepted` as a known limitation (owner decision 2026-12-18): no Windows GPU machine |
+| L6 | Metal offload and memory placement on real Apple silicon | `system` | `required-real`: an Apple silicon Mac | either | `accepted` as a known limitation (owner decision 2026-12-18): Metal ran in the `macos-15` VM only |
 
 ## Upstream assets (b13104, 2026-12-09)
 

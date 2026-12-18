@@ -19,12 +19,10 @@ device number), #158 (import publication kept out of the watcher).
 **Current phase:** verifying on `main`. S1–S8 merged ([#190], [#209]), and
 S4b (A2b) in [#273] (2026-12-11).
 
-**Next slice:** none in code. A2b's larger live file needs the owner: it
-fetches the rest of a truncated file from the Hub, which the current
-no-download rule forbids. The owner either allows one such download or
-accepts A2b on the simulated tests and the 1 MB live file below. A2b gates
-0.9.0 (owner decision 2026-12-09: "the point of importing is that you dont
-need to download what is already on disk").
+**Next slice:** none. On 2026-12-18 the owner accepted A2b on the simulated
+tests and the 1 MB live file below, so no larger file is resumed for
+0.9.0. A2b gates 0.9.0 (owner decision 2026-12-09: "the point of
+importing is that you dont need to download what is already on disk").
 
 **Release sign-off (2026-12-17, `main` at `dd59f2f5`):** in a scratch HOME,
 `cargo test -p pumas-library --lib -- import_source` passed
@@ -119,7 +117,7 @@ each now a regression test:
 | --- | --- | --- | --- |
 | A1 | Importing a file whose bytes match a repository yields a record equal to a download of the same files at the same revision (repo, revision, evidence, pipeline tag, task, modalities, license, card, artifact ID, expected files, model ID) | integration, simulated Hub, automated: `import_of_published_bytes_equals_a_download_of_them` compares the whole `metadata.json` except timestamps; system, real Hub, opt-in: `live_import_record_equals_download_record` | satisfied (both; live evidence below) |
 | A2 | A missing companion is reported by name and refused without consent; with consent it is fetched through download custody | integration, simulated, automated (same test) | satisfied |
-| A2b | A truncated local file is completed by resuming, not refetching. Gates 0.9.0 | integration, simulated Hub, automated: `a_truncated_local_file_is_completed_by_resuming_it` (one ranged transfer, no whole one, original untouched), `a_truncated_file_whose_bytes_are_not_the_start_is_fetched_whole_with_a_reason`, `a_truncated_file_is_planned_only_for_its_claimed_repository`; system, real Hub: a 1 MB LFS file truncated in a scratch root (below) | simulated and live (1 MB file) satisfied, rechecked 2026-12-17; a larger file needs a download the owner allows, or the owner accepts this evidence |
+| A2b | A truncated local file is completed by resuming, not refetching. Gates 0.9.0 | integration, simulated Hub, automated: `a_truncated_local_file_is_completed_by_resuming_it` (one ranged transfer, no whole one, original untouched), `a_truncated_file_whose_bytes_are_not_the_start_is_fetched_whole_with_a_reason`, `a_truncated_file_is_planned_only_for_its_claimed_repository`; system, real Hub: a 1 MB LFS file truncated in a scratch root (below) | simulated and live (1 MB file) satisfied, rechecked 2026-12-17; `accepted` on this evidence (owner decision 2026-12-18; no larger live file) |
 | A3 | Weak matches are never applied without confirmation; each 0.8.0 lookup bug has a regression test | focused, automated (table above) | satisfied |
 | A4 | RPC, native crate and desktop imports run the same backend path; wizard matching code removed | contract + component tests; desktop wiring | satisfied (frontend projection tests, RPC dispatch) |
 | A5 | Existing imported records can be re-identified without re-copying; the two 0.8.0 test imports are repaired this way | integration simulated (`refetch_without_repo_id_…`); real records, read-only dry run (`live_reidentification_dry_run_of_existing_records`) | simulated satisfied; real dry run confirms both (below); applying is D5 |
@@ -228,6 +226,12 @@ Owner decisions of 2026-12-01:
   automatically; not-found is recorded with when and why and not retried
   automatically; offline and rate limits defer with backoff.
 - **D4 (accepted).** Only the commit `main` resolves to is compared.
+
+Owner decision of 2026-12-18:
+
+- **A2b evidence accepted.** A2b is accepted on the simulated tests and the
+  1 MB live resume. No larger truncated file is resumed against the Hub for
+  0.9.0.
 
 Owner decision of 2026-12-09:
 

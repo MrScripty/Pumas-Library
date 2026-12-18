@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   reason; Windows stays refused with its reason. There is no Mac test host:
   the macOS CI legs are the evidence (`evidence/ollama-macos-aarch64.json`).
 
+- Sharing view for connector plugins (ADR 0017 section 6). A new Sharing
+  place in the rail shows each connector's install (with the build stage, then
+  the development source, repository, commit, licence and source link), the
+  privacy notice whenever it is not current, enrolment with the confirmation
+  code and its expiry, where the box token is kept, sharing with a draining
+  stop and a "stop now", model and endpoint picks, the network options and
+  live status from `/events/connector-updates` (now forwarded by the desktop
+  bridge). The view only renders the backend's descriptors, eligibility and
+  reasons.
 - Connector supervisor (ADR 0017 sections 2, 3, 5 and 7). Pumas installs a
   connector by building its development source with the host's Go (never
   installed; the module proxy and `go.sum` only, scratch Go directories, a
@@ -691,6 +700,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the Nunchaku extra installed.
 
 ### Fixed
+
+- Connector status (ADR 0017 section 5): a stop's result stays shown as
+  `stopped` with whether it was complete (an incomplete drain is never shown
+  as a clean stop) until the next start or policy change, instead of turning
+  into `off` at once. `in_flight` follows each shared call entering and
+  leaving the listener. An event type the manifest does not map (such as
+  ct-agent's `models_changed`) is counted in the new `unknown_events`, not
+  shown as the last error. `engine.engine` is the object the connector
+  reported, not that object as a JSON string. Each served model in the
+  policy gains `shared_as`, the name the network sees it by.
 
 - Ollama on Apple Silicon now selects upstream's macOS server archive
   (`ollama-darwin.tgz`, or an arch-specific `ollama-darwin-arm64` archive

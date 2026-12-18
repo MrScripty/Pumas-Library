@@ -15,6 +15,7 @@ import { StopServedButton } from './components/calm/StopServedButton';
 import { TitleBar } from './components/calm/TitleBar';
 import { Toasts, useToasts } from './components/calm/Toasts';
 import { projectEngines, type Engine } from './components/calm/engines';
+import { SharingPage } from './components/calm/sharing/SharingPage';
 import type { CalmView, EngineSetupNeed, LibraryFilter } from './components/calm/navigation';
 import { useThemePreference } from './components/calm/useThemePreference';
 import { useStatus } from './hooks/useStatus';
@@ -376,6 +377,7 @@ export default function InferencePluginsApp() {
         view={view}
         engines={engines}
         showEngines={true}
+        showSharing={true}
         ramTotalBytes={systemResources?.ram.total ?? null}
         vramTotalBytes={systemResources?.gpu.memory_total ?? null}
         onNavigate={navigate}
@@ -399,6 +401,8 @@ export default function InferencePluginsApp() {
             onProfilesChanged={refreshServing}
             presetSetup={enginePresetSetup}
           />
+        ) : view.kind === 'sharing' ? (
+          <SharingPage libraryModels={libraryModels} />
         ) : view.kind === 'engine' ? (
           <div className="view">
             <p className="note">This engine is not registered by the backend.</p>

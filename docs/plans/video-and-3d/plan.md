@@ -1,16 +1,21 @@
 # Plan: Video and 3D, end to end
 
-**Plan status:** `Verifying`
+**Plan status:** `Accepted` (2026-12-17, release sign-off)
 
-**Current phase:** S6, verification of the merged stack (2026-12-01)
+**Current phase:** none; A1–A9 are satisfied on `main`.
 
-**Next slice:** S6: A9 on the merged stack (#180, #181, #183, #188, #198 into main, CI green); then close this plan, keeping ADR 0010 and the contracts as the durable record. Release notes for 0.9.0 are written by the release plan from the CHANGELOG `[Unreleased]` entries.
+**Next slice:** none. ADR 0010 and the contracts are the durable record; the
+plan can be deleted once 0.9.0 ships. Release notes for 0.9.0 are written by
+the release plan from the CHANGELOG `[Unreleased]` entries, and carry the
+limitations it lists (trellis.cpp never run on a Windows GPU; refused on
+macOS).
 
-**Acceptance status:** `partial` (A1–A8 satisfied; A9 by CI)
+**Acceptance status:** `satisfied` (A1–A8 live and simulated; A9 on `main`,
+2026-12-17)
 
 **Decision:** [ADR 0010](../../adr/0010-video-and-3d-modalities.md). It builds
 on [ADR 0005](../../adr/0005-modality-primitives.md), whose
-[plan](../modality-primitives/plan.md) is closed out in parallel by the audio
+[plan](https://github.com/MrScripty/Pumas-Library/blob/bf1ddff8bedb3385df11c74ac2df776234208c8a/docs/plans/modality-primitives/plan.md) (deleted in `d6654a0e`) is closed out in parallel by the audio
 work. This plan adds primitives to that layer; it does not change the audio or
 image primitives.
 
@@ -72,7 +77,7 @@ Notes:
 | A6 | Disconnecting during video generation cancels it at a denoising checkpoint, no artifact is published, and the next request succeeds on the same device. | `system` | `required-real` | `automated` | `satisfied` | [S4b report](reports/s4b-ltx-video-generation.md) |
 | A7 | An image-to-3D model generates a GLB from an image: the artifact parses as glTF 2.0 with at least one mesh and nonzero faces, and the result's `vertices` and `faces` match it. Or, if the owner declines the family package, `mesh_generation` is reported unavailable with its reason. | `system` | `required-real` | `automated` | `satisfied` | [S5 report](reports/s5-trellis-mesh-generation.md) |
 | A8 | `GET /v1/artifacts/{id}` returns the published bytes with their media type and digest; `DELETE` removes them; an unpublished staging directory is removed at startup. | `integration` | `simulated` | `automated` | `satisfied` | `artifacts.rs` tests; live read and delete in the [S4 report](reports/s4-video-generation.md) |
-| A9 | Existing v1 requests, results and stream events are unchanged. The model-operations, vision, consumer and Torch tests pass, except for additive descriptor fields. | `contract` | `simulated` | `automated` | `pending` | pending |
+| A9 | Existing v1 requests, results and stream events are unchanged. The model-operations, vision, consumer and Torch tests pass, except for additive descriptor fields. | `contract` | `simulated` | `automated` | `satisfied` | [#180], [#181], [#183], [#188], [#198], [#229] and [#234] merged. `main` Build [50167768115](https://github.com/MrScripty/Pumas-Library/actions/runs/50167768115) (push, `028ca5c4`) green, including the Torch and consumer jobs. Release sign-off 2026-12-17 on `dd59f2f5`, scratch HOME: `cargo test -p pumas-rpc -- model_operations openai_gateway artifacts runtime_profiles` 272 passed (`video_tests`, `vision_tests`, artifact and gateway tests among them) |
 
 ## Scope
 
@@ -112,7 +117,7 @@ tracks in generated video.
 | S4b | Declared quantization (SDNQ backend import from `quant_method`), image-to-video through the sibling pipeline class, `steps`/`guidance` options; `sdnq` joins the Torch image package set; artifact retention (D1). Live A4–A6 on LTX-2.3 SDNQ int4 | `torch-server/`, `resolve_runtime.py` (minimal, coordinated with the Torch agent), `model_operations*`, `artifacts*` | Unit tests, live GPU | Accepted (#188) |
 | S5 | Image-to-3D: TRELLIS.2 through a managed trellis.cpp runtime (version-managed install, `trellis_cpp` provider and serving adapter, `mesh_generation` with progress, cancel by restart, memory restart policy), GLB validation into the artifact store. Live A7 | `pumas-core` `trellis_cpp_distribution`, providers and launch specs; `pumas-app-manager` installer; `pumas-rpc` `serving_trellis`, `trellis_runtime`, `model_operations/mesh*`; desktop contract; `scripts/acceptance/mesh_generation_acceptance.py` | Unit tests, clippy, live GPU | Accepted |
 | S5b | trellis.cpp serving on Windows: the process owner qualifies trellis.cpp there (kill-on-close Job), plain child paths, a platform-neutral memory reader for the restart policy; macOS stays refused | `pumas-core` process owner, `system::memory`, trellis launch spec; `pumas-rpc` `trellis_runtime`; installer tests; Native QA filters and the live Windows listing step | Windows and Linux CI, live Linux GPU | Implemented (#229). Windows CI and Linux live are satisfied. A real Windows GPU generation is blocked: no Windows GPU machine. [S5b report](reports/s5b-trellis-windows.md) |
-| S6 | Docs, changelog, release notes; close the plan | docs | Review | Active: CHANGELOG entries done; A9 waits on merge |
+| S6 | Docs, changelog, release notes; close the plan | docs | Review | Done: CHANGELOG entries; A9 satisfied 2026-12-17 |
 
 ## Decisions pending owner
 
@@ -158,3 +163,11 @@ tracks in generated video.
 - Contracts: [model operations](../../contracts/model-operations-v1.md),
   [Torch provider protocol](../../contracts/torch-provider-protocol.md),
   [generation lifetime](../../contracts/generation-lifetime.md).
+
+[#180]: https://github.com/MrScripty/Pumas-Library/pull/180
+[#181]: https://github.com/MrScripty/Pumas-Library/pull/181
+[#183]: https://github.com/MrScripty/Pumas-Library/pull/183
+[#188]: https://github.com/MrScripty/Pumas-Library/pull/188
+[#198]: https://github.com/MrScripty/Pumas-Library/pull/198
+[#229]: https://github.com/MrScripty/Pumas-Library/pull/229
+[#234]: https://github.com/MrScripty/Pumas-Library/pull/234

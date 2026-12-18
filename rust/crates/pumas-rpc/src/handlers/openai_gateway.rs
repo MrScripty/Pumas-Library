@@ -1685,10 +1685,11 @@ fn openai_model_entry_with(
 }
 
 /// The work label `/v1/models` lists in `capabilities` for a capability
-/// available now, on any runtime. The vocabulary is closed: exactly the
-/// labels Torch slots reported since v0.8.2 (`image_generation`,
-/// `video_generation`, `audio_transcription`, `speech_generation`,
-/// `text_embedding`, `rerank`), each the capability's model-operations name.
+/// available now, on any runtime. The vocabulary is closed: the labels Torch
+/// slots reported since v0.8.2 (`image_generation`, `video_generation`,
+/// `audio_transcription`, `speech_generation`, `text_embedding`, `rerank`)
+/// plus `mesh_generation` (trellis.cpp), each the capability's
+/// model-operations name.
 /// Every other capability has no work label.
 fn work_label(capability: Capability) -> Option<&'static str> {
     Some(match capability {
@@ -1698,11 +1699,11 @@ fn work_label(capability: Capability) -> Option<&'static str> {
         Capability::SpeechGeneration => "speech_generation",
         Capability::TextEmbedding => "text_embedding",
         Capability::Rerank => "rerank",
+        Capability::MeshGeneration => "mesh_generation",
         Capability::ChatGeneration
         | Capability::TextGeneration
         | Capability::ImageToText
         | Capability::MultimodalEmbedding
-        | Capability::MeshGeneration
         | Capability::Decision
         | Capability::AudioClassification => return None,
     })

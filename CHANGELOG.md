@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Tokens' ct-agent uses it to leave the GPU off the box card when every shared
   model runs on the CPU.
 
+- `/v1/models` work labels gain `mesh_generation`: a trellis.cpp mesh model
+  now lists it in `capabilities`, as other runtimes list theirs. Additive;
+  existing labels and `operations` are unchanged.
+
 - Sharing view for connector plugins (ADR 0017 section 6). A new Sharing
   place in the rail shows each connector's install (with the build stage, then
   the development source, repository, commit, licence and source link), the

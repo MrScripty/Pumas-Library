@@ -1388,12 +1388,32 @@ fn work_labels_are_the_closed_vocabulary_torch_shipped() {
         Capability::TextGeneration,
         Capability::ImageToText,
         Capability::MultimodalEmbedding,
-        Capability::MeshGeneration,
         Capability::Decision,
         Capability::AudioClassification,
     ] {
         assert_eq!(work_label(capability), None, "{capability:?}");
     }
+    // trellis.cpp's mesh work joins the closed vocabulary by its
+    // model-operations name.
+    assert_eq!(
+        work_label(Capability::MeshGeneration),
+        Some("mesh_generation")
+    );
+}
+
+#[test]
+fn a_trellis_mesh_model_lists_its_work_label() {
+    use crate::contract::model_operations::Capability;
+    let facts = ModelListFacts {
+        engine_name: Some("trellis.cpp".to_owned()),
+        engine_version: None,
+        available: vec![Capability::MeshGeneration],
+    };
+    let mut mesh = loaded_status("trellis-2", "trellis-profile", None);
+    mesh.provider = RuntimeProviderId::TrellisCpp;
+    let entry = openai_model_entry_with(mesh, None, Some(&facts));
+    assert_eq!(entry["capabilities"], json!(["mesh_generation"]));
+    assert_eq!(entry["operations"], json!(["mesh_generation"]));
 }
 
 #[test]

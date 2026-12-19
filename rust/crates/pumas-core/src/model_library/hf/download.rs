@@ -10364,12 +10364,19 @@ mod tests {
         }
     }
 
+    /// Cache a repository tree as the metadata client does. `cache_key` is
+    /// the repository ID, or `<repo>@<commit>` for a pinned tree; the tree
+    /// records only the repository ID, as a fetched tree does, so a worker's
+    /// pinned revalidation accepts it.
     fn cache_repo_tree(
         client: &HuggingFaceClient,
-        repo_id: &str,
+        cache_key: &str,
         lfs_files: Vec<LfsFileInfo>,
         regular_files: Vec<String>,
     ) {
+        let repo_id = cache_key
+            .split_once('@')
+            .map_or(cache_key, |(repo, _)| repo);
         let tree = RepoFileTree {
             repo_id: repo_id.to_string(),
             lfs_files,
@@ -10380,7 +10387,7 @@ mod tests {
             cache_version: crate::model_library::types::REPO_FILE_TREE_VERSION,
         };
         std::fs::write(
-            client.get_cache_path(repo_id, "files"),
+            client.get_cache_path(cache_key, "files"),
             serde_json::to_vec(&tree).unwrap(),
         )
         .unwrap();
@@ -12567,6 +12574,16 @@ mod tests {
             }],
             Vec::new(),
         );
+        // The worker revalidates this tree before it waits on the destination
+        // lock held below, so the tree must name the admitted repository.
+        assert_eq!(
+            client
+                .get_repo_files_at_revision("acme/model", &pinned)
+                .await
+                .unwrap()
+                .repo_id,
+            "acme/model"
+        );
         let destination_lock = client
             .destination_lock(&verified.destination.identity())
             .await;
@@ -12626,6 +12643,16 @@ mod tests {
                 sha256: "a".repeat(64),
             }],
             Vec::new(),
+        );
+        // The worker revalidates this tree before it waits on the destination
+        // lock held below, so the tree must name the admitted repository.
+        assert_eq!(
+            client
+                .get_repo_files_at_revision("acme/model", &pinned)
+                .await
+                .unwrap()
+                .repo_id,
+            "acme/model"
         );
         let destination_lock = client
             .destination_lock(&verified.destination.identity())

@@ -78,6 +78,14 @@
       "id": "community-tokens",
       "displayName": "Community Tokens",
       "homepage": "https://communitytokens.org",
+      "enrollUrl": "https://communitytokens.org/#share-your-computer",
+      "enrollCodeLabel": "Enrolment code",
+      "enrollSteps": [
+        "Ask the Community Tokens operators for an invite code.",
+        "Enter it and a box name on the enrolment page.",
+        "Copy the code at the end of its command into the field below. Don't run the command.",
+        "Type the confirmation code Pumas shows on that page."
+      ],
       "defaultServer": "https://communitytokens.org",
       "serverOverride": true,
       "discloses": [

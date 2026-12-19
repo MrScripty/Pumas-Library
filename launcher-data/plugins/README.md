@@ -59,6 +59,10 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   with `connector`.
 - `network` names the network, its default gateway, whether the user may name
   another (`serverOverride`) and what its operator receives (`discloses`).
+  It may also say how to get the code `enroll` takes as `{invite_code}`: the
+  page that issues it (`enrollUrl`, an https URL), what the network calls it
+  (`enrollCodeLabel`) and a few short steps (`enrollSteps`, one line each).
+  Each is optional; the Sharing view shows generic wording without them.
 - `endpoints` come from the closed set `chat`, `images`, `speech`,
   `transcriptions` and `videos`. An endpoint without a Pumas gateway route is
   never offered, and shared video is never offered; `get_connectors` says why.

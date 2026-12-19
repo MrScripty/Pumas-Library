@@ -12,6 +12,7 @@ import { getInstallActivityPresentation } from '../utils/installActivityPresenta
 import { formatBytes } from '../utils/formatters';
 import { hueStyle } from './calm/EngineGlyph';
 import { formatGb } from './calm/format';
+import { ProgressTrack } from './calm/ProgressTrack';
 import { Tooltip } from './ui';
 
 /** A listed install with the engine names the shell resolved for its app. */
@@ -89,20 +90,7 @@ export function RuntimeInstallRow({ install, onOpen, stale = null }: RuntimeInst
       <span className="cell size">{total && total > 0 ? formatGb(total) : ''}</span>
       <span className="mods" />
       <span className="status">
-        <div className="prog" title={status.label}>
-          <div
-            className="track"
-            role="progressbar"
-            aria-label={`${title} install`}
-            aria-valuemin={status.percent === null ? undefined : 0}
-            aria-valuemax={status.percent === null ? undefined : 100}
-            aria-valuenow={status.percent ?? undefined}
-            aria-valuetext={status.label}
-          >
-            {status.percent !== null && <div className="fill" style={{ width: `${status.percent}%` }} />}
-          </div>
-          <span className="txt">{status.text}</span>
-        </div>
+        <ProgressTrack label={`${title} install`} percent={status.percent} text={status.text} valueText={status.label} />
       </span>
       <div className="actions">
         {open && (

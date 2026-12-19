@@ -128,6 +128,10 @@
   mask-position: center; mask-repeat: no-repeat; mask-size: contain;
   -webkit-mask-position: center; -webkit-mask-repeat: no-repeat; -webkit-mask-size: contain;
 }
+/* A raster mark (a PNG such as pixel art) is shown whole: never cropped to
+   the circle, only scaled, with hard pixel edges. Its sizes here (28, 40 and
+   56 px) divide a 280 px mark by whole numbers. */
+.calm .engine img.raster { border-radius: 0; object-fit: contain; image-rendering: pixelated; }
 .calm .engine .mono-glyph { display: none; width: 28px; height: 28px; border-radius: 50%; place-items: center; font-weight: 700; font-size: 12px; color: var(--on-hue); background: var(--hue); }
 .calm .engine.noimg img { display: none; }
 .calm .engine.noimg .mono-glyph { display: grid; }
@@ -472,9 +476,48 @@
 .calm .empty { max-width: 460px; margin: 9vh auto 0; text-align: center; }
 .calm .empty .engine { margin: 0 auto 16px; width: 72px; height: 72px; }
 .calm .empty .engine img, .calm .empty .engine .engine-mark, .calm .empty .engine .mono-glyph { width: 52px; height: 52px; }
+.calm .empty .engine img.raster { width: 56px; height: 56px; }
 .calm .empty h1 { font-size: 22px; margin: 0 0 6px; font-weight: 600; }
 .calm .empty p { color: var(--text-2); margin: 0 0 18px; }
 .calm .panel { border: 1px solid var(--rule-soft); border-radius: 12px; padding: 14px; }
+.calm .empty .install-progress { max-width: 320px; margin: 0 auto; }
+.calm .empty .message { text-align: left; margin: 0 0 14px; }
+
+/* Sharing: a connector's page, laid out as an engine page. */
+.calm .meta-row { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin: -12px 0 18px; color: var(--text-3); font-size: 12.5px; }
+.calm .empty .meta-row { justify-content: center; margin: 16px 0 0; }
+.calm .meta-row a { color: var(--text-2); }
+.calm .page-notes { display: grid; gap: 8px; margin: 0 0 18px; }
+.calm .page-notes:empty { display: none; }
+.calm .page-notes .message { margin: 0; }
+.calm .blockers { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; color: var(--text-2); font-size: 13px; }
+.calm .blockers li { display: flex; gap: 8px; align-items: center; }
+.calm .blockers li::before { content: ""; flex: none; width: 7px; height: 7px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid var(--text-3); }
+.calm .chips { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.calm .chips li { padding: 3px 10px; border-radius: 999px; background: var(--shelf); color: var(--text-2); font-size: 12.5px; }
+.calm .notice-points { list-style: disc; margin: 10px 0 0; padding-left: 20px; display: grid; gap: 4px; color: var(--text-2); font-size: 13px; }
+.calm .steps { list-style: decimal; margin: 0 0 12px; padding-left: 22px; display: grid; gap: 3px; color: var(--text-2); font-size: 13px; }
+.calm .steps li::marker { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.calm .enrol-row { display: flex; align-items: flex-end; gap: 8px; flex-wrap: wrap; }
+.calm .enrol-code { display: grid; gap: 4px; flex: 1 1 220px; max-width: 320px; }
+.calm .lbl { color: var(--text-3); font-size: 12.5px; }
+.calm .confirm { display: grid; justify-items: start; gap: 6px; padding: 14px 16px; border-radius: 12px; background: var(--ink); border: 1px solid var(--rule-soft); }
+.calm .confirm-code { font-size: 30px; letter-spacing: 0.14em; line-height: 1.2; color: var(--text); }
+.calm .confirm-actions { display: flex; gap: 8px; margin-top: 4px; }
+.calm .enrolled-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-height: 32px; }
+.calm .enrolled-row .btn { margin-left: auto; }
+.calm .message .msg-actions { display: flex; gap: 8px; margin-left: auto; flex: none; }
+.calm .message:has(.msg-actions) { align-items: center; flex-wrap: wrap; }
+.calm .li .pick { display: flex; gap: 10px; align-items: center; }
+.calm .li .served { display: inline-flex; align-items: center; gap: 6px; color: var(--text-3); font-size: 12.5px; white-space: nowrap; }
+.calm .li .served i { width: 7px; height: 7px; border-radius: 50%; background: var(--text-3); }
+.calm .li .served.on { color: var(--text-2); }
+.calm .li .served.on i { background: var(--hue); }
+.calm .group-h { margin: 16px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-3); }
+.calm .field-value { justify-self: end; color: var(--text); font-variant-numeric: tabular-nums; }
+/* A connector's update builds in its version cell: the bar takes its own line. */
+.calm .fact dd:has(> .prog) { flex-wrap: wrap; }
+.calm .fact dd > .prog { flex: 1 0 100%; min-width: 0; }
 
 /* Find models: one result row per Hugging Face model. It shares the Library
    row's kind, name, status, progress and action styles; its own grid keeps

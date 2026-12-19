@@ -3,6 +3,7 @@ import type { ConnectorDescriptor, ConnectorPolicy as Policy } from '@pumas/desk
 import type { ModelInfo } from '../../../types/apps';
 import type { ConnectorCommand } from '../../../hooks/useConnectors';
 import { KindIcon } from '../kinds';
+import { endpointText } from './connectorText';
 
 type Run = (command: ConnectorCommand) => Promise<boolean>;
 
@@ -26,7 +27,7 @@ function AliasInput({ modelId, alias, onSave }: { modelId: string; alias: string
   return (
     <input
       className="input"
-      style={{ width: 150 }}
+      style={{ width: 160 }}
       aria-label={`Name shared as for ${modelId}`}
       data-testid={`connector-alias-${modelId}`}
       placeholder="Name on the network"
@@ -39,7 +40,36 @@ function AliasInput({ modelId, alias, onSave }: { modelId: string; alias: string
   );
 }
 
-/** Model picks, endpoint picks and network controls. Eligibility is the backend's. */
+/** One switch row in the options section; its reason, when the backend gives one, sits under the label. */
+function SwitchField({ id, label, hint, checked, disabled, onToggle }: {
+  id: string;
+  label: string;
+  hint?: string | null | undefined;
+  checked: boolean;
+  disabled: boolean;
+  onToggle: () => void;
+}) {
+  return (
+    <div className="field">
+      <span id={`${id}-label`}>
+        {label}
+        {hint && <small data-testid={`${id}-reason`}>{hint}</small>}
+      </span>
+      <button
+        type="button"
+        className="switch"
+        role="switch"
+        data-testid={id}
+        aria-checked={checked}
+        aria-labelledby={`${id}-label`}
+        disabled={disabled}
+        onClick={onToggle}
+      />
+    </div>
+  );
+}
+
+/** Model picks, then the network options. Eligibility and every reason are the backend's. */
 export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }: PolicyProps) {
   const id = descriptor.id;
   const setPolicy = (change: PolicyChange) =>
@@ -73,122 +103,102 @@ export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }
       : [...policy.allowed_endpoints, endpoint];
     void setPolicy({ allowed_endpoints: allowed });
   };
+  const max = descriptor.controls.concurrency?.max;
 
   return (
     <>
       <section className="section" aria-labelledby="connector-models-h" data-testid="connector-models">
         <div className="sec-h">
           <h2 id="connector-models-h">Shared models</h2>
-          <p>Models this connector can share; a pick is offered only while a preset serves it, and sharing never loads anything</p>
+          <p>Offered only while served</p>
         </div>
-        <ul className="list">
-          {rows.map(({ model_id: modelId, eligible, reason }) => {
-            const model = names.get(modelId);
-            const pick = picked.get(modelId);
-            return (
-              <li key={modelId} className="li" data-testid={`connector-model-row-${modelId}`}>
-                {model ? <KindIcon category={model.category} /> : <span />}
-                <label className="name" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                  <input
-                    type="checkbox"
-                    data-testid={`connector-model-${modelId}`}
-                    checked={Boolean(pick)}
-                    disabled={busy || (!eligible && !pick)}
-                    onChange={() => togglePick(modelId)}
-                  />
-                  <span>
-                    <span className="n1">{model?.name ?? modelId}</span>
-                    {!eligible && reason && (
-                      <span className="n2" data-testid={`connector-model-reason-${modelId}`}>{reason}</span>
-                    )}
-                    {pick && (
-                      <span className="n2" data-testid={`connector-model-served-${modelId}`}>
-                        {pick.served ? 'Served now: offered to the network' : 'Not served now: not offered'}
-                      </span>
-                    )}
-                  </span>
-                </label>
-                {pick ? <AliasInput key={pick.alias} modelId={modelId} alias={pick.alias} onSave={(alias) => saveAlias(modelId, alias)} /> : <span />}
-                <span />
-              </li>
-            );
-          })}
-        </ul>
-      </section>
-
-      <section className="section" aria-labelledby="connector-endpoints-h" data-testid="connector-endpoints">
-        <div className="sec-h">
-          <h2 id="connector-endpoints-h">What strangers may ask for</h2>
-        </div>
-        <ul className="list">
-          {policy.endpoints.map((row) => (
-            <li key={row.endpoint} className="li" data-testid={`connector-endpoint-row-${row.endpoint}`}>
-              <span />
-              <label className="name" style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-                <input
-                  type="checkbox"
-                  data-testid={`connector-endpoint-${row.endpoint}`}
-                  checked={row.eligible && policy.allowed_endpoints.includes(row.endpoint)}
-                  disabled={busy || !row.eligible}
-                  onChange={() => toggleEndpoint(row.endpoint)}
-                />
-                <span>
-                  <span className="n1">{row.endpoint}</span>
-                  {!row.eligible && (
-                    <span className="n2" data-testid={`connector-endpoint-reason-${row.endpoint}`}>
-                      {row.reason ?? 'Not available'}
+        {rows.length === 0 ? (
+          <p className="note">No library model can be shared.</p>
+        ) : (
+          <ul className="list">
+            {rows.map(({ model_id: modelId, eligible, reason }) => {
+              const model = names.get(modelId);
+              const pick = picked.get(modelId);
+              return (
+                <li key={modelId} className="li" data-testid={`connector-model-row-${modelId}`}>
+                  {model ? <KindIcon category={model.category} /> : <span />}
+                  <label className="name pick">
+                    <input
+                      type="checkbox"
+                      data-testid={`connector-model-${modelId}`}
+                      checked={Boolean(pick)}
+                      disabled={busy || (!eligible && !pick)}
+                      onChange={() => togglePick(modelId)}
+                    />
+                    <span>
+                      <span className="n1">{model?.name ?? modelId}</span>
+                      {!eligible && reason && (
+                        <span className="n2" data-testid={`connector-model-reason-${modelId}`}>{reason}</span>
+                      )}
                     </span>
-                  )}
-                </span>
-              </label>
-              <span />
-              <span />
-            </li>
-          ))}
-        </ul>
+                  </label>
+                  {pick ? (
+                    <span className={`served${pick.served ? ' on' : ''}`} data-testid={`connector-model-served-${modelId}`}>
+                      <i aria-hidden="true" />
+                      {pick.served ? 'Served' : 'Not served'}
+                    </span>
+                  ) : <span />}
+                  {pick ? <AliasInput key={pick.alias} modelId={modelId} alias={pick.alias} onSave={(alias) => saveAlias(modelId, alias)} /> : <span />}
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </section>
 
-      {(descriptor.controls.allow_tools || descriptor.controls.vouched_only) && (
-        <section className="section" aria-labelledby="connector-controls-h" data-testid="connector-controls">
-          <div className="sec-h">
-            <h2 id="connector-controls-h">Network options</h2>
+      <section className="section" aria-labelledby="connector-options-h" data-testid="connector-controls">
+        <div className="sec-h">
+          <h2 id="connector-options-h">Network options</h2>
+        </div>
+        {max !== undefined && (
+          <div className="field" data-testid="connector-slots">
+            <span>
+              Calls at once
+              <small>Set by the shared models’ presets</small>
+            </span>
+            <span className="field-value">
+              {policy.slots ?? '–'} <span className="note">of {max}</span>
+            </span>
           </div>
-          {descriptor.controls.allow_tools && (
-            <div className="field">
-              <span id="connector-allow-tools-label">
-                Allow tool calls<small>Requests that ask the model to call tools</small>
-              </span>
-              <button
-                type="button"
-                className="switch"
-                role="switch"
-                data-testid="connector-allow-tools"
-                aria-checked={policy.allow_tools}
-                aria-labelledby="connector-allow-tools-label"
-                disabled={busy}
-                onClick={() => void setPolicy({ allow_tools: !policy.allow_tools })}
-              />
-            </div>
-          )}
-          {descriptor.controls.vouched_only && (
-            <div className="field">
-              <span id="connector-vouched-only-label">
-                Vouched accounts only<small>Serve only accounts someone has vouched for</small>
-              </span>
-              <button
-                type="button"
-                className="switch"
-                role="switch"
-                data-testid="connector-vouched-only"
-                aria-checked={policy.vouched_only}
-                aria-labelledby="connector-vouched-only-label"
-                disabled={busy}
-                onClick={() => void setPolicy({ vouched_only: !policy.vouched_only })}
-              />
-            </div>
-          )}
-        </section>
-      )}
+        )}
+        <div role="group" aria-labelledby="connector-endpoints-h" data-testid="connector-endpoints">
+          <h3 className="group-h" id="connector-endpoints-h">Requests</h3>
+          {policy.endpoints.map((row) => (
+            <SwitchField
+              key={row.endpoint}
+              id={`connector-endpoint-${row.endpoint}`}
+              label={endpointText(row.endpoint)}
+              hint={row.eligible ? null : row.reason ?? 'Not available'}
+              checked={row.eligible && policy.allowed_endpoints.includes(row.endpoint)}
+              disabled={busy || !row.eligible}
+              onToggle={() => toggleEndpoint(row.endpoint)}
+            />
+          ))}
+        </div>
+        {descriptor.controls.allow_tools && (
+          <SwitchField
+            id="connector-allow-tools"
+            label="Tool calls"
+            checked={policy.allow_tools}
+            disabled={busy}
+            onToggle={() => void setPolicy({ allow_tools: !policy.allow_tools })}
+          />
+        )}
+        {descriptor.controls.vouched_only && (
+          <SwitchField
+            id="connector-vouched-only"
+            label="Vouched accounts only"
+            checked={policy.vouched_only}
+            disabled={busy}
+            onToggle={() => void setPolicy({ vouched_only: !policy.vouched_only })}
+          />
+        )}
+      </section>
     </>
   );
 }

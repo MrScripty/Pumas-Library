@@ -1,29 +1,36 @@
-import { Power, Share2, Square } from 'lucide-react';
+import { Activity, Bookmark, CircleArrowUp, MessagesSquare, Power, Share2, Square } from 'lucide-react';
 import type { ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contract';
 import type { ModelInfo } from '../../../types/apps';
 import { useConnectors, type ConnectorCommand } from '../../../hooks/useConnectors';
-import { ConnectorEnrolment, ConnectorInstall, ConnectorNotice } from './ConnectorSetup';
+import { ExternalLink } from '../../ui/ExternalLink';
+import { Tooltip } from '../../ui';
+import { EngineGlyph, hueStyle, type EnginePip, type EngineState } from '../EngineGlyph';
+import { Fact } from '../Fact';
+import { NotInstalled } from '../NotInstalled';
+import { PageHead } from '../PageHead';
+import { ProgressTrack } from '../ProgressTrack';
+import { themedImageSrc } from '../engines';
+import type { ResolvedTheme } from '../useThemePreference';
+import { ConnectorEnrolment, ConnectorNotice } from './ConnectorSetup';
 import { ConnectorPolicy } from './ConnectorPolicy';
-import { callTotal, connectorStateText, formatCount, formatTime, usageLines } from './connectorText';
+import { buildProgress, connectorStateText, formatCount, formatTime, stageText, usageLines, usageText, callTotal } from './connectorText';
+
+type Run = (command: ConnectorCommand) => Promise<boolean>;
 
 interface SharingPageProps {
   libraryModels: readonly ModelInfo[];
+  theme: ResolvedTheme;
 }
 
 /**
- * Sharing: one panel per connector plugin (ADR 0017 s6). A projection of the
- * backend's descriptors and live status; every refusal shows the backend's reason.
+ * Sharing: one page per connector plugin (ADR 0017 s6), laid out as an engine
+ * page. A projection of the backend's descriptors and live status; every
+ * refusal shows the backend's reason.
  */
-export function SharingPage({ libraryModels }: SharingPageProps) {
+export function SharingPage({ libraryModels, theme }: SharingPageProps) {
   const { descriptors, statuses, loadError, refusals, busy, run } = useConnectors();
   return (
     <div className="view" data-testid="sharing-view">
-      <div className="view-head">
-        <div>
-          <h1>Sharing</h1>
-          <div className="sub">Lend this machine’s served models to a network when you are not using them</div>
-        </div>
-      </div>
       {loadError && <p className="message error" role="alert">{loadError}</p>}
       {descriptors === null ? (
         <p className="note" role="status">Loading…</p>
@@ -31,7 +38,7 @@ export function SharingPage({ libraryModels }: SharingPageProps) {
         <p className="note">No connector plugins are registered.</p>
       ) : (
         descriptors.map((descriptor) => (
-          <ConnectorPanel
+          <ConnectorPage
             key={descriptor.id}
             descriptor={descriptor}
             status={statuses.get(descriptor.id) ?? null}
@@ -39,6 +46,7 @@ export function SharingPage({ libraryModels }: SharingPageProps) {
             busy={busy.has(descriptor.id)}
             run={(command) => run(descriptor.id, command)}
             libraryModels={libraryModels}
+            theme={theme}
           />
         ))
       )}
@@ -46,143 +54,322 @@ export function SharingPage({ libraryModels }: SharingPageProps) {
   );
 }
 
-interface PanelProps {
+interface PageProps {
   descriptor: ConnectorDescriptor;
   status: ConnectorStatus | null;
   refusal: string | null;
   busy: boolean;
-  run: (command: ConnectorCommand) => Promise<boolean>;
+  run: Run;
   libraryModels: readonly ModelInfo[];
+  theme: ResolvedTheme;
 }
 
-function ConnectorPanel({ descriptor, status, refusal, busy, run, libraryModels }: PanelProps) {
+/** The ring the glyph draws for the connector's state, as an engine's does. */
+function glyphState(status: ConnectorStatus | null): { state: EngineState; pip: EnginePip } {
+  switch (status?.state.state) {
+    case 'online':
+      return { state: 'running', pip: status.in_flight > 0 ? 'busy' : 'none' };
+    case 'starting':
+    case 'awaiting_confirmation':
+    case 'reconnecting':
+    case 'stopping':
+      return { state: 'starting', pip: 'none' };
+    case 'failed':
+      return { state: 'error', pip: 'error' };
+    default:
+      return { state: 'stopped', pip: 'none' };
+  }
+}
+
+/** The connector's mark, credited where the manifest gives a credit. */
+function ConnectorGlyph({ descriptor, theme, state, pip }: {
+  descriptor: ConnectorDescriptor;
+  theme: ResolvedTheme;
+  state: EngineState;
+  pip?: EnginePip;
+}) {
+  const glyph = (
+    <EngineGlyph
+      provider={descriptor.id}
+      iconSrc={themedImageSrc(descriptor.image, descriptor.image_dark, theme)}
+      label={descriptor.display_name}
+      state={state}
+      pip={pip ?? 'none'}
+    />
+  );
+  if (!descriptor.image_credit) return glyph;
+  return (
+    <Tooltip content={descriptor.image_credit}>
+      <span role="img" aria-label={descriptor.image_credit} data-testid="connector-mark">
+        {glyph}
+      </span>
+    </Tooltip>
+  );
+}
+
+/** Licence and source, one quiet line. */
+function MetaRow({ descriptor }: { descriptor: ConnectorDescriptor }) {
+  return (
+    <p className="meta-row" data-testid="connector-meta">
+      <span>{descriptor.license.spdx}</span>
+      <ExternalLink href={descriptor.license.source}>Source</ExternalLink>
+    </p>
+  );
+}
+
+function ConnectorPage({ descriptor, status, refusal, busy, run, libraryModels, theme }: PageProps) {
+  const install = status?.install ?? { state: 'not_installed' as const };
+  // A build that runs while an update builds or after an update fails still counts.
+  const installedCommit =
+    install.state === 'installed' ? install.commit : install.state === 'not_installed' ? null : install.installed_commit ?? null;
+  const hue = hueStyle(descriptor.id);
+
+  if (!installedCommit) {
+    return (
+      <article data-testid={`connector-${descriptor.id}`} aria-label={descriptor.display_name} style={hue}>
+        <NotInstalled
+          glyph={<ConnectorGlyph descriptor={descriptor} theme={theme} state="missing" />}
+          name={descriptor.display_name}
+          description={descriptor.description}
+        >
+          <ConnectorInstallAction descriptor={descriptor} status={status} busy={busy} run={run} />
+          {refusal && <p className="message error" role="alert" data-testid="connector-refusal">{refusal}</p>}
+          <MetaRow descriptor={descriptor} />
+        </NotInstalled>
+      </article>
+    );
+  }
+
+  return (
+    <InstalledPage
+      descriptor={descriptor}
+      status={status}
+      refusal={refusal}
+      busy={busy}
+      run={run}
+      libraryModels={libraryModels}
+      theme={theme}
+    />
+  );
+}
+
+/** Install, the build's progress, or the failed stage with its reason. */
+function ConnectorInstallAction({ descriptor, status, busy, run }: Omit<PageProps, 'refusal' | 'libraryModels' | 'theme'>) {
+  const install = status?.install ?? { state: 'not_installed' as const };
+  if (install.state === 'installing') {
+    const progress = buildProgress(install);
+    return (
+      <div className="install-progress" data-testid="connector-install-progress">
+        <ProgressTrack label={`${descriptor.display_name} build`} {...progress} />
+      </div>
+    );
+  }
+  return (
+    <>
+      {!descriptor.host.qualified && (
+        <p className="message warn" role="status" data-testid="connector-host-reason">
+          {descriptor.host.reason ?? 'This machine is not supported.'}
+        </p>
+      )}
+      {install.state === 'failed' && (
+        <p className="message error" role="alert" data-testid="connector-install-failed">
+          {stageText(install.stage)} failed: {install.reason}
+        </p>
+      )}
+      <Tooltip content="Builds it from source on this machine">
+        <button
+          type="button"
+          className="btn primary"
+          data-testid="connector-install"
+          disabled={busy}
+          onClick={() => void run((api) => api.install_connector(descriptor.id))}
+        >
+          {install.state === 'failed' ? 'Try again' : 'Install'}
+        </button>
+      </Tooltip>
+    </>
+  );
+}
+
+function InstalledPage({ descriptor, status, refusal, busy, run, libraryModels, theme }: PageProps) {
   const id = descriptor.id;
   const state = status ? connectorStateText(status.state) : null;
   const policy = status?.policy ?? null;
-  const installed = status?.install.state === 'installed';
   const stopping = status?.state.state === 'stopping' ? status.state : null;
+  const missing = status?.state.state === 'off' ? status.state.missing : [];
+  const ring = glyphState(status);
+  // What is missing and the confirmation code show below the header, so the line stays short.
+  const detail = status?.state.state === 'off' || status?.state.state === 'awaiting_confirmation' ? null : state?.detail;
 
   return (
-    <article data-testid={`connector-${id}`} aria-label={descriptor.display_name}>
-      <div className="p-head">
-        <Share2 className="i lg" aria-hidden="true" />
-        <div>
-          <h1>{descriptor.display_name}</h1>
-          <div className="state" role="status" data-testid="connector-state">
-            <i className={status?.state.state === 'online' ? 'on' : ''} aria-hidden="true" />
+    <article data-testid={`connector-${id}`} aria-label={descriptor.display_name} style={hueStyle(id)}>
+      <PageHead
+        glyph={<ConnectorGlyph descriptor={descriptor} theme={theme} state={ring.state} pip={ring.pip} />}
+        title={descriptor.display_name}
+        on={status?.state.state === 'online'}
+        statusTestId="connector-state"
+        status={
+          <>
             {state ? state.title : 'Not running'}
-            {state?.detail && <span className="note" data-testid="connector-state-reason">{state.detail}</span>}
-          </div>
-        </div>
-        {installed && policy && (
-          <div className="end">
-            {policy.sharing ? (
-              <>
-                <button
-                  type="button"
-                  className="btn"
-                  data-testid="connector-stop"
-                  disabled={busy || Boolean(stopping)}
-                  title="Lets calls in progress finish first"
-                  onClick={() => void run((api) => api.set_connector_sharing(id, false, false))}
-                >
-                  <Square className="i sm" aria-hidden="true" />
-                  Stop sharing
-                </button>
-                <button
-                  type="button"
-                  className="btn quiet"
-                  data-testid="connector-stop-now"
-                  disabled={busy}
-                  title="Ends calls in progress"
-                  onClick={() => void run((api) => api.set_connector_sharing(id, false, true))}
-                >
-                  Stop now
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="btn primary"
-                data-testid="connector-start"
-                disabled={busy}
-                onClick={() => void run((api) => api.set_connector_sharing(id, true, false))}
-              >
-                <Power className="i sm" aria-hidden="true" />
-                Start sharing
-              </button>
-            )}
-          </div>
+            {detail && <span className="note" data-testid="connector-state-reason">· {detail}</span>}
+          </>
+        }
+        actions={policy && <SharingActions id={id} sharing={policy.sharing} stopping={Boolean(stopping)} busy={busy} run={run} />}
+      />
+      <MetaRow descriptor={descriptor} />
+      <div className="page-notes">
+        {refusal && <p className="message error" role="alert" data-testid="connector-refusal">{refusal}</p>}
+        {stopping && (
+          <p className="message" role="status" data-testid="connector-draining">
+            Finishing calls{stopping.waiting_on.length ? `: waiting on ${stopping.waiting_on.join(', ')}` : ''}
+          </p>
+        )}
+        {status?.last_error && (
+          <p className="message error" data-testid="connector-last-error" title={formatTime(status.last_error.time)}>
+            {status.last_error.message}
+          </p>
+        )}
+        {status?.shared_models_reason && (
+          <p className="message warn" role="status" data-testid="connector-shared-models-reason">{status.shared_models_reason}</p>
+        )}
+        {missing.length > 0 && (
+          <ul className="blockers" aria-label="Before sharing starts" data-testid="connector-missing">
+            {missing.map((blocker) => <li key={blocker.code}>{blocker.reason}</li>)}
+          </ul>
         )}
       </div>
-      <p className="note" style={{ marginBottom: 18 }}>{descriptor.description}</p>
-      {refusal && <p className="message error" role="alert" data-testid="connector-refusal">{refusal}</p>}
-      {stopping && (
-        <p className="message" role="status" data-testid="connector-draining">
-          Finishing calls in progress{stopping.waiting_on.length ? `: waiting on ${stopping.waiting_on.join(', ')}` : ''}.
-        </p>
-      )}
-
-      <ConnectorInstall descriptor={descriptor} status={status} busy={busy} run={run} />
-      {installed && policy && (
+      {status && <LiveFacts descriptor={descriptor} status={status} busy={busy} run={run} />}
+      {policy && (
         <>
           {!policy.notice_current && <ConnectorNotice descriptor={descriptor} busy={busy} run={run} />}
           <ConnectorEnrolment descriptor={descriptor} status={status} busy={busy} run={run} />
           <ConnectorPolicy descriptor={descriptor} policy={policy} libraryModels={libraryModels} busy={busy} run={run} />
         </>
       )}
-      {status && <ConnectorStatusFacts status={status} />}
     </article>
   );
 }
 
-function ConnectorStatusFacts({ status }: { status: ConnectorStatus }) {
-  const enrolment = status.enrolment.state === 'enrolled' ? status.enrolment : null;
-  const missing = status.state.state === 'off' ? status.state.missing : [];
+function SharingActions({ id, sharing, stopping, busy, run }: {
+  id: string;
+  sharing: boolean;
+  stopping: boolean;
+  busy: boolean;
+  run: Run;
+}) {
+  if (!sharing) {
+    return (
+      <button
+        type="button"
+        className="btn primary"
+        data-testid="connector-start"
+        disabled={busy}
+        onClick={() => void run((api) => api.set_connector_sharing(id, true, false))}
+      >
+        <Power className="i sm" aria-hidden="true" />
+        Start sharing
+      </button>
+    );
+  }
   return (
-    <section className="section" aria-labelledby="connector-status-h" data-testid="connector-status">
-      <div className="sec-h">
-        <h2 id="connector-status-h">Status
-        </h2>
-      </div>
-      {missing.length > 0 && (
-        <ul className="note" data-testid="connector-missing">
-          {missing.map((blocker) => <li key={blocker.code}>{blocker.reason}</li>)}
-        </ul>
-      )}
-      {status.shared_models_reason && (
-        <p className="message warn" role="status" data-testid="connector-shared-models-reason">{status.shared_models_reason}</p>
-      )}
-      {status.last_error && (
-        <p className="message error" data-testid="connector-last-error">
-          {formatTime(status.last_error.time)}: {status.last_error.message}
-        </p>
-      )}
-      <dl className="facts">
-        <div className="fact"><dt>Box</dt><dd data-testid="connector-box">{enrolment?.box_name ?? 'Not enrolled'}</dd></div>
-        <div className="fact"><dt>Server</dt><dd className="mono" data-testid="connector-server-shown">{enrolment?.server ?? '—'}</dd></div>
-        <div className="fact">
-          <dt>Shared models served</dt>
-          <dd data-testid="connector-shared-served">
-            {status.policy.served_models
-              .flatMap((model) => (model.shared_as ? [model.shared_as] : []))
-              .join(', ') || 'None'}
-          </dd>
+    <>
+      <Tooltip content="Ends calls in progress">
+        <button
+          type="button"
+          className="btn quiet"
+          data-testid="connector-stop-now"
+          disabled={busy}
+          onClick={() => void run((api) => api.set_connector_sharing(id, false, true))}
+        >
+          Stop now
+        </button>
+      </Tooltip>
+      <Tooltip content="Lets calls in progress finish first">
+        <button
+          type="button"
+          className="btn"
+          data-testid="connector-stop"
+          disabled={busy || stopping}
+          onClick={() => void run((api) => api.set_connector_sharing(id, false, false))}
+        >
+          <Square className="i sm" aria-hidden="true" />
+          Stop sharing
+        </button>
+      </Tooltip>
+    </>
+  );
+}
+
+/** The facts strip: the build, the box, the shared models and the calls, live. */
+function LiveFacts({ descriptor, status, busy, run }: {
+  descriptor: ConnectorDescriptor;
+  status: ConnectorStatus;
+  busy: boolean;
+  run: Run;
+}) {
+  const install = status.install;
+  const shared = status.policy.served_models.flatMap((model) => (model.shared_as ? [model.shared_as] : []));
+  const provenance =
+    install.state === 'installed'
+      ? [
+          `${install.source === 'development' ? 'Development build' : install.source} of ${install.repo}`,
+          `Commit ${install.commit} on ${install.git_ref}`,
+          `Built ${formatTime(install.built_at)} with Go ${install.go_version}`,
+          `SHA-256 ${install.sha256}`,
+        ].join('\n')
+      : undefined;
+  const commit = install.state === 'installed' ? install.commit : install.state === 'not_installed' ? null : install.installed_commit ?? null;
+  const calls = callTotal(status.session);
+
+  return (
+    <>
+      {install.state === 'failed' && (
+        <div className="page-notes">
+          <p className="message error" role="alert" data-testid="connector-install-failed">
+            Update failed at {stageText(install.stage).toLowerCase()}: {install.reason}
+          </p>
         </div>
-        <div className="fact"><dt>Calls in progress</dt><dd data-testid="connector-in-flight">{status.in_flight}</dd></div>
-        <div className="fact" title={usageLines(status.session).join('\n')}>
-          <dt>This session</dt>
-          <dd data-testid="connector-session">
-            {formatCount(callTotal(status.session))} calls, {formatCount(status.session.tokens_in)} in / {formatCount(status.session.tokens_out)} out tokens
-          </dd>
-        </div>
-        <div className="fact" title={usageLines(status.totals).join('\n')}>
-          <dt>All time</dt>
-          <dd data-testid="connector-totals">
-            {formatCount(callTotal(status.totals))} calls, {formatCount(status.totals.tokens_in)} in / {formatCount(status.totals.tokens_out)} out tokens
-          </dd>
-        </div>
+      )}
+      <dl className="facts" data-testid="connector-status">
+        <Fact icon={<Bookmark className="i xs" aria-hidden="true" />} label="Version" title={provenance} testId="connector-version">
+          <span className="mono">{commit?.slice(0, 7)}</span>
+          {install.state === 'installed' && <span className="note">{install.git_ref}</span>}
+          {install.state === 'installing' ? (
+            <ProgressTrack label={`${descriptor.display_name} update`} {...buildProgress(install)} />
+          ) : (
+            <Tooltip content="Builds the newest commit; keeps this build if nothing changed">
+              <button
+                type="button"
+                className="btn quiet"
+                style={{ height: 24, padding: '0 6px', color: 'var(--hue)' }}
+                data-testid="connector-update"
+                disabled={busy}
+                onClick={() => void run((api) => api.install_connector(descriptor.id))}
+              >
+                <CircleArrowUp className="i xs" aria-hidden="true" />
+                Update
+              </button>
+            </Tooltip>
+          )}
+        </Fact>
+        <Fact icon={<Share2 className="i xs" aria-hidden="true" />} label="Shared now" testId="connector-shared-served">
+          {shared.join(', ') || <span className="note">None</span>}
+        </Fact>
+        <Fact icon={<Activity className="i xs" aria-hidden="true" />} label="In flight" testId="connector-in-flight">
+          {status.in_flight}
+        </Fact>
+        <Fact
+          icon={<MessagesSquare className="i xs" aria-hidden="true" />}
+          label="Calls this session"
+          title={[...usageLines(status.session), `All time: ${usageText(status.totals)}`].join('\n')}
+          testId="connector-session"
+        >
+          {formatCount(calls)}
+          <span className="note">
+            {formatCount(status.session.tokens_in)} in / {formatCount(status.session.tokens_out)} out tokens
+          </span>
+        </Fact>
       </dl>
-    </section>
+    </>
   );
 }

@@ -62,8 +62,17 @@ export function themedEngineIconSrc(
   descriptor: Pick<RuntimeProviderInfo, 'engine_image' | 'engine_image_dark'>,
   theme: ResolvedTheme
 ): string | null {
-  const dark = theme === 'dark' ? engineIconSrc(descriptor.engine_image_dark) : null;
-  return dark ?? engineIconSrc(descriptor.engine_image);
+  return themedImageSrc(descriptor.engine_image, descriptor.engine_image_dark, theme);
+}
+
+/** The same choice for any plugin's mark, such as a connector's `image` and `image_dark`. */
+export function themedImageSrc(
+  image: string | null | undefined,
+  imageDark: string | null | undefined,
+  theme: ResolvedTheme
+): string | null {
+  const dark = theme === 'dark' ? engineIconSrc(imageDark) : null;
+  return dark ?? engineIconSrc(image);
 }
 
 /**

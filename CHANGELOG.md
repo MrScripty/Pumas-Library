@@ -740,6 +740,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   shows the same progress bar, pause, resume or retry, and hold-to-cancel as
   a Library row. The search's refusals, a retry and the Hugging Face sign-in
   for a gated repository show under the row.
+- Sharing shows a connector as an engine page, with much less text. Before
+  install it shows the same "not installed" block as an engine. Its build
+  uses the Downloads progress bar, with the stage in words and its step
+  (`install.step` and `install.steps`, new in the status). Once installed,
+  the header has the connector's mark, its state and Start or Stop. Below it
+  are the licence and source, and a facts strip: version (with Update,
+  provenance on hover), shared models, calls in flight and this session's
+  calls. The sections follow: the notice (what the network sees, with the
+  full text behind a disclosure), enrolment, shared models and network
+  options. Enrolment shows the network's steps as a numbered list and the
+  confirmation code large. Network options show the calls taken at once
+  (`policy.slots`, new) and switch each request kind, tool calls and vouched
+  accounts. A connector manifest can name its mark (`presentation.image`,
+  `imageDark`) and a one-line credit. Community Tokens uses its own pixel
+  art logo, an unmodified copy under CC BY-NC-ND 4.0; its notice records
+  the file's SHA-256, and the release notices include it. Engine pages
+  share the header, the "not installed" block, the facts cells and the
+  progress bar with Sharing, and look the same as before.
 
 ### Removed
 

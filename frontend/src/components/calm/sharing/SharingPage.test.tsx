@@ -180,11 +180,14 @@ describe('SharingPage', () => {
       'Enter it on the page.',
       'Paste the one-time code here.',
     ]);
-    expect(field).toHaveAttribute('aria-describedby', steps.id);
+    expect(field).toHaveAccessibleDescription('Get an invite. Enter it on the page. Paste the one-time code here.');
     const link = screen.getByRole('link', { name: 'Get your code' });
     expect(link).toHaveAttribute('href', enrollUrl);
     fireEvent.click(link);
     await waitFor(() => expect(api.open_url).toHaveBeenCalledWith(enrollUrl));
+    // The page serves only the default gateway; another server has its own.
+    fireEvent.change(screen.getByTestId('connector-server'), { target: { value: 'https://other.example' } });
+    expect(screen.queryByRole('link', { name: 'Get your code' })).not.toBeInTheDocument();
   });
 
   it('falls back to the generic wording when the network gives no guidance', async () => {
@@ -197,15 +200,16 @@ describe('SharingPage', () => {
     expect(screen.queryByRole('link', { name: 'Get your code' })).not.toBeInTheDocument();
   });
 
-  it('points the confirmation at the page that issues the code', async () => {
-    const enrollUrl = 'https://communitytokens.org/#share-your-computer';
+  it('sends the confirmation back to the tab that issued the code, not a new page', async () => {
     installApi(status({
       enrolment: { state: 'enrolling' },
       state: { state: 'awaiting_confirmation', confirm_code: 'K7-42Q', expires_at: '2026-12-17T10:05:00Z' },
-    }), { enroll_url: enrollUrl });
+    }), { enroll_url: 'https://communitytokens.org/#share-your-computer' });
     render(<SharingPage libraryModels={models} />);
     const enrolling = await screen.findByTestId('connector-enrolling');
-    expect(within(enrolling).getByRole('link', { name: 'Community Tokens’s page' })).toHaveAttribute('href', enrollUrl);
+    // A new tab of the network's page cannot confirm: the enrolment lives in the tab that started it.
+    expect(enrolling).toHaveTextContent('in the browser tab where you got your code');
+    expect(within(enrolling).queryByRole('link')).not.toBeInTheDocument();
   });
 
   it('shows the confirmation code with its expiry and offers cancel', async () => {

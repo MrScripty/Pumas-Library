@@ -1010,7 +1010,7 @@ impl Actor {
             || invite.starts_with('-')
             || invite.chars().any(|c| c.is_whitespace() || c.is_control())
         {
-            return Err("the enrolment code must be one word that does not start with '-'".into());
+            return Err("the code must be one word that does not start with '-'".into());
         }
         let network = &self.manifest.connector.network;
         let server = match server

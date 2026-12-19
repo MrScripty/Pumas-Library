@@ -130,7 +130,6 @@ export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionPro
   const { network, id } = descriptor;
   const codeLabel = network.enroll_code_label ?? GENERIC_CODE_LABEL;
   const steps = network.enroll_steps;
-  const enrollPage = network.enroll_url ?? network.homepage;
   const awaiting = status?.state.state === 'awaiting_confirmation' ? status.state : null;
   const code = awaiting?.confirm_code ?? (enrolment.state === 'enrolling' ? enrolment.confirm_code : null);
   const expires = awaiting?.expires_at ?? (enrolment.state === 'enrolling' ? enrolment.expires_at : null);
@@ -181,7 +180,7 @@ export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionPro
           {code ? (
             <>
               <p>
-                Type this code on <ExternalLink href={enrollPage}>{network.display_name}’s page</ExternalLink> to
+                Type this code on {network.display_name}’s page, in the browser tab where you got your code, to
                 confirm this box:
               </p>
               <p className="mono" style={{ fontSize: 22, letterSpacing: '0.12em' }} data-testid="connector-confirm-code">
@@ -216,13 +215,12 @@ export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionPro
             <ol
               id="connector-enrol-steps"
               data-testid="connector-enrol-steps"
-              aria-label={`How to get your ${codeLabel.toLowerCase()}`}
               style={{ listStyle: 'decimal', paddingLeft: 20, margin: '0 0 10px', display: 'grid', gap: 4 }}
             >
               {steps.map((step, index) => <li key={index}>{step}</li>)}
             </ol>
           )}
-          {network.enroll_url && (
+          {network.enroll_url && !server.trim() && (
             <ExternalLink href={network.enroll_url} className="btn" title={network.enroll_url}>
               <ExternalLinkIcon className="i sm" aria-hidden="true" />
               Get your code

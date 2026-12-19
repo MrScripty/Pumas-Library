@@ -1,7 +1,9 @@
 # ADR 0018: Remote model providers, one access policy, and metered cloud usage
 
 Status: Proposed (2026-12-18). Target: v0.10.0. It records the owner's
-decisions of 2026-12-18 ([Owner decisions](#owner-decisions-2026-12-18)).
+decisions of 2026-12-18 and the owner's two corrections of the same day
+(providers are peers; Anthropic publishes a price list)
+([Owner decisions](#owner-decisions-2026-12-18)).
 Nothing in it is implemented, and it does not authorize implementation in
 0.9.0. It adds a third plugin kind to the plugin system of
 [ADR 0014](https://github.com/MrScripty/Pumas-Library/blob/main/docs/adr/0014-inference-backend-plugin-system.md),
@@ -15,8 +17,10 @@ kind, listener, supervisor and sharing view are already on `main`.
 ## Summary
 
 **Decision.** Pumas can describe and call models that run at a cloud
-provider, such as OpenRouter or Anthropic, through the same discovery and
-request contracts it uses for local models. A **remote provider** is a new
+provider, such as OpenAI, Anthropic, Google Gemini or OpenRouter, through
+the same discovery and request contracts it uses for local models. Providers
+are peers: none is privileged, and none is reached through another by
+default. A **remote provider** is a new
 plugin kind, `remote_provider`. Every model, local or remote, is reached
 under **one access policy** that decides which principal (a plugin, the
 gateway endpoint, or a key or user of the endpoint) may use which model.
@@ -28,11 +32,12 @@ over a limit.
 | --- | --- | --- |
 | Invariant | Pumas owns the description and access contract for every model, and claims ownership only of bytes in the Pumas library | 1 |
 | Execution location | A property of a serving (`local` or `remote`), not a model category; modalities and capabilities are described the same way for both | 2 |
-| Plugin kind | `remote_provider`, beside `inference_backend` and `connector`. It reuses the adapter tiers, the capability projection, the pipeline stages and the ADR 0016 secret store, and has no `release`, installer, `worker` or `placement` sections. OpenRouter is the first plugin, manifest only; Anthropic's native API needs a `Custom` adapter | 3 |
+| Plugin kind | `remote_provider`, beside `inference_backend` and `connector`. It reuses the adapter tiers, the capability projection, the pipeline stages and the ADR 0016 secret store, and has no `release`, installer, `worker` or `placement` sections | 3 |
+| API families | One adapter per API family, not per provider: OpenAI-compatible (Tier 1: OpenAI, OpenRouter and other OpenAI-compatible APIs), Anthropic Messages (Tier 3) and Gemini (Tier 3). OpenAI, Anthropic and OpenRouter ship together, and Gemini with them if its adapter fits | 3 |
 | Remote catalog | Separate from the library index, refreshed per provider with a recorded `observed_at`, merged into `/v1/models`, `/v1/served-models` and `/v1/capabilities` with `execution_location` and `provider` explicit | 4 |
 | Identity | Remote ids carry the provider (`openrouter:anthropic/claude-x`, `anthropic:claude-x`) and are never merged with each other or with library ids | 4 |
 | Availability | Remote states are `reachable`, `missing_credential`, `rate_limited` and `provider_error`, never "loaded" | 4 |
-| Pricing | Only from provider catalogs, with `observed_at` and `source`; optional; no hardcoded price tables | 5 |
+| Pricing | From the source the manifest declares: a field of the provider's catalog API (OpenRouter) or the provider's published price list (Anthropic, OpenAI, Gemini), refreshed and stamped with `source` and `observed_at`. Pumas holds no hand-maintained price table; an owner-entered price is only an override or a fallback | 5 |
 | Access policy | One policy over principals and models, with a decision API and refusals that carry reasons. It replaces the connector's own model picks and eligibility | 6 |
 | Metering and budgets | A usage record per request; owner-set budgets per provider and per principal over a period; reservation against the request's upper bound before the call | 7 |
 | Attribution | Every request is tied to the connection that made it; reports break usage down by principal | 8 |
@@ -112,8 +117,8 @@ over a limit.
 | Area | Paths |
 | --- | --- |
 | `pumas-core` | [`plugins/manifest.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-core/src/plugins/manifest.rs) (`PluginKind::RemoteProvider` and its section); the plugin registry; [`secret_store.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-core/src/secret_store.rs) (two kinds); a remote catalog store (new); the access policy and its persisted grants (new); the usage ledger and budgets (new); the connector settings' model picks, migrated to grants |
-| `pumas-rpc` | [`handlers/openai_gateway.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/handlers/openai_gateway.rs) (`/v1/models` and the proxy); [`handlers/model_operations.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/handlers/model_operations.rs) (`/v1/served-models`, `/v1/capabilities`, admission); [`connector_listener/`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/connector_listener/mod.rs) and [`connector_supervisor/policy.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/connector_supervisor/policy.rs) (decisions from the policy); [`contract/connector_status.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/contract/connector_status.rs) (unchanged shape); the Tier 1 adapter's remote transport; `plugins/anthropic/` (Tier 3, new); additive JSON-RPC methods; the desktop contract export |
-| Other | `launcher-data/plugins/openrouter.json` and `anthropic.json`; the Electron allowlist; the frontend's provider, access, usage and budget views |
+| `pumas-rpc` | [`handlers/openai_gateway.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/handlers/openai_gateway.rs) (`/v1/models` and the proxy); [`handlers/model_operations.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/handlers/model_operations.rs) (`/v1/served-models`, `/v1/capabilities`, admission); [`connector_listener/`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/connector_listener/mod.rs) and [`connector_supervisor/policy.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/connector_supervisor/policy.rs) (decisions from the policy); [`contract/connector_status.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/contract/connector_status.rs) (unchanged shape); the Tier 1 adapter's remote transport; the API family modules `plugins/anthropic_messages/` and `plugins/gemini/` (Tier 3, new); the price list readers; additive JSON-RPC methods; the desktop contract export |
+| Other | `launcher-data/plugins/openai.json`, `anthropic.json`, `openrouter.json` and `gemini.json`; the Electron allowlist; the frontend's provider, access, usage and budget views |
 | Contracts | [model-operations-v1.md](https://github.com/MrScripty/Pumas-Library/blob/main/docs/contracts/model-operations-v1.md) (additive fields and codes); [generation-lifetime.md](https://github.com/MrScripty/Pumas-Library/blob/main/docs/contracts/generation-lifetime.md) (applies to remote calls unchanged) |
 
 ## Context
@@ -139,12 +144,20 @@ A cloud model breaks each of these assumptions:
   index claim bytes it does not hold, and every file-based walker would need
   an exception.
 - **Another source of truth.** What the model is, what it accepts, its
-  context window and its price come from the provider's catalog, which
-  changes without any local event. OpenRouter's catalog listed 475 models on
-  2026-12-18, each with modalities, a context length and per-unit prices
-  ([list models](https://openrouter.ai/docs/api-reference/list-available-models)).
-  Anthropic's Models API lists capabilities, context and lifecycle, and no
-  price ([list models](https://platform.claude.com/docs/en/api/models/list)).
+  context window and its price come from the provider, and change without
+  any local event. Providers publish these facts in different places, as
+  read on 2026-12-18:
+
+  | Provider | Model list | Prices |
+  | --- | --- | --- |
+  | OpenAI | [`GET /v1/models`](https://developers.openai.com/api/reference/resources/models/methods/list): `id`, `created`, `owned_by`, `shutdown_date`; no modalities, context or price | The published [pricing page](https://developers.openai.com/api/docs/pricing), per 1M tokens, by service tier |
+  | Anthropic | [Models API](https://platform.claude.com/docs/en/api/models/list): `display_name`, `capabilities`, `max_input_tokens`, `max_tokens`, `lifecycle`, `line`; no price | The published [pricing page](https://platform.claude.com/docs/en/about-claude/pricing), also served as [Markdown](https://platform.claude.com/docs/en/about-claude/pricing.md): USD per million tokens for base input, 5-minute and 1-hour cache writes, cache hits and output, with modifiers (batch, fast mode, `inference_geo`, long-context tiers, web search per 1,000 searches) |
+  | Google Gemini | [`GET /v1beta/models`](https://aistudio.google.com/api-reference/models): `displayName`, `inputTokenLimit`, `outputTokenLimit`, `supportedGenerationMethods`; no price | The published [pricing page](https://aistudio.google.com/docs/pricing), USD per 1M tokens, by tier and prompt length |
+  | OpenRouter | [`GET /api/v1/models`](https://openrouter.ai/docs/api-reference/list-available-models): 475 models, each with modalities, context length and per-unit prices | In the catalog itself; each response's `usage.cost` |
+
+  Anthropic's [Usage and Cost API](https://platform.claude.com/docs/en/manage-claude/usage-cost-api)
+  reports an organization's cost per day, after the fact, with an Admin API
+  key. It is not a price list.
 - **No load state.** It is never loaded or unloaded by Pumas. It is
   reachable or not, depending on the network, a credential, the provider's
   rate limits and the provider's own health.
@@ -227,9 +240,9 @@ and compiled in like every other manifest (ADR 0014 section 9).
 
 | Section | Fields |
 | --- | --- |
-| Identity | As ADR 0014: `manifestVersion`, `id` (`openrouter`, `anthropic`), `providerId`, `displayName`, `description`, `icon`, `maintainer` |
-| `remote` | `baseUrl` (one HTTPS origin; no other origin is contacted); `terms` and `privacyPolicy` (links shown in the notice); `credential` (`header` and `scheme`, such as `Authorization: Bearer` or `x-api-key`, and an optional read-only `env` variable); `headers` (fixed request headers, such as `anthropic-version`); `catalog` (below); `availabilityProbe` (an authenticated read, usually the catalog itself); `dataControls` (below); `priceCap` (below); `costUnit` (the unit the provider reports cost in) |
-| `adapter` | ADR 0014's section: `tier` (`openai_compatible` or `custom`), `tasks`, `endpoints`, and `custom` for Tier 3. `pumas_protocol` is invalid for this kind |
+| Identity | As ADR 0014: `manifestVersion`, `id` (`openai`, `anthropic`, `gemini`, `openrouter`), `providerId`, `displayName`, `description`, `icon`, `maintainer` |
+| `remote` | `baseUrl` (the API's HTTPS origin); `terms` and `privacyPolicy` (links shown in the notice); `credential` (`header` and `scheme`, such as `Authorization: Bearer`, `x-api-key` or `x-goog-api-key`, and an optional read-only `env` variable); `headers` (fixed request headers, such as `anthropic-version`); `catalog` (below); `pricing` (below); `availabilityProbe` (an authenticated read, usually the catalog itself); `dataControls` (below); `priceCap` (below); `currency` (the unit prices and reported costs are in) |
+| `adapter` | ADR 0014's section: `tier` (`openai_compatible` or `custom`), `family` (`openai_compatible`, `anthropic_messages` or `gemini`), `tasks`, `endpoints`, and `custom` for Tier 3. `pumas_protocol` is invalid for this kind |
 | `pipeline` | ADR 0014's section unchanged: `settings`, `thinking`, `reasoningField`, `usage` (now with `cost`), `errors` |
 | `presentation` | ADR 0014's section |
 
@@ -243,14 +256,14 @@ build defect, as for connectors.
 (cursor or none), the refresh interval the provider suggests, and JSON
 pointers from an entry to the fields Pumas reads: `id`, `name`,
 `context_length`, `max_output_tokens`, `input_modalities`,
-`output_modalities` (with a map from provider names to primitives), `pricing`
-(pointer per unit, with the unit's meaning: per input token, per output
-token, per cached input token, per image, per request and so on), `lifecycle`
-(`active`, `deprecated`, `retired`), `expires_at`, an optional
-`model_family`, an optional `weights_repo` (such as OpenRouter's
+`output_modalities` (with a map from provider names to primitives),
+`lifecycle` (`active`, `deprecated`, `retired`), `expires_at`, an optional
+`model_family` (Anthropic's `line`), an optional `weights_repo` (OpenRouter's
 `hugging_face_id`), and `alias_target` for rolling aliases (OpenRouter's
-`~google/gemini-…-latest`). Fields with no pointer are absent. Pumas never
-infers one from the id.
+`~google/gemini-…-latest`). Fields with no pointer are absent, and the entry
+says which. Pumas never infers one from the id. Some model lists carry
+almost no facts (OpenAI's has no modalities or context window); what then
+supplies them is open question 11.
 
 **Data controls.** `remote.dataControls` declares the provider's request
 fields that limit data handling, as typed owner settings with the arguments
@@ -259,6 +272,8 @@ they emit. For OpenRouter these are `provider.data_collection` (`allow` or
 ([provider selection](https://openrouter.ai/docs/guides/routing/provider-selection)).
 The owner sets them per provider. They are applied to every request and shown
 on every entry of that provider (section 9).
+
+**Prices.** `remote.pricing` declares where prices come from (section 5).
 
 **Price cap.** `remote.priceCap` names a request field that makes the
 provider refuse or reroute a request whose price would exceed a given price,
@@ -277,27 +292,38 @@ saved entry, then the manifest's `credential.env` variable (read only, as
 `HF_TOKEN` is for Hugging Face). Without a usable keychain, saving is refused
 with ADR 0016's wording and the variable keeps working.
 
-**OpenRouter is the first plugin, manifest only (Tier 1).** Its chat API is
-OpenAI-compatible, its catalog is mapped by pointers, its response `usage`
-carries `cost` by default
-([usage accounting](https://openrouter.ai/docs/use-cases/usage-accounting)),
-and its errors map through `pipeline.errors`: 401 to `missing_credential`
-("the provider rejected the credential"), 402 to `provider_error` with the
-reason that the account has insufficient credits, 429 to `rate_limited`, and
-403 for moderation or guardrails to `provider_failure` with the provider's
-reason ([errors](https://openrouter.ai/docs/api-reference/errors)).
+**Providers are peers.** The `remote_provider` kind and its adapters are
+the product, not any one provider. OpenAI, Anthropic, Google Gemini,
+OpenRouter and other OpenAI-compatible APIs are each a manifest of the same
+kind, each with its own credential, catalog, prices and ids. None is reached
+through another by default: a Claude model is reached directly as
+`anthropic:<id>`, and through OpenRouter only as a separate model,
+`openrouter:anthropic/<id>`, that the owner grants on its own (section 4).
 
-**Anthropic needs a Tier 3 adapter.** Anthropic's OpenAI compatibility layer
-is documented as "primarily intended to test and compare model
-capabilities", and it drops prompt caching, file and audio input and the
-thinking output
-([OpenAI SDK compatibility](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk)).
-The native [Messages API](https://platform.claude.com/docs/en/api/messages)
-has its own request, stream and usage shapes. The adapter is one module,
-`pumas-rpc/src/plugins/anthropic/`, implementing the request parts of ADR
-0014's `ServingAdapter` (`execute`, `cancel`, `describe`) plus a `catalog`
-part named in `adapter.custom.parts`. The launch and load functions do not
-apply. Its catalog maps the Models API's `line` to `model_family`.
+**One adapter per API family, not per provider.** An adapter speaks one API
+family, and every provider that speaks it reuses that adapter:
+
+| API family | Adapter | Providers | Why |
+| --- | --- | --- | --- |
+| OpenAI-compatible | Tier 1, ADR 0014's generic adapter, manifest only | OpenAI; OpenRouter; other OpenAI-compatible APIs | Chat, completions, embeddings and images on the OpenAI paths, which Tier 1 already forwards. A provider differs only in data: its origin, catalog pointers, price source, usage and cost pointers and error map |
+| Anthropic Messages | Tier 3, `pumas-rpc/src/plugins/anthropic_messages/` | Anthropic | The native [Messages API](https://platform.claude.com/docs/en/api/messages) has its own request, stream and usage shapes. Anthropic's OpenAI compatibility layer is documented as "primarily intended to test and compare model capabilities" and drops prompt caching, file and audio input and the thinking output ([OpenAI SDK compatibility](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk)), so it is not used |
+| Gemini | Tier 3, `pumas-rpc/src/plugins/gemini/` | Google Gemini | The native [`generateContent`](https://aistudio.google.com/api-reference/generate-content) API. Gemini's [OpenAI-compatible endpoint](https://aistudio.google.com/docs/openai) is described as beta ("still in beta while we extend feature support") and lacks some native features, so it is not the family adapter |
+
+A Tier 3 family adapter is one module implementing the request parts of ADR
+0014's `ServingAdapter` (`execute`, `cancel`, `describe`) plus the `catalog`
+and `price_list` parts named in `adapter.custom.parts`. The launch and load
+functions do not apply. A second provider that speaks the same family (an
+Anthropic Messages API served by another host, for example) is a manifest
+that names the same adapter.
+
+**Errors are data.** Each manifest maps its provider's statuses through
+`pipeline.errors` onto the availability states and the contract's codes. For
+OpenRouter ([errors](https://openrouter.ai/docs/api-reference/errors)): 401
+to `missing_credential` ("the provider rejected the credential"), 402 to
+`provider_error` with the reason that the account has insufficient credits,
+429 to `rate_limited`, and 403 for moderation or guardrails to
+`provider_failure` with the provider's reason. Each other manifest declares
+its own map the same way.
 
 ### 4. The remote catalog, identity and availability
 
@@ -379,20 +405,58 @@ including the owner.
 
 ### 5. Pricing
 
-- **Only from the provider's catalog.** An entry's `pricing` is what the
-  provider's catalog states, mapped by the manifest's pointers:
-  `{"unit": "<cost unit>", "prices": [{"per": "input_token", "amount":
-  "…"}, …], "observed_at", "source"}`. Amounts are decimal strings, as the
-  catalog gives them, so no precision is lost.
-- **No hardcoded price tables**, in code or manifests. A manifest declares
-  where prices are and what each one means, never a value.
-- **Optional.** When a provider states no price for a model (Anthropic's
-  Models API has none), `pricing` is absent. A catalog value that marks a
-  price as dynamic (OpenRouter's `"-1"` for routers) is absent too, with
-  `pricing_reason` saying so. Where a catalog states tiers or overrides, all
-  of them are kept.
-- A price is the price observed at `observed_at`. Cost computed from it says
-  so (section 7).
+**Prices come from the provider's own source, which the manifest declares.**
+`remote.pricing.source` is one of two kinds:
+
+- `catalog`: prices are fields of the provider's catalog API, read with the
+  catalog and mapped by pointers per unit. OpenRouter's entries carry
+  `pricing.prompt`, `pricing.completion`, `pricing.input_cache_read`,
+  `pricing.image`, `pricing.web_search` and others, as USD per unit.
+- `price_list`: prices are on the provider's published price list, a
+  document at a declared HTTPS URL. Anthropic's
+  [pricing page](https://platform.claude.com/docs/en/about-claude/pricing)
+  (read as its [Markdown](https://platform.claude.com/docs/en/about-claude/pricing.md)),
+  OpenAI's [pricing page](https://developers.openai.com/api/docs/pricing) and
+  Gemini's [pricing page](https://aistudio.google.com/docs/pricing) are of
+  this kind. The manifest declares the URL, the section and table to read,
+  which column holds which unit, the scale (`$ / MTok` is per million
+  tokens), the currency, and how a row joins a catalog entry. Anthropic's
+  rows are named by display name ("Claude Opus 5.5"), which joins on the
+  Models API's `display_name`. What a table mapping cannot express
+  (footnoted multipliers, prices by prompt length) is read by the family
+  adapter's `price_list` part, from the same document.
+
+Either way the price list is refreshed like the catalog, at the manifest's
+suggested interval, when the owner asks, and when the provider is enabled.
+Each price is stored as `{"unit", "per", "amount", "condition"?}` (amounts
+are decimal strings, so no precision is lost), with `observed_at` and
+`source` (the URL, and the section or catalog field). `condition` keeps a
+tier or modifier the source states, such as a higher price for prompts over
+a stated length, a batch discount, a fast-mode price, a data-residency
+multiplier (Anthropic's `inference_geo: "us"`, 1.1x) or a per-search price
+for a server tool.
+
+**Pumas never holds a hand-maintained price table**, in code, manifests or
+fixtures shipped as data. A manifest says where prices are and how to read
+them, never a value.
+
+**Reading can fail, and says so.** A source that cannot be fetched, a table
+that is not found, a row that does not join a catalog entry, or a unit that
+cannot be read gives that model no price from the source, with the reason
+(`pricing_reason`). The last successfully read prices stay, with their
+`observed_at`, so their age is visible. A price the catalog marks as dynamic
+(OpenRouter's `"-1"` for routers) is absent, with that reason.
+
+**Owner prices are an override or a fallback, never a table Pumas ships.**
+The owner may enter a price for a model, recorded with source `owner` and
+its time, and choose whether it overrides the source or applies only while
+the source cannot be read. It is the owner's configuration, shown as such on
+the entry and in every cost computed from it.
+
+**Optional.** A model with no price from any source has no `pricing`, and
+section 7 says what a cost budget does then. With the sources above,
+OpenAI, Anthropic, Gemini and OpenRouter models are all priced, so cost
+budgets work for each of them in the same way.
 
 ### 6. One access policy
 
@@ -500,9 +564,10 @@ remote, gets one record in a local usage ledger:
   and reasoning tokens, images, audio seconds, requests, search calls. Never
   estimated (ADR 0014 section 5);
 - cost, with `amount`, `unit` and `source`: `provider_reported` (the
-  response's own cost, such as OpenRouter's `usage.cost`), `catalog_price`
-  (reported usage multiplied by the catalog price in effect, with that
-  price's `observed_at`), or `unknown`;
+  response's own cost, such as OpenRouter's `usage.cost`), `computed`
+  (reported usage multiplied by the prices in effect, naming their source,
+  `catalog`, `price_list` or `owner`, and their `observed_at`), or
+  `unknown`;
 - the reservation made at admission and how it was settled.
 
 The ledger never holds prompt, file or answer content. It is persisted as
@@ -515,8 +580,8 @@ become queries over it, so there is one count, not two.
   both; a budget without either covers all remote use;
 - a period: a calendar day, week or month in the owner's time zone, a
   rolling number of days, or no reset;
-- a limit in a cost unit, or in a usage unit (tokens, images, requests) for a
-  provider that publishes no price.
+- a limit in a currency (USD), or in a usage unit (tokens, images,
+  requests).
 
 There are no default amounts and no built-in limits. Budgets are the owner's
 configuration. A request is checked against every budget that covers it, and
@@ -538,8 +603,11 @@ requests cannot together pass a limit:
 - output tokens are bounded by the request's `max_tokens` (the caller's, or
   the saved setting the settings stage fills), else the catalog's maximum
   output, else the context window;
-- per-image, per-request and other unit prices are added for what the
-  request asks for; where prices are tiered, the highest tier applies;
+- per-image, per-request, per-search and other unit prices are added for
+  what the request asks for or allows (a server tool it enables); where
+  prices are tiered by prompt length, the highest tier the bound reaches
+  applies, and a modifier the request selects (Anthropic's
+  `inference_geo: "us"`, fast mode) is applied;
 - where the manifest declares `remote.priceCap`, Pumas sets it to the prices
   the reservation used, so the provider cannot charge more per unit than was
   reserved (for OpenRouter, whose upstream prices vary by route).
@@ -550,10 +618,14 @@ period, what is spent and reserved, its limit and when it resets. 402 is used
 rather than 429 because OpenAI clients retry 429 automatically, and a retry
 cannot succeed before the period resets.
 
-A cost budget that covers a request whose cost cannot be bounded (no catalog
-price, a dynamic price, or a unit without a price) refuses it with that
-reason. A usage-unit budget can still admit it. This is how "cost cannot go
-over" holds: a call is never sent unless its worst case fits.
+A cost budget that covers a request whose cost cannot be bounded refuses it
+with that reason. That happens only when its price source could not be read
+and no owner price applies, when a price is dynamic, or when the request uses
+a unit or modifier its source gives no price for. A usage-unit budget can
+still admit it. This is how "cost cannot go over" holds: a call is never sent
+unless its worst case fits. It works the same way for every provider: with
+the price sources of section 5, a dollar budget covers Anthropic, OpenAI,
+Gemini and OpenRouter alike.
 
 **Settlement after the call.** When the response ends with usage, the record
 takes the reported cost, or the cost computed from the reported usage and
@@ -614,7 +686,8 @@ provider's `user` field or attribution headers.
   and a changed notice asks again.
 - **No telemetry beyond the request.** Pumas contacts only the manifest's
   `baseUrl`, for the catalog, the availability probe, the cost lookup if
-  declared, and the requests themselves. It sends no analytics, no
+  declared, and the requests themselves, and the declared price list URL,
+  which it fetches without the credential or any identifying header. It sends no analytics, no
   attribution headers (OpenRouter's app-ranking headers are not sent) and no
   principal identity. The rule of ADR 0014 section 9 holds: third-party
   telemetry is always off.
@@ -638,16 +711,20 @@ use. Pumas enforces only access (section 6) and spend (section 7).
 ## Phases for v0.10.0
 
 The work lands on `main` phase by phase. No remote request can be sent before
-phase R4, so metering and budgets ship with the first remote call.
+phase R4, so metering and budgets ship with the first remote call. Providers
+ship as peers: OpenAI, Anthropic and OpenRouter reach discovery together in
+R3 and requests together in R4, and Gemini with them if its adapter fits. If
+the Gemini adapter is not ready when R4's exit criteria are met, it ships in
+the next release that it is ready for, not in R5.
 
 | Phase | Work | Exit criteria |
 | --- | --- | --- |
 | R0 | This ADR accepted; ADR 0014 and ADR 0017 accepted | Status Accepted |
 | R1. Access policy | Principals, grants, the decision function on every route, `access_denied`; endpoint keys and their secret kind; connector picks migrated to grants with `policy.models` projected; the access JSON-RPC methods and GUI view | `/v1` fixtures without a key are unchanged; a keyed request sees only its grants and is refused with reasons; a revoked key gets 401; the connector listener's behaviour and `get_connector_status` are unchanged on the existing fixtures; a test build's in-memory store holds the keys |
 | R2. Usage ledger | A record per request on every route; connector totals as ledger queries; `get_usage_report`; the usage view | Records for completed, failed, cancelled, refused and `unknown` local calls; connector totals equal the earlier counters on the same fixtures; no record holds content |
-| R3. Remote providers, discovery only | The `remote_provider` kind and its registry checks; the provider credential kind; the catalog store and refresh; availability states; merged discovery fields; the provider notice; the OpenRouter manifest | Against a fixture server that serves OpenRouter's catalog and error shapes: entries appear only when granted, with `observed_at`, `source` and `pricing`; a missing credential, 429 with a retry time, and a failed refresh give their states; an alias with a provider prefix is refused; the provider is contacted at `baseUrl` only |
-| R4. Remote requests, metered and bounded | Tier 1 remote transport; cost in the usage stage; budgets, reservation, settlement, `budget_exceeded`; OpenRouter's `max_price`; the budget view | Fixtures: concurrent requests cannot together pass a limit; a request whose bound does not fit is refused before any call; a request with no price under a cost budget is refused with the reason; a broken stream stays charged and `unsettled`; provider-reported and computed costs carry their sources. One live OpenRouter run is the owner's, on the owner's key and desktop |
-| R5. Sharing and the second provider | Remote models granted to a connector, with the notice change; the Anthropic Tier 3 adapter | A connector fixture shares a remote model only under a budget covering its principal, and its usage is reported under that principal; the Anthropic adapter passes the same fixtures as OpenRouter except pricing, which is absent |
+| R3. Remote providers, discovery only | The `remote_provider` kind and its registry checks; the provider credential kind; the catalog store and refresh; both price sources (`catalog` and `price_list`) and owner prices; availability states; merged discovery fields; the provider notice; the catalog and price list parts of the Anthropic Messages and Gemini family adapters; the OpenAI, Anthropic, OpenRouter and Gemini manifests | Against fixture servers for each provider's model list, price list and error shapes: entries appear only when granted, with `observed_at`, `source` and `pricing` for every provider; a price list whose table or row cannot be read gives its reason and keeps the last prices with their age; a missing credential, 429 with a retry time, and a failed refresh give their states; an alias with a provider prefix is refused; only `baseUrl` and the price list URL are contacted |
+| R4. Remote requests, metered and bounded | The Tier 1 remote transport (OpenAI, OpenRouter); the Anthropic Messages adapter's requests; the Gemini adapter's requests if it fits; cost in the usage stage; budgets, reservation, settlement, `budget_exceeded`; OpenRouter's `max_price`; the budget view | For each of OpenAI, Anthropic and OpenRouter (and Gemini when included), on fixtures: a chat request is answered and metered; concurrent requests cannot together pass a dollar limit; a request whose bound does not fit is refused before any call; a request whose price cannot be read under a cost budget is refused with the reason; a broken stream stays charged and `unsettled`; provider-reported and computed costs carry their sources. Live runs are the owner's, on the owner's keys and desktop |
+| R5. Sharing remote models | Remote models granted to a connector, with the notice change | A connector fixture shares a remote model only under a budget covering its principal, and its usage is reported under that principal |
 
 Agent test runs stay headless, with a scratch home and an in-memory secret
 store, and never spend on a real provider account.
@@ -704,10 +781,20 @@ store, and never spend on a real provider account.
   Rejected. External profiles serve library models on an engine the user
   runs, one profile per serving, with a health probe. They have no catalog,
   credential, price or off-machine marking.
-- **Hardcoded price tables, or cost estimated from a tokenizer.** Rejected by
-  the owner's rule: prices come only from provider catalogs, and usage is
-  never estimated. The reservation is a bound from catalog facts, not an
-  estimate, and it is settled from reported usage.
+- **Hand-maintained price tables, or cost estimated from a tokenizer.**
+  Rejected by the owner's rule: prices are read from the provider's catalog
+  or published price list, and usage is never estimated. The reservation is a
+  bound from the provider's facts, not an estimate, and it is settled from
+  reported usage.
+- **A privileged provider, or one provider as the way to reach the others.**
+  Rejected (owner correction, 2026-12-18). Reaching Claude, GPT or Gemini
+  models only through OpenRouter would put a second party between the owner
+  and each provider, with its own terms, prices and failures, and would make
+  one provider's catalog the description of every model. Each provider is a
+  peer manifest, and an aggregator is one more peer.
+- **One adapter per provider.** Rejected. Providers that speak the same API
+  family differ only in data, which a manifest carries, so the code is one
+  adapter per family.
 - **Rely on the provider's own spend caps.** Rejected as the only guard. They
   are per account or key, not per principal, not every provider has them,
   and they refuse after the request is made, without Pumas's reasons.
@@ -720,6 +807,12 @@ store, and never spend on a real provider account.
   letting third parties use the owner's account, which sharing through
   Community Tokens does. Pumas does not judge terms; the notice links them,
   and the owner decides.
+- **Price lists are documents, not APIs.** A provider can change its pricing
+  page's layout without notice, and a reader then fails. It fails visibly:
+  the model keeps its last prices with their age and the reason, cost budgets
+  refuse once no price applies, and the owner can set a fallback price. The
+  scheduled job of ADR 0014 section 9 that re-checks manifests also re-reads
+  each declared price list and opens an issue when a reader fails.
 - **Catalog facts can be stale or wrong.** A price or context window may
   change between refresh and request. The price cap, where a provider has
   one, keeps the reservation a bound; elsewhere an overrun is recorded and
@@ -749,9 +842,11 @@ store, and never spend on a real provider account.
   connector's sharing view keeps its contract.
 - Every request is counted and attributed. Remote spending cannot pass an
   owner-set budget except by a provider overrun, which is shown.
-- A provider with no published prices can be used under usage-unit budgets,
-  or by the owner without a budget, but not under a cost budget.
-- Adding an OpenAI-compatible provider is one manifest.
+- Dollar budgets work the same way for every provider whose prices can be
+  read from its catalog or price list, which includes OpenAI, Anthropic,
+  Gemini and OpenRouter.
+- Adding a provider that speaks a known API family is one manifest. A new API
+  family is one Tier 3 module.
 
 ## Owner decisions (2026-12-18)
 
@@ -761,15 +856,16 @@ store, and never spend on a real provider account.
 3. A new manifest kind, `remote_provider`, beside `inference_backend` and
    `connector`, reusing the adapter tiers, the capability projection and the
    ADR 0016 store, with no release, installer, worker or placement sections.
-   OpenRouter is the first plugin, manifest only; Anthropic's native API
-   needs a `Custom` adapter.
+   OpenRouter is manifest only; Anthropic's native API needs a `Custom`
+   adapter. (Corrected the same day; see below.)
 4. The remote catalog is separate from the library index, refreshed per
    provider with `observed_at`, and merged into `/v1/models`,
    `/v1/served-models` and the capability API with `execution_location` and
    `provider`. Ids include the provider and are never merged. Remote models
    have their own availability states.
-5. Pricing comes only from provider catalogs, with `observed_at` and
-   `source`. No hardcoded price tables; optional when a provider gives none.
+5. Pricing comes only from the provider, with `observed_at` and `source`.
+   No hardcoded price tables; optional when a provider gives none.
+   (Corrected the same day; see below.)
 6. One generic access policy for plugins (connectors included), the gateway
    endpoint, and keys or users of the endpoint. Community Tokens may share
    cloud models. It replaces per-plugin mechanisms, and refusals carry
@@ -783,6 +879,22 @@ store, and never spend on a real provider account.
    telemetry beyond the request.
 10. Pumas reports what is reachable and what it can do; Pantograph or the
     client chooses. Pumas is a policy engine only for access and spend.
+
+Corrections (2026-12-18):
+
+11. **"Anthropic does provide an API price list."** A provider's prices come
+    from the source its manifest declares: a field of its catalog API
+    (OpenRouter) or its published price list (Anthropic, OpenAI, Gemini),
+    refreshed and stamped with `source` and `observed_at`. Pumas never holds
+    a hand-maintained price table; an owner-entered price is only an
+    override or a fallback when the source cannot be read. Dollar budgets
+    then work for Anthropic as for OpenRouter.
+12. **"We do want to be able to connect to the Anthropic API, but we also
+    need equal support for other providers."** No provider is privileged,
+    and none is reached through another by default. There is one adapter per
+    API family: OpenAI-compatible (OpenAI, OpenRouter and similar),
+    Anthropic Messages, and Gemini. Direct Anthropic ships with OpenRouter
+    and OpenAI in phase R4, and Gemini with them if its adapter fits.
 
 ## Open questions for the owner
 
@@ -798,10 +910,10 @@ store, and never spend on a real provider account.
    local device. Should shared remote calls ignore owner activity (proposed),
    or also yield, for example so the owner's calls meet the provider's rate
    limit first?
-4. **Providers that publish no price.** Anthropic's catalog has no prices, so
-   cost budgets refuse its requests and only usage-unit budgets apply. Should
-   the owner be able to enter a price per model as their own configuration
-   (recorded with source `owner`), or keep usage-unit budgets only?
+4. **Owner prices.** An owner-entered price is recorded with source `owner`
+   and used as an override or as a fallback while a price list cannot be
+   read. Should it also be allowed for a model whose source states no price
+   at all, or only for models whose source normally prices them?
 5. **Cost units.** OpenRouter reports cost in credits; other providers may
    report a currency. Should one budget span providers only when they share a
    unit (proposed), or should Pumas take an owner-set conversion?
@@ -818,5 +930,9 @@ store, and never spend on a real provider account.
    entries keep `"pumas"`. Or `"pumas"` for every entry?
 10. **Ledger retention.** The ledger holds counts and costs, no content.
     Keep it until the owner clears it, or apply an owner-set retention?
-11. **Anthropic timing.** Is the Anthropic adapter in v0.10.0 (phase R5), or
-    after OpenRouter has shipped?
+11. **Model facts the list does not give.** OpenAI's model list has no
+    modalities or context window, and the context window bounds the
+    reservation. Should the OpenAI-compatible adapter read them from a
+    source the provider publishes (as prices are read from its price list),
+    or should such entries stay without them, so a cost budget refuses them
+    until the owner states a context window?

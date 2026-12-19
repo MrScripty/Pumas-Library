@@ -163,8 +163,8 @@ read the status it publishes.
   with `GOTOOLCHAIN=local`, the declared module proxy only, `GOSUMDB=off` and
   scratch Go directories. The receipt records the source as development.
 - **Enrolment** (`start_connector_enrollment`, `cancel_connector_enrollment`)
-  needs the notice accepted and a usable secret store before the invite is
-  used. The `confirm` line becomes `awaiting_confirmation`; the `enrolled`
+  needs the notice accepted and a usable secret store before the enrolment
+  code is used. The `confirm` line becomes `awaiting_confirmation`; the `enrolled`
   line's token is stored, read back and compared. If the store fails after
   that, the token is kept for this session only and the status says so.
 - **Sharing** starts when it is on, the notice is accepted, the box is

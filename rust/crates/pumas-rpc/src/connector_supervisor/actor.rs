@@ -996,7 +996,7 @@ impl Actor {
                     .into(),
             );
         }
-        // Redeeming an invite consumes it, so the store is checked first.
+        // Using an enrolment code consumes it, so the store is checked first.
         let store = self.secrets.clone();
         let store_status = store
             .blocking(|store| store.status(SecretKind::ConnectorToken))
@@ -1010,7 +1010,7 @@ impl Actor {
             || invite.starts_with('-')
             || invite.chars().any(|c| c.is_whitespace() || c.is_control())
         {
-            return Err("the invite code must be one word that does not start with '-'".into());
+            return Err("the enrolment code must be one word that does not start with '-'".into());
         }
         let network = &self.manifest.connector.network;
         let server = match server
@@ -1268,7 +1268,7 @@ impl Actor {
             self.session_token = Some((
                 token,
                 format!(
-                    "the keychain could not keep the box token ({reason}); sharing works until Pumas stops, and a new invite is needed after that"
+                    "the keychain could not keep the box token ({reason}); sharing works until Pumas stops, and a new enrolment code is needed after that"
                 ),
             ));
         }
@@ -1417,7 +1417,7 @@ impl Actor {
                     Ok(Ok(Some(token))) => token,
                     Ok(Ok(None)) => {
                         return self.hold_failed(
-                            "the box token is not in the keychain; remove the enrolment and enrol again with a new invite".into(),
+                            "the box token is not in the keychain; remove the enrolment and enrol again with a new enrolment code".into(),
                         )
                     }
                     Ok(Err(refusal)) => return self.hold_failed(refusal.into_reason()),

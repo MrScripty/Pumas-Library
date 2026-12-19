@@ -87,6 +87,61 @@ fn the_community_tokens_manifest_decodes_into_typed_sections() {
 }
 
 #[test]
+fn enrolment_guidance_is_optional_and_checked() {
+    let manifest = decode(&shipped()).unwrap();
+    let network = &manifest.as_connector().unwrap().connector.network;
+    assert_eq!(
+        network.enroll_url.as_deref(),
+        Some("https://communitytokens.org/#share-your-computer")
+    );
+    assert_eq!(network.enroll_code_label.as_deref(), Some("Enrolment code"));
+    assert_eq!(network.enroll_steps.as_ref().unwrap().len(), 4);
+
+    // A network with no enrolment page, label or steps is valid.
+    let mut value = shipped();
+    let section = value["connector"]["network"].as_object_mut().unwrap();
+    for field in ["enrollUrl", "enrollCodeLabel", "enrollSteps"] {
+        section.remove(field);
+    }
+    let manifest = decode(&value).unwrap();
+    let network = &manifest.as_connector().unwrap().connector.network;
+    assert_eq!(network.enroll_url, None);
+    assert_eq!(network.enroll_code_label, None);
+    assert_eq!(network.enroll_steps, None);
+
+    refused(
+        |value| value["connector"]["network"]["enrollUrl"] = "http://communitytokens.org".into(),
+        "connector.network.enrollUrl \"http://communitytokens.org\" must be an https URL",
+    );
+    refused(
+        |value| value["connector"]["network"]["enrollUrl"] = "https:///enrol".into(),
+        "must be an https URL",
+    );
+    refused(
+        |value| value["connector"]["network"]["enrollCodeLabel"] = " ".into(),
+        "connector.network.enrollCodeLabel \" \" must be one line of text",
+    );
+    refused(
+        |value| value["connector"]["network"]["enrollCodeLabel"] = "Enrolment\ncode".into(),
+        "must be one line of text",
+    );
+    refused(
+        |value| value["connector"]["network"]["enrollSteps"] = serde_json::json!([]),
+        "connector.network.enrollSteps must name at least one step, or be left out",
+    );
+    refused(
+        |value| {
+            value["connector"]["network"]["enrollSteps"] = serde_json::json!(["Get a code", ""])
+        },
+        "connector.network.enrollSteps entry \"\" must be one line of text",
+    );
+    refused(
+        |value| value["connector"]["network"]["enrollSteps"] = serde_json::json!("Get a code"),
+        "invalid type",
+    );
+}
+
+#[test]
 fn shared_video_and_routeless_endpoints_are_never_offered_and_say_why() {
     assert_eq!(
         ConnectorEndpoint::Chat.offer(),

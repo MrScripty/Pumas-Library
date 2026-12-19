@@ -476,10 +476,42 @@
 .calm .empty p { color: var(--text-2); margin: 0 0 18px; }
 .calm .panel { border: 1px solid var(--rule-soft); border-radius: 12px; padding: 14px; }
 
-/* Find models */
-.calm .result { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 12px; align-items: center; padding: 12px 8px 12px 10px; border-bottom: 1px solid var(--rule-soft); }
-.calm .result .meta { color: var(--text-3); font-size: 12.5px; display: flex; gap: 14px; flex-wrap: wrap; }
+/* Find models: one result row per Hugging Face model. It shares the Library
+   row's kind, name, status, progress and action styles; its own grid keeps
+   the result's metadata on one wrapping line under the name. */
+.calm .result {
+  position: relative;
+  display: grid; grid-template-columns: 26px minmax(0, 1fr) auto auto; column-gap: 12px; row-gap: 4px; align-items: center;
+  min-height: 52px; padding: 8px 8px 8px 10px; border-bottom: 1px solid var(--rule-soft);
+}
+.calm .result:hover, .calm .result:focus-within { background: var(--shelf); }
+.calm .result:hover .act.reveal, .calm .result:focus-within .act.reveal { opacity: 1; }
+.calm .result .kind { display: flex; align-items: center; justify-content: center; gap: 1px; }
+.calm .result .kind svg { width: 14px; height: 14px; }
+.calm .result .meta { color: var(--text-3); font-size: 12.5px; display: flex; gap: 4px 14px; flex-wrap: wrap; margin-top: 2px; }
 .calm .result .meta span, .calm .result .meta button { display: inline-flex; gap: 4px; align-items: center; }
+.calm .result .meta .fmt { font-weight: 600; font-size: 11.5px; letter-spacing: 0.03em; }
+.calm .result .meta button.dev { color: var(--text-2); border-radius: 4px; }
+.calm .result .meta button.dev:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.calm .result .status:has(.prog) { width: 190px; }
+.calm .result .row-extra { grid-column: 2 / -1; }
+.calm .row-extra.note { color: var(--text-3); }
+.calm .row-extra.warn { color: var(--warn); }
+.calm .row-extra.error { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.calm .row-extra.error .btn { height: 26px; }
+.calm .row-extra .artifact { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 5px; background: var(--shelf-2); color: var(--text-2); }
+.calm .row-extra.cached { padding: 8px 10px; border: 1px solid var(--rule-soft); border-radius: 10px; color: var(--text-2); }
+.calm .row-extra.cached p { margin: 2px 0; }
+.calm .row-extra.cached .h { font-weight: 600; color: var(--text); }
+.calm .row-extra .wrap { overflow-wrap: anywhere; }
+/* The download menu: choices, a note while details load, and the multi-file foot. */
+.calm .menu-note { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 8px 10px; max-width: 320px; color: var(--text-2); font-size: 13px; }
+.calm .menu-note[role="status"] { flex-direction: row; align-items: center; }
+.calm .menu-item.check { cursor: pointer; }
+.calm .menu-item.check input { margin: 0; accent-color: var(--text); }
+.calm .menu-foot { display: grid; gap: 4px; margin-top: 4px; padding-top: 6px; border-top: 1px solid var(--rule-soft); }
+.calm .menu-foot .btn.primary { justify-content: center; }
+.calm svg.spin { animation: calm-spin 1.2s linear infinite; }
 .calm .quants { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .calm .qbtn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--rule); color: var(--text-2); font-size: 13px; }
 .calm .qbtn:hover:not(:disabled) { color: var(--text); border-color: var(--text-3); background: var(--shelf); }
@@ -547,6 +579,12 @@
   .calm .lib-list { --cols: 38px minmax(0, 1fr) auto auto; column-gap: 6px; }
   .calm .row .kind, .calm .row .size { display: none; }
   .calm .row .status .txt { display: none; }
+  /* The progress takes its own line under the name, so the actions keep their place. */
+  .calm .result { grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; }
+  .calm .result .status:empty { display: none; }
+  .calm .result .status:has(.prog) { grid-column: 1 / -1; grid-row: 2; width: auto; }
+  .calm .result .kind { display: none; }
+  .calm .result .row-extra { grid-column: 1 / -1; }
   .calm .band { grid-template-columns: 1fr; gap: 8px; padding: 10px 16px; }
   .calm .gpu-load { display: none; }
 }

@@ -5,13 +5,6 @@
  * Extracted from ModelManager.tsx
  */
 
-import {
-  Calendar,
-  CalendarCheck,
-  CalendarFold,
-  Calendars,
-} from 'lucide-react';
-
 /**
  * Format file size in bytes to human-readable string
  */
@@ -33,27 +26,6 @@ export function formatDate(dateStr?: string): string {
   } catch {
     return 'Unknown';
   }
-}
-
-/**
- * Get appropriate calendar icon based on release date
- */
-export function resolveReleaseIcon(dateStr?: string) {
-  if (!dateStr) return Calendar;
-  const parsed = new Date(dateStr);
-  if (Number.isNaN(parsed.getTime())) {
-    return Calendar;
-  }
-  const now = new Date();
-  const diffMs = now.getTime() - parsed.getTime();
-  const diffDays = diffMs / (1000 * 60 * 60 * 24);
-  if (diffDays <= 60) {
-    return CalendarCheck;
-  }
-  if (diffDays <= 240) {
-    return CalendarFold;
-  }
-  return Calendars;
 }
 
 /**

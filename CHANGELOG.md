@@ -731,6 +731,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Updated `sha2` to 0.11. SHA-256 values in library metadata, install
   records, cache and workspace names and API fields keep their exact
   lowercase hex text, so existing data reads the same.
+- Find models shows each Hugging Face result as a calm row, like the
+  Library's. The row shows the kind, name, developer, formats,
+  quantizations, size, downloads, update date and the engines that load its
+  formats. Up to three single-file choices each get a button with their
+  size. Every choice, **All files** and multi-file groups stay in the
+  download menu, which loads exact details when first opened. A download
+  shows the same progress bar, pause, resume or retry, and hold-to-cancel as
+  a Library row. The search's refusals, a retry and the Hugging Face sign-in
+  for a gated repository show under the row.
 
 ### Removed
 

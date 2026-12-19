@@ -25,7 +25,7 @@ import { LocalModelsList } from './LocalModelsList';
 import { projectServingState } from './modelServingState';
 import type { RowEngineInfo } from './LocalModelRow';
 import { RetainedDownloadFailures } from './RetainedDownloadFailures';
-import { RemoteModelsList } from './RemoteModelsList';
+import { FindModelsList } from './FindModelsList';
 import { S3ModelImportDialog } from './S3ModelImportDialog';
 import { ModelImportDialog } from './ModelImportDialog';
 import { ModelConversionDialog, formatConversionDirection } from './ModelConversionDialog';
@@ -536,14 +536,15 @@ export function ModelManager({
               aria-pressed={selectedKind === kind}
               onClick={() => setSelectedKind(kind)}
             >
-              <span className="w">{kind === 'all' ? 'All kinds' : kind}</span>
+              {/* No symbol stands in for a kind, so its word stays at every width. */}
+              <span>{kind === 'all' ? 'All kinds' : kind}</span>
             </button>
           ))}
       </div>
       {remoteSearchSource === 'cached' && (
         <p className="note">Saved public observations. No live refresh. Current access and downloads require an online check.</p>
       )}
-      <RemoteModelsList
+      <FindModelsList
         models={filteredRemoteResults}
         isLoading={isRemoteLoading}
         error={remoteError}

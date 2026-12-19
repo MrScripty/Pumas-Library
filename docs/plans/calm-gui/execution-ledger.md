@@ -62,3 +62,33 @@
   changed (`11984f01`); the real-producer catalog conformance suite was
   updated for the calm row (`e3c447ff`). Local `test:desktop-contract`
   65/65; frontend 131 files / 878 tests.
+
+## 2026-12-18 — M6 Find models result rows
+
+- `FindModelsList` and `FindModelRow` replace `RemoteModelsList`,
+  `RemoteModelListItem`, `RemoteModelListItemActions` and
+  `RemoteModelSummary` (deleted, with the unused `ui/ListItem` and
+  `resolveReleaseIcon`). The download menu (`RemoteModelDownloadMenu`) and
+  the download-state helpers stay, restyled with the calm menu classes.
+- The Library row's download progress moved to `calm/DownloadProgress.tsx`
+  and its action button to `calm/RowAct.tsx`; both row kinds use them.
+- No backend change. An engine-marks column was tried and dropped (CG-I9).
+- Function checklist: search loading, failure and empty states with Clear
+  filters; kind, name, developer (search by developer), formats,
+  quantizations, size range, downloads, update date, format-based engines;
+  open on Hugging Face; download menu with on-demand detail loading, its
+  failure and retry, no-files state, each quant with size and companion
+  (card, license, code) size, **All files**, file groups with shard counts,
+  multi-select total and Download selected; inline choices for up to three
+  single-file options; queue another download while one runs; progress with
+  a known total (percent and speed) or bytes and speed without one; queued;
+  pause, resume, retry, hold-to-cancel; artifacts downloading; retry hint;
+  refusal text with Hugging Face sign-in on a 401; saved (cached) results
+  with their observation, no download choices, and pause, resume and cancel
+  of an existing download.
+- Also fixed: the kind filter chips lost their only text below 720 px.
+- Evidence: frontend `vitest run` 152 files, 1162 passed (1 skipped);
+  lint; `check:types`. Screenshots: headless Xvfb, real `pumas-rpc`, scratch
+  launcher root; Electron main answered `search_hf_models`,
+  `get_hf_download_details` and the download list and feed from recorded
+  fixtures (no Hugging Face traffic).

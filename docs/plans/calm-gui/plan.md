@@ -2,10 +2,10 @@
 
 **Plan status:** `Active`
 
-**Current phase:** M6, Find models result rows (2026-12-01)
+**Current phase:** M7, real-app verification (2026-12-18)
 
-**Next slice:** M6: calm result rows for Find models (CG-I5). Whether M6
-gates 0.9.0 is an open question to the owner (2026-12-18).
+**Next slice:** M7: the owner-only evidence, the screen-reader pass (A6)
+and the light-theme engine page screenshot (A7). Neither gates 0.9.0.
 
 **Owner decision (2026-12-18):** the owner reviewed the calm GUI on the real
 library and accepts it for 0.9.0 (A1, A2; closes CG-I7). The screen-reader
@@ -17,11 +17,15 @@ skipped); `test:library-only` 6 passed; `test:desktop-contract` 61 passed; Elect
 `test:desktop-contract-conformance` 55 passed, 0 failed; lint and `check:types` clean;
 Electron `test` 490 passed, 0 failed. SF-08 (startup screens, reveal barrier,
 external links) is satisfied on candidate runs ([issues](../standards-follow-ups-2026-12/issues.md)).
+**M6 (2026-12-18):** Find models shows calm result rows (CG-I5 closed). The
+old result-row components are gone. Find models and Library rows share one
+progress bar (`calm/DownloadProgress.tsx`) and one row action
+(`calm/RowAct.tsx`). Every function of the old rows is still reachable; the
+[ledger](execution-ledger.md) lists them. Dark, light and narrow screenshots
+are in [reports/screenshots](reports/screenshots).
+
 What A1, A2, A6 and A7 still need, none of which an agent can supply:
 
-- **Code:** M6, the calm Find models result rows (CG-I5).
-  `frontend/src/components/RemoteModelsList.tsx` is unchanged since before
-  the calm GUI.
 - **Owner review on the real library** (A1, A2; CG-I7): a click-through of
   every function in the reachability table with Ollama, ONNX Runtime and Torch
   installed, not only llama.cpp in a scratch root.
@@ -60,7 +64,7 @@ new capability value.
 
 | ID | Observable criterion | Kind | Environment | Mode | Status | Evidence |
 | --- | --- | --- | --- | --- | --- | --- |
-| A1 | Every screen in the mockup exists in the built Electron app against the real backend: Library (filters, groups, rows), Find models, each engine page (installed and not installed), the run panel (setup, loading, running), and the memory band. Screenshots of each are attached to the PR. | `user-workflow` | `representative` | `manual` | `accepted` | Library, engine (installed and not), run panel setup/loading/running, Find models, light and narrow: [screenshots](reports/screenshots). Owner review on the real library, 2026-12-18. Find models rows are M6 (open question to the owner) |
+| A1 | Every screen in the mockup exists in the built Electron app against the real backend: Library (filters, groups, rows), Find models, each engine page (installed and not installed), the run panel (setup, loading, running), and the memory band. Screenshots of each are attached to the PR. | `user-workflow` | `representative` | `manual` | `accepted` | Library, engine (installed and not), run panel setup/loading/running, Find models, light and narrow: [screenshots](reports/screenshots). Owner review on the real library, 2026-12-18. Find models result rows (M6) in dark, light and narrow, headless with recorded search fixtures |
 | A2 | Every function reachable in the v0.8.0 GUI is still reachable: import (picker, drop, S3), Hugging Face search and download with pause/resume/cancel, metadata/notes/documents, conversion, hold-to-delete, star, Ollama link, runtime versions (install, switch, default, remove), runtime profiles (create, edit, delete, start, stop), serving start/stop, Torch probe/trial/install preview, link health, migration reports, companion backfill, launcher update, HF sign-in, library-root chooser. The reachability table in this plan names where each lives. | `user-workflow` | `representative` | `manual` | `accepted` | Reachability table below; the live click-through covered library, run, stop, engine install state, presets, versions and Find models search; owner review on the real library, 2026-12-18 |
 | A3 | The run panel's engine choices, their refusal reasons, the placements offered, and the memory fit verdict come from backend RPCs. No frontend module maps formats or tasks to engines. | `contract` | `simulated` | `automated` | `satisfied` | `runPanelModel.test.ts`, `RunPanel.test.tsx`, `engines.test.ts`; `utils/runtimeProviderDescriptors.ts` keeps labels only |
 | A4 | New RPC fields and methods are additive. Existing v1 payloads decode unchanged; the generated desktop contract matches a fresh export. | `contract` | `simulated` | `automated` | `satisfied` | Rust `run_options` tests and `advertised_request_controls_match_placement_validation`; Electron conformance 47/47 and Electron tests 305/305 after regeneration |
@@ -157,6 +161,9 @@ Mockup element, the frontend view it replaces, and the backend data it needs.
 | Damaged file offers re-download | Damaged file opens the details with the integrity message | No backend re-download action exists for a damaged file yet |
 | (current GUI) "Serve" inside the metadata runtime-route tab | Removed; run from the library row | The route tab keeps saving the model's preset; the run panel is the one place to run |
 | "Save as preset" in the run panel | "Edit presets" opens the engine page | Creating presets stays with the preset editor (one owner) |
+| Find models: one button per quant with its size | Up to three single-file choices get their own button; more choices, and multi-file groups, are chosen in the download menu, which always lists every choice and **All files** | A GGUF repository often has twenty or more quants; one button each would wrap the row many times |
+| Find models: "Already in your library" on a quant | Not shown | No backend fact says which choices are already in the library (CG-I8) |
+| (current GUI) Coloured engine chips on a search result | The backend's format-based engine list, as neutral text | Colour means "this engine" only, and the list names engines Pumas does not run; engine marks need a task-aware backend answer (CG-I9) |
 
 ## Decisions Pending Owner
 
@@ -199,7 +206,7 @@ needed: the backend creates that folder under any launcher root.
 | M3 | Library view and rows | `ModelManager` split into Library and Find models views, `LocalModel*` | unit tests | `Accepted` |
 | M4 | Run panel | replace `ModelServeDialog` and `model-serve` form with the drawer; keep `useModelServingActions` | unit tests incl. carried serving tests | `Accepted` |
 | M5 | Engine pages | replace `app-panels/*Panel` with one engine page; keep version, profile and Torch sections | unit tests | `Implemented` |
-| M6 | Find models view | `RemoteModelsList` presentation | unit tests | `Active` |
+| M6 | Find models view | `RemoteModelsList` presentation | unit tests | `Accepted` |
 | M7 | Real-app verification and screenshots | none (evidence) | A1, A2, A6, A7 | `Verifying` |
 
 ## Re-plan Triggers

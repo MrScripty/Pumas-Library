@@ -163,8 +163,8 @@ vi.mock('./NetworkStatusBanner', () => ({
   NetworkStatusBanner: () => null,
 }));
 
-vi.mock('./RemoteModelsList', () => ({
-  RemoteModelsList: () => null,
+vi.mock('./FindModelsList', () => ({
+  FindModelsList: () => null,
 }));
 
 function makeRecord(id: string, hasIntegrityIssue: boolean): CatalogModel {

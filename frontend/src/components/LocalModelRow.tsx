@@ -29,8 +29,10 @@ import { RelatedModelsPanel } from './RelatedModelsPanel';
 import { hueStyle } from './calm/EngineGlyph';
 import { EngineIcon } from './calm/EngineIcon';
 import { KindIcon, Modalities } from './calm/kinds';
+import { RowAct as Act } from './calm/RowAct';
 import { formatGb } from './calm/format';
-import { formatDownloadedBytes, formatSpeed } from '../utils/formatters';
+import { formatDownloadedBytes } from '../utils/formatters';
+import { DownloadProgress } from './calm/DownloadProgress';
 import { offlineHeadline, type ModelLocationView } from '../hooks/useLibraryVolumes';
 import { useId, type ReactNode } from 'react';
 
@@ -75,41 +77,6 @@ interface LocalModelRowProps {
   onToggleStar: (modelId: string) => void;
 }
 
-function Act({
-  label,
-  onClick,
-  children,
-  reveal = false,
-  go = false,
-  disabled = false,
-  pressed,
-  className = '',
-}: {
-  label: string;
-  onClick?: () => void;
-  children: ReactNode;
-  reveal?: boolean;
-  go?: boolean;
-  disabled?: boolean;
-  pressed?: boolean;
-  className?: string;
-}) {
-  return (
-    <Tooltip content={label}>
-      <button
-        type="button"
-        className={`act${reveal ? ' reveal' : ''}${go ? ' go' : ''} ${className}`}
-        aria-label={label}
-        aria-pressed={pressed}
-        onClick={onClick}
-        disabled={disabled}
-      >
-        {children}
-      </button>
-    </Tooltip>
-  );
-}
-
 function placementIcon(row: ServedModelStatus) {
   if (row.device_mode === 'cpu') return <Cpu className="i xs" aria-hidden="true" />;
   if (row.device_mode === 'hybrid') return <Split className="i xs" aria-hidden="true" />;
@@ -128,25 +95,6 @@ function placementText(row: ServedModelStatus): string {
     default:
       return 'automatic placement';
   }
-}
-
-/** A mark beside the progress whose tooltip lists a download's notices. */
-function DownloadNoticeMark({ notices }: { notices?: string[] }) {
-  if (!notices || notices.length === 0) {
-    return null;
-  }
-  return (
-    <Tooltip content={notices.join(' ')}>
-      <span className="note" aria-label={`${notices.length} download notice(s)`}>
-        <Info className="i xs" aria-hidden="true" />
-      </span>
-    </Tooltip>
-  );
-}
-
-/** "18.3 MB/s" once the backend has measured a speed above zero, else empty. */
-function downloadSpeedText(speed: number | undefined): string {
-  return typeof speed === 'number' && Number.isFinite(speed) && speed > 0 ? formatSpeed(speed) : '';
 }
 
 function downloadPercent(rowState: LocalModelRowState): number {
@@ -220,14 +168,6 @@ function PartialDownloadStatus({ model, rowState }: { model: ModelInfo; rowState
 }
 
 /**
- * "3.8 GB downloaded · 183.0 KB/s": what a download without a known total
- * reports instead of a percentage, which would read 0% while bytes arrive.
- */
-export function downloadedBytesLabel(model: ModelInfo, withSpeed: boolean): string {
-  return formatDownloadedBytes(model.downloadedBytes, withSpeed ? model.downloadSpeed : undefined);
-}
-
-/**
  * A model whose storage needs attention: its files are moving to another
  * library volume (with progress), or their volume is offline or a move
  * stopped part way (with the backend's reason). Which volume a model is on
@@ -292,56 +232,24 @@ function RowStatus({
   if (model.provenance === 'activity') {
     return <span className="note">Download activity · {model.downloadStatus}</span>;
   }
-  if (rowState.isDownloading && !rowState.isQueued && !rowState.hasKnownTotal) {
-    const stopped = rowState.isPaused || model.downloadStatus === 'error';
-    const bytes = downloadedBytesLabel(model, !stopped);
-    const label = model.downloadStatus === 'error'
-      ? `Failed · ${bytes}`
-      : rowState.isPaused
-        ? `Paused · ${bytes}`
-        : `Downloading · ${bytes}`;
-    return (
-      <div className={`prog${stopped ? ' paused' : ''}`}>
-        <div
-          className="track"
-          role="progressbar"
-          aria-label={`${model.name} download`}
-          aria-valuetext={label}
-        />
-        <span>{bytes}</span>
-        <DownloadNoticeMark notices={model.downloadNotices} />
-      </div>
-    );
-  }
   if (rowState.isDownloading) {
-    const percent = downloadPercent(rowState);
-    const stopped = rowState.isQueued || rowState.isPaused || model.downloadStatus === 'error';
-    // The backend's measured speed, only while bytes arrive; none before its
-    // first measurement, and none for a stopped download.
-    const speed = stopped ? '' : downloadSpeedText(model.downloadSpeed);
-    const label = rowState.isQueued
-      ? 'Queued'
-      : model.downloadStatus === 'error'
-        ? `Failed at ${percent}%`
-        : rowState.isPaused
-          ? `Paused at ${percent}%`
-          : `Downloading, ${percent}%${speed ? `, ${speed}` : ''}`;
     return (
-      <div className={`prog${rowState.isPaused || model.downloadStatus === 'error' ? ' paused' : ''}`}>
-        <div
-          className="track"
-          role="progressbar"
-          aria-label={`${model.name} download`}
-          aria-valuemin={0}
-          aria-valuemax={100}
-          aria-valuenow={rowState.isQueued ? undefined : percent}
-          aria-valuetext={label}
-        >
-          <div className="fill" style={{ width: `${percent}%` }} />
-        </div>
-        <span>{rowState.isQueued ? 'Queued' : `${percent}%${speed ? ` · ${speed}` : ''}`}</span>
-        <DownloadNoticeMark notices={model.downloadNotices} />
-      </div>
+      <DownloadProgress
+        name={model.name}
+        phase={
+          rowState.isQueued
+            ? 'queued'
+            : model.downloadStatus === 'error'
+              ? 'failed'
+              : rowState.isPaused
+                ? 'paused'
+                : 'active'
+        }
+        percent={rowState.isQueued || rowState.hasKnownTotal ? downloadPercent(rowState) : null}
+        downloadedBytes={model.downloadedBytes}
+        speed={model.downloadSpeed}
+        notices={model.downloadNotices}
+      />
     );
   }
   if (model.hasIntegrityIssue) {

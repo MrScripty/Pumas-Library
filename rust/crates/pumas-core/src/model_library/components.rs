@@ -789,8 +789,9 @@ mod tests {
         assert_eq!(args[4], "--vae");
         // By path components: Windows paths use `\` separators.
         assert!(
-            std::path::Path::new(&args[5])
-                .ends_with(std::path::Path::new("split_files/vae/flux2-vae.safetensors")),
+            std::path::Path::new(&args[5]).ends_with(std::path::Path::new(
+                "split_files/vae/flux2-vae.safetensors"
+            )),
             "{}",
             args[5]
         );

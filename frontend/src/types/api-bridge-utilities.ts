@@ -76,7 +76,7 @@ export interface DesktopBridgeUtilityAPI {
   get_connector_status(connectorId?: string): Promise<GetConnectorStatusResponse>;
   /** Build and install the connector from its development source */
   install_connector(connectorId: string): Promise<ConnectorCommandResponse>;
-  /** Enrol this box with an invite code (and a server where allowed) */
+  /** Enrol this box with the one-time code its network issues (and a server where allowed) */
   start_connector_enrollment(
     connectorId: string,
     inviteCode: string,

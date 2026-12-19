@@ -139,6 +139,24 @@ fn a_head_is_resolved_fetched_by_commit_built_and_recorded_as_development() {
 }
 
 #[test]
+fn a_fresh_build_reports_every_stage_in_order_with_its_step() {
+    let fakes = fakes("1.27.0", "go1.27.5");
+    let mut heard = Vec::new();
+    build_and_install(
+        &spec(),
+        &fakes.tools,
+        &fakes.root.join("installs"),
+        &fakes.root.join("scratch"),
+        &AtomicBool::new(false),
+        |stage| heard.push(stage),
+    )
+    .unwrap();
+    assert_eq!(heard, BuildStage::ALL);
+    let steps: Vec<u32> = heard.iter().map(|stage| stage.step()).collect();
+    assert_eq!(steps, (1..=6).collect::<Vec<u32>>());
+}
+
+#[test]
 fn an_older_go_is_refused_with_the_floor_and_never_installed() {
     let fakes = fakes("1.27.0", "go1.26.9");
     let error = build(&fakes).unwrap_err();

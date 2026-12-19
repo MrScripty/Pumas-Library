@@ -1,0 +1,23 @@
+Community Tokens logo: community-tokens-icon.png
+
+Community Tokens logo © Economy of Wisdom Foundation, CC BY-NC-ND 4.0.
+
+community-tokens-icon.png is web/img/logo.png from
+https://github.com/economyofwisdom/communitytokens.org at commit 0985bc3
+(https://github.com/economyofwisdom/communitytokens.org/blob/0985bc3/web/img/logo.png).
+It is an unmodified byte copy: not recoloured, cropped, traced or re-encoded.
+Pumas only scales it for display.
+
+  community-tokens-icon.png  sha256 9231d64df0635af6c8fc56b6b17ff821dd25caf975b7ecfc6876d01a5be2b56c
+
+Licence: Creative Commons Attribution-NonCommercial-NoDerivatives 4.0
+International (CC BY-NC-ND 4.0)
+  https://creativecommons.org/licenses/by-nc-nd/4.0/
+Scope of that licence in the Community Tokens repository (LICENSE-ARTWORK):
+  https://github.com/economyofwisdom/communitytokens.org/blob/0985bc3/LICENSE-ARTWORK
+
+Copyright (c) 2026 Economy of Wisdom Foundation
+
+The Community Tokens name and logo belong to the Economy of Wisdom
+Foundation. Pumas shows the logo only to identify its Community Tokens
+connector. This implies no sponsorship, endorsement or affiliation.

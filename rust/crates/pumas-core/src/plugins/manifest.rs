@@ -1222,11 +1222,7 @@ impl InferenceBackendManifest {
                 ("engineImageDark", &presentation.engine_image_dark),
             ] {
                 let Some(image) = image else { continue };
-                let valid = image
-                    .strip_suffix(".svg")
-                    .or_else(|| image.strip_suffix(".png"))
-                    .is_some_and(is_app_id);
-                if !valid {
+                if !is_shipped_image(image) {
                     fail(format!(
                         "presentation.{field} {image:?} must be a shipped file name such as \
                          \"torch-icon.svg\""
@@ -1765,6 +1761,15 @@ fn misplaced_sections(
 }
 
 /// `[a-z][a-z0-9-]*`, at most 64 characters.
+/// A file name the desktop ships beside its other plugin marks: an app id
+/// with `.svg` or `.png`, never a path.
+pub(super) fn is_shipped_image(image: &str) -> bool {
+    image
+        .strip_suffix(".svg")
+        .or_else(|| image.strip_suffix(".png"))
+        .is_some_and(is_app_id)
+}
+
 pub(super) fn is_app_id(value: &str) -> bool {
     let mut chars = value.chars();
     matches!(chars.next(), Some('a'..='z'))

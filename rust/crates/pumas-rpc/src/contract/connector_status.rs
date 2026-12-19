@@ -94,6 +94,14 @@ pub(crate) enum ConnectorInstall {
     NotInstalled,
     Installing {
         stage: String,
+        /// The stage's place in the build, counting from 1.
+        step: u32,
+        /// How many stages the build has.
+        steps: u32,
+        /// The commit of the build that keeps running meanwhile, when one
+        /// is installed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        installed_commit: Option<String>,
     },
     Installed {
         /// Always `development` for a build from a repository ref.
@@ -108,6 +116,9 @@ pub(crate) enum ConnectorInstall {
     Failed {
         stage: String,
         reason: String,
+        /// The commit of the build that still runs, when one is installed.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        installed_commit: Option<String>,
     },
 }
 
@@ -170,6 +181,11 @@ pub(crate) struct ConnectorPolicy {
     models: Vec<ConnectorModelEligibility>,
     allow_tools: bool,
     vouched_only: bool,
+    /// Calls the connector takes at once: the largest capacity among the
+    /// models it shares now, within the connector's maximum. Absent while it
+    /// shares none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slots: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -338,6 +354,7 @@ pub(crate) struct ConnectorPolicyParts {
     pub(crate) models: Vec<(String, Option<String>)>,
     pub(crate) allow_tools: bool,
     pub(crate) vouched_only: bool,
+    pub(crate) slots: Option<u32>,
 }
 
 #[derive(Default)]
@@ -440,6 +457,7 @@ impl ConnectorStatus {
                     .collect(),
                 allow_tools: policy.allow_tools,
                 vouched_only: policy.vouched_only,
+                slots: policy.slots,
             },
             listener: parts.listener,
             in_flight: parts.in_flight,

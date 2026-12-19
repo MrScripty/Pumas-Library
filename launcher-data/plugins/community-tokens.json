@@ -73,6 +73,10 @@
       "reason": "Community Tokens publishes no Windows ct-agent"
     }
   ],
+  "presentation": {
+    "image": "community-tokens-icon.png",
+    "credit": "Community Tokens logo © Economy of Wisdom Foundation, CC BY-NC-ND 4.0"
+  },
   "connector": {
     "network": {
       "id": "community-tokens",

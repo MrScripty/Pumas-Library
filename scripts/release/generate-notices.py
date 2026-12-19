@@ -172,6 +172,34 @@ def jpeg_wrapper_license(root, sources):
     return LICENSES / "turbojpeg-sys-LICENSE"
 
 
+# Third-party marks the desktop ships, each with its notice beside it.
+PUBLIC = ROOT / "frontend/public"
+_IMAGE_DIGEST = re.compile(r"^\s+(\S+)\s+sha256 ([0-9a-f]{64})$", re.MULTILINE)
+
+
+def shipped_image_notices(public):
+    """Each `*.LICENSE.txt` beside the desktop's shipped images, in name order.
+
+    A notice names the images it covers with their SHA-256; refuse a notice
+    that names none, or whose image is missing or differs from the bytes
+    shipped, so the attribution always matches the file it describes.
+    """
+    found = []
+    for notice in sorted(Path(public).glob("*.LICENSE.txt")):
+        text = notice.read_text()
+        images = _IMAGE_DIGEST.findall(text)
+        if not images:
+            raise ValueError(f"{notice.name} records no image digest")
+        for name, expected in images:
+            image = Path(public) / name
+            if not image.is_file():
+                raise ValueError(f"{notice.name} names {name}, which is not shipped")
+            if digest(image.read_bytes()) != expected:
+                raise ValueError(f"{name} differs from the digest {notice.name} records")
+        found.append((notice, [Path(public) / name for name, _ in images], text))
+    return found
+
+
 def collect(features=()):
     metadata = json.loads(
         run(
@@ -347,6 +375,11 @@ console.log(JSON.stringify([...seen.values()]));
             files,
             "JavaScript production dependency closure; includes tree-shaken code",
         )
+    image_inputs = []
+    for notice, images, text in shipped_image_notices(PUBLIC):
+        names = ", ".join(image.name for image in images)
+        sections.append(f"Shipped image: {names}\nNotice: frontend/public/{notice.name}\n\n{text}")
+        image_inputs += [notice, *images]
     sqlite = next(p for p in metadata["packages"] if p["name"] == "libsqlite3-sys")
     sqlite_source = Path(sqlite["manifest_path"]).parent / "sqlite3/sqlite3.c"
     blessing = sqlite_source.read_text().split("*/", 1)[0] + "*/"
@@ -414,6 +447,7 @@ own licenses from their publishers.
                     "electron/package.json",
                     "frontend/package.json",
                     LICENSE_POLICY,
+                    *(path.relative_to(ROOT).as_posix() for path in image_inputs),
                 }
             )
         },

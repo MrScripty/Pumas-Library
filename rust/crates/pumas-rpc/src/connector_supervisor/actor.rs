@@ -131,6 +131,9 @@ pub(super) struct Actor {
     settings: ConnectorSettings,
     install: ConnectorInstall,
     executable: Option<PathBuf>,
+    /// The commit of the build that runs, kept while a new build runs or
+    /// after one fails.
+    installed_commit: Option<String>,
     install_messages: Option<mpsc::UnboundedReceiver<InstallMessage>>,
     /// Set on quit so a running build stops.
     install_cancel: Option<Arc<AtomicBool>>,
@@ -199,6 +202,7 @@ pub(super) fn spawn(
         settings,
         install: ConnectorInstall::NotInstalled,
         executable: None,
+        installed_commit: None,
         install_messages: None,
         install_cancel: None,
         stderr_tail: None,
@@ -284,6 +288,7 @@ fn placeholder_status() -> ConnectorStatus {
             models: Vec::new(),
             allow_tools: false,
             vouched_only: false,
+            slots: None,
         },
         listener: None,
         in_flight: 0,
@@ -296,6 +301,14 @@ fn placeholder_status() -> ConnectorStatus {
         reconciled: None,
         models_note: None,
     })
+}
+
+/// A build stage's wire name, such as `detect_tools`.
+fn stage_name(stage: BuildStage) -> String {
+    serde_json::to_value(stage)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 fn now() -> String {
@@ -360,13 +373,26 @@ impl Actor {
                 self.install = ConnectorInstall::Failed {
                     stage: "install".into(),
                     reason,
+                    installed_commit: None,
                 }
             }
         }
     }
 
+    /// The install while `stage` runs, with its place among the build's
+    /// stages and the build that runs meanwhile.
+    fn installing(&self, stage: BuildStage) -> ConnectorInstall {
+        ConnectorInstall::Installing {
+            stage: stage_name(stage),
+            step: stage.step(),
+            steps: BuildStage::ALL.len() as u32,
+            installed_commit: self.installed_commit.clone(),
+        }
+    }
+
     fn installed(&mut self, receipt: SourceBuildReceipt) {
         self.executable = Some(receipt.executable.clone());
+        self.installed_commit = Some(receipt.commit.clone());
         self.install = ConnectorInstall::Installed {
             source: receipt.source,
             repo: receipt.repo,
@@ -688,6 +714,9 @@ impl Actor {
                     .collect(),
                 allow_tools: effective.allow_tools,
                 vouched_only: effective.vouched_only,
+                slots: (!effective.shared.is_empty())
+                    .then_some(effective.slots)
+                    .flatten(),
             },
             listener,
             in_flight,
@@ -895,9 +924,7 @@ impl Actor {
         let scratch = self.dir.join("build-scratch");
         let (sender, receiver) = mpsc::unbounded_channel();
         self.install_messages = Some(receiver);
-        self.install = ConnectorInstall::Installing {
-            stage: "detect_tools".into(),
-        };
+        self.install = self.installing(BuildStage::DetectTools);
         let cancel = Arc::new(AtomicBool::new(false));
         self.install_cancel = Some(cancel.clone());
         tokio::task::spawn_blocking(move || {
@@ -919,14 +946,7 @@ impl Actor {
 
     fn on_install_message(&mut self, message: Option<InstallMessage>) {
         match message {
-            Some(InstallMessage::Stage(stage)) => {
-                self.install = ConnectorInstall::Installing {
-                    stage: serde_json::to_value(stage)
-                        .ok()
-                        .and_then(|value| value.as_str().map(str::to_owned))
-                        .unwrap_or_default(),
-                }
-            }
+            Some(InstallMessage::Stage(stage)) => self.install = self.installing(stage),
             Some(InstallMessage::Done(done)) => {
                 self.install_messages = None;
                 self.install_cancel = None;
@@ -936,14 +956,12 @@ impl Actor {
                         self.installed(receipt);
                     }
                     Err(error) => {
-                        self.install = ConnectorInstall::Failed {
-                            stage: serde_json::to_value(error.stage)
-                                .ok()
-                                .and_then(|value| value.as_str().map(str::to_owned))
-                                .unwrap_or_default(),
-                            reason: redact(&error.reason),
-                        };
                         self.read_install_keeping_failure();
+                        self.install = ConnectorInstall::Failed {
+                            stage: stage_name(error.stage),
+                            reason: redact(&error.reason),
+                            installed_commit: self.installed_commit.clone(),
+                        };
                     }
                 }
             }
@@ -953,6 +971,7 @@ impl Actor {
                 self.install = ConnectorInstall::Failed {
                     stage: "install".into(),
                     reason: "the install task ended without a result".into(),
+                    installed_commit: self.installed_commit.clone(),
                 };
             }
         }
@@ -962,6 +981,7 @@ impl Actor {
     fn read_install_keeping_failure(&mut self) {
         if let Ok(Some(receipt)) = source_build::installed(&self.install_dir()) {
             self.executable = Some(receipt.executable);
+            self.installed_commit = Some(receipt.commit);
         }
     }
 

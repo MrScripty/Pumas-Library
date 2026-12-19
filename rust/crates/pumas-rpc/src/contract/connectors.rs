@@ -53,6 +53,16 @@ pub(crate) struct ConnectorDescriptor {
     id: String,
     display_name: String,
     description: String,
+    /// The connector's mark: an image file the desktop ships, such as
+    /// `community-tokens-icon.png`. Absent: the desktop draws a monogram.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image: Option<String>,
+    /// The mark for a dark background. Absent: `image` on both themes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image_dark: Option<String>,
+    /// One line crediting the mark's owner and licence, shown with it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    image_credit: Option<String>,
     license: ConnectorLicense,
     network: ConnectorNetwork,
     /// Every endpoint the connector relays, each offered or not with why.
@@ -293,6 +303,18 @@ impl ConnectorDescriptor {
             id: manifest.id.clone(),
             display_name: manifest.display_name.clone(),
             description: manifest.description.clone(),
+            image: manifest
+                .presentation
+                .as_ref()
+                .and_then(|presentation| presentation.image.clone()),
+            image_dark: manifest
+                .presentation
+                .as_ref()
+                .and_then(|presentation| presentation.image_dark.clone()),
+            image_credit: manifest
+                .presentation
+                .as_ref()
+                .and_then(|presentation| presentation.credit.clone()),
             license: ConnectorLicense {
                 spdx: manifest.license.spdx.clone(),
                 source: manifest.license.source.clone(),
@@ -454,6 +476,12 @@ mod tests {
         let ct = &connectors[0];
         assert_eq!(ct["id"], "community-tokens");
         assert_eq!(ct["license"]["spdx"], "AGPL-3.0-only");
+        assert_eq!(ct["image"], "community-tokens-icon.png");
+        assert!(ct.get("image_dark").is_none(), "{ct}");
+        assert_eq!(
+            ct["image_credit"],
+            "Community Tokens logo © Economy of Wisdom Foundation, CC BY-NC-ND 4.0"
+        );
         assert_eq!(
             ct["network"]["default_server"],
             "https://communitytokens.org"

@@ -96,6 +96,9 @@ fn layer(dir: &Path, name: &str, entries: &[Entry<'_>]) -> File {
     File::open(path).unwrap()
 }
 
+// The image build exists for Linux only: it keeps the image's library links
+// as symbolic links, which this installer creates on unix hosts only.
+#[cfg(unix)]
 #[test]
 fn image_layers_keep_the_server_and_honour_whiteouts() {
     let layers = tempfile::tempdir().unwrap();
@@ -148,6 +151,23 @@ fn image_layers_keep_the_server_and_honour_whiteouts() {
         // The setuid bit is never honoured.
         assert_eq!(mode & 0o7777, 0o755);
     }
+}
+
+#[cfg(not(unix))]
+#[test]
+fn image_layers_with_links_are_refused_off_unix() {
+    let layers = tempfile::tempdir().unwrap();
+    let stage = tempfile::tempdir().unwrap();
+    let base = layer(
+        layers.path(),
+        "0.tar.gz",
+        &[
+            Entry::File("sd.cpp/bin/libggml-base.so.1.0.0", b"base", 0o644),
+            Entry::Link("sd.cpp/bin/libggml-base.so.1", "libggml-base.so.1.0.0"),
+        ],
+    );
+    let error = extract_image_layers(vec![base], stage.path()).unwrap_err();
+    assert!(error.to_string().contains("Linux only"), "{error}");
 }
 
 #[test]

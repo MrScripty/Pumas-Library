@@ -276,11 +276,14 @@ describe('SharingPage: enrolment', () => {
       'Enter it on the page.',
       'Paste the one-time code here.',
     ]);
-    expect(field).toHaveAttribute('aria-describedby', steps.id);
+    expect(field).toHaveAccessibleDescription('Get an invite. Enter it on the page. Paste the one-time code here.');
     const link = screen.getByRole('link', { name: 'Get your code' });
     expect(link).toHaveAttribute('href', ENROLL_URL);
     fireEvent.click(link);
     await waitFor(() => expect(api.open_url).toHaveBeenCalledWith(ENROLL_URL));
+    // The page serves only the default gateway; another server has its own.
+    fireEvent.change(screen.getByTestId('connector-server'), { target: { value: 'https://other.example' } });
+    expect(screen.queryByRole('link', { name: 'Get your code' })).not.toBeInTheDocument();
   });
 
   it('falls back to the generic wording when the network gives no guidance', async () => {
@@ -299,7 +302,7 @@ describe('SharingPage: enrolment', () => {
     expect(await screen.findByTestId('connector-enrol-failed')).toHaveTextContent('The code has expired.');
   });
 
-  it('shows the confirmation code large with its expiry, links to the code page, and offers cancel', async () => {
+  it('shows the confirmation code large with its expiry, sends it back to the tab that issued the code, and offers cancel', async () => {
     const { api } = installApi(status({
       enrolment: { state: 'enrolling' },
       state: { state: 'awaiting_confirmation', confirm_code: 'K7-42Q', expires_at: '2026-12-17T10:05:00Z' },
@@ -309,8 +312,10 @@ describe('SharingPage: enrolment', () => {
     expect(code).toHaveTextContent('K7-42Q');
     expect(code).toHaveClass('confirm-code');
     expect(screen.getByTestId('connector-confirm-expiry')).toHaveTextContent('Expires');
-    expect(within(screen.getByTestId('connector-enrolling')).getByRole('link', { name: 'Open Community Tokens' }))
-      .toHaveAttribute('href', ENROLL_URL);
+    // A new tab of the network's page cannot confirm: the enrolment lives in the tab that started it.
+    const enrolling = screen.getByTestId('connector-enrolling');
+    expect(enrolling).toHaveTextContent('in the browser tab where you got your code');
+    expect(within(enrolling).queryByRole('link')).not.toBeInTheDocument();
     expect(screen.queryByTestId('connector-invite-code')).toBeNull();
     fireEvent.click(screen.getByTestId('connector-enrol-cancel'));
     expect(api.cancel_connector_enrollment).toHaveBeenCalledWith('community-tokens');

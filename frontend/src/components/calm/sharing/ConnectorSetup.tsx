@@ -110,7 +110,6 @@ function EnrolForm({ descriptor, failure, busy, run }: {
           id="connector-enrol-steps"
           className="steps"
           data-testid="connector-enrol-steps"
-          aria-label={`How to get your ${codeLabel.toLowerCase()}`}
         >
           {steps.map((step, index) => <li key={index}>{step}</li>)}
         </ol>
@@ -128,7 +127,8 @@ function EnrolForm({ descriptor, failure, busy, run }: {
             onChange={(event) => setInvite(event.target.value)}
           />
         </label>
-        {network.enroll_url && (
+        {/* The page issues codes for the default server only. */}
+        {network.enroll_url && !server.trim() && (
           <ExternalLink href={network.enroll_url} className="btn" title={network.enroll_url}>
             <ExternalLinkIcon className="i sm" aria-hidden="true" />
             Get your code
@@ -166,12 +166,12 @@ function Enrolling({ descriptor, status, busy, run }: SectionProps) {
   const awaiting = status?.state.state === 'awaiting_confirmation' ? status.state : null;
   const code = awaiting?.confirm_code ?? (enrolment?.state === 'enrolling' ? enrolment.confirm_code : null);
   const expires = awaiting?.expires_at ?? (enrolment?.state === 'enrolling' ? enrolment.expires_at : null);
-  const page = network.enroll_url ?? network.homepage;
   return (
     <div className="confirm" data-testid="connector-enrolling" role="status">
       {code ? (
         <>
-          <span className="lbl">Confirm on {network.display_name}</span>
+          {/* A new tab of the network's page cannot confirm: the enrolment lives in the tab that started it. */}
+          <span className="lbl">Type it on {network.display_name}, in the browser tab where you got your code</span>
           <span className="confirm-code mono" data-testid="connector-confirm-code">{code}</span>
           {expires && <span className="note" data-testid="connector-confirm-expiry">Expires {formatTime(expires)}</span>}
         </>
@@ -179,12 +179,6 @@ function Enrolling({ descriptor, status, busy, run }: SectionProps) {
         <span className="note">Asking {network.display_name} for a code…</span>
       )}
       <div className="confirm-actions">
-        {code && (
-          <ExternalLink href={page} className="btn" title={page}>
-            <ExternalLinkIcon className="i sm" aria-hidden="true" />
-            Open {network.display_name}
-          </ExternalLink>
-        )}
         <button
           type="button"
           className="btn quiet"

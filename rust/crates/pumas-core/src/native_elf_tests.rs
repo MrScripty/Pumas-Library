@@ -115,6 +115,8 @@ fn the_closure_follows_needs_through_the_build_directories() {
     assert!(error.to_string().contains("libcublasLt.so.12"), "{error}");
 }
 
+// ELF needs name paths with `/`; the check runs on Linux hosts only.
+#[cfg(unix)]
 #[test]
 fn a_need_named_by_path_is_outside_the_build() {
     let root = tempfile::tempdir().unwrap();

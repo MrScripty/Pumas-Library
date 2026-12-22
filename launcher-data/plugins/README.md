@@ -72,7 +72,8 @@ Python environment. It needs no adapter code; see
   `hostPrograms`: programs the host owns that the build runs, such as the
   CUDA compiler. Each names the `program`, its `purpose`, what it is
   `providedBy`, the `homeVariables` whose `bin` holds it (variables owned
-  runtimes inherit) and absolute `directories`, searched after `PATH`. An
+  runtimes inherit; the first one set is the only place searched) and the
+  absolute `directories` searched after `PATH` when none is set. An
   install is refused before it downloads anything, and a launch is refused,
   when one is missing; Pumas never installs them.
 - Each build's source is `python_index` with `venv: true`, a `project`, its

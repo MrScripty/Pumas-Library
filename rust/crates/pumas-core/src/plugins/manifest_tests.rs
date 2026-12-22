@@ -507,6 +507,14 @@ fn a_tier1_manifest_breaking_a_launch_or_build_rule_is_refused_with_the_rule() {
             }),
         ),
         (
+            "home variable \"cuda_home\" is not one owned runtimes inherit",
+            Box::new(|v| {
+                v["release"]["builds"][0]["hostPrograms"] = serde_json::json!([{"program": "nvcc",
+                    "purpose": "compiles kernels", "providedBy": "the CUDA toolkit",
+                    "homeVariables": ["cuda_home"]}]);
+            }),
+        ),
+        (
             "directory \"cuda/bin\" must be absolute",
             Box::new(|v| {
                 v["release"]["builds"][0]["hostPrograms"] = serde_json::json!([{"program": "nvcc", "purpose": "compiles kernels",

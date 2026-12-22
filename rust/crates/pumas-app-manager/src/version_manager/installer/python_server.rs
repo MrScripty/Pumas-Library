@@ -626,7 +626,15 @@ impl VersionInstaller {
         }
         // Before anything is downloaded: a build the host cannot run is not
         // installed, and the reason names the program it lacks.
-        if let Some(reason) = build.host_program_refusal(name, |name| std::env::var_os(name)) {
+        // The server will see what its launch sets, else what owned
+        // runtimes inherit from this process.
+        let server_variable = |variable: &str| {
+            pumas_library::platform::child_environment::owned_child_variable(
+                variable,
+                spec.launch.env.get(variable).map(String::as_str),
+            )
+        };
+        if let Some(reason) = build.host_program_refusal(name, server_variable) {
             return Err(failed(reason));
         }
         let wheel = match &build.source.release_asset {

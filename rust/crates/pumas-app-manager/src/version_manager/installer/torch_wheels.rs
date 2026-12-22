@@ -464,8 +464,9 @@ impl TorchWheelAcquisition {
                 }
                 Err(PumasError::InstallationFailed {
                     message: format!(
-                        "Torch wheel download failed; downloaded bytes are kept so the next \
-                         install resumes them: {error}"
+                        "{} wheel download failed; downloaded bytes are kept so the next \
+                         install resumes them: {error}",
+                        self.label
                     ),
                 })
             }

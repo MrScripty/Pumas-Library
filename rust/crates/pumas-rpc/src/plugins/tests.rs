@@ -601,18 +601,29 @@ fn tier1_servers_share_one_adapter_launch_and_installer() {
     };
     assert_eq!(host_programs("sglang"), ["nvcc"]);
     assert!(host_programs("vllm").is_empty());
-    let reason = crate::plugins::openai_server_spec("sglang").unwrap().builds[0]
-        .host_program_refusal("SGLang", |_| None)
+    // Searched where Torch's CUDA discovery looks; the refusal is checked
+    // against an empty home, so the test host's own toolkit does not matter.
+    let mut sglang = crate::plugins::openai_server_spec("sglang").unwrap().builds[0].clone();
+    let nvcc = &sglang.host_programs[0];
+    assert_eq!(nvcc.home_variables, ["CUDA_HOME", "CUDA_PATH"]);
+    assert_eq!(nvcc.directories, ["/usr/local/cuda/bin"]);
+    assert_eq!(nvcc.provided_by, "the CUDA toolkit");
+    let empty = tempfile::tempdir().unwrap();
+    let home = empty.path().as_os_str().to_owned();
+    let reason = sglang
+        .host_program_refusal("SGLang", |name| (name == "CUDA_PATH").then(|| home.clone()))
         .unwrap();
-    assert!(reason.contains("needs nvcc"), "{reason}");
     assert!(
-        reason.contains("Install the CUDA toolkit on this host"),
+        reason.starts_with("SGLang's cuda build needs nvcc"),
         "{reason}"
     );
+    assert!(reason.contains("it is not in $CUDA_PATH/bin ("), "{reason}");
     assert!(
-        reason.contains("$CUDA_HOME/bin, $CUDA_PATH/bin, or /usr/local/cuda/bin"),
+        reason.contains("Install the CUDA toolkit on this host (Pumas does not install it)"),
         "{reason}"
     );
+    sglang.host_programs.clear();
+    assert_eq!(sglang.host_program_refusal("SGLang", |_| None), None);
 }
 
 #[test]

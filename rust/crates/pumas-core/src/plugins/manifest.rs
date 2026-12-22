@@ -1815,20 +1815,22 @@ impl InferenceBackendManifest {
                 // The server only sees variables owned runtimes inherit, so
                 // a home it would not see cannot be where it finds the program.
                 for home in &needed.home_variables {
-                    if !crate::platform::child_environment::is_inherited(std::ffi::OsStr::new(home))
-                    {
+                    if !crate::platform::child_environment::is_inherited_on_every_host(home) {
                         fail(format!(
                             "release build {id:?} host program {program:?} home variable \
                              {home:?} is not one owned runtimes inherit"
                         ));
                     }
                 }
-                // Validated the same on every host: a Linux build's
-                // directories are absolute there, though not on Windows.
+                // Validated the same on every host: `/...`, or a drive path
+                // such as `C:\...`, wherever the manifest is read.
                 for directory in &needed.directories {
-                    if !(directory.starts_with('/')
-                        || std::path::Path::new(directory).is_absolute())
-                    {
+                    let bytes = directory.as_bytes();
+                    let drive = bytes.len() >= 3
+                        && bytes[0].is_ascii_alphabetic()
+                        && bytes[1] == b':'
+                        && matches!(bytes[2], b'\\' | b'/');
+                    if !(directory.starts_with('/') || drive) {
                         fail(format!(
                             "release build {id:?} host program {program:?} directory \
                              {directory:?} must be absolute"

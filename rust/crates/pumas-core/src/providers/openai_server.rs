@@ -184,49 +184,58 @@ pub struct HostProgram {
     pub directories: Vec<String>,
 }
 
+/// Where a host program is looked for, as the build's libraries look.
+struct HostProgramSearch {
+    directories: Vec<std::path::PathBuf>,
+    /// The places, for a refusal.
+    places: String,
+    /// How the host can make it found, for a refusal.
+    hint: String,
+}
+
 impl HostProgram {
-    /// The directories searched for the program, in order: `PATH`, each
-    /// home variable's `bin`, then the declared directories. `var` reads
-    /// the environment the server inherits.
-    pub fn search_directories(
-        &self,
-        var: impl Fn(&str) -> Option<std::ffi::OsString>,
-    ) -> Vec<std::path::PathBuf> {
+    /// Where the program is looked for, as Torch's CUDA discovery (which
+    /// the build's kernel libraries follow) looks: the first home variable
+    /// that is set decides alone (`$CUDA_HOME/bin`); with none set, `PATH`
+    /// and then the declared directories. `var` reads the environment the
+    /// server runs with.
+    fn search(&self, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> HostProgramSearch {
+        let home = self.home_variables.iter().find_map(|name| {
+            var(name)
+                .filter(|home| !home.is_empty())
+                .map(|home| (name, home))
+        });
+        if let Some((name, home)) = home {
+            let bin = std::path::PathBuf::from(home).join("bin");
+            return HostProgramSearch {
+                places: format!("in ${name}/bin ({})", bin.display()),
+                hint: format!(", or point {name} at an install that has it"),
+                directories: vec![bin],
+            };
+        }
         let mut directories: Vec<std::path::PathBuf> = var("PATH")
             .map(|path| std::env::split_paths(&path).collect())
             .unwrap_or_default();
-        directories.extend(
-            self.home_variables
-                .iter()
-                .filter_map(|name| var(name))
-                .filter(|home| !home.is_empty())
-                .map(|home| std::path::PathBuf::from(home).join("bin")),
-        );
         directories.extend(self.directories.iter().map(std::path::PathBuf::from));
-        directories
-    }
-
-    /// Where this was looked for, for a refusal.
-    fn searched(&self) -> String {
-        let mut places = vec!["PATH".to_string()];
-        places.extend(
-            self.home_variables
-                .iter()
-                .map(|name| format!("${name}/bin")),
-        );
-        places.extend(self.directories.iter().cloned());
-        match places.as_slice() {
-            [only] => only.clone(),
-            [rest @ .., last] => format!("{}, or {last}", rest.join(", ")),
-            [] => String::new(),
+        let mut places = vec!["on PATH".to_string()];
+        places.extend(self.directories.iter().map(|dir| format!("in {dir}")));
+        HostProgramSearch {
+            directories,
+            places: places.join(" or "),
+            hint: self
+                .home_variables
+                .first()
+                .map(|home| format!(", or set {home} to where it is installed"))
+                .unwrap_or_default(),
         }
     }
 }
 
 impl PythonServerBuild {
-    /// Why the host cannot run this build, naming every program it lacks
-    /// and what provides it, or `None` when it has them all. `var` reads
-    /// the environment the server inherits.
+    /// Why the host cannot run this build, naming every program it lacks,
+    /// where it looked and what provides it, or `None` when it has them
+    /// all. `var` reads the environment the server runs with
+    /// ([`crate::platform::child_environment::owned_child_variable`]).
     pub fn host_program_refusal(
         &self,
         name: &str,
@@ -235,28 +244,25 @@ impl PythonServerBuild {
         let missing: Vec<String> = self
             .host_programs
             .iter()
-            .filter(|needed| {
+            .filter_map(|needed| {
+                let search = needed.search(&var);
                 crate::platform::host_program::locate_in(
-                    needed.search_directories(&var),
+                    search.directories.clone(),
                     &needed.program,
                 )
                 .is_none()
-            })
-            .map(|needed| {
-                let hint = needed
-                    .home_variables
-                    .first()
-                    .map(|home| format!(", or set {home} to where it is installed"))
-                    .unwrap_or_default();
-                format!(
-                    "{} needs {}, which {}; it is not on {}. Install {} on this host \
-                     (Pumas does not install it){hint}",
-                    format_args!("{name}'s {} build", self.id),
-                    needed.program,
-                    needed.purpose,
-                    needed.searched(),
-                    needed.provided_by,
-                )
+                .then(|| {
+                    format!(
+                        "{name}'s {} build needs {}, which {}; it is not {}. Install {} on \
+                         this host (Pumas does not install it){}",
+                        self.id,
+                        needed.program,
+                        needed.purpose,
+                        search.places,
+                        needed.provided_by,
+                        search.hint,
+                    )
+                })
             })
             .collect();
         (!missing.is_empty()).then(|| missing.join(". "))
@@ -667,9 +673,9 @@ mod tests {
         let reason = build.host_program_refusal("SGLang", none).unwrap();
         assert_eq!(
             reason,
-            "SGLang's cuda build needs nvcc, which compiles its kernels; it is not on PATH, \
-             $CUDA_HOME/bin, or /nonexistent/cuda/bin. Install the CUDA toolkit on this host \
-             (Pumas does not install it), or set CUDA_HOME to where it is installed"
+            "SGLang's cuda build needs nvcc, which compiles its kernels; it is not on PATH or \
+             in /nonexistent/cuda/bin. Install the CUDA toolkit on this host (Pumas does not \
+             install it), or set CUDA_HOME to where it is installed"
         );
 
         let bin = home.path().join("bin");
@@ -681,6 +687,22 @@ mod tests {
         assert_eq!(build.host_program_refusal("SGLang", var), None);
         let on_path = |name: &str| (name == "PATH").then(|| bin.as_os_str().to_owned());
         assert_eq!(build.host_program_refusal("SGLang", on_path), None);
+
+        // A set home decides alone, as the libraries' own discovery does:
+        // an nvcc on PATH does not stand in for a home without one.
+        let empty_home = tempfile::tempdir().unwrap();
+        let elsewhere = empty_home.path().as_os_str().to_owned();
+        let split = |name: &str| match name {
+            "CUDA_HOME" => Some(elsewhere.clone()),
+            "PATH" => Some(bin.as_os_str().to_owned()),
+            _ => None,
+        };
+        let reason = build.host_program_refusal("SGLang", split).unwrap();
+        assert!(reason.contains("it is not in $CUDA_HOME/bin ("), "{reason}");
+        assert!(
+            reason.ends_with("or point CUDA_HOME at an install that has it"),
+            "{reason}"
+        );
 
         build.host_programs.clear();
         assert_eq!(build.host_program_refusal("SGLang", none), None);

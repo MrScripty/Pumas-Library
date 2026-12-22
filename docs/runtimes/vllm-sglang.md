@@ -106,14 +106,16 @@ model (`cuda` or `cpu`).
 
 - SGLang compiles some CUDA kernels when a model first runs, so it needs the
   CUDA toolkit's compiler (`nvcc`) on the host. The manifest declares it
-  (`hostPrograms`), and Pumas looks for it where SGLang's libraries do: on
-  `PATH`, in `$CUDA_HOME/bin` or `$CUDA_PATH/bin`, and in
+  (`hostPrograms`), and Pumas looks for it where SGLang's libraries do, in
+  the environment the server runs with: in `$CUDA_HOME/bin`, or
+  `$CUDA_PATH/bin`, when that is set, and otherwise on `PATH` and in
   `/usr/local/cuda/bin`. An install without it is refused before anything is
   downloaded, and so is a launch, with the reason naming `nvcc` and the CUDA
   toolkit. Pumas does not install the toolkit; like the driver, it is the
   host's.
 - Saved generation settings are not sent to either server. Pumas applies
-  saved settings to GGUF models (llama.cpp, Ollama) and Basalt packs. The
+  saved settings to GGUF models (llama.cpp, Ollama), Basalt packs, and the
+  image and video pipelines Torch serves. The
   Transformers models these servers load have no settings surface for any
   runtime yet: their saved settings are stored for other apps, as for every
   runtime that serves them.

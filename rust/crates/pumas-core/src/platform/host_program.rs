@@ -42,11 +42,11 @@ pub fn locate_on_path(path: Option<&OsStr>, program: &str) -> Option<PathBuf> {
     )
 }
 
-#[cfg(test)]
+// The execute bit is Unix's; on Windows any file is executable.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn a_program_is_found_only_as_an_executable_file() {
         use std::os::unix::fs::PermissionsExt;

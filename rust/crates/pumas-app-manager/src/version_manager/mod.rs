@@ -317,6 +317,27 @@ fn version_process_blockers(
     Ok(blockers)
 }
 
+impl VersionManager {
+    /// Configure the Tier 1 Python server this vLLM or SGLang manager
+    /// installs, from its plugin manifest. Without one it lists and installs
+    /// nothing.
+    pub fn with_python_server_spec(
+        mut self,
+        spec: pumas_library::providers::openai_server::OpenAiServerSpec,
+    ) -> Self {
+        self.python_server = Some(Arc::new(spec));
+        self
+    }
+
+    /// Whether this runtime's installs run under the shared install control
+    /// (cancellation serialized with publication).
+    fn uses_install_control(&self) -> bool {
+        self.app_id == AppId::Torch
+            || self.app_id.uses_native_archive_installer()
+            || self.app_id.uses_python_server_installer()
+    }
+}
+
 fn active_version_path(root: &Path, app_id: AppId) -> PathBuf {
     // Preserve the established native-runtime marker; Torch and ONNX Runtime
     // must not overwrite llama.cpp selection when a user activates them.
@@ -327,6 +348,8 @@ fn active_version_path(root: &Path, app_id: AppId) -> PathBuf {
         AppId::TrellisCpp => ".active-version-trellis-cpp",
         AppId::SdCpp => ".active-version-sd-cpp",
         AppId::Strata => ".active-version-strata",
+        AppId::Vllm => ".active-version-vllm",
+        AppId::Sglang => ".active-version-sglang",
         AppId::Ollama | AppId::LlamaCpp => ".active-version",
     })
 }
@@ -354,6 +377,9 @@ pub struct VersionManager {
     metadata_manager: Arc<MetadataManager>,
     /// GitHub client for fetching releases.
     github_client: Arc<GitHubClient>,
+    /// The Tier 1 Python server a vLLM or SGLang manager installs, from its
+    /// plugin manifest (`worker.launch` and `release.builds`).
+    python_server: Option<Arc<pumas_library::providers::openai_server::OpenAiServerSpec>>,
     /// Native release consumers share PumasApi's single acquisition service.
     acquisition_consumer: Option<Arc<AcquisitionConsumer>>,
     /// The llama.cpp acquisition scope that downloads the CUDA libraries a
@@ -531,6 +557,7 @@ impl VersionManager {
             app_id,
             metadata_manager,
             github_client,
+            python_server: None,
             acquisition_consumer: None,
             cuda_repair_consumer: None,
             state,
@@ -637,7 +664,7 @@ impl VersionManager {
         acquisition: Arc<AcquisitionService>,
         configured_client: Option<Arc<GitHubClient>>,
     ) -> Result<Self> {
-        let runtime = if app_id == AppId::Torch {
+        let runtime = if installer::wheel_consumer(app_id).is_some() {
             None
         } else {
             Some(
@@ -651,11 +678,13 @@ impl VersionManager {
         let mut manager =
             Self::new_with_github_client(launcher_root, app_id, configured_client).await?;
         let Some(runtime) = runtime else {
-            // Torch wheel workspaces recover lazily: the next install releases
-            // a use left by an interrupted one, and settled sets are removed.
-            manager.acquisition_consumer = Some(Arc::new(
-                acquisition.open_consumer(installer::TORCH_WHEEL_CONSUMER)?,
-            ));
+            // Wheel workspaces of managed Python runtimes recover lazily: the
+            // next install releases a use left by an interrupted one, and
+            // settled sets are removed.
+            let owner = installer::wheel_consumer(app_id).ok_or_else(|| PumasError::Config {
+                message: format!("{app_id:?} has no wheel acquisition scope"),
+            })?;
+            manager.acquisition_consumer = Some(Arc::new(acquisition.open_consumer(owner)?));
             return Ok(manager);
         };
         let consumer = Arc::new(acquisition.open_consumer(runtime.consumer_owner())?);
@@ -1049,6 +1078,15 @@ impl VersionManager {
             .github_client
             .release_listing_for_app(self.app_id, force_refresh)
             .await?;
+        if let Some(spec) = &self.python_server {
+            // Each stable release once per build this host has.
+            listing.releases = installer::python_server_releases(
+                spec,
+                std::mem::take(&mut listing.releases),
+                std::env::consts::ARCH,
+            );
+            return Ok(listing);
+        }
         let releases = &mut listing.releases;
         if self.app_id == AppId::Torch {
             releases.retain(installer::is_torch_runtime_release);
@@ -1069,6 +1107,24 @@ impl VersionManager {
         force_refresh: bool,
     ) -> Result<Option<pumas_library::network::GitHubRelease>> {
         self.ensure_runtime_host_supported()?;
+        if let Some(spec) = &self.python_server {
+            // A build tag (`v0.35.0+cuda`) is one entry of its release.
+            let Some((upstream, _)) = pumas_library::providers::openai_server::split_build_tag(tag)
+            else {
+                return Ok(None);
+            };
+            let release = self
+                .github_client
+                .get_release_by_tag(self.app_id.github_repo(), upstream, force_refresh)
+                .await?;
+            return Ok(installer::python_server_releases(
+                spec,
+                release.into_iter().collect(),
+                std::env::consts::ARCH,
+            )
+            .into_iter()
+            .find(|entry| entry.tag_name == tag));
+        }
         let release = self
             .github_client
             .get_release_by_tag(self.app_id.github_repo(), tag, force_refresh)
@@ -1156,9 +1212,7 @@ impl VersionManager {
             return Ok(false);
         }
 
-        if (self.app_id == AppId::Torch || self.app_id.uses_native_archive_installer())
-            && !self.torch_control.request_cancel()
-        {
+        if self.uses_install_control() && !self.torch_control.request_cancel() {
             return Ok(false);
         }
 
@@ -1222,7 +1276,9 @@ impl VersionManager {
                     if let Err(error) = manager.state.write().await.shutdown_mutations().await {
                         errors.push(error.to_string());
                     }
-                    if manager.app_id == AppId::Torch {
+                    if manager.app_id == AppId::Torch
+                        || manager.app_id.uses_python_server_installer()
+                    {
                         manager.torch_cleanup.close();
                         if let Err(error) = manager.torch_cleanup.drain().await {
                             errors.push(error.to_string());
@@ -1382,7 +1438,7 @@ impl VersionManager {
                 });
             }
             self.cancel_flag.store(false, Ordering::SeqCst);
-            if self.app_id == AppId::Torch || self.app_id.uses_native_archive_installer() {
+            if self.uses_install_control() {
                 self.torch_control.start();
             }
             *installing = Some(tag.to_string());
@@ -1404,7 +1460,8 @@ impl VersionManager {
         .with_shutdown_flag(self.torch_shutting_down.clone())
         .with_github_client(self.github_client.clone())
         .with_acquisition_consumer(self.acquisition_consumer.clone())
-        .with_cuda_availability(self.cuda_availability.clone());
+        .with_cuda_availability(self.cuda_availability.clone())
+        .with_python_server_spec(self.python_server.clone());
         #[cfg(test)]
         let installer = if let Some(pause) = &self.native_receipt_pause {
             installer.with_native_receipt_pause(pause.clone())
@@ -1751,7 +1808,7 @@ impl VersionManager {
                 return Err(PumasError::InstallationFailed { message: reason });
             }
         }
-        if self.app_id.uses_native_archive_installer() {
+        if self.app_id.uses_native_archive_installer() || self.python_server.is_some() {
             let release = self
                 .get_available_releases(false)
                 .await?

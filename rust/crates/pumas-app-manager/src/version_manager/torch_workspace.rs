@@ -34,15 +34,18 @@ pub(super) fn managed_pip_cache_dir(launcher_root: &Path) -> Result<PathBuf> {
     Ok(cache)
 }
 
-/// Return the managed root that holds Torch wheel acquisition workspaces.
+/// Return the managed root that holds a managed Python runtime's wheel
+/// acquisition workspaces: `launcher-data/cache/<app>-wheels`
+/// (`torch-wheels` for Torch).
 ///
 /// Each workspace keeps verified and partial wheel bytes across failed install
 /// attempts so a retry resumes them; success or cancellation removes it.
-pub(super) fn managed_torch_wheel_dir(launcher_root: &Path) -> Result<PathBuf> {
+pub(super) fn managed_wheel_dir(launcher_root: &Path, app: crate::AppId) -> Result<PathBuf> {
     let root = fs::canonicalize(launcher_root)
         .map_err(|err| PumasError::io_with_path(err, launcher_root))?;
+    let leaf = format!("{}-wheels", app.as_str());
     let mut wheels = root.clone();
-    for component in ["launcher-data", "cache", "torch-wheels"] {
+    for component in ["launcher-data", "cache", leaf.as_str()] {
         wheels = checked_child_directory(&wheels, component, &root)?;
     }
     Ok(wheels)

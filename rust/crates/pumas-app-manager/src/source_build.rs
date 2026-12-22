@@ -132,11 +132,8 @@ impl HostTools {
     /// `go.exe` on Windows).
     pub fn detect() -> Self {
         let path = std::env::var_os("PATH").unwrap_or_default();
-        let find = |name: &str| {
-            std::env::split_paths(&path)
-                .map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
-                .find(|candidate| candidate.is_file())
-        };
+        let find =
+            |name: &str| pumas_library::platform::host_program::locate_on_path(Some(&path), name);
         Self {
             git: find("git"),
             go: find("go"),

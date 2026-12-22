@@ -221,6 +221,9 @@ fn runtime_profile_binary_launch_config(
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::StrataServe,
         ) => BinaryLaunchConfig::strata_server(tag, version_dir),
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::OpenAiServer,
+        ) => BinaryLaunchConfig::openai_server(tag, version_dir),
         RuntimeProfileLaunchStrategy::InProcessRuntime(_) => {
             return Err(PumasError::InvalidParams {
                 message: "in-process runtime profiles are not launched as binary processes"
@@ -643,6 +646,26 @@ async fn prepare_runtime_profile_launch_spec(
             selected_model_path = Some(model_path);
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::OpenAiServer,
+        ) => {
+            let model_id = model_id.ok_or_else(|| PumasError::InvalidParams {
+                message: "model_id is required to launch an OpenAI-compatible server profile"
+                    .into(),
+            })?;
+            // Boxed: its GPU and memory readings would otherwise enlarge
+            // every launch's future.
+            selected_model_path = Some(
+                Box::pin(prepare_openai_server_launch(
+                    primary,
+                    &mut launch_spec,
+                    model_id,
+                    overrides,
+                    version_dir,
+                ))
+                .await?,
+            );
+        }
+        RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::OllamaServe | RuntimeProfileBinaryLaunchKind::OnnxHost,
         )
         | RuntimeProfileLaunchStrategy::InProcessRuntime(_)
@@ -650,6 +673,181 @@ async fn prepare_runtime_profile_launch_spec(
     }
 
     Ok((launch_spec, selected_model_path))
+}
+
+/// Prepare a Tier 1 server's launch of `model_id` (ADR 0014, section 4):
+/// the installed build its version tag names, refused for a device mode it
+/// does not run; the library package it loads under the model's id; the
+/// context the request asks for; the memory it may take, from what is free
+/// now less the declared headroom; and the libraries its build preloads.
+/// Returns the package directory.
+async fn prepare_openai_server_launch(
+    primary: &PrimaryState,
+    launch_spec: &mut RuntimeProfileLaunchSpec,
+    model_id: &str,
+    overrides: Option<&RuntimeProfileLaunchOverrides>,
+    version_dir: &Path,
+) -> std::result::Result<std::path::PathBuf, PumasError> {
+    use crate::providers::openai_server::{memory_fraction_args, BuildDevice, LaunchValues};
+    let refuse = |message: String| PumasError::InvalidParams { message };
+    let behavior = primary
+        .serving_service
+        .provider_registry()
+        .get(launch_spec.provider)
+        .ok_or_else(|| refuse("the profile's provider is not registered".into()))?;
+    let spec = behavior.openai_server.as_ref().ok_or_else(|| {
+        refuse(format!(
+            "{} declares no OpenAI-compatible server launch",
+            behavior.display_name
+        ))
+    })?;
+    let tag = version_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    let build = spec.build_of_tag(tag).ok_or_else(|| {
+        refuse(format!(
+            "installed {} version {tag:?} names none of its builds ({}); reinstall it",
+            behavior.display_name,
+            spec.builds
+                .iter()
+                .map(|build| build.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    })?;
+    if let Some(reason) = build.device_mode_refusal(launch_spec.device.mode) {
+        return Err(refuse(format!(
+            "{} {tag} cannot serve this preset: {reason}",
+            behavior.display_name
+        )));
+    }
+    // Programs the host owns, such as the CUDA compiler, are looked for
+    // where the server will look, at every launch: the host may have
+    // removed them since the install.
+    let set_by_launch = |name: &str| {
+        launch_spec
+            .env_vars
+            .get(name)
+            .or_else(|| spec.launch.env.get(name))
+            .map(String::as_str)
+    };
+    if let Some(reason) = build.host_program_refusal(&behavior.display_name, |name| {
+        crate::platform::child_environment::owned_child_variable(name, set_by_launch(name))
+    }) {
+        return Err(refuse(reason));
+    }
+    // `auto` runs on the build's own device; a CPU build sees no GPU.
+    if build.device == BuildDevice::Cpu {
+        crate::runtime_profiles::hide_gpus_for_cpu(&mut launch_spec.env_vars);
+    }
+
+    let library = &primary.model_library;
+    if library.get_model(model_id).await?.is_none() {
+        return Err(PumasError::ModelNotFound {
+            model_id: model_id.to_string(),
+        });
+    }
+    // Resolved from the model's id at every launch: the library may have
+    // moved the model since it was last served.
+    let package = library.library_root().join(model_id);
+    let config = package.join("config.json");
+    if !async_fs::try_exists(&config).await.unwrap_or(false) {
+        return Err(refuse(format!(
+            "{model_id} has no config.json in its package, so {} cannot load it as a \
+             Transformers model",
+            behavior.display_name
+        )));
+    }
+
+    let mut args = spec
+        .launch
+        .context_args(overrides.and_then(|overrides| overrides.context_size));
+    if let Some(fraction) = &spec.launch.memory_fraction {
+        if let Some(headroom) = fraction.headroom_for(build.device) {
+            let reading = match build.device {
+                BuildDevice::Cuda => {
+                    let pci_order = cuda_pci_order(launch_spec);
+                    runtime_gpus(primary, launch_spec)
+                        .await
+                        .and_then(|gpus| sd_cpp_compute_gpu(gpus, pci_order))
+                        .map(|gpu| (gpu.label, gpu.total_bytes, gpu.free_bytes))
+                }
+                BuildDevice::Cpu => system_memory(primary)
+                    .await
+                    .map(|(total, free)| ("system memory".to_string(), total, free)),
+            };
+            match reading {
+                Ok((device, total, free)) => {
+                    args.extend(
+                        memory_fraction_args(&fraction.args, headroom, &device, total, free)
+                            .map_err(|reason| {
+                                refuse(format!(
+                                    "{} cannot serve {model_id} now: {reason}",
+                                    behavior.display_name
+                                ))
+                            })?,
+                    );
+                }
+                Err(reason) => tracing::info!(
+                    model_id,
+                    reason,
+                    "{}: the device's free memory is unknown, so the server sizes its memory \
+                     itself",
+                    behavior.display_name
+                ),
+            }
+        }
+    }
+    args.append(&mut launch_spec.extra_args);
+    let model_dir = child_path_arg(&package)?;
+    let host = url::Url::parse(launch_spec.endpoint_url.as_str())
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .ok_or_else(|| refuse("the profile's endpoint URL has no host".into()))?;
+    launch_spec.extra_args = spec.launch.interpreter_args(
+        &LaunchValues {
+            model_dir: &model_dir,
+            alias: model_id,
+            host: &host,
+            port: launch_spec.port.value(),
+        },
+        &args,
+    );
+
+    if !build.preload.is_empty() {
+        let lib = version_dir.join("venv").join("lib");
+        let mut preload = Vec::new();
+        for library in &build.preload {
+            let path = lib.join(library);
+            if !async_fs::try_exists(&path).await.unwrap_or(false) {
+                return Err(refuse(format!(
+                    "{} {tag} is missing {}, which its {} build preloads; reinstall it",
+                    behavior.display_name,
+                    path.display(),
+                    build.id
+                )));
+            }
+            preload.push(child_path_arg(&path)?);
+        }
+        launch_spec
+            .env_vars
+            .insert("LD_PRELOAD".into(), preload.join(":"));
+    }
+    Ok(package)
+}
+
+/// System memory now: its total and what is available, in bytes.
+async fn system_memory(primary: &PrimaryState) -> std::result::Result<(u64, u64), String> {
+    let tracker = primary.resource_tracker.clone();
+    let snapshot = tokio::task::spawn_blocking(move || tracker.get_system_resources())
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+    Ok((
+        snapshot.ram_total,
+        snapshot.ram_total.saturating_sub(snapshot.ram_used),
+    ))
 }
 
 /// Place a mixture-of-experts model's routed experts for a GPU or hybrid
@@ -904,6 +1102,7 @@ fn visible_devices(
     let measured = |device: &crate::system::GpuDeviceMemory| MeasuredDevice {
         label: format!("GPU {} ({})", device.index, device.name),
         free_bytes: device.free(),
+        total_bytes: device.memory_total,
     };
     let Some(visible) = visible.map(str::trim) else {
         return Ok(devices.iter().map(measured).collect());
@@ -1607,6 +1806,7 @@ mod tests {
                 |index| crate::runtime_profiles::llama_cpp_placement::MeasuredDevice {
                     label: format!("GPU {index} (Test GPU)"),
                     free_bytes: 24 * GIB,
+                    total_bytes: 24 * GIB,
                 },
             )
             .collect();
@@ -1883,6 +2083,7 @@ mod tests {
             crate::runtime_profiles::llama_cpp_placement::MeasuredDevice {
                 label: "GPU 0 (Test GPU)".into(),
                 free_bytes: free,
+                total_bytes: free,
             },
         ])
     }
@@ -2066,6 +2267,7 @@ mod tests {
         let gpu = |label: &str| MeasuredDevice {
             label: label.into(),
             free_bytes: 1,
+            total_bytes: 1,
         };
         let one = sd_cpp_compute_gpu(vec![gpu("GPU 1 (b)")], false).unwrap();
         assert_eq!(one.label, "GPU 1 (b)");

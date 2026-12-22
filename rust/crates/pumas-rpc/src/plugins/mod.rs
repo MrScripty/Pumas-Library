@@ -5,6 +5,7 @@
 //! module builds the registry from them once. Registry order is embedding
 //! order, which matches `ProviderRegistry::builtin()`: Ollama, llama.cpp,
 //! ONNX Runtime, Torch, trellis.cpp, stable-diffusion.cpp, Strata, then Basalt, then the
+//! Tier 1 servers that have no builtin constructor (vLLM, SGLang), then the
 //! connectors (Community Tokens). `basalt.json` is
 //! embedded only where Basalt is distributed (the `basalt` feature on a Linux
 //! x86_64 build), so other builds list no Basalt plugin. The launcher root's
@@ -35,6 +36,10 @@ pub(crate) fn embedded_manifests() -> Vec<ManifestSource<'static>> {
     ];
     #[cfg(all(feature = "basalt", target_os = "linux", target_arch = "x86_64"))]
     manifests.push(manifest!("basalt.json"));
+    // Tier 1 servers (ADR 0014 section 4): the generic OpenAI-compatible
+    // adapter, with no hand-written provider constructor.
+    manifests.push(manifest!("vllm.json"));
+    manifests.push(manifest!("sglang.json"));
     // Connectors (ADR 0017) follow the inference backends. They are never
     // engines: the registry's engine lookups and `get_plugins` leave them out.
     manifests.push(manifest!("community-tokens.json"));
@@ -44,6 +49,18 @@ pub(crate) fn embedded_manifests() -> Vec<ManifestSource<'static>> {
 /// The registry of the embedded plugins.
 pub(crate) fn registry() -> PluginRegistry {
     PluginRegistry::from_sources(embedded_manifests())
+}
+
+/// The Tier 1 Python server the embedded plugin `id` declares, for its
+/// version manager to list and install.
+#[cfg(feature = "inference-plugins")]
+pub(crate) fn openai_server_spec(
+    id: &str,
+) -> Option<pumas_library::providers::openai_server::OpenAiServerSpec> {
+    registry()
+        .get(id)?
+        .as_inference_backend()?
+        .openai_server_spec()
 }
 
 #[cfg(test)]

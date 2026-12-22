@@ -12,6 +12,7 @@ mod onnx_cuda_availability;
 mod onnx_cuda_tests;
 mod onnx_runtime_wheels;
 mod python_index;
+mod python_server;
 mod sd_cpp;
 mod strata;
 mod torch;
@@ -21,11 +22,16 @@ mod torch_wheels;
 pub(crate) use onnx_cuda::CudaWheelSources;
 pub(crate) use onnx_cuda_availability::CudaAvailability;
 pub(crate) use onnx_runtime_wheels::list_releases as list_onnx_runtime_releases;
+pub(crate) use python_server::installable_releases as python_server_releases;
 pub(crate) use torch::is_torch_runtime_release;
+pub(crate) use torch::retry_pending_runtime_cleanup;
+#[cfg(test)]
 pub(crate) use torch::retry_pending_torch_cleanup;
 #[cfg(test)]
 pub(crate) use torch::TorchPublicationPause;
 pub(crate) use torch::TorchVersionsLock;
+pub(crate) use torch_wheels::wheel_consumer;
+#[cfg(test)]
 pub(crate) use torch_wheels::TORCH_WHEEL_CONSUMER;
 
 /// Acquisition consumer scope that owns the CUDA library wheels a repair adds
@@ -1748,6 +1754,9 @@ pub struct VersionInstaller {
     torch_control: Arc<TorchInstallControl>,
     torch_cleanup: Arc<TorchCleanupTasks>,
     torch_attempt_lock: Mutex<()>,
+    /// The Tier 1 Python server a vLLM or SGLang installer builds, from its
+    /// plugin manifest.
+    python_server: Option<Arc<pumas_library::providers::openai_server::OpenAiServerSpec>>,
     #[cfg(test)]
     native_receipt_pause: Option<Arc<TorchPublicationPause>>,
     #[cfg(test)]
@@ -1823,6 +1832,7 @@ impl VersionInstaller {
             torch_control: Arc::new(TorchInstallControl::new()),
             torch_cleanup: Arc::new(TorchCleanupTasks::default()),
             torch_attempt_lock: Mutex::new(()),
+            python_server: None,
             #[cfg(test)]
             native_receipt_pause: None,
             #[cfg(test)]
@@ -2248,6 +2258,15 @@ impl VersionInstaller {
         }
     }
 
+    /// Configure the Tier 1 Python server a vLLM or SGLang installer builds.
+    pub(crate) fn with_python_server_spec(
+        mut self,
+        spec: Option<Arc<pumas_library::providers::openai_server::OpenAiServerSpec>>,
+    ) -> Self {
+        self.python_server = spec;
+        self
+    }
+
     pub(crate) fn with_torch_control(mut self, control: Arc<TorchInstallControl>) -> Self {
         self.torch_control = control;
         self
@@ -2315,6 +2334,10 @@ impl VersionInstaller {
             | AppId::Strata => self.install_native_archive(tag, release, progress_tx).await,
             AppId::Torch => {
                 self.install_torch_runtime(tag, release, progress_tx, torch_selection)
+                    .await
+            }
+            AppId::Vllm | AppId::Sglang => {
+                self.install_python_server_runtime(tag, release, progress_tx)
                     .await
             }
         }
@@ -3062,6 +3085,7 @@ impl VersionInstaller {
                 cause: Some(error.to_string()),
             })?;
         let acquisition = torch_wheels::TorchWheelAcquisition {
+            label: "Torch",
             consumer,
             root: wheel_root,
             // The version manager's install lock, held for the whole repair,

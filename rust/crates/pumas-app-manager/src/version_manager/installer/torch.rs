@@ -283,7 +283,7 @@ impl TorchPendingStage {
         })
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         self.directory.path()
     }
 
@@ -324,7 +324,7 @@ impl Drop for TorchPendingStage {
     }
 }
 
-fn spawn_blocking_with_stage<T: Send + 'static>(
+pub(super) fn spawn_blocking_with_stage<T: Send + 'static>(
     stage: Arc<TorchPendingStage>,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> tokio::task::JoinHandle<T> {
@@ -334,7 +334,18 @@ fn spawn_blocking_with_stage<T: Send + 'static>(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn retry_pending_torch_cleanup(
+    versions_dir: &Path,
+    metadata_manager: &MetadataManager,
+) -> std::io::Result<()> {
+    retry_pending_runtime_cleanup(AppId::Torch, versions_dir, metadata_manager)
+}
+
+/// Finish the cleanup an interrupted install of a managed Python runtime of
+/// `app` (Torch or a Tier 1 Python server) left in its versions directory.
+pub(crate) fn retry_pending_runtime_cleanup(
+    app: AppId,
     versions_dir: &Path,
     metadata_manager: &MetadataManager,
 ) -> std::io::Result<()> {
@@ -342,10 +353,38 @@ pub(crate) fn retry_pending_torch_cleanup(
         return Ok(());
     }
     let lock = TorchVersionsLock::try_acquire(versions_dir)?;
-    retry_pending_torch_cleanup_locked(versions_dir, metadata_manager, &lock)
+    retry_pending_runtime_cleanup_locked(app, versions_dir, metadata_manager, &lock)
 }
 
-fn retry_pending_torch_cleanup_locked(
+/// The staged-runtime result of a managed Python runtime's install: the
+/// runtime directory to publish and the Python minor it records, if any.
+pub(super) struct StagedPythonRuntime {
+    pub(super) path: PathBuf,
+    pub(super) python_version: Option<String>,
+}
+
+/// The name logs and refusals give a managed Python runtime.
+pub(super) fn runtime_label(app: AppId) -> &'static str {
+    match app {
+        AppId::Torch => "Torch",
+        AppId::Vllm => "vLLM",
+        AppId::Sglang => "SGLang",
+        other => other.as_str(),
+    }
+}
+
+/// Whether `tag` names an installed version of the managed Python runtime
+/// `app`: a stable release for Torch, a stable release and one of its builds
+/// for a Tier 1 Python server.
+fn managed_runtime_tag(app: AppId, tag: &str) -> bool {
+    if app.uses_python_server_installer() {
+        return super::python_server::is_build_tag(tag);
+    }
+    stable_torch_tag(tag).is_some()
+}
+
+fn retry_pending_runtime_cleanup_locked(
+    app: AppId,
     versions_dir: &Path,
     metadata_manager: &MetadataManager,
     _lock: &TorchVersionsLock,
@@ -366,7 +405,7 @@ fn retry_pending_torch_cleanup_locked(
         else {
             continue;
         };
-        if stable_torch_tag(&tag).is_none() || !entry.file_type()?.is_file() {
+        if !managed_runtime_tag(app, &tag) || !entry.file_type()?.is_file() {
             continue;
         }
         let marker_bytes = std::fs::read(&marker)?;
@@ -390,7 +429,7 @@ fn retry_pending_torch_cleanup_locked(
         };
         let destination = versions_dir.join(&tag);
         let registered = metadata_manager
-            .get_installed_version(&tag, Some(AppId::Torch))
+            .get_installed_version(&tag, Some(app))
             .map_err(std::io::Error::other)?
             .is_some();
         if registered {
@@ -466,7 +505,7 @@ fn retry_pending_torch_cleanup_locked(
             continue;
         }
         let tag = std::fs::read_to_string(&marker)?;
-        if stable_torch_tag(&tag).is_none() {
+        if !managed_runtime_tag(app, &tag) {
             continue;
         }
         let stage = versions_dir.join(&stage_name);
@@ -1019,6 +1058,7 @@ fn stable_torch_tag(tag: &str) -> Option<&str> {
 }
 
 fn list_owned_torch_orphan_quarantines(
+    app: AppId,
     versions_dir: &Path,
 ) -> std::io::Result<Vec<TorchOrphanQuarantine>> {
     let entries = match std::fs::read_dir(versions_dir) {
@@ -1039,7 +1079,8 @@ fn list_owned_torch_orphan_quarantines(
         let Some((tag, timestamp)) = suffix.rsplit_once('-') else {
             continue;
         };
-        let (Some(_), Ok(timestamp_ms)) = (stable_torch_tag(tag), timestamp.parse::<u64>()) else {
+        let (true, Ok(timestamp_ms)) = (managed_runtime_tag(app, tag), timestamp.parse::<u64>())
+        else {
             continue;
         };
         if !entry.file_type()?.is_dir() {
@@ -1071,16 +1112,17 @@ pub(super) fn prune_torch_orphan_quarantines(
         return Ok(());
     }
     let lock = TorchVersionsLock::try_acquire(versions_dir)?;
-    prune_torch_orphan_quarantines_locked(versions_dir, max_keep, only_tag, &lock)
+    prune_torch_orphan_quarantines_locked(AppId::Torch, versions_dir, max_keep, only_tag, &lock)
 }
 
 fn prune_torch_orphan_quarantines_locked(
+    app: AppId,
     versions_dir: &Path,
     max_keep: usize,
     only_tag: Option<&str>,
     _lock: &TorchVersionsLock,
 ) -> std::io::Result<()> {
-    let mut quarantines = list_owned_torch_orphan_quarantines(versions_dir)?;
+    let mut quarantines = list_owned_torch_orphan_quarantines(app, versions_dir)?;
     quarantines.retain(|quarantine| only_tag.is_none_or(|tag| quarantine.tag == tag));
     quarantines.sort_by(|left, right| right.timestamp_ms.cmp(&left.timestamp_ms));
     for quarantine in quarantines.into_iter().skip(max_keep) {
@@ -1474,14 +1516,7 @@ fn validate_direct_torch_report(
         }
         let url = reqwest::Url::parse(&artifact.url)
             .map_err(|_| failed("Torch report contains an invalid artifact URL"))?;
-        let trusted_source = url.scheme() == "https"
-            && !artifact.url.chars().any(char::is_whitespace)
-            && url.username().is_empty()
-            && url.password().is_none()
-            && matches!(url.port(), None | Some(443))
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && url.path().to_ascii_lowercase().ends_with(".whl")
+        let trusted_source = plain_https_wheel_url(&url, &artifact.url)
             && if artifact.name == "torch" || artifact.name == "torchvision" {
                 (matches!(
                     url.host_str(),
@@ -1657,17 +1692,53 @@ fn validate_locked_install_report(
     report: &serde_json::Value,
     local_files: &std::collections::HashMap<String, PathBuf>,
 ) -> Result<()> {
-    let entries = report["install"]
-        .as_array()
-        .ok_or_else(|| failed("Torch pip installation report has no artifact list"))?;
+    verify_locked_install(
+        "Torch",
+        resolution.artifacts.iter().map(|artifact| LockedSource {
+            name: &artifact.name,
+            version: &artifact.version,
+            url: &artifact.url,
+            sha256: &artifact.sha256,
+        }),
+        report,
+        local_files,
+    )
+}
+
+/// One locked wheel, as [`verify_locked_install`] compares it.
+pub(super) struct LockedSource<'a> {
+    pub(super) name: &'a str,
+    pub(super) version: &'a str,
+    pub(super) url: &'a str,
+    pub(super) sha256: &'a str,
+}
+
+/// The distribution name a pip report gives, as a lock compares it.
+pub(super) fn report_distribution_name(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
+}
+
+/// Whether a managed Python runtime's install report (`label` names the
+/// runtime) installed exactly its lock: the same distributions, versions,
+/// sources and SHA-256 digests, no more and no fewer. A distribution in
+/// `local_files` must come from that acquired local file; every other one
+/// from its locked URL.
+pub(super) fn verify_locked_install<'a>(
+    label: &str,
+    locked: impl IntoIterator<Item = LockedSource<'a>>,
+    report: &serde_json::Value,
+    local_files: &std::collections::HashMap<String, PathBuf>,
+) -> Result<()> {
+    let entries = report["install"].as_array().ok_or_else(|| {
+        failed(format!(
+            "{label} pip installation report has no artifact list"
+        ))
+    })?;
     let mut installed = entries
         .iter()
         .map(|item| {
             Some((
-                item["metadata"]["name"]
-                    .as_str()?
-                    .to_ascii_lowercase()
-                    .replace('_', "-"),
+                report_distribution_name(item["metadata"]["name"].as_str()?),
                 item["metadata"]["version"].as_str()?.to_owned(),
                 installed_source(item["download_info"]["url"].as_str()?),
                 item["download_info"]["archive_info"]["hashes"]["sha256"]
@@ -1676,23 +1747,26 @@ fn validate_locked_install_report(
             ))
         })
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| failed("Torch pip installation report has an incomplete artifact"))?;
-    let mut locked = resolution
-        .artifacts
-        .iter()
+        .ok_or_else(|| {
+            failed(format!(
+                "{label} pip installation report has an incomplete artifact"
+            ))
+        })?;
+    let mut locked = locked
+        .into_iter()
         .map(|artifact| {
-            let source = match local_files.get(&artifact.name) {
+            let source = match local_files.get(artifact.name) {
                 Some(path) => format!(
                     "local:{}",
                     std::fs::canonicalize(path)
-                        .map_err(|_| failed("An acquired Torch wheel is missing"))?
+                        .map_err(|_| failed(format!("An acquired {label} wheel is missing")))?
                         .display()
                 ),
-                None => artifact.url.clone(),
+                None => artifact.url.to_owned(),
             };
             Ok((
-                artifact.name.clone(),
-                artifact.version.clone(),
+                artifact.name.to_owned(),
+                artifact.version.to_owned(),
                 source,
                 artifact.sha256.to_ascii_lowercase(),
             ))
@@ -1701,11 +1775,24 @@ fn validate_locked_install_report(
     installed.sort();
     locked.sort();
     if installed != locked {
-        return Err(failed(
-            "Torch installed artifacts differ from the accepted hash lock",
-        ));
+        return Err(failed(format!(
+            "{label} installed artifacts differ from the accepted hash lock"
+        )));
     }
     Ok(())
+}
+
+/// Whether `url` (parsed from `raw`) is a plain https wheel URL: no
+/// credentials, other port, query or fragment, and a `.whl` path.
+pub(super) fn plain_https_wheel_url(url: &reqwest::Url, raw: &str) -> bool {
+    url.scheme() == "https"
+        && !raw.chars().any(char::is_whitespace)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(url.port(), None | Some(443))
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.path().to_ascii_lowercase().ends_with(".whl")
 }
 
 enum DirectTorchAttempt {
@@ -2008,8 +2095,9 @@ impl VersionInstaller {
     }
 
     /// Shared acquisition for this attempt's wheels, or the reason the
-    /// attempt keeps pip's own (non-resumable) downloads.
-    fn torch_wheel_acquisition(
+    /// attempt keeps pip's own (non-resumable) downloads. Each managed Python
+    /// runtime has its own consumer scope and wheel root.
+    pub(super) fn runtime_wheel_acquisition(
         &self,
         staging: &std::sync::Arc<TorchPendingStage>,
         log_path: &Path,
@@ -2018,19 +2106,21 @@ impl VersionInstaller {
             .acquisition_consumer
             .clone()
             .ok_or("this installer was created without the shared acquisition owner")?;
-        if consumer.owner() != super::torch_wheels::TORCH_WHEEL_CONSUMER {
+        if Some(consumer.owner()) != super::torch_wheels::wheel_consumer(self.app_id) {
             return Err(format!(
                 "the configured acquisition scope belongs to {}",
                 consumer.owner()
             ));
         }
-        let root = super::super::torch_workspace::managed_torch_wheel_dir(&self.launcher_root)
-            .map_err(|error| format!("the wheel workspace root is unavailable: {error}"))?;
+        let root =
+            super::super::torch_workspace::managed_wheel_dir(&self.launcher_root, self.app_id)
+                .map_err(|error| format!("the wheel workspace root is unavailable: {error}"))?;
         let client = super::torch_wheels::wheel_http_client(
             super::torch_wheels::WHEEL_TRANSFER_STALL_TIMEOUT,
         )
         .map_err(|error| format!("the wheel HTTP client could not be created: {error}"))?;
         Ok(super::torch_wheels::TorchWheelAcquisition {
+            label: runtime_label(self.app_id),
             consumer,
             root,
             lease: std::sync::Arc::new(staging._lock.clone()),
@@ -2050,18 +2140,19 @@ impl VersionInstaller {
     }
 
     /// Record why some wheels keep pip's download, which cannot resume.
-    fn note_torch_pip_downloads(&self, log_path: &Path, reason: &str) {
-        warn!(%reason, "Torch wheels download through pip without resume");
+    pub(super) fn note_torch_pip_downloads(&self, log_path: &Path, reason: &str) {
+        let name = runtime_label(self.app_id);
+        warn!(%reason, "{name} wheels download through pip without resume");
         let note = format!(
             "Pumas shared download unavailable ({reason}); pip downloads these wheels and \
              cannot resume them after a network failure\n"
         );
         if let Err(error) = super::append_install_log_line(log_path, &note) {
-            warn!(%error, "Torch download fallback note was not written to the install log");
+            warn!(%error, "{name} download fallback note was not written to the install log");
         }
     }
 
-    async fn announce_torch_wheel_download(
+    pub(super) async fn announce_torch_wheel_download(
         &self,
         progress_tx: &mpsc::Sender<ProgressUpdate>,
         message: &str,
@@ -2080,7 +2171,7 @@ impl VersionInstaller {
     /// How a failed or successful attempt leaves its wheels: a user-cancelled
     /// attempt removes them; shutdown (which also sets the cancel flag) and
     /// any other failure keep them for the next try.
-    fn torch_wheel_use(&self, succeeded: bool) -> super::torch_wheels::WheelUse {
+    pub(super) fn torch_wheel_use(&self, succeeded: bool) -> super::torch_wheels::WheelUse {
         if succeeded {
             super::torch_wheels::WheelUse::Consumed
         } else if self.cancel_flag.load(Ordering::SeqCst)
@@ -2285,7 +2376,7 @@ impl VersionInstaller {
         // and download it resumably with SHA-256 verification, so the
         // resolution below reads that verified local copy instead of having
         // pip download it (pip discards a partial wheel when its retries end).
-        let wheel_acquisition = match self.torch_wheel_acquisition(staging, log_path) {
+        let wheel_acquisition = match self.runtime_wheel_acquisition(staging, log_path) {
             Ok(acquisition) => Some(acquisition),
             Err(reason) => {
                 self.note_torch_pip_downloads(log_path, &reason);
@@ -2681,6 +2772,59 @@ impl VersionInstaller {
         {
             return Err(failed("Invalid Torch runtime version tag"));
         }
+        // Staging is refused without a retained preview, after any orphaned
+        // publication of this tag is recovered.
+        let admission = if selection.is_none() {
+            #[cfg(test)]
+            let refused = self.torch_stage_override.is_none();
+            #[cfg(not(test))]
+            let refused = true;
+            if refused {
+                Err(failed(
+                    "A retained preview is required for this Torch runtime",
+                ))
+            } else {
+                Ok(())
+            }
+        } else {
+            Ok(())
+        };
+        self.install_staged_python_runtime(
+            tag,
+            release,
+            progress_tx,
+            admission,
+            async |staging, log_path, progress_tx| {
+                self.stage_torch_runtime(selection, staging, log_path, progress_tx)
+                    .await
+                    .map(|path| StagedPythonRuntime {
+                        path,
+                        python_version: None,
+                    })
+            },
+        )
+        .await
+    }
+
+    /// Install a managed Python runtime (Torch, or a Tier 1 Python server)
+    /// staged by `stage`: under the versions lock, after recovering any
+    /// interrupted cleanup or orphaned publication of `tag`, `stage` builds
+    /// the runtime in a pending stage on the publication filesystem, which is
+    /// then renamed into place and registered, or removed on failure.
+    /// `admission` refuses staging after that recovery.
+    pub(super) async fn install_staged_python_runtime(
+        &self,
+        tag: &str,
+        release: &GitHubRelease,
+        progress_tx: mpsc::Sender<ProgressUpdate>,
+        admission: Result<()>,
+        stage: impl AsyncFnOnce(
+            &std::sync::Arc<TorchPendingStage>,
+            &Path,
+            &mpsc::Sender<ProgressUpdate>,
+        ) -> Result<StagedPythonRuntime>,
+    ) -> Result<()> {
+        let name = runtime_label(self.app_id);
         let versions_dir = self.versions_dir();
         fs::create_dir_all(&versions_dir)
             .await
@@ -2689,22 +2833,28 @@ impl VersionInstaller {
         let versions_lock = TorchVersionsLock::acquire_for_mutation(&versions_dir)
             .await
             .map_err(PumasError::from)?;
-        retry_pending_torch_cleanup_locked(&versions_dir, &self.metadata_manager, &versions_lock)
-            .map_err(PumasError::from)?;
+        retry_pending_runtime_cleanup_locked(
+            self.app_id,
+            &versions_dir,
+            &self.metadata_manager,
+            &versions_lock,
+        )
+        .map_err(PumasError::from)?;
         if let Err(error) = prune_torch_orphan_quarantines_locked(
+            self.app_id,
             &versions_dir,
             MAX_TORCH_ORPHAN_QUARANTINES,
             None,
             &versions_lock,
         ) {
-            warn!(%error, "Torch orphan cleanup before install failed");
+            warn!(%error, "{name} orphan cleanup before install failed");
         }
         let destination = versions_dir.join(tag);
         if path_exists(&destination).await? {
             if path_exists(&destination.join(".pumas-publishing")).await?
                 && self
                     .metadata_manager
-                    .get_installed_version(tag, Some(AppId::Torch))?
+                    .get_installed_version(tag, Some(self.app_id))?
                     .is_none()
             {
                 let quarantine = versions_dir.join(format!(
@@ -2724,12 +2874,13 @@ impl VersionInstaller {
                 .map_err(|e| failed(format!("Orphan recovery task failed: {e}")))?
                 .map_err(PumasError::from)?;
                 if let Err(error) = prune_torch_orphan_quarantines_locked(
+                    self.app_id,
                     &versions_dir,
                     MAX_TORCH_ORPHAN_QUARANTINES,
                     None,
                     &versions_lock,
                 ) {
-                    warn!(%error, "Torch orphan cleanup after recovery failed");
+                    warn!(%error, "{name} orphan cleanup after recovery failed");
                 }
             } else {
                 return Err(failed(
@@ -2737,18 +2888,7 @@ impl VersionInstaller {
                 ));
             }
         }
-        if selection.is_none() {
-            #[cfg(test)]
-            if self.torch_stage_override.is_none() {
-                return Err(failed(
-                    "A retained preview is required for this Torch runtime",
-                ));
-            }
-            #[cfg(not(test))]
-            return Err(failed(
-                "A retained preview is required for this Torch runtime",
-            ));
-        }
+        admission?;
         // Staging shares the publication filesystem; failed attempts never enter
         // installed-version state. TempDir removes this attempt on every exit.
         let staging =
@@ -2766,9 +2906,7 @@ impl VersionInstaller {
             None,
             Some(log_path.to_string_lossy().as_ref()),
         );
-        let result = self
-            .stage_torch_runtime(selection, &staging, &log_path, &progress_tx)
-            .await;
+        let result = stage(&staging, &log_path, &progress_tx).await;
         #[cfg(test)]
         if result.is_ok() && self.torch_stage_override.is_some() {
             if let Some(pause) = &self.torch_stage_pause {
@@ -2783,14 +2921,17 @@ impl VersionInstaller {
         }
         let result = async {
             match result {
-                Ok(runtime) => {
+                Ok(StagedPythonRuntime {
+                    path: runtime,
+                    python_version,
+                }) => {
                     self.check_cancelled()?;
                     std::fs::write(runtime.join(".pumas-publishing"), TORCH_PUBLISHING_MARKER)
                         .map_err(PumasError::from)?;
                     if !self.torch_control.try_begin_publication() {
-                        return Err(failed(
-                            "Torch installation was cancelled before publication",
-                        ));
+                        return Err(failed(format!(
+                            "{name} installation was cancelled before publication"
+                        )));
                     }
                     #[cfg(test)]
                     if let Some(pause) = &self.torch_publication_pause {
@@ -2824,7 +2965,7 @@ impl VersionInstaller {
                             &destination,
                             &progress_tx,
                             staging.clone(),
-                            None,
+                            python_version,
                         )
                         .await;
                     if result.is_err() {
@@ -2835,16 +2976,16 @@ impl VersionInstaller {
                             std::fs::remove_dir_all(rollback_destination)
                         })
                         .await
-                        .map_err(|error| failed(format!("Torch rollback task failed: {error}")))?
+                        .map_err(|error| failed(format!("{name} rollback task failed: {error}")))?
                         {
                             Ok(()) => std::fs::remove_file(&pending).map_err(PumasError::from)?,
-                            Err(error) => warn!(%error, path = %destination.display(), "Unregistered Torch publication retained for cleanup"),
+                            Err(error) => warn!(%error, path = %destination.display(), "Unregistered {name} publication retained for cleanup"),
                         }
                     }
                     if result.is_ok() {
                         match std::fs::remove_file(destination.join(".pumas-publishing")) {
                             Ok(()) => std::fs::remove_file(&pending).map_err(PumasError::from)?,
-                            Err(error) => warn!(%error, "Installed Torch publication marker could not be removed"),
+                            Err(error) => warn!(%error, "Installed {name} publication marker could not be removed"),
                         }
                     }
                     result
@@ -2861,10 +3002,14 @@ impl VersionInstaller {
         tracker.complete_installation(successful);
         drop(tracker);
         if successful {
-            if let Err(error) =
-                prune_torch_orphan_quarantines_locked(&versions_dir, 0, Some(tag), &staging._lock)
-            {
-                warn!(%error, "Torch orphan cleanup after install failed");
+            if let Err(error) = prune_torch_orphan_quarantines_locked(
+                self.app_id,
+                &versions_dir,
+                0,
+                Some(tag),
+                &staging._lock,
+            ) {
+                warn!(%error, "{name} orphan cleanup after install failed");
             }
         }
         drop(staging);
@@ -2912,7 +3057,7 @@ impl VersionInstaller {
         }
     }
 
-    async fn run_runtime_command_status(
+    pub(super) async fn run_runtime_command_status(
         &self,
         command: Command,
         log_path: &Path,

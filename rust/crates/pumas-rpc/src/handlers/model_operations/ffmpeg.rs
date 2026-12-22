@@ -63,30 +63,9 @@ impl SpeechContainer {
     }
 }
 
-/// A regular file the runtime can execute (on Unix, with an execute bit).
-fn executable(path: &Path) -> bool {
-    let Ok(metadata) = std::fs::metadata(path) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.is_file() && metadata.permissions().mode() & 0o111 != 0
-    }
-    #[cfg(not(unix))]
-    {
-        metadata.is_file()
-    }
-}
-
 /// The host tool's executable on `path`.
 fn locate(path: Option<&OsStr>, tool: &str) -> Option<PathBuf> {
-    let file = format!("{tool}{}", std::env::consts::EXE_SUFFIX);
-    path.map(std::env::split_paths)
-        .into_iter()
-        .flatten()
-        .map(|directory| directory.join(&file))
-        .find(|candidate| executable(candidate))
+    pumas_library::platform::host_program::locate_on_path(path, tool)
 }
 
 /// The one reason every FFmpeg-backed feature gives for missing host tools.

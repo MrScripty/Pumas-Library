@@ -131,6 +131,12 @@ pub enum RuntimeProviderId {
     // Strata from its official releases; one API server and engine per
     // model (ADR 0012).
     Strata,
+    // vLLM's OpenAI-compatible server, one process per model, in a managed
+    // Python environment (ADR 0014, Tier 1).
+    Vllm,
+    // SGLang's OpenAI-compatible server, one process per model, in a managed
+    // Python environment (ADR 0014, Tier 1).
+    Sglang,
 }
 
 /// A provider mode's persisted id.
@@ -153,6 +159,10 @@ pub enum RuntimeProviderMode {
     SdServe,
     // One managed Strata API server and engine serving one model.
     StrataServe,
+    // One managed vLLM server serving one model.
+    VllmServe,
+    // One managed SGLang server serving one model.
+    SglangServe,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

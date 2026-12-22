@@ -1256,6 +1256,41 @@ fn model_facts_come_from_the_registry_the_running_profile_and_available_descript
 }
 
 #[test]
+fn a_tier1_model_reports_its_engine_version_and_its_builds_device() {
+    let registry =
+        pumas_library::plugins::ProviderProjection::from_registry(&crate::plugins::registry())
+            .providers;
+    for (provider, name, version, device) in [
+        (
+            RuntimeProviderId::Vllm,
+            "vLLM",
+            "v0.35.0+cuda",
+            Some("cuda"),
+        ),
+        (RuntimeProviderId::Vllm, "vLLM", "v0.35.0+cpu", Some("cpu")),
+        (
+            RuntimeProviderId::Sglang,
+            "SGLang",
+            "v0.6.1+cuda",
+            Some("cuda"),
+        ),
+        // A tag naming none of the builds settles nothing.
+        (RuntimeProviderId::Vllm, "vLLM", "v0.35.0", None),
+    ] {
+        let mut model = loaded_status("chat", "served", None);
+        model.provider = provider;
+        let versions = HashMap::from([(
+            RuntimeProfileId::parse("served").unwrap(),
+            version.to_string(),
+        )]);
+        let facts = model_list_facts_for(&registry, &versions, &model, vec![], None);
+        assert_eq!(facts.engine_name.as_deref(), Some(name), "{version}");
+        assert_eq!(facts.engine_version.as_deref(), Some(version));
+        assert_eq!(facts.device, device, "{version}");
+    }
+}
+
+#[test]
 fn an_id_served_by_several_profiles_states_only_what_they_share() {
     use crate::contract::model_operations::Capability;
     let mut small = loaded_status("chat", "small", None);

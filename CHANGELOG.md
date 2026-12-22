@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- vLLM and SGLang plugins: managed Tier 1 OpenAI-compatible servers, one per
+  served model, installed from their official releases into managed Python
+  environments that resolve each release's own Torch with no pins. vLLM runs
+  on Linux and WSL2 on the GPU (`cuda` build) or the CPU (`cpu` build).
+  SGLang runs on Linux with an NVIDIA GPU. Both use one shared install,
+  launch, readiness and serving mechanism, with usage statistics off.
+  SGLang needs the host's CUDA compiler (`nvcc`): without it, its install and
+  launch are refused with a reason naming it; Pumas never installs the
+  toolkit. `/v1/models` reports their engine, version and device. See
+  [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
+
 ## [0.9.0] - 2026-12-21
 
 ### Added

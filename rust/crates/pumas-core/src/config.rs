@@ -229,11 +229,17 @@ pub enum AppId {
     /// Strata, installed from its official releases: the headless Control
     /// package and the engines that fit this host (ADR 0012).
     Strata,
+    /// vLLM's OpenAI-compatible server in a Pumas-managed Python environment
+    /// (ADR 0014, Tier 1).
+    Vllm,
+    /// SGLang's OpenAI-compatible server in a Pumas-managed Python
+    /// environment (ADR 0014, Tier 1).
+    Sglang,
 }
 
 impl AppId {
     /// Every app.
-    pub const ALL: [AppId; 8] = [
+    pub const ALL: [AppId; 10] = [
         AppId::Ollama,
         AppId::LlamaCpp,
         AppId::Torch,
@@ -242,6 +248,8 @@ impl AppId {
         AppId::TrellisCpp,
         AppId::Strata,
         AppId::SdCpp,
+        AppId::Vllm,
+        AppId::Sglang,
     ];
 
     /// Return the lowercase string identifier for this runtime.
@@ -255,6 +263,8 @@ impl AppId {
             AppId::TrellisCpp => "trellis-cpp",
             AppId::SdCpp => "sd-cpp",
             AppId::Strata => "strata",
+            AppId::Vllm => "vllm",
+            AppId::Sglang => "sglang",
         }
     }
 
@@ -280,6 +290,13 @@ impl AppId {
         )
     }
 
+    /// Return whether installed versions are Pumas-managed Python environments
+    /// of an upstream OpenAI-compatible server, built by the shared Python
+    /// server installer from the plugin manifest's release builds.
+    pub fn uses_python_server_installer(&self) -> bool {
+        matches!(self, AppId::Vllm | AppId::Sglang)
+    }
+
     /// Return the GitHub `owner/repo` path for this app's upstream repository.
     pub fn github_repo(&self) -> &'static str {
         match self {
@@ -291,6 +308,8 @@ impl AppId {
             AppId::TrellisCpp => "pwilkin/trellis.cpp",
             AppId::SdCpp => "leejet/stable-diffusion.cpp",
             AppId::Strata => crate::strata_distribution::REPO,
+            AppId::Vllm => "vllm-project/vllm",
+            AppId::Sglang => "sgl-project/sglang",
         }
     }
 
@@ -305,6 +324,8 @@ impl AppId {
             AppId::TrellisCpp => "trellis-cpp-versions",
             AppId::SdCpp => "sd-cpp-versions",
             AppId::Strata => "strata-versions",
+            AppId::Vllm => "vllm-versions",
+            AppId::Sglang => "sglang-versions",
         }
     }
 
@@ -315,7 +336,12 @@ impl AppId {
             AppId::LlamaCpp => 18080,
             AppId::Torch => 8400,
             // Managed profiles allocate their ports; no fixed server port.
-            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::SdCpp | AppId::Strata => 0,
+            AppId::OnnxRuntime
+            | AppId::TrellisCpp
+            | AppId::SdCpp
+            | AppId::Strata
+            | AppId::Vllm
+            | AppId::Sglang => 0,
             AppId::Basalt => 18091,
         }
     }
@@ -326,7 +352,12 @@ impl AppId {
             AppId::Ollama => "http://127.0.0.1:11434",
             AppId::LlamaCpp => "http://127.0.0.1:18080",
             AppId::Torch => "http://127.0.0.1:8400",
-            AppId::OnnxRuntime | AppId::TrellisCpp | AppId::SdCpp | AppId::Strata => "",
+            AppId::OnnxRuntime
+            | AppId::TrellisCpp
+            | AppId::SdCpp
+            | AppId::Strata
+            | AppId::Vllm
+            | AppId::Sglang => "",
             AppId::Basalt => "http://127.0.0.1:18091",
         }
     }
@@ -343,6 +374,8 @@ impl AppId {
             "trellis-cpp" | "trelliscpp" | "trellis.cpp" | "trellis_cpp" => Some(AppId::TrellisCpp),
             "sd-cpp" | "sdcpp" | "sd.cpp" | "sd_cpp" | "stable-diffusion.cpp" => Some(AppId::SdCpp),
             "strata" => Some(AppId::Strata),
+            "vllm" => Some(AppId::Vllm),
+            "sglang" => Some(AppId::Sglang),
             _ => None,
         }
     }
@@ -371,6 +404,8 @@ mod tests {
             AppId::TrellisCpp => 5,
             AppId::Strata => 6,
             AppId::SdCpp => 7,
+            AppId::Vllm => 8,
+            AppId::Sglang => 9,
         };
         for (index, app) in AppId::ALL.into_iter().enumerate() {
             assert_eq!(position(app), index, "{app:?}");

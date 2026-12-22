@@ -169,7 +169,16 @@ impl RuntimeProviderAdapters {
     pub fn for_providers(providers: &crate::providers::ProviderRegistry) -> Self {
         Self::from_adapters(providers.providers().into_iter().filter_map(|behavior| {
             let plugin = crate::plugins::PluginId::from(behavior.provider);
-            let refusals = profile_refusals(&plugin)?;
+            let refusals = profile_refusals(&plugin).or_else(|| {
+                // Tier 1 servers share one refusal set, from their behavior.
+                (behavior.serving_adapter_kind
+                    == crate::providers::ProviderServingAdapterKind::OpenAiCompatible)
+                    .then(|| {
+                        Arc::new(OpenAiServerProviderAdapter {
+                            behavior: behavior.clone(),
+                        }) as Arc<dyn RuntimeProviderAdapter>
+                    })
+            })?;
             Some(Arc::new(DerivedRuntimeProviderAdapter {
                 capabilities: RuntimeProviderCapabilities::from_behavior(behavior),
                 provider: behavior.provider,
@@ -583,6 +592,50 @@ impl RuntimeProviderAdapter for SdCppRuntimeProviderAdapter {
         {
             return Err(PumasError::InvalidParams {
                 message: "stable-diffusion.cpp requires a managed sd_serve profile".to_string(),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// The profile refusals every Tier 1 OpenAI-compatible server shares (ADR
+/// 0014 section 4): a managed profile in one of its modes, on a device mode
+/// its manifest declares. Which installed build runs it is checked at launch.
+pub struct OpenAiServerProviderAdapter {
+    behavior: ProviderBehavior,
+}
+
+#[async_trait]
+impl RuntimeProviderAdapter for OpenAiServerProviderAdapter {
+    fn provider(&self) -> RuntimeProviderId {
+        self.behavior.provider
+    }
+    fn capabilities(&self) -> RuntimeProviderCapabilities {
+        RuntimeProviderCapabilities::from_behavior(&self.behavior)
+    }
+    async fn validate_profile(&self, profile: &RuntimeProfileConfig) -> Result<()> {
+        let name = &self.behavior.display_name;
+        if profile.provider != self.behavior.provider
+            || !self
+                .behavior
+                .provider_modes
+                .contains(&profile.provider_mode)
+            || profile.management_mode != RuntimeManagementMode::Managed
+        {
+            return Err(PumasError::InvalidParams {
+                message: format!(
+                    "{name} requires a managed profile in one of its modes {:?}",
+                    self.behavior.provider_modes
+                ),
+            });
+        }
+        let modes = &self.behavior.device_modes;
+        let mode = profile.device.mode;
+        if mode != RuntimeDeviceMode::Auto && !modes.contains(&mode) {
+            return Err(PumasError::InvalidParams {
+                message: format!(
+                    "{name} cannot run a profile with device mode {mode:?}; use one of {modes:?}"
+                ),
             });
         }
         Ok(())

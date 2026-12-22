@@ -141,6 +141,22 @@ describe('FindModelRow', () => {
     expect(within(row).queryByText('llama.cpp, ollama')).not.toBeInTheDocument();
   });
 
+  it('labels engines matched on format only when the backend could not read the task', () => {
+    const reason = 'the repository declares no task, so engines are matched on artifact format only';
+    render(
+      <Row
+        props={callbacks()}
+        model={createModel({
+          kind: 'unknown',
+          servingTask: { state: 'unknown', tasks: [], category: 'unknown', declared_task: null, reason },
+        })}
+      />,
+    );
+    expect(screen.getByText('Loads its format, task unknown: Ollama, llama.cpp')).toBeInTheDocument();
+    expect(screen.getByText('Loads its format:').closest('.engines-meta')).toHaveAttribute('title', reason);
+    expect(screen.queryByText(/^Runs on/)).not.toBeInTheDocument();
+  });
+
   it('shows no engines when the backend matched none', () => {
     render(<Row props={callbacks()} model={createModel({ runtimeProviders: [] })} />);
     expect(screen.queryByText(/^Runs on/)).not.toBeInTheDocument();

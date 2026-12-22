@@ -40,6 +40,26 @@ describe('useDownloadCompletionRefresh', () => {
     expect(onModelsImported).toHaveBeenCalledTimes(1);
   });
 
+  it('names the repositories whose downloads finished or left tracking', () => {
+    const onReposDownloaded = vi.fn();
+    const tracked = (status: DownloadStatus['status'], repoId: string): DownloadStatus => ({
+      ...downloadStatus(status), repoId,
+    });
+    const initial: Record<string, DownloadStatus> = {
+      a: tracked('downloading', 'org/a'),
+      b: tracked('queued', 'org/b'),
+      c: tracked('downloading', 'org/c'),
+    };
+    const { rerender } = renderHook(
+      ({ statuses }) => useDownloadCompletionRefresh({ delayMs: 100, downloadStatusByRepo: statuses, onReposDownloaded }),
+      { initialProps: { statuses: initial } }
+    );
+    rerender({ statuses: { a: tracked('completed', 'org/a'), c: tracked('downloading', 'org/c') } });
+    vi.advanceTimersByTime(100);
+    expect(onReposDownloaded).toHaveBeenCalledTimes(1);
+    expect(onReposDownloaded).toHaveBeenCalledWith(['org/a', 'org/b']);
+  });
+
   it('waits for backend completion after transfer progress reaches 100 percent', () => {
     const onModelsImported = vi.fn();
     const { rerender } = renderHook(

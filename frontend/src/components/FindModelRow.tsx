@@ -171,6 +171,8 @@ export function FindModelRow({
   const formats = model.formats.length ? model.formats.map((format) => format.toUpperCase()).join(', ') : 'Unknown format';
   const engines = (model.runtimeProviders ?? []).filter((provider) => provider.runnable);
   const engineNames = engines.map((provider) => provider.display_name || provider.provider).join(', ');
+  // The backend could not read the result's task, so these engines only load its format.
+  const formatOnly = model.servingTask?.state === 'unknown';
 
   const openMenu = (triggerProps: PopoverTriggerProps) => (event: MouseEvent<HTMLButtonElement>) => {
     triggerProps.onClick(event);
@@ -318,7 +320,8 @@ export function FindModelRow({
           {model.releaseDate && <span>Updated {formatReleaseDate(model.releaseDate)}</span>}
           {engines.length > 0 && (
             <span className="engines-meta" title={model.servingTask?.reason ?? 'Engines that run it'}>
-              <span className="sr">Runs on {engineNames}</span>
+              {formatOnly && <span aria-hidden="true">Loads its format:</span>}
+              <span className="sr">{formatOnly ? 'Loads its format, task unknown:' : 'Runs on'} {engineNames}</span>
               {engines.map((provider) => {
                 const iconSrc = engineInfo?.(provider.provider).iconSrc;
                 return (

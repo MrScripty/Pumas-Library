@@ -125,9 +125,57 @@ fn a_text_gguf_search_result_names_only_the_chat_engines() {
     assert_eq!(trellis.display_name, "trellis.cpp");
     assert_eq!(
         trellis.refusal.as_ref().unwrap().message,
-        "trellis.cpp serves 3D generation, not llm models (text-generation); change the \
-         model's category if it is wrong"
+        // A repository has no category to change, so no such advice.
+        "trellis.cpp serves 3D generation, not llm models (text-generation)"
     );
+}
+
+#[test]
+fn a_tag_no_category_covers_is_named_in_the_format_only_reason() {
+    let library = ModelServingTask::resolve("unknown", [Some("any-to-any")]);
+    assert_eq!(library.state, ModelTaskState::Unknown);
+    assert_eq!(
+        library.reason,
+        "the model has no category and no category covers its task (any-to-any), so engines \
+         are matched on artifact format only; set its category to match them on its task"
+    );
+    let repository = ModelServingTask::for_repository("any-to-any");
+    assert_eq!(
+        repository.reason,
+        "no category covers the repository's task (any-to-any), so engines are matched on \
+         artifact format only"
+    );
+    assert_eq!(
+        ModelServingTask::for_repository("").reason,
+        "the repository declares no task, so engines are matched on artifact format only"
+    );
+}
+
+#[test]
+fn audio_that_is_not_speech_is_served_by_no_engine() {
+    for tag in [
+        "audio-classification",
+        "audio-to-audio",
+        "voice-activity-detection",
+    ] {
+        let task = ModelServingTask::resolve("audio", [Some(tag)]);
+        assert_eq!(task.state, ModelTaskState::Unserved, "{tag}");
+    }
+    let untagged = ModelServingTask::resolve("audio", [None]);
+    assert_eq!(
+        untagged.tasks,
+        [
+            ServingTask::SpeechGeneration,
+            ServingTask::SpeechRecognition
+        ]
+    );
+}
+
+#[test]
+fn a_vision_image_embedder_needs_an_embedding_engine() {
+    let task = ModelServingTask::resolve("vision", [Some("image-feature-extraction")]);
+    assert_eq!(task.state, ModelTaskState::Known);
+    assert_eq!(task.tasks, [ServingTask::Embedding]);
 }
 
 #[test]

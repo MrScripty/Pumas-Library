@@ -29,13 +29,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `runtimeProviders` (every engine's verdict, with the refusal when it cannot
   run the result) and `servingTask` (the task matched on, or why it is
   unknown); run options gain `serving_task`. A model with no category and no
-  task is matched on format only, and the answer says so. The Find models
-  rows show the engines that run a result as engine marks.
+  task a category covers is matched on format only, and the answer says so.
+  The Find models rows show the engines that run a result as engine marks,
+  labelled as format matches when the task is unknown.
   `compatibleEngines` is deprecated and unchanged.
 - Each Hugging Face download choice reports `libraryModelIds`: the complete
-  library models downloaded from the same repository that already hold it.
+  library models downloaded from the same repository that already hold it
+  (a quant counts only as a whole token, so `Q6_K_L` never holds `Q6_K`).
   The Find models row marks such a choice as already in the library instead
-  of offering it again.
+  of offering it again, and asks again when a download of that repository
+  finishes.
 
 ### Fixed
 

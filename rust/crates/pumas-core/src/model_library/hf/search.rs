@@ -29,6 +29,15 @@ fn quant_token_regex() -> Option<&'static regex::Regex> {
     .as_ref()
 }
 
+/// The quant a weight file's name carries, as search groups download choices
+/// by it (`Q6_K_L`, never its prefix `Q6_K`).
+pub(crate) fn file_quant_token(filename: &str) -> Option<&str> {
+    quant_token_regex()?
+        .captures(filename)?
+        .get(1)
+        .map(|quant| quant.as_str())
+}
+
 fn quant_tag_regex() -> Option<&'static regex::Regex> {
     static RE: OnceLock<Option<regex::Regex>> = OnceLock::new();
     RE.get_or_init(|| {

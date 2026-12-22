@@ -33,9 +33,20 @@ pub enum ModelTaskState {
     /// The model's category is one no serving task covers (for example
     /// image segmentation), so every provider is refused with that reason.
     Unserved,
-    /// The model has no category and declares no task, so providers are
-    /// matched on artifact format only and each says its task was unchecked.
+    /// The model has no category and declares no task a category covers,
+    /// so providers are matched on artifact format only: a `runnable`
+    /// provider then only loads the format, and `reason` says so.
     Unknown,
+}
+
+/// What the answer is about, which decides the advice its reasons give.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum TaskSubject {
+    /// A library model, whose category the user can change.
+    #[default]
+    LibraryModel,
+    /// A Hugging Face repository, whose task is its pipeline tag.
+    Repository,
 }
 
 /// The model's task, as the provider match reads it.
@@ -52,6 +63,9 @@ pub struct ModelServingTask {
     pub declared_task: Option<String>,
     /// How the tasks were derived, or why they could not be.
     pub reason: String,
+    #[serde(skip)]
+    #[cfg_attr(feature = "contract-schema", schemars(skip))]
+    subject: TaskSubject,
 }
 
 impl ModelServingTask {
@@ -59,6 +73,19 @@ impl ModelServingTask {
     /// task tags, the first tag that belongs to the category winning. A
     /// category of `unknown` takes the first tag's category instead.
     pub fn resolve<'a>(
+        category: &str,
+        declared_tasks: impl IntoIterator<Item = Option<&'a str>>,
+    ) -> Self {
+        Self::resolve_for(TaskSubject::LibraryModel, category, declared_tasks)
+    }
+
+    /// The serving tasks of a Hugging Face repository with this pipeline tag.
+    pub fn for_repository(pipeline_tag: &str) -> Self {
+        Self::resolve_for(TaskSubject::Repository, "unknown", [Some(pipeline_tag)])
+    }
+
+    fn resolve_for<'a>(
+        subject: TaskSubject,
         category: &str,
         declared_tasks: impl IntoIterator<Item = Option<&'a str>>,
     ) -> Self {
@@ -88,9 +115,7 @@ impl ModelServingTask {
         let (state, reason) = match category {
             ModelType::Unknown => (
                 ModelTaskState::Unknown,
-                "the model has no category and declares no task, so engines are matched on \
-                 artifact format only; set its category to match them on its task"
-                    .to_string(),
+                unknown_task_reason(subject, tags.first().copied()),
             ),
             _ if tasks.is_empty() => (
                 ModelTaskState::Unserved,
@@ -110,6 +135,27 @@ impl ModelServingTask {
             category: category.as_str().to_string(),
             declared_task,
             reason,
+            subject,
+        }
+    }
+}
+
+fn unknown_task_reason(subject: TaskSubject, tag: Option<&str>) -> String {
+    const FORMAT_ONLY: &str = "so engines are matched on artifact format only";
+    match (subject, tag) {
+        (TaskSubject::LibraryModel, None) => format!(
+            "the model has no category and declares no task, {FORMAT_ONLY}; set its category \
+             to match them on its task"
+        ),
+        (TaskSubject::LibraryModel, Some(tag)) => format!(
+            "the model has no category and no category covers its task ({tag}), \
+             {FORMAT_ONLY}; set its category to match them on its task"
+        ),
+        (TaskSubject::Repository, None) => {
+            format!("the repository declares no task, {FORMAT_ONLY}")
+        }
+        (TaskSubject::Repository, Some(tag)) => {
+            format!("no category covers the repository's task ({tag}), {FORMAT_ONLY}")
         }
     }
 }
@@ -134,9 +180,15 @@ fn category_serving_tasks(category: ModelType, declared_task: Option<&str>) -> V
         ModelType::Audio => match declared_task {
             Some("automatic-speech-recognition") => vec![SpeechRecognition],
             Some("text-to-speech" | "text-to-audio") => vec![SpeechGeneration],
-            _ => vec![SpeechGeneration, SpeechRecognition],
+            None => vec![SpeechGeneration, SpeechRecognition],
+            // Audio classification, audio-to-audio, voice activity detection.
+            Some(_) => Vec::new(),
         },
-        ModelType::Vision | ModelType::Unknown => Vec::new(),
+        ModelType::Vision => match declared_task {
+            Some("image-feature-extraction") => vec![Embedding],
+            _ => Vec::new(),
+        },
+        ModelType::Unknown => Vec::new(),
     }
 }
 
@@ -260,10 +312,14 @@ fn task_refusal(task: &ModelServingTask, behavior: &ProviderBehavior) -> Option<
         ModelType::from_canonical(&task.category).unwrap_or(ModelType::Unknown),
         task.declared_task.as_deref(),
     );
+    let advice = match task.subject {
+        TaskSubject::LibraryModel => "; change the model's category if it is wrong",
+        TaskSubject::Repository => "",
+    };
     Some(ProviderRefusal {
         code: ModelServeErrorCode::UnsupportedTask,
         message: Cow::Owned(format!(
-            "{engine} serves {}, not {described}; change the model's category if it is wrong",
+            "{engine} serves {}, not {described}{advice}",
             task_list(&behavior.serving_tasks, "and"),
         )),
     })
@@ -310,13 +366,14 @@ pub(crate) fn match_providers(
 
 /// The task and engines of a Hugging Face search result: its `kind` (the
 /// repository's pipeline tag) as both category and declared task, and the
-/// formats its tags list.
+/// formats its tags list. Refusals give no advice to change a category: a
+/// repository has none.
 pub fn search_result_engines(
     kind: &str,
     formats: &[String],
     registry: &ProviderRegistry,
 ) -> (ModelServingTask, Vec<RuntimeProviderMatch>) {
-    let task = ModelServingTask::resolve("unknown", [Some(kind)]);
+    let task = ModelServingTask::for_repository(kind);
     let listed: Vec<ExecutableArtifactFormat> = formats
         .iter()
         .filter_map(|format| ExecutableArtifactFormat::from_extension(format))

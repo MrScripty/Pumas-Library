@@ -2,8 +2,8 @@
 //!
 //! A choice is held when a complete library model downloaded from the same
 //! repository recorded files that include it: every file of a file-group
-//! choice, or a weight whose name carries a quant choice's quant (the same
-//! selection the download itself makes). Search results and download details
+//! choice, or a weight whose name carries a quant choice's quant as a whole
+//! token (the token search groups choices by, so `Q6_K_L` never holds `Q6_K`). Search results and download details
 //! carry the answer on each choice, so a client never matches repository ids
 //! itself.
 
@@ -111,12 +111,14 @@ fn holds(option: &DownloadOption, record: &ModelRecord, files: &[&str]) -> bool 
         None => {
             let quant = option.quant.as_str();
             !quant.is_empty()
-                && (files.iter().any(|file| file.contains(quant))
-                    || record
-                        .metadata
-                        .get("selected_artifact_quant")
-                        .and_then(Value::as_str)
-                        .is_some_and(|recorded| recorded.eq_ignore_ascii_case(quant)))
+                && (files.iter().any(|file| {
+                    crate::model_library::hf::file_quant_token(file)
+                        .is_some_and(|token| token.eq_ignore_ascii_case(quant))
+                }) || record
+                    .metadata
+                    .get("selected_artifact_quant")
+                    .and_then(Value::as_str)
+                    .is_some_and(|recorded| recorded.eq_ignore_ascii_case(quant)))
         }
     }
 }
@@ -178,6 +180,33 @@ mod tests {
             Some(vec!["llm/lfm3/q4".to_string()])
         );
         assert_eq!(options[1].library_model_ids, Some(Vec::new()));
+    }
+
+    #[test]
+    fn a_quant_is_not_held_by_a_longer_quant_that_starts_with_it() {
+        let records = [record(
+            "llm/qwen/q6l",
+            json!({"repo_id": "bartowski/Qwen-GGUF",
+                   "selected_artifact_files": ["Qwen-Q6_K_L.gguf", "Qwen-UD-Q2_K_XL.gguf"]}),
+        )];
+        let mut options = [
+            quant("Q6_K"),
+            quant("Q6_K_L"),
+            quant("Q2_K"),
+            quant("UD-Q2_K_XL"),
+        ];
+        mark_held_choices(&mut options, "bartowski/qwen-gguf", &records);
+        let held: Vec<bool> = options
+            .iter()
+            .map(|option| {
+                !option
+                    .library_model_ids
+                    .as_deref()
+                    .unwrap_or_default()
+                    .is_empty()
+            })
+            .collect();
+        assert_eq!(held, [false, true, false, true]);
     }
 
     #[test]

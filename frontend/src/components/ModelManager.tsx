@@ -202,6 +202,7 @@ export function ModelManager({
     hydratedRepoIds,
     hydrationErrors,
     hydrateModelDetails,
+    refreshDownloadDetails,
     isCachedSearch,
   } = useRemoteModelSearch({
     enabled: isDownloadMode,
@@ -245,7 +246,8 @@ export function ModelManager({
     return onModelsImported?.();
   }, [clearRecoveryRefusal, onModelsImported, setDownloadErrors]);
   const { closeHfAuth, isHfAuthOpen, openHfAuth } = useHfAuthPrompt({ downloadErrors, isAuthRequiredError });
-  useDownloadCompletionRefresh({ downloadStatusByRepo, onModelsImported });
+  // A finished download changes which choices the library holds; ask again.
+  useDownloadCompletionRefresh({ downloadStatusByRepo, onModelsImported, onReposDownloaded: refreshDownloadDetails });
 
   const libraryModels = useMemo(
     () => localModelGroups.flatMap((group) => group.models).filter((model) => model.provenance !== 'activity'),

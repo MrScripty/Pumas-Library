@@ -23,14 +23,15 @@ latest green `main` Build is
 (push, `cafe910b`). The Build on `8655e416`
 ([50296395496](https://github.com/MrScripty/Pumas-Library/actions/runs/50296395496))
 failed only because GitHub gave one macOS job no runner. The owner settled
-the open decisions on 2026-12-18 (below); only whether calm GUI M6 gates is
-still being asked. Qwen4 is proven live. All feature
-work has merged except sd.cpp.
+the open decisions on 2026-12-18 (below) and put calm GUI M6 in scope.
+Qwen4 is proven live. All feature work has merged: sd.cpp ([#235], [#256])
+at `8193bca9`, and calm GUI M6 ([#356]) at `d8fbd0c8`. The rehearsal's
+Windows test fixes ([#354], [#358]) and the flaky download tests ([#362])
+merged by `2cb5d083`.
 
-**Exactly one next slice:** finish sd.cpp ([#235], [#256]): bring both up to
-date with `main`, fix the failing "Frontend and desktop contracts" check, take
-them out of draft, pass the download-safety review and merge. The candidate
-rehearsal follows.
+**Exactly one next slice:** merge the version bump ([#360]) last, then run
+the final candidate rehearsal on that `main` and the release-artifact check,
+then the owner's tag.
 
 ## Owner decisions (2026-12-18)
 
@@ -53,20 +54,42 @@ rehearsal follows.
 
 Code:
 
-- [ ] **R-SDCPP:** bring [#235] and [#256] up to date with `main` ([#235] is
-  33 commits behind; [#256] is stacked on it), fix the failing "Frontend and
-  desktop contracts" check on both, take them out of draft, pass CI and the
-  download-safety review, merge.
-- [x] **R-GUI:** calm GUI M6, the Find models result rows (CG-I5 in the
-  [calm GUI issues](../calm-gui/issues.md), closed).
+- [x] **R-SDCPP:** [#235] and [#256] merged on 2026-12-18 (`main` at
+  `8193bca9`).
+- [x] [#354] merged (`ed358091`): the candidate rehearsal found an sd.cpp
+  test that cannot pass on Windows (below).
+- [x] **R-GUI:** calm GUI M6, the Find models result rows ([#356], merged
+  2026-12-18; CG-I5 in the [calm GUI issues](../calm-gui/issues.md),
+  closed). Its follow-up, task-aware engines for search results and run
+  options (CG-I8, CG-I9), is [#357] and is not in 0.9.0.
 
 Release:
 
-- [ ] Rerun the candidate rehearsal (workflow_dispatch Build with
-  candidates) on `main` after sd.cpp merges; the last ones on `main`
-  lineage are below under R-REL.
-- [ ] Write the release notes from CHANGELOG `[Unreleased]` with the known
-  limitations below; tag; run the release-artifact check on the draft
+- [x] [#358] merged (`b78986b7`): the second rehearsal on `ed358091`
+  ([50428124779](https://github.com/MrScripty/Pumas-Library/actions/runs/50428124779))
+  got past the [#354] fix. It then failed in Rust release (windows-2025) on
+  three more unix-only sd.cpp tests in `pumas-library`, which [#358] fixes;
+  every other job passed.
+- [x] [#362] merged (`2cb5d083`), closing [#359]: two `pinned_recovery_*`
+  download tests flaked because their fixture's repository tree named the
+  cache key (`repo@commit`), which the worker's pinned revalidation refuses
+  when it runs before the test's assertion.
+- [ ] Run the final candidate rehearsal (workflow_dispatch Build with
+  candidates) on `main` after [#360] merges. The rehearsal on `8193bca9`
+  ([50387601771](https://github.com/MrScripty/Pumas-Library/actions/runs/50387601771),
+  2026-12-18) passed every job, macOS included, except **Rust release
+  (windows-2025)**. There, `image_layers_keep_the_server_and_honour_whiteouts`
+  (from [#235]) failed: it builds symbolic links, and the installer refuses
+  those off unix because the sd.cpp image build is Linux-only. [#354] runs the
+  test on unix only. The run uploaded 14 of the 16 release files (both full
+  Windows installers are missing) and assembled no candidate.
+- [ ] Merge [#360], the version bump to 0.9.0 (root, frontend, Electron and
+  `packages/desktop-contract` `package.json`, `rust/Cargo.toml`,
+  `rust/Cargo.lock`, CHANGELOG `[Unreleased]` to `[0.9.0]`), as the last
+  merge before the final rehearsal ([RELEASING.md](../../../RELEASING.md)).
+- [ ] Release notes: draft in [release-notes-draft.md](release-notes-draft.md)
+  ([#353]), drawn from CHANGELOG `[Unreleased]` and the known limitations
+  below; the owner reviews it. Then tag; run the release-artifact check on the draft
   (R-REL, SF-05).
 
 Done since 2026-12-17: the Qwen4 live run (R-QWEN4), and the owner's
@@ -88,15 +111,15 @@ Status values: `pending` (work not merged), `in review` (open PR),
 | R-S3 | S3 can download models from real S3 object stores | [Artifact acquisition](../artifact-acquisition/plan.md), gate AQ-S3 | Yes | `accepted` (owner decision 2026-12-01 on the anonymous AWS and MinIO runs; recorded in [#210]). Delivered by [#192], [#208] and [#219]. |
 | R-TORCH | Torch cross-platform runtime management is accepted | [Torch cross-platform runtime management](../torch-cross-platform-runtime-management/plan.md) | Yes | `satisfied`. Accepted 2026-12-01 with [#189]; X7 is deferred with an owner and trigger. Later fixes: [#201], [#225], [#231] and [#239]. |
 | R-BASALT | Managed Basalt runtime | [Basalt runtime](../basalt-runtime/plan.md) | Yes | `satisfied` ([#173], merged 2026-12-02; the plan records Accepted, acceptance satisfied) |
-| R-SDCPP | stable-diffusion.cpp managed runtime: FLUX.3 Image Klein Q8, LTX-2.5 video, and MiniMax-H3-Image (Q8, int8 and fp8, with reference images and a selectable sampler and scheduler), each with a live proof | [#235] (ADR 0011 in that PR), [#256] (sampler and scheduler options; MiniMax-H3-Image by declaration) | Yes | `in review`. [#235] and [#256] are drafts. They were rebased onto the plugin system and are now 33 commits behind `main`; [#256] is stacked on [#235]. Both fail "Frontend and desktop contracts". FLUX.3 Image Klein Q8 is proven live in [#235] (2026-12-17, RTX 5090 Laptop GPU: resident and split placements). Owner decisions: LTX-2.5 stays in 0.9.0 (2026-12-09); LTX-2.5 and MiniMax-H3-Image ship without a live proof (2026-12-18, known limitation). |
+| R-SDCPP | stable-diffusion.cpp managed runtime: FLUX.3 Image Klein Q8, LTX-2.5 video, and MiniMax-H3-Image (Q8, int8 and fp8, with reference images and a selectable sampler and scheduler), each with a live proof | [#235] (ADR 0011 in that PR), [#256] (sampler and scheduler options; MiniMax-H3-Image by declaration) | Yes | `verifying`. [#235] and [#256] merged on 2026-12-18; the candidate rehearsal found one Windows-only test failure, fixed by [#354]. FLUX.3 Image Klein Q8 is proven live in [#235] (2026-12-17, RTX 5090 Laptop GPU: resident and split placements). Owner decisions: LTX-2.5 stays in 0.9.0 (2026-12-09); LTX-2.5 and MiniMax-H3-Image ship without a live proof (2026-12-18, known limitation). |
 | R-LLAMA-XPLAT | llama.cpp runs as a managed runtime on Windows and macOS | [Report: llama.cpp on Windows and macOS](reports/llama-cpp-windows-macos.md), [#269] | Yes | `accepted` (owner decision 2026-12-18: L5 and L6 are known limitations; no hardware). [#269] merged 2026-12-11, with [#240], [#277], [#278] and [#281]. The report records L1–L4 satisfied (installs, dedicated and router serving, kill cleanup on Windows and macOS CI, no Linux CUDA regression). |
 | R-QWEN4 | Qwen4-35B-A3B GGUF serves on the latest llama.cpp (v1.x tags) with MoE expert offload | [#240] (CUDA builds bring their own CUDA libraries; versioned release listing), [#252] (offload MoE expert weights instead of whole layers). Live evidence: [report](reports/qwen4-llama-cpp-moe-offload.md) | Yes | `satisfied`. [#240] and [#252] merged on 2026-12-10; [#277] lists every stable llama.cpp release. Owner evidence: the owner ran Qwen4 on llama.cpp and it works. Agent run 2026-12-18 ([report](reports/qwen4-llama-cpp-moe-offload.md)): the owner's UD-Q4_K_M served through Pumas on a dedicated llama.cpp profile in GPU mode, and Pumas chose `--n-cpu-moe 25` by itself. On the newest stable llama.cpp, v1.2.0 (`+cuda-13`, build 13368, installed through Pumas), it generated 35.2 tokens/s and processed a 3,813-token prompt at 596 tokens/s, with 22,000 MiB peak VRAM (of 22,893 MiB free) and 22.8 GiB peak server RSS. v1.1.1 gave the same placement and 34.1 tokens/s. No model files were downloaded. |
 | R-STRATA | Strata as a supported plugin (official release packages) | [#236], [ADR 0012](../../adr/0012-strata-runtime.md) | Yes | `accepted`. [ADR 0012](../../adr/0012-strata-runtime.md) accepted by the owner 2026-12-18. [#236] merged 2026-12-16; it installs official Strata release packages (the fork and looped Qwen3.8-Flash-Next are out of scope). Its live proof served the owner's Qwen4-35B-A3B UD-Q4_K_M on the RTX 5090 through Pumas with official Strata v0.2.31 (77.8 tokens/s, no model files downloaded). |
-| R-GUI | The new "calm" GUI | [Calm GUI](../calm-gui/plan.md). Mockups in [docs/mockups/calm-gui](../../mockups/calm-gui/README.md) | Yes | `verifying`. The owner reviewed the calm GUI on the real library and accepts it for 0.9.0 (2026-12-18). A6 (screen reader) and A7 (light engine page) do not gate. [#187], [#227] and [#230] merged, then [#279], [#280], [#288], [#293] and later views. The plan records A3–A5 satisfied (rechecked 2026-12-17 on `dd59f2f5`). M6, the Find models result rows, is accepted (CG-I5 closed, 2026-12-18). |
+| R-GUI | The new "calm" GUI | [Calm GUI](../calm-gui/plan.md). Mockups in [docs/mockups/calm-gui](../../mockups/calm-gui/README.md) | Yes | `verifying`. The owner reviewed the calm GUI on the real library and accepts it for 0.9.0 (2026-12-18). A6 (screen reader) and A7 (light engine page) do not gate. [#187], [#227] and [#230] merged, then [#279], [#280], [#288], [#293] and later views. The plan records A3–A5 satisfied (rechecked 2026-12-17 on `dd59f2f5`). M6, the Find models result rows, is accepted ([#356]; CG-I5 closed, 2026-12-18). The follow-up for task-aware engines (CG-I8, CG-I9) is [#357], not gating. |
 | R-FOLLOWUP | Standards and audit follow-ups marked gating | [Standards follow-ups](../standards-follow-ups-2026-12/issues.md): SF-01 (scoped to the methods the calm GUI calls), SF-02, SF-03, SF-04, SF-05, SF-07 (copy), SF-08 | Yes | `verifying`. Satisfied in the SF table: SF-01 ([#255], with [#249]), SF-02 ([#244]), SF-03 ([#245]), SF-04 ([#243]), SF-07 copy ([#247]) and, since 2026-12-17, SF-08 ([#250]; all six `gui-acceptance-*` jobs green on candidate run [49110128622](https://github.com/MrScripty/Pumas-Library/actions/runs/49110128622)). SF-05 is open until the 0.9.0 draft exists; it closes with R-REL. |
 | R-FOLLOWUP-NG | The other follow-ups | [Standards follow-ups](../standards-follow-ups-2026-12/issues.md): SF-09 to SF-18, and the SF-07 `usage`/`finish_reason` part | No | — |
 | R-DLR | Download-location reconciliation C1/C6 composed probes | [Download-location reconciliation](../download-location-reconciliation/plan.md) | No (shipped in 0.8.0; evidence only) | `pending` (C1 and C6 probes not run) |
-| R-REL | The release artifacts carry the assets the artifact plan lists, built from the tagged commit, and the release notes state the known limitations | [RELEASING.md](../../../RELEASING.md), SF-05 (the channel decision, SF-06, is closed: full releases marked Latest) | Yes | `pending`. The release-artifact check ([#246]) is on `main`; it passes on the published v0.8.2 (36 assets). [#253] and [#284] fixed the Windows and macOS candidate failures. Candidate rehearsals since: [49110128622](https://github.com/MrScripty/Pumas-Library/actions/runs/49110128622) (`9df3ed81`, 2026-12-13) **assembled a candidate**; [49707543375](https://github.com/MrScripty/Pumas-Library/actions/runs/49707543375) (`bb2f96c7`, 2026-12-16) failed in Rust release (windows-2025); [49760955699](https://github.com/MrScripty/Pumas-Library/actions/runs/49760955699) (`79c7407a`, 2026-12-16) passed every job that ran, but two macOS jobs were never given a runner ("not acquired … after multiple attempts") and were cancelled, so no candidate was assembled. All three commits are in `main`. Pushes to `main` on 2026-12-18 also lost macOS runners once ([50296395496](https://github.com/MrScripty/Pumas-Library/actions/runs/50296395496)) and hit one flaky Rust test, `pinned_recovery_adopts_only_a_tracked_download_for_its_commit` ([50283340719](https://github.com/MrScripty/Pumas-Library/actions/runs/50283340719): `Error`, expected `Queued`). A candidate on the final `main` is still needed. |
+| R-REL | The release artifacts carry the assets the artifact plan lists, built from the tagged commit, and the release notes state the known limitations | [RELEASING.md](../../../RELEASING.md), SF-05 (the channel decision, SF-06, is closed: full releases marked Latest) | Yes | `pending`. The release-artifact check ([#246]) is on `main`; it passes on the published v0.8.2 (36 assets). [#253] and [#284] fixed the Windows and macOS candidate failures. Candidate rehearsals since: [49110128622](https://github.com/MrScripty/Pumas-Library/actions/runs/49110128622) (`9df3ed81`, 2026-12-13) **assembled a candidate**; [49707543375](https://github.com/MrScripty/Pumas-Library/actions/runs/49707543375) (`bb2f96c7`, 2026-12-16) failed in Rust release (windows-2025); [49760955699](https://github.com/MrScripty/Pumas-Library/actions/runs/49760955699) (`79c7407a`, 2026-12-16) passed every job that ran, but two macOS jobs were never given a runner ("not acquired … after multiple attempts") and were cancelled, so no candidate was assembled. All three commits are in `main`. Pushes to `main` on 2026-12-18 also lost macOS runners once ([50296395496](https://github.com/MrScripty/Pumas-Library/actions/runs/50296395496)) and hit one flaky Rust test, `pinned_recovery_adopts_only_a_tracked_download_for_its_commit` ([50283340719](https://github.com/MrScripty/Pumas-Library/actions/runs/50283340719): `Error`, expected `Queued`). The rehearsal on `8193bca9` ([50387601771](https://github.com/MrScripty/Pumas-Library/actions/runs/50387601771), 2026-12-18) got every macOS runner but failed in Rust release (windows-2025) on an sd.cpp test that cannot pass off unix; [#354] fixes the test. A candidate on the final `main` is still needed. |
 
 Not in 0.9.0: [runtime installations and model adapters](../runtime-installations-and-model-adapters/plan.md)
 (R1 is gated by AQ-HTTP), the shared/bulk
@@ -165,13 +188,18 @@ evidence in its PR; the release notes should list them.
   ([#235]).
 - **Calm GUI:** no screen-reader pass (A6) and no light-theme screenshot of
   the engine page (A7); the owner ruled that neither gates (2026-12-18).
+- **Find models engines:** search results list engines as text from a fixed
+  format table, not task-aware, and do not mark choices already in the
+  library ([#357]; CG-I8, CG-I9).
 - Carried from 0.8.x: installers are not code-signed or notarized (SF-15).
   Torch text `usage` is placeholder data and `finish_reason` is always
   `"stop"` (SF-07, not gating).
 
 ## Open pull requests in scope (2026-12-18)
 
-- Gating: [#235] and [#256] (sd.cpp, drafts).
+- Gating: [#360] (version bump, merged last). Release notes draft: [#353].
+- Not for 0.9.0: [#357] (task-aware engines for search results and run
+  options; issue).
 - Not for 0.9.0 as they stand: [#320] (ADR 0017 draft; its implementation
   already merged), Dependabot [#310] (TypeScript 7, a major version) and
   [#335] (cargo group).
@@ -197,11 +225,8 @@ Merged since the 2026-12-09 refresh: [#240], [#250], [#251], [#252], [#269],
 
 ## Blockers
 
-- sd.cpp ([#235], [#256]) is the only gating work not merged; both are
-  drafts and fail the contracts check.
-- Whether calm GUI M6 gates is an open question to the owner.
-- No release candidate has been assembled on `main` since 2026-12-13;
-  the last attempt lost its macOS runners.
+- No release candidate has been assembled on `main` since 2026-12-13; the
+  final rehearsal (above) must assemble one.
 
 ## Re-plan triggers
 
@@ -313,3 +338,11 @@ Merged since the 2026-12-09 refresh: [#240], [#250], [#251], [#252], [#269],
 [#349]: https://github.com/MrScripty/Pumas-Library/pull/349
 [#350]: https://github.com/MrScripty/Pumas-Library/pull/350
 [#351]: https://github.com/MrScripty/Pumas-Library/pull/351
+[#353]: https://github.com/MrScripty/Pumas-Library/pull/353
+[#354]: https://github.com/MrScripty/Pumas-Library/pull/354
+[#356]: https://github.com/MrScripty/Pumas-Library/pull/356
+[#357]: https://github.com/MrScripty/Pumas-Library/issues/357
+[#358]: https://github.com/MrScripty/Pumas-Library/pull/358
+[#359]: https://github.com/MrScripty/Pumas-Library/issues/359
+[#360]: https://github.com/MrScripty/Pumas-Library/pull/360
+[#362]: https://github.com/MrScripty/Pumas-Library/pull/362

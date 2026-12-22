@@ -196,6 +196,9 @@ describe('S3SavedSourcesPanel', () => {
 
   it('observes a running import until it completes and refreshes the library', async () => {
     await openPanel();
+    // Wait for the loaded source list before freezing timers; the static
+    // keychain note openPanel waits for renders before the list resolves.
+    await screen.findByRole('button', { name: 'Import from Public models' });
     vi.useFakeTimers();
     bridge.startImport.mockImplementation((request) =>
       Promise.resolve({ status: 'running', operation_id: (request as { operation_id: string }).operation_id, progress: { phase: 'acquiring', downloaded_for_current_file: '2048' } })
@@ -220,6 +223,9 @@ describe('S3SavedSourcesPanel', () => {
 
   it('keeps observing after a failed progress read and blocks a second import meanwhile', async () => {
     await openPanel();
+    // Wait for the loaded source list before freezing timers; the static
+    // keychain note openPanel waits for renders before the list resolves.
+    await screen.findByRole('button', { name: 'Import from Public models' });
     vi.useFakeTimers();
     bridge.startImport.mockImplementation((request) =>
       Promise.resolve({ status: 'running', operation_id: (request as { operation_id: string }).operation_id, progress: { phase: 'acquiring', downloaded_for_current_file: '0' } })

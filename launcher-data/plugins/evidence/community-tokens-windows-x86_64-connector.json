@@ -1,0 +1,25 @@
+{
+  "id": "community-tokens-windows-x86_64-connector",
+  "description": "Pumas's side of the Community Tokens connector on Windows x86_64 (ADR 0017): secrets on inherited handles, the console Ctrl-Break drain, the kill-on-close Job and the process group, checked end to end on a GitHub windows-2025 runner by scripts/acceptance/community_tokens_connector_acceptance.py in the Build job \"Community Tokens connector E2E (windows-2025)\". As a test fixture, CI builds ct-agent.exe from upstream main through Pumas's source install, under a CI-only variant (windows-x86_64-ci-fixture) the job adds to the manifest it builds. This is evidence for Pumas's Windows connector support, not for a binary variant: the shipped Windows variants install upstream's published releases and wait for its first one.",
+  "plugin": "community-tokens",
+  "variant": "windows-x86_64-ci-fixture",
+  "source": {
+    "kind": "git_source",
+    "repo": "economyofwisdom/communitytokens.org",
+    "ref": "main",
+    "commit": "6da5cb9b770f6fd0ebea81ffc986226ce43c0f17"
+  },
+  "ci": {
+    "workflow": ".github/workflows/build.yml",
+    "job": "community-tokens-windows-e2e"
+  },
+  "tested": {
+    "result": "pending: recorded from the first passing CI run"
+  },
+  "receipt": {
+    "source": "development",
+    "repo": "economyofwisdom/communitytokens.org",
+    "ref": "main",
+    "commit": "6da5cb9b770f6fd0ebea81ffc986226ce43c0f17"
+  }
+}

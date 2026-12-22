@@ -575,6 +575,10 @@ pub struct ReleaseSource {
     /// upstream install allows.
     #[serde(default)]
     pub allow_prerelease_dependencies: bool,
+    /// The release asset of a `release_binary` source that lists the
+    /// SHA-256 of every other asset (`SHA256SUMS`).
+    #[serde(default)]
+    pub checksums: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -600,6 +604,10 @@ pub enum InstallerStrategy {
     PythonIndex,
     /// Build a `git_source` with its declared host build tool.
     SourceBuild,
+    /// One executable asset of a `github_release`, chosen by the host's
+    /// variant, checked against the SHA-256 GitHub publishes for it and
+    /// against the release's checksum file, and installed as it is.
+    ReleaseBinary,
 }
 
 /// Names today's code derives for a runtime's persisted install state. A
@@ -648,6 +656,10 @@ pub struct Variant {
     /// The release source this variant installs from.
     #[serde(default)]
     pub source: Option<String>,
+    /// The release asset this variant installs, for a `release_binary`
+    /// source: upstream's file name for this platform.
+    #[serde(default)]
+    pub asset: Option<String>,
 }
 
 impl Variant {
@@ -657,11 +669,24 @@ impl Variant {
     }
 }
 
-/// The variant that targets the host Pumas runs on, if any.
+/// The variant for the host Pumas runs on, if any: the first qualified one
+/// that targets it, else the first that targets it. A plugin lists the
+/// variants for one host in the order it prefers them (a release before a
+/// source build).
 pub fn host_variant(variants: &[Variant]) -> Option<&Variant> {
-    variants
+    variant_for(variants, std::env::consts::OS, std::env::consts::ARCH)
+}
+
+/// [`host_variant`] for `os` and `arch` (`std::env::consts` values).
+pub fn variant_for<'a>(variants: &'a [Variant], os: &str, arch: &str) -> Option<&'a Variant> {
+    let mut targeting = variants
         .iter()
-        .find(|variant| variant.targets(std::env::consts::OS, std::env::consts::ARCH))
+        .filter(|variant| variant.targets(os, arch))
+        .peekable();
+    let first = targeting.peek().copied();
+    targeting
+        .find(|variant| variant.qualification == Qualification::Qualified)
+        .or(first)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize)]
@@ -2027,6 +2052,14 @@ pub(super) fn release_violations(release: &Release, fail: &mut impl FnMut(String
                         "github_release source {id:?} needs a repo of the form owner/name"
                     ));
                 }
+                if source.installer == InstallerStrategy::ReleaseBinary
+                    && !source.checksums.as_deref().is_some_and(is_path_component)
+                {
+                    fail(format!(
+                        "github_release source {id:?} installed by release_binary needs the \
+                         file name of its checksum asset (checksums)"
+                    ));
+                }
                 // A wheel asset installed into a venv names the project it is.
                 if source.project.is_some() && source.installer != InstallerStrategy::PythonIndex {
                     fail(format!("github_release source {id:?} takes no project"));
@@ -2106,6 +2139,20 @@ pub(super) fn release_violations(release: &Release, fail: &mut impl FnMut(String
                     }
                 }
             }
+        }
+        if source.installer == InstallerStrategy::ReleaseBinary
+            && source.kind != ReleaseSourceKind::GithubRelease
+        {
+            fail(format!(
+                "source {id:?} uses the release_binary installer, which only installs a \
+                 github_release asset"
+            ));
+        }
+        if source.checksums.is_some() && source.installer != InstallerStrategy::ReleaseBinary {
+            fail(format!(
+                "source {id:?} names a checksum asset, which only the release_binary installer \
+                 reads"
+            ));
         }
         if source.installer == InstallerStrategy::SourceBuild
             && source.kind != ReleaseSourceKind::GitSource
@@ -2223,17 +2270,36 @@ pub(super) fn variant_violations(
                 variant.id
             ));
         }
-        if let Some(source) = &variant.source {
-            if !release
+        let source = variant.source.as_ref().and_then(|source| {
+            let declared = release
                 .sources
                 .iter()
-                .any(|declared| &declared.id == source)
-            {
+                .find(|declared| &declared.id == source);
+            if declared.is_none() {
                 fail(format!(
                     "variant {:?} names source {source:?}, which release.sources does not declare",
                     variant.id
                 ));
             }
+            declared
+        });
+        let installs_asset =
+            source.is_some_and(|source| source.installer == InstallerStrategy::ReleaseBinary);
+        match (&variant.asset, installs_asset) {
+            (Some(asset), true) if is_path_component(asset) => {}
+            (Some(asset), true) => fail(format!(
+                "variant {:?} asset {asset:?} must be one plain file name",
+                variant.id
+            )),
+            (None, true) => fail(format!(
+                "variant {:?} installs from a release_binary source and must name its asset",
+                variant.id
+            )),
+            (Some(_), false) => fail(format!(
+                "variant {:?} names an asset, which only a release_binary source installs",
+                variant.id
+            )),
+            (None, false) => {}
         }
         let blank =
             |value: &Option<String>| value.as_deref().is_none_or(|text| text.trim().is_empty());

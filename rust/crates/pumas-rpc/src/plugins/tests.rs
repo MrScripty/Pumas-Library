@@ -507,8 +507,13 @@ fn the_community_tokens_evidence_records_the_tested_upstream_commit() {
     let manifest = registry();
     let connector = manifest.connector("community-tokens").unwrap();
     let source = &connector.release.sources[0];
-    for variant in ["linux-x86_64", "windows-x86_64"] {
-        let path = plugins_dir().join(format!("evidence/community-tokens-{variant}.json"));
+    // Linux x86_64's qualified source build, and the Windows CI fixture
+    // that is evidence for Pumas's Windows connector support.
+    for (record, variant) in [
+        ("linux-x86_64", "linux-x86_64"),
+        ("windows-x86_64-connector", "windows-x86_64-ci-fixture"),
+    ] {
+        let path = plugins_dir().join(format!("evidence/community-tokens-{record}.json"));
         let record: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         assert_eq!(record["variant"], variant);

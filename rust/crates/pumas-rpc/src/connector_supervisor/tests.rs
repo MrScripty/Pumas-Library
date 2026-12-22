@@ -225,6 +225,7 @@ fn start(install: bool) -> Harness {
                 go: None,
                 path: Default::default(),
             },
+            github: None,
         },
         host.clone(),
     );
@@ -872,7 +873,7 @@ async fn install_without_go_is_refused_with_its_reason() {
         return;
     }
     let harness = start(false);
-    let outcome = harness.command(Command::Install).await;
+    let outcome = harness.command(Command::Install { version: None }).await;
     assert_eq!(outcome["success"], true, "{outcome}");
     assert_eq!(
         outcome["status"]["install"],
@@ -896,7 +897,7 @@ async fn a_rebuild_names_the_build_that_keeps_running() {
         return;
     }
     let harness = start(true);
-    let outcome = harness.command(Command::Install).await;
+    let outcome = harness.command(Command::Install { version: None }).await;
     assert_eq!(outcome["success"], true, "{outcome}");
     assert_eq!(outcome["status"]["install"]["installed_commit"], COMMIT);
     let failed = harness
@@ -1254,6 +1255,7 @@ async fn quitting_does_not_wait_behind_a_host_read_that_never_answers() {
                 go: None,
                 path: Default::default(),
             },
+            github: None,
         },
         Arc::new(StalledHost(FakeHost::new())),
     );

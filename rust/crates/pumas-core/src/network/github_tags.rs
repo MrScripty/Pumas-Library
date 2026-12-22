@@ -1101,6 +1101,19 @@ impl GitHubClient {
             .collect())
     }
 
+    /// The commit the tag `name` of `repo` points at, or `None` when the
+    /// repository has no such tag. An annotated tag is followed to its
+    /// commit.
+    pub async fn tag_commit(&self, repo: &str, name: &str) -> Result<Option<String>> {
+        let Some(tag) = self.fetch_tag_ref(repo, name).await? else {
+            return Ok(None);
+        };
+        if tag.annotated {
+            return self.fetch_tag_commit(repo, &tag).await.map(Some);
+        }
+        Ok(Some(tag.object))
+    }
+
     /// The tag named `name`, or `None` when the repository has no such tag.
     async fn fetch_tag_ref(&self, repo: &str, name: &str) -> Result<Option<TagRef>> {
         let url = api_url(&self.api_base, repo, &["git", "ref", "tags", name])?;

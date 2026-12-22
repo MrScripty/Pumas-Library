@@ -474,6 +474,15 @@ pub(crate) async fn start_server_with_startup(
                 registry: state.plugin_registry.clone(),
                 secrets: state.api.secret_store(),
                 tools: pumas_app_manager::source_build::HostTools::detect(),
+                // The cache every version manager's GitHub client shares.
+                github: pumas_library::network::GitHubClient::new(
+                    state.api.launcher_data_dir().join("cache"),
+                )
+                .map(std::sync::Arc::new)
+                .map_err(|error| {
+                    tracing::warn!("connector releases cannot be listed: {error}");
+                })
+                .ok(),
             },
             std::sync::Arc::new(crate::connector_supervisor::AppConnectorHost::new(&state)),
         ));

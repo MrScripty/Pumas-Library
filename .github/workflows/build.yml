@@ -775,17 +775,18 @@ jobs:
           path: llama-cpp-native-evidence/
           if-no-files-found: ignore
 
-  # The Community Tokens connector on Windows, through a real pumas-rpc:
-  # ct-agent.exe built by Pumas's own connector install from upstream main
-  # with the runner's Go and git, a local ct-gateway built from the same
-  # commit, and a stub engine behind Pumas's gateway (a GGUF header only: no
+  # Pumas's side of the Community Tokens connector on Windows, through a
+  # real pumas-rpc: ct-agent.exe built as a test fixture by Pumas's own
+  # connector install from upstream main with the runner's Go and git, a
+  # local ct-gateway built from the same commit (run in WSL 1: upstream
+  # ships the gateway for Linux and macOS only), and a stub engine behind Pumas's gateway (a GGUF header only: no
   # model is downloaded). It enrols with a confirmation code, shares, makes a
   # chat and a streamed call, drains on Ctrl-Break during a stream, restarts
   # Pumas and aborts, and checks that the secrets reach ct-agent only on the
   # pipe handles its command line names. The box token is kept in the
   # runner's Credential Manager, the OS store, and removed at the end. The
   # result is recorded in
-  # launcher-data/plugins/evidence/community-tokens-windows-x86_64.json.
+  # launcher-data/plugins/evidence/community-tokens-windows-x86_64-connector.json.
   community-tokens-windows-e2e:
     name: Community Tokens connector E2E (windows-2025)
     needs: [changes, lint-workflows]
@@ -814,6 +815,13 @@ jobs:
           go-version: stable
           check-latest: true
           cache: false
+      # The shipped Windows variants install upstream's published ct-agent
+      # releases, and wait for the first one. To check Pumas's side (secret
+      # handles, Ctrl-Break, the Job), the manifest this job builds gets a
+      # CI-only variant that builds ct-agent.exe from upstream main through
+      # Pumas's source install, as a test fixture. It is never committed.
+      - name: Add the source-build fixture variant to this checkout's manifest
+        run: python scripts/acceptance/community_tokens_connector_acceptance.py --add-source-fixture-variant
       - name: Build native RPC for the connector acceptance
         run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc
       - name: Accept the Community Tokens connector end to end (Windows)

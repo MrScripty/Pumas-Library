@@ -5,6 +5,16 @@ Usage:
 
     community_tokens_connector_acceptance.py PUMAS_RPC ROOT [--evidence FILE]
         [--session-bus ADDRESS] [--host-credential-store]
+    community_tokens_connector_acceptance.py --add-source-fixture-variant
+
+The shipped manifest installs ct-agent from upstream's published releases
+on every platform, and from a source build of upstream `main` on Linux
+x86_64 until a release exists. To check Pumas's side on a host with no
+qualified variant (Windows today), CI first runs
+`--add-source-fixture-variant`, which adds a qualified source-build variant
+for this host to the manifest in this checkout, citing the evidence record
+of Pumas's connector support there, and then builds pumas-rpc. That variant
+is a test fixture: it is never committed or shipped.
 
 On a fresh scratch launcher root ROOT, a real `pumas-rpc` and the shipped
 connector manifest (launcher-data/plugins/community-tokens.json):
@@ -1283,7 +1293,34 @@ def second_run(binary, root, args, gateway):
         raise
 
 
+FIXTURE_EVIDENCE = {"windows": "community-tokens-windows-x86_64-connector"}
+
+
+def add_source_fixture_variant():
+    """Put a qualified source-build variant for this host first in the
+    manifest of this checkout (CI only)."""
+    require(os.environ.get("CI"), "the fixture variant is added under CI only")
+    system = "windows" if WINDOWS else sys.platform
+    require(system in FIXTURE_EVIDENCE, "a host with fixture evidence", system)
+    manifest = json.loads(MANIFEST_PATH.read_text())
+    source = next(s for s in manifest["release"]["sources"] if s["installer"] == "source_build")
+    variant = {
+        "id": f"{system}-x86_64-ci-fixture",
+        "os": system,
+        "arch": "x86_64",
+        "source": source["id"],
+        "qualification": "qualified",
+        "evidence": FIXTURE_EVIDENCE[system],
+    }
+    manifest["variants"].insert(0, variant)
+    MANIFEST_PATH.write_text(json.dumps(manifest, indent=2) + "\n")
+    emit("fixture_variant_added", variant=variant)
+
+
 def main():
+    if sys.argv[1:] == ["--add-source-fixture-variant"]:
+        add_source_fixture_variant()
+        return
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("binary", type=Path)
     parser.add_argument("root", type=Path)

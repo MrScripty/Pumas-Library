@@ -98,7 +98,7 @@ fn a_head_is_resolved_fetched_by_commit_built_and_recorded_as_development() {
     assert_eq!(receipt.source, "development");
     assert_eq!(receipt.commit, COMMIT);
     assert_eq!(receipt.go_version, "go1.27.5");
-    assert_eq!(receipt.go_mod_go, "1.27.0");
+    assert_eq!(receipt.go_mod_go.as_deref(), Some("1.27.0"));
     assert_eq!(receipt.sha256, hex_lower(&Sha256::digest(b"ELF-ct-agent")));
     assert_eq!(
         installed(&fakes.root.join("installs")).unwrap(),

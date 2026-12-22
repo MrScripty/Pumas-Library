@@ -142,19 +142,31 @@ impl HostTools {
     }
 }
 
-/// The install record of a development build.
+/// The install record of a connector's executable: a development build
+/// ([`build_and_install`]) or a published release
+/// ([`crate::release_binary`]). One record and one install layout serve
+/// both.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceBuildReceipt {
-    /// Always `development`: a recorded source, not a release.
+    /// `development` for a build from a repository ref, `release` for a
+    /// published release.
     pub source: String,
     pub repo: String,
+    /// The branch a development build was listed at, or a release's tag.
     #[serde(rename = "ref")]
     pub git_ref: String,
+    /// The commit built, or the one a release's tag points at.
     pub commit: String,
+    /// The Go a development build ran; empty for a release, which Pumas
+    /// did not build.
     pub go_version: String,
-    /// The `go.mod` `go` line the build was checked against.
-    pub go_mod_go: String,
+    /// The `go.mod` `go` line a development build was checked against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go_mod_go: Option<String>,
+    /// The release asset a release install is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset: Option<String>,
     /// SHA-256 of the installed executable, lowercase hex.
     pub sha256: String,
     pub built_at: String,
@@ -666,7 +678,7 @@ pub fn compare_versions(left: &str, right: &str) -> std::cmp::Ordering {
     left.cmp(&right)
 }
 
-fn sha256_file(path: &Path) -> std::io::Result<String> {
+pub(crate) fn sha256_file(path: &Path) -> std::io::Result<String> {
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
@@ -693,33 +705,52 @@ fn install(
     go_version: &str,
     go_mod_go: &str,
 ) -> Result<SourceBuildReceipt, SourceBuildError> {
-    let io =
-        |error: std::io::Error| fail(BuildStage::Install, format!("the install failed: {error}"));
+    publish(install_root, &spec.entry, commit, built, |sha256, executable| {
+        SourceBuildReceipt {
+            source: "development".into(),
+            repo: spec.repo.clone(),
+            git_ref: spec.git_ref.clone(),
+            commit: commit.to_owned(),
+            go_version: go_version.to_owned(),
+            go_mod_go: Some(go_mod_go.to_owned()),
+            asset: None,
+            sha256,
+            built_at: chrono::Utc::now().to_rfc3339(),
+            executable,
+        }
+    })
+    .map_err(|reason| fail(BuildStage::Install, reason))
+}
+
+/// Install the executable at `from` as `install_root/<commit>/<entry>` with
+/// the receipt `receipt` makes from its SHA-256 and path, and make it the
+/// install that runs. The previous install stays current until the new one
+/// is whole.
+pub(crate) fn publish(
+    install_root: &Path,
+    entry: &str,
+    commit: &str,
+    from: &Path,
+    receipt: impl FnOnce(String, PathBuf) -> SourceBuildReceipt,
+) -> Result<SourceBuildReceipt, String> {
+    if !is_commit(commit) {
+        return Err(format!("{commit:?} is not a full commit id"));
+    }
+    let io = |error: std::io::Error| format!("the install failed: {error}");
     let dir = install_root.join(commit);
     let staging = install_root.join(format!(".{commit}.staging"));
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).map_err(io)?;
-    let staged = staging.join(&spec.entry);
-    std::fs::copy(built, &staged).map_err(io)?;
+    let staged = staging.join(entry);
+    std::fs::copy(from, &staged).map_err(io)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).map_err(io)?;
     }
     let sha256 = sha256_file(&staged).map_err(io)?;
-    let receipt = SourceBuildReceipt {
-        source: "development".into(),
-        repo: spec.repo.clone(),
-        git_ref: spec.git_ref.clone(),
-        commit: commit.to_owned(),
-        go_version: go_version.to_owned(),
-        go_mod_go: go_mod_go.to_owned(),
-        sha256,
-        built_at: chrono::Utc::now().to_rfc3339(),
-        executable: dir.join(&spec.entry),
-    };
-    let bytes = serde_json::to_vec_pretty(&receipt)
-        .map_err(|error| fail(BuildStage::Install, error.to_string()))?;
+    let receipt = receipt(sha256, dir.join(entry));
+    let bytes = serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?;
     std::fs::write(staging.join(RECEIPT), bytes).map_err(io)?;
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::rename(&staging, &dir).map_err(io)?;

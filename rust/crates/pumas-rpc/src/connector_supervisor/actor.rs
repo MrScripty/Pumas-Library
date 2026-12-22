@@ -14,6 +14,7 @@ use crate::contract::{
     ConnectorState, ConnectorStatus, ConnectorStatusParts, ConnectorTokenPlace,
     ConnectorUsageParts, SetConnectorPolicyParams,
 };
+use pumas_app_manager::release_binary::{self, ReleaseBinarySpec};
 use pumas_app_manager::source_build::{
     self, BuildStage, GoSourceSpec, HostTools, SourceBuildReceipt,
 };
@@ -25,7 +26,8 @@ use pumas_library::connectors::{notice_version, restart_delay};
 use pumas_library::plugins::connector::{
     CommandName, ConnectorEvent, ConnectorManifest, SecretPersistence,
 };
-use pumas_library::plugins::manifest::{host_variant, Qualification};
+use pumas_library::network::GitHubClient;
+use pumas_library::plugins::manifest::{host_variant, InstallerStrategy, Qualification};
 use pumas_library::secret_store::{
     connector_token_account, generate_ephemeral_key, Secret, SecretKind, SecretStore,
     SecretStoreStatus,
@@ -136,6 +138,9 @@ pub(super) struct Actor {
     host: Arc<dyn ConnectorHost>,
     secrets: SecretStore,
     tools: HostTools,
+    github: Option<Arc<GitHubClient>>,
+    /// The stages the running install goes through.
+    install_stages: &'static [BuildStage],
     /// True once Pumas quits (see [`unless_stopping`]).
     stop: watch::Receiver<bool>,
     settings: ConnectorSettings,
@@ -184,6 +189,7 @@ pub(super) fn spawn(
     host: Arc<dyn ConnectorHost>,
     secrets: SecretStore,
     tools: HostTools,
+    github: Option<Arc<GitHubClient>>,
     updates: broadcast::Sender<ConnectorStatus>,
     stop: watch::Receiver<bool>,
 ) -> (
@@ -208,6 +214,8 @@ pub(super) fn spawn(
         host,
         secrets,
         tools,
+        github,
+        install_stages: &BuildStage::ALL,
         stop,
         settings,
         install: ConnectorInstall::NotInstalled,
@@ -392,10 +400,14 @@ impl Actor {
     /// The install while `stage` runs, with its place among the build's
     /// stages and the build that runs meanwhile.
     fn installing(&self, stage: BuildStage) -> ConnectorInstall {
+        let stages = self.install_stages;
         ConnectorInstall::Installing {
             stage: stage_name(stage),
-            step: stage.step(),
-            steps: BuildStage::ALL.len() as u32,
+            step: stages
+                .iter()
+                .position(|listed| *listed == stage)
+                .map_or(1, |index| index as u32 + 1),
+            steps: stages.len() as u32,
             installed_commit: self.installed_commit.clone(),
         }
     }
@@ -815,7 +827,7 @@ impl Actor {
         // A command is a policy change: the status shows what follows it.
         self.keep_stopped = false;
         match command {
-            Command::Install => self.start_install(),
+            Command::Install { version } => self.start_install(version),
             Command::StartEnrollment {
                 invite_code,
                 server,
@@ -908,7 +920,7 @@ impl Actor {
         self.save()
     }
 
-    fn start_install(&mut self) -> Result<(), String> {
+    fn start_install(&mut self, version: Option<String>) -> Result<(), String> {
         if self.install_messages.is_some() {
             return Err("an install is already running".into());
         }
@@ -945,29 +957,62 @@ impl Actor {
             .get(&variant.os)
             .cloned()
             .ok_or_else(|| format!("the manifest names no executable for {}", variant.id))?;
-        let spec = GoSourceSpec::from_source(source, &entry)?;
-        let tools = self.tools.clone();
         let install_root = self.install_dir();
         let scratch = self.dir.join("build-scratch");
         let (sender, receiver) = mpsc::unbounded_channel();
-        self.install_messages = Some(receiver);
-        self.install = self.installing(BuildStage::DetectTools);
         let cancel = Arc::new(AtomicBool::new(false));
-        self.install_cancel = Some(cancel.clone());
-        tokio::task::spawn_blocking(move || {
-            let stages = sender.clone();
-            let result = source_build::build_and_install(
-                &spec,
-                &tools,
-                &install_root,
-                &scratch,
-                &cancel,
-                |stage| {
-                    let _ = stages.send(InstallMessage::Stage(stage));
-                },
-            );
-            let _ = sender.send(InstallMessage::Done(Box::new(result)));
-        });
+        let stages = sender.clone();
+        let progress = move |stage| {
+            let _ = stages.send(InstallMessage::Stage(stage));
+        };
+        if source.installer == InstallerStrategy::ReleaseBinary {
+            let spec = ReleaseBinarySpec::from_variant(source, variant, &entry)?;
+            let github = self.github.clone().ok_or_else(|| {
+                "Pumas could not open its GitHub client, so releases cannot be installed".to_owned()
+            })?;
+            self.install_stages = &release_binary::STAGES;
+            let flag = cancel.clone();
+            tokio::spawn(async move {
+                let result = release_binary::install(
+                    &github,
+                    &spec,
+                    version.as_deref(),
+                    &install_root,
+                    &scratch,
+                    &flag,
+                    progress,
+                )
+                .await;
+                let _ = sender.send(InstallMessage::Done(Box::new(result)));
+            });
+        } else {
+            if let Some(version) = version {
+                return Err(format!(
+                    "{} installs here by building {} from source, which has no versions to \
+                     choose; {version} cannot be installed",
+                    self.manifest.display_name,
+                    source.git_ref.as_deref().unwrap_or("its ref")
+                ));
+            }
+            let spec = GoSourceSpec::from_source(source, &entry)?;
+            let tools = self.tools.clone();
+            self.install_stages = &BuildStage::ALL;
+            let flag = cancel.clone();
+            tokio::task::spawn_blocking(move || {
+                let result = source_build::build_and_install(
+                    &spec,
+                    &tools,
+                    &install_root,
+                    &scratch,
+                    &flag,
+                    progress,
+                );
+                let _ = sender.send(InstallMessage::Done(Box::new(result)));
+            });
+        }
+        self.install_messages = Some(receiver);
+        self.install_cancel = Some(cancel);
+        self.install = self.installing(self.install_stages[0]);
         Ok(())
     }
 

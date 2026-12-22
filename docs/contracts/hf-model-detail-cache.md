@@ -105,26 +105,27 @@ download menu requests that repository's details.
   `cached_at`, so `observed_at` stays when Hugging Face was last asked. A
   search whose repository rows were evicted is a miss, not a partial result.
 - Sizes are file lengths for trees and details. For the search cache each
-  row counts its stored bytes plus the copies its table's indexes keep, and
-  each b-tree entry's bookkeeping (cell pointer, varints, record header),
-  and the database's header and table and index root pages count as a floor
-  that is never evicted. This is an estimate of what SQLite stores (page
-  fill, free pages and the unused tail of overflow pages are not counted; on
-  the owner's cache it came within 0.4% of the compacted file), the same at every measurement, so the figures
-  and eviction agree. Ordinary writes reuse free pages; after the
-  user lowers the bound and rows were evicted, the database is compacted
-  (`VACUUM`) so the file shrinks.
+  row counts its stored bytes, the copies its table's indexes keep, and each
+  b-tree entry's bookkeeping (cell pointer, varints, record header); the
+  database's header and table and index root pages count as a floor that is
+  never evicted. This estimates what SQLite stores, leaving out page fill,
+  free pages and the unused tail of overflow pages, and is the same at every
+  measurement, so the figures and eviction agree. Ordinary writes reuse free
+  pages; after the user lowers the bound and rows were evicted, the database
+  is compacted (`VACUUM`) so the file shrinks.
 - When it runs: at once when the bound is set; after a write only when the
   stores may have passed the bound. A tree or detail write adds how much it
   grew the files (a rewrite counts only what it added) to a running estimate
-  per cache directory in this process; the search store adds how far its
-  used database pages grew since the last measurement (a constant-cost read
-  that never understates row growth). The stores are measured (every file and row listed) and evicted
-  only when that total passes the bound or no estimate is known yet (the
-  first write after start). A write-triggered eviction frees a further
-  sixteenth of the bound, so writing at the bound measures about once per
-  sixteenth written, however long it runs. Writes by other processes are
-  enforced by those processes.
+  per cache directory in this process. Each search-store write records how
+  much it grew that key's rows (the new size less the replaced rows', read
+  by primary key in the same transaction), so a check reads nothing. The
+  stores are measured (every file and row listed) and evicted only when the
+  estimate passes the bound or none is known yet (the first write after
+  start). A write-triggered eviction goes a sixteenth of the bound below it,
+  so writing at the bound measures about once per sixteenth written, however
+  long it runs; with no estimate, a cache within the bound is left as it is.
+  Writes by other processes are not seen here and are enforced by those
+  processes.
 - A search key's `kind` is nullable, and SQLite keeps NULLs distinct in a
   primary key, so earlier builds stored a new row each time a search with no
   kind was repeated (673 such rows on the owner's install). A write now

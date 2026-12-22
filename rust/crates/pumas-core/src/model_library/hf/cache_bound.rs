@@ -214,16 +214,17 @@ fn max_bytes(search: Option<&HfSearchCache>) -> Result<u64> {
 
 /// Per cache directory, in this process: the tree and detail files' size at
 /// the last measurement and the bytes written to them since, and the search
-/// store's size and used database pages at that measurement. A write is
-/// checked against these without listing anything: the search store by how
-/// far its used pages grew since (a constant-cost read, and never less than
-/// the rows grew, so the stores are measured early rather than late).
+/// store's size and its growth counter (`HfSearchCache::grown_bytes`) at
+/// that measurement. A write is checked against these without listing or
+/// reading anything: each search-store write records how much it grew the
+/// rows, so the counter's rise since the measurement never understates this
+/// process's search growth.
 #[derive(Debug, Default, Clone, Copy)]
 struct Estimate {
     files: u64,
     written_since: u64,
     search: u64,
-    search_pages: u64,
+    search_grown: u64,
     #[cfg(test)]
     measurements: usize,
 }
@@ -240,33 +241,18 @@ fn estimate(cache_dir: &Path) -> Option<Estimate> {
         .and_then(|estimates| estimates.get(cache_dir).copied())
 }
 
-fn record_measurement(cache_dir: &Path, files: u64, search: u64, search_pages: u64) {
+fn record_measurement(cache_dir: &Path, files: u64, search: u64, search_grown: u64) {
     if let Ok(mut estimates) = usage_estimates().lock() {
         let entry = estimates.entry(cache_dir.to_path_buf()).or_default();
         entry.files = files;
         entry.written_since = 0;
         entry.search = search;
-        entry.search_pages = search_pages;
+        entry.search_grown = search_grown;
         #[cfg(test)]
         {
             entry.measurements += 1;
         }
     }
-}
-
-/// The search database's used pages after a compaction shrank them.
-fn record_search_pages(cache_dir: &Path, search_pages: u64) {
-    if let Ok(mut estimates) = usage_estimates().lock() {
-        if let Some(entry) = estimates.get_mut(cache_dir) {
-            entry.search_pages = search_pages;
-        }
-    }
-}
-
-/// The search database's used pages, or 0 when they cannot be read (so
-/// later growth is overstated and the stores are measured, not missed).
-fn search_pages(search: Option<&HfSearchCache>) -> u64 {
-    search.map_or(0, |cache| cache.used_page_bytes().unwrap_or(0))
 }
 
 fn record_write(cache_dir: &Path, written: u64) {
@@ -320,6 +306,9 @@ fn apply(
     evict: Option<Evict>,
 ) -> Result<Applied> {
     let max_bytes = max_bytes(search)?;
+    // Read before the rows, so a write while they are read is counted again
+    // at the next check rather than missed.
+    let search_grown = search.map_or(0, HfSearchCache::grown_bytes);
     let mut records = Vec::new();
     if let Some(cache) = search {
         let rows = cache.bound_records()?;
@@ -436,7 +425,7 @@ fn apply(
         cache_dir,
         usage.tree.saturating_add(usage.detail),
         usage.search,
-        search_pages(search),
+        search_grown,
     );
     Ok(Applied {
         bound: HfCacheBound {
@@ -482,9 +471,12 @@ impl HuggingFaceClient {
                     Run::Measure => apply(&cache_dir, search, None).map(|done| Some(done.bound)),
                     Run::Enforce { added } => {
                         let max_bytes = max_bytes(search)?;
-                        if let Some(known) = estimate(&cache_dir) {
+                        let known = estimate(&cache_dir);
+                        if let Some(known) = known {
                             let search_bytes = known.search.saturating_add(
-                                search_pages(search).saturating_sub(known.search_pages),
+                                search
+                                    .map_or(0, HfSearchCache::grown_bytes)
+                                    .saturating_sub(known.search_grown),
                             );
                             if known
                                 .files
@@ -499,9 +491,16 @@ impl HuggingFaceClient {
                         }
                         // Over the bound (or not known): free a share of it
                         // beyond, so the next writes fit without measuring.
+                        // When the estimate passed the bound, trim to that
+                        // share even if the stores measure a little under
+                        // it (the estimate overstates, never understates),
+                        // so the next writes do not measure again at once.
+                        // With no estimate (first write after start), a
+                        // cache within the bound is left as it is.
+                        let to = max_bytes.saturating_sub(max_bytes / WRITE_EVICTION_SHARE);
                         let evict = Evict {
-                            over: max_bytes,
-                            to: max_bytes.saturating_sub(max_bytes / WRITE_EVICTION_SHARE),
+                            over: if known.is_some() { to } else { max_bytes },
+                            to,
                         };
                         apply(&cache_dir, search, Some(evict)).map(|done| Some(done.bound))
                     }
@@ -523,7 +522,6 @@ impl HuggingFaceClient {
                                     if let Err(error) = cache.compact() {
                                         tracing::warn!(%error, "HF search cache not compacted");
                                     }
-                                    record_search_pages(&cache_dir, search_pages(search));
                                 }
                                 Ok(Some(done.bound))
                             }
@@ -581,8 +579,8 @@ impl HuggingFaceClient {
     }
 
     /// Keep the stores within the bound after a write that grew the tree or
-    /// detail files by `added_bytes` (0 for search-cache writes, which are
-    /// summed directly). A failure is logged, not returned: the write it follows
+    /// detail files by `added_bytes` (0 for search-cache writes, whose
+    /// growth the search store records itself). A failure is logged, not returned: the write it follows
     /// already succeeded, and the next write enforces the bound again.
     pub(crate) async fn enforce_cache_bound(&self, added_bytes: u64) {
         if let Err(error) = self
@@ -1093,36 +1091,65 @@ mod tests {
     #[tokio::test]
     async fn search_store_growth_is_checked_without_reading_its_rows() {
         let stores = stores();
-        stores.search.set_max_size_bytes(10_000_000).unwrap();
-        stores.client.enforce_cache_bound(0).await;
-        assert_eq!(stores.client.cache_measurements(), 1);
-        // A search written within the room does not measure.
-        stores
-            .search
-            .cache_search_results("small", None, 10, 0, &["acme/a".to_string()])
-            .unwrap();
-        stores.client.enforce_cache_bound(0).await;
-        assert_eq!(stores.client.cache_measurements(), 1);
-        // Searches that grow the database past the bound are seen by its
-        // pages alone, and the next write measures and evicts.
-        let fill = stores.search.store_bytes().unwrap();
-        stores.search.set_max_size_bytes(fill + 20_000).unwrap();
+        let search = |index: usize, ids: &[String]| {
+            stores
+                .search
+                .cache_search_results(&format!("query {index}"), None, 50, 0, ids)
+                .unwrap();
+        };
         let ids: Vec<String> = (0..50)
             .map(|index| format!("acme/repo-{index:04}"))
             .collect();
-        for index in 0..100 {
-            stores
-                .search
-                .cache_search_results(&format!("query {index}"), None, 50, 0, &ids)
-                .unwrap();
+        let one_row = {
+            search(0, &ids);
+            stores.search.store_bytes().unwrap() - stores.search.schema_bytes().unwrap()
+        };
+        // Room for ten such rows besides the schema.
+        let max = stores.search.store_bytes().unwrap() + 9 * one_row;
+        stores.search.set_max_size_bytes(max).unwrap();
+        stores.client.enforce_cache_bound(0).await;
+        assert_eq!(stores.client.cache_measurements(), 1);
+        let scans = stores.search.row_scans();
+        // Writes within the room, new rows and rewrites of the same key
+        // alike, read no rows and do not measure.
+        for index in 1..=8 {
+            search(index, &ids);
+            stores.client.enforce_cache_bound(0).await;
+        }
+        search(3, &ids);
+        stores
+            .search
+            .cache_repo_details(&model("acme/repo-0000"))
+            .unwrap();
+        stores
+            .search
+            .cache_repo_details(&model("acme/repo-0000"))
+            .unwrap();
+        assert_eq!(stores.search.row_scans(), scans);
+        assert_eq!(stores.client.cache_measurements(), 1);
+        // Growth past the bound is seen at the next write: it measures and
+        // evicts the oldest rows.
+        for index in 9..=12 {
+            search(index, &ids);
         }
         stores.client.enforce_cache_bound(0).await;
         assert_eq!(stores.client.cache_measurements(), 2);
-        let bound = stores.client.cache_bound().await.unwrap();
-        assert!(
-            bound.evicted_records == 0 && bound.used_bytes <= bound.max_bytes,
-            "{bound:?}"
-        );
-        assert!(stores.search.get_stats().unwrap().search_count < 101);
+        let after = stores.client.cache_bound().await.unwrap();
+        assert!(after.used_bytes <= after.max_bytes, "{after:?}");
+        assert!(stores
+            .search
+            .get_search_results("query 0", None, 50, 0)
+            .unwrap()
+            .is_none());
+        // Rows written into the space eviction freed (no compaction, so the
+        // database's pages need not grow) are still counted: writing past
+        // the bound again measures again.
+        for index in 13..=20 {
+            search(index, &ids);
+            stores.client.enforce_cache_bound(0).await;
+        }
+        assert!(stores.client.cache_measurements() >= 4);
+        let after = stores.client.cache_bound().await.unwrap();
+        assert!(after.used_bytes <= after.max_bytes, "{after:?}");
     }
 }

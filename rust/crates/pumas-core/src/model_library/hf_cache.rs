@@ -188,6 +188,14 @@ pub struct HfSearchCache {
     /// Cache configuration.
     config: HfCacheConfig,
     _store_lifetime: crate::platform::store_lifetime::StoreLifetime,
+    /// Bytes this handle's writes grew the rows by (`SEARCH_ROW_BYTES`,
+    /// `REPO_ROW_BYTES`), each write's new size less the old size of the
+    /// rows it replaced, floored at 0. The size bound checks a write against
+    /// this instead of reading every row.
+    grown: std::sync::atomic::AtomicU64,
+    /// Full row reads, for tests that a write did not read every row.
+    #[cfg(test)]
+    row_scans: std::sync::atomic::AtomicUsize,
 }
 
 impl HfSearchCache {
@@ -228,6 +236,9 @@ impl HfSearchCache {
             conn: Arc::new(Mutex::new(conn)),
             config,
             _store_lifetime: store_lifetime,
+            grown: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(test)]
+            row_scans: std::sync::atomic::AtomicUsize::new(0),
         };
 
         cache.init_schema()?;
@@ -916,6 +927,18 @@ impl HfSearchCache {
         // for a search with no kind. Replace every row for the key instead,
         // keeping the newest row's tag when this write has none.
         let tx = conn.transaction().map_err(database_error)?;
+        let key_bytes = |tx: &rusqlite::Transaction<'_>| {
+            tx.query_row(
+                &format!(
+                    "SELECT COALESCE(SUM({SEARCH_ROW_BYTES}), 0) FROM search_cache \
+                     WHERE query_normalized = ?1 AND kind IS ?2 \
+                     AND result_limit = ?3 AND result_offset = ?4"
+                ),
+                params![query_normalized, kind, limit as i64, offset as i64],
+                |row| row.get::<_, i64>(0),
+            )
+        };
+        let replaced = key_bytes(&tx).map_err(database_error)?;
         let kept_tag: Option<String> = tx
             .query_row(
                 "SELECT seen_with FROM search_cache WHERE query_normalized = ?1 AND kind IS ?2 \
@@ -950,7 +973,9 @@ impl HfSearchCache {
             ],
         )
         .map_err(database_error)?;
+        let written = key_bytes(&tx).map_err(database_error)?;
         tx.commit().map_err(database_error)?;
+        self.record_growth(written - replaced);
 
         debug!(
             "Cached search '{}' with {} results",
@@ -1030,6 +1055,23 @@ impl HfSearchCache {
             message: format!("Failed to lock database: {}", e),
             source: None,
         })?;
+        // Under the connection lock, so no other write of this handle runs
+        // between the two reads.
+        let row_bytes = || {
+            conn.query_row(
+                &format!(
+                    "SELECT COALESCE(SUM({REPO_ROW_BYTES}), 0) FROM repo_details \
+                     WHERE repo_id = ?1"
+                ),
+                params![model.repo_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|e| PumasError::Database {
+                message: format!("Failed to size cached repo details: {}", e),
+                source: Some(e),
+            })
+        };
+        let replaced = row_bytes()?;
 
         conn.execute(
             r#"
@@ -1068,6 +1110,7 @@ impl HfSearchCache {
             source: Some(e),
         })?;
 
+        self.record_growth(row_bytes()? - replaced);
         debug!("Cached repo details for '{}'", model.repo_id);
 
         // The caller enforces the size bound once per batch of writes, over
@@ -1090,6 +1133,7 @@ impl HfSearchCache {
     /// `REPO_ROW_BYTES`). A row whose time cannot be read counts as the
     /// oldest.
     pub(crate) fn bound_records(&self) -> Result<Vec<BoundRecord<SearchCacheKey>>> {
+        self.count_row_scan();
         let conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
             source: None,
@@ -1167,6 +1211,7 @@ impl HfSearchCache {
     /// Reads every row, so it runs when the stores are measured, not per
     /// write.
     pub(crate) fn store_bytes(&self) -> Result<u64> {
+        self.count_row_scan();
         let conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
             source: None,
@@ -1189,26 +1234,33 @@ impl HfSearchCache {
             .saturating_add(Self::schema_bytes_of(&conn)?))
     }
 
-    /// The bytes of the database pages in use (free pages excluded). A
-    /// constant-cost read: write-time checks use its growth since the last
-    /// measurement.
-    pub(crate) fn used_page_bytes(&self) -> Result<u64> {
-        let conn = self.conn.lock().map_err(|e| PumasError::Database {
-            message: format!("Failed to lock database: {}", e),
-            source: None,
-        })?;
-        let pages = |pragma: &str| {
-            conn.query_row(&format!("PRAGMA {pragma}"), [], |row| row.get::<_, i64>(0))
-                .map(|value| u64::try_from(value).unwrap_or(0))
-                .map_err(|e| PumasError::Database {
-                    message: format!("Failed to read HF search cache size: {}", e),
-                    source: Some(e),
-                })
-        };
-        Ok(pages("page_count")?
-            .saturating_sub(pages("freelist_count")?)
-            .saturating_mul(pages("page_size")?))
+    fn record_growth(&self, bytes: i64) {
+        if let Ok(bytes) = u64::try_from(bytes) {
+            self.grown
+                .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        }
     }
+
+    /// The running total of how much this handle's writes grew the rows
+    /// (see `grown`). Never understates this handle's growth; writes by
+    /// other processes are not seen.
+    pub(crate) fn grown_bytes(&self) -> u64 {
+        self.grown.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn row_scans(&self) -> usize {
+        self.row_scans.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    fn count_row_scan(&self) {
+        self.row_scans
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    #[cfg(not(test))]
+    fn count_row_scan(&self) {}
 
     /// The pages every SQLite database holds whatever its rows: the header
     /// page and one root page per table and index. Counted against the

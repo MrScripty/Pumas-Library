@@ -45,6 +45,30 @@ impl VersionManager {
                 }
                 Ok(Some(modes))
             }
+            AppId::Vllm | AppId::Sglang => {
+                // Each installed build runs the device modes its manifest
+                // build declares (`v0.35.0+cpu` runs on the CPU).
+                let Some(spec) = &self.python_server else {
+                    return Ok(None);
+                };
+                let tags = self.get_installed_versions().await?;
+                let builds: Vec<_> = tags
+                    .iter()
+                    .filter_map(|tag| spec.build_of_tag(tag))
+                    .collect();
+                if builds.is_empty() {
+                    return Ok(None);
+                }
+                let mut modes = vec![RuntimeDeviceMode::Auto];
+                for build in builds {
+                    for mode in &build.device_modes {
+                        if !modes.contains(mode) {
+                            modes.push(*mode);
+                        }
+                    }
+                }
+                Ok(Some(modes))
+            }
             _ => Ok(None),
         }
     }

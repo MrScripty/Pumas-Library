@@ -408,6 +408,31 @@ pub struct Release {
     /// The executable's file name in an install, per operating system.
     #[serde(default)]
     pub entry: BTreeMap<VariantOs, String>,
+    /// The builds of a Tier 1 Python server an install chooses between,
+    /// each from one `python_index` venv source (`worker.launch`).
+    #[serde(default)]
+    pub builds: Vec<ReleaseBuild>,
+}
+
+/// One build of a Tier 1 Python server (ADR 0014, sections 1 and 7).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ReleaseBuild {
+    /// Appended to the upstream tag of an install: `v0.35.0+cpu`.
+    pub id: String,
+    /// The release source it installs from.
+    pub source: String,
+    /// The device modes a profile may run it with.
+    pub device_modes: Vec<RuntimeDeviceMode>,
+    /// The device it computes on (`cuda`, `cpu`).
+    pub device: crate::providers::openai_server::BuildDevice,
+    /// Libraries from the environment's `lib` directory put in `LD_PRELOAD`.
+    #[serde(default)]
+    pub preload: Vec<String>,
+    /// Architectures it exists for; empty for all its variants cover.
+    #[serde(default)]
+    pub arch: Vec<VariantArch>,
 }
 
 /// A host build tool and where its version floor comes from.
@@ -510,6 +535,21 @@ pub struct ReleaseSource {
     /// How a `git_source` is built.
     #[serde(default)]
     pub build: Option<SourceBuild>,
+    /// The package indexes a `python_index` venv resolves from: the first is
+    /// pip's index, the rest extra indexes, as the upstream install says.
+    #[serde(default)]
+    pub indexes: Vec<String>,
+    /// URL prefixes a venv's resolved artifacts may come from.
+    #[serde(default)]
+    pub artifact_origins: Vec<String>,
+    /// The name pattern of a `github_release` source's wheel asset, with `*`
+    /// and `{arch}`, installed by the `python_index` installer.
+    #[serde(default)]
+    pub asset: Option<String>,
+    /// Whether a venv's dependencies may resolve to pre-releases, as the
+    /// upstream install allows.
+    #[serde(default)]
+    pub allow_prerelease_dependencies: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -671,6 +711,86 @@ pub struct Worker {
     #[serde(default)]
     pub messages: Option<WorkerMessages>,
     pub unload: UnloadKind,
+    /// How a Tier 1 Python server is launched and probed. Only an
+    /// `openai_compatible` adapter has one, and it must.
+    #[serde(default)]
+    pub launch: Option<WorkerLaunch>,
+}
+
+/// A Tier 1 Python server's launch: what differs between such servers.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct WorkerLaunch {
+    /// The module the managed environment's interpreter runs.
+    pub python_module: String,
+    /// Arguments after the module, with `{model_dir}` `{alias}` `{host}`
+    /// `{port}`.
+    pub args: Vec<String>,
+    /// Variables the server always gets: its telemetry off, its hubs offline.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    pub readiness: WorkerReadiness,
+    /// The argument bounding the server's memory, computed from what is free
+    /// at launch, and the headroom it leaves.
+    #[serde(default)]
+    pub memory_fraction: Option<WorkerMemoryFraction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct WorkerReadiness {
+    /// Answers HTTP 200 while the server is up.
+    pub health: String,
+    /// Lists the served alias in `data[].id` once the model is loaded.
+    pub models: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct WorkerMemoryFraction {
+    /// The argument template, with `{value}`.
+    pub args: Vec<String>,
+    pub headroom: WorkerHeadroom,
+}
+
+impl Eq for WorkerMemoryFraction {}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct WorkerHeadroom {
+    pub gpu: HeadroomAmount,
+    #[serde(default)]
+    pub cpu: Option<HeadroomAmount>,
+}
+
+/// Memory left to the rest of the machine: a share of total memory and a
+/// byte minimum.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct HeadroomAmount {
+    /// A share of the device's total memory, from 0 to 1.
+    pub fraction: f64,
+    #[serde(default)]
+    pub bytes: u64,
+}
+
+impl HeadroomAmount {
+    fn basis_points(self) -> Option<u32> {
+        (self.fraction.is_finite() && (0.0..1.0).contains(&self.fraction))
+            .then(|| (self.fraction * 10_000.0).round() as u32)
+    }
+
+    fn project(self) -> crate::providers::openai_server::Headroom {
+        crate::providers::openai_server::Headroom {
+            basis_points: self.basis_points().unwrap_or(0),
+            bytes: self.bytes,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -890,6 +1010,10 @@ fn default_device_modes() -> Vec<RuntimeDeviceMode> {
 pub struct PlacementControl {
     #[serde(default)]
     pub modes: Option<Vec<PluginModeId>>,
+    /// The arguments a Tier 1 server takes the control's value in, with
+    /// `{value}`.
+    #[serde(default)]
+    pub args: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1212,6 +1336,7 @@ impl InferenceBackendManifest {
         self.worker_violations(&mut fail);
         self.adapter_violations(&mut fail);
         self.placement_violations(&mut fail);
+        self.python_server_violations(&mut fail);
         if let Some(legacy) = &self.legacy {
             legacy.violations(&mut fail);
         }
@@ -1344,6 +1469,294 @@ impl InferenceBackendManifest {
                 fail(format!(
                     "endpoint {key:?} path {path:?} must be an absolute URL path"
                 ));
+            }
+        }
+    }
+
+    /// The Tier 1 Python server this manifest declares, when its adapter is
+    /// `openai_compatible` and its launch and builds are declared.
+    pub fn openai_server_spec(&self) -> Option<crate::providers::openai_server::OpenAiServerSpec> {
+        use crate::providers::openai_server as spec;
+        if self.adapter.tier != AdapterTier::OpenAiCompatible || self.adapter.custom.is_some() {
+            return None;
+        }
+        let launch = self.worker.launch.as_ref()?;
+        let builds = self
+            .release
+            .builds
+            .iter()
+            .map(|build| {
+                let source = self
+                    .release
+                    .sources
+                    .iter()
+                    .find(|source| source.id == build.source)?;
+                Some(spec::PythonServerBuild {
+                    id: build.id.clone(),
+                    device_modes: build.device_modes.clone(),
+                    device: build.device,
+                    preload: build.preload.clone(),
+                    arch: build
+                        .arch
+                        .iter()
+                        .map(|arch| arch.as_str().to_string())
+                        .collect(),
+                    source: spec::PythonServerSource {
+                        project: source.project.clone()?,
+                        indexes: source.indexes.clone(),
+                        artifact_origins: source.artifact_origins.clone(),
+                        release_asset: match (source.kind, &source.repo, &source.asset) {
+                            (ReleaseSourceKind::GithubRelease, Some(repo), Some(name)) => {
+                                Some(spec::ReleaseAssetPattern {
+                                    repo: repo.clone(),
+                                    name: name.clone(),
+                                })
+                            }
+                            _ => None,
+                        },
+                        allow_prerelease_dependencies: source.allow_prerelease_dependencies,
+                    },
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(spec::OpenAiServerSpec {
+            platforms: self
+                .variants
+                .iter()
+                .map(|variant| spec::PlatformSupport {
+                    os: variant.os.as_str().to_string(),
+                    arch: variant.arch.map(|arch| arch.as_str().to_string()),
+                    qualified: variant.qualification == Qualification::Qualified,
+                    reason: variant.reason.clone(),
+                })
+                .collect(),
+            launch: spec::OpenAiServerLaunch {
+                module: launch.python_module.clone(),
+                args: launch.args.clone(),
+                context_size_args: self
+                    .placement
+                    .controls
+                    .get(&ServingRequestControl::ContextSize)
+                    .map(|control| control.args.clone())
+                    .unwrap_or_default(),
+                memory_fraction: launch.memory_fraction.as_ref().map(|fraction| {
+                    spec::MemoryFraction {
+                        args: fraction.args.clone(),
+                        gpu: fraction.headroom.gpu.project(),
+                        cpu: fraction.headroom.cpu.map(HeadroomAmount::project),
+                    }
+                }),
+                env: launch.env.clone(),
+                health_path: launch.readiness.health.clone(),
+                models_path: launch.readiness.models.clone(),
+            },
+            builds,
+        })
+    }
+
+    /// The rules of a Tier 1 Python server's launch and builds.
+    fn python_server_violations(&self, fail: &mut impl FnMut(String)) {
+        use crate::providers::openai_server::{TEMPLATE_PLACEHOLDERS, VALUE_PLACEHOLDER};
+        let tier1 =
+            self.adapter.tier == AdapterTier::OpenAiCompatible && self.adapter.custom.is_none();
+        let Some(launch) = &self.worker.launch else {
+            if tier1 {
+                fail(
+                    "an openai_compatible adapter without a custom module needs worker.launch"
+                        .to_string(),
+                );
+            }
+            if !self.release.builds.is_empty() {
+                fail("release.builds are only read with worker.launch".to_string());
+            }
+            for (control, spec) in &self.placement.controls {
+                if !spec.args.is_empty() {
+                    fail(format!(
+                        "placement control {control:?} declares args, which only worker.launch \
+                         reads"
+                    ));
+                }
+            }
+            return;
+        };
+        if !tier1 {
+            fail(
+                "worker.launch is only read by an openai_compatible adapter without a custom \
+                 module"
+                    .to_string(),
+            );
+        }
+        let template_ok = |template: &str, allowed: &[&str]| {
+            let mut rest = template.to_string();
+            for placeholder in allowed {
+                rest = rest.replace(placeholder, "");
+            }
+            !rest.contains('{') && !rest.contains('}')
+        };
+        let module_ok = !launch.python_module.is_empty()
+            && launch.python_module.split('.').all(|part| {
+                part.chars()
+                    .next()
+                    .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == '_')
+                    && part
+                        .chars()
+                        .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+            });
+        if !module_ok {
+            fail(format!(
+                "worker.launch.pythonModule {:?} must be a dotted Python module name",
+                launch.python_module
+            ));
+        }
+        for template in &launch.args {
+            if !template_ok(template, TEMPLATE_PLACEHOLDERS) {
+                fail(format!(
+                    "worker.launch argument {template:?} may use only {TEMPLATE_PLACEHOLDERS:?}"
+                ));
+            }
+        }
+        for placeholder in ["{model_dir}", "{alias}", "{port}"] {
+            if !launch.args.iter().any(|arg| arg.contains(placeholder)) {
+                fail(format!("worker.launch.args must pass {placeholder}"));
+            }
+        }
+        for (name, value) in &launch.env {
+            let valid = !name.is_empty()
+                && name
+                    .chars()
+                    .all(|ch| ch.is_ascii_uppercase() || ch.is_ascii_digit() || ch == '_')
+                && !name.starts_with(|ch: char| ch.is_ascii_digit());
+            if !valid || value.contains('\0') {
+                fail(format!(
+                    "worker.launch.env {name:?} is not a valid variable"
+                ));
+            }
+            // The loader, search paths and Python's own startup stay Pumas's.
+            if matches!(name.as_str(), "PATH" | "LD_PRELOAD" | "LD_LIBRARY_PATH")
+                || name.starts_with("PYTHON")
+            {
+                fail(format!("worker.launch.env may not set {name}"));
+            }
+        }
+        for (field, path) in [
+            ("health", &launch.readiness.health),
+            ("models", &launch.readiness.models),
+        ] {
+            if !is_request_path(path) {
+                fail(format!(
+                    "worker.launch.readiness.{field} {path:?} must be an absolute URL path"
+                ));
+            }
+        }
+        if let Some(fraction) = &launch.memory_fraction {
+            if fraction.args.is_empty()
+                || !fraction
+                    .args
+                    .iter()
+                    .any(|arg| arg.contains(VALUE_PLACEHOLDER))
+                || !fraction
+                    .args
+                    .iter()
+                    .all(|arg| template_ok(arg, &[VALUE_PLACEHOLDER]))
+            {
+                fail(
+                    "worker.launch.memoryFraction.args must pass {value} and nothing else"
+                        .to_string(),
+                );
+            }
+            for (class, amount) in [
+                ("gpu", Some(fraction.headroom.gpu)),
+                ("cpu", fraction.headroom.cpu),
+            ] {
+                if amount.is_some_and(|amount| amount.basis_points().is_none()) {
+                    fail(format!(
+                        "worker.launch.memoryFraction.headroom.{class}.fraction must be at least \
+                         0 and below 1"
+                    ));
+                }
+            }
+        }
+        for (control, spec) in &self.placement.controls {
+            let ok = !spec.args.is_empty()
+                && spec.args.iter().any(|arg| arg.contains(VALUE_PLACEHOLDER))
+                && spec
+                    .args
+                    .iter()
+                    .all(|arg| template_ok(arg, &[VALUE_PLACEHOLDER]));
+            if !ok {
+                fail(format!(
+                    "placement control {control:?} of a Tier 1 server must declare args that \
+                     pass {{value}}"
+                ));
+            }
+        }
+        if self.release.builds.is_empty() {
+            fail("worker.launch needs at least one release.builds entry".to_string());
+        }
+        let mut ids = BTreeSet::new();
+        for build in &self.release.builds {
+            let id = &build.id;
+            let id_ok = !id.is_empty()
+                && id.len() <= 32
+                && id
+                    .chars()
+                    .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit());
+            if !id_ok {
+                fail(format!(
+                    "release build id {id:?} must be lowercase letters and digits"
+                ));
+            }
+            if !ids.insert(id.as_str()) {
+                fail(format!("release build {id:?} is declared twice"));
+            }
+            match self
+                .release
+                .sources
+                .iter()
+                .find(|source| source.id == build.source)
+            {
+                None => fail(format!(
+                    "release build {id:?} names source {:?}, which release.sources does not \
+                     declare",
+                    build.source
+                )),
+                Some(source) => {
+                    if source.installer != InstallerStrategy::PythonIndex || !source.venv {
+                        fail(format!(
+                            "release build {id:?} needs a python_index venv source"
+                        ));
+                    }
+                    if source.project.is_none() {
+                        fail(format!(
+                            "release build {id:?} needs a source with a project"
+                        ));
+                    }
+                    if source.indexes.is_empty() || source.artifact_origins.is_empty() {
+                        fail(format!(
+                            "release build {id:?} needs a source with indexes and \
+                             artifactOrigins"
+                        ));
+                    }
+                }
+            }
+            if build.device_modes.is_empty() {
+                fail(format!("release build {id:?} needs device modes"));
+            }
+            for mode in &build.device_modes {
+                if *mode == RuntimeDeviceMode::Auto || !self.placement.device_modes.contains(mode) {
+                    fail(format!(
+                        "release build {id:?} names device mode {mode:?}, which must be a \
+                         placement.deviceModes entry other than auto"
+                    ));
+                }
+            }
+            for library in &build.preload {
+                if !is_path_component(library) || !library.contains(".so") {
+                    fail(format!(
+                        "release build {id:?} preload {library:?} must be a shared library's \
+                         file name"
+                    ));
+                }
             }
         }
     }
@@ -1538,8 +1951,17 @@ pub(super) fn release_violations(release: &Release, fail: &mut impl FnMut(String
                         "github_release source {id:?} needs a repo of the form owner/name"
                     ));
                 }
-                if source.project.is_some() {
+                // A wheel asset installed into a venv names the project it is.
+                if source.project.is_some() && source.installer != InstallerStrategy::PythonIndex {
                     fail(format!("github_release source {id:?} takes no project"));
+                }
+                if source.installer == InstallerStrategy::PythonIndex
+                    && (source.project.is_none() || source.asset.is_none())
+                {
+                    fail(format!(
+                        "github_release source {id:?} installed by python_index needs the \
+                         project and the asset pattern of its wheel"
+                    ));
                 }
                 git_only(fail, "github_release");
             }
@@ -1615,6 +2037,38 @@ pub(super) fn release_violations(release: &Release, fail: &mut impl FnMut(String
             fail(format!(
                 "source {id:?} uses the source_build installer, which only builds a git_source"
             ));
+        }
+        for (field, urls) in [
+            ("indexes", &source.indexes),
+            ("artifactOrigins", &source.artifact_origins),
+        ] {
+            for url in urls {
+                if !is_single_https_url(url) {
+                    fail(format!(
+                        "source {id:?} {field} entry {url:?} must be an https URL"
+                    ));
+                }
+            }
+        }
+        if (!source.indexes.is_empty()
+            || !source.artifact_origins.is_empty()
+            || source.allow_prerelease_dependencies)
+            && !source.venv
+        {
+            fail(format!(
+                "source {id:?} declares how a venv resolves, but builds no venv"
+            ));
+        }
+        if let Some(asset) = &source.asset {
+            if source.kind != ReleaseSourceKind::GithubRelease
+                || asset.is_empty()
+                || asset.contains('/')
+                || !asset.ends_with(".whl")
+            {
+                fail(format!(
+                    "source {id:?} asset {asset:?} must be a github_release wheel name pattern"
+                ));
+            }
         }
         if source.venv && source.installer != InstallerStrategy::PythonIndex {
             fail(format!(

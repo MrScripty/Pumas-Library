@@ -1,0 +1,119 @@
+{
+  "manifestVersion": 1,
+  "kind": "inference_backend",
+  "id": "vllm",
+  "displayName": "vLLM",
+  "description": "vLLM's OpenAI-compatible server for Transformers chat models, one process per model, in its own managed Python environment on the GPU or the CPU",
+  "icon": "server",
+  "maintainer": "upstream",
+  "license": {"spdx": "Apache-2.0", "source": "https://github.com/vllm-project/vllm"},
+
+  "release": {
+    "sources": [
+      {"id": "pypi", "kind": "python_index", "installer": "python_index", "project": "vllm", "venv": true,
+       "indexes": ["https://pypi.org/simple"],
+       "artifactOrigins": ["https://files.pythonhosted.org/packages/"]},
+      {"id": "cpu-wheel", "kind": "github_release", "installer": "python_index", "repo": "vllm-project/vllm",
+       "project": "vllm", "venv": true, "asset": "vllm-*+cpu-*_{arch}.whl",
+       "indexes": ["https://pypi.org/simple", "https://download.pytorch.org/whl/cpu"],
+       "artifactOrigins": [
+         "https://github.com/vllm-project/vllm/releases/download/",
+         "https://files.pythonhosted.org/packages/",
+         "https://download.pytorch.org/whl/",
+         "https://download-r2.pytorch.org/whl/",
+         "https://github.com/triton-lang/triton-cpu/releases/download/"
+       ]}
+    ],
+    "builds": [
+      {"id": "cuda", "source": "pypi", "deviceModes": ["gpu", "specific_device"], "device": "cuda"},
+      {"id": "cpu", "source": "cpu-wheel", "deviceModes": ["cpu"], "device": "cpu",
+       "preload": ["libiomp5.so"], "arch": ["x86_64"]}
+    ]
+  },
+
+  "storage": {
+    "versionsDir": "vllm-versions",
+    "activeVersionMarker": ".active-version-vllm",
+    "runtimeDirSegment": "vllm"
+  },
+
+  "variants": [
+    {"id": "linux", "os": "linux", "arch": "x86_64", "qualification": "qualified",
+     "evidence": "vllm-linux-x86_64"},
+    {"id": "windows", "os": "windows", "qualification": "out_of_scope",
+     "reason": "vLLM is out of scope on Windows: upstream does not support Windows natively; run Pumas under WSL2, which is Linux to Pumas and runs vLLM"},
+    {"id": "macos", "os": "macos", "qualification": "out_of_scope",
+     "reason": "vLLM is out of scope on macOS: upstream builds it there only from source, on the CPU"}
+  ],
+
+  "worker": {
+    "program": "upstream",
+    "modes": [
+      {"id": "vllm_serve", "label": "Serve", "processPerModel": true, "launchOnServe": true}
+    ],
+    "basePort": 20380,
+    "messages": {
+      "uninitialized": "Version manager not initialized for vLLM",
+      "noActiveVersion": "No vLLM version is installed and active; install one from the vLLM versions"
+    },
+    "unload": "stop_process",
+    "launch": {
+      "pythonModule": "vllm.entrypoints.openai.api_server",
+      "args": ["--model", "{model_dir}", "--served-model-name", "{alias}", "--host", "{host}", "--port", "{port}"],
+      "env": {
+        "VLLM_NO_USAGE_STATS": "1",
+        "VLLM_DO_NOT_TRACK": "1",
+        "TRANSFORMERS_OFFLINE": "1"
+      },
+      "readiness": {"health": "/health", "models": "/v1/models"},
+      "memoryFraction": {
+        "args": ["--gpu-memory-utilization", "{value}"],
+        "headroom": {"gpu": {"fraction": 0.1, "bytes": 1073741824}}
+      }
+    }
+  },
+
+  "access": {
+    "managed": true,
+    "modelCatalog": false,
+    "defaultProfileFallback": false,
+    "external": {"supported": false}
+  },
+
+  "adapter": {
+    "tier": "openai_compatible",
+    "tasks": ["chat", "completion"],
+    "endpoints": {"chat": "/v1/chat/completions", "completion": "/v1/completions"},
+    "modelIdPolicy": "library_model_id"
+  },
+
+  "models": {"formats": ["safetensors"]},
+
+  "placement": {
+    "deviceModes": ["gpu", "specific_device", "cpu"],
+    "controls": {"context_size": {"args": ["--max-model-len", "{value}"]}}
+  },
+
+  "presentation": {"sidebarPriority": 26, "enabledByDefault": true},
+
+  "legacy": {
+    "githubRepo": "vllm-project/vllm",
+    "installationType": "python-venv",
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": false,
+      "hasConnectionUrl": false,
+      "hasModelLibrary": true,
+      "hasStats": false
+    },
+    "modelCompatibility": {
+      "supportedFormats": ["safetensors"]
+    },
+    "panelLayout": [
+      {"type": "version_manager"},
+      {"type": "runtime_profiles", "config": {"provider": "vllm"}},
+      {"type": "model_library", "config": {"filter": "safetensors"}}
+    ]
+  }
+}

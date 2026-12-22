@@ -68,6 +68,9 @@ pub(crate) struct MeasuredDevice {
     /// `GPU 0 (NVIDIA GeForce RTX 5090)`.
     pub label: String,
     pub free_bytes: u64,
+    /// The device's total memory: what a runtime sizing itself by a share
+    /// of its device (vLLM, SGLang) takes that share of.
+    pub total_bytes: u64,
 }
 
 /// What a launch asks for and what the GPUs it will use have free.
@@ -400,6 +403,7 @@ mod tests {
             devices: vec![MeasuredDevice {
                 label: "GPU 0 (Test GPU)".into(),
                 free_bytes: free,
+                total_bytes: free,
             }],
             fit: FIT,
         }
@@ -486,6 +490,7 @@ mod tests {
         two.devices.push(MeasuredDevice {
             label: "GPU 1 (Test GPU)".into(),
             free_bytes: 6 * GIB,
+            total_bytes: 6 * GIB,
         });
         let one = request(11 * GIB);
         assert_eq!(two.budget_bytes(), one.budget_bytes());

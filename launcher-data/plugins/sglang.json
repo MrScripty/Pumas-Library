@@ -1,0 +1,106 @@
+{
+  "manifestVersion": 1,
+  "kind": "inference_backend",
+  "id": "sglang",
+  "displayName": "SGLang",
+  "description": "SGLang's OpenAI-compatible server for Transformers chat models on NVIDIA GPUs, one process per model, in its own managed Python environment",
+  "icon": "server",
+  "maintainer": "upstream",
+  "license": {"spdx": "Apache-2.0", "source": "https://github.com/sgl-project/sglang"},
+
+  "release": {
+    "sources": [
+      {"id": "pypi", "kind": "python_index", "installer": "python_index", "project": "sglang", "venv": true,
+       "indexes": ["https://pypi.org/simple"],
+       "artifactOrigins": ["https://files.pythonhosted.org/packages/"],
+       "allowPrereleaseDependencies": true}
+    ],
+    "builds": [
+      {"id": "cuda", "source": "pypi", "deviceModes": ["gpu", "specific_device"], "device": "cuda"}
+    ]
+  },
+
+  "storage": {
+    "versionsDir": "sglang-versions",
+    "activeVersionMarker": ".active-version-sglang",
+    "runtimeDirSegment": "sglang"
+  },
+
+  "variants": [
+    {"id": "linux", "os": "linux", "arch": "x86_64", "qualification": "qualified",
+     "evidence": "sglang-linux-x86_64"},
+    {"id": "windows", "os": "windows", "qualification": "out_of_scope",
+     "reason": "SGLang is out of scope on Windows: upstream supports Linux with NVIDIA GPUs only"},
+    {"id": "macos", "os": "macos", "qualification": "out_of_scope",
+     "reason": "SGLang is out of scope on macOS: upstream supports Linux with NVIDIA GPUs only"}
+  ],
+
+  "worker": {
+    "program": "upstream",
+    "modes": [
+      {"id": "sglang_serve", "label": "Serve", "processPerModel": true, "launchOnServe": true}
+    ],
+    "basePort": 20480,
+    "messages": {
+      "uninitialized": "Version manager not initialized for SGLang",
+      "noActiveVersion": "No SGLang version is installed and active; install one from the SGLang versions"
+    },
+    "unload": "stop_process",
+    "launch": {
+      "pythonModule": "sglang.launch_server",
+      "args": ["--model-path", "{model_dir}", "--served-model-name", "{alias}", "--host", "{host}", "--port", "{port}"],
+      "env": {
+        "TRANSFORMERS_OFFLINE": "1"
+      },
+      "readiness": {"health": "/health", "models": "/v1/models"},
+      "memoryFraction": {
+        "args": ["--mem-fraction-static", "{value}"],
+        "headroom": {"gpu": {"fraction": 0.15, "bytes": 1073741824}}
+      }
+    }
+  },
+
+  "access": {
+    "managed": true,
+    "modelCatalog": false,
+    "defaultProfileFallback": false,
+    "external": {"supported": false}
+  },
+
+  "adapter": {
+    "tier": "openai_compatible",
+    "tasks": ["chat", "completion"],
+    "endpoints": {"chat": "/v1/chat/completions", "completion": "/v1/completions"},
+    "modelIdPolicy": "library_model_id"
+  },
+
+  "models": {"formats": ["safetensors"]},
+
+  "placement": {
+    "deviceModes": ["gpu", "specific_device"],
+    "controls": {"context_size": {"args": ["--context-length", "{value}"]}}
+  },
+
+  "presentation": {"sidebarPriority": 27, "enabledByDefault": true},
+
+  "legacy": {
+    "githubRepo": "sgl-project/sglang",
+    "installationType": "python-venv",
+    "capabilities": {
+      "hasVersionManagement": true,
+      "supportsShortcuts": false,
+      "hasDependencies": false,
+      "hasConnectionUrl": false,
+      "hasModelLibrary": true,
+      "hasStats": false
+    },
+    "modelCompatibility": {
+      "supportedFormats": ["safetensors"]
+    },
+    "panelLayout": [
+      {"type": "version_manager"},
+      {"type": "runtime_profiles", "config": {"provider": "sglang"}},
+      {"type": "model_library", "config": {"filter": "safetensors"}}
+    ]
+  }
+}

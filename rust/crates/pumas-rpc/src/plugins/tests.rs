@@ -79,6 +79,8 @@ fn the_registry_holds_the_embedded_plugins_in_builtin_order() {
     if BASALT_EMBEDDED {
         expected.push("basalt");
     }
+    // Tier 1 servers have no builtin constructor and follow them.
+    expected.extend(["vllm", "sglang"]);
     let ids: Vec<_> = registry
         .inference_backends()
         .map(PluginManifest::id)
@@ -137,7 +139,14 @@ fn each_manifest_projects_the_provider_behavior_pumas_had_before_manifests() {
             .map(|behavior| behavior.provider)
             .collect::<Vec<_>>()
     };
-    assert_eq!(order(&projection.providers), order(&builtin));
+    // The Tier 1 servers exist only as manifests (no duplicate constructor)
+    // and follow the builtin providers.
+    let mut expected = order(&builtin);
+    expected.extend([
+        pumas_library::models::RuntimeProviderId::Vllm,
+        pumas_library::models::RuntimeProviderId::Sglang,
+    ]);
+    assert_eq!(order(&projection.providers), expected);
 }
 
 #[test]
@@ -156,6 +165,11 @@ fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
         None,
     );
     let mut actual = serde_json::to_value(outcome).unwrap();
+    // The Tier 1 servers are providers added since: additive entries.
+    actual["providers"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|provider| !matches!(provider["provider"].as_str(), Some("vllm" | "sglang")));
     for provider in actual["providers"].as_array_mut().unwrap() {
         let provider = provider.as_object_mut().unwrap();
         for added in [
@@ -284,6 +298,8 @@ fn get_runtime_providers_carries_each_plugins_labels_and_engine_image() {
             "basalt_serve=Serve",
         ));
     }
+    expected.push(row("vllm", "vLLM", None, "vllm_serve=Serve"));
+    expected.push(row("sglang", "SGLang", None, "sglang_serve=Serve"));
     assert_eq!(presented, expected);
 }
 
@@ -324,6 +340,8 @@ fn get_plugins_lists_the_enabled_plugins_with_ties_in_registry_order() {
     expected.push(("sd-cpp".to_string(), 24));
     expected.push(("torch".to_string(), 25));
     expected.push(("strata".to_string(), 25));
+    expected.push(("vllm".to_string(), 26));
+    expected.push(("sglang".to_string(), 27));
     assert_eq!(ids, expected);
 }
 
@@ -349,6 +367,8 @@ fn storage_names_are_the_ones_pumas_already_persists() {
                 AppId::TrellisCpp => 20080,
                 AppId::SdCpp => 20180,
                 AppId::Strata => 20280,
+                AppId::Vllm => 20380,
+                AppId::Sglang => 20480,
                 other => other.default_port(),
             })
         );
@@ -499,6 +519,67 @@ fn the_community_tokens_evidence_records_the_tested_fork_head() {
         commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "{commit}"
     );
+}
+
+#[test]
+fn tier1_servers_share_one_adapter_launch_and_installer() {
+    use pumas_library::plugins::manifest::InstallerStrategy;
+    use pumas_library::providers::{ProviderBinaryLaunchTarget, ProviderServingAdapterKind};
+    let projection = ProviderProjection::from_registry(&registry());
+    let tier1: Vec<_> = projection
+        .providers
+        .providers()
+        .into_iter()
+        .filter(|behavior| {
+            behavior.serving_adapter_kind == ProviderServingAdapterKind::OpenAiCompatible
+        })
+        .collect();
+    let apps: Vec<_> = tier1
+        .iter()
+        .map(|behavior| behavior.managed_runtime_app_id.as_str())
+        .collect();
+    assert_eq!(apps, ["vllm", "sglang"]);
+    for behavior in tier1 {
+        let app = AppId::from_str(&behavior.managed_runtime_app_id).unwrap();
+        assert!(app.uses_python_server_installer());
+        assert!(behavior.openai_server.is_some());
+        for mode in &behavior.provider_modes {
+            assert_eq!(
+                behavior.managed_launch_target(*mode),
+                Some(
+                    pumas_library::providers::ProviderManagedLaunchTarget::BinaryProcess(
+                        ProviderBinaryLaunchTarget::OpenAiServer
+                    )
+                )
+            );
+        }
+        // Every build installs into a managed venv from a Python index.
+        let manifest = registry();
+        let backend = manifest
+            .get(app.as_str())
+            .unwrap()
+            .as_inference_backend()
+            .unwrap();
+        assert!(backend
+            .release
+            .sources
+            .iter()
+            .all(|source| source.installer == InstallerStrategy::PythonIndex && source.venv));
+    }
+    // vLLM runs on the GPU and the CPU; SGLang on NVIDIA GPUs.
+    let modes = |app: &str| {
+        projection
+            .providers
+            .providers()
+            .into_iter()
+            .find(|behavior| behavior.managed_runtime_app_id == app)
+            .unwrap()
+            .device_modes
+            .clone()
+    };
+    use pumas_library::models::RuntimeDeviceMode::{Cpu, Gpu, SpecificDevice};
+    assert_eq!(modes("vllm"), [Gpu, SpecificDevice, Cpu]);
+    assert_eq!(modes("sglang"), [Gpu, SpecificDevice]);
 }
 
 #[test]

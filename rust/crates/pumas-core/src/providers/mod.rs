@@ -4,6 +4,7 @@ use std::{collections::HashMap, path::Path};
 
 use serde::{Deserialize, Serialize};
 
+pub mod openai_server;
 pub mod preset_options;
 
 use crate::models::{
@@ -98,6 +99,10 @@ pub enum ProviderBinaryLaunchTarget {
     SdServe,
     /// Strata's API server and engine for one model.
     StrataServe,
+    /// An upstream OpenAI-compatible Python server for one model, run from
+    /// its managed environment as its plugin's manifest declares (Tier 1:
+    /// vLLM, SGLang).
+    OpenAiServer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -145,6 +150,9 @@ pub enum ProviderServingAdapterKind {
     TrellisCppRuntime,
     SdCppRuntime,
     StrataRuntime,
+    /// The generic Tier 1 adapter: an upstream OpenAI-compatible server
+    /// launched, probed and routed from its manifest's declaration.
+    OpenAiCompatible,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -258,6 +266,11 @@ pub struct ProviderBehavior {
     /// hand-written constructors declare none.
     #[serde(default)]
     pub preset_options: Vec<preset_options::PresetOption>,
+    /// The upstream Python server a Tier 1 plugin runs, its launch and its
+    /// install builds (`worker.launch` and `release.builds`). Only
+    /// manifests declare it.
+    #[serde(default)]
+    pub openai_server: Option<openai_server::OpenAiServerSpec>,
 }
 
 impl ProviderBehavior {
@@ -313,6 +326,7 @@ impl ProviderBehavior {
             supports_default_profile_fallback: true,
             keeps_prepared_files: false,
             preset_options: Vec::new(),
+            openai_server: None,
         }
     }
 
@@ -386,6 +400,7 @@ impl ProviderBehavior {
             supports_default_profile_fallback: true,
             keeps_prepared_files: false,
             preset_options: Vec::new(),
+            openai_server: None,
         }
     }
 
@@ -433,6 +448,7 @@ impl ProviderBehavior {
             supports_default_profile_fallback: false,
             keeps_prepared_files: false,
             preset_options: Vec::new(),
+            openai_server: None,
         }
     }
 
@@ -479,6 +495,7 @@ impl ProviderBehavior {
             supports_default_profile_fallback: false,
             keeps_prepared_files: false,
             preset_options: Vec::new(),
+            openai_server: None,
         }
     }
 
@@ -536,6 +553,7 @@ impl ProviderBehavior {
             supports_default_profile_fallback: false,
             keeps_prepared_files: false,
             preset_options: Vec::new(),
+            openai_server: None,
         }
     }
 
@@ -579,6 +597,7 @@ impl ProviderBehavior {
             supports_default_profile_fallback: false,
             keeps_prepared_files: false,
             preset_options: Vec::new(),
+            openai_server: None,
         }
     }
 
@@ -628,6 +647,7 @@ impl ProviderBehavior {
             supports_default_profile_fallback: false,
             keeps_prepared_files: false,
             preset_options: Vec::new(),
+            openai_server: None,
         }
     }
 
@@ -674,6 +694,7 @@ impl ProviderBehavior {
             supports_default_profile_fallback: false,
             keeps_prepared_files: true,
             preset_options: Vec::new(),
+            openai_server: None,
         }
     }
 
@@ -792,6 +813,8 @@ impl ProviderRegistry {
             RuntimeProviderId::SdCpp,
             RuntimeProviderId::Strata,
             RuntimeProviderId::Basalt,
+            RuntimeProviderId::Vllm,
+            RuntimeProviderId::Sglang,
         ] {
             if let Some(behavior) = self.providers.get(&provider) {
                 providers.push(behavior);

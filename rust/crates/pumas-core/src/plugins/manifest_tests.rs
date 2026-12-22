@@ -332,3 +332,147 @@ fn request_controls_follow_their_declared_modes_in_canonical_order() {
         ]
     );
 }
+
+/// The shipped vLLM manifest, a Tier 1 server; tests change one field.
+fn tier1() -> serde_json::Value {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../launcher-data/plugins/vllm.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn a_tier1_manifest_projects_the_generic_adapter_and_its_server() {
+    use crate::providers::openai_server::BuildDevice;
+    use crate::providers::{ProviderBinaryLaunchTarget, ProviderServingAdapterKind};
+    let manifest = decode(&tier1()).unwrap();
+    let backend = manifest.as_inference_backend().unwrap();
+    let behavior = crate::providers::ProviderBehavior::from_manifest(backend).unwrap();
+    assert_eq!(
+        behavior.serving_adapter_kind,
+        ProviderServingAdapterKind::OpenAiCompatible
+    );
+    assert_eq!(
+        behavior.managed_launch_target(crate::models::RuntimeProviderMode::VllmServe),
+        Some(
+            crate::providers::ProviderManagedLaunchTarget::BinaryProcess(
+                ProviderBinaryLaunchTarget::OpenAiServer
+            )
+        )
+    );
+    assert_eq!(
+        behavior.serving_placement_policy,
+        crate::providers::ProviderServingPlacementPolicy::ContextOnly
+    );
+    let spec = behavior.openai_server.unwrap();
+    assert_eq!(spec.launch.module, "vllm.entrypoints.openai.api_server");
+    assert_eq!(
+        spec.launch.context_size_args,
+        ["--max-model-len", "{value}"]
+    );
+    let builds: Vec<_> = spec
+        .builds
+        .iter()
+        .map(|build| (build.id.as_str(), build.device))
+        .collect();
+    assert_eq!(
+        builds,
+        [("cuda", BuildDevice::Cuda), ("cpu", BuildDevice::Cpu)]
+    );
+    let cpu = &spec.builds[1];
+    assert_eq!(cpu.device_modes, [RuntimeDeviceMode::Cpu]);
+    assert_eq!(cpu.preload, ["libiomp5.so"]);
+    assert_eq!(
+        cpu.source.release_asset.as_ref().unwrap().repo,
+        "vllm-project/vllm"
+    );
+    assert_eq!(
+        spec.platforms
+            .iter()
+            .filter(|platform| platform.qualified)
+            .map(|platform| (platform.os.as_str(), platform.arch.as_deref()))
+            .collect::<Vec<_>>(),
+        [("linux", Some("x86_64"))]
+    );
+}
+
+#[test]
+fn a_tier1_manifest_breaking_a_launch_or_build_rule_is_refused_with_the_rule() {
+    type Mutation = Box<dyn Fn(&mut serde_json::Value)>;
+    let cases: Vec<(&str, Mutation)> = vec![
+        (
+            "needs worker.launch",
+            Box::new(|v| {
+                v["worker"].as_object_mut().unwrap().remove("launch");
+                v["release"].as_object_mut().unwrap().remove("builds");
+                v["placement"]["controls"] = serde_json::json!({"context_size": {}});
+            }),
+        ),
+        (
+            "may use only",
+            Box::new(|v| v["worker"]["launch"]["args"][1] = "{model_path}".into()),
+        ),
+        (
+            "must pass {alias}",
+            Box::new(|v| {
+                v["worker"]["launch"]["args"] =
+                    serde_json::json!(["--model", "{model_dir}", "--port", "{port}"])
+            }),
+        ),
+        (
+            "may not set LD_PRELOAD",
+            Box::new(|v| v["worker"]["launch"]["env"]["LD_PRELOAD"] = "/tmp/x.so".into()),
+        ),
+        (
+            "may not set PYTHONPATH",
+            Box::new(|v| v["worker"]["launch"]["env"]["PYTHONPATH"] = "/tmp".into()),
+        ),
+        (
+            "dotted Python module",
+            Box::new(|v| v["worker"]["launch"]["pythonModule"] = "vllm entry".into()),
+        ),
+        (
+            "must declare args that pass {value}",
+            Box::new(|v| v["placement"]["controls"]["context_size"] = serde_json::json!({})),
+        ),
+        (
+            "at least 0 and below 1",
+            Box::new(|v| {
+                v["worker"]["launch"]["memoryFraction"]["headroom"]["gpu"]["fraction"] = 1.0.into()
+            }),
+        ),
+        (
+            "names source \"nowhere\"",
+            Box::new(|v| v["release"]["builds"][0]["source"] = "nowhere".into()),
+        ),
+        (
+            "other than auto",
+            Box::new(|v| v["release"]["builds"][0]["deviceModes"] = serde_json::json!(["auto"])),
+        ),
+        (
+            "must be an https URL",
+            Box::new(|v| {
+                v["release"]["sources"][0]["artifactOrigins"] =
+                    serde_json::json!(["http://files.pythonhosted.org/"])
+            }),
+        ),
+        (
+            "wheel name pattern",
+            Box::new(|v| v["release"]["sources"][1]["asset"] = "vllm-*.tar.gz".into()),
+        ),
+        (
+            "only read by an openai_compatible adapter",
+            Box::new(|v| {
+                v["adapter"]["tier"] = "custom".into();
+                v["adapter"]["custom"] = serde_json::json!({"id": "vllm"});
+            }),
+        ),
+    ];
+    for (expected, mutate) in cases {
+        let mut value = tier1();
+        mutate(&mut value);
+        let reason = PluginManifest::decode("vllm.json", &value.to_string())
+            .unwrap_err()
+            .reason();
+        assert!(reason.contains(expected), "{expected}: {reason}");
+    }
+}

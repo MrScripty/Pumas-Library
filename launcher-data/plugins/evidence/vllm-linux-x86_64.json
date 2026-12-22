@@ -1,0 +1,20 @@
+{
+  "id": "vllm-linux-x86_64",
+  "description": "The vLLM plugin's linux variant (ADR 0014 Tier 1): the +cuda build from PyPI and the +cpu build from the release's CPU wheel, each in its own Pumas-managed Python environment, serving a library chat model through the generic OpenAI-compatible adapter. WSL2 is Linux to Pumas and is covered by this variant.",
+  "plugin": "vllm",
+  "variant": "linux",
+  "source": {
+    "kind": "python_index",
+    "project": "vllm",
+    "builds": ["cuda", "cpu"]
+  },
+  "host": {
+    "os": "Linux Mint (Ubuntu 24.04 base), kernel 7.0.0-31, glibc 2.39",
+    "gpu": "NVIDIA GeForce RTX 5090 Laptop GPU, 24 GB, shared with other processes"
+  },
+  "tested": {
+    "dates": ["2026-12-22"],
+    "procedure": "Fixture tests only, with no runtime installed: the manifest's projection, the install plan each build would run (venv, pip dry-run report, hash lock, locked install), the lock's origin and SHA-256 checks on recorded reports, the launch arguments and environment (usage statistics off, hubs offline, GPUs hidden for the CPU build, Intel OpenMP preloaded), the memory fraction from free memory, and readiness and /v1/models against a fake OpenAI-compatible server.",
+    "result": "every fixture test passes; a live install and serve awaits the owner's approval to download vLLM and its Torch"
+  }
+}

@@ -145,6 +145,16 @@ pub(crate) async fn start(
         let initialized =
             if app.uses_native_archive_installer() || *app == pumas_app_manager::AppId::Torch {
                 VersionManager::new_with_acquisition(&root, *app, api.acquisition().clone()).await
+            } else if app.uses_python_server_installer() {
+                // A Tier 1 server's builds come from its plugin manifest.
+                match crate::plugins::openai_server_spec(app.as_str()) {
+                    Some(spec) => VersionManager::new(&root, *app)
+                        .await
+                        .map(|manager| manager.with_python_server_spec(spec)),
+                    None => Err(pumas_library::PumasError::Config {
+                        message: format!("{app} has no Tier 1 server manifest in this build"),
+                    }),
+                }
             } else {
                 VersionManager::new(&root, *app).await
             };

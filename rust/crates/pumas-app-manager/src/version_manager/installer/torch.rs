@@ -283,7 +283,7 @@ impl TorchPendingStage {
         })
     }
 
-    fn path(&self) -> &Path {
+    pub(super) fn path(&self) -> &Path {
         self.directory.path()
     }
 
@@ -324,7 +324,7 @@ impl Drop for TorchPendingStage {
     }
 }
 
-fn spawn_blocking_with_stage<T: Send + 'static>(
+pub(super) fn spawn_blocking_with_stage<T: Send + 'static>(
     stage: Arc<TorchPendingStage>,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> tokio::task::JoinHandle<T> {
@@ -334,7 +334,18 @@ fn spawn_blocking_with_stage<T: Send + 'static>(
     })
 }
 
+#[cfg(test)]
 pub(crate) fn retry_pending_torch_cleanup(
+    versions_dir: &Path,
+    metadata_manager: &MetadataManager,
+) -> std::io::Result<()> {
+    retry_pending_runtime_cleanup(AppId::Torch, versions_dir, metadata_manager)
+}
+
+/// Finish the cleanup an interrupted install of a managed Python runtime of
+/// `app` (Torch or a Tier 1 Python server) left in its versions directory.
+pub(crate) fn retry_pending_runtime_cleanup(
+    app: AppId,
     versions_dir: &Path,
     metadata_manager: &MetadataManager,
 ) -> std::io::Result<()> {
@@ -342,10 +353,38 @@ pub(crate) fn retry_pending_torch_cleanup(
         return Ok(());
     }
     let lock = TorchVersionsLock::try_acquire(versions_dir)?;
-    retry_pending_torch_cleanup_locked(versions_dir, metadata_manager, &lock)
+    retry_pending_runtime_cleanup_locked(app, versions_dir, metadata_manager, &lock)
 }
 
-fn retry_pending_torch_cleanup_locked(
+/// The staged-runtime result of a managed Python runtime's install: the
+/// runtime directory to publish and the Python minor it records, if any.
+pub(super) struct StagedPythonRuntime {
+    pub(super) path: PathBuf,
+    pub(super) python_version: Option<String>,
+}
+
+/// The name logs and refusals give a managed Python runtime.
+pub(super) fn runtime_label(app: AppId) -> &'static str {
+    match app {
+        AppId::Torch => "Torch",
+        AppId::Vllm => "vLLM",
+        AppId::Sglang => "SGLang",
+        other => other.as_str(),
+    }
+}
+
+/// Whether `tag` names an installed version of the managed Python runtime
+/// `app`: a stable release for Torch, a stable release and one of its builds
+/// for a Tier 1 Python server.
+fn managed_runtime_tag(app: AppId, tag: &str) -> bool {
+    if app.uses_python_server_installer() {
+        return super::python_server::is_build_tag(tag);
+    }
+    stable_torch_tag(tag).is_some()
+}
+
+fn retry_pending_runtime_cleanup_locked(
+    app: AppId,
     versions_dir: &Path,
     metadata_manager: &MetadataManager,
     _lock: &TorchVersionsLock,
@@ -366,7 +405,7 @@ fn retry_pending_torch_cleanup_locked(
         else {
             continue;
         };
-        if stable_torch_tag(&tag).is_none() || !entry.file_type()?.is_file() {
+        if !managed_runtime_tag(app, &tag) || !entry.file_type()?.is_file() {
             continue;
         }
         let marker_bytes = std::fs::read(&marker)?;
@@ -390,7 +429,7 @@ fn retry_pending_torch_cleanup_locked(
         };
         let destination = versions_dir.join(&tag);
         let registered = metadata_manager
-            .get_installed_version(&tag, Some(AppId::Torch))
+            .get_installed_version(&tag, Some(app))
             .map_err(std::io::Error::other)?
             .is_some();
         if registered {
@@ -466,7 +505,7 @@ fn retry_pending_torch_cleanup_locked(
             continue;
         }
         let tag = std::fs::read_to_string(&marker)?;
-        if stable_torch_tag(&tag).is_none() {
+        if !managed_runtime_tag(app, &tag) {
             continue;
         }
         let stage = versions_dir.join(&stage_name);
@@ -1019,6 +1058,7 @@ fn stable_torch_tag(tag: &str) -> Option<&str> {
 }
 
 fn list_owned_torch_orphan_quarantines(
+    app: AppId,
     versions_dir: &Path,
 ) -> std::io::Result<Vec<TorchOrphanQuarantine>> {
     let entries = match std::fs::read_dir(versions_dir) {
@@ -1039,7 +1079,8 @@ fn list_owned_torch_orphan_quarantines(
         let Some((tag, timestamp)) = suffix.rsplit_once('-') else {
             continue;
         };
-        let (Some(_), Ok(timestamp_ms)) = (stable_torch_tag(tag), timestamp.parse::<u64>()) else {
+        let (true, Ok(timestamp_ms)) = (managed_runtime_tag(app, tag), timestamp.parse::<u64>())
+        else {
             continue;
         };
         if !entry.file_type()?.is_dir() {
@@ -1071,16 +1112,17 @@ pub(super) fn prune_torch_orphan_quarantines(
         return Ok(());
     }
     let lock = TorchVersionsLock::try_acquire(versions_dir)?;
-    prune_torch_orphan_quarantines_locked(versions_dir, max_keep, only_tag, &lock)
+    prune_torch_orphan_quarantines_locked(AppId::Torch, versions_dir, max_keep, only_tag, &lock)
 }
 
 fn prune_torch_orphan_quarantines_locked(
+    app: AppId,
     versions_dir: &Path,
     max_keep: usize,
     only_tag: Option<&str>,
     _lock: &TorchVersionsLock,
 ) -> std::io::Result<()> {
-    let mut quarantines = list_owned_torch_orphan_quarantines(versions_dir)?;
+    let mut quarantines = list_owned_torch_orphan_quarantines(app, versions_dir)?;
     quarantines.retain(|quarantine| only_tag.is_none_or(|tag| quarantine.tag == tag));
     quarantines.sort_by(|left, right| right.timestamp_ms.cmp(&left.timestamp_ms));
     for quarantine in quarantines.into_iter().skip(max_keep) {
@@ -2681,6 +2723,59 @@ impl VersionInstaller {
         {
             return Err(failed("Invalid Torch runtime version tag"));
         }
+        // Staging is refused without a retained preview, after any orphaned
+        // publication of this tag is recovered.
+        let admission = if selection.is_none() {
+            #[cfg(test)]
+            let refused = self.torch_stage_override.is_none();
+            #[cfg(not(test))]
+            let refused = true;
+            if refused {
+                Err(failed(
+                    "A retained preview is required for this Torch runtime",
+                ))
+            } else {
+                Ok(())
+            }
+        } else {
+            Ok(())
+        };
+        self.install_staged_python_runtime(
+            tag,
+            release,
+            progress_tx,
+            admission,
+            async |staging, log_path, progress_tx| {
+                self.stage_torch_runtime(selection, staging, log_path, progress_tx)
+                    .await
+                    .map(|path| StagedPythonRuntime {
+                        path,
+                        python_version: None,
+                    })
+            },
+        )
+        .await
+    }
+
+    /// Install a managed Python runtime (Torch, or a Tier 1 Python server)
+    /// staged by `stage`: under the versions lock, after recovering any
+    /// interrupted cleanup or orphaned publication of `tag`, `stage` builds
+    /// the runtime in a pending stage on the publication filesystem, which is
+    /// then renamed into place and registered, or removed on failure.
+    /// `admission` refuses staging after that recovery.
+    pub(super) async fn install_staged_python_runtime(
+        &self,
+        tag: &str,
+        release: &GitHubRelease,
+        progress_tx: mpsc::Sender<ProgressUpdate>,
+        admission: Result<()>,
+        stage: impl AsyncFnOnce(
+            &std::sync::Arc<TorchPendingStage>,
+            &Path,
+            &mpsc::Sender<ProgressUpdate>,
+        ) -> Result<StagedPythonRuntime>,
+    ) -> Result<()> {
+        let name = runtime_label(self.app_id);
         let versions_dir = self.versions_dir();
         fs::create_dir_all(&versions_dir)
             .await
@@ -2689,22 +2784,28 @@ impl VersionInstaller {
         let versions_lock = TorchVersionsLock::acquire_for_mutation(&versions_dir)
             .await
             .map_err(PumasError::from)?;
-        retry_pending_torch_cleanup_locked(&versions_dir, &self.metadata_manager, &versions_lock)
-            .map_err(PumasError::from)?;
+        retry_pending_runtime_cleanup_locked(
+            self.app_id,
+            &versions_dir,
+            &self.metadata_manager,
+            &versions_lock,
+        )
+        .map_err(PumasError::from)?;
         if let Err(error) = prune_torch_orphan_quarantines_locked(
+            self.app_id,
             &versions_dir,
             MAX_TORCH_ORPHAN_QUARANTINES,
             None,
             &versions_lock,
         ) {
-            warn!(%error, "Torch orphan cleanup before install failed");
+            warn!(%error, runtime = name, "Orphan cleanup before install failed");
         }
         let destination = versions_dir.join(tag);
         if path_exists(&destination).await? {
             if path_exists(&destination.join(".pumas-publishing")).await?
                 && self
                     .metadata_manager
-                    .get_installed_version(tag, Some(AppId::Torch))?
+                    .get_installed_version(tag, Some(self.app_id))?
                     .is_none()
             {
                 let quarantine = versions_dir.join(format!(
@@ -2724,12 +2825,13 @@ impl VersionInstaller {
                 .map_err(|e| failed(format!("Orphan recovery task failed: {e}")))?
                 .map_err(PumasError::from)?;
                 if let Err(error) = prune_torch_orphan_quarantines_locked(
+                    self.app_id,
                     &versions_dir,
                     MAX_TORCH_ORPHAN_QUARANTINES,
                     None,
                     &versions_lock,
                 ) {
-                    warn!(%error, "Torch orphan cleanup after recovery failed");
+                    warn!(%error, runtime = name, "Orphan cleanup after recovery failed");
                 }
             } else {
                 return Err(failed(
@@ -2737,18 +2839,7 @@ impl VersionInstaller {
                 ));
             }
         }
-        if selection.is_none() {
-            #[cfg(test)]
-            if self.torch_stage_override.is_none() {
-                return Err(failed(
-                    "A retained preview is required for this Torch runtime",
-                ));
-            }
-            #[cfg(not(test))]
-            return Err(failed(
-                "A retained preview is required for this Torch runtime",
-            ));
-        }
+        admission?;
         // Staging shares the publication filesystem; failed attempts never enter
         // installed-version state. TempDir removes this attempt on every exit.
         let staging =
@@ -2766,9 +2857,7 @@ impl VersionInstaller {
             None,
             Some(log_path.to_string_lossy().as_ref()),
         );
-        let result = self
-            .stage_torch_runtime(selection, &staging, &log_path, &progress_tx)
-            .await;
+        let result = stage(&staging, &log_path, &progress_tx).await;
         #[cfg(test)]
         if result.is_ok() && self.torch_stage_override.is_some() {
             if let Some(pause) = &self.torch_stage_pause {
@@ -2783,14 +2872,17 @@ impl VersionInstaller {
         }
         let result = async {
             match result {
-                Ok(runtime) => {
+                Ok(StagedPythonRuntime {
+                    path: runtime,
+                    python_version,
+                }) => {
                     self.check_cancelled()?;
                     std::fs::write(runtime.join(".pumas-publishing"), TORCH_PUBLISHING_MARKER)
                         .map_err(PumasError::from)?;
                     if !self.torch_control.try_begin_publication() {
-                        return Err(failed(
-                            "Torch installation was cancelled before publication",
-                        ));
+                        return Err(failed(format!(
+                            "{name} installation was cancelled before publication"
+                        )));
                     }
                     #[cfg(test)]
                     if let Some(pause) = &self.torch_publication_pause {
@@ -2824,7 +2916,7 @@ impl VersionInstaller {
                             &destination,
                             &progress_tx,
                             staging.clone(),
-                            None,
+                            python_version,
                         )
                         .await;
                     if result.is_err() {
@@ -2835,16 +2927,16 @@ impl VersionInstaller {
                             std::fs::remove_dir_all(rollback_destination)
                         })
                         .await
-                        .map_err(|error| failed(format!("Torch rollback task failed: {error}")))?
+                        .map_err(|error| failed(format!("{name} rollback task failed: {error}")))?
                         {
                             Ok(()) => std::fs::remove_file(&pending).map_err(PumasError::from)?,
-                            Err(error) => warn!(%error, path = %destination.display(), "Unregistered Torch publication retained for cleanup"),
+                            Err(error) => warn!(%error, runtime = name, path = %destination.display(), "Unregistered runtime publication retained for cleanup"),
                         }
                     }
                     if result.is_ok() {
                         match std::fs::remove_file(destination.join(".pumas-publishing")) {
                             Ok(()) => std::fs::remove_file(&pending).map_err(PumasError::from)?,
-                            Err(error) => warn!(%error, "Installed Torch publication marker could not be removed"),
+                            Err(error) => warn!(%error, runtime = name, "Installed runtime publication marker could not be removed"),
                         }
                     }
                     result
@@ -2861,10 +2953,14 @@ impl VersionInstaller {
         tracker.complete_installation(successful);
         drop(tracker);
         if successful {
-            if let Err(error) =
-                prune_torch_orphan_quarantines_locked(&versions_dir, 0, Some(tag), &staging._lock)
-            {
-                warn!(%error, "Torch orphan cleanup after install failed");
+            if let Err(error) = prune_torch_orphan_quarantines_locked(
+                self.app_id,
+                &versions_dir,
+                0,
+                Some(tag),
+                &staging._lock,
+            ) {
+                warn!(%error, runtime = name, "Orphan cleanup after install failed");
             }
         }
         drop(staging);
@@ -2912,7 +3008,7 @@ impl VersionInstaller {
         }
     }
 
-    async fn run_runtime_command_status(
+    pub(super) async fn run_runtime_command_status(
         &self,
         command: Command,
         log_path: &Path,

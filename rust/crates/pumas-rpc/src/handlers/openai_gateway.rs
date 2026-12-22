@@ -810,7 +810,7 @@ fn keep_facts_every_profile_shares(entry: &mut Value, other: &Value) {
             engine.remove("version");
         }
     }
-    for key in ["context_length", "device"] {
+    for key in ["context_length", "device", "tool_calls", "reasoning"] {
         if entry.get(key) != other.get(key) {
             entry.remove(key);
         }
@@ -1628,7 +1628,11 @@ const ENGINE_FIELD_MAX_BYTES: usize = 64;
 ///   endpoint name, by its model-operations name, such as `text_embedding`,
 ///   `rerank`, `video_generation` or `mesh_generation`;
 /// - `context_length`: the context window, in tokens, the serving was
-///   launched with (`context_tokens` in `/v1/served-models`).
+///   launched with (`context_tokens` in `/v1/served-models`);
+/// - `tool_calls` and `reasoning`: whether the serving's server parses the
+///   model's tool calls and thinking into their OpenAI fields, with the
+///   parser and what chose it, or why it parses none. Present for runtimes
+///   where Pumas chooses the parser (vLLM, SGLang).
 fn openai_model_entry_with(
     model: ServedModelStatus,
     torch_work: Option<TorchWork>,
@@ -1686,6 +1690,12 @@ fn openai_model_entry_with(
     }
     if let Some(device) = facts.and_then(|facts| facts.device) {
         entry["device"] = json!(device);
+    }
+    if let Some(tool_calls) = &model.tool_calls {
+        entry["tool_calls"] = json!(tool_calls);
+    }
+    if let Some(reasoning) = &model.reasoning {
+        entry["reasoning"] = json!(reasoning);
     }
     entry
 }

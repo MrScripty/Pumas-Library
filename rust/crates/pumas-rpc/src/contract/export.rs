@@ -1282,6 +1282,8 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
                 memory_bytes: Some(1 << 30),
                 loaded_at: Some("2026-11-05T00:00:00Z".into()),
                 last_error: Some(error.clone()),
+                tool_calls: None,
+                reasoning: None,
             }],
             last_errors: vec![error],
             ..ServingStatusSnapshot::empty()

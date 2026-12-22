@@ -96,13 +96,80 @@ vLLM's manifest adds `VLLM_NO_USAGE_STATS=1` and `VLLM_DO_NOT_TRACK=1`.
 Both add `TRANSFORMERS_OFFLINE=1`. SGLang has no usage reporting to turn
 off.
 
+## Tool calls and reasoning
+
+Neither server turns a model's tool-call markup into OpenAI `tool_calls`
+unless it is started with a parser for that model's format. vLLM refuses a
+request with `tools` outright without one, and SGLang returns the markup as
+plain `content`. A server also returns the model's thinking apart from its
+answer only with a reasoning parser.
+
+Each manifest declares its parsers as data, under `worker.launch.toolCalls`
+and `worker.launch.reasoning`: the `args` that pass a parser (`{value}`), and
+ordered `rules`. A rule names a `parser` and the facts it needs: the
+`modelTypes` or `architectures` in the model's `config.json`, or text its
+chat template contains (`chatTemplateContains`). Every fact a rule names
+must hold, and the first rule that matches wins. At every launch Pumas reads
+the model's own `config.json` and chat template (`chat_template.jinja`, or
+the `chat_template` in `tokenizer_config.json` or `chat_template.json`) and
+passes the parser of the first rule that matches.
+
+| Format | vLLM | SGLang |
+| --- | --- | --- |
+| gpt-oss (`model_type` `gpt_oss`) | `openai` | `gpt-oss` |
+| XML calls (`<function=`, `<parameter=`), as in Qwen3-Coder and Qwen3.6 | `qwen3_coder` | `qwen3_coder` |
+| Hermes JSON in `<tool_call>`, as in Qwen2.5, Qwen3 and Hermes | `hermes` | `qwen` for Qwen models, `hermes` otherwise |
+| Mistral (`[TOOL_CALLS]`) | `mistral` | `mistral` |
+| Llama 3.x JSON calls | `llama3_json` | `llama3` |
+| Thinking in `<think>` with an `enable_thinking` switch, as in Qwen3 | `qwen3` | `qwen3` |
+| Other thinking in `<think>` | `deepseek_r1` | `deepseek-r1` |
+
+The parsers follow each server's own recipes and parser lists, at the
+releases Pumas resolves (vLLM
+[v0.35.0](https://github.com/vllm-project/vllm/blob/v0.35.0/docs/features/tool_calling.md),
+SGLang
+[v1.0.1](https://github.com/sgl-project/sglang/blob/v1.0.1/docs/docs/advanced_features/tool_parser.mdx)).
+vLLM has no automatic choice: it takes a parser by name only
+([`parser_manager.py`](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/parser/parser_manager.py)).
+SGLang has `--tool-call-parser auto`, but Pumas chooses the parser itself on
+both servers, so the serving can report which one runs.
+
+A model that matches no rule is served without that parser, never refused.
+Its serving says so with the reason, naming the files that were read.
+
+Each kind also becomes a preset option, **Tool-call parser** and
+**Reasoning parser**, with the choices Automatic (the default: the rules
+above), Off, and each parser the manifest names. A preset can pick a parser
+for a model no rule matches, or turn one off.
+
 ## What a served model reports
 
 `/v1/models` names the engine (`vLLM` or `SGLang`) and its installed version,
 for example `v0.35.0+cuda`. It also names the device of the build serving the
 model (`cuda` or `cpu`).
 
+`/v1/models`, `/v1/served-models` and `/v1/capabilities` report, per
+serving, `tool_calls` and `reasoning`. Each holds `available`, the `parser`,
+and `chosen_by` (`model` when the rules chose it, `preset` when the preset
+did), or `available: false` and the `reason`. For example:
+
+```json
+"tool_calls": {"available": true, "parser": "hermes", "chosen_by": "model"},
+"reasoning": {"available": true, "parser": "qwen3", "chosen_by": "model"}
+```
+
+Runtimes for which Pumas chooses no parser, such as llama.cpp, do not report
+these fields.
+
 ## Known limits
+
+- A parser name that the installed server version does not have makes the
+  server fail at startup. The serving then fails with the server's own
+  error in the runtime log. The manifests name only parsers the resolved
+  releases have.
+- Pumas does not refuse a request with `tools` for a serving that runs
+  without a tool-call parser. The serving's `tool_calls` entry says why
+  there is none.
 
 - SGLang compiles some CUDA kernels when a model first runs, so it needs the
   CUDA toolkit's compiler (`nvcc`) on the host. The manifest declares it

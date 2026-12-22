@@ -329,6 +329,77 @@ pub struct ServedModelStatus {
     pub loaded_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<ModelServeError>,
+    /// Whether the serving's server turns the model's tool-call markup into
+    /// OpenAI `tool_calls`, and why not when it does not. Absent where Pumas
+    /// chooses no parser for the runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<ServedOutputParsing>,
+    /// Whether the serving's server returns the model's thinking apart from
+    /// its answer, and why not when it does not. Absent where Pumas chooses
+    /// no parser for the runtime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<ServedOutputParsing>,
+}
+
+/// Whether a serving's server parses one kind of model output (tool calls,
+/// reasoning) into its OpenAI fields: the parser it runs and what chose it,
+/// or why it runs none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub struct ServedOutputParsing {
+    pub available: bool,
+    /// The server's own name for the parser it runs (`hermes`), when
+    /// available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parser: Option<String>,
+    /// What chose the parser, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chosen_by: Option<ParserChoiceSource>,
+    /// Why the server runs no parser, when unavailable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl ServedOutputParsing {
+    /// The server runs `parser`, chosen by `chosen_by`.
+    pub fn selected(parser: impl Into<String>, chosen_by: ParserChoiceSource) -> Self {
+        Self {
+            available: true,
+            parser: Some(parser.into()),
+            chosen_by: Some(chosen_by),
+            reason: None,
+        }
+    }
+
+    /// The server runs no parser, for `reason`.
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            available: false,
+            parser: None,
+            chosen_by: None,
+            reason: Some(reason.into()),
+        }
+    }
+}
+
+/// What chose the parser a serving runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ParserChoiceSource {
+    /// The plugin's rules, matched against the model's chat template and
+    /// `config.json`.
+    Model,
+    /// The serving preset's option.
+    Preset,
+}
+
+/// The parsers a Tier 1 server launch chose for its model.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ServedOutputParsers {
+    pub tool_calls: Option<ServedOutputParsing>,
+    pub reasoning: Option<ServedOutputParsing>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -635,6 +706,8 @@ mod tests {
             memory_bytes: Some(1024),
             loaded_at: Some("2026-05-11T00:00:00Z".to_string()),
             last_error: None,
+            tool_calls: None,
+            reasoning: None,
         };
         let encoded = serde_json::to_value(&status).unwrap();
 

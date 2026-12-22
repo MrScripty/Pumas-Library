@@ -215,6 +215,9 @@ pub struct PresetLaunchArgs {
     pub automatic_placement: bool,
     /// Component slots the chosen values run on the CPU from host memory.
     pub host_slots: Vec<String>,
+    /// The value each choice option takes, its default when unset, by
+    /// option id.
+    pub choices: BTreeMap<String, String>,
 }
 
 /// The options that apply to a preset in `mode` on `device_mode`.
@@ -294,6 +297,7 @@ pub fn launch_args(
         args: Vec::new(),
         automatic_placement: true,
         host_slots: Vec::new(),
+        choices: BTreeMap::new(),
     };
     for option in options_for_mode(options, mode, device_mode) {
         let chosen = match (&option.kind, values.get(&option.id)) {
@@ -308,6 +312,7 @@ pub fn launch_args(
                 };
                 let choice = choices.iter().find(|choice| &choice.id == id);
                 if let Some(choice) = choice {
+                    launch.choices.insert(option.id.clone(), choice.id.clone());
                     for slot in &choice.host_slots {
                         if !launch.host_slots.contains(slot) {
                             launch.host_slots.push(slot.clone());

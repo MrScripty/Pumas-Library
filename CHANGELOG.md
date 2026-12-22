@@ -20,6 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
 
+### Fixed
+
+- vLLM and SGLang now serve OpenAI tool calls. Each launch passes the
+  tool-call and reasoning parsers that the model's own `config.json` and
+  chat template call for, chosen by rules in the plugin manifests. A model
+  that matches no rule is served without a parser, with the reason.
+  `/v1/models`, `/v1/served-models` and `/v1/capabilities` report each
+  serving's `tool_calls` and `reasoning`. A preset can choose a parser or
+  turn one off.
+
 ## [0.9.0] - 2026-12-21
 
 ### Added

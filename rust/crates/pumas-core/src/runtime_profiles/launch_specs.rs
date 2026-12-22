@@ -195,6 +195,8 @@ pub(super) fn derive_managed_profile_launch_specs(
             device: profile.device.clone(),
             automatic_placement: preset.automatic_placement,
             host_slots: preset.host_slots,
+            preset_choices: preset.choices,
+            output_parsers: None,
         });
     }
 

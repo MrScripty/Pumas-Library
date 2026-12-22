@@ -38,6 +38,8 @@ fn loaded_status(model_id: &str, profile_id: &str, model_alias: Option<&str>) ->
         memory_bytes: None,
         loaded_at: None,
         last_error: None,
+        tool_calls: None,
+        reasoning: None,
     }
 }
 
@@ -140,6 +142,8 @@ async fn record_onnx_served_model(state: &AppState) {
             memory_bytes: None,
             loaded_at: None,
             last_error: None,
+            tool_calls: None,
+            reasoning: None,
         })
         .await
         .unwrap();
@@ -186,6 +190,8 @@ async fn record_llama_served_model(state: &AppState, endpoint_url: &str) {
             memory_bytes: None,
             loaded_at: None,
             last_error: None,
+            tool_calls: None,
+            reasoning: None,
         })
         .await
         .unwrap();
@@ -864,6 +870,8 @@ async fn openai_proxy_rejects_ambiguous_embedding_alias() {
             memory_bytes: None,
             loaded_at: None,
             last_error: None,
+            tool_calls: None,
+            reasoning: None,
         })
         .await
         .unwrap();
@@ -1347,6 +1355,54 @@ fn an_id_served_by_several_profiles_states_only_what_they_share() {
     assert_eq!(single[0]["context_length"], 8192);
     assert_eq!(single[0]["engine"]["version"], "b2");
     assert_eq!(single[0]["operations"], json!(["text_generation"]));
+}
+
+#[test]
+fn a_model_entry_reports_its_servings_output_parsers_when_they_are_shared() {
+    use pumas_library::models::{ParserChoiceSource, ServedOutputParsing};
+    let mut model = loaded_status("chat", "vllm", None);
+    model.provider = RuntimeProviderId::Vllm;
+    // Pumas chose no parser: the entry states nothing about them.
+    let entry = openai_model_entry_with(model.clone(), None, None);
+    assert!(entry.get("tool_calls").is_none(), "{entry}");
+    assert!(entry.get("reasoning").is_none(), "{entry}");
+
+    model.tool_calls = Some(ServedOutputParsing::selected(
+        "qwen3_coder",
+        ParserChoiceSource::Preset,
+    ));
+    model.reasoning = Some(ServedOutputParsing::unavailable(
+        "the serving preset turns the reasoning parser off (Reasoning parser option)",
+    ));
+    let entry = openai_model_entry_with(model.clone(), None, None);
+    assert_eq!(
+        entry["tool_calls"],
+        json!({"available": true, "parser": "qwen3_coder", "chosen_by": "preset"})
+    );
+    assert_eq!(
+        entry["reasoning"],
+        json!({
+            "available": false,
+            "reason": "the serving preset turns the reasoning parser off (Reasoning parser option)"
+        })
+    );
+
+    // Two profiles serving the id with different parsers: neither is stated.
+    let mut other = model.clone();
+    other.profile_id = RuntimeProfileId::parse("sglang").unwrap();
+    other.tool_calls = Some(ServedOutputParsing::selected(
+        "qwen",
+        ParserChoiceSource::Model,
+    ));
+    let entries = openai_model_entries(
+        vec![model, other],
+        |model| model,
+        |model, _| openai_model_entry_with(model, None, None),
+    );
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].get("tool_calls").is_none(), "{}", entries[0]);
+    // The reasoning outcome is the same on both, so it stays.
+    assert_eq!(entries[0]["reasoning"]["available"], false);
 }
 
 #[test]

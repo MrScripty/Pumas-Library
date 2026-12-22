@@ -289,6 +289,8 @@ pub(super) async fn serve_llama_cpp_router_model(
         memory_bytes: None,
         loaded_at: None,
         last_error: None,
+        tool_calls: None,
+        reasoning: None,
     };
     let publication = match &owned {
         Some(owned) => state

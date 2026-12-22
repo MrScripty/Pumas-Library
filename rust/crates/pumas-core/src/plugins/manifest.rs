@@ -760,6 +760,14 @@ pub struct WorkerLaunch {
     /// at launch, and the headroom it leaves.
     #[serde(default)]
     pub memory_fraction: Option<WorkerMemoryFraction>,
+    /// How the server is told its tool-call parser, and the rules that pick
+    /// one from a model's chat template and `config.json`.
+    #[serde(default)]
+    pub tool_calls: Option<crate::providers::output_parsers::ParserSelection>,
+    /// How the server is told its reasoning parser, and the rules that pick
+    /// one from a model's chat template and `config.json`.
+    #[serde(default)]
+    pub reasoning: Option<crate::providers::output_parsers::ParserSelection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1581,6 +1589,8 @@ impl InferenceBackendManifest {
                 env: launch.env.clone(),
                 health_path: launch.readiness.health.clone(),
                 models_path: launch.readiness.models.clone(),
+                tool_calls: launch.tool_calls.clone(),
+                reasoning: launch.reasoning.clone(),
             },
             builds,
         })
@@ -1711,6 +1721,27 @@ impl InferenceBackendManifest {
                          0 and below 1"
                     ));
                 }
+            }
+        }
+        for kind in crate::providers::output_parsers::ParserKind::ALL {
+            let parsers = match kind {
+                crate::providers::output_parsers::ParserKind::ToolCalls => &launch.tool_calls,
+                crate::providers::output_parsers::ParserKind::Reasoning => &launch.reasoning,
+            };
+            let Some(parsers) = parsers else { continue };
+            parsers.violations(kind, fail);
+            let option = kind.preset_option_id();
+            if self
+                .placement
+                .preset_options
+                .iter()
+                .any(|declared| declared.id == option)
+            {
+                fail(format!(
+                    "placement.presetOptions declares {option:?}, which worker.launch.{} \
+                     projects to",
+                    kind.manifest_field()
+                ));
             }
         }
         for (control, spec) in &self.placement.controls {

@@ -58,6 +58,8 @@ pub struct OwnedRuntimeProfileObservation {
 pub struct OwnedRuntimeProfileLaunchReceipt {
     pub response: LaunchResponse,
     pub observation: Option<OwnedRuntimeProfileObservation>,
+    /// The output parsers a Tier 1 server launch chose for its model.
+    pub output_parsers: Option<crate::models::ServedOutputParsers>,
 }
 
 #[derive(Debug, Default)]
@@ -519,6 +521,7 @@ impl RuntimeProfileProcessOwner {
                     return Ok(OwnedRuntimeProfileLaunchReceipt {
                         response,
                         observation: outcome.ok(),
+                        output_parsers: None,
                     });
                 }
                 tokio::time::sleep(OBSERVATION_INTERVAL).await;
@@ -1405,6 +1408,8 @@ mod tests {
                 device: Default::default(),
                 automatic_placement: true,
                 host_slots: Vec::new(),
+                preset_choices: Default::default(),
+                output_parsers: None,
             };
             let config = BinaryLaunchConfig {
                 tag: "fixture".into(),
@@ -2076,6 +2081,8 @@ mod tests {
             memory_bytes: None,
             loaded_at: None,
             last_error: None,
+            tool_calls: None,
+            reasoning: None,
         };
         serving
             .record_loaded_model_for_owned_profile(served.clone(), &fixture.owner, &receipt)
@@ -2105,6 +2112,8 @@ mod tests {
             memory_bytes: None,
             loaded_at: None,
             last_error: None,
+            tool_calls: None,
+            reasoning: None,
         };
         serving.record_loaded_model(unrelated.clone()).await;
         let _ = updates.recv().await.unwrap();
@@ -2321,6 +2330,8 @@ mod tests {
             memory_bytes: None,
             loaded_at: None,
             last_error: None,
+            tool_calls: None,
+            reasoning: None,
         };
         assert!(
             serving
@@ -2616,6 +2627,8 @@ mod tests {
             memory_bytes: None,
             loaded_at: None,
             last_error: None,
+            tool_calls: None,
+            reasoning: None,
         };
         let initial = service.status().await.snapshot.cursor;
         assert!(service

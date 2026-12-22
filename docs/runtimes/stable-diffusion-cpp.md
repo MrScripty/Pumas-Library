@@ -16,8 +16,9 @@ this GPU first:
 | Windows x64 | `cuda12` (with upstream's CUDA runtime archive), `vulkan`, `rocm`, `cpu` |
 | macOS arm64 | `metal` |
 
-Intel Macs and Windows on Arm get no build: upstream publishes none, and the
-versions list says so.
+Pumas runs stable-diffusion.cpp on Apple silicon Macs only, and upstream
+publishes no Windows on Arm build. On such a host the versions list offers no
+build, and an install or serve is refused with the reason.
 
 ## Platform qualification
 
@@ -45,7 +46,8 @@ build by instruction set (`win-avx2-x64` and others) instead of one
 `win-cpu-x64` zip; for those releases the versions list offers the `cuda12`,
 `vulkan` and `rocm` builds only.
 
-Upstream builds its Linux zips on Ubuntu 26.04, so they need that release's C
+Upstream builds its Linux zips on a recent Ubuntu (24.04 or 26.04, by
+release), so they need that release's C
 and C++ runtime versions. After extraction Pumas checks every library the
 build loads: it must ship in the version or be a host-owned system library,
 and the host's copy must define the symbol versions the build needs. An

@@ -58,6 +58,7 @@ class MatchingTests(unittest.TestCase):
             "runtime_profiles::launch_specs::sd_serve_tests",
             "runtime_profiles::process_owner::platform_tests::",
             "handlers::serving_sd_cpp::tests",
+            "sd_cpp_runtime::tests",
         ):
             for host in ("Windows", "macOS"):
                 self.assertTrue(

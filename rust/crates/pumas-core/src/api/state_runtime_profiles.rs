@@ -2301,7 +2301,7 @@ mod tests {
     fn sd_cpp_command_line_names_the_server_components_scratch_and_key() {
         use crate::model_library::components::ModelComponents;
         let temp = tempfile::tempdir().unwrap();
-        // A space in the library path stays one argument.
+        // A library path with a space: each path is one argument value.
         let library = temp.path().join("model library");
         let package = library.join("diffusion/flux3-klein");
         std::fs::create_dir_all(&package).unwrap();

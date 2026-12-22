@@ -16,12 +16,14 @@
     "commandLine": "api::state_runtime_profiles::tests::sd_cpp_command_line_names_the_server_components_scratch_and_key and runtime_profiles::launch_specs::sd_serve_tests: the listener, component, CPU, scratch and key-file arguments, with paths as the child takes them",
     "refusals": "sd_cpp_distribution::tests::a_cuda_build_without_a_fitting_driver_is_refused_with_the_reason (no NVIDIA driver, or one older than the build's CUDA runtime), plus the platform and archive refusals above",
     "lifecycle": "runtime_profiles::process_owner::platform_tests::sd_cpp_profile_starts_listens_restarts_and_stops_its_whole_tree: a stand-in server (the test executable, answering /health) is launched as an sd_serve profile, owns its listener, answers, and is stopped and restarted with its whole process tree ended",
-    "servePath": "handlers::serving_sd_cpp::tests and sd_cpp_runtime::tests (pumas-rpc): the recipe, capabilities and job requests against a loopback stand-in, with the launch key",
+    "servePath": "handlers::serving_sd_cpp::tests and sd_cpp_runtime::tests (pumas-rpc): the recipe, capabilities and job requests against a loopback stand-in, with a bearer key (the launch key file's round trip is in the commandLine test)",
     "extractionDetail": "the Darwin arm64 zip installs sd-server executable at the version root; the managed process runs in a process group ended with Pumas"
   },
   "unproven": [
     "No real stable-diffusion.cpp build has been installed or run on macOS.",
     "No image or video has been generated on macOS, on any GPU or on the CPU.",
-    "Whether upstream's build loads its own libraries on this platform (DLL or dylib resolution) is not tested; the Linux library check does not run here."
+    "Whether upstream's build loads its own libraries on this platform (DLL or dylib resolution) is not tested; the Linux library check does not run here.",
+    "The download, SHA-256 verification and publication steps of an install run on Linux CI only; on this platform the install is checked from asset selection and extraction onward.",
+    "The sd_serve launch preparation (prepare_runtime_profile_launch_spec) is checked in parts (listener, components, CPU arguments, scratch and key) rather than end to end, and the stand-in lifecycle uses the shared process-owner harness that also runs for trellis.cpp and llama.cpp."
   ]
 }

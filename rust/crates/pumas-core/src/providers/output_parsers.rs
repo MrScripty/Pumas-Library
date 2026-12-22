@@ -403,8 +403,9 @@ pub struct ModelFormat {
 /// The chat template's own file, as Transformers saves it.
 const CHAT_TEMPLATE_FILE: &str = "chat_template.jinja";
 /// The folder of named templates (`tool_use.jinja`, ...) Transformers saves
-/// beside [`CHAT_TEMPLATE_FILE`].
-const NAMED_TEMPLATES_DIR: &str = "chat_templates";
+/// beside [`CHAT_TEMPLATE_FILE`] (`CHAT_TEMPLATE_DIR` in
+/// `transformers/utils/hub.py`).
+const NAMED_TEMPLATES_DIR: &str = "additional_chat_templates";
 /// Files whose JSON holds `chat_template`: a string, or named templates,
 /// in the order Transformers falls back to them after
 /// [`CHAT_TEMPLATE_FILE`].
@@ -414,7 +415,7 @@ impl ModelFormat {
     /// Read the model's format from its package directory: `config.json`,
     /// and the chat templates the server renders. That is the first source
     /// that holds one: `chat_template.jinja` with the named templates in
-    /// `chat_templates/`, then `chat_template` in `chat_template.json`, then
+    /// `additional_chat_templates/`, then `chat_template` in `chat_template.json`, then
     /// in `tokenizer_config.json`. A stale template left in a later source
     /// does not choose the parser. A file that is missing shows nothing.
     pub async fn read(package: &Path) -> Self {
@@ -440,7 +441,7 @@ impl ModelFormat {
             format.add_template(CHAT_TEMPLATE_FILE, &template);
         }
         for template in named_templates(&package.join(NAMED_TEMPLATES_DIR)).await {
-            format.add_template("chat_templates/", &template);
+            format.add_template("additional_chat_templates/", &template);
         }
         for file in TEMPLATE_JSON_FILES {
             if !format.chat_template.is_empty() {
@@ -507,7 +508,7 @@ impl ModelFormat {
     }
 }
 
-/// The named templates (`*.jinja`) in a `chat_templates/` folder, in name
+/// The named templates (`*.jinja`) in an `additional_chat_templates/` folder, in name
 /// order. A missing folder holds none.
 async fn named_templates(dir: &Path) -> Vec<String> {
     let Ok(mut entries) = tokio::fs::read_dir(dir).await else {

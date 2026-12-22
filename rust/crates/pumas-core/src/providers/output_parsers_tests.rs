@@ -126,8 +126,18 @@ fn hermes() -> Fixture {
 /// variable turns it on; its prompt ends with `</think>` otherwise.
 fn deepseek_v3() -> Fixture {
     Fixture::new(serde_json::json!({"model_type": "deepseek_v3", "architectures": ["DeepseekV3ForCausalLM"]}))
-        .tokenizer_template(
+        .tokenizer_template(concat!(
+            "{% if not thinking is defined %}{% set thinking = false %}{% endif %}",
             "{%- if thinking %}{{'<｜Assistant｜><think>'}}{%- else %}{{'<｜Assistant｜></think>'}}{%- endif %}",
+        ))
+}
+
+/// DeepSeek-R1: DeepSeek-V3 weights whose template always opens `<think>`,
+/// with no switch.
+fn deepseek_r1() -> Fixture {
+    Fixture::new(serde_json::json!({"model_type": "deepseek_v3", "architectures": ["DeepseekV3ForCausalLM"]}))
+        .tokenizer_template(
+            "{% if add_generation_prompt %}{{'<｜Assistant｜><think>\\n'}}{% endif %}",
         )
 }
 
@@ -185,6 +195,7 @@ async fn each_family_selects_the_parser_its_own_files_show_on_vllm() {
         (mistral(), Some("mistral"), None),
         (hermes(), Some("hermes"), None),
         (deepseek_v3(), None, Some("deepseek_v3")),
+        (deepseek_r1(), None, Some("deepseek_r1")),
         (r1_distill(), None, Some("deepseek_r1")),
         (gpt_oss(), Some("openai"), Some("openai_gptoss")),
         (mentions_think(), None, None),
@@ -217,6 +228,7 @@ async fn sglang_names_the_same_formats_with_its_own_parsers() {
         // Hermes parser reads it.
         (hermes(), Some("hermes"), None),
         (deepseek_v3(), None, Some("deepseek-v3")),
+        (deepseek_r1(), None, Some("deepseek-r1")),
         (r1_distill(), None, Some("deepseek-r1")),
         (gpt_oss(), Some("gpt-oss"), Some("gpt-oss")),
         (mentions_think(), None, None),
@@ -343,11 +355,15 @@ async fn the_template_the_server_renders_chooses_not_a_stale_one_in_a_later_file
 }
 
 #[tokio::test]
-async fn a_named_tool_use_template_in_chat_templates_chooses_the_parser() {
-    // Transformers saves extra templates as `chat_templates/<name>.jinja`
-    // and renders `tool_use` for requests with tools.
+async fn a_named_tool_use_template_in_additional_chat_templates_chooses_the_parser() {
+    // Transformers saves extra templates as
+    // `additional_chat_templates/<name>.jinja` and renders `tool_use` for
+    // requests with tools. A folder of another name is not read.
     let fixture = unknown_family().jinja_template("{{ messages }}");
-    let named = fixture.dir.path().join("chat_templates");
+    let other = fixture.dir.path().join("chat_templates");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(other.join("tool_use.jinja"), "<function=").unwrap();
+    let named = fixture.dir.path().join("additional_chat_templates");
     std::fs::create_dir(&named).unwrap();
     std::fs::write(
         named.join("tool_use.jinja"),
@@ -358,7 +374,7 @@ async fn a_named_tool_use_template_in_chat_templates_chooses_the_parser() {
     let format = fixture.format().await;
     assert_eq!(
         format.template_files,
-        ["chat_template.jinja", "chat_templates/"]
+        ["chat_template.jinja", "additional_chat_templates/"]
     );
     assert_eq!(
         chosen(&launch("vllm"), ParserKind::ToolCalls, &format).as_deref(),

@@ -13,7 +13,8 @@
     "workflow": ".github/workflows/build.yml",
     "job": "community-tokens-windows-e2e",
     "runner": "windows-2025",
-    "run": "https://github.com/MrScripty/Pumas-Library/actions/runs/51107526208",
+    "run": "https://github.com/MrScripty/Pumas-Library/actions/runs/51107526208/job/157849603594",
+    "notes": "The job passed on a466b107; the run as a whole was cancelled after it, superseded by the push that recorded this evidence.",
     "pull_request": "https://github.com/MrScripty/Pumas-Library/pull/380",
     "pumas_commit": "a466b10766d3b3c5b2d0543fb036d6f52796b9be"
   },

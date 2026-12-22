@@ -452,7 +452,8 @@ async fn an_asset_that_is_not_the_one_github_published_is_not_installed() {
             ("ct-agent-linux-amd64".into(), agent),
             ("SHA256SUMS".into(), sums.into_bytes()),
         ],
-        Some(("ct-agent-linux-amd64".into(), b"tampered".to_vec())),
+        // The same length, so only the digest can tell them apart.
+        Some(("ct-agent-linux-amd64".into(), b"agenT".to_vec())),
     )
     .await;
     let root = tempfile::tempdir().unwrap();
@@ -470,5 +471,32 @@ async fn an_asset_that_is_not_the_one_github_published_is_not_installed() {
     .await
     .unwrap_err();
     assert_eq!(error.stage, BuildStage::Fetch);
+    assert!(
+        error
+            .reason
+            .contains("does not match the SHA-256 GitHub publishes for it"),
+        "{}",
+        error.reason
+    );
     assert_eq!(source_build::installed(&installs).unwrap(), None);
+}
+
+#[test]
+fn a_staged_copy_that_is_not_the_checked_one_replaces_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let installs = root.path().join("installs");
+    let built = root.path().join("built");
+    std::fs::write(&built, b"agent").unwrap();
+    let error = source_build::publish(
+        &installs,
+        "ct-agent",
+        COMMIT,
+        &built,
+        Some(&sha256_hex(b"another")),
+        |_, _| unreachable!("no receipt is made for a refused copy"),
+    )
+    .unwrap_err();
+    assert!(error.contains("it was not installed"), "{error}");
+    assert_eq!(source_build::installed(&installs).unwrap(), None);
+    assert!(!installs.join(COMMIT).exists());
 }

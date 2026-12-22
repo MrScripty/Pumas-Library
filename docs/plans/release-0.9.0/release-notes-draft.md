@@ -185,6 +185,10 @@ connector plugin (ADR 0017, proposed in
 - The connector sees only a per-launch loopback listener that serves the
   shared models. Its token is kept only in the OS keychain.
 - Sharing pauses while you run your own generation.
+- The connector follows the rebuilt ct-agent: it reads the shared model list
+  from the listener itself, and a connector that does not stop within 10
+  seconds of its drain signal is stopped
+  ([#365](https://github.com/MrScripty/Pumas-Library/pull/365)).
 
 ### Presets
 
@@ -278,6 +282,12 @@ size and a **Remove prepared files** action
   with reasons, but has not yet generated an image with the Nunchaku extra
   installed.
 - **Strata.** It serves on Linux with an NVIDIA GPU only.
+- **Community Tokens on Windows and macOS.** The Windows connector is built
+  and declared, but it is `planned`: sharing stays unavailable on Windows,
+  with its reason, until a Windows host records its evidence. The macOS
+  variant is also `planned`, until Apple Silicon CI records its evidence.
+  Sharing is qualified on Linux x86_64 only
+  ([#365](https://github.com/MrScripty/Pumas-Library/pull/365)).
 - **Runtimes that Pumas does not manage on some platforms.** Pumas refuses
   these profiles, with the reason:
   - Basalt on Windows and macOS. Basalt publishes Windows builds, but Pumas

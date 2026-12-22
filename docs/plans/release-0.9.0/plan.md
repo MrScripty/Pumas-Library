@@ -173,6 +173,8 @@ evidence in its PR; the release notes should list them.
   hardware is available. The Vulkan, ROCm and SYCL builds are listed but
   were not run.
 - **Strata:** serves on Linux with an NVIDIA GPU only ([#236]).
+- **Community Tokens on Windows and macOS:** both connector variants are
+  `planned`; sharing is qualified on Linux x86_64 only ([#365]).
 - **Intel Macs:** runtime builds for Intel Macs are no longer offered
   ([#323]).
 - **Basalt on Windows and macOS, trellis.cpp and Strata on macOS, Strata
@@ -346,3 +348,4 @@ Merged since the 2026-12-09 refresh: [#240], [#250], [#251], [#252], [#269],
 [#359]: https://github.com/MrScripty/Pumas-Library/issues/359
 [#360]: https://github.com/MrScripty/Pumas-Library/pull/360
 [#362]: https://github.com/MrScripty/Pumas-Library/pull/362
+[#365]: https://github.com/MrScripty/Pumas-Library/pull/365

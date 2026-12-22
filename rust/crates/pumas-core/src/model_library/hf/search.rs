@@ -215,8 +215,9 @@ impl HuggingFaceClient {
     /// Search for models on HuggingFace with automatic caching.
     ///
     /// This method transparently handles caching:
-    /// - Checks SQLite cache for recent search results
-    /// - Falls back to HuggingFace API if cache miss or stale
+    /// - Reuses cached search results until they are evicted, unless
+    ///   `params.refresh` asks Hugging Face again
+    /// - Falls back to HuggingFace API on a cache miss
     /// - Enriches results with download options (file sizes)
     /// - Caches results for future queries
     ///
@@ -237,16 +238,21 @@ impl HuggingFaceClient {
         let offset = params.offset.unwrap_or(0);
         let kind = params.kind.as_deref();
 
-        // Check cache for existing search results
-        match get_cached_search_results_async(
-            cache.clone(),
-            params.query.clone(),
-            kind.map(str::to_string),
-            limit,
-            offset,
-        )
-        .await
-        {
+        // Cached results are reused until evicted; an explicit refresh asks
+        // Hugging Face again and replaces them.
+        let cached = if params.refresh {
+            Ok(None)
+        } else {
+            get_cached_search_results_async(
+                cache.clone(),
+                params.query.clone(),
+                kind.map(str::to_string),
+                limit,
+                offset,
+            )
+            .await
+        };
+        match cached {
             Ok(Some(models)) => {
                 info!(
                     "Cache hit for search '{}': {} models",
@@ -274,6 +280,7 @@ impl HuggingFaceClient {
                     }
                 }
 
+                self.enforce_cache_bound().await;
                 return Ok(enriched.into_iter().map(|(model, _)| model).collect());
             }
             Ok(None) => {
@@ -315,6 +322,7 @@ impl HuggingFaceClient {
                 warn!("Failed to cache repo details for {}: {}", model.repo_id, e);
             }
         }
+        self.enforce_cache_bound().await;
 
         Ok(enriched.into_iter().map(|(model, _)| model).collect())
     }
@@ -482,8 +490,13 @@ impl HuggingFaceClient {
 
             // Fetch from API
             let mut learned = None;
+            let changed_at = model
+                .release_date
+                .as_deref()
+                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                .map(|value| value.with_timezone(&chrono::Utc));
             match self
-                .download_details_observed(&model.repo_id, &model.quants)
+                .download_details_observed(&model.repo_id, &model.quants, changed_at)
                 .await
             {
                 Ok((details, seen_with)) => {
@@ -785,22 +798,26 @@ impl HuggingFaceClient {
         repo_id: &str,
         quants: &[String],
     ) -> Result<crate::models::HfDownloadDetails> {
-        self.download_details_observed(repo_id, quants)
+        self.download_details_observed(repo_id, quants, None)
             .await
             .map(|(details, _)| details)
     }
 
-    /// Download details and how the tree they come from was seen.
+    /// Download details and how the tree they come from was seen. A cached
+    /// tree from before `changed_at` (a fresh search's `lastModified`) is
+    /// fetched again.
     async fn download_details_observed(
         &self,
         repo_id: &str,
         quants: &[String],
+        changed_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<(crate::models::HfDownloadDetails, Option<HfSeenWith>)> {
         let (tree, seen_with) = self
             .repo_files_at_revision_observed(
                 repo_id,
                 &crate::model_library::artifact_identity::DownloadRevision::legacy_main(),
                 true,
+                changed_at,
             )
             .await?;
         let download_options = Self::extract_download_options_from_tree(&tree, quants);
@@ -908,6 +925,7 @@ mod tests {
                 hydrate_limit: Some(0),
                 offset: None,
                 format: None,
+                refresh: false,
             })
             .await
             .unwrap();

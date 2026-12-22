@@ -1,14 +1,16 @@
 //! HuggingFace search cache using SQLite.
 //!
 //! Provides intelligent caching for HuggingFace model searches:
-//! - Search result caching with configurable TTL
+//! - Search results are reused until they are evicted; nothing expires by age
 //! - Model detail caching with lastModified-based invalidation
-//! - LRU eviction when cache exceeds size limit
+//! - One size bound shared with the other HF cache stores, evicting the
+//!   records observed longest ago first (`hf::cache_bound`)
 //! - Graceful degradation when database unavailable
 //!
 //! See CACHING.md for detailed documentation.
 
 use crate::error::{PumasError, Result};
+use crate::model_library::hf::cache_bound::{oldest_first, BoundRecord};
 use crate::model_library::types::HfSeenWith;
 use crate::models::{DownloadOption, HuggingFaceModel};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -17,10 +19,23 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tracing::debug;
 
-/// Default maximum cache size (4GB).
-const DEFAULT_MAX_SIZE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// Default size bound for the Hugging Face caches together: about 2 GB, a
+/// rolling window the user can change (owner decision on #376).
+pub const HF_CACHE_DEFAULT_MAX_BYTES: u64 = 2_000_000_000;
+const DEFAULT_MAX_SIZE_BYTES: u64 = HF_CACHE_DEFAULT_MAX_BYTES;
 
-/// Default search TTL (24 hours).
+/// The default this store saved before the bound covered every HF cache
+/// store. A saved value equal to it was never chosen by a user (no setting
+/// existed), so it is moved to the new default once.
+const LEGACY_DEFAULT_MAX_SIZE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+/// `cache_config` key recording that `max_size_bytes` bounds every HF cache
+/// store, so the migration above runs once.
+const SIZE_BOUND_SCOPE_KEY: &str = "max_size_bytes_scope";
+const SIZE_BOUND_SCOPE: &str = "hf-cache-stores";
+
+/// Default search TTL (24 hours). No longer applied: kept for the
+/// configuration's shape.
 const DEFAULT_SEARCH_TTL_SECONDS: u64 = 24 * 60 * 60;
 
 /// Default lastModified check threshold (24 hours).
@@ -36,11 +51,14 @@ const DOWNLOAD_OPTION_EXTRACTION_VERSION: u32 = 2;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub struct HfCacheConfig {
-    /// Maximum cache size in bytes (default: 4GB).
+    /// The size bound over every Hugging Face cache store together (search
+    /// cache, repository trees, model details), in bytes (default: about
+    /// 2 GB). The oldest records are evicted first when it is exceeded.
     pub max_size_bytes: u64,
-    /// TTL for search results in seconds (default: 24 hours).
+    /// No longer applied: search results are reused until evicted.
     pub search_ttl_seconds: u64,
-    /// Threshold before checking lastModified (default: 24 hours).
+    /// No longer applied: a cached repository is refreshed when a search
+    /// reports a newer `lastModified`, whatever its age.
     pub last_modified_check_threshold: u64,
     /// Whether background refresh is enabled (default: true).
     pub background_refresh_enabled: bool,
@@ -188,6 +206,8 @@ impl HfSearchCache {
         cache.init_schema()?;
         cache.add_seen_with_columns()?;
         cache.init_config()?;
+        cache.migrate_size_bound()?;
+        cache.dedupe_search_rows()?;
         cache.invalidate_stale_extraction_cache()?;
 
         Ok(cache)
@@ -382,6 +402,119 @@ impl HfSearchCache {
         Ok(())
     }
 
+    /// Move a saved legacy default (4 GiB, this store only) to the bound over
+    /// every HF cache store, once. A value a user could have chosen is kept.
+    /// Keep one row per search key: the newest.
+    ///
+    /// The key's `kind` is nullable and SQLite keeps NULLs distinct in a
+    /// primary key, so earlier builds added a row for each repeat of a
+    /// search with no kind instead of replacing it. Writes now replace every
+    /// row for the key; this removes the duplicates already stored, keeping
+    /// a token tag that any of them carried.
+    fn dedupe_search_rows(&self) -> Result<()> {
+        const SAME_KEY: &str = "d.query_normalized = search_cache.query_normalized \
+             AND d.kind IS search_cache.kind AND d.result_limit = search_cache.result_limit \
+             AND d.result_offset = search_cache.result_offset AND d.rowid != search_cache.rowid";
+        let mut conn = self.conn.lock().map_err(|e| PumasError::Database {
+            message: format!("Failed to lock database: {}", e),
+            source: None,
+        })?;
+        let database_error = |e: rusqlite::Error| PumasError::Database {
+            message: format!("Failed to remove duplicate HF search rows: {}", e),
+            source: Some(e),
+        };
+        let tx = conn.transaction().map_err(database_error)?;
+        tx.execute(
+            &format!(
+                "UPDATE search_cache SET seen_with = 'token' WHERE seen_with IS NOT 'token' \
+                 AND EXISTS (SELECT 1 FROM search_cache d WHERE {SAME_KEY} \
+                             AND d.seen_with = 'token')"
+            ),
+            [],
+        )
+        .map_err(database_error)?;
+        let removed = tx
+            .execute(
+                &format!(
+                    "DELETE FROM search_cache WHERE EXISTS (SELECT 1 FROM search_cache d \
+                     WHERE {SAME_KEY} AND (d.searched_at > search_cache.searched_at \
+                     OR (d.searched_at = search_cache.searched_at \
+                         AND d.rowid > search_cache.rowid)))"
+                ),
+                [],
+            )
+            .map_err(database_error)?;
+        tx.commit().map_err(database_error)?;
+        if removed > 0 {
+            debug!("Removed {removed} duplicate HF search cache rows");
+        }
+        Ok(())
+    }
+
+    fn migrate_size_bound(&self) -> Result<()> {
+        let mut conn = self.conn.lock().map_err(|e| PumasError::Database {
+            message: format!("Failed to lock database: {}", e),
+            source: None,
+        })?;
+        let tx = conn.transaction().map_err(|e| PumasError::Database {
+            message: format!("Failed to begin HF cache bound migration: {}", e),
+            source: Some(e),
+        })?;
+        let migrated = tx
+            .query_row(
+                "SELECT 1 FROM cache_config WHERE key = ?1",
+                params![SIZE_BOUND_SCOPE_KEY],
+                |_| Ok(()),
+            )
+            .optional()
+            .map_err(|e| PumasError::Database {
+                message: format!("Failed to read HF cache bound scope: {}", e),
+                source: Some(e),
+            })?
+            .is_some();
+        if !migrated {
+            tx.execute(
+                "UPDATE cache_config SET value = ?1 WHERE key = 'max_size_bytes' AND value = ?2",
+                params![
+                    self.config.max_size_bytes.to_string(),
+                    LEGACY_DEFAULT_MAX_SIZE_BYTES.to_string()
+                ],
+            )
+            .and_then(|_| {
+                tx.execute(
+                    "INSERT OR REPLACE INTO cache_config (key, value) VALUES (?1, ?2)",
+                    params![SIZE_BOUND_SCOPE_KEY, SIZE_BOUND_SCOPE],
+                )
+            })
+            .map_err(|e| PumasError::Database {
+                message: format!("Failed to migrate HF cache bound: {}", e),
+                source: Some(e),
+            })?;
+        }
+        tx.commit().map_err(|e| PumasError::Database {
+            message: format!("Failed to commit HF cache bound migration: {}", e),
+            source: Some(e),
+        })
+    }
+
+    /// Save the size bound over every HF cache store. Callers evict down to
+    /// it (`HuggingFaceClient::set_cache_max_bytes` does both).
+    pub fn set_max_size_bytes(&self, max_size_bytes: u64) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| PumasError::Database {
+            message: format!("Failed to lock database: {}", e),
+            source: None,
+        })?;
+        conn.execute(
+            "INSERT OR REPLACE INTO cache_config (key, value) VALUES ('max_size_bytes', ?1)",
+            params![max_size_bytes.to_string()],
+        )
+        .map_err(|e| PumasError::Database {
+            message: format!("Failed to save the HF cache size bound: {}", e),
+            source: Some(e),
+        })?;
+        Ok(())
+    }
+
     /// Get current configuration.
     pub fn get_config(&self) -> Result<HfCacheConfig> {
         let conn = self.conn.lock().map_err(|e| PumasError::Database {
@@ -469,7 +602,8 @@ impl HfSearchCache {
         query.trim().to_lowercase()
     }
 
-    /// Get cached search results if available and fresh.
+    /// Get cached search results. They are reused until evicted, whatever
+    /// their age; a result whose repositories were evicted is a miss.
     pub fn get_search_results(
         &self,
         query: &str,
@@ -478,7 +612,6 @@ impl HfSearchCache {
         offset: usize,
     ) -> Result<Option<Vec<HuggingFaceModel>>> {
         let query_normalized = Self::normalize_query(query);
-        let config = self.get_config()?;
 
         let conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
@@ -492,9 +625,11 @@ impl HfSearchCache {
                 SELECT result_repo_ids, searched_at
                 FROM search_cache
                 WHERE query_normalized = ?1
-                  AND (kind = ?2 OR (kind IS NULL AND ?2 IS NULL))
+                  AND kind IS ?2
                   AND result_limit = ?3
                   AND result_offset = ?4
+                ORDER BY searched_at DESC
+                LIMIT 1
                 "#,
                 params![query_normalized, kind, limit as i64, offset as i64],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -510,25 +645,12 @@ impl HfSearchCache {
             None => return Ok(None),
         };
 
-        // Check if search is still fresh
         let searched_at = chrono::DateTime::parse_from_rfc3339(&searched_at_str)
             .map(|dt| dt.with_timezone(&chrono::Utc))
             .map_err(|_e| PumasError::Database {
                 message: "Invalid searched_at timestamp".to_string(),
                 source: None,
             })?;
-
-        let age = chrono::Utc::now()
-            .signed_duration_since(searched_at)
-            .num_seconds() as u64;
-
-        if age > config.search_ttl_seconds {
-            debug!(
-                "Search cache expired for '{}' (age: {}s, ttl: {}s)",
-                query_normalized, age, config.search_ttl_seconds
-            );
-            return Ok(None);
-        }
 
         // Parse repo IDs
         let repo_ids: Vec<String> =
@@ -542,14 +664,21 @@ impl HfSearchCache {
         let now = chrono::Utc::now().to_rfc3339();
 
         for repo_id in &repo_ids {
-            if let Some(details) = self.get_repo_details_internal(&conn, repo_id, &now)? {
-                // A cached search result was observed when the search ran.
-                models.push(HuggingFaceModel {
-                    observed_at: Some(searched_at.to_rfc3339()),
-                    cached: true,
-                    ..details.into()
-                });
-            }
+            let Some(details) = self.get_repo_details_internal(&conn, repo_id, &now)? else {
+                // Evicted since the search ran: ask Hugging Face again rather
+                // than answer with part of the result.
+                debug!(
+                    "Search cache for '{}' lost repository '{}' to eviction",
+                    query_normalized, repo_id
+                );
+                return Ok(None);
+            };
+            // A cached search result was observed when the search ran.
+            models.push(HuggingFaceModel {
+                observed_at: Some(searched_at.to_rfc3339()),
+                cached: true,
+                ..details.into()
+            });
         }
 
         debug!(
@@ -642,6 +771,36 @@ impl HfSearchCache {
         .collect()
     }
 
+    /// Whether the cached repository row reports a Hugging Face
+    /// `lastModified` later than `since`: evidence that a record about this
+    /// repository learned at `since` (a tree or details) is out of date.
+    /// Read-only; `false` without a row or a readable time.
+    pub fn changed_upstream_since(
+        &self,
+        repo_id: &str,
+        since: chrono::DateTime<chrono::Utc>,
+    ) -> Result<bool> {
+        let conn = self.conn.lock().map_err(|e| PumasError::Database {
+            message: format!("Failed to lock database: {}", e),
+            source: None,
+        })?;
+        let last_modified: Option<String> = conn
+            .query_row(
+                "SELECT last_modified FROM repo_details WHERE repo_id = ?1",
+                params![repo_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| PumasError::Database {
+                message: format!("Failed to read repository lastModified: {}", e),
+                source: Some(e),
+            })?
+            .flatten();
+        Ok(last_modified
+            .and_then(|value| chrono::DateTime::parse_from_rfc3339(&value).ok())
+            .is_some_and(|modified| modified.with_timezone(&chrono::Utc) > since))
+    }
+
     /// Get cached repo details if available.
     pub fn get_repo_details(&self, repo_id: &str) -> Result<Option<CachedRepoDetails>> {
         let conn = self.conn.lock().map_err(|e| PumasError::Database {
@@ -657,24 +816,16 @@ impl HfSearchCache {
     ///
     /// Returns true if:
     /// - No cache exists
-    /// - Cache is older than threshold AND search result has newer lastModified
+    /// - The search result has a newer lastModified than the cached row
+    ///
+    /// Age alone never refreshes a row: it is reused until evicted.
     pub fn needs_refresh(&self, repo_id: &str, search_last_modified: Option<&str>) -> Result<bool> {
-        let config = self.get_config()?;
         let cached = self.get_repo_details(repo_id)?;
 
         let cached = match cached {
             Some(c) => c,
             None => return Ok(true), // No cache, needs fetch
         };
-
-        // Check age threshold
-        let age = chrono::Utc::now()
-            .signed_duration_since(cached.cached_at)
-            .num_seconds() as u64;
-
-        if age < config.last_modified_check_threshold {
-            return Ok(false); // Cache is fresh enough
-        }
 
         // Compare lastModified timestamps
         match (cached.last_modified.as_ref(), search_last_modified) {
@@ -724,21 +875,42 @@ impl HfSearchCache {
         })?;
         let now = chrono::Utc::now().to_rfc3339();
 
-        let conn = self.conn.lock().map_err(|e| PumasError::Database {
+        let mut conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
             source: None,
         })?;
+        let database_error = |e: rusqlite::Error| PumasError::Database {
+            message: format!("Failed to cache search results: {}", e),
+            source: Some(e),
+        };
 
-        conn.execute(
+        // The key's `kind` is nullable and SQLite keeps NULLs distinct in a
+        // primary key, so `INSERT OR REPLACE` alone would add a second row
+        // for a search with no kind. Replace every row for the key instead,
+        // keeping the newest row's tag when this write has none.
+        let tx = conn.transaction().map_err(database_error)?;
+        let kept_tag: Option<String> = tx
+            .query_row(
+                "SELECT seen_with FROM search_cache WHERE query_normalized = ?1 AND kind IS ?2 \
+                 AND result_limit = ?3 AND result_offset = ?4 ORDER BY searched_at DESC LIMIT 1",
+                params![query_normalized, kind, limit as i64, offset as i64],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(database_error)?
+            .flatten();
+        tx.execute(
+            "DELETE FROM search_cache WHERE query_normalized = ?1 AND kind IS ?2 \
+             AND result_limit = ?3 AND result_offset = ?4",
+            params![query_normalized, kind, limit as i64, offset as i64],
+        )
+        .map_err(database_error)?;
+        tx.execute(
             r#"
-            INSERT OR REPLACE INTO search_cache
+            INSERT INTO search_cache
             (query_normalized, kind, result_limit, result_offset, result_repo_ids, searched_at,
              seen_with)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6,
-                    COALESCE(?7, (SELECT seen_with FROM search_cache
-                                  WHERE query_normalized = ?1 AND kind IS ?2
-                                    AND result_limit = ?3 AND result_offset = ?4
-                                  LIMIT 1)))
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
             "#,
             params![
                 query_normalized,
@@ -747,13 +919,11 @@ impl HfSearchCache {
                 offset as i64,
                 repo_ids_json,
                 now,
-                seen_with.map(HfSeenWith::as_str)
+                seen_with.map(HfSeenWith::as_str).or(kept_tag.as_deref())
             ],
         )
-        .map_err(|e| PumasError::Database {
-            message: format!("Failed to cache search results: {}", e),
-            source: Some(e),
-        })?;
+        .map_err(database_error)?;
+        tx.commit().map_err(database_error)?;
 
         debug!(
             "Cached search '{}' with {} results",
@@ -846,108 +1016,133 @@ impl HfSearchCache {
 
         debug!("Cached repo details for '{}'", model.repo_id);
 
-        // Check if eviction is needed (async-friendly: don't block)
-        drop(conn);
-        let _ = self.check_and_evict();
-
+        // The caller enforces the size bound once per batch of writes, over
+        // every HF cache store (`HuggingFaceClient::enforce_cache_bound`).
         Ok(())
     }
 
-    /// Check cache size and evict if necessary.
+    /// Evict this store's records observed longest ago until it alone fits
+    /// `max_size_bytes`. A `HuggingFaceClient` enforces the bound over all
+    /// its cache stores instead; this serves a search cache used on its own.
     pub fn check_and_evict(&self) -> Result<usize> {
-        let config = self.get_config()?;
+        let max_size_bytes = self.get_config()?.max_size_bytes;
+        let victims = oldest_first(self.bound_records()?, max_size_bytes);
+        let keys: Vec<_> = victims.into_iter().map(|record| record.key).collect();
+        self.remove_bound_records(&keys)?;
+        Ok(keys.len())
+    }
 
+    /// Every row as a record against the size bound: search rows sized by
+    /// their stored text, repository rows by their recorded size. A row
+    /// whose time cannot be read counts as the oldest.
+    pub(crate) fn bound_records(&self) -> Result<Vec<BoundRecord<SearchCacheKey>>> {
         let conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
             source: None,
         })?;
-
-        // Get current cache size
-        let current_size: i64 = conn
-            .query_row(
-                "SELECT COALESCE(SUM(data_size_bytes), 0) FROM repo_details",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-
-        if (current_size as u64) <= config.max_size_bytes {
-            return Ok(0);
-        }
-
-        let excess = current_size as u64 - config.max_size_bytes;
-        debug!(
-            "Cache size {}MB exceeds limit {}MB, evicting...",
-            current_size / 1_000_000,
-            config.max_size_bytes / 1_000_000
-        );
-
-        // Get oldest accessed entries to evict
-        let mut stmt = conn
+        let observed = |value: String| {
+            chrono::DateTime::parse_from_rfc3339(&value)
+                .map(|time| time.with_timezone(&chrono::Utc))
+                .unwrap_or(chrono::DateTime::UNIX_EPOCH)
+        };
+        let database_error = |e: rusqlite::Error| PumasError::Database {
+            message: format!("Failed to list HF cache rows for the size bound: {}", e),
+            source: Some(e),
+        };
+        let mut records = Vec::new();
+        let mut statement = conn
             .prepare(
                 r#"
-                SELECT repo_id, data_size_bytes
-                FROM repo_details
-                ORDER BY last_accessed ASC
+                SELECT query_normalized, kind, result_limit, result_offset, searched_at,
+                       length(query_normalized) + COALESCE(length(kind), 0)
+                         + length(result_repo_ids) + length(searched_at)
+                         + COALESCE(length(seen_with), 0) + 16
+                FROM search_cache
                 "#,
             )
-            .map_err(|e| PumasError::Database {
-                message: format!("Failed to prepare eviction query: {}", e),
-                source: Some(e),
-            })?;
-
-        let entries: Vec<(String, i64)> = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
-            .map_err(|e| PumasError::Database {
-                message: format!("Failed to query for eviction: {}", e),
-                source: Some(e),
-            })?
-            .filter_map(|r| r.ok())
-            .collect();
-
-        drop(stmt);
-
-        // Evict until under limit
-        let mut evicted = 0u64;
-        let mut evicted_count = 0;
-
-        for (repo_id, size) in entries {
-            if evicted >= excess {
-                break;
-            }
-
-            conn.execute(
-                "DELETE FROM repo_details WHERE repo_id = ?1",
-                params![repo_id],
-            )
-            .ok();
-
-            evicted += size as u64;
-            evicted_count += 1;
+            .map_err(database_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    SearchCacheKey::Search {
+                        query: row.get(0)?,
+                        kind: row.get(1)?,
+                        limit: row.get(2)?,
+                        offset: row.get(3)?,
+                    },
+                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })
+            .map_err(database_error)?;
+        for row in rows {
+            let (key, at, bytes) = row.map_err(database_error)?;
+            records.push(BoundRecord {
+                observed: observed(at),
+                bytes: u64::try_from(bytes).unwrap_or(0),
+                key,
+            });
         }
+        drop(statement);
+        let mut statement = conn
+            .prepare("SELECT repo_id, cached_at, data_size_bytes FROM repo_details")
+            .map_err(database_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .map_err(database_error)?;
+        for row in rows {
+            let (repo_id, at, bytes) = row.map_err(database_error)?;
+            records.push(BoundRecord {
+                observed: observed(at),
+                bytes: u64::try_from(bytes).unwrap_or(0),
+                key: SearchCacheKey::Repo(repo_id),
+            });
+        }
+        Ok(records)
+    }
 
-        // Clean up orphaned search cache entries
-        conn.execute(
-            r#"
-            DELETE FROM search_cache
-            WHERE NOT EXISTS (
-                SELECT 1 FROM repo_details
-                WHERE repo_details.repo_id IN (
-                    SELECT value FROM json_each(search_cache.result_repo_ids)
-                )
-            )
-            "#,
-            [],
-        )
-        .ok();
-
-        debug!(
-            "Evicted {} entries ({}MB)",
-            evicted_count,
-            evicted / 1_000_000
-        );
-
-        Ok(evicted_count)
+    /// Delete the given rows in one transaction.
+    pub(crate) fn remove_bound_records(&self, keys: &[SearchCacheKey]) -> Result<()> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().map_err(|e| PumasError::Database {
+            message: format!("Failed to lock database: {}", e),
+            source: None,
+        })?;
+        let database_error = |e: rusqlite::Error| PumasError::Database {
+            message: format!("Failed to evict HF cache rows: {}", e),
+            source: Some(e),
+        };
+        let tx = conn.transaction().map_err(database_error)?;
+        for key in keys {
+            match key {
+                SearchCacheKey::Search {
+                    query,
+                    kind,
+                    limit,
+                    offset,
+                } => tx.execute(
+                    "DELETE FROM search_cache WHERE query_normalized = ?1 AND kind IS ?2 \
+                     AND result_limit = ?3 AND result_offset = ?4",
+                    params![query, kind, limit, offset],
+                ),
+                SearchCacheKey::Repo(repo_id) => tx.execute(
+                    "DELETE FROM repo_details WHERE repo_id = ?1",
+                    params![repo_id],
+                ),
+            }
+            .map_err(database_error)?;
+        }
+        tx.commit().map_err(database_error)?;
+        debug!("Evicted {} HF search cache rows", keys.len());
+        Ok(())
     }
 
     /// Get cache statistics.
@@ -965,21 +1160,17 @@ impl HfSearchCache {
             .query_row("SELECT COUNT(*) FROM repo_details", [], |row| row.get(0))
             .unwrap_or(0);
 
-        let total_size: i64 = conn
-            .query_row(
-                "SELECT COALESCE(SUM(data_size_bytes), 0) FROM repo_details",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap_or(0);
-
         drop(conn);
+        let total_size = self
+            .bound_records()?
+            .iter()
+            .fold(0_u64, |total, record| total.saturating_add(record.bytes));
         let config = self.get_config()?;
 
         Ok(CacheStats {
             search_count: search_count as usize,
             repo_count: repo_count as usize,
-            total_size_bytes: total_size as u64,
+            total_size_bytes: total_size,
             max_size_bytes: config.max_size_bytes,
         })
     }
@@ -1062,10 +1253,23 @@ pub struct CacheStats {
     pub search_count: usize,
     /// Number of cached repositories.
     pub repo_count: usize,
-    /// Total cache size in bytes.
+    /// Bytes this store holds against the size bound (search and
+    /// repository rows).
     pub total_size_bytes: u64,
-    /// Maximum allowed size in bytes.
+    /// The size bound over every HF cache store together, in bytes.
     pub max_size_bytes: u64,
+}
+
+/// A search-cache row, as the size bound names it for eviction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum SearchCacheKey {
+    Search {
+        query: String,
+        kind: Option<String>,
+        limit: i64,
+        offset: i64,
+    },
+    Repo(String),
 }
 
 #[cfg(test)]
@@ -1105,6 +1309,86 @@ mod tests {
             observed_at: None,
             cached: false,
         }
+    }
+
+    #[test]
+    fn duplicate_rows_from_earlier_builds_reduce_to_the_newest_on_open() {
+        let (dir, cache) = create_test_cache();
+        let db = dir.path().join("test_cache.sqlite");
+        {
+            let conn = cache.conn.lock().unwrap();
+            for (at, ids, tag) in [
+                ("2026-01-01T00:00:00+00:00", "[\"acme/old\"]", Some("token")),
+                ("2026-03-01T00:00:00+00:00", "[\"acme/new\"]", None),
+                ("2026-02-01T00:00:00+00:00", "[\"acme/mid\"]", None),
+            ] {
+                conn.execute(
+                    "INSERT INTO search_cache (query_normalized, kind, result_limit, \
+                     result_offset, result_repo_ids, searched_at, seen_with) \
+                     VALUES ('q', NULL, 10, 0, ?1, ?2, ?3)",
+                    params![ids, at, tag],
+                )
+                .unwrap();
+            }
+            conn.execute(
+                "INSERT INTO search_cache (query_normalized, kind, result_limit, \
+                 result_offset, result_repo_ids, searched_at) \
+                 VALUES ('q', 'llm', 10, 0, '[]', '2026-01-01T00:00:00+00:00')",
+                [],
+            )
+            .unwrap();
+        }
+        drop(cache);
+        let cache = HfSearchCache::new(&db).unwrap();
+        let rows: Vec<(Option<String>, String, Option<String>)> = cache
+            .conn
+            .lock()
+            .unwrap()
+            .prepare("SELECT kind, result_repo_ids, seen_with FROM search_cache ORDER BY kind")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            rows,
+            [
+                (
+                    None,
+                    "[\"acme/new\"]".to_string(),
+                    Some("token".to_string())
+                ),
+                (Some("llm".to_string()), "[]".to_string(), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn rewriting_a_search_with_no_kind_replaces_its_row() {
+        let (_dir, cache) = create_test_cache();
+        cache
+            .cache_search_results("q", None, 10, 0, &["acme/old".to_string()])
+            .unwrap();
+        cache
+            .cache_search_results("q", None, 10, 0, &["acme/new".to_string()])
+            .unwrap();
+        let rows: i64 = cache
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM search_cache", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(rows, 1);
+        // Without its repository rows the search is a miss.
+        assert!(cache
+            .get_search_results("q", None, 10, 0)
+            .unwrap()
+            .is_none());
+        cache
+            .cache_repo_details(&create_test_model("acme/new"))
+            .unwrap();
+        let hit = cache.get_search_results("q", None, 10, 0).unwrap().unwrap();
+        assert_eq!(hit[0].repo_id, "acme/new");
     }
 
     #[test]

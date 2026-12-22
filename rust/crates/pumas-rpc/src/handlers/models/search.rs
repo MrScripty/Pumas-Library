@@ -1,8 +1,8 @@
 //! Model search handlers.
 
 use crate::contract::{
-    GetRelatedModelsParams, RelatedModelsOutcome, SearchHfModelsParams,
-    DEFAULT_RELATED_MODELS_LIMIT,
+    GetRelatedModelsParams, HfCacheSettingsOutcome, RelatedModelsOutcome, SearchHfModelsParams,
+    SetHfCacheSettingsParams, DEFAULT_RELATED_MODELS_LIMIT,
 };
 use crate::handlers::parse_params;
 use crate::server::AppState;
@@ -22,6 +22,7 @@ pub async fn search_hf_models(state: &AppState, params: &Value) -> pumas_library
                 ("limit", crate::handlers::OptionalParam::Count),
                 ("hydrate_limit", crate::handlers::OptionalParam::Count),
                 ("hydrateLimit", crate::handlers::OptionalParam::Count),
+                ("refresh", crate::handlers::OptionalParam::Bool),
             ],
         ),
     )?;
@@ -30,17 +31,38 @@ pub async fn search_hf_models(state: &AppState, params: &Value) -> pumas_library
 
     let outcome = match state
         .api
-        .search_hf_models_with_hydration(
+        .search_hf_models_with_options(
             &params.query,
             params.kind.as_deref(),
             limit,
             hydrate_limit,
+            params.refresh.unwrap_or(false),
         )
         .await
     {
         Ok(models) => crate::contract::HfModelSearchOutcome::found(models),
         Err(e) => crate::contract::HfModelSearchOutcome::failed(&e),
     };
+    Ok(serde_json::to_value(outcome)?)
+}
+
+/// `get_hf_cache_settings`: the size bound over the Hugging Face caches and
+/// what each store holds.
+pub async fn get_hf_cache_settings(state: &AppState) -> pumas_library::Result<Value> {
+    let outcome = HfCacheSettingsOutcome::from_result(state.api.get_hf_cache_bound().await);
+    Ok(serde_json::to_value(outcome)?)
+}
+
+/// `set_hf_cache_settings`: save the bound and evict the oldest records at
+/// once until the caches fit it.
+pub async fn set_hf_cache_settings(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: SetHfCacheSettingsParams = parse_params("set_hf_cache_settings", params)?;
+    let outcome = HfCacheSettingsOutcome::from_result(
+        state.api.set_hf_cache_max_bytes(params.max_bytes).await,
+    );
     Ok(serde_json::to_value(outcome)?)
 }
 

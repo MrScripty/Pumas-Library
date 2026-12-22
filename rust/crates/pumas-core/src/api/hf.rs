@@ -399,6 +399,56 @@ impl PumasApi {
         .await
     }
 
+    /// Search Hugging Face; `refresh` asks it again instead of reusing a
+    /// cached result (an explicit user refresh). Cached results never expire
+    /// by age.
+    pub async fn search_hf_models_with_options(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        limit: usize,
+        hydrate_limit: usize,
+        refresh: bool,
+    ) -> Result<Vec<models::HuggingFaceModel>> {
+        self.try_primary()?;
+        super::state_hf::search_hf_models_with_options(
+            self.primary(),
+            query,
+            kind,
+            limit,
+            hydrate_limit,
+            refresh,
+        )
+        .await
+    }
+
+    /// The size bound over the Hugging Face caches and what each store holds.
+    pub async fn get_hf_cache_bound(&self) -> Result<model_library::HfCacheBound> {
+        self.try_primary()?;
+        self.hf_client_for_cache()?.cache_bound().await
+    }
+
+    /// Set the size bound over the Hugging Face caches, in bytes; the oldest
+    /// records are evicted at once until the caches fit it.
+    pub async fn set_hf_cache_max_bytes(
+        &self,
+        max_bytes: u64,
+    ) -> Result<model_library::HfCacheBound> {
+        self.try_primary()?;
+        self.hf_client_for_cache()?
+            .set_cache_max_bytes(max_bytes)
+            .await
+    }
+
+    fn hf_client_for_cache(&self) -> Result<&model_library::HuggingFaceClient> {
+        self.primary()
+            .hf_client
+            .as_deref()
+            .ok_or_else(|| PumasError::Config {
+                message: "HuggingFace client not initialized".to_string(),
+            })
+    }
+
     /// Get exact download details for a single HuggingFace repository.
     pub async fn get_hf_download_details(
         &self,

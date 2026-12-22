@@ -5,7 +5,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CloudDownload, Folder, Layers, Search, Database, KeyRound, Download, Wrench } from 'lucide-react';
+import { CloudDownload, Folder, Layers, Search, Database, KeyRound, Download, Wrench, RefreshCw } from 'lucide-react';
 import type { ModelCategory, ModelInfo, RemoteModelInfo, RemoteSearchSource } from '../types/apps';
 import type { RouterProfileSyncStatus, ServedModelStatus, ServingEndpointStatus } from '../types/api-serving';
 import type { ServingControlObservation } from '../hooks/useServingStatus';
@@ -209,6 +209,7 @@ export function ModelManager({
     hydrationErrors,
     hydrateModelDetails,
     isCachedSearch,
+    refresh: refreshRemoteSearch,
   } = useRemoteModelSearch({
     enabled: isDownloadMode,
     searchQuery: remoteQuery,
@@ -538,6 +539,18 @@ export function ModelManager({
           <Database className="i sm" aria-hidden="true" />
           <span className="w">Saved details (offline)</span>
         </button>
+        {remoteSearchSource === 'huggingface' && (
+          <button
+            type="button"
+            className="chip"
+            disabled={!remoteQuery.trim() || isRemoteLoading}
+            onClick={refreshRemoteSearch}
+            title="Search Hugging Face again instead of reusing the saved result"
+          >
+            <RefreshCw className="i sm" aria-hidden="true" />
+            <span className="w">Refresh</span>
+          </button>
+        )}
         {remoteKinds.length > 1 && <span className="rail-sep" style={{ width: 1, height: 22, margin: '4px 4px' }} />}
         {remoteKinds.length > 1 &&
           ['all', ...remoteKinds.filter((kind) => kind !== 'all')].map((kind) => (

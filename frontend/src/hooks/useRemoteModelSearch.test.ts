@@ -114,6 +114,54 @@ describe('useRemoteModelSearch', () => {
     expect(result.current.isLoading).toBe(false);
   });
 
+  it('reuses the backend cache by default and asks it to fetch again only on refresh', async () => {
+    const { result } = renderHook(() => useRemoteModelSearch({
+      enabled: true,
+      searchQuery: 'mistral',
+    }));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(searchHfModelsMock).toHaveBeenLastCalledWith('mistral', null, 25, 0);
+
+    act(() => result.current.refresh());
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(searchHfModelsMock).toHaveBeenCalledTimes(2);
+    expect(searchHfModelsMock).toHaveBeenLastCalledWith('mistral', null, 25, 0, true);
+
+    // The refresh is one request; the next search reuses the cache again.
+    act(() => result.current.refresh());
+    act(() => result.current.refresh());
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(searchHfModelsMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not refresh the offline cached view, which makes no request upstream', async () => {
+    const { result } = renderHook(() => useRemoteModelSearch({
+      enabled: true,
+      searchQuery: 'mistral',
+      source: 'cached',
+    }));
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    act(() => result.current.refresh());
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(searchHfModelsMock).toHaveBeenCalledTimes(1);
+    expect(searchHfModelsMock).toHaveBeenLastCalledWith('cache:mistral', null, 25, 0);
+  });
+
   it('clears results without searching when the query is blank or the hook is disabled', async () => {
     const { result, rerender } = renderHook(
       (props: { enabled: boolean; searchQuery: string }) => useRemoteModelSearch(props),

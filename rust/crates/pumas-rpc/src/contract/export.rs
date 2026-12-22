@@ -1085,6 +1085,8 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         BundleDirectoryParams,
         DetectShardedSetsParams,
         SearchHfModelsParams,
+        SetHfCacheSettingsParams,
+        HfCacheSettingsOutcome,
         DownloadModelFromHfParams,
         StartModelConversionParams,
         ConversionIdParams,

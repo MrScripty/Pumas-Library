@@ -17,11 +17,13 @@ package admission and inference compatibility keep their own live checks.
 
 | Entry point | Behavior |
 | --- | --- |
-| `HuggingFaceClient::get_model_info_cached(repo_id)` | Advisory. Anonymous: a fresh observation returns without HTTP, also after reopening the client, and a stale one is revalidated. With a token: always one live request, recorded as a token-seen observation. |
+| `HuggingFaceClient::get_model_info_cached(repo_id)` | Advisory. Anonymous: a retained observation returns without HTTP whatever its age, also after reopening the client, unless a later search saw the repository change. With a token: always one live request, recorded as a token-seen observation. |
 | `HuggingFaceClient::get_model_info(repo_id)` | Always revalidates upstream (metadata **Refetch**), using stored validators when present. |
 | `PumasApi::lookup_hf_metadata_for_file` | Hydrates only the selected match through `get_model_info_cached`. Other candidates get no detail request. |
 | `PumasApi::search_hf_models[_with_hydration]` with a `cache:` query | Browses (`cache:`) or searches (`cache:acme multilingual`) retained details and the search cache's repository rows with no HTTP. Native `search_cached_model_details` also takes an offset and a format filter. |
-| `HuggingFaceClient::model_detail_cache_usage()` | `(record_count, logical_bytes)` without HTTP. Limits: `MODEL_DETAIL_CACHE_RECORD_LIMIT`, `MODEL_DETAIL_CACHE_BYTE_LIMIT`. |
+| `HuggingFaceClient::model_detail_cache_usage()` | `(record_count, logical_bytes)` without HTTP. The deprecated `MODEL_DETAIL_CACHE_RECORD_LIMIT` and `MODEL_DETAIL_CACHE_BYTE_LIMIT` no longer apply. |
+| `HuggingFaceClient::cache_bound()` / `set_cache_max_bytes(n)` (`PumasApi::get_hf_cache_bound` / `set_hf_cache_max_bytes`; RPC `get_hf_cache_settings` / `set_hf_cache_settings`) | The one size bound over every HF cache store and what each holds; setting it evicts at once (see Size bound). |
+| `PumasApi::search_hf_models_with_options(.., refresh)` (RPC `search_hf_models` `refresh: true`) | An explicit refresh: asks Hugging Face again instead of reusing the cached search. |
 
 Ordinary interactive search passes `hydrate_limit = 0`; opening one result's
 download menu requests that repository's details.
@@ -39,16 +41,20 @@ download menu requests that repository's details.
 - Body at most 4 MiB; envelope read at most 4 MiB + 64 KiB. Only regular
   files are read. Reads refuse symlinks on Unix; the Windows reader can follow
   a symlink to a regular file.
-- Freshness is at most 24 hours. `Cache-Control` can shorten it; `no-cache`
-  forces revalidation; `no-store` or a wildcard `Vary` prevent storage; `Age`
-  reduces freshness. `Expires` is not used. For anonymous records `private`
+- Nothing expires by age (owner decision on #376): a stored record is reused
+  until the size bound evicts it, an explicit refetch (`get_model_info`)
+  revalidates it, or the search cache records a `lastModified` for the
+  repository later than the record's validation time. The recorded
+  `ttl_seconds` (at most 24 hours; `Cache-Control` and `Age` shorten it,
+  `no-cache` makes it 0) is kept for reference but not applied.
+  `no-store` or a wildcard `Vary` prevent storage. `Expires` is not used. For anonymous records `private`
   and `Authorization` in `Vary` also prevent storage. A token-seen record is
   kept only in this user's private cache, so those two do not.
-- Stale records revalidate with `If-None-Match`, else `If-Modified-Since`. A
+- A refetch revalidates with `If-None-Match`, else `If-Modified-Since`. A
   304 refreshes only the matching stored representation at the same URL;
   redirected responses are never stored.
-- HTTP 401/403/404 delete the record. Other failures keep it but never return
-  it as a fresh success; a failed stale refresh in file lookup is an error.
+- HTTP 401/403/404 delete the record. Other failures keep it unchanged and
+  return the error.
 - Corrupt, oversized, wrong-source, future-version or future-dated records are
   misses and are left untouched.
 
@@ -76,20 +82,42 @@ download menu requests that repository's details.
 - The HF cache directory is created owner-only (`0700` on Unix), since
   token-seen records and trees can describe private or gated repositories.
 
-## Budget
+## Size bound
 
-- At most 256 records and 64 MiB of final-file bytes, shared by anonymous and
-  token-seen records, so a token-seen record can evict an anonymous one. An
-  older build cannot read token-seen records and never evicts them. A write evicts the
-  oldest observations (by validation time, then filename) to fit; this is not
-  access-order LRU, and reads never touch timestamps.
-- Records in an active cooldown and records that cannot be classified are
-  never evicted. If they leave no room, the new record is not stored and the
-  live result is still returned.
-- A scan covers at most 4096 directory entries; an incomplete scan refuses new
-  persistence rather than evicting from a partial view.
-- Coordination is per process and per lexical directory path; separate
-  processes and path aliases are not coordinated.
+- One bound covers every Hugging Face cache store together: the search cache
+  (`search.sqlite`, its search and repository rows), repository tree files
+  (`hf_<repo>_files.json`) and these detail records, anonymous and
+  token-seen. The stores stay separate; only the bound is shared. It replaces
+  the search cache's 4 GiB limit, the unbounded tree files, and the former
+  256-record / 64 MiB detail budget.
+- Default about 2 GB (`HF_CACHE_DEFAULT_MAX_BYTES`, 2,000,000,000 bytes). It
+  is saved as `max_size_bytes` in `search.sqlite`'s `cache_config`; a saved
+  value equal to the old 4 GiB default (never user-chosen: no setting existed)
+  moves to the new default once, and the key `max_size_bytes_scope` records
+  that. Without a search cache the default applies and cannot be changed.
+- A rolling window: after each write (search, tree, detail), and at once when
+  the bound is set, the records observed longest ago are removed across all
+  three stores until the rest fit. Observation time is a search row's
+  `searched_at`, a repository row's `cached_at`, and a file's last write.
+  Sizes are file lengths and the stored row sizes. A search whose repository
+  rows were evicted is a miss, not a partial result.
+- A search key's `kind` is nullable, and SQLite keeps NULLs distinct in a
+  primary key, so earlier builds stored a new row each time a search with no
+  kind was repeated (673 such rows on the owner's install). A write now
+  replaces every row for its key, a read takes the newest, and opening the
+  cache keeps only the newest row per key (with a `token` tag if any of them
+  had one).
+- Only regular files with the tree or detail name count and can be removed;
+  download records and anything else in the directory are left alone.
+- Bound 0 is refused with a reason. Publishing a detail record checks only its
+  own target: an existing target must be an admitted record not in an active
+  cooldown.
+- Eviction holds the detail directory admission, so a record is not removed
+  while it is being replaced. Coordination is per process and per lexical
+  directory path; separate processes and path aliases are not coordinated.
+- The desktop shows the bound and each store's use under Library maintenance,
+  **Hugging Face cache**, and sends a new size; Find models has a **Refresh**
+  button that searches Hugging Face again.
 
 ## Offline discovery (`cache:`)
 
@@ -115,11 +143,11 @@ download menu requests that repository's details.
     before the tag existed;
   - `visibility_observed`: `public-ungated`, `gated`, `private` or `unknown`
     (search rows do not record visibility);
-  - `source_url`, `observed_at`, `freshness` (`fresh`/`stale`), `fresh_until`,
+  - `source_url`, `observed_at`, `freshness` (always `fresh`: retained
+    records are reused until evicted), `fresh_until` (always `null`),
     `revision_observed` (`null` for search rows), and
     `discovery_only: true`.
-  Download options are empty and compatibility hints are cleared. A search
-  row's freshness uses the search cache's 24-hour recheck threshold. Search
+  Download options are empty and compatibility hints are cleared. Search
   rows record no endpoint, so their `source_url` uses the current HF API
   source.
 - The desktop shows this as **Cached details (offline)** in Model Manager

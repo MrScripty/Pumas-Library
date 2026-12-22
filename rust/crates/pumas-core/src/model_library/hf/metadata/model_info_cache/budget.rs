@@ -1,30 +1,27 @@
-//! Bounded final-file accounting for this cache family only. No download custody.
+//! Final-file admission for this cache family only. No download custody.
+//!
+//! Detail records have no count or byte limit of their own: they share the
+//! one HF cache size bound (`hf::cache_bound`), which evicts the oldest
+//! records across every store after each write.
 use super::{invalid, valid_observation, Observation, CACHE_LIMIT};
 use crate::{
     metadata::{AtomicJsonTarget, AtomicPublication},
     PumasError, Result,
 };
 use cap_std::fs::{Dir, OpenOptions};
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use std::{
     io::Read,
     path::{Path, PathBuf},
 };
 
-pub(super) const RECORD_LIMIT: usize = 256;
-pub(super) const BYTE_LIMIT: u64 = 64 * 1024 * 1024;
-const SCAN_ENTRY_LIMIT: usize = 4096;
-const SCAN_BYTE_LIMIT: u64 = BYTE_LIMIT;
-
 struct Entry {
     name: PathBuf,
     bytes: u64,
-    evictable: bool,
-    known: bool,
-    observed: Option<DateTime<Utc>>,
 }
 
-fn owned_name(name: &str) -> bool {
+/// Whether `name` is a detail record's file name.
+pub(in crate::model_library::hf) fn owned_name(name: &str) -> bool {
     name.strip_prefix("hf_")
         .and_then(|name| name.strip_suffix("_metadata_v1.json"))
         .is_some_and(|hash| {
@@ -81,58 +78,31 @@ fn read_observation(root: &Dir, name: &Path, expected_bytes: u64) -> Result<Opti
     Ok(serde_json::from_slice::<Observation>(&bytes).ok())
 }
 
-fn scan(root: &Dir, classify: bool) -> Result<Vec<Entry>> {
-    let now = Utc::now();
+fn scan(root: &Dir) -> Result<Vec<Entry>> {
     let mut entries = Vec::new();
-    let mut read_bytes = 0_u64;
-    for (index, item) in root.entries()?.enumerate() {
-        if index == SCAN_ENTRY_LIMIT {
-            return Err(invalid("HF metadata cache inventory exceeds scan capacity"));
-        }
+    for item in root.entries()? {
         let item = item?;
         let name = item.file_name();
-        let Some(text) = name.to_str().filter(|name| owned_name(name)) else {
+        if !name.to_str().is_some_and(owned_name) {
             continue;
-        };
+        }
         let metadata = root.symlink_metadata(&name)?;
         if !metadata.is_file() {
             return Err(invalid(
                 "HF metadata cache contains a nonregular detail entry",
             ));
         }
-        let mut entry = Entry {
+        entries.push(Entry {
             name: PathBuf::from(&name),
             bytes: metadata.len(),
-            evictable: false,
-            known: false,
-            observed: None,
-        };
-        if classify && entry.bytes <= CACHE_LIMIT {
-            if read_bytes
-                .checked_add(entry.bytes)
-                .is_none_or(|bytes| bytes > SCAN_BYTE_LIMIT)
-            {
-                return Err(invalid(
-                    "HF metadata cache classification exceeds scan byte capacity",
-                ));
-            }
-            read_bytes += entry.bytes;
-            if let Some(observation) = read_observation(root, &entry.name, entry.bytes)? {
-                if known_observation(text, &observation) {
-                    entry.known = true;
-                    entry.observed = observation.validated_at;
-                    entry.evictable = observation.blocked_until.is_none_or(|until| until <= now);
-                }
-            }
-        }
-        entries.push(entry);
+        });
     }
     Ok(entries)
 }
 
 pub(super) fn usage(path: &Path) -> Result<(usize, u64)> {
     let root = crate::platform::capability_fs::open_directory(path)?;
-    let entries = scan(&root, false)?;
+    let entries = scan(&root)?;
     Ok((
         entries.len(),
         entries.iter().try_fold(0_u64, |total, entry| {
@@ -143,22 +113,14 @@ pub(super) fn usage(path: &Path) -> Result<(usize, u64)> {
     ))
 }
 
-// Read-only discovery reuses this family's filename, handle and identity admission.
-// Refuse an incomplete inventory rather than silently returning a partial catalog.
+// Read-only discovery reuses this family's filename, handle and identity
+// admission. The size bound limits how much there is to read.
 pub(super) fn visit_observations(
     path: &Path,
     mut visit: impl FnMut(Observation) -> Result<()>,
 ) -> Result<()> {
     let root = crate::platform::capability_fs::open_directory(path)?;
-    let entries = scan(&root, false)?;
-    if entries.len() > RECORD_LIMIT
-        || entries
-            .iter()
-            .try_fold(0_u64, |bytes, entry| bytes.checked_add(entry.bytes))
-            .is_none_or(|bytes| bytes > BYTE_LIMIT)
-    {
-        return Err(invalid("HF detail discovery exceeds cache capacity"));
-    }
+    let entries = scan(&root)?;
     for entry in entries {
         if let Some(observation) = read_observation(&root, &entry.name, entry.bytes)? {
             if entry
@@ -171,10 +133,6 @@ pub(super) fn visit_observations(
         }
     }
     Ok(())
-}
-
-pub(super) fn publish(path: &Path, observation: &Observation) -> Result<()> {
-    publish_with_limits(path, observation, RECORD_LIMIT, BYTE_LIMIT)
 }
 
 pub(super) fn discard(path: &Path) -> Result<()> {
@@ -207,12 +165,10 @@ pub(super) fn discard(path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn publish_with_limits(
-    path: &Path,
-    observation: &Observation,
-    max_records: usize,
-    max_bytes: u64,
-) -> Result<()> {
+/// Publish one record. Only its own target is checked: an existing target
+/// must be an admitted record that is not in an active cooldown. The caller
+/// enforces the shared size bound afterwards.
+pub(super) fn publish(path: &Path, observation: &Observation) -> Result<()> {
     let parent = path
         .parent()
         .ok_or_else(|| invalid("HF metadata cache needs a parent"))?;
@@ -227,53 +183,27 @@ pub(super) fn publish_with_limits(
         ));
     }
     let bytes = serde_json::to_vec_pretty(observation)?.len() as u64;
-    if bytes > CACHE_LIMIT || bytes > max_bytes || max_records == 0 {
-        return Err(invalid("HF metadata cache record exceeds storage budget"));
+    if bytes > CACHE_LIMIT {
+        return Err(invalid(
+            "HF metadata cache record exceeds the record size limit",
+        ));
     }
     let root = crate::platform::capability_fs::open_directory(parent)?;
-    let mut entries = scan(&root, true)?;
-    let old = entries.iter().find(|entry| entry.name == Path::new(name));
-    if old.is_some_and(|entry| !entry.known || !entry.evictable) {
-        return Err(invalid(
-            "HF metadata cache target is a protected observation",
-        ));
-    }
-    let mut count = entries.len() + usize::from(old.is_none());
-    let mut total = entries
-        .iter()
-        .try_fold(0_u64, |total, entry| {
-            total
-                .checked_add(entry.bytes)
-                .ok_or_else(|| invalid("HF metadata cache byte accounting overflow"))
-        })?
-        .checked_sub(old.map_or(0, |entry| entry.bytes))
-        .and_then(|total| total.checked_add(bytes))
-        .ok_or_else(|| invalid("HF metadata cache byte accounting overflow"))?;
-    entries.sort_by(|left, right| {
-        left.observed
-            .cmp(&right.observed)
-            .then(left.name.cmp(&right.name))
-    });
-    let mut victims = Vec::new();
-    for entry in &entries {
-        if count <= max_records && total <= max_bytes {
-            break;
+    match root.symlink_metadata(name) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+        Ok(metadata) => {
+            let replaceable = metadata.is_file()
+                && read_observation(&root, Path::new(name), metadata.len())?.is_some_and(|old| {
+                    known_observation(name, &old)
+                        && old.blocked_until.is_none_or(|until| until <= Utc::now())
+                });
+            if !replaceable {
+                return Err(invalid(
+                    "HF metadata cache target is a protected observation",
+                ));
+            }
         }
-        if entry.evictable && entry.name != Path::new(name) {
-            count -= 1;
-            total -= entry.bytes;
-            victims.push(&entry.name);
-        }
-    }
-    if count > max_records || total > max_bytes {
-        return Err(invalid(
-            "HF metadata cache budget is occupied by protected observations",
-        ));
-    }
-    // The held directory grants only this cache's validated leaf names. No
-    // acquisition record, model output, foreign cache family or ambient leaf is removed.
-    for victim in victims {
-        root.remove_file(victim)?;
     }
     // Reuse the existing held-directory atomic publisher. This directly held
     // cache directory is the authority; its display path grants no extra access.

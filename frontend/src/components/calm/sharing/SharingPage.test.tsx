@@ -322,6 +322,34 @@ describe('SharingPage: enrolment', () => {
     expect(api.cancel_connector_enrollment).toHaveBeenCalledWith('community-tokens');
   });
 
+  it('retries on the chosen server after a cancel and after a failure', async () => {
+    const { api, push } = installApi(status());
+    render(<SharingPage libraryModels={models} />);
+    const enrol = async (code: string) => {
+      fireEvent.change(await screen.findByTestId('connector-invite-code'), { target: { value: code } });
+      fireEvent.click(screen.getByTestId('connector-enrol'));
+    };
+    fireEvent.change(await screen.findByTestId('connector-server'), { target: { value: 'http://127.0.0.1:8080' } });
+    await enrol('INV-1');
+    push(status({ enrolment: { state: 'enrolling' }, state: { state: 'starting' } }));
+    fireEvent.click(await screen.findByTestId('connector-enrol-cancel'));
+    push(status());
+    // The chosen server stays in view when the form comes back.
+    expect(await screen.findByTestId('connector-server-options')).toHaveAttribute('open');
+    expect(screen.getByTestId('connector-server')).toHaveValue('http://127.0.0.1:8080');
+    await enrol('INV-2');
+    push(status({ enrolment: { state: 'enrolling' }, state: { state: 'starting' } }));
+    await screen.findByTestId('connector-enrolling');
+    push(status({ enrolment: { state: 'failed', reason: 'The code has expired.' } }));
+    await screen.findByTestId('connector-enrol-failed');
+    await enrol('INV-3');
+    expect(vi.mocked(api.start_connector_enrollment).mock.calls).toEqual([
+      ['community-tokens', 'INV-1', 'http://127.0.0.1:8080'],
+      ['community-tokens', 'INV-2', 'http://127.0.0.1:8080'],
+      ['community-tokens', 'INV-3', 'http://127.0.0.1:8080'],
+    ]);
+  });
+
   it('says it is asking for a code before one arrives', async () => {
     installApi(status({ enrolment: { state: 'enrolling' }, state: { state: 'starting' } }));
     render(<SharingPage libraryModels={models} />);

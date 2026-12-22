@@ -24,7 +24,7 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 LICENSES = ROOT / "scripts/release/licenses"
-RELEASE_VERSION = json.loads((ROOT / "package.json").read_text())["version"]
+RELEASE_VERSION = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
 # rust/deny.toml owns the accepted license list; adding a license there is the
 # licensing decision for every collected dependency.
 LICENSE_POLICY = "rust/deny.toml"
@@ -38,7 +38,7 @@ OUTPUT = LOCATION.directory(ROOT, "default")
 
 
 def run(*args):
-    return subprocess.check_output(args, cwd=ROOT, text=True)
+    return subprocess.check_output(args, cwd=ROOT, text=True, encoding="utf-8")
 
 
 def digest(data):
@@ -164,7 +164,9 @@ def rust_license_files(package, root):
 def jpeg_wrapper_license(root, sources):
     # The sys crate archive omits the repository-level wrapper MIT text.
     # Bind that official text to the exact published crate's VCS revision.
-    revision = json.loads((root / ".cargo_vcs_info.json").read_text())["git"]["sha1"]
+    revision = json.loads((root / ".cargo_vcs_info.json").read_text(encoding="utf-8"))["git"][
+        "sha1"
+    ]
     provenance = next(source for source in sources if source["file"] == "turbojpeg-sys-LICENSE")
     expected = f"https://raw.githubusercontent.com/honzasp/rust-turbojpeg/{revision}/LICENSE"
     if provenance["source"] != expected:
@@ -186,7 +188,7 @@ def shipped_image_notices(public):
     """
     found = []
     for notice in sorted(Path(public).glob("*.LICENSE.txt")):
-        text = notice.read_text()
+        text = notice.read_text(encoding="utf-8")
         images = _IMAGE_DIGEST.findall(text)
         if not images:
             raise ValueError(f"{notice.name} records no image digest")
@@ -240,7 +242,7 @@ def collect(features=()):
     )
     selected = {tuple(line.split()[:2]) for line in tree.splitlines() if line.strip()}
     records, sections = [], []
-    sources = json.loads((LICENSES / "sources.json").read_text())
+    sources = json.loads((LICENSES / "sources.json").read_text(encoding="utf-8"))
     for source in sources:
         if digest((LICENSES / source["file"]).read_bytes()) != source["sha256"]:
             raise ValueError(f"Changed upstream license: {source['file']}")
@@ -301,7 +303,9 @@ def collect(features=()):
             "base64-simd",
             "vsimd",
         ):
-            revision = json.loads((root / ".cargo_vcs_info.json").read_text())["git"]["sha1"]
+            revision = json.loads((root / ".cargo_vcs_info.json").read_text(encoding="utf-8"))[
+                "git"
+            ]["sha1"]
             name = (
                 "binrw-LICENSE"
                 if package["name"].startswith("binrw")
@@ -382,12 +386,12 @@ console.log(JSON.stringify([...seen.values()]));
         image_inputs += [notice, *images]
     sqlite = next(p for p in metadata["packages"] if p["name"] == "libsqlite3-sys")
     sqlite_source = Path(sqlite["manifest_path"]).parent / "sqlite3/sqlite3.c"
-    blessing = sqlite_source.read_text().split("*/", 1)[0] + "*/"
+    blessing = sqlite_source.read_text(encoding="utf-8").split("*/", 1)[0] + "*/"
     sections.append(
         "SQLite bundled by libsqlite3-sys 0.30.1\nSource: https://www.sqlite.org/\n" + blessing
     )
     electron = ROOT / "electron/node_modules/electron"
-    version = json.loads((electron / "package.json").read_text())["version"]
+    version = json.loads((electron / "package.json").read_text(encoding="utf-8"))["version"]
     add(
         "Electron",
         version,
@@ -451,9 +455,11 @@ own licenses from their publishers.
                 }
             )
         },
-        "notices_sha256": digest(text.encode()),
+        "notices_sha256": digest(text.encode("utf-8")),
     }
-    (OUTPUT / LOCATION.INVENTORY).write_text(json.dumps(inventory, indent=2) + "\n")
+    (OUTPUT / LOCATION.INVENTORY).write_text(
+        json.dumps(inventory, indent=2) + "\n", encoding="utf-8"
+    )
     print(f"Collected {len(records)} package notice entries into {OUTPUT}")
 
 

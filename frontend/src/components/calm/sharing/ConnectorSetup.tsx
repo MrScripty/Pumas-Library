@@ -70,6 +70,9 @@ export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionPro
   const enrolment = status?.enrolment ?? { state: 'not_enrolled' as const };
   const awaiting = status?.state.state === 'awaiting_confirmation' ? status.state : null;
   const enrolling = enrolment.state === 'enrolling' || Boolean(awaiting);
+  // The chosen server outlives the form, so a retry after a cancel or a
+  // failure goes to the same server.
+  const [server, setServer] = useState('');
   return (
     <section className="section" aria-labelledby="connector-enrol-h" data-testid="connector-enrolment">
       <div className="sec-h">
@@ -80,20 +83,30 @@ export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionPro
       ) : enrolling ? (
         <Enrolling descriptor={descriptor} status={status} busy={busy} run={run} />
       ) : (
-        <EnrolForm descriptor={descriptor} failure={enrolment.state === 'failed' ? enrolment.reason : null} busy={busy} run={run} />
+        <EnrolForm
+          descriptor={descriptor}
+          failure={enrolment.state === 'failed' ? enrolment.reason : null}
+          server={server}
+          onServer={setServer}
+          busy={busy}
+          run={run}
+        />
       )}
     </section>
   );
 }
 
-function EnrolForm({ descriptor, failure, busy, run }: {
+function EnrolForm({ descriptor, failure, server, onServer, busy, run }: {
   descriptor: ConnectorDescriptor;
   failure: string | null;
+  server: string;
+  onServer: (server: string) => void;
   busy: boolean;
   run: Run;
 }) {
   const [invite, setInvite] = useState('');
-  const [server, setServer] = useState('');
+  // A chosen server stays in view when the form comes back.
+  const [serverShown] = useState(() => Boolean(server.trim()));
   const { network, id } = descriptor;
   const codeLabel = network.enroll_code_label ?? GENERIC_CODE_LABEL;
   const steps = network.enroll_steps;
@@ -139,7 +152,7 @@ function EnrolForm({ descriptor, failure, busy, run }: {
         </button>
       </div>
       {network.server_override && (
-        <details className="adv" data-testid="connector-server-options">
+        <details className="adv" data-testid="connector-server-options" open={serverShown}>
           <summary>
             <span className="chev"><ChevronRight className="i sm" aria-hidden="true" /></span>
             Server
@@ -151,7 +164,7 @@ function EnrolForm({ descriptor, failure, busy, run }: {
               data-testid="connector-server"
               value={server}
               placeholder={network.default_server}
-              onChange={(event) => setServer(event.target.value)}
+              onChange={(event) => onServer(event.target.value)}
             />
           </label>
         </details>

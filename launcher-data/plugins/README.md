@@ -72,18 +72,29 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   `{allowed_endpoints}` `{concurrency}` and, only in a secret's `deliver.fd`,
   `{fd}`. A command's `secrets` name declared secrets. Pumas runs
   `configure` against its connector listener before every `run`, so `run`
-  names no engine; when the shared models change it updates the listener and
-  sends the connector SIGHUP, which re-reads the model list.
+  names no engine; when the shared models change it updates only the
+  listener, whose `/v1/models` the connector polls; Pumas does not signal
+  it to reload.
 - `secrets` are `keychain` (stored in the OS keychain store, with the command
   and JSON pointer they are `obtain`ed from) or `per_launch` (generated for
   each launch). Each is delivered on its own pipe (`deliver.fd`), never on
-  the environment. `engineAuth.secret` names a `per_launch` secret.
+  the environment. `{fd}` is a descriptor number from 3 on macOS and Linux,
+  and on Windows the value of an inherited pipe handle, inheritable only
+  while that connector is created. `engineAuth.secret` names a
+  `per_launch` secret.
 - `controls` (`concurrency` with its `max`, `allowTools`, `vouchedOnly`) emit
   arguments. A switch is off unless it declares `"default": true`.
 - `events` map the connector's JSON-lines event types to Pumas's closed event
   set; each Pumas event carries only its own fields. `results` lists which
   error codes need the user and which may be retried; `stop` names the drain
-  and abort signals.
+  and abort signals. `stop.drain.windowsEvent` (only `CTRL_BREAK_EVENT`)
+  is the console event that drains it on Windows, where it runs in a
+  console process group of its own; a connector with a Windows variant that
+  is not `out_of_scope` must declare it, and an abort may not, since a
+  Windows abort ends the process tree. If a connector has not exited 10
+  seconds after its drain or abort, Pumas stops its process tree (SIGTERM
+  to the group, then SIGKILL, on macOS and Linux; the Job ends on Windows),
+  and a drained stop reports `killed_at_stop_bound`.
 - A connector without published releases builds from a `git_source` (a
   github.com `repo` and `ref`, with `build.tool` `go`, a `package`, one
   `moduleProxy` and `sumdb: "off"`) with the `source_build` installer, and

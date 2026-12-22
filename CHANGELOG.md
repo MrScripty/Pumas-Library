@@ -19,27 +19,56 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   launch are refused with a reason naming it; Pumas never installs the
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
+- Community Tokens can install ct-agent from upstream's published GitHub
+  releases on Linux, Windows and macOS (Apple Silicon), on x86_64 and arm64,
+  through a new `release_binary` installer. It lists every release,
+  prereleases included, with the shared GitHub client and its cache
+  (`list_connector_versions`). It installs any release (`install_connector`
+  takes an optional `version`; without one it takes the newest full
+  release, else the newest prerelease). It picks upstream's asset for the
+  host (`ct-agent-linux-amd64`, `ct-agent-windows-arm64.exe` and so on) and
+  installs it only when its SHA-256 matches both the digest GitHub
+  publishes for it and the release's `SHA256SUMS`. Upstream has published
+  no release yet, so every release variant is `planned` with the reason
+  "Waiting for upstream's first published ct-agent release". Once a release
+  is published, only its evidence needs adding.
+- A Build job, "Community Tokens connector E2E (windows-2025)", checks
+  Pumas's side of the connector on Windows on every backend change: secrets
+  on inherited pipe handles, the `CTRL_BREAK_EVENT` drain, the
+  kill-on-close Job and the process group. As a test fixture, the job adds a
+  CI-only variant that builds `ct-agent.exe` from upstream `main`. A local
+  `ct-gateway` from the same commit runs in WSL 1, and a stub engine stands
+  behind Pumas's gateway, so no model is downloaded. The connector enrols
+  with a confirmation code, shares, serves a chat call and a streamed call,
+  drains during a stream, comes back after a restart with its box token from
+  Credential Manager, and ends its process tree on an abort. Its secrets
+  never appear in its argv or environment. The record is
+  [`evidence/community-tokens-windows-x86_64-connector.json`](launcher-data/plugins/evidence/community-tokens-windows-x86_64-connector.json);
+  it is evidence for Pumas's Windows support, not for a release variant.
 
 ### Changed
 
-- The Community Tokens connector shares on Windows x86_64. Its
-  `windows-x86_64` variant is qualified, so Pumas no longer refuses sharing
-  on Windows because no Windows host has recorded evidence. A new Build job,
-  "Community Tokens connector E2E (windows-2025)", checks the connector on
-  every backend change. Pumas's own connector install builds `ct-agent.exe`
-  from upstream `main`. A local `ct-gateway` is built from the same commit,
-  and a stub engine stands behind Pumas's gateway, so no model is
-  downloaded. The job then checks that the connector:
-  - enrols with a confirmation code, shares, and serves a chat call and a
-    streamed call;
-  - drains on `CTRL_BREAK_EVENT` during a stream;
-  - comes back online after a Pumas restart with its box token from
-    Credential Manager;
-  - ends its whole process tree on an abort.
+- When several variants of a plugin target the host, Pumas uses the first
+  qualified one, in manifest order. Community Tokens lists its release
+  variant first, so a release install takes over from the Linux x86_64
+  source build of upstream `main` once the release variant is qualified.
+  Until then Linux x86_64 keeps sharing from the source build.
 
-  ct-agent's secrets arrive only on the pipe handles its command line
-  names, never in its argv or environment. The result is in
-  [`evidence/community-tokens-windows-x86_64.json`](launcher-data/plugins/evidence/community-tokens-windows-x86_64.json).
+### Fixed
+
+- A llama.cpp router profile serves each model with the context it asks
+  for while other models stay loaded. Pumas refused an explicit
+  `context_size` for a second model whenever any model was loaded ("Unload
+  all llama.cpp router models before changing model context size"), so the
+  second model took llama.cpp's default context, which `--fit` sizes to the
+  free memory. Each model's context is its own preset entry, and llama.cpp's
+  preset reload unloads only a running model whose entry changed, so the
+  only refusal left is for the same model already running at another
+  context. It names that context and says to unload the model first. On an
+  RTX 5090 with llama.cpp b12099, LFM3-1.7B and Qwen3-VL-2B at context 8192
+  each now use 5.3 GB of VRAM between them (measured 2026-12-22 with
+  `nvidia-smi` per process). Before, Qwen3-VL-2B was refused at 8192 and
+  loaded with a 153,600-token context in 19.8 GB, 21.3 GB in all.
 
 ## [0.9.0] - 2026-12-21
 
@@ -782,13 +811,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   connector listener's `/v1/models` itself. If a connector has not exited
   10 seconds after its drain signal, Pumas now stops its process tree, as it
   already did after an abort, and the stop reports `killed_at_stop_bound`.
-  The Windows variant is now real: `ct-agent.exe`, built from
+  The Windows variant is now real but `planned`: `ct-agent.exe`, built from
   the same source, reads its secrets
   from inherited pipe handles whose values `--token-fd` and
   `--engine-key-fd` name, runs in a console process group of its own, and
   drains on `CTRL_BREAK_EVENT`; an abort ends its process tree. Connector
   manifests gain an optional `stop.drain.windowsEvent`, which a connector
-  with a Windows variant must declare. The source
+  with a Windows variant must declare. Sharing stays unavailable on Windows,
+  with its reason, until a Windows host records its evidence. The source
   build now finds `git.exe` and `go.exe` on Windows.
 - The Community Tokens connector builds ct-agent from upstream
   `economyofwisdom/communitytokens.org` at `main`, not from the fork's

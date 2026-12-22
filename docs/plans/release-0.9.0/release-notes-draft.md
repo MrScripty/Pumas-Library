@@ -195,12 +195,6 @@ connector plugin (ADR 0017, proposed in
   It was checked end to end on Linux, serving real completions from library
   models through a local gateway; all 24 scenarios passed
   ([#368](https://github.com/MrScripty/Pumas-Library/pull/368)).
-- Sharing works on Windows x86_64. Each backend change runs a Windows CI
-  check of the whole connector: ct-agent.exe built by Pumas from upstream
-  `main`, enrolment, sharing, a chat call, a streamed call, a Ctrl-Break
-  drain and an abort. It uses a local gateway and a stub engine, and the
-  secrets travel only on pipe handles
-  ([evidence](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/evidence/community-tokens-windows-x86_64.json)).
 - The privacy notice now also names the computer's name and hardware (chip,
   memory, GPU, OS), which ct-agent sends with every enrolment and start, so
   it asks for acceptance again.
@@ -308,10 +302,18 @@ size and a **Remove prepared files** action
   with reasons, but has not yet generated an image with the Nunchaku extra
   installed.
 - **Strata.** It serves on Linux with an NVIDIA GPU only.
-- **Community Tokens on macOS.** The macOS connector variant is `planned`,
-  until Apple Silicon CI records its evidence. Sharing is qualified on Linux
-  x86_64 and Windows x86_64. The Windows evidence comes from GitHub's
-  hosted Windows runners, not a Windows desktop.
+- **Community Tokens on Windows, macOS and Linux arm64.** Pumas installs
+  ct-agent from upstream's published GitHub releases on Linux, Windows and
+  macOS (Apple Silicon), on x86_64 and arm64. It lists every release,
+  installs any of them, and checks each against GitHub's digest and the
+  release's `SHA256SUMS`. Upstream has not published a release yet, so
+  these variants wait, with the reason "Waiting for upstream's first
+  published ct-agent release". Linux x86_64 shares meanwhile from a build of
+  upstream `main`. Pumas's Windows side (secret handles, the Ctrl-Break
+  drain, the process tree) is already checked by a Windows CI end-to-end
+  check, so a release needs only its evidence
+  ([#365](https://github.com/MrScripty/Pumas-Library/pull/365),
+  [#380](https://github.com/MrScripty/Pumas-Library/pull/380)).
 - **Runtimes that Pumas does not manage on some platforms.** Pumas refuses
   these profiles, with the reason:
   - Basalt on Windows and macOS. Basalt publishes Windows builds, but Pumas

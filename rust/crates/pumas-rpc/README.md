@@ -156,8 +156,17 @@ its clients are unchanged.
 settings, listener and process; the JSON-RPC methods send it commands and
 read the status it publishes.
 
-- **Install** (`install_connector`) builds a `git_source` with the
-  `source_build` installer in `pumas-app-manager`: the declared ref is
+- **Install** (`install_connector`) installs the host variant: the first
+  qualified variant that targets the host, in manifest order. A
+  `github_release` variant uses the `release_binary` installer in
+  `pumas-app-manager`: it lists the releases with the shared GitHub client,
+  takes the requested `version` (or the newest full release, else the
+  newest prerelease), downloads the variant's `asset`, and installs it only
+  when its SHA-256 matches GitHub's digest for it and the source's
+  `checksums` file. `list_connector_versions` returns every release,
+  prereleases included, each with the reason it cannot install here. Both
+  installers write the same receipt and layout. A `git_source` variant
+  builds with the `source_build` installer: the declared ref is
   listed at its head, that commit is fetched and verified, the host's Go is
   checked against `go.mod`'s `go` line (never installed), and the build runs
   with `GOTOOLCHAIN=local`, the declared module proxy only, `GOSUMDB=off` and

@@ -408,7 +408,6 @@ pub(crate) struct RouterContextCatalog {
     pub context_size: Option<u32>,
     pub selected_loaded: bool,
     pub selected_unloaded: bool,
-    pub all_unloaded: bool,
 }
 
 fn parse_router_context_catalog(
@@ -421,7 +420,6 @@ fn parse_router_context_catalog(
         .ok_or("llama.cpp router context catalog is missing")?;
     let mut ids = std::collections::HashSet::new();
     let mut selected = None;
-    let mut all_unloaded = true;
     for row in rows {
         let id = row
             .get("id")
@@ -434,8 +432,8 @@ fn parse_router_context_catalog(
         let status = row
             .get("status")
             .ok_or("llama.cpp router catalog status is missing")?;
+        // Every row is validated: a malformed catalog proves nothing about the selected model.
         let value = router_catalog_status(status, false)?;
-        all_unloaded &= value == "unloaded";
         if id == model_id {
             selected = Some((router_context_argument(status.get("args"))?, value));
         }
@@ -446,7 +444,6 @@ fn parse_router_context_catalog(
         context_size,
         selected_loaded: status == "loaded",
         selected_unloaded: status == "unloaded",
-        all_unloaded,
     })
 }
 
@@ -774,19 +771,20 @@ mod tests {
             parse_router_context_catalog(&serde_json::json!({"data":[row.clone()]}), "selected")
                 .unwrap();
         assert_eq!(catalog.context_size, Some(18000));
-        assert!(catalog.all_unloaded);
+        assert!(catalog.selected_unloaded);
+        // Another model's state does not change the selected model's row.
         for other in [
             serde_json::json!({"id":"other", "status":{"value":"loaded"}}),
             serde_json::json!({"id":"other", "status":{"value":"loading"}}),
             serde_json::json!({"id":"other", "status":{"value":"sleeping"}}),
         ] {
-            assert!(
-                !parse_router_context_catalog(
+            assert_eq!(
+                parse_router_context_catalog(
                     &serde_json::json!({"data":[row.clone(),other]}),
                     "selected"
                 )
-                .unwrap()
-                .all_unloaded
+                .unwrap(),
+                catalog
             );
         }
         for other in [

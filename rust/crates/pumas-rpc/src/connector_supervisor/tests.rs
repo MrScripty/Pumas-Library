@@ -1465,3 +1465,170 @@ async fn the_status_follows_shared_calls_in_flight() {
         .await;
     assert_eq!(counted["totals"], counted["session"], "{counted:#}");
 }
+
+/// The usage totals in the connector's settings file: what a killed Pumas
+/// finds when it starts again.
+fn saved_usage(harness: &Harness) -> Value {
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(harness.dir.join("settings.json")).unwrap()).unwrap();
+    settings["usage"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn usage_is_saved_as_calls_end_and_counted_once_when_sharing_stops() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    harness.share().await;
+    let online = harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    let url = online["listener"].as_str().unwrap().to_owned();
+    let key = harness
+        .read("run.secrets")
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let call = |model: &'static str| {
+        client
+            .post(format!("{url}/v1/chat/completions"))
+            .bearer_auth(&key)
+            .json(&json!({"model": model, "messages": []}))
+            .send()
+    };
+    let status = call("qwen3-8b").await.unwrap().status();
+    assert!(status.is_success(), "{status}");
+    // A call the listener refuses never enters flight, and the connector
+    // reports nothing for it: it is saved all the same.
+    let status = call("never-picked").await.unwrap().status();
+    assert_eq!(status, 404);
+
+    // While sharing still runs, the settings file already holds the call
+    // that ended, the listener's refusal and the call the connector
+    // refused (the fake reports one at start): a Pumas killed now keeps
+    // them.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let saved = loop {
+        let saved = saved_usage(&harness);
+        if saved["calls"]["chat:completed"] == 1
+            && saved["calls"]["chat:refused"] == 1
+            && saved["refused_by_connector"]["chat"] == 1
+        {
+            break saved;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the running session's usage was not saved: {saved:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    // The status is published after the save, so wait for the one that
+    // shows the same calls. The totals count them once: the saved sums are
+    // not added to again.
+    let running = harness
+        .wait("the saved calls in the status", |status| {
+            let count = |outcome: &str| {
+                status["totals"]["calls"].as_array().and_then(|calls| {
+                    calls
+                        .iter()
+                        .find(|call| call["outcome"] == outcome)
+                        .map(|call| call["count"].clone())
+                })
+            };
+            count("completed") == Some(json!(1))
+                && count("refused") == Some(json!(1))
+                && status["totals"]["refused_by_connector"][0]["count"] == 1
+        })
+        .await;
+    assert_eq!(running["state"]["state"], "online", "{running:#}");
+    assert_eq!(running["totals"], running["session"], "{running:#}");
+
+    // A clean stop adds only what no checkpoint saved: nothing here.
+    let outcome = harness
+        .command(Command::SetSharing {
+            enabled: false,
+            abort: false,
+        })
+        .await;
+    assert_eq!(outcome["success"], true);
+    let stopped = harness
+        .wait("stopped", |status| status["state"]["state"] == "stopped")
+        .await;
+    assert_eq!(saved_usage(&harness), saved, "counted once");
+    assert_eq!(stopped["totals"], running["totals"], "{stopped:#}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_usage_save_that_failed_is_tried_again_on_the_next_event() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    harness.share().await;
+    let online = harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    let url = online["listener"].as_str().unwrap().to_owned();
+    let key = harness
+        .read("run.secrets")
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    // The settings file cannot be replaced while its temporary path is a
+    // directory, so the checkpoint for this call fails.
+    let blocker = harness.dir.join("settings.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    let status = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{url}/v1/chat/completions"))
+        .bearer_auth(key)
+        .json(&json!({"model": "qwen3-8b", "messages": []}))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert!(status.is_success(), "{status}");
+    harness
+        .wait("the failed save", |status| {
+            status["session"]["calls"]
+                .as_array()
+                .is_some_and(|calls| !calls.is_empty())
+                && status["last_error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("cannot be saved"))
+        })
+        .await;
+    assert!(saved_usage(&harness)["calls"]["chat:completed"].is_null());
+    // The disk recovers. The next event, which counts nothing new, saves
+    // the call, once.
+    std::fs::remove_dir(&blocker).unwrap();
+    harness
+        .host
+        .serve(&["llm/qwen/qwen3-8b", "llm/other/second"]);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let saved = saved_usage(&harness);
+        if saved["calls"]["chat:completed"] == 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the failed save was not tried again: {saved:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let running = harness.status();
+    assert_eq!(running["totals"], running["session"], "{running:#}");
+}

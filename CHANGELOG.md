@@ -100,6 +100,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   token-seen detail records carry `"seen_with": "token"`. Older rows stay
   untagged, and anonymous detail records keep their existing format.
 
+- Connector usage survives a killed Pumas. A sharing session's usage was
+  saved only when the connector exited, so a Pumas killed mid-session lost
+  that session's calls and tokens. The running launch's counts are now
+  saved to the connector's settings as each call ends, and the exit adds
+  only what was not saved yet; `totals` (which include the running
+  session) count each call once.
+
 - An ending runtime install is never missing from `list_runtime_installs`:
   the attempt's end (its settled progress and any failure) is recorded before
   it stops being reported as installing. Refusals of a second install name

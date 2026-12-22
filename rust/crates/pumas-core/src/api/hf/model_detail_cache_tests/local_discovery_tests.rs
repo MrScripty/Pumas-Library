@@ -211,6 +211,87 @@ async fn public_new_query_and_browse_work_after_upstream_stop_and_preserve_prove
 }
 
 #[tokio::test]
+async fn a_detail_left_out_of_the_listing_does_not_return_through_its_search_row() {
+    let bodies = [
+        (
+            "acme/disabled",
+            "\"private\":false,\"gated\":false,\"disabled\":true",
+        ),
+        ("acme/malformed", "\"private\":\"false\",\"gated\":false"),
+        ("acme/public", "\"private\":false,\"gated\":false"),
+    ]
+    .into_iter()
+    .map(|(repo, visibility)| {
+        (
+            repo.to_string(),
+            format!(
+                r#"{{"modelId":"{repo}","sha":"{}",{visibility}}}"#,
+                "a".repeat(40)
+            ),
+        )
+    })
+    .collect();
+    let mut source = LocalSource::new(bodies, "max-age=3600").await;
+    let root = tempfile::tempdir().unwrap();
+    let cache =
+        Arc::new(model_library::HfSearchCache::new(root.path().join("search.sqlite")).unwrap());
+    // Each repository also has a search row, as after an ordinary search.
+    for repo in [
+        "acme/disabled",
+        "acme/malformed",
+        "acme/public",
+        "acme/searched",
+    ] {
+        cache
+            .cache_repo_details(&models::HuggingFaceModel {
+                repo_id: repo.into(),
+                name: repo.into(),
+                developer: "acme".into(),
+                kind: "text-generation".into(),
+                formats: vec![],
+                quants: vec![],
+                download_options: vec![],
+                url: String::new(),
+                release_date: None,
+                model_card: None,
+                license: None,
+                downloads: None,
+                total_size_bytes: None,
+                quant_sizes: None,
+                compatible_engines: vec![],
+                observed_at: None,
+                cached: false,
+            })
+            .unwrap();
+    }
+    let api = super::super::tests::recovery_api_fixture_with_search_cache(
+        root.path(),
+        Some(source.base.clone()),
+        Some(cache),
+    )
+    .await;
+    let client = api.primary().hf_client.as_ref().unwrap();
+    client.set_metadata_fixture_auth(None).await;
+    learn(&api, &["acme/disabled", "acme/malformed", "acme/public"]).await;
+    source.stop().await;
+    let found = api.search_hf_models("cache:", None, 100).await.unwrap();
+    assert_eq!(
+        found
+            .iter()
+            .map(|model| (
+                model.repo_id.as_str(),
+                provenance(model)["source"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("acme/public", "anonymous-hf-detail-cache"),
+            ("acme/searched", "hf-search-cache"),
+        ]
+    );
+    api.shutdown_downloads().await.unwrap();
+}
+
+#[tokio::test]
 async fn browse_lists_observed_visibility_and_excludes_disabled_and_malformed_visibility() {
     let variants = [
         ("public", "\"private\":false,\"gated\":false"),

@@ -70,7 +70,9 @@ download menu requests that repository's details.
   request goes out anonymously and nothing is recorded.
 - Anonymous lookups ignore token-seen records. A 401/403/404 on an anonymous
   lookup deletes only the anonymous record; a 401/403/404 on a lookup sent
-  with the token deletes only the token-seen record.
+  with the token deletes only the token-seen record. As for anonymous
+  records, a token response that may not be stored (`no-store`, `Vary: *`,
+  redirected) deletes the earlier token-seen record.
 - The HF cache directory is created owner-only (`0700` on Unix), since
   token-seen records and trees can describe private or gated repositories.
 

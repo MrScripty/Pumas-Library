@@ -577,6 +577,11 @@ impl HuggingFaceClient {
         if store && bytes.len() <= BODY_LIMIT {
             self.save_token_observation(repo, url, bytes, etag, modified, ttl)
                 .await;
+        } else if authenticated {
+            // As for anonymous records: a response that may not be stored
+            // (`no-store`, `Vary: *`, a redirect) replaces nothing, so the
+            // earlier token-seen record goes rather than outlive it.
+            self.discard_token_observation(&url).await;
         }
         Ok(model)
     }
@@ -1165,6 +1170,44 @@ mod tests {
             Some(1)
         );
         assert_eq!(fixture.count(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_later_unstorable_or_denied_token_response_removes_the_token_record() {
+        for (status, headers) in [
+            ("200 OK", "Cache-Control: no-store\r\n"),
+            ("200 OK", "Vary: *\r\n"),
+            ("403 Forbidden", ""),
+            ("404 Not Found", ""),
+        ] {
+            let later = if status.starts_with("200") {
+                body("acme/model", 'b', 2)
+            } else {
+                "{}".into()
+            };
+            let fixture = Fixture::new(vec![
+                ("200 OK", "", body("acme/model", 'a', 1)),
+                ("200 OK", "", body("acme/model", 'a', 1)),
+                (status, headers, later),
+            ])
+            .await;
+            let root = tempfile::tempdir().unwrap();
+            let client = fixture.client(root.path()).await;
+            client.get_model_info_cached("acme/model").await.unwrap();
+            let anonymous = std::fs::read(fixture.path(&client, "acme/model")).unwrap();
+            *client.auth_token.write().await = Some("owned-fixture-token".into());
+            client.get_model_info_cached("acme/model").await.unwrap();
+            let token_path =
+                token_cache_path(&client, &format!("{}/models/acme/model", fixture.base));
+            assert!(token_path.exists(), "{status} {headers}");
+            let _ = client.get_model_info_cached("acme/model").await;
+            assert!(!token_path.exists(), "{status} {headers}");
+            // The anonymous record is not touched.
+            assert_eq!(
+                std::fs::read(fixture.path(&client, "acme/model")).unwrap(),
+                anonymous
+            );
+        }
     }
 
     #[tokio::test]

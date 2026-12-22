@@ -46,6 +46,9 @@ mod constraints;
 mod dependencies;
 #[cfg(test)]
 mod host_support_tests;
+mod install_failure;
+#[cfg(test)]
+mod install_failure_tests;
 #[cfg(test)]
 mod install_tag_tests;
 mod installed_devices;
@@ -67,6 +70,7 @@ mod torch_workspace;
 
 pub use constraints::ConstraintsManager;
 pub use dependencies::DependencyManager;
+pub use install_failure::{InstallFailure, InstallStatus};
 pub use installed_devices::{llama_cpp_runtime_gpu_backends, llama_cpp_runtime_has_gpu_backend};
 pub use installer::{CudaRepairPackage, VersionInstaller};
 
@@ -186,6 +190,16 @@ impl InstallationTasks {
             }
         }
     }
+}
+
+/// The kept failure. Every critical section only reads or replaces the
+/// value, so a poisoned lock still holds a whole one.
+fn lock_failure(
+    failure: &std::sync::Mutex<Option<InstallFailure>>,
+) -> std::sync::MutexGuard<'_, Option<InstallFailure>> {
+    failure
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 async fn wait_for_install_cancel(cancel_flag: Arc<AtomicBool>) {
@@ -364,6 +378,18 @@ fn version_process_blockers(
 }
 
 impl VersionManager {
+    /// Name the runtime in this manager's messages (refusals, failures) as
+    /// its plugin manifest does, for example `llama.cpp` for `llama-cpp`.
+    pub fn with_display_name(mut self, display_name: impl Into<String>) -> Self {
+        self.display_name = Arc::from(display_name.into());
+        self
+    }
+
+    /// The runtime's name in messages (see [`Self::with_display_name`]).
+    pub fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
     /// Configure the Tier 1 Python server this vLLM or SGLang manager
     /// installs, from its plugin manifest. Without one it lists and installs
     /// nothing.
@@ -480,6 +506,14 @@ pub struct VersionManager {
     lifecycle_lock: Arc<Mutex<()>>,
     /// Currently installing tag (exclusive access only).
     installing_tag: Arc<Mutex<Option<String>>>,
+    /// The last failed installation or repair attempt. An attempt's end sets
+    /// it while `installing_tag` is held, so a reader holding that lock sees
+    /// an attempt either running or ended. A dismissal clears it without that
+    /// lock, but only when it is the failure that started at the given time.
+    last_failure: Arc<std::sync::Mutex<Option<InstallFailure>>>,
+    /// The runtime's name in messages, from its plugin manifest; the app id
+    /// until the owner names it.
+    display_name: Arc<str>,
 }
 
 impl VersionManager {
@@ -647,6 +681,8 @@ impl VersionManager {
             install_lock: Arc::new(Mutex::new(())),
             lifecycle_lock: Arc::new(Mutex::new(())),
             installing_tag: Arc::new(Mutex::new(None)),
+            last_failure: Arc::new(std::sync::Mutex::new(None)),
+            display_name: Arc::from(app_id.as_str()),
         };
         if app_id == AppId::Torch {
             if let Some(lock) =
@@ -1216,6 +1252,36 @@ impl VersionManager {
         tracker.get_current_state()
     }
 
+    /// The installing tag, its progress and the last failed attempt, read
+    /// together. An attempt's end (its settled progress and any failure) is
+    /// recorded before its tag is cleared, under the same lock, so this
+    /// never misses an attempt that is ending.
+    pub async fn install_status(&self) -> InstallStatus {
+        let installing = self.installing_tag.lock().await;
+        let progress = self.progress_tracker.read().await.get_current_state();
+        let last_failure = lock_failure(&self.last_failure).clone();
+        InstallStatus {
+            installing_tag: installing.clone(),
+            progress,
+            last_failure,
+        }
+    }
+
+    /// Forget the failed attempt that started at `started_at`. Returns
+    /// whether it was the one kept: a later attempt has replaced an older
+    /// failure, so a stale dismissal clears nothing.
+    pub async fn dismiss_install_failure(&self, started_at: &str) -> bool {
+        let mut last_failure = lock_failure(&self.last_failure);
+        if last_failure
+            .as_ref()
+            .is_some_and(|failure| failure.started_at == started_at)
+        {
+            *last_failure = None;
+            return true;
+        }
+        false
+    }
+
     /// Admit one installation (or repair) at a time.
     ///
     /// A start while another holds admission is refused at once, naming what
@@ -1231,7 +1297,7 @@ impl VersionManager {
                 message: "Version manager is shutting down".into(),
             });
         }
-        let app = self.app_id;
+        let app = &self.display_name;
         let message = match self.get_installing_tag().await {
             // A cancelled attempt keeps admission until it has unwound.
             Some(tag) if self.cancel_flag.load(Ordering::SeqCst) => format!(
@@ -1488,6 +1554,8 @@ impl VersionManager {
                 self.torch_control.start();
             }
             *installing = Some(tag.to_string());
+            // A new attempt replaces the last failed one.
+            *lock_failure(&self.last_failure) = None;
         }
 
         // Create progress channel
@@ -1548,6 +1616,7 @@ impl VersionManager {
         let app_id = self.app_id;
         let manager = self.clone();
         let task_registry = self.installation_tasks.clone();
+        let last_failure = self.last_failure.clone();
 
         let task = tokio::spawn(async move {
             let _install_guard = install_guard;
@@ -1598,9 +1667,36 @@ impl VersionManager {
                 torch_control.finish();
             }
 
-            // Clear installing tag
+            // Each installer starts tracking before its first effect. A failure
+            // before that (release lookup, asset selection) created nothing to
+            // settle: it is an outcome reported to the caller, not a shutdown
+            // failure that must retain library ownership.
+            let mut failed_before_effects = false;
             {
+                // The attempt's end (settled progress, kept failure) is
+                // recorded before its tag is cleared, under the tag lock, so a
+                // reader sees it either running or ended, never neither.
                 let mut installing = installing_tag.lock().await;
+                if let Err(error) = &result {
+                    warn!("Installation of {} failed: {}", tag, error);
+                    let mut tracker = progress_tracker.write().await;
+                    let tracked_tag = tracker.get_current_state().and_then(|state| state.tag);
+                    if tracked_tag.as_deref() != Some(tag.as_str()) {
+                        failed_before_effects = true;
+                        tracker.start_installation(&tag, None, None, None);
+                    }
+                    tracker.set_error(&error.to_string());
+                    tracker.complete_installation(false);
+                    let failure = InstallFailure::of_attempt(
+                        &tag,
+                        tracker.get_current_state().as_ref(),
+                        error,
+                        manager.cancel_flag.load(Ordering::SeqCst)
+                            || manager.torch_shutting_down.load(Ordering::SeqCst),
+                    );
+                    drop(tracker);
+                    *lock_failure(&last_failure) = failure;
+                }
                 *installing = None;
             }
 
@@ -1613,22 +1709,6 @@ impl VersionManager {
             }
 
             // Send final status
-            // Each installer starts tracking before its first effect. A failure
-            // before that (release lookup, asset selection) created nothing to
-            // settle: it is an outcome reported to the caller, not a shutdown
-            // failure that must retain library ownership.
-            let mut failed_before_effects = false;
-            if let Err(error) = &result {
-                warn!("Installation of {} failed: {}", tag, error);
-                let mut tracker = progress_tracker.write().await;
-                let tracked_tag = tracker.get_current_state().and_then(|state| state.tag);
-                if tracked_tag.as_deref() != Some(tag.as_str()) {
-                    failed_before_effects = true;
-                    tracker.start_installation(&tag, None, None, None);
-                }
-                tracker.set_error(&error.to_string());
-                tracker.complete_installation(false);
-            }
             let completed_progress = progress_tracker
                 .read()
                 .await
@@ -1738,11 +1818,14 @@ impl VersionManager {
         registered.harvest_finished();
         self.cancel_flag.store(false, Ordering::SeqCst);
         *installing = Some(tag.to_string());
+        *lock_failure(&self.last_failure) = None;
         let (tx, rx) = mpsc::channel(32);
         let tag = tag.to_string();
         let installing_tag = self.installing_tag.clone();
         let progress_tracker = self.progress_tracker.clone();
         let shutting_down = self.torch_shutting_down.clone();
+        let cancel_flag = self.cancel_flag.clone();
+        let last_failure = self.last_failure.clone();
         let task = tokio::spawn(async move {
             let _install_guard = install_guard;
             progress_tracker
@@ -1751,7 +1834,8 @@ impl VersionManager {
                 .clear_completed_state_async()
                 .await;
             let result = installer.repair_llama_cpp_cuda_libraries(&tag).await;
-            *installing_tag.lock().await = None;
+            // As for an installation: record the end before clearing the tag.
+            let mut installing = installing_tag.lock().await;
             if let Err(error) = &result {
                 warn!("Repair of {} failed: {}", tag, error);
                 let mut tracker = progress_tracker.write().await;
@@ -1765,7 +1849,17 @@ impl VersionManager {
                 }
                 tracker.set_error(&error.to_string());
                 tracker.complete_installation(false);
+                let failure = InstallFailure::of_attempt(
+                    &tag,
+                    tracker.get_current_state().as_ref(),
+                    error,
+                    cancel_flag.load(Ordering::SeqCst) || shutting_down.load(Ordering::SeqCst),
+                );
+                drop(tracker);
+                *lock_failure(&last_failure) = failure;
             }
+            *installing = None;
+            drop(installing);
             tokio::select! {
                 _ = tx.send(match &result {
                     Ok(()) => ProgressUpdate::Completed { success: true },

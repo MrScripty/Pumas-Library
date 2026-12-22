@@ -228,6 +228,10 @@ struct Estimate {
     /// The search-cache handle `search_grown` was read from; another handle
     /// (an API rebuilt for the same root) makes the estimate unknown.
     search_handle: Option<u64>,
+    /// Bytes over the eviction target held by records the bound may not
+    /// remove, at the last eviction. Left out of the check, so writes after
+    /// it get the usual room instead of each measuring and evicting again.
+    stuck: u64,
     #[cfg(test)]
     measurements: usize,
 }
@@ -250,6 +254,7 @@ fn record_measurement(
     search: u64,
     search_grown: u64,
     search_handle: Option<u64>,
+    stuck: Option<u64>,
 ) {
     if let Ok(mut estimates) = usage_estimates().lock() {
         let entry = estimates.entry(cache_dir.to_path_buf()).or_default();
@@ -258,6 +263,11 @@ fn record_measurement(
         entry.search = search;
         entry.search_grown = search_grown;
         entry.search_handle = search_handle;
+        // A plain read keeps the last eviction's figure, capped below.
+        if let Some(stuck) = stuck {
+            entry.stuck = stuck;
+        }
+        entry.stuck = entry.stuck.min(files.saturating_add(search));
         #[cfg(test)]
         {
             entry.measurements += 1;
@@ -347,6 +357,7 @@ fn apply(
         .fold(0_u64, |total, record| total.saturating_add(record.bytes));
     let mut root = None;
     // The target of an eviction actually attempted.
+    let mut refused_bytes = 0_u64;
     let attempted = evict
         .filter(|evict| total > evict.over)
         .map(|evict| evict.to);
@@ -358,19 +369,25 @@ fn apply(
                 Err(error) => return Err(PumasError::io_with_path(error, cache_dir)),
             };
             // Only records up for removal are read to see whether they may go.
-            oldest_first(records, target, |record| match (&record.key, &dir) {
-                (
-                    Key::File {
-                        store: Store::ModelDetail,
-                        name,
-                        identity,
-                    },
-                    Some(dir),
-                ) => name.to_str().is_some_and(|name| {
-                    super::metadata::detail_file_evictable(dir, name, identity.bytes)
-                }),
-                (Key::SearchOverhead, _) => false,
-                _ => true,
+            oldest_first(records, target, |record| {
+                let may_remove = match (&record.key, &dir) {
+                    (
+                        Key::File {
+                            store: Store::ModelDetail,
+                            name,
+                            identity,
+                        },
+                        Some(dir),
+                    ) => name.to_str().is_some_and(|name| {
+                        super::metadata::detail_file_evictable(dir, name, identity.bytes)
+                    }),
+                    (Key::SearchOverhead, _) => false,
+                    _ => true,
+                };
+                if !may_remove {
+                    refused_bytes = refused_bytes.saturating_add(record.bytes);
+                }
+                may_remove
             })
         }
         _ => Vec::new(),
@@ -435,21 +452,21 @@ fn apply(
         .search
         .saturating_add(usage.tree)
         .saturating_add(usage.detail);
-    // Still over the target after evicting: only records the bound may not
-    // remove (detail records in a cooldown, unreadable files) are left over
-    // it. Leave that excess out of the estimate, so the writes that follow
-    // get the same room as after any eviction and measure again only once
-    // they have used it, not on every write.
-    let stuck = attempted.map_or(0, |target| used_bytes.saturating_sub(target));
+    // Records the bound may not remove (detail records in a cooldown,
+    // unreadable files, the schema pages) can alone hold more than the
+    // write-time eviction target. Their excess over it is left out of the
+    // check, so the writes that follow get the usual room. Only the bytes the
+    // eviction refused count: a record left because it was rewritten during
+    // the eviction stays in the estimate. A plain read keeps the figure.
+    let write_target = max_bytes.saturating_sub(max_bytes / WRITE_EVICTION_SHARE);
+    let stuck = attempted.map(|_| used_bytes.saturating_sub(write_target).min(refused_bytes));
     record_measurement(
         cache_dir,
-        usage
-            .tree
-            .saturating_add(usage.detail)
-            .saturating_sub(stuck),
+        usage.tree.saturating_add(usage.detail),
         usage.search,
         search_grown,
         search.map(HfSearchCache::handle_id),
+        stuck,
     );
     Ok(Applied {
         bound: HfCacheBound {
@@ -509,6 +526,7 @@ impl HuggingFaceClient {
                                 .saturating_add(known.written_since)
                                 .saturating_add(added)
                                 .saturating_add(search_bytes)
+                                .saturating_sub(known.stuck)
                                 <= max_bytes
                             {
                                 record_write(&cache_dir, added);
@@ -519,7 +537,8 @@ impl HuggingFaceClient {
                         // beyond, so the next writes fit without measuring.
                         // When the estimate passed the bound, trim to that
                         // share even if the stores measure a little under
-                        // it (the estimate overstates, never understates),
+                        // it (the estimate overstates this process's own
+                        // writes, never understates them),
                         // so the next writes do not measure again at once.
                         // With no estimate (first write after start), a
                         // cache within the bound is left as it is.
@@ -1219,6 +1238,20 @@ mod tests {
             stores.client.enforce_cache_bound(1).await;
         }
         assert!(detail.exists());
-        assert!(stores.client.cache_measurements() <= measured + 1);
+        for index in 0..5 {
+            let tree = stores
+                .cache_dir
+                .join(format!("hf_acme_small{index}_files.json"));
+            assert!(tree.exists(), "{tree:?} was evicted");
+        }
+        assert_eq!(stores.client.cache_measurements(), measured);
+        // A plain read in between (the settings panel) keeps the room.
+        stores.client.cache_bound().await.unwrap();
+        let measured = stores.client.cache_measurements();
+        let tree = stores.cache_dir.join("hf_acme_after_read_files.json");
+        write_aged(&tree, 1, 0);
+        stores.client.enforce_cache_bound(1).await;
+        assert!(tree.exists());
+        assert_eq!(stores.client.cache_measurements(), measured);
     }
 }

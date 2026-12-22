@@ -259,6 +259,8 @@ async fn a_detail_left_out_of_the_listing_does_not_return_through_its_search_row
                 total_size_bytes: None,
                 quant_sizes: None,
                 compatible_engines: vec![],
+                runtime_providers: Vec::new(),
+                serving_task: None,
                 observed_at: None,
                 cached: false,
             })

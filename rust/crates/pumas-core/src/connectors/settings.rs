@@ -183,6 +183,13 @@ mod tests {
     }
 
     #[test]
+    fn a_corrupt_file_is_an_error_not_a_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(settings_path(dir.path()), b"{").unwrap();
+        assert!(load(dir.path()).unwrap_err().contains("do not decode"));
+    }
+
+    #[test]
     fn the_sharing_switch_is_not_kept_across_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let mut settings = load(dir.path()).unwrap();
@@ -204,12 +211,5 @@ mod tests {
         let older = load(dir.path()).unwrap();
         assert!(!older.sharing);
         assert_eq!(older.allowed_endpoints, ["chat"]);
-    }
-
-    #[test]
-    fn a_corrupt_file_is_an_error_not_a_reset() {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(settings_path(dir.path()), b"{").unwrap();
-        assert!(load(dir.path()).unwrap_err().contains("do not decode"));
     }
 }

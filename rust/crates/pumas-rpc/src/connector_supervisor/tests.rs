@@ -1062,6 +1062,60 @@ async fn off_names_every_missing_condition() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn sharing_does_not_start_by_itself_after_a_restart() {
+    if !on_this_host() {
+        return;
+    }
+    let mut harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    harness.share().await;
+    harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    assert_eq!(harness.read("run.count").trim(), "1");
+
+    // Pumas quits while sharing and starts again: everything sharing needs
+    // is still set up, but it stays off until the owner turns it on.
+    harness.restart().await;
+    // The first status, before the first reconcile, is `off` with nothing
+    // missing; wait for what the reconcile decides.
+    let off = harness
+        .wait("the first reconcile after the restart", |status| {
+            status["state"]["state"] != "off"
+                || status["state"]["missing"]
+                    .as_array()
+                    .is_some_and(|missing| !missing.is_empty())
+        })
+        .await;
+    assert_eq!(off["state"]["state"], "off", "{off:#}");
+    assert_eq!(
+        off["state"]["missing"],
+        json!([{"code": "sharing_off", "reason": "sharing is off"}]),
+        "{off:#}"
+    );
+    assert_eq!(off["policy"]["sharing"], false, "{off:#}");
+    assert_eq!(off["enrolment"]["state"], "enrolled", "{off:#}");
+    assert_eq!(
+        off["policy"]["picked_models"][0]["model_id"],
+        "llm/qwen/qwen3-8b"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(harness.read("run.count").trim(), "1", "no process started");
+    assert!(!harness.instance().join("connector.pid").exists());
+
+    // The owner turns it on: it launches.
+    harness.share().await;
+    harness
+        .wait("online again", |status| {
+            status["state"]["state"] == "online"
+        })
+        .await;
+    assert_eq!(harness.read("run.count").trim(), "2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unknown_connector_is_refused_with_the_list() {
     let harness = start(false);
     let outcome = serde_json::to_value(
@@ -1397,58 +1451,4 @@ async fn the_status_follows_shared_calls_in_flight() {
         })
         .await;
     assert_eq!(counted["totals"], counted["session"], "{counted:#}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn sharing_does_not_start_by_itself_after_a_restart() {
-    if !on_this_host() {
-        return;
-    }
-    let mut harness = start(true);
-    harness.accept_notice().await;
-    harness.pick(&["llm/qwen/qwen3-8b"]).await;
-    harness.enrol().await;
-    harness.share().await;
-    harness
-        .wait("online", |status| status["state"]["state"] == "online")
-        .await;
-    assert_eq!(harness.read("run.count").trim(), "1");
-
-    // Pumas quits while sharing and starts again: everything sharing needs
-    // is still set up, but it stays off until the owner turns it on.
-    harness.restart().await;
-    // The first status, before the first reconcile, is `off` with nothing
-    // missing; wait for what the reconcile decides.
-    let off = harness
-        .wait("the first reconcile after the restart", |status| {
-            status["state"]["state"] != "off"
-                || status["state"]["missing"]
-                    .as_array()
-                    .is_some_and(|missing| !missing.is_empty())
-        })
-        .await;
-    assert_eq!(off["state"]["state"], "off", "{off:#}");
-    assert_eq!(
-        off["state"]["missing"],
-        json!([{"code": "sharing_off", "reason": "sharing is off"}]),
-        "{off:#}"
-    );
-    assert_eq!(off["policy"]["sharing"], false, "{off:#}");
-    assert_eq!(off["enrolment"]["state"], "enrolled", "{off:#}");
-    assert_eq!(
-        off["policy"]["picked_models"][0]["model_id"],
-        "llm/qwen/qwen3-8b"
-    );
-    tokio::time::sleep(Duration::from_secs(2)).await;
-    assert_eq!(harness.read("run.count").trim(), "1", "no process started");
-    assert!(!harness.instance().join("connector.pid").exists());
-
-    // The owner turns it on: it launches.
-    harness.share().await;
-    harness
-        .wait("online again", |status| {
-            status["state"]["state"] == "online"
-        })
-        .await;
-    assert_eq!(harness.read("run.count").trim(), "2");
 }

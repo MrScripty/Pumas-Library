@@ -48,14 +48,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   [`evidence/community-tokens-windows-x86_64-connector.json`](launcher-data/plugins/evidence/community-tokens-windows-x86_64-connector.json);
   it is evidence for Pumas's Windows support, not for a release variant.
 
-### Changed
-
-- When several variants of a plugin target the host, Pumas uses the first
-  qualified one, in manifest order. Community Tokens lists its release
-  variant first, so a release install takes over from the Linux x86_64
-  source build of upstream `main` once the release variant is qualified.
-  Until then Linux x86_64 keeps sharing from the source build.
-
 - Failed runtime installs stay visible. Each version manager keeps its last
   failed install or repair attempt, with its reason, until another attempt
   starts or the user dismisses it; a cancelled attempt is not a failure.
@@ -65,6 +57,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   each failed attempt with the backend's reason and a Dismiss control, also
   after a reload or when the failure happened while another view was open
   (#282).
+
+### Changed
+
+- When several variants of a plugin target the host, Pumas uses the first
+  qualified one, in manifest order. Community Tokens lists its release
+  variant first, so a release install takes over from the Linux x86_64
+  source build of upstream `main` once the release variant is qualified.
+  Until then Linux x86_64 keeps sharing from the source build.
 
 ### Fixed
 

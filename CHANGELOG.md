@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-21
+
 ### Added
 
 - Managed Ollama on Apple Silicon Macs. Ollama profiles now launch as

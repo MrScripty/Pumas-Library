@@ -55,6 +55,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Connector status says why it is reconnecting. `reconnecting` gains
+  `reason`: the connector's own (Community Tokens' `disconnected` reason,
+  such as "box switched off by the gateway steward"), or why Pumas restarts
+  it after an exit. A refused box token is told apart: `reconnecting` and
+  `failed` gain `token_refused`, with a reason that tells the owner to
+  remove the enrolment and enrol again. The connector manifest's
+  `reconnecting` mapping may name `reason` and `tokenRefused`, and
+  `results.tokenRefused` lists the terminal codes that mean a refused token;
+  the Community Tokens manifest maps them. The Sharing view shows the
+  reason.
+
 - Connector listener: a call for a model the owner picked to share that no
   profile serves now is refused 503 `model_unavailable`, with its reason,
   instead of 404 `model_not_shared`. Until the connector's next rescan

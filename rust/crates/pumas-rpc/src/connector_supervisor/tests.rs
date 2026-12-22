@@ -1441,9 +1441,25 @@ async fn usage_is_saved_as_calls_end_and_counted_once_when_sharing_stops() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    assert_eq!(harness.status()["state"]["state"], "online");
-    // The totals count it once: the saved sums are not added to again.
-    let running = harness.status();
+    // The status is published after the save, so wait for the one that
+    // shows the same calls. The totals count them once: the saved sums are
+    // not added to again.
+    let running = harness
+        .wait("the saved calls in the status", |status| {
+            let count = |outcome: &str| {
+                status["totals"]["calls"].as_array().and_then(|calls| {
+                    calls
+                        .iter()
+                        .find(|call| call["outcome"] == outcome)
+                        .map(|call| call["count"].clone())
+                })
+            };
+            count("completed") == Some(json!(1))
+                && count("refused") == Some(json!(1))
+                && status["totals"]["refused_by_connector"][0]["count"] == 1
+        })
+        .await;
+    assert_eq!(running["state"]["state"], "online", "{running:#}");
     assert_eq!(running["totals"], running["session"], "{running:#}");
 
     // A clean stop adds only what no checkpoint saved: nothing here.

@@ -193,6 +193,9 @@ pub struct HfSearchCache {
     /// rows it replaced, floored at 0. The size bound checks a write against
     /// this instead of reading every row.
     grown: std::sync::atomic::AtomicU64,
+    /// Distinct per handle in this process, so a size-bound estimate made
+    /// from one handle's `grown` is not applied to another's.
+    handle_id: u64,
     /// Full row reads, for tests that a write did not read every row.
     #[cfg(test)]
     row_scans: std::sync::atomic::AtomicUsize,
@@ -237,6 +240,10 @@ impl HfSearchCache {
             config,
             _store_lifetime: store_lifetime,
             grown: std::sync::atomic::AtomicU64::new(0),
+            handle_id: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
             #[cfg(test)]
             row_scans: std::sync::atomic::AtomicUsize::new(0),
         };
@@ -758,11 +765,25 @@ impl HfSearchCache {
             None => return Ok(None),
         };
 
-        // Update last_accessed
-        let _ = conn.execute(
-            "UPDATE repo_details SET last_accessed = ?1 WHERE repo_id = ?2",
-            params![now, repo_id],
-        );
+        // Update last_accessed. Timestamps vary in length, and the column is
+        // counted twice (row and index), so record any growth.
+        let previous: Option<i64> = conn
+            .query_row(
+                "SELECT length(CAST(last_accessed AS BLOB)) FROM repo_details WHERE repo_id = ?1",
+                params![repo_id],
+                |row| row.get(0),
+            )
+            .ok();
+        if conn
+            .execute(
+                "UPDATE repo_details SET last_accessed = ?1 WHERE repo_id = ?2",
+                params![now, repo_id],
+            )
+            .is_ok()
+        {
+            let now_len = i64::try_from(now.len()).unwrap_or(i64::MAX);
+            self.record_growth(2 * (now_len - previous.unwrap_or(0)));
+        }
 
         Ok(Some(repo_details_from_row(row)))
     }
@@ -1051,14 +1072,18 @@ impl HfSearchCache {
             + model.url.len()
             + 200; // Base overhead
 
-        let conn = self.conn.lock().map_err(|e| PumasError::Database {
+        let mut conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
             source: None,
         })?;
-        // Under the connection lock, so no other write of this handle runs
-        // between the two reads.
-        let row_bytes = || {
-            conn.query_row(
+        // One transaction: the sizes before and after are this write's, and
+        // a failure records no growth for a write that did not happen.
+        let tx = conn.transaction().map_err(|e| PumasError::Database {
+            message: format!("Failed to cache repo details: {}", e),
+            source: Some(e),
+        })?;
+        let row_bytes = |tx: &rusqlite::Transaction<'_>| {
+            tx.query_row(
                 &format!(
                     "SELECT COALESCE(SUM({REPO_ROW_BYTES}), 0) FROM repo_details \
                      WHERE repo_id = ?1"
@@ -1071,9 +1096,9 @@ impl HfSearchCache {
                 source: Some(e),
             })
         };
-        let replaced = row_bytes()?;
+        let replaced = row_bytes(&tx)?;
 
-        conn.execute(
+        tx.execute(
             r#"
             INSERT OR REPLACE INTO repo_details
             (repo_id, last_modified, name, developer, kind, formats, quants,
@@ -1110,7 +1135,12 @@ impl HfSearchCache {
             source: Some(e),
         })?;
 
-        self.record_growth(row_bytes()? - replaced);
+        let written = row_bytes(&tx)?;
+        tx.commit().map_err(|e| PumasError::Database {
+            message: format!("Failed to cache repo details: {}", e),
+            source: Some(e),
+        })?;
+        self.record_growth(written - replaced);
         debug!("Cached repo details for '{}'", model.repo_id);
 
         // The caller enforces the size bound once per batch of writes, over
@@ -1246,6 +1276,11 @@ impl HfSearchCache {
     /// other processes are not seen.
     pub(crate) fn grown_bytes(&self) -> u64 {
         self.grown.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// This handle's id among the handles opened in this process.
+    pub(crate) fn handle_id(&self) -> u64 {
+        self.handle_id
     }
 
     #[cfg(test)]

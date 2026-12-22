@@ -218,13 +218,16 @@ fn max_bytes(search: Option<&HfSearchCache>) -> Result<u64> {
 /// that measurement. A write is checked against these without listing or
 /// reading anything: each search-store write records how much it grew the
 /// rows, so the counter's rise since the measurement never understates this
-/// process's search growth.
+/// handle's search growth. Writes by other processes are not seen.
 #[derive(Debug, Default, Clone, Copy)]
 struct Estimate {
     files: u64,
     written_since: u64,
     search: u64,
     search_grown: u64,
+    /// The search-cache handle `search_grown` was read from; another handle
+    /// (an API rebuilt for the same root) makes the estimate unknown.
+    search_handle: Option<u64>,
     #[cfg(test)]
     measurements: usize,
 }
@@ -241,13 +244,20 @@ fn estimate(cache_dir: &Path) -> Option<Estimate> {
         .and_then(|estimates| estimates.get(cache_dir).copied())
 }
 
-fn record_measurement(cache_dir: &Path, files: u64, search: u64, search_grown: u64) {
+fn record_measurement(
+    cache_dir: &Path,
+    files: u64,
+    search: u64,
+    search_grown: u64,
+    search_handle: Option<u64>,
+) {
     if let Ok(mut estimates) = usage_estimates().lock() {
         let entry = estimates.entry(cache_dir.to_path_buf()).or_default();
         entry.files = files;
         entry.written_since = 0;
         entry.search = search;
         entry.search_grown = search_grown;
+        entry.search_handle = search_handle;
         #[cfg(test)]
         {
             entry.measurements += 1;
@@ -426,6 +436,7 @@ fn apply(
         usage.tree.saturating_add(usage.detail),
         usage.search,
         search_grown,
+        search.map(HfSearchCache::handle_id),
     );
     Ok(Applied {
         bound: HfCacheBound {
@@ -471,7 +482,9 @@ impl HuggingFaceClient {
                     Run::Measure => apply(&cache_dir, search, None).map(|done| Some(done.bound)),
                     Run::Enforce { added } => {
                         let max_bytes = max_bytes(search)?;
-                        let known = estimate(&cache_dir);
+                        let known = estimate(&cache_dir).filter(|known| {
+                            known.search_handle == search.map(HfSearchCache::handle_id)
+                        });
                         if let Some(known) = known {
                             let search_bytes = known.search.saturating_add(
                                 search
@@ -1125,6 +1138,9 @@ mod tests {
             .search
             .cache_repo_details(&model("acme/repo-0000"))
             .unwrap();
+        // A repeated search hit touches the row; rewrites count no growth.
+        stores.search.get_repo_details("acme/repo-0000").unwrap();
+        stores.client.enforce_cache_bound(0).await;
         assert_eq!(stores.search.row_scans(), scans);
         assert_eq!(stores.client.cache_measurements(), 1);
         // Growth past the bound is seen at the next write: it measures and
@@ -1148,7 +1164,8 @@ mod tests {
             search(index, &ids);
             stores.client.enforce_cache_bound(0).await;
         }
-        assert!(stores.client.cache_measurements() >= 4);
+        // Measurements 1 and 2 above, 3 the figures read, then two more.
+        assert_eq!(stores.client.cache_measurements(), 5);
         let after = stores.client.cache_bound().await.unwrap();
         assert!(after.used_bytes <= after.max_bytes, "{after:?}");
     }

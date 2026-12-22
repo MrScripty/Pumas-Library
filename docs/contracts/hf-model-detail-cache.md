@@ -124,8 +124,11 @@ download menu requests that repository's details.
   start). A write-triggered eviction goes a sixteenth of the bound below it,
   so writing at the bound measures about once per sixteenth written, however
   long it runs; with no estimate, a cache within the bound is left as it is.
-  Writes by other processes are not seen here and are enforced by those
-  processes.
+  The estimate belongs to one search-cache handle; a new handle for the same
+  root (an API rebuilt in the same process) starts without one. Writes by
+  other processes are not seen here and are enforced by those processes, so
+  several Pumas processes sharing one cache can together pass the bound by
+  up to each one's sixteenth until one of them measures.
 - A search key's `kind` is nullable, and SQLite keeps NULLs distinct in a
   primary key, so earlier builds stored a new row each time a search with no
   kind was repeated (673 such rows on the owner's install). A write now

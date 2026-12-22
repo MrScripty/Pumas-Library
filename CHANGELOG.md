@@ -20,6 +20,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
 
+- Managed Ollama on Windows (x64 and arm64). Its versions are offered there
+  and its profiles launch as managed processes in a kill-on-close Job, as
+  `ollama.exe serve` with `OLLAMA_HOST` set and an inherited `OLLAMA_MODELS`
+  passed through. Each release is offered as upstream's standard zip, which
+  runs NVIDIA (CUDA), AMD (Vulkan) and CPU, and, on Linux and Windows x64,
+  as a `+rocm` set: the standard archive with upstream's ROCm add-on
+  extracted over it, both verified by their publisher digests. The MLX
+  add-on is not offered. Pumas's install, launch, health and stop handling
+  is verified in Windows CI against a stub; it has never been run on real
+  Ollama or a GPU (`evidence/ollama-windows.json`). The `+rocm` set has been
+  installed only from fixture zips and never run on an AMD GPU, and Pumas
+  does not detect AMD GPUs on Windows, so the standard zip is listed first
+  there.
+
+### Fixed
+
+- Ollama runtime profiles launch the server from the version root, where the
+  installer places it, instead of a `bin/ollama` path the installer no longer
+  writes.
+
 ## [0.9.0] - 2026-12-21
 
 ### Added

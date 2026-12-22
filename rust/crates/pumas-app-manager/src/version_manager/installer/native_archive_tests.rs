@@ -327,6 +327,244 @@ async fn ollama_cached_archive_is_reverified_by_hash() {
     assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), 0);
 }
 
+/// Upstream's zip names for this host's standard archive and its ROCm add-on,
+/// from the shared naming rule.
+fn host_ollama_zip_names() -> (String, String) {
+    use pumas_library::ollama_distribution::{addon_archive_names, archive_names};
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let zip = |names: Vec<String>| names.into_iter().find(|name| name.ends_with(".zip"));
+    (
+        zip(archive_names(os, arch).unwrap()).unwrap(),
+        zip(addon_archive_names(os, arch, "rocm")).unwrap_or_default(),
+    )
+}
+
+fn zip_archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for (path, contents) in files {
+        writer
+            .start_file(*path, SimpleFileOptions::default())
+            .unwrap();
+        writer.write_all(contents).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+/// A loopback GitHub API and artifact origin serving `assets` of release
+/// `tag`, each with its publisher digest.
+async fn serve_ollama_assets(tag: &'static str, assets: Vec<(String, Vec<u8>)>) -> OllamaFixture {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let archive_requests = Arc::new(AtomicUsize::new(0));
+    let requests = archive_requests.clone();
+    let listed: Vec<_> = assets
+        .iter()
+        .enumerate()
+        .map(|(index, (name, bytes))| {
+            serde_json::json!({
+                "id": 5000 + index,
+                "name": name,
+                "size": bytes.len(),
+                "browser_download_url": format!("{base_url}/assets/{name}"),
+                "digest": format!("sha256:{}", sha256_hex(bytes)),
+            })
+        })
+        .collect();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).await.unwrap_or(0);
+            let line = String::from_utf8_lossy(&request[..read])
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            let path = line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_owned();
+            let body = if path == format!("/repos/ollama/ollama/releases/tags/{tag}") {
+                Some(
+                    serde_json::to_vec(&serde_json::json!({"tag_name": tag, "assets": listed}))
+                        .unwrap(),
+                )
+            } else {
+                path.strip_prefix("/assets/").and_then(|name| {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    assets
+                        .iter()
+                        .find(|(asset, _)| asset == name)
+                        .map(|(_, bytes)| bytes.clone())
+                })
+            };
+            let Some(body) = body else {
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                continue;
+            };
+            let _ = stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await;
+            let _ = stream.write_all(&body).await;
+        }
+    });
+    OllamaFixture {
+        base_url,
+        archive_requests,
+        server,
+    }
+}
+
+/// Upstream's Windows layout: `ollama.exe` at the archive root beside its
+/// `lib/ollama` runners; the ROCm add-on adds `lib/ollama/rocm`. The ROCm
+/// set (`<tag>+rocm`) installs both zips, verified by their publisher
+/// digests, into one version, with the server at the launch path. On a host
+/// with no ROCm add-on (macOS) the set is refused with the reason.
+#[tokio::test]
+async fn ollama_rocm_set_installs_the_standard_zip_and_its_add_on_as_one_version() {
+    const SET_TAG: &str = "v0.1.2+rocm";
+    let (standard, rocm) = host_ollama_zip_names();
+    let server = pumas_library::ollama_distribution::LAUNCH_BINARY_NAME;
+    let standard_zip = zip_archive(&[
+        (server, b"ollama server".as_slice()),
+        ("lib/ollama/ggml-base.dll", b"base runner"),
+        ("lib/ollama/cuda_v13/ggml-cuda.dll", b"cuda runner"),
+    ]);
+    let rocm_zip = zip_archive(&[("lib/ollama/rocm/ggml-hip.dll", b"rocm runner")]);
+    let mut assets = vec![(standard.clone(), standard_zip.clone())];
+    if !rocm.is_empty() {
+        assets.push((rocm.clone(), rocm_zip.clone()));
+    }
+    let fixture = serve_ollama_assets(TAG, assets.clone()).await;
+    let release = GitHubRelease {
+        tag_name: SET_TAG.into(),
+        name: format!("{TAG} (ROCm)"),
+        assets: assets
+            .iter()
+            .map(|(name, bytes)| GitHubAsset {
+                name: name.clone(),
+                size: bytes.len() as u64,
+                download_url: format!("{}/assets/{name}", fixture.base_url),
+                content_type: Some("application/zip".into()),
+            })
+            .collect(),
+        asset_release_tag: Some(TAG.into()),
+        ..ollama_release(&fixture, 0)
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (installer, _) = ollama_installer(root.path(), &fixture.base_url);
+    let (tx, rx) = mpsc::channel(1);
+    drop(rx);
+    let result = installer.install_version(SET_TAG, &release, tx).await;
+
+    if rocm.is_empty() {
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("no ROCm add-on archive"), "{error}");
+        assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), 0);
+        return;
+    }
+    result.unwrap();
+    let version = root.path().join("ollama-versions").join(SET_TAG);
+    assert_eq!(
+        pumas_library::ollama_distribution::launch_binary(&version),
+        version.join(server)
+    );
+    assert_eq!(
+        std::fs::read(version.join(server)).unwrap(),
+        b"ollama server"
+    );
+    for (path, contents) in [
+        ("lib/ollama/ggml-base.dll", b"base runner".as_slice()),
+        ("lib/ollama/cuda_v13/ggml-cuda.dll", b"cuda runner"),
+        ("lib/ollama/rocm/ggml-hip.dll", b"rocm runner"),
+    ] {
+        assert_eq!(
+            std::fs::read(version.join(path)).unwrap(),
+            contents,
+            "{path}"
+        );
+    }
+    assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), 2);
+    for (name, bytes) in &assets {
+        let cached = root.path().join("launcher-data/cache/downloads").join(name);
+        assert_eq!(&std::fs::read(cached).unwrap(), bytes, "{name}");
+    }
+    assert!(MetadataManager::new(root.path())
+        .get_installed_version(SET_TAG, Some(AppId::Ollama))
+        .unwrap()
+        .is_some());
+}
+
+/// The standard Windows zip alone installs under the release's own tag,
+/// with `ollama.exe` (`ollama` elsewhere) at the launch path.
+#[tokio::test]
+async fn ollama_standard_zip_installs_the_server_at_the_launch_path() {
+    let (standard, _) = host_ollama_zip_names();
+    let server = pumas_library::ollama_distribution::LAUNCH_BINARY_NAME;
+    let archive = zip_archive(&[
+        (server, b"ollama server".as_slice()),
+        ("lib/ollama/ggml-base.dll", b"base runner"),
+    ]);
+    let fixture = serve_ollama_assets(TAG, vec![(standard.clone(), archive.clone())]).await;
+    let release = GitHubRelease {
+        assets: vec![GitHubAsset {
+            name: standard.clone(),
+            size: archive.len() as u64,
+            download_url: format!("{}/assets/{standard}", fixture.base_url),
+            content_type: Some("application/zip".into()),
+        }],
+        ..ollama_release(&fixture, archive.len() as u64)
+    };
+    let root = tempfile::tempdir().unwrap();
+    let (installer, _) = ollama_installer(root.path(), &fixture.base_url);
+    let (tx, rx) = mpsc::channel(1);
+    drop(rx);
+    installer.install_version(TAG, &release, tx).await.unwrap();
+    let version = root.path().join("ollama-versions").join(TAG);
+    assert_eq!(
+        std::fs::read(version.join(server)).unwrap(),
+        b"ollama server"
+    );
+    assert!(version.join("lib/ollama/ggml-base.dll").is_file());
+}
+
+/// A tag naming a build Pumas does not install is refused before any
+/// download, with the builds it does install.
+#[tokio::test]
+async fn ollama_install_refuses_an_unknown_build_tag() {
+    let archive = genuine_archive();
+    let fixture = serve_ollama_release(archive.clone(), Some(sha256_hex(&archive))).await;
+    let root = tempfile::tempdir().unwrap();
+    let (installer, _) = ollama_installer(root.path(), &fixture.base_url);
+    let (tx, rx) = mpsc::channel(1);
+    drop(rx);
+    let error = installer
+        .install_version(
+            "v0.1.2+mlx",
+            &ollama_release(&fixture, archive.len() as u64),
+            tx,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("+rocm"), "{error}");
+    assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), 0);
+}
+
 #[cfg(unix)]
 #[test]
 fn zip_extraction_strips_setuid_setgid_and_sticky_bits() {

@@ -40,8 +40,9 @@ impl BinaryLaunchConfig {
     /// Create a new binary launch config for Ollama.
     pub fn ollama(tag: impl Into<String>, version_dir: impl AsRef<Path>) -> Self {
         let version_dir = version_dir.as_ref().to_path_buf();
-        // Ollama release archives extract with a bin/ subdirectory
-        let binary_path = version_dir.join("bin").join("ollama");
+        // The installer places `ollama` (`ollama.exe` on Windows) at the
+        // version root, beside upstream's `lib/ollama` runners.
+        let binary_path = crate::ollama_distribution::launch_binary(&version_dir);
         let pid_file = version_dir.join("ollama.pid");
 
         Self {

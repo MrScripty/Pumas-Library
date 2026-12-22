@@ -160,6 +160,8 @@ evidence in its PR; the release notes should list them.
 - **Prepared files:** show and remove a model's prepared files [#340].
 - **Ollama on macOS:** upstream's darwin archive on Apple Silicon [#336];
   managed Ollama offered on Apple Silicon Macs [#343].
+- **Ollama on Windows:** managed Ollama offered on Windows, with a `+rocm`
+  set on Linux and Windows x64; verified in Windows CI against a stub only.
 - **Work labels:** runtime-neutral generation work labels [#338];
   `mesh_generation` in the `/v1/models` labels [#342].
 - Also: library volumes ([ADR 0013](../../adr/0013-library-volumes.md),
@@ -188,9 +190,13 @@ evidence in its PR; the release notes should list them.
 - **Basalt on Windows and macOS, trellis.cpp and Strata on macOS, Strata
   on Windows:** not managed there; Pumas refuses their profiles. Basalt
   publishes Windows builds, but Pumas has not qualified them.
-- **Ollama on Windows and on Intel Macs:** not managed there; Pumas refuses
-  its profiles. Managed Ollama is offered on Apple Silicon Macs ([#343]),
-  proven by macOS CI only (no Mac host).
+- **Ollama on Intel Macs:** not managed there; Pumas refuses its profiles.
+  Managed Ollama is offered on Apple Silicon Macs ([#343]), proven by macOS
+  CI only (no Mac host).
+- **Ollama on Windows:** Pumas's install, launch, health and stop handling
+  verified in Windows CI against a stub; never run on real Ollama or a GPU.
+  The `+rocm` set is fixture-verified only, and Windows has no AMD GPU
+  detection.
 - **Import A2b:** a truncated file has been resumed live only at 1 MB (owner
   accepted, 2026-12-18).
 - **stable-diffusion.cpp:** LTX-2.5 video and MiniMax-H3-Image ship without a

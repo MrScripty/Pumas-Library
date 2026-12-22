@@ -250,6 +250,7 @@ fn each_platform_names_the_managed_runtimes_it_qualifies() {
         Provider::OnnxRuntime,
         Provider::TrellisCpp,
         Provider::LlamaCpp,
+        Provider::Ollama,
     ] {
         assert_eq!(platform_launch_refusal(provider, "windows"), None);
     }
@@ -266,17 +267,11 @@ fn each_platform_names_the_managed_runtimes_it_qualifies() {
     // runtime is planned there or out of scope, and why.
     let refusal = |provider, os| platform_launch_refusal(provider, os).unwrap();
     assert_eq!(
-        refusal(Provider::Ollama, "windows"),
-        "Ollama profiles cannot be launched as managed processes on Windows; the managed \
-         runtimes supported there are: Torch, ONNX Runtime, trellis.cpp, llama.cpp. A managed \
-         Ollama is not planned there: run Ollama yourself and add it as an external profile"
-    );
-    assert_eq!(
         refusal(Provider::Basalt, "windows"),
         "Basalt profiles cannot be launched as managed processes on Windows; the managed \
-         runtimes supported there are: Torch, ONNX Runtime, trellis.cpp, llama.cpp. Basalt \
-         support on Windows is planned: Basalt publishes Windows x64 builds, which Pumas does \
-         not offer yet"
+         runtimes supported there are: Torch, ONNX Runtime, trellis.cpp, llama.cpp, Ollama. \
+         Basalt support on Windows is planned: Basalt publishes Windows x64 builds, which Pumas \
+         does not offer yet"
     );
     assert_eq!(
         refusal(Provider::Basalt, "macos"),

@@ -23,7 +23,7 @@ use serde::Deserialize;
 
 use super::manifest::{
     identity_violations, is_app_id, release_violations, variant_violations, Identity, License,
-    Maintainer, PluginKind, Release, StorageNames, Variant,
+    Maintainer, PluginKind, Qualification, Release, StorageNames, Variant, VariantOs,
 };
 use crate::providers::OpenAiGatewayEndpoint;
 
@@ -76,6 +76,18 @@ pub struct Network {
     pub id: String,
     pub display_name: String,
     pub homepage: String,
+    /// The network's page that issues the one-time code the `enroll`
+    /// command takes as `{invite_code}`, when the network has such a page.
+    #[serde(default)]
+    pub enroll_url: Option<String>,
+    /// What the network calls that code, such as "Enrolment code". Absent:
+    /// the desktop's generic wording.
+    #[serde(default)]
+    pub enroll_code_label: Option<String>,
+    /// Short steps, in order, from getting that code to confirming the
+    /// enrolment on the network's page. Absent: no steps are shown.
+    #[serde(default)]
+    pub enroll_steps: Option<Vec<String>>,
     /// The gateway `{server_url}` names unless the user overrides it.
     pub default_server: String,
     /// Whether the user may name another gateway.
@@ -561,7 +573,25 @@ pub struct Stop {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct StopSignal {
+    /// The signal on macOS and Linux.
     pub signal: Signal,
+    /// The console control event a drain sends on Windows, which has no
+    /// signals. Pumas starts the connector in a console process group of its
+    /// own and sends the event to that group. Only `drain` takes one: on
+    /// Windows an abort ends the connector's process tree at once. A manifest
+    /// that offers a Windows variant must declare it on `drain`.
+    #[serde(default)]
+    pub windows_event: Option<ConsoleEvent>,
+}
+
+/// A console control event a connector handles on Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub enum ConsoleEvent {
+    /// `CTRL_BREAK_EVENT`: the one console event a program can send to a
+    /// process group of its own (Ctrl-C is off in such a group).
+    #[serde(rename = "CTRL_BREAK_EVENT")]
+    CtrlBreak,
 }
 
 /// A signal a connector handles. `SIGKILL` is not one: Pumas's process owner
@@ -718,6 +748,23 @@ impl ConnectorManifest {
         if connector.stop.drain.signal == connector.stop.abort.signal {
             fail("stop.drain and stop.abort must be different signals".to_string());
         }
+        if connector.stop.abort.windows_event.is_some() {
+            fail(
+                "stop.abort takes no windowsEvent: on Windows an abort ends the connector's \
+                 process tree at once"
+                    .to_string(),
+            );
+        }
+        let offers_windows = self.variants.iter().any(|variant| {
+            variant.os == VariantOs::Windows && variant.qualification != Qualification::OutOfScope
+        });
+        if offers_windows && connector.stop.drain.windows_event.is_none() {
+            fail(
+                "a connector with a Windows variant must declare stop.drain.windowsEvent, the \
+                 console event that drains it there"
+                    .to_string(),
+            );
+        }
         reasons
     }
 }
@@ -744,6 +791,11 @@ fn is_https_url(value: &str) -> bool {
             .any(|ch| ch.is_whitespace() || ch.is_control())
 }
 
+/// Text the desktop shows as one line: not blank, no control characters.
+fn is_one_line_text(value: &str) -> bool {
+    !value.trim().is_empty() && !value.chars().any(char::is_control)
+}
+
 fn network_violations(network: &Network, fail: &mut impl FnMut(String)) {
     if !is_app_id(&network.id) {
         fail(format!(
@@ -762,6 +814,35 @@ fn network_violations(network: &Network, fail: &mut impl FnMut(String)) {
             fail(format!(
                 "connector.network.{field} {value:?} must be an https URL"
             ));
+        }
+    }
+    if let Some(url) = &network.enroll_url {
+        if !is_https_url(url) {
+            fail(format!(
+                "connector.network.enrollUrl {url:?} must be an https URL"
+            ));
+        }
+    }
+    if let Some(label) = &network.enroll_code_label {
+        if !is_one_line_text(label) {
+            fail(format!(
+                "connector.network.enrollCodeLabel {label:?} must be one line of text"
+            ));
+        }
+    }
+    if let Some(steps) = &network.enroll_steps {
+        if steps.is_empty() {
+            fail(
+                "connector.network.enrollSteps must name at least one step, or be left out"
+                    .to_string(),
+            );
+        }
+        for step in steps {
+            if !is_one_line_text(step) {
+                fail(format!(
+                    "connector.network.enrollSteps entry {step:?} must be one line of text"
+                ));
+            }
         }
     }
     if network.discloses.is_empty() {

@@ -7,7 +7,7 @@
 //!
 //! - **Install** builds a development source with the `source_build`
 //!   installer (`pumas_app_manager::source_build`).
-//! - **Enrolment** checks the secret store before the invite is used, runs
+//! - **Enrolment** checks the secret store before the enrolment code is used, runs
 //!   `enroll` against a listener, shows the `confirm` code, and keeps the
 //!   `box_token` of the `enrolled` line only in the secret store (or, if the
 //!   store fails after enrolment, in memory for this session, with that
@@ -15,16 +15,21 @@
 //! - **Sharing** starts when every condition holds, and the status names
 //!   each one that does not. Every launch opens a listener with a new key,
 //!   runs `configure` against it, then `run`. Secrets travel on pipes.
-//! - **Live model list.** When the shared models being served change, the
-//!   listener is updated first and the connector is sent SIGHUP (the fork's
-//!   live-model-list branch), so it re-reads `/v1/models`. It is not
-//!   restarted, and nothing is polled: changes come from the serving-status
-//!   update stream.
+//! - **Live model list.** When the shared models being served change, only
+//!   the listener is updated, from the serving-status update stream. The
+//!   connector polls the listener's `/v1/models` (`--rescan-every`, 30 s by
+//!   default; Community Tokens ADR 0030) and is not restarted or signalled.
 //! - **Events** are decoded at the boundary and mapped onto the closed state
 //!   set. Exits are restarted with backoff unless the manifest calls them
 //!   terminal.
 //! - **Stop** closes listener admission, waits for shared calls in flight,
-//!   then sends the drain signal; an abort sends the abort signal at once.
+//!   then sends the drain: the manifest's signal on macOS and Linux, its
+//!   console event (`CTRL_BREAK_EVENT` to the connector's own process group)
+//!   on Windows. An abort sends the abort signal at once, or on Windows ends
+//!   the process tree. Either way, if the connector has not exited 10
+//!   seconds after, Pumas stops its tree (SIGTERM to the group, then SIGKILL;
+//!   on Windows the Job ends); a drain stopped this way reports
+//!   `killed_at_stop_bound`.
 
 mod actor;
 mod child;

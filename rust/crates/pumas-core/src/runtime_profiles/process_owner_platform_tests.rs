@@ -550,6 +550,8 @@ fn platform_table_matches_the_plugin_manifests() {
         Provider::SdCpp,
         Provider::Strata,
         Provider::Basalt,
+        Provider::Vllm,
+        Provider::Sglang,
     ] {
         let app = crate::plugins::PluginId::from(provider)
             .as_str()
@@ -582,6 +584,27 @@ fn platform_table_matches_the_plugin_manifests() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A Tier 1 server's refusal on a platform is the reason its manifest gives
+/// that platform's variant, word for word, so the two never drift apart.
+#[test]
+fn tier1_platform_refusals_are_their_manifest_variant_reasons() {
+    for (plugin, provider) in [
+        ("vllm", RuntimeProviderId::Vllm),
+        ("sglang", RuntimeProviderId::Sglang),
+    ] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../launcher-data/plugins")
+            .join(format!("{plugin}.json"));
+        let manifest: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        for variant in manifest["variants"].as_array().unwrap() {
+            let os = variant["os"].as_str().unwrap();
+            let expected = variant["reason"].as_str();
+            assert_eq!(platform_plan(provider, os), expected, "{plugin} on {os}");
         }
     }
 }

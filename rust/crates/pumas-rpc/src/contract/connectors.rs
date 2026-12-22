@@ -97,6 +97,16 @@ pub(crate) struct ConnectorNetwork {
     id: String,
     display_name: String,
     homepage: String,
+    /// The network's page that issues the one-time code
+    /// `start_connector_enrollment` takes. Absent: the network names none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enroll_url: Option<String>,
+    /// What the network calls that code. Absent: use generic wording.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enroll_code_label: Option<String>,
+    /// Short steps, in order, from getting that code to confirming the
+    /// enrolment. Empty when the network gives none.
+    enroll_steps: Vec<String>,
     default_server: String,
     /// Whether the user may name another gateway.
     server_override: bool,
@@ -291,6 +301,9 @@ impl ConnectorDescriptor {
                 id: connector.network.id.clone(),
                 display_name: connector.network.display_name.clone(),
                 homepage: connector.network.homepage.clone(),
+                enroll_url: connector.network.enroll_url.clone(),
+                enroll_code_label: connector.network.enroll_code_label.clone(),
+                enroll_steps: connector.network.enroll_steps.clone().unwrap_or_default(),
                 default_server: connector.network.default_server.clone(),
                 server_override: connector.network.server_override,
                 discloses: connector.network.discloses.clone(),
@@ -446,6 +459,12 @@ mod tests {
             "https://communitytokens.org"
         );
         assert_eq!(ct["network"]["server_override"], true);
+        assert_eq!(
+            ct["network"]["enroll_url"],
+            "https://communitytokens.org/#share-your-computer"
+        );
+        assert_eq!(ct["network"]["enroll_code_label"], "Enrolment code");
+        assert_eq!(ct["network"]["enroll_steps"].as_array().unwrap().len(), 4);
 
         let endpoints = ct["endpoints"].as_array().unwrap();
         let find = |name: &str| {
@@ -482,9 +501,9 @@ mod tests {
         );
         assert_eq!(
             ct["sources"],
-            serde_json::json!([{"id": "fork-dev", "kind": "development",
-                                "repo": "MrScripty/communitytokens.org",
-                                "git_ref": "pumas/integration"}])
+            serde_json::json!([{"id": "upstream-main", "kind": "development",
+                                "repo": "economyofwisdom/communitytokens.org",
+                                "git_ref": "main"}])
         );
         assert_eq!(ct["variants"].as_array().unwrap().len(), 4);
         let host = &ct["host"];
@@ -497,5 +516,28 @@ mod tests {
             assert_eq!(host["qualified"], false);
             assert!(host["reason"].is_string());
         }
+    }
+
+    #[test]
+    fn a_network_without_enrolment_guidance_projects_none() {
+        let mut value: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../../launcher-data/plugins/community-tokens.json"
+        ))
+        .unwrap();
+        let network = value["connector"]["network"].as_object_mut().unwrap();
+        for field in ["enrollUrl", "enrollCodeLabel", "enrollSteps"] {
+            network.remove(field);
+        }
+        let manifest = pumas_library::plugins::manifest::PluginManifest::decode(
+            "community-tokens.json",
+            &value.to_string(),
+        )
+        .unwrap();
+        let descriptor = ConnectorDescriptor::from_manifest(manifest.as_connector().unwrap());
+        let network = &serde_json::to_value(&descriptor).unwrap()["network"];
+        assert!(network.get("enroll_url").is_none(), "{network}");
+        assert!(network.get("enroll_code_label").is_none(), "{network}");
+        assert_eq!(network["enroll_steps"], serde_json::json!([]));
+        assert_eq!(network["homepage"], "https://communitytokens.org");
     }
 }

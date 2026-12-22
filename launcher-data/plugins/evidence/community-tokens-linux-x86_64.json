@@ -1,20 +1,14 @@
 {
   "id": "community-tokens-linux-x86_64",
-  "description": "The Community Tokens connector's linux-x86_64 variant (ADR 0017): ct-agent built from the fork's integration branch, with every flag the manifest's templates and controls use checked against that head. Pumas configures every launch against its connector listener and then runs without --engine, and sends SIGHUP when the shared models change.",
+  "description": "The Community Tokens connector's linux-x86_64 variant (ADR 0017): ct-agent built from upstream main, with every flag the manifest's templates and controls use checked against the built binary. Pumas configures every launch against its connector listener and then runs without --engine; ct-agent polls the listener's model list, and Pumas sends it only its drain and abort.",
   "plugin": "community-tokens",
   "variant": "linux-x86_64",
   "source": {
     "kind": "git_source",
-    "repo": "MrScripty/communitytokens.org",
-    "ref": "pumas/integration",
-    "commit": "5740cd49833ff95b155df7caed476ad4054d2e61",
-    "branches": [
-      "supervisor-secrets",
-      "agent-json-output",
-      "per-model-engines",
-      "per-model-routing",
-      "live-model-list"
-    ]
+    "repo": "economyofwisdom/communitytokens.org",
+    "ref": "main",
+    "commit": "6da5cb9b770f6fd0ebea81ffc986226ce43c0f17",
+    "notes": "Main moved from e7ce08f (#313, the code checked with go test -race) to 6da5cb9 (#330) during the check; 6da5cb9 changes the agent only by its version string (0.1.12 to 0.1.13), and the gateway only in a test."
   },
   "build": {
     "tool": "go",
@@ -25,14 +19,13 @@
   },
   "tested": {
     "dates": [
-      "2026-12-16",
-      "2026-12-17"
+      "2026-12-22"
     ],
-    "procedure": "Pumas's source_build installer (pumas-app-manager real_build_of_the_shipped_connector_source) built the shipped manifest's git_source with go1.27.5 on PATH, in a scratch HOME/XDG/TMPDIR and install root; the fork's ./check.sh passed 7/7 stages on the same head",
-    "result": "built and installed; receipt below; run flags checked against the built binary's -h"
+    "procedure": "A scratch pumas-rpc from this branch (scratch HOME/XDG/TMPDIR, PUMAS_REGISTRY_DB_PATH, launcher root, its own D-Bus session and gnome-keyring, loopback only) served two library models, hard-linked read-only (LFM3-1.7B Q4_K_M and Qwen3-VL-2B-Instruct Q8_0), on the installed llama.cpp b12099+cuda-12 router on an RTX 5090 Laptop GPU. install_connector built the shipped manifest's git_source with go1.27.5 on PATH. Against a local ct-gateway built from upstream e7ce08f (whose gateway code 6da5cb9 leaves unchanged), on loopback: enrolment with an invite and the confirm code Pumas showed, sharing on, chat and streaming calls through the gateway's unified host, a second model loaded and unloaded while sharing, the runtime profile stopped and served again, the gateway restarted, sharing off during a streaming call, Pumas restarted and sharing turned on again with no model served, the operator switching the box off and on, and disabling it",
+    "result": "built and installed (receipt below). Enrolled in 2.5 s with the box token only in the scratch keychain; online in 0.43 s with the token and engine key on descriptors 3 and 4, none in argv, environment or any log. ct-agent detected Pumas as an OpenAI-compatible engine. A chat call answered 200 in 0.94 s with 22 prompt + 117 completion tokens; a stream sent 171 chunks, first after 33 ms, 23 + 169 tokens. The second model was shared by ct-agent's rescan 27.7 s after it was served and withdrawn 29.1 s after it was unloaded, with the same process. Stopping the runtime withdrew both at the next rescan, with the reason shown; serving again brought them back with the same process. A gateway restart showed reconnecting with retry_in_ms 1000, 2000, 4000, 8000, then online 3.7 s after it returned. Sharing off during a stream let it finish (1708 tokens, finish stop) and stopped as drained and complete 5.75 s later; a new call meanwhile got 503. After a Pumas restart, sharing came back online in 0.47 s with the token from the keychain and no model served, then shared a model served afterwards. Disabling the box failed with box_disabled and no restart. 24 of 24 scenarios passed"
   },
   "flagsChecked": {
-    "against": "cmd/ct-agent/main.go at 5740cd4",
+    "against": "the built ct-agent's enroll, configure and run -h at 6da5cb9",
     "enroll": [
       "--server",
       "--engine",
@@ -67,19 +60,18 @@
       "--config"
     ],
     "signals": {
-      "SIGHUP": "re-read the engine's /v1/models, withdraw and return models, resend the card",
       "SIGTERM": "drain",
       "SIGINT": "abort"
     }
   },
   "receipt": {
     "source": "development",
-    "repo": "MrScripty/communitytokens.org",
-    "ref": "pumas/integration",
-    "commit": "5740cd49833ff95b155df7caed476ad4054d2e61",
+    "repo": "economyofwisdom/communitytokens.org",
+    "ref": "main",
+    "commit": "6da5cb9b770f6fd0ebea81ffc986226ce43c0f17",
     "go_version": "go1.27.5",
     "go_mod_go": "1.27.0",
-    "sha256": "2ab72dd7cf4f8fc96d20321a56097e5c7d3f67093d110df49bdc8d9db28b6c2b",
-    "built_at": "2026-12-17T17:11:48Z"
+    "sha256": "b166c75ca81ea452a609c2b4d7e588056244f4b72d43dc6dd85d68ed8cb07d36",
+    "built_at": "2026-12-22T07:59:42.405964542Z"
   }
 }

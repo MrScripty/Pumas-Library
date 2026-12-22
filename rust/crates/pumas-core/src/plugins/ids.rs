@@ -144,6 +144,8 @@ mod tests {
             RuntimeProviderId::TrellisCpp,
             RuntimeProviderId::SdCpp,
             RuntimeProviderId::Strata,
+            RuntimeProviderId::Vllm,
+            RuntimeProviderId::Sglang,
         ] {
             let id = PluginId::from(provider);
             assert_eq!(
@@ -169,6 +171,8 @@ mod tests {
             RuntimeProviderMode::TrellisServe,
             RuntimeProviderMode::SdServe,
             RuntimeProviderMode::StrataServe,
+            RuntimeProviderMode::VllmServe,
+            RuntimeProviderMode::SglangServe,
         ] {
             let id = PluginModeId::from(mode);
             assert_eq!(
@@ -181,9 +185,9 @@ mod tests {
 
     #[test]
     fn a_new_plugin_id_is_valid_without_an_enum_value() {
-        let id = PluginId::parse("vllm").unwrap();
+        let id = PluginId::parse("mlx").unwrap();
         let error = RuntimeProviderId::try_from(&id).unwrap_err();
-        assert!(error.contains("vllm"), "{error}");
+        assert!(error.contains("mlx"), "{error}");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use super::*;
 use crate::plugins::manifest::{
     BuildTool, InstallerStrategy, ManifestError, PluginManifest, Qualification, ReleaseSourceKind,
-    SumDb,
+    SumDb, VariantOs,
 };
 
 const COMMUNITY_TOKENS: &str = include_str!(concat!(
@@ -50,7 +50,7 @@ fn the_community_tokens_manifest_decodes_into_typed_sections() {
     let source = &connector.release.sources[0];
     assert_eq!(source.kind, ReleaseSourceKind::GitSource);
     assert_eq!(source.installer, InstallerStrategy::SourceBuild);
-    assert_eq!(source.git_ref.as_deref(), Some("pumas/integration"));
+    assert_eq!(source.git_ref.as_deref(), Some("main"));
     let build = source.build.as_ref().unwrap();
     assert_eq!(build.tool, BuildTool::Go);
     assert_eq!(build.package, "./cmd/ct-agent");
@@ -77,13 +77,85 @@ fn the_community_tokens_manifest_decodes_into_typed_sections() {
         ConnectorEvent::Online
     );
     assert_eq!(section.stop.drain.signal, Signal::Term);
+    assert_eq!(
+        section.stop.drain.windows_event,
+        Some(ConsoleEvent::CtrlBreak)
+    );
+    assert_eq!(section.stop.abort.windows_event, None);
 
+    // Windows builds ct-agent.exe from the same source; it is listed and
+    // installable, and shares once a Windows host records its evidence.
     let windows = connector
         .variants
         .iter()
-        .find(|variant| variant.id == "windows")
+        .find(|variant| variant.os == VariantOs::Windows)
         .unwrap();
-    assert_eq!(windows.qualification, Qualification::OutOfScope);
+    assert_eq!(windows.id, "windows-x86_64");
+    assert_eq!(windows.qualification, Qualification::Planned);
+    assert_eq!(windows.source.as_deref(), Some("upstream-main"));
+    assert_eq!(
+        connector
+            .release
+            .entry
+            .get(&VariantOs::Windows)
+            .map(String::as_str),
+        Some("ct-agent.exe")
+    );
+}
+
+#[test]
+fn enrolment_guidance_is_optional_and_checked() {
+    let manifest = decode(&shipped()).unwrap();
+    let network = &manifest.as_connector().unwrap().connector.network;
+    assert_eq!(
+        network.enroll_url.as_deref(),
+        Some("https://communitytokens.org/#share-your-computer")
+    );
+    assert_eq!(network.enroll_code_label.as_deref(), Some("Enrolment code"));
+    assert_eq!(network.enroll_steps.as_ref().unwrap().len(), 4);
+
+    // A network with no enrolment page, label or steps is valid.
+    let mut value = shipped();
+    let section = value["connector"]["network"].as_object_mut().unwrap();
+    for field in ["enrollUrl", "enrollCodeLabel", "enrollSteps"] {
+        section.remove(field);
+    }
+    let manifest = decode(&value).unwrap();
+    let network = &manifest.as_connector().unwrap().connector.network;
+    assert_eq!(network.enroll_url, None);
+    assert_eq!(network.enroll_code_label, None);
+    assert_eq!(network.enroll_steps, None);
+
+    refused(
+        |value| value["connector"]["network"]["enrollUrl"] = "http://communitytokens.org".into(),
+        "connector.network.enrollUrl \"http://communitytokens.org\" must be an https URL",
+    );
+    refused(
+        |value| value["connector"]["network"]["enrollUrl"] = "https:///enrol".into(),
+        "must be an https URL",
+    );
+    refused(
+        |value| value["connector"]["network"]["enrollCodeLabel"] = " ".into(),
+        "connector.network.enrollCodeLabel \" \" must be one line of text",
+    );
+    refused(
+        |value| value["connector"]["network"]["enrollCodeLabel"] = "Enrolment\ncode".into(),
+        "must be one line of text",
+    );
+    refused(
+        |value| value["connector"]["network"]["enrollSteps"] = serde_json::json!([]),
+        "connector.network.enrollSteps must name at least one step, or be left out",
+    );
+    refused(
+        |value| {
+            value["connector"]["network"]["enrollSteps"] = serde_json::json!(["Get a code", ""])
+        },
+        "connector.network.enrollSteps entry \"\" must be one line of text",
+    );
+    refused(
+        |value| value["connector"]["network"]["enrollSteps"] = serde_json::json!("Get a code"),
+        "invalid type",
+    );
 }
 
 #[test]
@@ -343,6 +415,38 @@ fn endpoints_controls_events_results_and_stop_are_checked() {
         |value| value["connector"]["stop"]["abort"]["signal"] = "SIGKILL".into(),
         "unknown variant `SIGKILL`",
     );
+    refused(
+        |value| value["connector"]["stop"]["abort"]["windowsEvent"] = "CTRL_BREAK_EVENT".into(),
+        "stop.abort takes no windowsEvent",
+    );
+    refused(
+        |value| value["connector"]["stop"]["drain"]["windowsEvent"] = "CTRL_C_EVENT".into(),
+        "unknown variant `CTRL_C_EVENT`",
+    );
+    refused(
+        |value| {
+            value["connector"]["stop"]["drain"]
+                .as_object_mut()
+                .unwrap()
+                .remove("windowsEvent");
+        },
+        "must declare stop.drain.windowsEvent",
+    );
+    // A manifest whose Windows variant is out of scope needs no event.
+    let mut value = shipped();
+    value["connector"]["stop"]["drain"]
+        .as_object_mut()
+        .unwrap()
+        .remove("windowsEvent");
+    for variant in value["variants"].as_array_mut().unwrap() {
+        if variant["os"] == "windows" {
+            *variant = serde_json::json!({
+                "id": "windows", "os": "windows", "qualification": "out_of_scope",
+                "reason": "not offered"
+            });
+        }
+    }
+    decode(&value).unwrap();
     refused(
         |value| value["connector"]["network"]["discloses"] = serde_json::json!([]),
         "must name what the network's operator receives",

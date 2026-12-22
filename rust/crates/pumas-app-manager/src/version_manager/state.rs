@@ -269,11 +269,12 @@ impl VersionState {
     /// Initialize state from metadata and filesystem.
     async fn initialize(&mut self) -> Result<()> {
         let native_lock = self.native_versions_lock().await?;
-        if self.app_id == AppId::Torch {
+        if self.app_id == AppId::Torch || self.app_id.uses_python_server_installer() {
             let versions_dir = self.launcher_root.join(self.app_id.versions_dir_name());
             let metadata = self.metadata_manager.clone();
+            let app = self.app_id;
             match tokio::task::spawn_blocking(move || {
-                super::installer::retry_pending_torch_cleanup(&versions_dir, &metadata)
+                super::installer::retry_pending_runtime_cleanup(app, &versions_dir, &metadata)
             })
             .await
             {
@@ -1075,6 +1076,13 @@ impl VersionState {
             // environment and records. Copies left by earlier installs are unused.
             AppId::Torch => vec![
                 version_path.join("runtime.json"),
+                pumas_library::platform::paths::venv_python(version_path),
+                version_path.join("requirements.txt"),
+            ],
+            // A Tier 1 Python server's environment, its lock and the record
+            // written last.
+            AppId::Vllm | AppId::Sglang => vec![
+                version_path.join(pumas_library::providers::openai_server::RUNTIME_RECORD_FILE),
                 pumas_library::platform::paths::venv_python(version_path),
                 version_path.join("requirements.txt"),
             ],

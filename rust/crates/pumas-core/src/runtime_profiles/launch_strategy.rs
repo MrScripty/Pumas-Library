@@ -21,6 +21,8 @@ pub enum RuntimeProfileBinaryLaunchKind {
     TrellisServe,
     SdServe,
     StrataServe,
+    /// A Tier 1 upstream OpenAI-compatible Python server (vLLM, SGLang).
+    OpenAiServer,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -87,6 +89,7 @@ impl From<ProviderBinaryLaunchTarget> for RuntimeProfileBinaryLaunchKind {
             ProviderBinaryLaunchTarget::TrellisServe => Self::TrellisServe,
             ProviderBinaryLaunchTarget::SdServe => Self::SdServe,
             ProviderBinaryLaunchTarget::StrataServe => Self::StrataServe,
+            ProviderBinaryLaunchTarget::OpenAiServer => Self::OpenAiServer,
         }
     }
 }

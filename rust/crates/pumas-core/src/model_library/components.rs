@@ -787,7 +787,14 @@ mod tests {
         assert_eq!(args[0], "--diffusion-model");
         assert_eq!(args[2], "--llm");
         assert_eq!(args[4], "--vae");
-        assert!(args[5].ends_with("split_files/vae/flux2-vae.safetensors"));
+        // By path components: Windows paths use `\` separators.
+        assert!(
+            std::path::Path::new(&args[5]).ends_with(std::path::Path::new(
+                "split_files/vae/flux2-vae.safetensors"
+            )),
+            "{}",
+            args[5]
+        );
 
         // tae and taesd are two names for one sd-server option.
         let mut both = klein();

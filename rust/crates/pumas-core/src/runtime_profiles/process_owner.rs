@@ -225,6 +225,8 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
         Provider::TrellisCpp => "trellis.cpp",
         Provider::SdCpp => "stable-diffusion.cpp",
         Provider::Strata => "Strata",
+        Provider::Vllm => "vLLM",
+        Provider::Sglang => "SGLang",
     };
     (!qualified.contains(&provider)).then(|| {
         let supported = if qualified.is_empty() {
@@ -275,6 +277,20 @@ fn platform_plan(provider: crate::models::RuntimeProviderId, os: &str) -> Option
         }
         (Provider::TrellisCpp, "macos") => {
             "trellis.cpp is out of scope on macOS: trellis.cpp publishes no macOS build"
+        }
+        (Provider::Vllm, "windows") => {
+            "vLLM is out of scope on Windows: upstream does not support Windows natively; run \
+             Pumas under WSL2, which is Linux to Pumas and runs vLLM"
+        }
+        (Provider::Vllm, "macos") => {
+            "vLLM is out of scope on macOS: upstream builds it there only from source, on the \
+             CPU"
+        }
+        (Provider::Sglang, "windows") => {
+            "SGLang is out of scope on Windows: upstream supports Linux with NVIDIA GPUs only"
+        }
+        (Provider::Sglang, "macos") => {
+            "SGLang is out of scope on macOS: upstream supports Linux with NVIDIA GPUs only"
         }
         _ => return None,
     })

@@ -1,7 +1,8 @@
 //! The supervisor against a fake ct-agent (`tests/fixtures/fake-ct-agent.sh`)
 //! with the shipped Community Tokens manifest and an in-memory secret store:
-//! enrolment, sharing, events, the live model list (SIGHUP), stop, restart,
-//! and a focused test for each refusal.
+//! enrolment, sharing, events, the live model list (the listener's
+//! `/v1/models`, which the connector polls), stop, restart, and a focused
+//! test for each refusal.
 
 use super::*;
 use crate::connector_listener::{
@@ -19,18 +20,24 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 const CONNECTOR: &str = "community-tokens";
-const COMMIT: &str = "5fac9d5e1e7634965a0c94bc5128f2ec8a0e24a9";
+const COMMIT: &str = "e7ce08f94bc1b3be1e319a2e05c90dae972a8365";
 
 /// Serves nothing; a call waits while a test holds `hold`.
 struct NoServing {
     hold: Arc<tokio::sync::Mutex<()>>,
-    /// The `/v1/models` entries of what the host served at launch.
-    served: Vec<Value>,
+    /// What the host serves now, as the serving path lists it live.
+    served: Arc<Mutex<Vec<ServedModelFact>>>,
 }
 
 impl ConnectorServingPath for NoServing {
     fn served_models(&self) -> BoxFuture<'static, Result<Vec<Value>, String>> {
-        let served = self.served.clone();
+        let served: Vec<Value> = self
+            .served
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|fact| json!({"id": fact.served_id}))
+            .collect();
         Box::pin(async move { Ok(served) })
     }
     fn serve(&self, _request: Request<Body>) -> BoxFuture<'static, Response> {
@@ -46,7 +53,7 @@ impl ConnectorServingPath for NoServing {
 }
 
 struct FakeHost {
-    served: Mutex<Vec<ServedModelFact>>,
+    served: Arc<Mutex<Vec<ServedModelFact>>>,
     changes: broadcast::Sender<()>,
     owner: OwnerActivity,
     /// `(model_id, record metadata)`.
@@ -59,7 +66,7 @@ struct FakeHost {
 impl FakeHost {
     fn new() -> Arc<Self> {
         Arc::new(Self {
-            served: Mutex::new(vec![served("llm/qwen/qwen3-8b")]),
+            served: Arc::new(Mutex::new(vec![served("llm/qwen/qwen3-8b")])),
             changes: broadcast::channel(8).0,
             library: Mutex::new(vec![
                 (
@@ -131,13 +138,7 @@ impl ConnectorHost for FakeHost {
         Ok(ConnectorListenerDeps {
             serving: Arc::new(NoServing {
                 hold: self.hold.clone(),
-                served: self
-                    .served
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .map(|fact| json!({"id": fact.served_id}))
-                    .collect(),
+                served: self.served.clone(),
             }),
             owner_activity: self.owner.clone(),
         })
@@ -188,8 +189,8 @@ fn install_fake(connector_dir: &Path) {
     std::fs::write(
         dir.join("receipt.json"),
         serde_json::to_vec(&json!({
-            "source": "development", "repo": "MrScripty/communitytokens.org",
-            "ref": "pumas/integration", "commit": COMMIT, "go_version": "go1.27.5",
+            "source": "development", "repo": "economyofwisdom/communitytokens.org",
+            "ref": "main", "commit": COMMIT, "go_version": "go1.27.5",
             "go_mod_go": "1.27.0", "sha256": sha, "built_at": "2026-12-17T00:00:00Z",
             "executable": executable,
         }))
@@ -250,7 +251,16 @@ impl Harness {
     }
 
     async fn wait(&self, what: &str, test: impl Fn(&Value) -> bool) -> Value {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        self.wait_within(what, Duration::from_secs(15), test).await
+    }
+
+    async fn wait_within(
+        &self,
+        what: &str,
+        within: Duration,
+        test: impl Fn(&Value) -> bool,
+    ) -> Value {
+        let deadline = tokio::time::Instant::now() + within;
         loop {
             let status = self.status();
             if test(&status) {
@@ -321,6 +331,54 @@ impl Harness {
     fn read(&self, file: &str) -> String {
         std::fs::read_to_string(self.instance().join(file)).unwrap_or_default()
     }
+
+    /// The model names the running connector's listener lists, as the
+    /// connector's poll of `/v1/models` sees them.
+    async fn listed(&self) -> Vec<String> {
+        let listener = self.status()["listener"].as_str().unwrap().to_owned();
+        let secrets = self.read("run.secrets");
+        let key = secrets.lines().nth(1).unwrap().to_owned();
+        let list: Value = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("{listener}/v1/models"))
+            .bearer_auth(key)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        list["data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| model["id"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Wait until the listener lists `models`.
+    async fn wait_listed(&self, models: &[&str]) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            let listed = self.listed().await;
+            if listed == models {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for the listener to list {models:?}; it lists {listed:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Pumas sends a connector only its drain and abort: the fake records
+    /// any other signal.
+    fn assert_no_unexpected_signal(&self) {
+        assert_eq!(self.read("signals.unexpected"), "", "unexpected signal");
+    }
 }
 
 fn on_this_host() -> bool {
@@ -328,7 +386,7 @@ fn on_this_host() -> bool {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn enrols_shares_reports_events_reloads_models_and_drains() {
+async fn enrols_shares_reports_events_lists_models_live_and_drains() {
     if !on_this_host() {
         return;
     }
@@ -414,22 +472,28 @@ async fn enrols_shares_reports_events_reloads_models_and_drains() {
         })
         .await;
     assert!(counted["last_error"]["message"].is_string());
+    // The enrolment's totals include the running session before its exit
+    // persists it: on the first session the two are the same.
+    assert_eq!(counted["totals"], counted["session"], "{counted:#}");
 
-    // A served model appears: listener update and SIGHUP, no restart.
+    // A served model appears: the listener lists it, with no restart and
+    // no signal; the connector's poll picks it up.
+    harness.wait_listed(&["qwen3-8b"]).await;
     harness
         .host
         .serve(&["llm/qwen/qwen3-8b", "llm/other/second"]);
-    harness
-        .wait("SIGHUP", |_| harness.read("hup.count").trim() == "1")
-        .await;
-    // The reload's `models_changed` is a type the manifest does not map:
-    // counted, never shown as the last error. The engine stays an object,
-    // and a served model shows the name it is shared under.
+    harness.wait_listed(&["qwen3-8b", "second"]).await;
+    // Every event the fake writes is one the manifest maps. The engine is
+    // an object, and a served model shows the name it is shared under.
     let reloaded = harness
-        .wait("the reload's events", |status| {
-            status["unknown_events"] == 1 && status["engine"]["engine"].is_object()
+        .wait("the served models", |status| {
+            status["engine"]["engine"].is_object()
+                && status["policy"]["served_models"]
+                    .as_array()
+                    .is_some_and(|served| served.len() == 2)
         })
         .await;
+    assert_eq!(reloaded["unknown_events"], 0, "{reloaded:#}");
     assert_eq!(
         reloaded["engine"]["engine"]["name"], "Pumas",
         "{reloaded:#}"
@@ -453,9 +517,9 @@ async fn enrols_shares_reports_events_reloads_models_and_drains() {
     assert_eq!(harness.read("run.count").trim(), "1");
     assert_eq!(harness.status()["listener"], listener);
     harness.host.serve(&["llm/qwen/qwen3-8b"]);
-    harness
-        .wait("second SIGHUP", |_| harness.read("hup.count").trim() == "2")
-        .await;
+    harness.wait_listed(&["qwen3-8b"]).await;
+    assert_eq!(harness.read("run.count").trim(), "1");
+    harness.assert_no_unexpected_signal();
 
     // Turning sharing off drains and stops.
     let outcome = harness
@@ -548,6 +612,62 @@ async fn an_unexpected_exit_is_restarted_with_backoff() {
         .await;
 }
 
+/// A run that ends with an error line, then a non-zero exit, as ct-agent's
+/// JSON events do: the error line explains the exit, not the last line it
+/// logged on standard error.
+async fn run_error(code: &str) -> (Harness, Value) {
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    std::fs::write(harness.instance().join("run-error"), code).unwrap();
+    harness.share().await;
+    let ended = harness
+        .wait("the run's error", |status| {
+            status["last_error"]["code"] == code
+                && matches!(
+                    status["state"]["state"].as_str(),
+                    Some("failed" | "reconnecting")
+                )
+        })
+        .await;
+    (harness, ended)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_error_line_is_the_failure_shown() {
+    if !on_this_host() {
+        return;
+    }
+    let (harness, failed) = run_error("box_disabled").await;
+    assert_eq!(failed["state"]["state"], "failed", "{failed:#}");
+    assert_eq!(
+        failed["state"]["reason"], "box_disabled: the run ended with box_disabled",
+        "{failed:#}"
+    );
+    assert_eq!(
+        failed["last_error"]["message"], "the run ended with box_disabled",
+        "{failed:#}"
+    );
+    // Terminal: no restart.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(harness.read("run.count").trim(), "1");
+    assert_eq!(harness.status()["state"]["state"], "failed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retryable_error_line_stays_shown_while_it_restarts() {
+    if !on_this_host() {
+        return;
+    }
+    let (_harness, waiting) = run_error("gateway_unreachable").await;
+    assert_eq!(waiting["state"]["state"], "reconnecting", "{waiting:#}");
+    assert_eq!(
+        waiting["last_error"]["message"], "the run ended with gateway_unreachable",
+        "{waiting:#}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unsupported_event_version_stops_with_both_versions() {
     if !on_this_host() {
@@ -591,6 +711,16 @@ async fn a_failed_enrolment_shows_its_code_and_cancel_stops_it() {
         })
         .await;
     assert_eq!(failed["enrolment"]["code"], "confirm_timeout");
+    // The error line explains the failure, not the status line before it.
+    let failed = harness
+        .wait("the enrolment's error", |status| {
+            status["last_error"]["code"] == "confirm_timeout"
+        })
+        .await;
+    assert_eq!(
+        failed["last_error"]["message"], "nobody pressed Confirm",
+        "{failed:#}"
+    );
 
     std::fs::remove_file(harness.instance().join("enroll-fail")).unwrap();
     std::fs::write(harness.instance().join("hold-confirm"), "").unwrap();
@@ -636,7 +766,7 @@ async fn a_store_failure_after_enrolment_keeps_the_token_for_the_session() {
     assert!(status["enrolment"]["token_reason"]
         .as_str()
         .unwrap()
-        .contains("new invite"));
+        .contains("new enrolment code"));
     harness.share().await;
     harness
         .wait("online", |status| status["state"]["state"] == "online")
@@ -901,17 +1031,20 @@ async fn sharing_starts_with_no_model_served_and_picks_one_up_when_it_loads() {
         !harness.read("run.args").contains("--slots"),
         "no capacity is known yet"
     );
+    harness.wait_listed(&[]).await;
     harness.host.serve(&["llm/qwen/qwen3-8b"]);
     harness
-        .wait("SIGHUP on load", |status| {
-            harness.read("hup.count").trim() == "1" && status.get("shared_models_reason").is_none()
+        .wait("the model on load", |status| {
+            status.get("shared_models_reason").is_none()
         })
         .await;
+    harness.wait_listed(&["qwen3-8b"]).await;
     assert_eq!(harness.read("run.count").trim(), "1", "not restarted");
+    harness.assert_no_unexpected_signal();
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_model_loaded_during_configure_reaches_the_run_without_sighup() {
+async fn a_model_loaded_during_configure_reaches_the_run() {
     if !on_this_host() {
         return;
     }
@@ -935,27 +1068,21 @@ async fn a_model_loaded_during_configure_reaches_the_run_without_sighup() {
             status["state"]["state"] == "online" && status.get("shared_models_reason").is_none()
         })
         .await;
+    harness.wait_listed(&["qwen3-8b"]).await;
     assert_eq!(harness.read("run.count").trim(), "1");
-    assert_eq!(
-        harness.read("hup.count").trim(),
-        "",
-        "run had not started: no SIGHUP"
-    );
+    harness.assert_no_unexpected_signal();
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn no_sighup_is_sent_while_the_connector_is_stopping() {
+async fn a_connector_that_ignores_its_drain_is_killed_when_the_stop_bound_passes() {
     if !on_this_host() {
         return;
     }
     let harness = start(true);
     harness.accept_notice().await;
-    harness
-        .pick(&["llm/qwen/qwen3-8b", "llm/meta/llama-3"])
-        .await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
     harness.enrol().await;
-    harness.host.serve(&["llm/qwen/qwen3-8b"]);
-    std::fs::write(harness.instance().join("slow-drain"), "").unwrap();
+    std::fs::write(harness.instance().join("ignore-drain"), "").unwrap();
     harness.share().await;
     harness
         .wait("online", |status| status["state"]["state"] == "online")
@@ -968,21 +1095,21 @@ async fn no_sighup_is_sent_while_the_connector_is_stopping() {
         .await;
     assert_eq!(outcome["success"], true, "{outcome}");
     harness
-        .wait("stopping", |status| status["state"]["state"] == "stopping")
-        .await;
-    harness
-        .host
-        .serve(&["llm/qwen/qwen3-8b", "llm/meta/llama-3"]);
-    harness
-        .wait("the drain to finish", |status| {
-            matches!(status["state"]["state"].as_str(), Some("stopped" | "off"))
+        .wait("the drain to be sent", |_| {
+            harness.read("drain.ignored").trim() == "1"
         })
         .await;
+    let stopped = harness
+        .wait_within("the stop bound", Duration::from_secs(30), |status| {
+            status["state"]["state"] == "stopped"
+        })
+        .await;
+    assert_eq!(stopped["state"]["complete"], false, "{stopped:#}");
     assert_eq!(
-        harness.read("hup.count").trim(),
-        "",
-        "SIGHUP sent while stopping"
+        stopped["state"]["reason"], "killed_at_stop_bound",
+        "{stopped:#}"
     );
+    assert!(!harness.instance().join("connector.pid").exists());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1149,4 +1276,13 @@ async fn the_status_follows_shared_calls_in_flight() {
     harness
         .wait("no call in flight", |status| status["in_flight"] == 0)
         .await;
+    // The finished call counts in the enrolment's totals while sharing runs.
+    let counted = harness
+        .wait("the call counted", |status| {
+            status["session"]["calls"]
+                .as_array()
+                .is_some_and(|calls| !calls.is_empty())
+        })
+        .await;
+    assert_eq!(counted["totals"], counted["session"], "{counted:#}");
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Check, Download } from 'lucide-react';
+import { Check, Download, ExternalLink as ExternalLinkIcon } from 'lucide-react';
 import type { ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contract';
 import { ExternalLink } from '../../ui/ExternalLink';
 import type { ConnectorCommand } from '../../../hooks/useConnectors';
@@ -114,13 +114,22 @@ export function ConnectorNotice({ descriptor, busy, run }: Omit<SectionProps, 's
   );
 }
 
-/** Enrolment: invite code, then the confirmation code to type on the network's page. */
+/** The label for the code the enrolment field takes when the network names none. */
+const GENERIC_CODE_LABEL = 'Invite code';
+
+/**
+ * Enrolment: the code the network issues, then the confirmation code to type on
+ * the network's page. The label, the steps and the page that issues the code
+ * come from the connector's descriptor; without them the generic wording shows.
+ */
 export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionProps) {
   const [invite, setInvite] = useState('');
   const [server, setServer] = useState('');
   const [confirmRemove, setConfirmRemove] = useState(false);
   const enrolment = status?.enrolment ?? { state: 'not_enrolled' as const };
   const { network, id } = descriptor;
+  const codeLabel = network.enroll_code_label ?? GENERIC_CODE_LABEL;
+  const steps = network.enroll_steps;
   const awaiting = status?.state.state === 'awaiting_confirmation' ? status.state : null;
   const code = awaiting?.confirm_code ?? (enrolment.state === 'enrolling' ? enrolment.confirm_code : null);
   const expires = awaiting?.expires_at ?? (enrolment.state === 'enrolling' ? enrolment.expires_at : null);
@@ -171,7 +180,7 @@ export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionPro
           {code ? (
             <>
               <p>
-                Type this code on <ExternalLink href={network.homepage}>{network.display_name}’s page</ExternalLink> to
+                Type this code on {network.display_name}’s page, in the browser tab where you got your code, to
                 confirm this box:
               </p>
               <p className="mono" style={{ fontSize: 22, letterSpacing: '0.12em' }} data-testid="connector-confirm-code">
@@ -202,13 +211,29 @@ export function ConnectorEnrolment({ descriptor, status, busy, run }: SectionPro
           {enrolment.state === 'failed' && (
             <p className="message error" role="alert" data-testid="connector-enrol-failed">{enrolment.reason}</p>
           )}
+          {steps.length > 0 && (
+            <ol
+              id="connector-enrol-steps"
+              data-testid="connector-enrol-steps"
+              style={{ listStyle: 'decimal', paddingLeft: 20, margin: '0 0 10px', display: 'grid', gap: 4 }}
+            >
+              {steps.map((step, index) => <li key={index}>{step}</li>)}
+            </ol>
+          )}
+          {network.enroll_url && !server.trim() && (
+            <ExternalLink href={network.enroll_url} className="btn" title={network.enroll_url}>
+              <ExternalLinkIcon className="i sm" aria-hidden="true" />
+              Get your code
+            </ExternalLink>
+          )}
           <label className="field">
-            <span>Invite code<small>From {network.display_name}</small></span>
+            <span>{codeLabel}<small>From {network.display_name}</small></span>
             <input
               className="input"
               data-testid="connector-invite-code"
               value={invite}
               autoComplete="off"
+              aria-describedby={steps.length > 0 ? 'connector-enrol-steps' : undefined}
               onChange={(event) => setInvite(event.target.value)}
             />
           </label>

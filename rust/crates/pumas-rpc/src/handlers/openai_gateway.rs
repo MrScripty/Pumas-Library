@@ -614,21 +614,27 @@ fn model_list_facts_for(
     descriptors: Vec<crate::contract::model_operations::CapabilityDescriptor>,
     runtime_gpu_kinds: Option<&std::collections::BTreeSet<&'static str>>,
 ) -> ModelListFacts {
-    let engine_name = registry
-        .get(model.provider)
+    let behavior = registry.get(model.provider);
+    let engine_name = behavior
         .map(|behavior| behavior.display_name.clone())
         .filter(|name| !name.is_empty());
+    let version = versions.get(&model.profile_id);
+    // A Tier 1 server computes on the device its installed build declares.
+    let build_device = behavior
+        .and_then(|behavior| behavior.openai_server.as_ref())
+        .zip(version)
+        .and_then(|(spec, version)| spec.build_of_tag(version))
+        .map(|build| build.device.as_str());
     ModelListFacts {
-        engine_version: engine_name
-            .as_ref()
-            .and_then(|_| versions.get(&model.profile_id).cloned()),
+        engine_version: engine_name.as_ref().and(version.cloned()),
         engine_name,
         available: descriptors
             .into_iter()
             .filter(|descriptor| matches!(descriptor.availability, Availability::Available))
             .map(|descriptor| descriptor.capability)
             .collect(),
-        device: super::served_device::served_model_device(model, runtime_gpu_kinds),
+        device: build_device
+            .or_else(|| super::served_device::served_model_device(model, runtime_gpu_kinds)),
     }
 }
 

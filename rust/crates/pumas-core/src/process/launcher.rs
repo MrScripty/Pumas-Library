@@ -298,6 +298,30 @@ impl BinaryLaunchConfig {
         }
     }
 
+    /// Create a launch config for a Tier 1 upstream OpenAI-compatible Python
+    /// server (vLLM, SGLang) from an installed build: the build's managed
+    /// environment's interpreter. The `-I -B -m <module>` arguments, the
+    /// model and the listener come from the plugin's declaration, rendered
+    /// per model at launch.
+    pub fn openai_server(tag: impl Into<String>, version_dir: impl AsRef<Path>) -> Self {
+        let version_dir = version_dir.as_ref().to_path_buf();
+        Self {
+            tag: tag.into(),
+            binary_path: crate::platform::venv_python(&version_dir),
+            pid_file: version_dir.join("openai-server.pid"),
+            version_dir,
+            command: None,
+            extra_args: vec![],
+            env_vars: HashMap::new(),
+            log_file: None,
+            // The serve waits for the model itself, with no fixed deadline,
+            // while the owned process runs: loading and compiling a model
+            // takes as long as its size and the device make it.
+            ready_timeout: Duration::ZERO,
+            health_check_url: None,
+        }
+    }
+
     /// Set extra arguments.
     pub fn with_extra_args(mut self, args: Vec<String>) -> Self {
         self.extra_args = args;
@@ -751,6 +775,8 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    // `LD_LIBRARY_PATH` and its `:` separator are unix only.
+    #[cfg(unix)]
     #[test]
     fn sd_server_loads_its_own_cuda_libraries_before_the_hosts_path() {
         let temp_dir = TempDir::new().unwrap();

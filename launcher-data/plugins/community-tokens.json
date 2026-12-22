@@ -13,11 +13,11 @@
   "release": {
     "sources": [
       {
-        "id": "fork-dev",
+        "id": "upstream-main",
         "kind": "git_source",
         "installer": "source_build",
-        "repo": "MrScripty/communitytokens.org",
-        "ref": "pumas/integration",
+        "repo": "economyofwisdom/communitytokens.org",
+        "ref": "main",
         "build": {
           "tool": "go",
           "package": "./cmd/ct-agent",
@@ -38,7 +38,8 @@
     "acquisitionConsumer": "connector.community-tokens",
     "entry": {
       "linux": "ct-agent",
-      "macos": "ct-agent"
+      "macos": "ct-agent",
+      "windows": "ct-agent.exe"
     }
   },
   "variants": [
@@ -46,7 +47,7 @@
       "id": "linux-x86_64",
       "os": "linux",
       "arch": "x86_64",
-      "source": "fork-dev",
+      "source": "upstream-main",
       "qualification": "qualified",
       "evidence": "community-tokens-linux-x86_64"
     },
@@ -54,7 +55,7 @@
       "id": "linux-aarch64",
       "os": "linux",
       "arch": "aarch64",
-      "source": "fork-dev",
+      "source": "upstream-main",
       "qualification": "planned",
       "reason": "Pumas ships no Linux aarch64 build yet"
     },
@@ -62,15 +63,17 @@
       "id": "macos-arm64",
       "os": "macos",
       "arch": "aarch64",
-      "source": "fork-dev",
+      "source": "upstream-main",
       "qualification": "planned",
       "reason": "Qualified once CI on Apple Silicon runners records its evidence"
     },
     {
-      "id": "windows",
+      "id": "windows-x86_64",
       "os": "windows",
-      "qualification": "out_of_scope",
-      "reason": "Community Tokens publishes no Windows ct-agent"
+      "arch": "x86_64",
+      "source": "upstream-main",
+      "qualification": "planned",
+      "reason": "Qualified once a Windows host records its evidence: ct-agent.exe built from this source, its secrets on inherited pipe handles, and a Ctrl-Break drain"
     }
   ],
   "connector": {
@@ -78,10 +81,20 @@
       "id": "community-tokens",
       "displayName": "Community Tokens",
       "homepage": "https://communitytokens.org",
+      "enrollUrl": "https://communitytokens.org/#share-your-computer",
+      "enrollCodeLabel": "Enrolment code",
+      "enrollSteps": [
+        "Ask the Community Tokens operators for an invite code.",
+        "Enter it and a box name on the enrolment page.",
+        "Copy the code at the end of its command into the field below. Don't run the command.",
+        "Type the confirmation code Pumas shows on that page."
+      ],
       "defaultServer": "https://communitytokens.org",
       "serverOverride": true,
       "discloses": [
         "box_name",
+        "computer_name",
+        "hardware_chip_memory_gpu_os",
         "engine_name_version",
         "model_names_capabilities",
         "per_call_counts_timings"
@@ -283,7 +296,8 @@
     },
     "stop": {
       "drain": {
-        "signal": "SIGTERM"
+        "signal": "SIGTERM",
+        "windowsEvent": "CTRL_BREAK_EVENT"
       },
       "abort": {
         "signal": "SIGINT"

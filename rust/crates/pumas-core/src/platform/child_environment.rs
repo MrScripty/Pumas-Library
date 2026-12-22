@@ -138,6 +138,27 @@ pub fn is_inherited(name: &OsStr) -> bool {
             .any(|prefix| name.is_char_boundary(prefix.len()) && prefix_matches(name, prefix))
 }
 
+/// Whether owned runtime children inherit `name` on every host: matched
+/// exactly, as on Linux and macOS, so a manifest naming a variable means
+/// the same everywhere.
+pub fn is_inherited_on_every_host(name: &str) -> bool {
+    INHERITED.contains(&name)
+        || INHERITED_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+/// The value an owned runtime child sees for `name`: what its launch sets
+/// (`set_by_launch`), which wins, else this process's value when children
+/// inherit it.
+pub fn owned_child_variable(name: &str, set_by_launch: Option<&str>) -> Option<OsString> {
+    match set_by_launch {
+        Some(value) => Some(OsString::from(value)),
+        None if is_inherited(OsStr::new(name)) => std::env::var_os(name),
+        None => None,
+    }
+}
+
 /// The subset of `environment` an owned runtime child inherits.
 pub fn inherited_environment(
     environment: impl IntoIterator<Item = (OsString, OsString)>,

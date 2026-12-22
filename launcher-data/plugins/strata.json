@@ -23,7 +23,7 @@
 
   "variants": [
     {"id": "linux", "os": "linux", "qualification": "qualified",
-     "evidence": "legacy-platform-qualification"}
+     "evidence": "strata-linux-x86_64"}
   ],
 
   "worker": {

@@ -19,15 +19,15 @@ on the SSD. The decisions are in [ADR 0012](../adr/0012-strata-runtime.md).
 ## Install a version
 
 1. Open **Strata** in the sidebar. The versions list shows Strata's GitHub
-   releases (`v0.2.31`, ...).
+   releases, newest first (`v0.2.38`, ...).
 2. Install one. Pumas reads the release's update feed and downloads the
    headless Control package (Strata's terminal: its CLI, setup, server and a
    private Python) and every engine package that fits this computer's GPU
    and driver. For each package, GitHub's published SHA-256 and size must
    match the feed's, and the download is verified against them. Strata's own
    `components install-file` then checks each engine's signature and files
-   and test-starts it. Nothing is compiled. With v0.2.31 on an RTX 50-series
-   GPU this is about 2.46 GB.
+   and test-starts it. Nothing is compiled. With v0.2.38 on an RTX 50-series
+   GPU this is about 3.43 GB (Control and seven engines).
 3. Activate the version, or pin it in a profile.
 
 `STRATA.json` in the installed version names the release, the feed, every
@@ -107,3 +107,14 @@ slot is refused with the reason.
     {"slot": "mmproj", "model_id": "vlm/qwen4/...", "file": "mmproj-BF16.gguf"}
   ]}}}
 ```
+
+## Loop adapters
+
+Pumas does not offer Strata's Loop (looped-core adapters) yet. Official
+Strata has the engine flags (`--loop-adapter`, `--loop-passes`), but its
+released engines build them into the Qwen4-35B-A3B engine only, with Strata's
+own `Qwen4-35B-A3B-Loop.safetensors` file. Looped Qwen3.8-Flash-Next adapters
+do not run on any official release. [ADR 0012](../adr/0012-strata-runtime.md)
+lists what offering Loop would need. The live run that qualifies the Linux
+variant is recorded in
+[`strata-linux-x86_64.json`](../../launcher-data/plugins/evidence/strata-linux-x86_64.json).

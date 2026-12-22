@@ -1,9 +1,9 @@
 {
   "id": "legacy-platform-qualification",
-  "description": "The managed-launch platform table in process_owner.rs (platform_launch_refusal) when the plugin manifests replaced it. The platforms listed here keep their qualification on the evidence Pumas already had (ADR 0014 section 1); variants added from ADR 0014 on meet the per-variant evidence bar instead.",
+  "description": "The managed-launch platform table in process_owner.rs (platform_launch_refusal) when the plugin manifests replaced it. The platforms listed here keep their qualification on the evidence Pumas already had (ADR 0014 section 1); variants added from ADR 0014 on meet the per-variant evidence bar instead. Strata's linux variant left this record for its own, strata-linux-x86_64, on 2026-12-22.",
   "copiedFrom": "rust/crates/pumas-core/src/runtime_profiles/process_owner.rs at 0aa4a506",
   "qualified": {
-    "linux": ["ollama", "llama-cpp", "onnx-runtime", "torch", "trellis-cpp", "basalt", "strata"],
+    "linux": ["ollama", "llama-cpp", "onnx-runtime", "torch", "trellis-cpp", "basalt"],
     "windows": ["torch", "onnx-runtime", "trellis-cpp", "llama-cpp"],
     "macos": ["torch", "onnx-runtime", "llama-cpp"]
   }

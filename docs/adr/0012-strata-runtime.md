@@ -11,9 +11,16 @@ MIT) publishes signed binary packages with every release, so nothing needs
 to be built on the user's machine. This version of the ADR installs those
 packages. It drops the fork's loop features (`loop_passes`, the adapter slot
 role and the catalog's adapter marking) before they were ever released.
-Official Strata has merged loop-adapter support since then (`--loop on|off`
-in its setup, `docs/LOOPED_ADAPTER.md`); whether Pumas offers it again is a
-separate, additive decision.
+Official Strata has merged loop-adapter support since then, first in
+v0.2.26 ([Niko1221/Strata#7673](https://github.com/Niko1221/Strata/pull/7673)).
+The engine flags keep the fork's names (`--loop-adapter FILE`,
+`--loop-passes N`), as
+[`docs/LOOPED_ADAPTER.md`](https://github.com/Niko1221/Strata/blob/v0.2.38/docs/LOOPED_ADAPTER.md)
+documents. But the released engines compile the adapter into the Qwen4-35B-A3B
+engine (`q4_lite`) only, so setup's Loop (`--loop on|off`) is for that model.
+Looped Qwen3.8-Flash-Next, which the fork was chosen for, is not in any
+official release up to v0.2.38. Whether Pumas offers Loop again is a separate,
+additive decision (see Consequences).
 
 Builds on [ADR 0007](0007-model-declarations.md) (models declare how to use
 them). It introduces component declarations, the record of which files a
@@ -393,6 +400,12 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
 - Strata decides which models it can run. A model Strata does not recognize
   is refused with its scan's reason, not guessed at by Pumas.
 - Loop adapters are not offered. Official Strata supports them through
-  setup's `--loop on` with an adapter file it downloads itself. Offering them
-  again needs a decision on where that file comes from and how a serve asks
-  for it. It would be an additive option.
+  setup's `--loop on`. Setup takes the Loop file only under its own name
+  (`Qwen4-35B-A3B-Loop.safetensors`, 147 MB, with a pinned size), from beside
+  the model or Strata's data folder; otherwise it downloads the file itself.
+  Loop works only on the Qwen4-35B-A3B builds setup knows (its GGUF quants
+  and `.strata` tiers), not on a custom build such as a fine-tune. It turns
+  the draft layer off and serves one request at a time. Offering it
+  again needs two decisions: where the file comes from (a library component
+  slot, linked under Strata's name) and how a serve asks for it. It would be
+  an additive option.

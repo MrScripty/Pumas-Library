@@ -217,22 +217,68 @@ async fn wait_for_install_cancel(cancel_flag: Arc<AtomicBool>) {
 /// file name: not empty, not `.` or `..`, with no `/` or `\` separator, no
 /// drive or root prefix, and no NUL. Release tags such as `v0.5.1` or
 /// `b1234+cpu` pass unchanged.
+///
+/// Three more forms are refused on every platform, because Windows does not
+/// create them as the directory named: a reserved device name (`CON`,
+/// `nul.txt`, `COM1.tar`), a name ending in a dot or space (Win32 strips
+/// them, so two tags could share one directory), and a `:` (alternate data
+/// stream syntax). Every operation on a version's directory goes through this
+/// check, not only installs.
 pub(crate) fn validate_version_tag(tag: &str) -> Result<()> {
     let mut components = Path::new(tag).components();
     let single_normal = matches!(
         (components.next(), components.next()),
         (Some(std::path::Component::Normal(name)), None) if name == std::ffi::OsStr::new(tag)
     );
-    if !single_normal || tag.contains(['/', '\\', '\0']) {
-        return Err(PumasError::Validation {
-            field: "tag".into(),
-            message: format!(
-                "Version tag {:?} must be a single directory name without separators or `..`",
-                tag.chars().take(128).collect::<String>()
+    // `:` is checked before the component test: Windows parses `a:b` as a
+    // drive prefix, and the reason should be the same on every platform.
+    let problem = if tag.contains(['/', '\\', '\0']) {
+        None
+    } else if tag.contains(':') {
+        Some("`:` is alternate data stream syntax on Windows")
+    } else if !single_normal {
+        None
+    } else if tag.ends_with(['.', ' ']) {
+        Some("Windows strips a trailing dot or space from a directory name")
+    } else if is_windows_reserved_name(tag) {
+        Some("it is a reserved device name on Windows")
+    } else {
+        return Ok(());
+    };
+    let shown = tag.chars().take(128).collect::<String>();
+    Err(PumasError::Validation {
+        field: "tag".into(),
+        message: match problem {
+            None => format!(
+                "Version tag {shown:?} must be a single directory name without separators or `..`"
             ),
-        });
+            Some(reason) => format!(
+                "Version tag {shown:?} must be a single directory name that every platform \
+                 creates as named: {reason}"
+            ),
+        },
+    })
+}
+
+/// Whether Windows resolves `name` to a device rather than a file: the part
+/// before the first `.`, without trailing spaces, is a reserved device name,
+/// compared case-insensitively.
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let upper = stem.to_ascii_uppercase();
+    if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+        return true;
     }
-    Ok(())
+    // COM and LPT ports take a digit 0-9 or a superscript 1-3.
+    ["COM", "LPT"].iter().any(|port| {
+        upper.strip_prefix(port).is_some_and(|suffix| {
+            let mut chars = suffix.chars();
+            matches!(
+                (chars.next(), chars.next()),
+                (Some('0'..='9' | '¹' | '²' | '³'), None)
+            )
+        })
+    })
 }
 
 /// Why the process recorded at `pid_file` may still use a runtime version,

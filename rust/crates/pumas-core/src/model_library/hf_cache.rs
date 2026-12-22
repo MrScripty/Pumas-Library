@@ -36,17 +36,21 @@ const SIZE_BOUND_SCOPE: &str = "hf-cache-stores";
 
 /// A search row's bytes against the size bound: its stored values, plus the
 /// key columns again in the primary-key index and `searched_at` again in
-/// `idx_search_cache_time`, plus a row id in each index. An estimate of what
-/// SQLite stores, the same at every measurement, so eviction and the figures
-/// agree; page fill and free pages are not counted.
+/// `idx_search_cache_time`, plus a row id in each index, plus each b-tree
+/// entry's bookkeeping (cell pointer, size and row-id varints, record
+/// header: about 9 bytes and one per column, so 16 + 14 + 11 here). An
+/// estimate of what SQLite stores, the same at every measurement, so
+/// eviction and the figures agree; page fill, free pages and the unused
+/// tail of overflow pages are not counted.
 const SEARCH_ROW_BYTES: &str = "(2 * (length(CAST(query_normalized AS BLOB)) \
      + COALESCE(length(CAST(kind AS BLOB)), 0) + 16) \
      + length(CAST(result_repo_ids AS BLOB)) + 2 * length(CAST(searched_at AS BLOB)) \
-     + COALESCE(length(CAST(seen_with AS BLOB)), 0) + 16)";
+     + COALESCE(length(CAST(seen_with AS BLOB)), 0) + 16 + 41)";
 
 /// A repository row's bytes against the size bound, as for searches: its
 /// stored values, plus `repo_id`, `last_accessed` and `last_modified` again
-/// in their indexes, plus a row id in each index.
+/// in their indexes, plus a row id in each index, plus each b-tree entry's
+/// bookkeeping as for searches (24 for the table, 11 per index).
 const REPO_ROW_BYTES: &str = "(2 * length(CAST(repo_id AS BLOB)) \
      + 2 * COALESCE(length(CAST(last_modified AS BLOB)), 0) \
      + length(CAST(name AS BLOB)) + length(CAST(developer AS BLOB)) \
@@ -54,7 +58,7 @@ const REPO_ROW_BYTES: &str = "(2 * length(CAST(repo_id AS BLOB)) \
      + length(CAST(quants AS BLOB)) + COALESCE(length(CAST(download_options AS BLOB)), 0) \
      + length(CAST(url AS BLOB)) + length(CAST(cached_at AS BLOB)) \
      + 2 * length(CAST(last_accessed AS BLOB)) + COALESCE(length(CAST(seen_with AS BLOB)), 0) \
-     + 3 * 8 + 3 * 8)";
+     + 3 * 8 + 3 * 8 + 24 + 3 * 11)";
 
 /// Default search TTL (24 hours). No longer applied: kept for the
 /// configuration's shape.
@@ -1160,7 +1164,8 @@ impl HfSearchCache {
 
     /// The bytes the search store counts against the size bound: every
     /// row's estimate (as `bound_records` gives it) plus the schema pages.
-    /// One aggregate query, cheap enough to run on every write.
+    /// Reads every row, so it runs when the stores are measured, not per
+    /// write.
     pub(crate) fn store_bytes(&self) -> Result<u64> {
         let conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
@@ -1182,6 +1187,27 @@ impl HfSearchCache {
         Ok(u64::try_from(rows)
             .unwrap_or(0)
             .saturating_add(Self::schema_bytes_of(&conn)?))
+    }
+
+    /// The bytes of the database pages in use (free pages excluded). A
+    /// constant-cost read: write-time checks use its growth since the last
+    /// measurement.
+    pub(crate) fn used_page_bytes(&self) -> Result<u64> {
+        let conn = self.conn.lock().map_err(|e| PumasError::Database {
+            message: format!("Failed to lock database: {}", e),
+            source: None,
+        })?;
+        let pages = |pragma: &str| {
+            conn.query_row(&format!("PRAGMA {pragma}"), [], |row| row.get::<_, i64>(0))
+                .map(|value| u64::try_from(value).unwrap_or(0))
+                .map_err(|e| PumasError::Database {
+                    message: format!("Failed to read HF search cache size: {}", e),
+                    source: Some(e),
+                })
+        };
+        Ok(pages("page_count")?
+            .saturating_sub(pages("freelist_count")?)
+            .saturating_mul(pages("page_size")?))
     }
 
     /// The pages every SQLite database holds whatever its rows: the header

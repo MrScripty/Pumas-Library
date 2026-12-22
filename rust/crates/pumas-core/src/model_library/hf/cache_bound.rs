@@ -85,8 +85,8 @@ enum Store {
 #[derive(Debug, Clone)]
 enum Key {
     Search(SearchCacheKey),
-    /// Search-database pages no row accounts for (schema, an empty
-    /// database): counted, never removed.
+    /// The search database's header and table and index root pages, which
+    /// it holds whatever its rows: counted, never removed.
     SearchOverhead,
     /// A file as measured: removed only if it is still that file.
     File {
@@ -213,11 +213,17 @@ fn max_bytes(search: Option<&HfSearchCache>) -> Result<u64> {
 }
 
 /// Per cache directory, in this process: the tree and detail files' size at
-/// the last measurement, and the bytes written to them since.
+/// the last measurement and the bytes written to them since, and the search
+/// store's size and used database pages at that measurement. A write is
+/// checked against these without listing anything: the search store by how
+/// far its used pages grew since (a constant-cost read, and never less than
+/// the rows grew, so the stores are measured early rather than late).
 #[derive(Debug, Default, Clone, Copy)]
 struct Estimate {
     files: u64,
     written_since: u64,
+    search: u64,
+    search_pages: u64,
     #[cfg(test)]
     measurements: usize,
 }
@@ -234,16 +240,33 @@ fn estimate(cache_dir: &Path) -> Option<Estimate> {
         .and_then(|estimates| estimates.get(cache_dir).copied())
 }
 
-fn record_measurement(cache_dir: &Path, files: u64) {
+fn record_measurement(cache_dir: &Path, files: u64, search: u64, search_pages: u64) {
     if let Ok(mut estimates) = usage_estimates().lock() {
         let entry = estimates.entry(cache_dir.to_path_buf()).or_default();
         entry.files = files;
         entry.written_since = 0;
+        entry.search = search;
+        entry.search_pages = search_pages;
         #[cfg(test)]
         {
             entry.measurements += 1;
         }
     }
+}
+
+/// The search database's used pages after a compaction shrank them.
+fn record_search_pages(cache_dir: &Path, search_pages: u64) {
+    if let Ok(mut estimates) = usage_estimates().lock() {
+        if let Some(entry) = estimates.get_mut(cache_dir) {
+            entry.search_pages = search_pages;
+        }
+    }
+}
+
+/// The search database's used pages, or 0 when they cannot be read (so
+/// later growth is overstated and the stores are measured, not missed).
+fn search_pages(search: Option<&HfSearchCache>) -> u64 {
+    search.map_or(0, |cache| cache.used_page_bytes().unwrap_or(0))
 }
 
 fn record_write(cache_dir: &Path, written: u64) {
@@ -350,10 +373,14 @@ fn apply(
         _ => Vec::new(),
     };
     let mut rows = Vec::new();
+    let mut row_bytes = 0_u64;
     let mut files_removed = 0;
     for victim in &victims {
         match &victim.key {
-            Key::Search(key) => rows.push(key.clone()),
+            Key::Search(key) => {
+                rows.push(key.clone());
+                row_bytes = row_bytes.saturating_add(victim.bytes);
+            }
             Key::SearchOverhead => {}
             Key::File { name, identity, .. } => {
                 let dir = match &root {
@@ -379,7 +406,19 @@ fn apply(
     };
     if let (Some(cache), true) = (search, rows_removed > 0) {
         // Rows rewritten since they were measured stay: count what is there.
-        usage.search = cache.store_bytes()?;
+        // The removal already happened, so a failed count falls back to the
+        // measured share of the rows removed rather than failing.
+        usage.search = match cache.store_bytes() {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::warn!(%error, "HF search cache not re-measured after eviction");
+                let removed =
+                    u128::from(row_bytes) * rows_removed as u128 / rows.len().max(1) as u128;
+                usage
+                    .search
+                    .saturating_sub(u64::try_from(removed).unwrap_or(u64::MAX))
+            }
+        };
     }
     let evicted_records = files_removed + rows_removed;
     if evicted_records > 0 {
@@ -393,7 +432,12 @@ fn apply(
         .search
         .saturating_add(usage.tree)
         .saturating_add(usage.detail);
-    record_measurement(cache_dir, usage.tree.saturating_add(usage.detail));
+    record_measurement(
+        cache_dir,
+        usage.tree.saturating_add(usage.detail),
+        usage.search,
+        search_pages(search),
+    );
     Ok(Applied {
         bound: HfCacheBound {
             max_bytes,
@@ -439,10 +483,9 @@ impl HuggingFaceClient {
                     Run::Enforce { added } => {
                         let max_bytes = max_bytes(search)?;
                         if let Some(known) = estimate(&cache_dir) {
-                            let search_bytes = match search {
-                                Some(cache) => cache.store_bytes()?,
-                                None => 0,
-                            };
+                            let search_bytes = known.search.saturating_add(
+                                search_pages(search).saturating_sub(known.search_pages),
+                            );
                             if known
                                 .files
                                 .saturating_add(known.written_since)
@@ -480,6 +523,7 @@ impl HuggingFaceClient {
                                     if let Err(error) = cache.compact() {
                                         tracing::warn!(%error, "HF search cache not compacted");
                                     }
+                                    record_search_pages(&cache_dir, search_pages(search));
                                 }
                                 Ok(Some(done.bound))
                             }
@@ -1037,10 +1081,48 @@ mod tests {
         // not one per write, and the share does not shrink with use.
         let share = max / WRITE_EVICTION_SHARE;
         let expected = usize::try_from((writes * 90).div_ceil(share)).unwrap();
+        // And the stores stay near the bound, not drained by the share.
+        assert!(bound.used_bytes + 2 * share >= max, "{bound:?}");
         let measured = stores.client.cache_measurements() - 2;
         assert!(
             (1..=expected).contains(&measured),
             "{measured} measurements for {writes} writes (expected at most {expected})"
         );
+    }
+
+    #[tokio::test]
+    async fn search_store_growth_is_checked_without_reading_its_rows() {
+        let stores = stores();
+        stores.search.set_max_size_bytes(10_000_000).unwrap();
+        stores.client.enforce_cache_bound(0).await;
+        assert_eq!(stores.client.cache_measurements(), 1);
+        // A search written within the room does not measure.
+        stores
+            .search
+            .cache_search_results("small", None, 10, 0, &["acme/a".to_string()])
+            .unwrap();
+        stores.client.enforce_cache_bound(0).await;
+        assert_eq!(stores.client.cache_measurements(), 1);
+        // Searches that grow the database past the bound are seen by its
+        // pages alone, and the next write measures and evicts.
+        let fill = stores.search.store_bytes().unwrap();
+        stores.search.set_max_size_bytes(fill + 20_000).unwrap();
+        let ids: Vec<String> = (0..50)
+            .map(|index| format!("acme/repo-{index:04}"))
+            .collect();
+        for index in 0..100 {
+            stores
+                .search
+                .cache_search_results(&format!("query {index}"), None, 50, 0, &ids)
+                .unwrap();
+        }
+        stores.client.enforce_cache_bound(0).await;
+        assert_eq!(stores.client.cache_measurements(), 2);
+        let bound = stores.client.cache_bound().await.unwrap();
+        assert!(
+            bound.evicted_records == 0 && bound.used_bytes <= bound.max_bytes,
+            "{bound:?}"
+        );
+        assert!(stores.search.get_stats().unwrap().search_count < 101);
     }
 }

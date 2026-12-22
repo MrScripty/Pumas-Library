@@ -298,7 +298,7 @@ impl HuggingFaceClient {
                     }
                 }
 
-                // Search rows are measured by the database's pages directly.
+                // Search-store growth is read from its pages, not passed.
                 self.enforce_cache_bound(0).await;
                 return Ok(enriched.into_iter().map(|(model, _)| model).collect());
             }
@@ -341,7 +341,7 @@ impl HuggingFaceClient {
                 warn!("Failed to cache repo details for {}: {}", model.repo_id, e);
             }
         }
-        // Search rows are measured by the database's pages directly.
+        // Search-store growth is read from its pages, not passed.
         self.enforce_cache_bound(0).await;
 
         Ok(enriched.into_iter().map(|(model, _)| model).collect())

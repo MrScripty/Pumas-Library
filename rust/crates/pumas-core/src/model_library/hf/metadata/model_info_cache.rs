@@ -740,7 +740,10 @@ impl HuggingFaceClient {
                 // How much the files grew, as the bound measures them: a
                 // revalidation replaces the earlier record.
                 let len = |path: &std::path::Path| {
-                    std::fs::metadata(path).map_or(0, |metadata| metadata.len())
+                    std::fs::symlink_metadata(path)
+                        .ok()
+                        .filter(std::fs::Metadata::is_file)
+                        .map_or(0, |metadata| metadata.len())
                 };
                 let replaced = len(&path);
                 budget::publish(&path, &observation).map(|()| len(&path).saturating_sub(replaced))

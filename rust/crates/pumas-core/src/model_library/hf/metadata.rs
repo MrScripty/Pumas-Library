@@ -411,9 +411,14 @@ impl HuggingFaceClient {
         };
 
         // Cache the result
+        // As the bound counts files: regular files only, links not followed.
+        // An eviction between the two reads leaves the estimate low by at
+        // most the old tree until the next measurement corrects it.
         let file_len = |path: PathBuf| async move {
-            tokio::fs::metadata(&path)
+            tokio::fs::symlink_metadata(&path)
                 .await
+                .ok()
+                .filter(std::fs::Metadata::is_file)
                 .map_or(0, |metadata| metadata.len())
         };
         let replaced = file_len(cache_file.clone()).await;

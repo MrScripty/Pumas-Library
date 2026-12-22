@@ -576,9 +576,10 @@ async fn ollama_rocm_set_installs_the_standard_archive_and_its_add_on_as_one_ver
 }
 
 /// A set whose add-on fails its publisher digest installs nothing and keeps
-/// the standard archive this attempt reused from the cache.
+/// the standard archive it verified, whether that came from the cache or was
+/// downloaded in this attempt.
 #[tokio::test]
-async fn a_failed_rocm_set_keeps_the_cached_standard_archive() {
+async fn ollama_failed_rocm_set_keeps_the_verified_standard_archive() {
     const SET_TAG: &str = "v0.1.2+rocm";
     let (standard, rocm) = host_ollama_archive_names();
     if rocm.is_empty() {
@@ -587,51 +588,61 @@ async fn a_failed_rocm_set_keeps_the_cached_standard_archive() {
     let standard_archive =
         host_ollama_archive(&[(host_ollama_server_entry(), b"ollama server".as_slice())]);
     let rocm_archive = host_ollama_archive(&[("lib/ollama/rocm/libggml-hip.so", b"rocm")]);
-    let fixture = serve_ollama_assets_with(
-        TAG,
-        vec![
-            (standard.clone(), standard_archive.clone()),
-            (rocm.clone(), rocm_archive.clone()),
-        ],
-        Some(rocm.clone()),
-    )
-    .await;
-    let root = tempfile::tempdir().unwrap();
-    let cache = root.path().join("launcher-data/cache/downloads");
-    std::fs::create_dir_all(&cache).unwrap();
-    std::fs::write(cache.join(&standard), &standard_archive).unwrap();
-    let release = GitHubRelease {
-        tag_name: SET_TAG.into(),
-        name: format!("{TAG} (ROCm)"),
-        assets: [(&standard, &standard_archive), (&rocm, &rocm_archive)]
-            .into_iter()
-            .map(|(name, bytes)| GitHubAsset {
-                name: name.clone(),
-                size: bytes.len() as u64,
-                download_url: format!("{}/assets/{name}", fixture.base_url),
-                content_type: None,
-            })
-            .collect(),
-        asset_release_tag: Some(TAG.into()),
-        ..ollama_release(&fixture, 0)
-    };
-    let (installer, _) = ollama_installer(root.path(), &fixture.base_url);
-    let (tx, rx) = mpsc::channel(1);
-    drop(rx);
-    let error = installer
-        .install_version(SET_TAG, &release, tx)
-        .await
-        .unwrap_err();
-    assert!(error.to_string().contains("SHA-256"), "{error}");
+    for cached in [false, true] {
+        let fixture = serve_ollama_assets_with(
+            TAG,
+            vec![
+                (standard.clone(), standard_archive.clone()),
+                (rocm.clone(), rocm_archive.clone()),
+            ],
+            Some(rocm.clone()),
+        )
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        let cache = root.path().join("launcher-data/cache/downloads");
+        if cached {
+            std::fs::create_dir_all(&cache).unwrap();
+            std::fs::write(cache.join(&standard), &standard_archive).unwrap();
+        }
+        let release = GitHubRelease {
+            tag_name: SET_TAG.into(),
+            name: format!("{TAG} (ROCm)"),
+            assets: [(&standard, &standard_archive), (&rocm, &rocm_archive)]
+                .into_iter()
+                .map(|(name, bytes)| GitHubAsset {
+                    name: name.clone(),
+                    size: bytes.len() as u64,
+                    download_url: format!("{}/assets/{name}", fixture.base_url),
+                    content_type: None,
+                })
+                .collect(),
+            asset_release_tag: Some(TAG.into()),
+            ..ollama_release(&fixture, 0)
+        };
+        let (installer, _) = ollama_installer(root.path(), &fixture.base_url);
+        let (tx, rx) = mpsc::channel(1);
+        drop(rx);
+        let error = installer
+            .install_version(SET_TAG, &release, tx)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("does not match the publisher digest"),
+            "{error}"
+        );
 
-    // Only the add-on was requested; the cached standard archive stays.
-    assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        std::fs::read(cache.join(&standard)).unwrap(),
-        standard_archive
-    );
-    assert!(!cache.join(&rocm).exists());
-    assert!(!root.path().join("ollama-versions").join(SET_TAG).exists());
+        let downloads = if cached { 1 } else { 2 };
+        assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), downloads);
+        assert_eq!(
+            std::fs::read(cache.join(&standard)).unwrap(),
+            standard_archive,
+            "cached: {cached}"
+        );
+        assert!(!cache.join(&rocm).exists());
+        assert!(!root.path().join("ollama-versions").join(SET_TAG).exists());
+    }
 }
 
 /// The standard archive alone installs under the release's own tag, with

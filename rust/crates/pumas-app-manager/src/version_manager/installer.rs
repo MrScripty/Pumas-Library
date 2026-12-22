@@ -2479,14 +2479,10 @@ impl VersionInstaller {
             )
             .await;
 
-        // Keep cached downloads on success. On failure remove only what this
-        // attempt downloaded: a part reused from the cache matched its digest
-        // and is re-hashed before any later reuse.
-        if result.is_err() {
-            for part in parts.iter().filter(|part| !part.cache_valid) {
-                let _ = fs::remove_file(&part.archive_path).await;
-            }
-        }
+        // Cached downloads are kept, even when the install fails: an archive
+        // reaches the cache only once it matches its publisher digest (a
+        // failed download stays a `.part` file), and it is re-hashed before
+        // any reuse. A failed add-on never costs the standard archive.
 
         // Update progress tracker
         {

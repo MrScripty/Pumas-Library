@@ -178,17 +178,17 @@ pub fn select_build_archives<'a>(
 /// under its own tag with its standard archive, and, when it publishes the
 /// add-on for this platform, under `<tag>+rocm` with both archives as one
 /// set. A release with no standard archive here is listed once, with the
-/// reason. On a host with an AMD GPU compute device (`amd_gpu`) the ROCm set
-/// is listed first, so it is the recommended build; elsewhere the standard
-/// archive is.
+/// reason. Where the host probe recommends ROCm (`rocm_recommended`: an AMD
+/// GPU compute device and no NVIDIA GPU) the ROCm set is listed first, so it
+/// is the recommended build; elsewhere the standard archive is.
 pub fn installable_releases(
     releases: Vec<GitHubRelease>,
     os: &str,
     arch: &str,
-    amd_gpu: bool,
+    rocm_recommended: bool,
 ) -> Vec<GitHubRelease> {
     let order = |build: OllamaBuild| match build {
-        OllamaBuild::Rocm if amd_gpu => 0,
+        OllamaBuild::Rocm if rocm_recommended => 0,
         OllamaBuild::Standard => 1,
         OllamaBuild::Rocm => 2,
     };
@@ -444,8 +444,13 @@ mod tests {
 
     #[test]
     fn windows_listing_offers_the_standard_zip_and_the_rocm_set() {
-        let listed = |arch, amd_gpu| {
-            installable_releases(vec![recorded("v0.40.25")], "windows", arch, amd_gpu)
+        let listed = |arch, rocm_recommended| {
+            installable_releases(
+                vec![recorded("v0.40.25")],
+                "windows",
+                arch,
+                rocm_recommended,
+            )
         };
         let tags = |entries: &[GitHubRelease]| {
             entries

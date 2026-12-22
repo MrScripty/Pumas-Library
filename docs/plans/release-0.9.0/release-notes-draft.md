@@ -325,9 +325,9 @@ size and a **Remove prepared files** action
 - **Managed Ollama on Windows**
   ([#399](https://github.com/MrScripty/Pumas-Library/pull/399)). Pumas's
   install, launch, health and stop handling is verified in Windows CI against
-  a stub; it has never been run on real Ollama or a GPU. The `+rocm` set has been installed only from test
-  archives and never run on an AMD GPU. Pumas does not detect AMD GPUs on
-  Windows, so choose the `+rocm` build yourself.
+  a stub; it has never been run on real Ollama or a GPU. The `+rocm` set has
+  been installed only from test archives and never run on an AMD GPU. Pumas
+  does not detect AMD GPUs on Windows, so choose the `+rocm` build yourself.
 - **Intel Macs.** Runtime builds are no longer offered.
 - **Import resume.** A truncated file has been resumed live only at 1 MB.
   Larger resumes are covered by simulated tests.

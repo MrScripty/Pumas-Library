@@ -535,6 +535,9 @@
 .calm .result .meta { color: var(--text-3); font-size: 12.5px; display: flex; gap: 4px 14px; flex-wrap: wrap; margin-top: 2px; }
 .calm .result .meta span, .calm .result .meta button { display: inline-flex; gap: 4px; align-items: center; }
 .calm .result .meta .fmt { font-weight: 600; font-size: 11.5px; letter-spacing: 0.03em; }
+.calm .result .meta .engines-meta { gap: 10px; }
+.calm .result .meta .emeta .engine-mark, .calm .result .meta .emeta img { width: 14px; height: 14px; }
+.calm .result .meta .emeta .engine-mark { background-color: var(--hue); }
 .calm .result .meta button.dev { color: var(--text-2); border-radius: 4px; }
 .calm .result .meta button.dev:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .calm .result .status:has(.prog) { width: 190px; }

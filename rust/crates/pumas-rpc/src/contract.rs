@@ -4081,6 +4081,7 @@ mod hf_download_details_tests {
                     label: " Exact label ".into(),
                 }),
                 companion_size_bytes: None,
+                library_model_ids: None,
             }],
         }
     }

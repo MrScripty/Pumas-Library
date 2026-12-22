@@ -406,13 +406,7 @@ impl PumasApi {
         quants: &[String],
     ) -> Result<models::HfDownloadDetails> {
         self.try_primary()?;
-        if let Some(ref client) = self.primary().hf_client {
-            client.get_download_details(repo_id, quants).await
-        } else {
-            Err(PumasError::Config {
-                message: "HuggingFace client not initialized".to_string(),
-            })
-        }
+        super::state_hf::get_hf_download_details(self.primary(), repo_id, quants).await
     }
 
     /// Start downloading a model from HuggingFace.
@@ -5225,6 +5219,8 @@ pub(super) mod tests {
             total_size_bytes: None,
             quant_sizes: None,
             compatible_engines: Vec::new(),
+            runtime_providers: Vec::new(),
+            serving_task: None,
             observed_at: None,
             cached: false,
         }

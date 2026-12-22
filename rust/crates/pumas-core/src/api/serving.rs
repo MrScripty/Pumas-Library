@@ -9,8 +9,8 @@ use crate::models::{
 use crate::providers::ExecutableArtifactFormat;
 use crate::serving::parallel_requests::{slot_count_refusal, slot_memory_refusal, SlotRuntime};
 use crate::serving::{
-    plan_model_run_options, ModelRunOptions, RunOptionFacts, RunOptionProfile, RunOptionsDraft,
-    ServingValidationContext, ServingValidationProfile,
+    plan_model_run_options, ModelRunOptions, ModelServingTask, RunOptionFacts, RunOptionProfile,
+    RunOptionsDraft, ServingValidationContext, ServingValidationProfile,
 };
 use crate::{PumasApi, PumasError, Result};
 
@@ -19,6 +19,20 @@ struct ModelArtifactFacts {
     primary_path: Option<std::path::PathBuf>,
     format: Option<ExecutableArtifactFormat>,
     reranker_without_ranking_head: bool,
+    task: ModelServingTask,
+}
+
+/// A library model's task: its category, narrowed by the task its metadata
+/// records (the library's classification first, then the Hugging Face tag).
+fn model_serving_task(model: Option<&crate::index::ModelRecord>) -> ModelServingTask {
+    let Some(record) = model else {
+        return ModelServingTask::resolve("unknown", [None]);
+    };
+    let tag = |key: &str| record.metadata.get(key).and_then(serde_json::Value::as_str);
+    ModelServingTask::resolve(
+        &record.model_type,
+        [tag("task_type_primary"), tag("pipeline_tag")],
+    )
 }
 
 impl PumasApi {
@@ -96,6 +110,7 @@ impl PumasApi {
             model_exists: model.is_some(),
             primary_artifact_format,
             reranker_without_ranking_head,
+            model_task: artifact.task,
             profile,
             served_models: primary
                 .serving_service
@@ -253,6 +268,7 @@ impl PumasApi {
             model_id: model_id.to_string(),
             primary_artifact_format: artifact.format,
             reranker_without_ranking_head: artifact.reranker_without_ranking_head,
+            model_task: artifact.task,
             package_bytes: serving_slots::package_bytes(primary, model_id).await,
             trained_context_tokens,
             kv_bytes_per_token: kv.map(|(bytes, _)| bytes),
@@ -290,6 +306,7 @@ impl PumasApi {
             primary_path,
             format,
             reranker_without_ranking_head,
+            task: model_serving_task(model),
         }
     }
 

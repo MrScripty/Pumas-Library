@@ -56,6 +56,8 @@ pub enum ModelServeErrorCode {
     ProviderLoadFailed,
     MissingRuntime,
     InvalidFormat,
+    /// The provider does not serve the model's task (its category).
+    UnsupportedTask,
     EndpointUnavailable,
     DuplicateModelAlias,
     AmbiguousModelRouting,

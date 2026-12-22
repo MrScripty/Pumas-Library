@@ -20,6 +20,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
 
+- Engines are matched on the model's task as well as its artifact formats
+  ([#357](https://github.com/MrScripty/Pumas-Library/issues/357)). One
+  backend answer matches the model's task (its library category, narrowed by
+  the task tag it records, or a search result's pipeline tag) against the
+  serving tasks each engine's plugin manifest declares. Run options, serving
+  validation and Hugging Face search results share it. Search results gain
+  `runtimeProviders` (every engine's verdict, with the refusal when it cannot
+  run the result) and `servingTask` (the task matched on, or why it is
+  unknown); run options gain `serving_task`. A model with no category and no
+  task is matched on format only, and the answer says so. The Find models
+  rows show the engines that run a result as engine marks.
+  `compatibleEngines` is deprecated and unchanged.
+- Each Hugging Face download choice reports `libraryModelIds`: the complete
+  library models downloaded from the same repository that already hold it.
+  The Find models row marks such a choice as already in the library instead
+  of offering it again.
+
+### Fixed
+
+- Run options no longer list trellis.cpp, stable-diffusion.cpp or other
+  engines that do not serve a model's task as runnable, and serving refuses
+  them with `unsupported_task` and a reason naming the engine's tasks; for
+  example, trellis.cpp is no longer offered for a text GGUF
+  ([#286](https://github.com/MrScripty/Pumas-Library/issues/286)).
+
 ## [0.9.0] - 2026-12-21
 
 ### Added

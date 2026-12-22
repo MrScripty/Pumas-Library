@@ -80,6 +80,13 @@ function options(fitGpu: 'fits' | 'exceeds_gpu_memory', trained: number | null =
   return {
     model_id: 'llm/qwen',
     trained_context_tokens: trained,
+    serving_task: {
+      state: 'known',
+      tasks: ['chat', 'completion'],
+      category: 'llm',
+      declared_task: 'text-generation',
+      reason: 'llm models (text-generation) need an engine that serves chat or completion',
+    },
     estimate: { bytes: 5 * GIB, basis: 'package_size_without_context' },
     memory: { ram_free_bytes: 40 * GIB, ram_total_bytes: 64 * GIB, vram_free_bytes: 4 * GIB, vram_total_bytes: 24 * GIB },
     providers: [

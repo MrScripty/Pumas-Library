@@ -568,6 +568,7 @@ export function ModelManager({
         selectedKind={selectedKind}
         onHfAuthClick={openHfAuth}
         isCachedSearch={isCachedSearch}
+        engineInfo={engineInfo}
       />
     </>
   );

@@ -534,6 +534,7 @@ impl HuggingFaceClient {
                                 label: group.label,
                             }),
                             companion_size_bytes: None,
+                            library_model_ids: None,
                         })
                         .collect::<Vec<_>>();
                 }
@@ -544,6 +545,7 @@ impl HuggingFaceClient {
                     size_bytes: Some(size_bytes),
                     file_group: None,
                     companion_size_bytes: None,
+                    library_model_ids: None,
                 }]
             })
             .collect()
@@ -574,6 +576,7 @@ impl HuggingFaceClient {
                         label: g.label,
                     }),
                     companion_size_bytes: None,
+                    library_model_ids: None,
                 }
             })
             .collect()
@@ -644,6 +647,8 @@ impl HuggingFaceClient {
             total_size_bytes: None,
             quant_sizes: None,
             compatible_engines,
+            runtime_providers: Vec::new(),
+            serving_task: None,
             observed_at: None,
             cached: false,
         }
@@ -1005,12 +1010,14 @@ mod tests {
                 size_bytes: Some(22_016_023_168),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
             DownloadOption {
                 quant: "Q6_K".to_string(),
                 size_bytes: Some(28_852_861_568),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
         ];
 
@@ -1031,12 +1038,14 @@ mod tests {
                 size_bytes: Some(22_016_023_168),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
             DownloadOption {
                 quant: "Q6_K".to_string(),
                 size_bytes: Some(28_852_861_568),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
         ];
 
@@ -1053,12 +1062,14 @@ mod tests {
                 size_bytes: Some(22_016_023_168),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
             DownloadOption {
                 quant: "Q6_K".to_string(),
                 size_bytes: Some(28_852_861_568),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
         ];
 
@@ -1156,6 +1167,8 @@ mod tests {
             total_size_bytes: None,
             quant_sizes: None,
             compatible_engines: vec!["ollama".to_string()],
+            runtime_providers: Vec::new(),
+            serving_task: None,
             observed_at: None,
             cached: false,
         };
@@ -1166,6 +1179,7 @@ mod tests {
             size_bytes: Some(42),
             file_group: None,
             companion_size_bytes: None,
+            library_model_ids: None,
         }];
         cached.total_size_bytes = Some(42);
         cache.cache_repo_details(&cached).unwrap();

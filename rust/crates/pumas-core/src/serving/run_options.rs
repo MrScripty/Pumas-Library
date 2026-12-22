@@ -1,8 +1,9 @@
 //! What a client may offer before running one library model.
 //!
-//! For every registered provider this answers whether it can execute the
-//! model's primary artifact (with the same refusal serving validation would
-//! return), and for each device mode the provider offers, how much GPU and
+//! For every registered provider this answers whether it can run the model:
+//! whether it loads the model's primary artifact and serves the model's task
+//! (with the same refusal serving validation would return; see
+//! `engine_match`), and for each device mode the provider offers, how much GPU and
 //! system memory the model would add and whether that fits in the free memory
 //! last observed. The estimate covers the weights, plus the KV cache of the
 //! run being set up when its context is known (a set context length, with the
@@ -11,10 +12,10 @@
 
 use serde::Serialize;
 
+use super::engine_match::{provider_model_refusal, ModelArtifacts, ModelServingTask};
 use super::parallel_requests::{
     kv_bytes, plan_slots, ParallelRequestsPlan, SlotMemoryFacts, SlotRequest, SlotRuntime,
 };
-use super::provider_artifact_refusal;
 use crate::models::{
     ModelServeError, RuntimeDeviceMode, RuntimeManagementMode, RuntimeProfileId, RuntimeProviderId,
     RuntimeProviderMode,
@@ -27,6 +28,8 @@ pub struct RunOptionFacts {
     pub model_id: String,
     pub primary_artifact_format: Option<ExecutableArtifactFormat>,
     pub reranker_without_ranking_head: bool,
+    /// The model's task, which a provider must serve to be runnable.
+    pub model_task: ModelServingTask,
     /// Bytes of the model package, when the library recorded them.
     pub package_bytes: Option<u64>,
     /// Trained context from the model's own header, when it declares one.
@@ -139,6 +142,9 @@ pub struct ModelRunOptions {
     pub estimate: ModelMemoryEstimate,
     pub trained_context_tokens: Option<u64>,
     pub memory: FreeMemoryObservation,
+    /// The model's task the providers were matched on; when its state is
+    /// `unknown`, `runnable` reflects the artifact format only.
+    pub serving_task: ModelServingTask,
     /// One entry per registered provider, in registry order.
     pub providers: Vec<ProviderRunOption>,
 }
@@ -165,8 +171,9 @@ pub fn plan_model_run_options(
         .providers()
         .into_iter()
         .map(|behavior| {
-            let refusal = provider_artifact_refusal(
-                facts.primary_artifact_format,
+            let refusal = provider_model_refusal(
+                ModelArtifacts::Primary(facts.primary_artifact_format),
+                &facts.model_task,
                 facts.reranker_without_ranking_head,
                 behavior,
             )
@@ -214,6 +221,7 @@ pub fn plan_model_run_options(
         estimate,
         trained_context_tokens: facts.trained_context_tokens,
         memory: facts.memory,
+        serving_task: facts.model_task.clone(),
         providers,
     }
 }
@@ -316,6 +324,7 @@ fn estimate_placement(
 mod tests {
     use super::*;
     use crate::models::ModelServeErrorCode;
+    use crate::serving::ModelTaskState;
 
     const GIB: u64 = 1 << 30;
 
@@ -324,6 +333,7 @@ mod tests {
             model_id: "llm/qwen".into(),
             primary_artifact_format: format,
             reranker_without_ranking_head: false,
+            model_task: ModelServingTask::resolve("llm", [Some("text-generation")]),
             package_bytes: bytes,
             trained_context_tokens: Some(32_768),
             kv_bytes_per_token: None,
@@ -367,6 +377,57 @@ mod tests {
         assert_eq!(refusal.code, ModelServeErrorCode::InvalidFormat);
         assert_eq!(refusal.model_id.as_deref(), Some("llm/qwen"));
         assert_eq!(options.trained_context_tokens, Some(32_768));
+    }
+
+    fn runnable(options: &ModelRunOptions) -> Vec<RuntimeProviderId> {
+        options
+            .providers
+            .iter()
+            .filter(|p| p.runnable)
+            .map(|p| p.provider)
+            .collect()
+    }
+
+    #[test]
+    fn a_text_gguf_is_offered_only_by_engines_that_serve_its_task() {
+        // #286: trellis.cpp, sd.cpp and Strata all load GGUF; only the
+        // chat engines serve a text-generation model.
+        let options = plan_model_run_options(
+            &facts(Some(ExecutableArtifactFormat::Gguf), Some(5 * GIB)),
+            &ProviderRegistry::builtin(),
+        );
+        assert_eq!(
+            runnable(&options),
+            [
+                RuntimeProviderId::Ollama,
+                RuntimeProviderId::LlamaCpp,
+                RuntimeProviderId::Strata
+            ]
+        );
+        for refused in [RuntimeProviderId::TrellisCpp, RuntimeProviderId::SdCpp] {
+            let refusal = provider(&options, refused).refusal.as_ref().unwrap();
+            assert_eq!(refusal.code, ModelServeErrorCode::UnsupportedTask);
+        }
+        assert_eq!(options.serving_task.state, ModelTaskState::Known);
+    }
+
+    #[test]
+    fn a_3d_gguf_is_offered_only_by_the_3d_engine() {
+        let mut facts = facts(Some(ExecutableArtifactFormat::Gguf), Some(5 * GIB));
+        facts.model_task = ModelServingTask::resolve("diffusion", [Some("image-to-3d")]);
+        let options = plan_model_run_options(&facts, &ProviderRegistry::builtin());
+        assert_eq!(runnable(&options), [RuntimeProviderId::TrellisCpp]);
+    }
+
+    #[test]
+    fn a_model_of_unknown_task_is_matched_on_format_and_says_so() {
+        let mut facts = facts(Some(ExecutableArtifactFormat::Gguf), Some(5 * GIB));
+        facts.model_task = ModelServingTask::resolve("unknown", [None]);
+        let options = plan_model_run_options(&facts, &ProviderRegistry::builtin());
+        assert_eq!(options.serving_task.state, ModelTaskState::Unknown);
+        assert!(options.serving_task.reason.contains("artifact format only"));
+        assert!(provider(&options, RuntimeProviderId::TrellisCpp).runnable);
+        assert!(!provider(&options, RuntimeProviderId::OnnxRuntime).runnable);
     }
 
     #[test]

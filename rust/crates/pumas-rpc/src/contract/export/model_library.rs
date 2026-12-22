@@ -724,6 +724,7 @@ fn hugging_face_model() -> HuggingFaceModel {
                 label: "related-Q4_K_M.gguf".into(),
             }),
             companion_size_bytes: Some(2048),
+            library_model_ids: None,
         }],
         url: "https://huggingface.co/example/related-model".into(),
         release_date: Some("2026-01-01T00:00:00Z".into()),
@@ -744,6 +745,8 @@ fn hugging_face_model() -> HuggingFaceModel {
                 .collect(),
         ),
         compatible_engines: vec!["llama-cpp".into()],
+        runtime_providers: Vec::new(),
+        serving_task: None,
         observed_at: Some("2026-12-01T00:00:00Z".into()),
         cached: false,
     }

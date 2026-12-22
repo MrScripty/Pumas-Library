@@ -124,6 +124,8 @@ impl From<CachedRepoDetails> for HuggingFaceModel {
             total_size_bytes: cached.total_size_bytes,
             quant_sizes: None, // Deprecated field
             compatible_engines,
+            runtime_providers: Vec::new(),
+            serving_task: None,
             observed_at: Some(cached.cached_at.to_rfc3339()),
             cached: true,
         }
@@ -959,6 +961,7 @@ mod tests {
                 size_bytes: Some(4_000_000_000),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             }],
             url: format!("https://huggingface.co/{}", repo_id),
             release_date: Some("2024-01-15T10:00:00Z".to_string()),
@@ -968,6 +971,8 @@ mod tests {
             total_size_bytes: Some(4_000_000_000),
             quant_sizes: None,
             compatible_engines: vec![],
+            runtime_providers: Vec::new(),
+            serving_task: None,
             observed_at: None,
             cached: false,
         }

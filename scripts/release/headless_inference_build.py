@@ -240,7 +240,7 @@ def produce(
         PUMAS_BUILD_TARGET=target["rust_target"],
     )
     log, errors = output / "cargo.jsonl", output / "cargo.stderr.log"
-    with log.open("x") as stdout, errors.open("x") as stderr:
+    with log.open("x", encoding="utf-8") as stdout, errors.open("x", encoding="utf-8") as stderr:
         completed = runner(
             command,
             cwd=repository,
@@ -251,7 +251,7 @@ def produce(
             text=True,
         )
     require(completed.returncode == 0, "Cargo build failed; diagnostics preserved")
-    artifacts = artifact_evidence(log.read_text(), repository, target)
+    artifacts = artifact_evidence(log.read_text(encoding="utf-8"), repository, target)
     binary = Path(artifacts["rpc"]["executable"])
     identity_environment = {
         name: value

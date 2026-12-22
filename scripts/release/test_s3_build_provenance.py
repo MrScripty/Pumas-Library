@@ -23,11 +23,14 @@ class ProvenanceTests(unittest.TestCase):
         self.repository.mkdir()
         (self.repository / "rust").mkdir()
         (self.repository / "rust/Cargo.toml").write_text(
-            '[profile.release]\nlto = true\ncodegen-units = 1\nstrip = "debuginfo"\n'
+            '[profile.release]\nlto = true\ncodegen-units = 1\nstrip = "debuginfo"\n',
+            encoding="utf-8",
         )
         self.notices = self.repository / subject.ATTRIBUTION
         self.notices.mkdir(parents=True)
-        (self.notices / "THIRD-PARTY-NOTICES.txt").write_text("Synthetic SDK and XML notices")
+        (self.notices / "THIRD-PARTY-NOTICES.txt").write_text(
+            "Synthetic SDK and XML notices", encoding="utf-8"
+        )
         self.inventory = {
             "rust_profile": {
                 "package": "pumas-rpc",
@@ -69,7 +72,8 @@ class ProvenanceTests(unittest.TestCase):
             path = self.binary.parent / f".fingerprint/{crate}-synthetic/{filename}.json"
             path.parent.mkdir(parents=True)
             path.write_text(
-                json.dumps({"features": json.dumps(features), "profile": 1234, "rustflags": []})
+                json.dumps({"features": json.dumps(features), "profile": 1234, "rustflags": []}),
+                encoding="utf-8",
             )
         self.events.append({"reason": "build-finished", "success": True})
         self.calls = []
@@ -81,7 +85,7 @@ class ProvenanceTests(unittest.TestCase):
         self.output = self.directory / "evidence/build.json"
 
     def write_inventory(self):
-        (self.notices / "inventory.json").write_text(json.dumps(self.inventory))
+        (self.notices / "inventory.json").write_text(json.dumps(self.inventory), encoding="utf-8")
 
     def runner(self, command, **options):
         self.calls.append(command)
@@ -105,7 +109,7 @@ class ProvenanceTests(unittest.TestCase):
         elif command[0] == "node":
             # Simulates the authoritative checker. The production helper always
             # invokes that checker; these fixtures do not reproduce its policy.
-            inventory = json.loads((self.notices / "inventory.json").read_text())
+            inventory = json.loads((self.notices / "inventory.json").read_text(encoding="utf-8"))
             if not any(item["name"] == "aws-sdk-s3" for item in inventory["packages"]):
                 raise subprocess.CalledProcessError(
                     1, command, stderr="missing selected SDK closure"
@@ -132,7 +136,7 @@ class ProvenanceTests(unittest.TestCase):
 
     def test_fixed_build_and_artifact_record(self):
         record = self.build()
-        self.assertEqual(record, json.loads(self.output.read_text()))
+        self.assertEqual(record, json.loads(self.output.read_text(encoding="utf-8")))
         self.assertEqual(record["binary_sha256"], subject.digest(self.binary))
         self.assertEqual(record["artifacts"]["core"]["features"], subject.CORE_FEATURES)
         self.assertEqual(record["source"], {"head": self.head, "tree": self.tree})
@@ -214,14 +218,18 @@ class ProvenanceTests(unittest.TestCase):
             with self.subTest(environment=environment), self.assertRaises(ValueError):
                 subject.build_provenance(self.repository, self.output, self.runner, environment)
         self.assertFalse(self.built)
-        (self.repository / "rust/Cargo.toml").write_text("[profile.release]\nlto = false\n")
+        (self.repository / "rust/Cargo.toml").write_text(
+            "[profile.release]\nlto = false\n", encoding="utf-8"
+        )
         with self.assertRaisesRegex(ValueError, "release profile changed"):
             self.build()
         self.assertFalse(self.built)
 
     def test_old_or_omitted_notice_inputs_fail(self):
         record = self.build()
-        (self.notices / "THIRD-PARTY-NOTICES.txt").write_text("old reader-only notices")
+        (self.notices / "THIRD-PARTY-NOTICES.txt").write_text(
+            "old reader-only notices", encoding="utf-8"
+        )
         with self.assertRaisesRegex(ValueError, "text mismatch"):
             self.validate(record)
         self.inventory["notices_sha256"] = subject.digest(self.notices / "THIRD-PARTY-NOTICES.txt")
@@ -255,7 +263,7 @@ class ProvenanceTests(unittest.TestCase):
             self.build()
         self.assertFalse(self.output.exists())
         self.assertEqual(
-            self.output.with_suffix(".cargo.stderr.log").read_text(),
+            self.output.with_suffix(".cargo.stderr.log").read_text(encoding="utf-8"),
             "synthetic retained build diagnostic\n",
         )
 
@@ -278,9 +286,9 @@ class ProvenanceTests(unittest.TestCase):
 
     def test_fingerprint_flags_are_not_silently_accepted(self):
         path = self.binary.parent / ".fingerprint/pumas-rpc-synthetic/bin-pumas-rpc.json"
-        fingerprint = json.loads(path.read_text())
+        fingerprint = json.loads(path.read_text(encoding="utf-8"))
         fingerprint["rustflags"] = ["--cfg", "test"]
-        path.write_text(json.dumps(fingerprint))
+        path.write_text(json.dumps(fingerprint), encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "fingerprint reports"):
             self.build()
         self.assertFalse(self.output.exists())
@@ -295,7 +303,9 @@ class ProvenanceTests(unittest.TestCase):
             for name in ("config", "config.toml"):
                 with self.subTest(directory=directory.name, name=name):
                     path = directory / name
-                    path.write_text("synthetic sensitive content; never parsed or printed")
+                    path.write_text(
+                        "synthetic sensitive content; never parsed or printed", encoding="utf-8"
+                    )
                     with self.assertRaisesRegex(ValueError, "active Cargo config files") as caught:
                         subject.build_provenance(
                             self.repository,
@@ -369,11 +379,15 @@ class InstalledInputsTests(unittest.TestCase):
         installed.mkdir()
         expected = {}
         for _, name in inputs:
-            (installed / name).write_text(f"synthetic {name}")
+            (installed / name).write_text(f"synthetic {name}", encoding="utf-8")
             expected[name] = subject.digest(installed / name)
-        (installed / "qualification.json").write_text("synthetic qualification metadata")
+        (installed / "qualification.json").write_text(
+            "synthetic qualification metadata", encoding="utf-8"
+        )
         self.harness.verify_installed_inputs(installed, expected)
-        (installed / "credential.txt").write_text("synthetic; must never be packaged")
+        (installed / "credential.txt").write_text(
+            "synthetic; must never be packaged", encoding="utf-8"
+        )
         with self.assertRaisesRegex(AssertionError, "member set"):
             self.harness.verify_installed_inputs(installed, expected)
         (installed / "credential.txt").unlink()
@@ -384,10 +398,12 @@ class InstalledInputsTests(unittest.TestCase):
     def test_replaced_notice_bytes_fail_after_extraction(self):
         expected = {}
         for name in ["pumas-rpc", "THIRD-PARTY-NOTICES.txt"]:
-            (self.root / name).write_text(f"synthetic {name}")
+            (self.root / name).write_text(f"synthetic {name}", encoding="utf-8")
             expected[name] = subject.digest(self.root / name)
-        (self.root / "qualification.json").write_text("synthetic metadata")
-        (self.root / "THIRD-PARTY-NOTICES.txt").write_text("historical or default notices")
+        (self.root / "qualification.json").write_text("synthetic metadata", encoding="utf-8")
+        (self.root / "THIRD-PARTY-NOTICES.txt").write_text(
+            "historical or default notices", encoding="utf-8"
+        )
         with self.assertRaisesRegex(AssertionError, "input hash"):
             self.harness.verify_installed_inputs(self.root, expected)
 
@@ -396,7 +412,7 @@ class InstalledInputsTests(unittest.TestCase):
             inputs = self.harness.package_inputs(self.root / "binary")
             for path, name in inputs:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(f"synthetic {name}")
+                path.write_text(f"synthetic {name}", encoding="utf-8")
             provenance = {
                 "binary_sha256": subject.digest(inputs[0][0]),
                 "attribution": {
@@ -410,7 +426,7 @@ class InstalledInputsTests(unittest.TestCase):
                 expected["THIRD-PARTY-NOTICES.txt"],
                 provenance["attribution"]["sha256"]["THIRD-PARTY-NOTICES.txt"],
             )
-            inputs[2][0].write_text("replacement notices after build validation")
+            inputs[2][0].write_text("replacement notices after build validation", encoding="utf-8")
             with self.assertRaisesRegex(AssertionError, "differs from build"):
                 self.harness.stage_verified_inputs(stage, inputs[0][0], provenance)
 
@@ -474,7 +490,7 @@ class InstalledProcessLossTests(unittest.TestCase):
                 }
             },
         }
-        self.store.write_text(json.dumps(self.document))
+        self.store.write_text(json.dumps(self.document), encoding="utf-8")
         self.progress = {
             "status": "running",
             "progress": {"phase": "acquiring", "downloaded_for_current_file": "1"},
@@ -510,12 +526,12 @@ class InstalledProcessLossTests(unittest.TestCase):
         ):
             original = record[field]
             record[field] = value
-            self.store.write_text(json.dumps(self.document))
+            self.store.write_text(json.dumps(self.document), encoding="utf-8")
             with self.assertRaisesRegex(AssertionError, message):
                 self.harness.custody_snapshot(self.root, self.operation)
             record[field] = original
         self.document["consumer_receipts"] = {"unexpected": {}}
-        self.store.write_text(json.dumps(self.document))
+        self.store.write_text(json.dumps(self.document), encoding="utf-8")
         with self.assertRaisesRegex(AssertionError, "premature byte proof"):
             self.harness.custody_snapshot(self.root, self.operation)
 
@@ -527,7 +543,7 @@ class InstalledProcessLossTests(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "exact retained custody"):
             self.harness.verify_cold_custody(before, after, [], [], {"success": True, "models": {}})
         self.document["unrelated_partition"] = {"changed": True}
-        self.store.write_text(json.dumps(self.document))
+        self.store.write_text(json.dumps(self.document), encoding="utf-8")
         changed = self.harness.custody_snapshot(self.root, self.operation)
         with self.assertRaisesRegex(AssertionError, "exact retained custody"):
             self.harness.verify_cold_custody(
@@ -555,7 +571,7 @@ class InstalledProcessLossTests(unittest.TestCase):
                 self.harness.custody_snapshot(self.root, self.operation)
             db.execute("DELETE FROM models")
             db.commit()
-        (self.models / ".pumas_import_publication.json").write_text("{}")
+        (self.models / ".pumas_import_publication.json").write_text("{}", encoding="utf-8")
         with self.assertRaisesRegex(AssertionError, "publication receipt"):
             self.harness.custody_snapshot(self.root, self.operation)
 

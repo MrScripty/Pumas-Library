@@ -125,7 +125,9 @@ def create_fixture(directory):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
         record["files"][name] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
-    (directory / "synthetic-fixture-record.json").write_text(json.dumps(record, indent=2) + "\n")
+    (directory / "synthetic-fixture-record.json").write_text(
+        json.dumps(record, indent=2) + "\n", encoding="utf-8"
+    )
     return record
 
 

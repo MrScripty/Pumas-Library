@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix="pumas-release-smoke-") as temporary:
         try:
             deadline = time.monotonic() + 45
             while time.monotonic() < deadline:
-                text = log_path.read_text(errors="replace")
+                text = log_path.read_text(errors="replace", encoding="utf-8")
                 match = re.search(r"RPC_PORT=(\d+)", text)
                 if process.poll() is not None:
                     raise RuntimeError(f"Backend exited with {process.returncode}:\n{text}")

@@ -174,6 +174,27 @@ pub enum BuildStage {
     Install,
 }
 
+impl BuildStage {
+    /// Every stage, in the order a build runs them.
+    pub const ALL: [BuildStage; 6] = [
+        BuildStage::DetectTools,
+        BuildStage::ResolveRef,
+        BuildStage::Fetch,
+        BuildStage::CheckGo,
+        BuildStage::Build,
+        BuildStage::Install,
+    ];
+
+    /// This stage's place in [`BuildStage::ALL`], counting from 1.
+    pub fn step(self) -> u32 {
+        // ALL holds every variant, so the position always exists.
+        Self::ALL
+            .iter()
+            .position(|stage| *stage == self)
+            .map_or(1, |index| index as u32 + 1)
+    }
+}
+
 /// Why a build was refused or failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceBuildError {

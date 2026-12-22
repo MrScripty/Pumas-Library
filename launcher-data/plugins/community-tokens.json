@@ -76,6 +76,10 @@
       "reason": "Qualified once a Windows host records its evidence: ct-agent.exe built from this source, its secrets on inherited pipe handles, and a Ctrl-Break drain"
     }
   ],
+  "presentation": {
+    "image": "community-tokens-icon.png",
+    "credit": "Community Tokens logo © Economy of Wisdom Foundation, CC BY-NC-ND 4.0"
+  },
   "connector": {
     "network": {
       "id": "community-tokens",

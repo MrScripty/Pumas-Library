@@ -106,6 +106,29 @@ describe('EngineIcon', () => {
     }
   });
 
+  it('ships the Community Tokens logo as the unmodified, attributed 280 px PNG', () => {
+    // A byte copy of the network's own file (CC BY-NC-ND 4.0: no derivatives);
+    // the attribution beside it records the digest of exactly these bytes.
+    const notice = readFileSync(publicFile('community-tokens-icon.LICENSE.txt'), 'utf8');
+    expect(notice).toContain('Community Tokens logo © Economy of Wisdom Foundation, CC BY-NC-ND 4.0');
+    expect(notice).toContain('https://github.com/economyofwisdom/communitytokens.org/blob/0985bc3/LICENSE-ARTWORK');
+    expect(notice).toContain('https://creativecommons.org/licenses/by-nc-nd/4.0/');
+    const bytes = readFileSync(publicFile(shippedSrc('community-tokens-icon.png')));
+    expect(notice).toContain(`community-tokens-icon.png  sha256 ${createHash('sha256').update(bytes).digest('hex')}`);
+    // A PNG whose header says 280 x 280.
+    expect(bytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    expect(bytes.subarray(12, 16).toString('latin1')).toBe('IHDR');
+    expect([bytes.readUInt32BE(16), bytes.readUInt32BE(20)]).toEqual([280, 280]);
+    expect(monochromeMarkUrl(shippedSrc('community-tokens-icon.png'))).toBeNull();
+  });
+
+  it('draws a raster mark whole, never cropped to the circle', () => {
+    const { container, rerender } = render(<EngineIcon src="./community-tokens-icon.png" onError={vi.fn()} />);
+    expect(container.querySelector('img')).toHaveClass('raster');
+    rerender(<EngineIcon src="./torch-icon.svg" onError={vi.fn()} />);
+    expect(container.querySelector('img')).not.toHaveClass('raster');
+  });
+
   it('ships the two-tone Strata mark as unmodified, attributed, inert drawing only', () => {
     // Byte copies of Strata's own files, so their C2PA metadata stays valid;
     // the MIT attribution sits beside them and records each file's digest.

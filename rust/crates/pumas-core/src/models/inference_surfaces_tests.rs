@@ -146,6 +146,15 @@ fn gguf_text_surface_declares_how_each_runtime_applies_a_setting() {
         assert!(entry.default.is_null(), "{} defaults to blank", entry.key);
         assert_eq!(entry.blank_means.as_deref(), Some(BLANK_MEANS_DEFAULT));
         assert!(runtime(entry, RuntimeProviderId::LlamaCpp).applied);
+        // Strata's OpenAI-compatible server takes every GGUF text setting.
+        let strata = runtime(entry, RuntimeProviderId::Strata);
+        assert!(strata.applied, "{}", entry.key);
+        assert_eq!(
+            strata.note,
+            runtime(entry, RuntimeProviderId::LlamaCpp).note,
+            "{} reaches Strata as it reaches llama.cpp",
+            entry.key
+        );
         let ollama = runtime(entry, RuntimeProviderId::Ollama);
         let ollama_refuses = matches!(entry.key.as_str(), "top_k" | "min_p" | "repeat_penalty");
         assert_eq!(ollama.applied, !ollama_refuses, "{}", entry.key);
@@ -484,6 +493,114 @@ fn ollama_receives_only_fields_its_openai_endpoint_takes() {
         json!({}),
     );
     assert_eq!(off, json!({"reasoning_effort": "none"}));
+}
+
+#[test]
+fn strata_receives_saved_sampling_and_thinking_through_the_chat_template() {
+    let body = merged(
+        GenerationDialect::Strata,
+        GenerationRoute::Chat,
+        &[
+            (THINKING_KEY, json!("low")),
+            ("temperature", json!(0.3)),
+            ("top_k", json!(20)),
+            ("min_p", json!(0.05)),
+            ("repeat_penalty", json!(1.2)),
+            ("seed", json!(9)),
+            ("max_tokens", json!(512)),
+        ],
+        json!({"messages": [], "chat_template_kwargs": {"preserve_thinking": true}}),
+    );
+    assert_eq!(
+        body,
+        json!({
+            "messages": [],
+            "chat_template_kwargs": {
+                "preserve_thinking": true,
+                "enable_thinking": true,
+                "reasoning_effort": "low"
+            },
+            "temperature": 0.3,
+            "top_k": 20,
+            "min_p": 0.05,
+            "repeat_penalty": 1.2,
+            "seed": 9,
+            "max_tokens": 512
+        })
+    );
+    let level = |saved: &str| {
+        merged(
+            GenerationDialect::Strata,
+            GenerationRoute::Chat,
+            &[(THINKING_KEY, json!(saved))],
+            json!({}),
+        )
+    };
+    // Strata turns thinking off for `enable_thinking: false`, whatever its
+    // run configuration's default level.
+    assert_eq!(
+        level("none"),
+        json!({"chat_template_kwargs": {"enable_thinking": false}})
+    );
+    // Strata has no plain "on" level word; `enable_thinking: true` keeps its
+    // configured default level from applying, so the template thinks.
+    assert_eq!(
+        level("on"),
+        json!({"chat_template_kwargs": {"enable_thinking": true}})
+    );
+}
+
+#[test]
+fn strata_explicit_values_win_under_every_name_it_reads() {
+    let values = [
+        (THINKING_KEY, json!("none")),
+        ("repeat_penalty", json!(1.2)),
+        ("max_tokens", json!(512)),
+    ];
+    for request in [
+        json!({"reasoning_effort": "high"}),
+        json!({"reasoning": {"effort": "high"}}),
+        json!({"reasoning_budget_tokens": 256}),
+        json!({"thinking_token_budget": 256}),
+        json!({"thinking_budget": 256}),
+        json!({"thinking_budget_tokens": 256}),
+        json!({"chat_template_kwargs": {"enable_thinking": true}}),
+        json!({"chat_template_kwargs": {"reasoning_effort": "high"}}),
+        json!({"chat_template_kwargs": {"thinking_mode": "high"}}),
+    ] {
+        let body = merged(
+            GenerationDialect::Strata,
+            GenerationRoute::Chat,
+            &[values[0].clone()],
+            request.clone(),
+        );
+        assert_eq!(body, request, "the request chose its own thinking");
+    }
+    let request = json!({"repetition_penalty": 1.0, "max_completion_tokens": 16});
+    let body = merged(
+        GenerationDialect::Strata,
+        GenerationRoute::Chat,
+        &values[1..],
+        request.clone(),
+    );
+    assert_eq!(body, request);
+    // Strata reads neither n_predict nor think: the saved values still apply.
+    let body = merged(
+        GenerationDialect::Strata,
+        GenerationRoute::Chat,
+        &values,
+        json!({"n_predict": 16, "think": true}),
+    );
+    assert_eq!(
+        body,
+        json!({
+            "n_predict": 16,
+            "think": true,
+            "chat_template_kwargs": {"enable_thinking": false},
+            "repeat_penalty": 1.2,
+            "max_tokens": 512
+        })
+    );
 }
 
 #[test]

@@ -31,7 +31,7 @@ def verify(package, variant="full"):
     if sys.platform != "darwin":
         raise RuntimeError("DMG verification requires native macOS")
     inference_disabled = variant == "no-inference"
-    version = json.loads((ROOT / "electron/package.json").read_text())["version"]
+    version = json.loads((ROOT / "electron/package.json").read_text(encoding="utf-8"))["version"]
     with tempfile.TemporaryDirectory(prefix="pumas-dmg-smoke-") as temporary:
         root = Path(temporary)
         mount = root / "mount"
@@ -100,6 +100,7 @@ def verify(package, variant="full"):
             stderr=subprocess.STDOUT,
             text=True,
             start_new_session=True,
+            encoding="utf-8",
         )
         try:
             output, _ = process.communicate(timeout=75)

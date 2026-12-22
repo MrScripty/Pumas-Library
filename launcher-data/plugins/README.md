@@ -103,6 +103,13 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   page that issues it (`enrollUrl`, an https URL), what the network calls it
   (`enrollCodeLabel`) and a few short steps (`enrollSteps`, one line each).
   Each is optional; the Sharing view shows generic wording without them.
+- `presentation.image` optionally names the connector's mark, an `.svg` or
+  `.png` the frontend ships in `frontend/public/`. `presentation.imageDark`
+  names one for the dark theme, and `presentation.credit` is one line
+  crediting the mark's owner and licence, shown with it. Without an image
+  the Sharing view draws a monogram. A third-party mark ships with a
+  `<name>.LICENSE.txt` beside it that records its SHA-256; the release
+  notices include that file.
 - `endpoints` come from the closed set `chat`, `images`, `speech`,
   `transcriptions` and `videos`. An endpoint without a Pumas gateway route is
   never offered, and shared video is never offered; `get_connectors` says why.

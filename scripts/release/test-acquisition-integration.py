@@ -44,13 +44,15 @@ def run(arguments):
     if arguments.features:
         command.extend(["--features", arguments.features])
     command.append(FILTER)
-    listed = subprocess.run(command + ["--", "--list"], cwd=ROOT, text=True, capture_output=True)
+    listed = subprocess.run(
+        command + ["--", "--list"], cwd=ROOT, text=True, capture_output=True, encoding="utf-8"
+    )
     print(listed.stdout, end="")
     print(listed.stderr, end="")
     listed.check_returncode()
     expected = verify_listing(listed.stdout, arguments.minimum)
     executed = subprocess.run(
-        command + ["--", "--nocapture"], cwd=ROOT, text=True, capture_output=True
+        command + ["--", "--nocapture"], cwd=ROOT, text=True, capture_output=True, encoding="utf-8"
     )
     print(executed.stdout, end="")
     print(executed.stderr, end="")

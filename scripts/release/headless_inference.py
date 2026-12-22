@@ -29,7 +29,9 @@ from pathlib import Path
 import headless_discovery as discovery
 
 ROOT = Path(__file__).resolve().parents[2]
-PLAN = json.loads((Path(__file__).with_name("headless-inference-plan.json")).read_text())
+PLAN = json.loads(
+    (Path(__file__).with_name("headless-inference-plan.json")).read_text(encoding="utf-8")
+)
 TARGETS = {target["id"]: target for target in PLAN["targets"]}
 HEX64 = re.compile(r"[a-f0-9]{64}\Z")
 HEX40 = re.compile(r"[a-f0-9]{40}\Z")
@@ -478,7 +480,7 @@ def assemble(inputs, build_record, contract, schema, output):
             if owned_partial:
                 temporary_output.unlink(missing_ok=True)
     digest = sha256(output)
-    with output.with_name(output.name + ".sha256").open("x") as stream:
+    with output.with_name(output.name + ".sha256").open("x", encoding="utf-8") as stream:
         stream.write(f"{digest}  {output.name}\n")
     return manifest, digest
 

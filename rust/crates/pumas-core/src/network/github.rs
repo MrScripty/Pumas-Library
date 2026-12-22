@@ -1373,18 +1373,11 @@ impl GitHubClient {
             );
         }
         if app_id == AppId::Basalt {
-            return releases
-                .into_iter()
-                .filter_map(|mut release| {
-                    let asset = crate::basalt_distribution::select_archive(
-                        &release.tag_name,
-                        &release.assets,
-                    )?;
-                    release.archive_size = Some(asset.size);
-                    release.total_size = Some(asset.size);
-                    Some(release)
-                })
-                .collect();
+            return crate::basalt_distribution::installable_releases(
+                releases,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            );
         }
         // Populate archive_size from platform-matched assets
         Self::populate_archive_sizes(&mut releases, app_id);

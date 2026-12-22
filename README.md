@@ -24,7 +24,7 @@ Your library root contains `launcher-data/` and `shared-resources/`; models live
 
 ## Serve a Basalt model
 
-For Linux x64 with an NVIDIA Blackwell GPU, see [Managed Basalt setup](docs/runtimes/basalt.md) for installing the runtime, importing Inkling 2 Mini, and setting per-model generation defaults.
+For an NVIDIA Blackwell GPU on Linux or Windows, see [Managed Basalt setup](docs/runtimes/basalt.md) for installing the runtime, importing Inkling 2 Mini, and setting per-model generation defaults.
 
 ## Run just the backend
 

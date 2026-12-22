@@ -34,6 +34,18 @@ pub fn locate_in(directories: impl IntoIterator<Item = PathBuf>, program: &str) 
         .find(|candidate| is_executable(candidate))
 }
 
+/// The first of `directories` holding a regular file named `file` (a
+/// library, say), with no suffix added.
+pub fn locate_file_in(
+    directories: impl IntoIterator<Item = PathBuf>,
+    file: &str,
+) -> Option<PathBuf> {
+    directories
+        .into_iter()
+        .map(|directory| directory.join(file))
+        .find(|candidate| std::fs::metadata(candidate).is_ok_and(|metadata| metadata.is_file()))
+}
+
 /// `program`'s executable on the search path `path`.
 pub fn locate_on_path(path: Option<&OsStr>, program: &str) -> Option<PathBuf> {
     locate_in(

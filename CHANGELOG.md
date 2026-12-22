@@ -23,13 +23,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 
 - Strata's Linux variant is qualified on its own evidence record,
-  `evidence/strata-linux-x86_64.json`, instead of the legacy platform table.
+  [`evidence/strata-linux-x86_64.json`](launcher-data/plugins/evidence/strata-linux-x86_64.json),
+  instead of the legacy platform table.
   The record is a live run of official Strata v0.2.38, the newest release,
   installed and served through Pumas. It sits beside the earlier fork
   source-build run and the v0.2.31 run. The plugin still lists every official
-  release and pins none. ADR 0012 and the Strata guide now say where Loop
-  stands: official releases build the loop-adapter flags into the
-  Qwen4-35B-A3B engine only, so Looped Qwen3.8-Flash-Next is not available,
+  release and pins none. [ADR 0012](docs/adr/0012-strata-runtime.md) and the
+  [Strata guide](docs/runtimes/strata.md) now say where Loop stands: official
+  builds compile the loop-adapter flags into the Qwen4-35B-A3B engine only, so Looped Qwen3.8-Flash-Next is not available,
   and Pumas offers no Loop yet.
 
 ## [0.9.0] - 2026-12-21

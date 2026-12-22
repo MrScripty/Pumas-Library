@@ -16,8 +16,11 @@ v0.2.26 ([Niko1221/Strata#7673](https://github.com/Niko1221/Strata/pull/7673)).
 The engine flags keep the fork's names (`--loop-adapter FILE`,
 `--loop-passes N`), as
 [`docs/LOOPED_ADAPTER.md`](https://github.com/Niko1221/Strata/blob/v0.2.38/docs/LOOPED_ADAPTER.md)
-documents. But the released engines compile the adapter into the Qwen4-35B-A3B
-engine (`q4_lite`) only, so setup's Loop (`--loop on|off`) is for that model.
+documents. That page still describes the Flash-Next adapter, but the build rule
+([`engine/cmake/strata_geometry.cmake`](https://github.com/Niko1221/Strata/blob/v0.2.38/engine/cmake/strata_geometry.cmake),
+lines 36-43) compiles the adapter into the Qwen4-35B-A3B engine (`q4_lite`)
+only. The Linux CUDA binaries of v0.2.38 bear this out: only `q4_lite` has the
+flags. So setup's Loop (`--loop on|off`) is for that model.
 Looped Qwen3.8-Flash-Next, which the fork was chosen for, is not in any
 official release up to v0.2.38. Whether Pumas offers Loop again is a separate,
 additive decision (see Consequences).
@@ -103,7 +106,7 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   that chooses a `.strata` build is refused with the reason. A generic split
   set the scan names by its repository has no setup family and is refused
   too.) On the reference machine that
-  is 2.46 GB of downloads.
+  is 2.46 GB of downloads with v0.2.31, and 3.43 GB with v0.2.38.
 - **Every package is checked against two records before it is used.** Each
   must be a release asset of `Niko1221/Strata`. The SHA-256 and size GitHub
   publishes for it must equal the feed's, and the acquisition pipeline
@@ -377,8 +380,8 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
 - **Install only the engine a model needs**, when it is first served. Serving
   would then download, which no runtime does in Pumas. A version would also
   be incomplete in ways the version list cannot show. The cost of installing
-  every fitting engine is disk: 1.6 GB on the reference machine beyond Control
-  and the q4_lite engine.
+  every fitting engine is disk: on the reference machine, 1.6 GB beyond Control
+  and the q4_lite engine with v0.2.31, and 2.75 GB with v0.2.38.
 - **Check the feed's signature in Pumas.** Control's `install-file` checks
   each engine package's signed manifest, but with keys that Control itself
   ships, and Control comes from the feed. So the trust root is the
@@ -392,20 +395,25 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
 
 ## Consequences
 
-- An install downloads Control and every fitting engine package (2.46 GB on
-  the reference machine) and builds nothing.
+- An install downloads Control and every fitting engine package (on the
+  reference machine, 2.46 GB with v0.2.31 and 3.43 GB with v0.2.38) and
+  builds nothing.
 - The first serve of a model prepares Strata's files for it; for a Qwen4
   GGUF build that is a model view about the size of the first shard (23 GB
   for a 35B-A3B UD-Q4_K_M).
 - Strata decides which models it can run. A model Strata does not recognize
   is refused with its scan's reason, not guessed at by Pumas.
 - Loop adapters are not offered. Official Strata supports them through
-  setup's `--loop on`. Setup takes the Loop file only under its own name
-  (`Qwen4-35B-A3B-Loop.safetensors`, 147 MB, with a pinned size), from beside
-  the model or Strata's data folder; otherwise it downloads the file itself.
-  Loop works only on the Qwen4-35B-A3B builds setup knows (its GGUF quants
-  and `.strata` tiers), not on a custom build such as a fine-tune. It turns
-  the draft layer off and serves one request at a time. Offering it
+  setup's `--loop on`. Per Control's `terminal/strata_control/qwen4_family.py`
+  and `terminal/setup.py` at v0.2.38, setup takes the Loop file only under its
+  own name (`Qwen4-35B-A3B-Loop.safetensors`, 147 MB, size checked against
+  setup's table), from beside the model or Strata's data folder; otherwise it
+  downloads the file itself. Loop counts only for the Qwen4-35B-A3B builds in
+  setup's build table (its `.strata` tiers and the GGUF quants it lists, which
+  include UD-Q4_K_M), not for a build setup installs as custom. On the GGUF
+  builds it turns the draft layer off, and it serves one request at a time.
+  The live run's model was recognized as UD-Q4_K_M, and setup offered Loop
+  for it (off). Offering it
   again needs two decisions: where the file comes from (a library component
   slot, linked under Strata's name) and how a serve asks for it. It would be
   an additive option.

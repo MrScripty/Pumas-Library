@@ -111,9 +111,10 @@ slot is refused with the reason.
 ## Loop adapters
 
 Pumas does not offer Strata's Loop (looped-core adapters) yet. Official
-Strata has the engine flags (`--loop-adapter`, `--loop-passes`), but its
-released engines build them into the Qwen4-35B-A3B engine only, with Strata's
-own `Qwen4-35B-A3B-Loop.safetensors` file. Looped Qwen3.8-Flash-Next adapters
+Strata has the engine flags (`--loop-adapter`, `--loop-passes`), but its build
+compiles them into the Qwen4-35B-A3B engine only, for Strata's own
+`Qwen4-35B-A3B-Loop.safetensors` file (checked in the Linux CUDA binaries of
+v0.2.38). Looped Qwen3.8-Flash-Next adapters
 do not run on any official release. [ADR 0012](../adr/0012-strata-runtime.md)
 lists what offering Loop would need. The live run that qualifies the Linux
 variant is recorded in

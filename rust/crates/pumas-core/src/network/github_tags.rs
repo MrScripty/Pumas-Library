@@ -1101,15 +1101,6 @@ impl GitHubClient {
             .collect())
     }
 
-    /// The release of `repo` tagged `name`, or `None` when it has none,
-    /// asked of GitHub directly: a release listing holds only the newest
-    /// releases, so an older one is found by its tag.
-    pub async fn release_tagged(&self, repo: &str, name: &str) -> Result<Option<GitHubRelease>> {
-        let url = api_url(&self.api_base, repo, &["releases", "tags", name])?;
-        self.get_api_json(&url, &format!("{repo} release {name}"))
-            .await
-    }
-
     /// The commit the tag `name` of `repo` points at, or `None` when the
     /// repository has no such tag. An annotated tag is followed to its
     /// commit.
@@ -1155,8 +1146,10 @@ impl GitHubClient {
         Ok(record.object.sha)
     }
 
-    /// The release published for `tag`, or `None` when the tag has none.
-    pub(super) async fn fetch_release_by_tag(
+    /// The release published for `tag`, or `None` when the tag has none,
+    /// asked of GitHub directly: a release listing holds only the newest
+    /// releases, so an older one is found by its tag.
+    pub async fn fetch_release_by_tag(
         &self,
         repo: &str,
         tag: &str,

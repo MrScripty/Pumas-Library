@@ -1037,7 +1037,10 @@ def scan_for_tokens(root):
 def run_credential_marker():
     """What names this run's box token entry: its gateway and its box, so
     an enrolment the host already had is neither counted nor touched."""
-    return f"127.0.0.1:{RUNNING['gateway'].port}:{BOX}.pumas-library.connector-token"
+    return (
+        f"{CONNECTOR}:http://127.0.0.1:{RUNNING['gateway'].port}:{BOX}"
+        ".pumas-library.connector-token"
+    )
 
 
 def keychain_entries():
@@ -1047,16 +1050,21 @@ def keychain_entries():
 def release_enrolment(backend):
     """After a failure: remove this run's enrolment, and on Windows delete a
     Credential Manager entry for it that is left (say, the backend had
-    exited). Linux runs use a scratch keyring that goes with the root."""
-    if backend.process.poll() is None:
-        try:
+    exited). Linux runs use a scratch keyring that goes with the root.
+    Never raises: the run's own failure is the one to report."""
+    try:
+        if backend.process.poll() is None:
             backend.rpc("remove_connector_enrollment", {"connector_id": CONNECTOR}, timeout=30)
-        except Exception as error:  # cleanup goes on
-            emit("cleanup_enrolment_not_removed", error=str(error)[:300])
-    if WINDOWS and RUNNING.get("gateway"):
-        left = credential_entries(run_credential_marker(), delete=True)
-        if left:
-            emit("cleanup_credentials_deleted", entries=left)
+    except Exception as error:  # cleanup goes on
+        emit("cleanup_enrolment_not_removed", error=str(error)[:300])
+    try:
+        # A gateway that failed before it listened has no enrolment.
+        if WINDOWS and getattr(RUNNING.get("gateway"), "port", None):
+            left = credential_entries(run_credential_marker(), delete=True)
+            if left:
+                emit("cleanup_credentials_deleted", entries=left)
+    except Exception as error:  # cleanup goes on
+        emit("cleanup_credentials_not_deleted", error=str(error)[:300])
 
 
 # ------------------------------------------------------------------ flow

@@ -250,7 +250,7 @@ pub async fn install(
             // Older than the listing reaches.
             None => {
                 tagged = github
-                    .release_tagged(&spec.repo, tag)
+                    .fetch_release_by_tag(&spec.repo, tag)
                     .await
                     .map_err(|error| {
                         resolve(format!(

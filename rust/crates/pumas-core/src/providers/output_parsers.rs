@@ -402,6 +402,9 @@ pub struct ModelFormat {
 
 /// The chat template's own file, as Transformers saves it.
 const CHAT_TEMPLATE_FILE: &str = "chat_template.jinja";
+/// The folder of named templates (`tool_use.jinja`, ...) Transformers saves
+/// beside [`CHAT_TEMPLATE_FILE`].
+const NAMED_TEMPLATES_DIR: &str = "chat_templates";
 /// Files whose JSON holds `chat_template`: a string, or named templates,
 /// in the order Transformers falls back to them after
 /// [`CHAT_TEMPLATE_FILE`].
@@ -409,11 +412,11 @@ const TEMPLATE_JSON_FILES: [&str; 2] = ["chat_template.json", "tokenizer_config.
 
 impl ModelFormat {
     /// Read the model's format from its package directory: `config.json`,
-    /// and the chat template the server renders. That is the first of
-    /// `chat_template.jinja`, then `chat_template` in `chat_template.json`
-    /// or `tokenizer_config.json` that holds one, so a stale template left
-    /// in a later file does not choose the parser. A file that is missing
-    /// shows nothing.
+    /// and the chat templates the server renders. That is the first source
+    /// that holds one: `chat_template.jinja` with the named templates in
+    /// `chat_templates/`, then `chat_template` in `chat_template.json`, then
+    /// in `tokenizer_config.json`. A stale template left in a later source
+    /// does not choose the parser. A file that is missing shows nothing.
     pub async fn read(package: &Path) -> Self {
         let mut format = Self::default();
         if let Some(config) = format.json(package, "config.json").await {
@@ -435,6 +438,9 @@ impl ModelFormat {
         }
         if let Ok(template) = tokio::fs::read_to_string(package.join(CHAT_TEMPLATE_FILE)).await {
             format.add_template(CHAT_TEMPLATE_FILE, &template);
+        }
+        for template in named_templates(&package.join(NAMED_TEMPLATES_DIR)).await {
+            format.add_template("chat_templates/", &template);
         }
         for file in TEMPLATE_JSON_FILES {
             if !format.chat_template.is_empty() {
@@ -499,6 +505,29 @@ impl ModelFormat {
             files => format!(" ({} is not readable JSON)", files.join(", ")),
         }
     }
+}
+
+/// The named templates (`*.jinja`) in a `chat_templates/` folder, in name
+/// order. A missing folder holds none.
+async fn named_templates(dir: &Path) -> Vec<String> {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return Vec::new();
+    };
+    let mut paths = Vec::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if path.extension().is_some_and(|ext| ext == "jinja") {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let mut templates = Vec::new();
+    for path in paths {
+        if let Ok(template) = tokio::fs::read_to_string(&path).await {
+            templates.push(template);
+        }
+    }
+    templates
 }
 
 /// The templates a `chat_template` value holds: one string, or Transformers'

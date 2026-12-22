@@ -343,6 +343,30 @@ async fn the_template_the_server_renders_chooses_not_a_stale_one_in_a_later_file
 }
 
 #[tokio::test]
+async fn a_named_tool_use_template_in_chat_templates_chooses_the_parser() {
+    // Transformers saves extra templates as `chat_templates/<name>.jinja`
+    // and renders `tool_use` for requests with tools.
+    let fixture = unknown_family().jinja_template("{{ messages }}");
+    let named = fixture.dir.path().join("chat_templates");
+    std::fs::create_dir(&named).unwrap();
+    std::fs::write(
+        named.join("tool_use.jinja"),
+        "{{- '<tool_call>\\n{\"name\": <function-name>}\\n</tool_call>' }}",
+    )
+    .unwrap();
+    std::fs::write(named.join("notes.txt"), "<function=").unwrap();
+    let format = fixture.format().await;
+    assert_eq!(
+        format.template_files,
+        ["chat_template.jinja", "chat_templates/"]
+    );
+    assert_eq!(
+        chosen(&launch("vllm"), ParserKind::ToolCalls, &format).as_deref(),
+        Some("hermes")
+    );
+}
+
+#[tokio::test]
 async fn a_preset_choice_overrides_the_model_and_off_serves_without() {
     let vllm = launch("vllm");
     let format = qwen3().format().await;

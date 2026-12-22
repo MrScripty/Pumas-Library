@@ -664,7 +664,7 @@ impl VersionManager {
         acquisition: Arc<AcquisitionService>,
         configured_client: Option<Arc<GitHubClient>>,
     ) -> Result<Self> {
-        let runtime = if app_id == AppId::Torch {
+        let runtime = if installer::wheel_consumer(app_id).is_some() {
             None
         } else {
             Some(
@@ -678,11 +678,13 @@ impl VersionManager {
         let mut manager =
             Self::new_with_github_client(launcher_root, app_id, configured_client).await?;
         let Some(runtime) = runtime else {
-            // Torch wheel workspaces recover lazily: the next install releases
-            // a use left by an interrupted one, and settled sets are removed.
-            manager.acquisition_consumer = Some(Arc::new(
-                acquisition.open_consumer(installer::TORCH_WHEEL_CONSUMER)?,
-            ));
+            // Wheel workspaces of managed Python runtimes recover lazily: the
+            // next install releases a use left by an interrupted one, and
+            // settled sets are removed.
+            let owner = installer::wheel_consumer(app_id).ok_or_else(|| PumasError::Config {
+                message: format!("{app_id:?} has no wheel acquisition scope"),
+            })?;
+            manager.acquisition_consumer = Some(Arc::new(acquisition.open_consumer(owner)?));
             return Ok(manager);
         };
         let consumer = Arc::new(acquisition.open_consumer(runtime.consumer_owner())?);

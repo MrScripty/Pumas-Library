@@ -31,9 +31,8 @@ fn manifests_name_the_install_state_pumas_already_persists() {
         let consumer = match app {
             AppId::Torch => Some(TORCH_WHEEL_CONSUMER),
             AppId::Ollama => None,
-            // pip downloads a Tier 1 server's wheels against its hash lock,
-            // not through the acquisition pipeline.
-            AppId::Vllm | AppId::Sglang => None,
+            // A Tier 1 server's locked wheels have their own wheel scope.
+            AppId::Vllm | AppId::Sglang => super::installer::wheel_consumer(app),
             // `NativeRuntime::for_app` refuses Basalt where it is not
             // distributed; the variant still names its consumer.
             AppId::Basalt => Some(NativeRuntime::Basalt.consumer_owner()),

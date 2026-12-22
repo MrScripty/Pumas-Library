@@ -9,6 +9,7 @@
   "license": {"spdx": "Apache-2.0", "source": "https://github.com/sgl-project/sglang"},
 
   "release": {
+    "acquisitionConsumer": "runtime.sglang",
     "sources": [
       {"id": "pypi", "kind": "python_index", "installer": "python_index", "project": "sglang", "venv": true,
        "indexes": ["https://pypi.org/simple"],

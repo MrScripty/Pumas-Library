@@ -9,6 +9,7 @@
   "license": {"spdx": "Apache-2.0", "source": "https://github.com/vllm-project/vllm"},
 
   "release": {
+    "acquisitionConsumer": "runtime.vllm",
     "sources": [
       {"id": "pypi", "kind": "python_index", "installer": "python_index", "project": "vllm", "venv": true,
        "indexes": ["https://pypi.org/simple"],

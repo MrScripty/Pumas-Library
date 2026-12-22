@@ -30,6 +30,8 @@ pub(crate) use torch::retry_pending_torch_cleanup;
 #[cfg(test)]
 pub(crate) use torch::TorchPublicationPause;
 pub(crate) use torch::TorchVersionsLock;
+pub(crate) use torch_wheels::wheel_consumer;
+#[cfg(test)]
 pub(crate) use torch_wheels::TORCH_WHEEL_CONSUMER;
 
 /// Acquisition consumer scope that owns the CUDA library wheels a repair adds

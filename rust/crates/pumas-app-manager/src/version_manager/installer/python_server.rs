@@ -9,6 +9,9 @@
 //! may fetch nothing else. The server's own release metadata decides every
 //! dependency, its Torch included: Pumas writes no version of anything but
 //! the release chosen, and the Torch plugin's environments are not touched.
+//! The locked wheels download through the shared resumable acquisition
+//! Torch's use (each runtime in its own consumer scope), and the install
+//! report is checked by the same verifier as Torch's.
 //!
 //! The plan of those commands is pure ([`InstallPlan`]), so what an install
 //! runs is tested without running it.
@@ -28,6 +31,9 @@ pub(super) const LOCK_FILE: &str = "requirements.txt";
 pub(super) const RESOLUTION_FILE: &str = "resolution.json";
 /// Where the pip reports and other install records are kept.
 const RECORDS_DIR: &str = "install-records";
+/// The lock by name, version and hash, which pip installs from the acquired
+/// wheels (`--find-links`) instead of downloading them.
+const LOCAL_LOCK_FILE: &str = "requirements-local.txt";
 
 fn failed(message: impl Into<String>) -> PumasError {
     PumasError::InstallationFailed {
@@ -147,7 +153,11 @@ pub(super) struct InstallPlan {
     pub root: String,
     pub venv: PlannedCommand,
     pub resolve: PlannedCommand,
+    /// The install of the lock, with pip downloading its URLs.
     pub install: PlannedCommand,
+    /// The install of the lock from acquired wheels; see
+    /// [`InstallPlan::install_from_wheels`].
+    install_local: PlannedCommand,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -246,8 +256,15 @@ impl InstallPlan {
         install.extend([
             os("--report"),
             paths.records().join("pip-install.json").into_os_string(),
+        ]);
+        let mut install_local = install.clone();
+        install.extend([
             os("--requirement"),
             paths.runtime.join(LOCK_FILE).into_os_string(),
+        ]);
+        install_local.extend([
+            os("--requirement"),
+            paths.records().join(LOCAL_LOCK_FILE).into_os_string(),
         ]);
         Ok(Self {
             project,
@@ -268,10 +285,29 @@ impl InstallPlan {
                 args: resolve,
             },
             install: PlannedCommand {
-                program: python,
+                program: python.clone(),
                 args: install,
             },
+            install_local: PlannedCommand {
+                program: python,
+                args: install_local,
+            },
         })
+    }
+
+    /// The install of the lock from the acquired wheels in `wheels`: pip
+    /// reads only that directory, by each wheel's name, version and hash.
+    pub(super) fn install_from_wheels(&self, wheels: &Path) -> PlannedCommand {
+        let mut command = self.install_local.clone();
+        let at = command.args.len() - 2;
+        command.args.splice(
+            at..at,
+            [
+                OsString::from("--find-links"),
+                wheels.as_os_str().to_owned(),
+            ],
+        );
+        command
     }
 }
 
@@ -288,11 +324,57 @@ impl LockedArtifact {
     fn lock_line(&self) -> String {
         format!("{} @ {} --hash=sha256:{}", self.name, self.url, self.sha256)
     }
+
+    fn local_lock_line(&self) -> String {
+        format!(
+            "{}=={} --hash=sha256:{}",
+            self.name, self.version, self.sha256
+        )
+    }
+
+    fn source(&self) -> torch::LockedSource<'_> {
+        torch::LockedSource {
+            name: &self.name,
+            version: &self.version,
+            url: &self.url,
+            sha256: &self.sha256,
+        }
+    }
 }
 
-/// The normalized name of a distribution (PEP 503).
+/// The name of a distribution as the lock and the install report compare it.
 fn distribution_name(name: &str) -> String {
-    super::python_index::normalize_name(name)
+    torch::report_distribution_name(name)
+}
+
+/// Whether `raw` is a plain https wheel URL under one of `origins`: the same
+/// host and port, and a path inside the origin's directory, read from the
+/// parsed URL. A URL that parsing would rewrite (dot segments, escapes of
+/// them, stray characters) is refused, so what pip fetches is what was
+/// checked.
+fn from_declared_origin(raw: &str, origins: &[String]) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    torch::plain_https_wheel_url(&url, raw)
+        && url.as_str() == raw
+        && !raw.to_ascii_lowercase().contains("%2e")
+        && origins.iter().any(|origin| {
+            reqwest::Url::parse(origin).is_ok_and(|origin| {
+                origin.scheme() == url.scheme()
+                    && origin.host_str() == url.host_str()
+                    && origin.port_or_known_default() == url.port_or_known_default()
+                    && origin.path().ends_with('/')
+                    && url.path().starts_with(origin.path())
+            })
+        })
+}
+
+/// The public part of a version (`0.35.0` of `0.35.0+cpu`).
+fn public_version(version: &str) -> &str {
+    version
+        .split_once('+')
+        .map_or(version, |(public, _)| public)
 }
 
 fn report_entries(
@@ -354,22 +436,24 @@ pub(super) fn lock_from_report(
             ))?
             .to_ascii_lowercase();
         let file = url.rsplit('/').next().unwrap_or_default();
-        if !file.ends_with(".whl") {
+        if !file.to_ascii_lowercase().ends_with(".whl") {
             return Err(format!("{name} {version} is not a binary wheel ({url})"));
         }
-        if !build
-            .source
-            .artifact_origins
-            .iter()
-            .any(|origin| url.starts_with(origin.as_str()))
-        {
+        if !from_declared_origin(&url, &build.source.artifact_origins) {
             return Err(format!(
                 "{name} {version} comes from {url}, which is none of the build's declared \
                  origins"
             ));
         }
         if name == project {
-            if version != plan.version {
+            // A release-asset wheel may carry a local version (`0.35.0+cpu`);
+            // its URL and SHA-256 below prove it is the verified wheel.
+            let chosen = if wheel.is_some() {
+                public_version(&version)
+            } else {
+                version.as_str()
+            };
+            if chosen != plan.version {
                 return Err(format!(
                     "{name} resolved to {version}, not the release chosen ({})",
                     plan.version
@@ -405,49 +489,29 @@ pub(super) fn lock_text(artifacts: &[LockedArtifact]) -> String {
         .collect()
 }
 
-/// Check that the install's report installed exactly the lock: the same
-/// distributions, versions and SHA-256s, nothing more.
+/// The lock by name, version and hash, for an install from acquired wheels.
+pub(super) fn local_lock_text(artifacts: &[LockedArtifact]) -> String {
+    artifacts
+        .iter()
+        .map(|artifact| artifact.local_lock_line() + "\n")
+        .collect()
+}
+
+/// Check that the install's report installed exactly the lock, with the
+/// verifier Torch installs use; a wheel in `local_files` must come from that
+/// acquired file.
 pub(super) fn verify_install_report(
+    label: &str,
     report: &serde_json::Value,
     lock: &[LockedArtifact],
-) -> std::result::Result<(), String> {
-    let mut installed = BTreeSet::new();
-    for entry in report_entries(report)? {
-        let name = entry
-            .pointer("/metadata/name")
-            .and_then(serde_json::Value::as_str)
-            .map(distribution_name)
-            .ok_or("an installed artifact names no distribution")?;
-        let version = entry
-            .pointer("/metadata/version")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default();
-        let sha256 = entry
-            .pointer("/download_info/archive_info/hashes/sha256")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        let locked = lock
-            .iter()
-            .find(|artifact| artifact.name == name)
-            .ok_or(format!(
-                "{name} was installed, and the lock does not name it"
-            ))?;
-        if locked.version != version || locked.sha256 != sha256 {
-            return Err(format!(
-                "{name} was installed as {version}, not the locked {}",
-                locked.version
-            ));
-        }
-        installed.insert(name);
-    }
-    if let Some(missing) = lock
-        .iter()
-        .find(|artifact| !installed.contains(&artifact.name))
-    {
-        return Err(format!("{} was locked and not installed", missing.name));
-    }
-    Ok(())
+    local_files: &std::collections::HashMap<String, PathBuf>,
+) -> Result<()> {
+    torch::verify_locked_install(
+        label,
+        lock.iter().map(LockedArtifact::source),
+        report,
+        local_files,
+    )
 }
 
 /// What an installed version records about itself, written last: an install
@@ -666,34 +730,59 @@ impl VersionInstaller {
                 serde_json::to_vec_pretty(&lock)?,
             )
             .map_err(PumasError::from)?;
-            self.run_runtime_command(
-                plan.install.command(),
-                log_path,
-                &format!("Installing {name} {version} ({})", build.id),
-                progress_tx,
-                Some(staging.clone()),
-            )
-            .await?;
-            verify_install_report(&read_json(&records.join("pip-install.json"))?, &lock)
-                .map_err(|reason| failed(format!("{name} {version} install refused: {reason}")))?;
-            let record = RuntimeRecord {
-                app: self.app_id.as_str().to_owned(),
-                tag: tag.to_owned(),
-                build: build.id.clone(),
-                project: plan.project.clone(),
-                version: version.to_owned(),
-                python: minor.clone(),
-                artifacts: lock,
+            std::fs::write(records.join(LOCAL_LOCK_FILE), local_lock_text(&lock))
+                .map_err(PumasError::from)?;
+            let (held, local_files) = self
+                .acquire_locked_wheels(tag, minor, &lock, staging, log_path, progress_tx)
+                .await?;
+            let installed = async {
+                let install = match &held {
+                    Some(held) => plan.install_from_wheels(held.directory()),
+                    None => plan.install.clone(),
+                };
+                self.run_runtime_command(
+                    install.command(),
+                    log_path,
+                    &format!("Installing {name} {version} ({})", build.id),
+                    progress_tx,
+                    Some(staging.clone()),
+                )
+                .await?;
+                verify_install_report(
+                    name,
+                    &read_json(&records.join("pip-install.json"))?,
+                    &lock,
+                    &local_files,
+                )?;
+                let record = RuntimeRecord {
+                    app: self.app_id.as_str().to_owned(),
+                    tag: tag.to_owned(),
+                    build: build.id.clone(),
+                    project: plan.project.clone(),
+                    version: version.to_owned(),
+                    python: minor.clone(),
+                    artifacts: lock.clone(),
+                };
+                std::fs::write(
+                    runtime.join(RUNTIME_RECORD_FILE),
+                    serde_json::to_vec_pretty(&record)?,
+                )
+                .map_err(PumasError::from)?;
+                Ok(torch::StagedPythonRuntime {
+                    path: runtime.clone(),
+                    python_version: Some(minor.clone()),
+                })
+            }
+            .await;
+            // A failed attempt keeps its verified wheels for the next try; a
+            // cancelled one removes them, as Torch's do.
+            return match held {
+                Some(held) => {
+                    let usage = self.torch_wheel_use(installed.is_ok());
+                    settled_result(installed, held.finish(usage).await)
+                }
+                None => installed,
             };
-            std::fs::write(
-                runtime.join(RUNTIME_RECORD_FILE),
-                serde_json::to_vec_pretty(&record)?,
-            )
-            .map_err(PumasError::from)?;
-            return Ok(torch::StagedPythonRuntime {
-                path: runtime,
-                python_version: Some(minor.clone()),
-            });
         }
         Err(failed(format!(
             "{name} {version} ({}) resolves for none of the managed Python versions ({}); see \
@@ -701,6 +790,81 @@ impl VersionInstaller {
             build.id,
             minors.join(", ")
         )))
+    }
+}
+
+impl VersionInstaller {
+    /// Download the locked wheels through the shared resumable acquisition
+    /// and hold them for the install, or say in the log why pip downloads
+    /// them (as Torch installs do when acquisition cannot serve a set).
+    #[allow(clippy::too_many_arguments)]
+    async fn acquire_locked_wheels(
+        &self,
+        tag: &str,
+        minor: &str,
+        lock: &[LockedArtifact],
+        staging: &Arc<torch::TorchPendingStage>,
+        log_path: &Path,
+        progress_tx: &mpsc::Sender<ProgressUpdate>,
+    ) -> Result<(
+        Option<super::torch_wheels::HeldWheels>,
+        std::collections::HashMap<String, PathBuf>,
+    )> {
+        let mut local_files = std::collections::HashMap::new();
+        let acquisition = match self.runtime_wheel_acquisition(staging, log_path) {
+            Ok(acquisition) => acquisition,
+            Err(reason) => {
+                self.note_torch_pip_downloads(log_path, &reason);
+                return Ok((None, local_files));
+            }
+        };
+        let wheels = match lock
+            .iter()
+            .map(|artifact| {
+                super::torch_wheels::LockedWheel::new(
+                    &artifact.name,
+                    &artifact.url,
+                    &artifact.sha256,
+                )
+            })
+            .collect::<std::result::Result<Vec<_>, String>>()
+        {
+            Ok(wheels) => wheels,
+            Err(reason) => {
+                self.note_torch_pip_downloads(
+                    log_path,
+                    &format!("a wheel cannot use it: {reason}"),
+                );
+                return Ok((None, local_files));
+            }
+        };
+        let name = torch::runtime_label(self.app_id);
+        self.announce_torch_wheel_download(
+            progress_tx,
+            &format!("Downloading {} verified {name} wheels", wheels.len()),
+        )
+        .await;
+        let selection = format!(
+            "{}|{tag}|python{minor}|{}-{}|wheels",
+            self.app_id.as_str(),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        match acquisition.hold(&selection, wheels.clone(), true).await? {
+            Ok(held) => {
+                for wheel in &wheels {
+                    local_files.insert(wheel.name.clone(), held.file(wheel));
+                }
+                Ok((Some(held), local_files))
+            }
+            Err(reason) => {
+                self.note_torch_pip_downloads(
+                    log_path,
+                    &format!("the wheels cannot use it: {reason}"),
+                );
+                Ok((None, local_files))
+            }
+        }
     }
 }
 

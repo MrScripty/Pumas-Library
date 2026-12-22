@@ -140,17 +140,19 @@ pub(crate) async fn start(
     let mut managers = HashMap::new();
     #[cfg(feature = "inference-plugins")]
     for app in crate::VERSION_MANAGED_APPS {
-        // Native archives and Torch wheels download through the one shared
-        // acquisition owner, so they resume after network loss.
+        // Native archives and Python runtime wheels download through the one
+        // shared acquisition owner, so they resume after network loss.
         let initialized =
             if app.uses_native_archive_installer() || *app == pumas_app_manager::AppId::Torch {
                 VersionManager::new_with_acquisition(&root, *app, api.acquisition().clone()).await
             } else if app.uses_python_server_installer() {
                 // A Tier 1 server's builds come from its plugin manifest.
                 match crate::plugins::openai_server_spec(app.as_str()) {
-                    Some(spec) => VersionManager::new(&root, *app)
-                        .await
-                        .map(|manager| manager.with_python_server_spec(spec)),
+                    Some(spec) => {
+                        VersionManager::new_with_acquisition(&root, *app, api.acquisition().clone())
+                            .await
+                            .map(|manager| manager.with_python_server_spec(spec))
+                    }
                     None => Err(pumas_library::PumasError::Config {
                         message: format!("{app} has no Tier 1 server manifest in this build"),
                     }),

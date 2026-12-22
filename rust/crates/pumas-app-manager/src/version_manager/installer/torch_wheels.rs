@@ -28,6 +28,18 @@ use tokio::sync::oneshot;
 
 /// Acquisition consumer scope that owns Torch runtime wheels.
 pub(crate) const TORCH_WHEEL_CONSUMER: &str = "runtime.torch";
+
+/// The acquisition consumer scope that owns a managed Python runtime's
+/// wheels: Torch's, and each Tier 1 server's own, so no two runtimes' install
+/// locks guard one wheel root.
+pub(crate) fn wheel_consumer(app: crate::AppId) -> Option<&'static str> {
+    match app {
+        crate::AppId::Torch => Some(TORCH_WHEEL_CONSUMER),
+        crate::AppId::Vllm => Some("runtime.vllm"),
+        crate::AppId::Sglang => Some("runtime.sglang"),
+        _ => None,
+    }
+}
 const WHEEL_SET_PREFIX: &str = "set-";
 const WHEEL_SET_DIGEST_CHARS: usize = 32;
 const DEMAND_PREFIX: &str = "wheels";

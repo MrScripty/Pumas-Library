@@ -1631,9 +1631,14 @@ impl InferenceBackendManifest {
                     "worker.launch.env {name:?} is not a valid variable"
                 ));
             }
-            // The loader, search paths and Python's own startup stay Pumas's.
-            if matches!(name.as_str(), "PATH" | "LD_PRELOAD" | "LD_LIBRARY_PATH")
-                || name.starts_with("PYTHON")
+            // The loader, search paths and Python's own startup stay Pumas's,
+            // as do the telemetry and Hub opt-outs every owned child gets.
+            if name == "PATH"
+                || ["LD_", "DYLD_", "PYTHON"]
+                    .iter()
+                    .any(|prefix| name.starts_with(prefix))
+                || crate::platform::child_environment::third_party_library_environment()
+                    .any(|(owned, _)| owned == name)
             {
                 fail(format!("worker.launch.env may not set {name}"));
             }
@@ -2048,6 +2053,19 @@ pub(super) fn release_violations(release: &Release, fail: &mut impl FnMut(String
                         "source {id:?} {field} entry {url:?} must be an https URL"
                     ));
                 }
+            }
+        }
+        // An origin is a host and a directory: a wheel URL is checked against
+        // it by host and whole path segments, never by text alone.
+        for origin in &source.artifact_origins {
+            let parsed = url::Url::parse(origin).ok();
+            if !origin.ends_with('/')
+                || parsed.is_none_or(|parsed| parsed.as_str() != origin.as_str())
+            {
+                fail(format!(
+                    "source {id:?} artifactOrigins entry {origin:?} must be a normalized URL \
+                     ending in /"
+                ));
             }
         }
         if (!source.indexes.is_empty()

@@ -1516,14 +1516,7 @@ fn validate_direct_torch_report(
         }
         let url = reqwest::Url::parse(&artifact.url)
             .map_err(|_| failed("Torch report contains an invalid artifact URL"))?;
-        let trusted_source = url.scheme() == "https"
-            && !artifact.url.chars().any(char::is_whitespace)
-            && url.username().is_empty()
-            && url.password().is_none()
-            && matches!(url.port(), None | Some(443))
-            && url.query().is_none()
-            && url.fragment().is_none()
-            && url.path().to_ascii_lowercase().ends_with(".whl")
+        let trusted_source = plain_https_wheel_url(&url, &artifact.url)
             && if artifact.name == "torch" || artifact.name == "torchvision" {
                 (matches!(
                     url.host_str(),
@@ -1699,17 +1692,53 @@ fn validate_locked_install_report(
     report: &serde_json::Value,
     local_files: &std::collections::HashMap<String, PathBuf>,
 ) -> Result<()> {
-    let entries = report["install"]
-        .as_array()
-        .ok_or_else(|| failed("Torch pip installation report has no artifact list"))?;
+    verify_locked_install(
+        "Torch",
+        resolution.artifacts.iter().map(|artifact| LockedSource {
+            name: &artifact.name,
+            version: &artifact.version,
+            url: &artifact.url,
+            sha256: &artifact.sha256,
+        }),
+        report,
+        local_files,
+    )
+}
+
+/// One locked wheel, as [`verify_locked_install`] compares it.
+pub(super) struct LockedSource<'a> {
+    pub(super) name: &'a str,
+    pub(super) version: &'a str,
+    pub(super) url: &'a str,
+    pub(super) sha256: &'a str,
+}
+
+/// The distribution name a pip report gives, as a lock compares it.
+pub(super) fn report_distribution_name(name: &str) -> String {
+    name.to_ascii_lowercase().replace('_', "-")
+}
+
+/// Whether a managed Python runtime's install report (`label` names the
+/// runtime) installed exactly its lock: the same distributions, versions,
+/// sources and SHA-256 digests, no more and no fewer. A distribution in
+/// `local_files` must come from that acquired local file; every other one
+/// from its locked URL.
+pub(super) fn verify_locked_install<'a>(
+    label: &str,
+    locked: impl IntoIterator<Item = LockedSource<'a>>,
+    report: &serde_json::Value,
+    local_files: &std::collections::HashMap<String, PathBuf>,
+) -> Result<()> {
+    let entries = report["install"].as_array().ok_or_else(|| {
+        failed(format!(
+            "{label} pip installation report has no artifact list"
+        ))
+    })?;
     let mut installed = entries
         .iter()
         .map(|item| {
             Some((
-                item["metadata"]["name"]
-                    .as_str()?
-                    .to_ascii_lowercase()
-                    .replace('_', "-"),
+                report_distribution_name(item["metadata"]["name"].as_str()?),
                 item["metadata"]["version"].as_str()?.to_owned(),
                 installed_source(item["download_info"]["url"].as_str()?),
                 item["download_info"]["archive_info"]["hashes"]["sha256"]
@@ -1718,23 +1747,26 @@ fn validate_locked_install_report(
             ))
         })
         .collect::<Option<Vec<_>>>()
-        .ok_or_else(|| failed("Torch pip installation report has an incomplete artifact"))?;
-    let mut locked = resolution
-        .artifacts
-        .iter()
+        .ok_or_else(|| {
+            failed(format!(
+                "{label} pip installation report has an incomplete artifact"
+            ))
+        })?;
+    let mut locked = locked
+        .into_iter()
         .map(|artifact| {
-            let source = match local_files.get(&artifact.name) {
+            let source = match local_files.get(artifact.name) {
                 Some(path) => format!(
                     "local:{}",
                     std::fs::canonicalize(path)
-                        .map_err(|_| failed("An acquired Torch wheel is missing"))?
+                        .map_err(|_| failed(format!("An acquired {label} wheel is missing")))?
                         .display()
                 ),
-                None => artifact.url.clone(),
+                None => artifact.url.to_owned(),
             };
             Ok((
-                artifact.name.clone(),
-                artifact.version.clone(),
+                artifact.name.to_owned(),
+                artifact.version.to_owned(),
                 source,
                 artifact.sha256.to_ascii_lowercase(),
             ))
@@ -1743,11 +1775,24 @@ fn validate_locked_install_report(
     installed.sort();
     locked.sort();
     if installed != locked {
-        return Err(failed(
-            "Torch installed artifacts differ from the accepted hash lock",
-        ));
+        return Err(failed(format!(
+            "{label} installed artifacts differ from the accepted hash lock"
+        )));
     }
     Ok(())
+}
+
+/// Whether `url` (parsed from `raw`) is a plain https wheel URL: no
+/// credentials, other port, query or fragment, and a `.whl` path.
+pub(super) fn plain_https_wheel_url(url: &reqwest::Url, raw: &str) -> bool {
+    url.scheme() == "https"
+        && !raw.chars().any(char::is_whitespace)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && matches!(url.port(), None | Some(443))
+        && url.query().is_none()
+        && url.fragment().is_none()
+        && url.path().to_ascii_lowercase().ends_with(".whl")
 }
 
 enum DirectTorchAttempt {
@@ -2050,8 +2095,9 @@ impl VersionInstaller {
     }
 
     /// Shared acquisition for this attempt's wheels, or the reason the
-    /// attempt keeps pip's own (non-resumable) downloads.
-    fn torch_wheel_acquisition(
+    /// attempt keeps pip's own (non-resumable) downloads. Each managed Python
+    /// runtime has its own consumer scope and wheel root.
+    pub(super) fn runtime_wheel_acquisition(
         &self,
         staging: &std::sync::Arc<TorchPendingStage>,
         log_path: &Path,
@@ -2060,14 +2106,15 @@ impl VersionInstaller {
             .acquisition_consumer
             .clone()
             .ok_or("this installer was created without the shared acquisition owner")?;
-        if consumer.owner() != super::torch_wheels::TORCH_WHEEL_CONSUMER {
+        if Some(consumer.owner()) != super::torch_wheels::wheel_consumer(self.app_id) {
             return Err(format!(
                 "the configured acquisition scope belongs to {}",
                 consumer.owner()
             ));
         }
-        let root = super::super::torch_workspace::managed_torch_wheel_dir(&self.launcher_root)
-            .map_err(|error| format!("the wheel workspace root is unavailable: {error}"))?;
+        let root =
+            super::super::torch_workspace::managed_wheel_dir(&self.launcher_root, self.app_id)
+                .map_err(|error| format!("the wheel workspace root is unavailable: {error}"))?;
         let client = super::torch_wheels::wheel_http_client(
             super::torch_wheels::WHEEL_TRANSFER_STALL_TIMEOUT,
         )
@@ -2092,18 +2139,19 @@ impl VersionInstaller {
     }
 
     /// Record why some wheels keep pip's download, which cannot resume.
-    fn note_torch_pip_downloads(&self, log_path: &Path, reason: &str) {
-        warn!(%reason, "Torch wheels download through pip without resume");
+    pub(super) fn note_torch_pip_downloads(&self, log_path: &Path, reason: &str) {
+        let name = runtime_label(self.app_id);
+        warn!(%reason, "{name} wheels download through pip without resume");
         let note = format!(
             "Pumas shared download unavailable ({reason}); pip downloads these wheels and \
              cannot resume them after a network failure\n"
         );
         if let Err(error) = super::append_install_log_line(log_path, &note) {
-            warn!(%error, "Torch download fallback note was not written to the install log");
+            warn!(%error, "{name} download fallback note was not written to the install log");
         }
     }
 
-    async fn announce_torch_wheel_download(
+    pub(super) async fn announce_torch_wheel_download(
         &self,
         progress_tx: &mpsc::Sender<ProgressUpdate>,
         message: &str,
@@ -2122,7 +2170,7 @@ impl VersionInstaller {
     /// How a failed or successful attempt leaves its wheels: a user-cancelled
     /// attempt removes them; shutdown (which also sets the cancel flag) and
     /// any other failure keep them for the next try.
-    fn torch_wheel_use(&self, succeeded: bool) -> super::torch_wheels::WheelUse {
+    pub(super) fn torch_wheel_use(&self, succeeded: bool) -> super::torch_wheels::WheelUse {
         if succeeded {
             super::torch_wheels::WheelUse::Consumed
         } else if self.cancel_flag.load(Ordering::SeqCst)
@@ -2327,7 +2375,7 @@ impl VersionInstaller {
         // and download it resumably with SHA-256 verification, so the
         // resolution below reads that verified local copy instead of having
         // pip download it (pip discards a partial wheel when its retries end).
-        let wheel_acquisition = match self.torch_wheel_acquisition(staging, log_path) {
+        let wheel_acquisition = match self.runtime_wheel_acquisition(staging, log_path) {
             Ok(acquisition) => Some(acquisition),
             Err(reason) => {
                 self.note_torch_pip_downloads(log_path, &reason);
@@ -2798,7 +2846,7 @@ impl VersionInstaller {
             None,
             &versions_lock,
         ) {
-            warn!(%error, runtime = name, "Orphan cleanup before install failed");
+            warn!(%error, "{name} orphan cleanup before install failed");
         }
         let destination = versions_dir.join(tag);
         if path_exists(&destination).await? {
@@ -2831,7 +2879,7 @@ impl VersionInstaller {
                     None,
                     &versions_lock,
                 ) {
-                    warn!(%error, runtime = name, "Orphan cleanup after recovery failed");
+                    warn!(%error, "{name} orphan cleanup after recovery failed");
                 }
             } else {
                 return Err(failed(
@@ -2930,13 +2978,13 @@ impl VersionInstaller {
                         .map_err(|error| failed(format!("{name} rollback task failed: {error}")))?
                         {
                             Ok(()) => std::fs::remove_file(&pending).map_err(PumasError::from)?,
-                            Err(error) => warn!(%error, runtime = name, path = %destination.display(), "Unregistered runtime publication retained for cleanup"),
+                            Err(error) => warn!(%error, path = %destination.display(), "Unregistered {name} publication retained for cleanup"),
                         }
                     }
                     if result.is_ok() {
                         match std::fs::remove_file(destination.join(".pumas-publishing")) {
                             Ok(()) => std::fs::remove_file(&pending).map_err(PumasError::from)?,
-                            Err(error) => warn!(%error, runtime = name, "Installed runtime publication marker could not be removed"),
+                            Err(error) => warn!(%error, "Installed {name} publication marker could not be removed"),
                         }
                     }
                     result
@@ -2960,7 +3008,7 @@ impl VersionInstaller {
                 Some(tag),
                 &staging._lock,
             ) {
-                warn!(%error, runtime = name, "Orphan cleanup after install failed");
+                warn!(%error, "{name} orphan cleanup after install failed");
             }
         }
         drop(staging);

@@ -193,7 +193,7 @@ fn a_resolution_becomes_a_hash_lock_of_binary_wheels_from_declared_origins() {
             pypi("torch-2.13.0-cp313-cp313-manylinux_2_28_x86_64.whl")
         )
     );
-    verify_install_report(&report, &lock).unwrap();
+    verify_install_report("vLLM", &report, &lock, &Default::default()).unwrap();
 }
 
 #[test]
@@ -223,6 +223,22 @@ fn a_resolution_outside_the_declared_artifacts_is_refused_with_the_artifact() {
         reason.contains("none of the build's declared origins"),
         "{reason}"
     );
+    for lookalike in [
+        "https://files.pythonhosted.org.evil.net/packages/x-1.0-py3-none-any.whl",
+        "https://files.pythonhosted.org/other/x-1.0-py3-none-any.whl",
+        "https://files.pythonhosted.org/packages/../other/x-1.0-py3-none-any.whl",
+        "https://files.pythonhosted.org/packages/%2e%2e/other/x-1.0-py3-none-any.whl",
+        "https://files.pythonhosted.org:8443/packages/x-1.0-py3-none-any.whl",
+        "https://user@files.pythonhosted.org/packages/x-1.0-py3-none-any.whl",
+        "https://files.pythonhosted.org/packages/x-1.0-py3-none-any.whl?x=.whl",
+        "http://files.pythonhosted.org/packages/x-1.0-py3-none-any.whl",
+    ] {
+        let reason = refused(entry("x", "1.0", lookalike, Some(SHA)));
+        assert!(
+            reason.contains("none of the build's declared origins"),
+            "{lookalike}: {reason}"
+        );
+    }
     let reason = refused(entry("sdist", "1.0", &pypi("sdist-1.0.tar.gz"), Some(SHA)));
     assert!(reason.contains("not a binary wheel"), "{reason}");
     let reason = refused(entry(
@@ -257,9 +273,10 @@ fn the_cpu_build_locks_only_its_publisher_verified_wheel() {
         Some(SHA),
     );
     // pip reports the URL with its hash fragment; the lock keeps the URL.
+    // The CPU wheel's own metadata carries vLLM's local version.
     let ours = entry(
         "vllm",
-        "0.35.0",
+        "0.35.0+cpu",
         &format!("{CPU_WHEEL}#sha256={CPU_SHA}"),
         Some(CPU_SHA),
     );
@@ -271,7 +288,17 @@ fn the_cpu_build_locks_only_its_publisher_verified_wheel() {
     )
     .unwrap();
     assert_eq!(lock[0].url, CPU_WHEEL);
-    let other = entry("vllm", "0.35.0", CPU_WHEEL, Some(SHA));
+    assert_eq!(lock[0].version, "0.35.0+cpu");
+    let newer = entry("vllm", "0.36.0+cpu", CPU_WHEEL, Some(CPU_SHA));
+    let reason = lock_from_report(
+        &json!({"install": [newer, torch.clone()]}),
+        &plan,
+        cpu,
+        Some(&wheel),
+    )
+    .unwrap_err();
+    assert!(reason.contains("not the release chosen"), "{reason}");
+    let other = entry("vllm", "0.35.0+cpu", CPU_WHEEL, Some(SHA));
     let reason = lock_from_report(
         &json!({"install": [other, torch]}),
         &plan,
@@ -280,6 +307,38 @@ fn the_cpu_build_locks_only_its_publisher_verified_wheel() {
     )
     .unwrap_err();
     assert!(reason.contains("publisher-verified"), "{reason}");
+}
+
+#[test]
+fn acquired_wheels_install_by_name_version_and_hash_from_their_directory() {
+    let spec = manifest_spec("vllm");
+    let plan = InstallPlan::new(build(&spec, "cuda"), "0.35.0", None, &paths()).unwrap();
+    let args = strings(&plan.install_from_wheels(Path::new("/wheels/set-1")).args);
+    let tail: Vec<_> = args[args.len() - 6..].iter().map(String::as_str).collect();
+    assert_eq!(
+        tail,
+        [
+            "--report",
+            "/versions/.torch-install-x/runtime/install-records/pip-install.json",
+            "--find-links",
+            "/wheels/set-1",
+            "--requirement",
+            "/versions/.torch-install-x/runtime/install-records/requirements-local.txt",
+        ]
+    );
+    for flag in ["--no-index", "--require-hashes", "--no-deps"] {
+        assert!(args.contains(&flag.to_string()), "{flag}");
+    }
+    let lock = [LockedArtifact {
+        name: "vllm".into(),
+        version: "0.35.0".into(),
+        url: pypi("vllm.whl"),
+        sha256: SHA.into(),
+    }];
+    assert_eq!(
+        local_lock_text(&lock),
+        format!("vllm==0.35.0 --hash=sha256:{SHA}\n")
+    );
 }
 
 #[test]
@@ -298,23 +357,39 @@ fn an_install_must_install_exactly_the_lock() {
             sha256: SHA.into(),
         },
     ];
+    let none = std::collections::HashMap::new();
     let installed = |entries: Vec<serde_json::Value>| {
-        verify_install_report(&json!({ "install": entries }), &lock)
+        verify_install_report("vLLM", &json!({ "install": entries }), &lock, &none)
+            .map_err(|error| error.to_string())
     };
     let vllm = entry("vllm", "0.35.0", &pypi("vllm.whl"), Some(SHA));
     let torch = entry("torch", "2.13.0", &pypi("torch.whl"), Some(SHA));
     installed(vec![vllm.clone(), torch.clone()]).unwrap();
-    assert!(installed(vec![vllm.clone()])
-        .unwrap_err()
-        .contains("locked and not installed"));
+    let differ = "vLLM installed artifacts differ from the accepted hash lock";
+    assert!(installed(vec![vllm.clone()]).unwrap_err().contains(differ));
     let extra = entry("extra", "1.0", &pypi("extra.whl"), Some(SHA));
-    assert!(installed(vec![vllm.clone(), torch, extra])
+    assert!(installed(vec![vllm.clone(), torch.clone(), extra])
         .unwrap_err()
-        .contains("lock does not name it"));
+        .contains(differ));
     let changed = entry("torch", "2.14.0", &pypi("torch.whl"), Some(SHA));
-    assert!(installed(vec![vllm, changed])
+    assert!(installed(vec![vllm.clone(), changed])
         .unwrap_err()
-        .contains("not the locked 2.13.0"));
+        .contains(differ));
+    // An acquired wheel must be installed from its acquired file.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("torch.whl");
+    std::fs::write(&file, b"wheel").unwrap();
+    let local = std::collections::HashMap::from([("torch".to_string(), file.clone())]);
+    let from_file = entry(
+        "torch",
+        "2.13.0",
+        reqwest::Url::from_file_path(&file).unwrap().as_str(),
+        Some(SHA),
+    );
+    let report = json!({"install": [vllm.clone(), from_file]});
+    verify_install_report("vLLM", &report, &lock, &local).unwrap();
+    let report = json!({"install": [vllm, torch]});
+    assert!(verify_install_report("vLLM", &report, &lock, &local).is_err());
 }
 
 fn release(tag: &str, prerelease: bool, assets: &[&str]) -> GitHubRelease {

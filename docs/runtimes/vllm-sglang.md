@@ -43,9 +43,13 @@ installed version is its own virtual environment. Pumas asks pip to resolve
 only the chosen release (`vllm==0.x.y`, `sglang==0.x.y`), and the release's
 own metadata decides which Torch, CUDA libraries and kernels come with it.
 That resolution is checked and written as a hash lock: binary wheels only,
-each with a SHA-256, each from an origin the manifest declares. The
-environment is then installed from that lock alone (`--no-deps --no-index
---require-hashes`), and pip's install report must match the lock. A newer
+each with a SHA-256, each from an origin the manifest declares (same host,
+inside the origin's path). Pumas downloads the locked wheels through the same
+shared, resumable download that Torch's wheels use: a lost connection resumes
+from the bytes it has, and each wheel is verified against its SHA-256. The
+environment is then installed from those files alone (`--no-deps --no-index
+--require-hashes`), and pip's install report must match the lock. Torch's
+installs check theirs with the same check. A newer
 release brings the Torch that release needs, in its own environment.
 Installing it changes neither the Torch plugin nor any other installed
 version.
@@ -97,8 +101,5 @@ model (`cuda` or `cpu`).
 - SGLang compiles some kernels at first use, and pip installs need the CUDA
   toolkit (`nvcc`) on the host. Pumas does not check for it, so a missing
   toolkit shows in the server's log.
-- The Python packages are downloaded by pip from the declared indexes, not
-  through Pumas's shared download pipeline. Each artifact is still checked
-  against the lock's SHA-256.
 - A dependency that pip reports without a SHA-256, such as a direct-URL
   wheel, refuses the install and names the artifact.

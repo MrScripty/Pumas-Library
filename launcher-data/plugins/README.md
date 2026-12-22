@@ -57,7 +57,8 @@ Python environment. It needs no adapter code; see
   gives `pythonModule`, the `args` (which may use only `{model_dir}`,
   `{alias}`, `{host}` and `{port}`, and must pass the first, second and last
   of these), and the `env` the server starts with. `env` may not set
-  `PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH` or any `PYTHON*` variable. It also
+  `PATH`, any `LD_*`, `DYLD_*` or `PYTHON*` variable, or any of the
+  telemetry and Hub opt-outs every owned runtime gets. It also
   gives the `readiness` paths (`health`, `models`) and an optional
   `memoryFraction` (`args` with `{value}`, and the `headroom` kept free on a
   GPU, and optionally on the CPU, as a `fraction` below 1 and `bytes`,
@@ -70,7 +71,8 @@ Python environment. It needs no adapter code; see
   (file names in its environment's `lib`) and its `arch`.
 - Each build's source is `python_index` with `venv: true`, a `project`, its
   `indexes` and the `artifactOrigins` that every resolved wheel must come
-  from. Every URL is `https`. A `github_release` source may instead carry a
+  from. Every URL is `https`. An origin is a normalized URL ending in `/`.
+  A wheel is checked against it by host, port and path. A `github_release` source may instead carry a
   `project` and an `asset` wheel pattern (`*` and `{arch}`). The release's
   wheel is then verified against GitHub's SHA-256, and pip resolves its
   dependencies from the indexes. `allowPrereleaseDependencies` lets pip

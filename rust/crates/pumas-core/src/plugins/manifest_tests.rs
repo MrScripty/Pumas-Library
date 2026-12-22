@@ -427,6 +427,25 @@ fn a_tier1_manifest_breaking_a_launch_or_build_rule_is_refused_with_the_rule() {
             Box::new(|v| v["worker"]["launch"]["env"]["PYTHONPATH"] = "/tmp".into()),
         ),
         (
+            "may not set LD_AUDIT",
+            Box::new(|v| v["worker"]["launch"]["env"]["LD_AUDIT"] = "/tmp/x.so".into()),
+        ),
+        (
+            "may not set DO_NOT_TRACK",
+            Box::new(|v| v["worker"]["launch"]["env"]["DO_NOT_TRACK"] = "0".into()),
+        ),
+        (
+            "may not set HF_HUB_OFFLINE",
+            Box::new(|v| v["worker"]["launch"]["env"]["HF_HUB_OFFLINE"] = "0".into()),
+        ),
+        (
+            "ending in /",
+            Box::new(|v| {
+                v["release"]["sources"][0]["artifactOrigins"] =
+                    serde_json::json!(["https://files.pythonhosted.org"])
+            }),
+        ),
+        (
             "dotted Python module",
             Box::new(|v| v["worker"]["launch"]["pythonModule"] = "vllm entry".into()),
         ),

@@ -110,9 +110,11 @@ ordered `rules`. A rule names a `parser` and the facts it needs: the
 `modelTypes` or `architectures` in the model's `config.json`, or text its
 chat template contains (`chatTemplateContains`). Every fact a rule names
 must hold, and the first rule that matches wins. At every launch Pumas reads
-the model's own `config.json` and chat template (`chat_template.jinja`, or
-the `chat_template` in `tokenizer_config.json` or `chat_template.json`) and
-passes the parser of the first rule that matches.
+the model's own `config.json` and chat template and passes the parser of the
+first rule that matches. The template is the first source that holds one:
+`chat_template.jinja` with the named templates (such as `tool_use.jinja`) in
+`additional_chat_templates/`, then the `chat_template` in
+`chat_template.json`, then in `tokenizer_config.json`.
 
 | Format | vLLM | SGLang |
 | --- | --- | --- |
@@ -123,8 +125,8 @@ passes the parser of the first rule that matches.
 | Llama 3.x JSON calls | `llama3_json` | `llama3` |
 | gpt-oss reasoning (`model_type` `gpt_oss`) | `openai_gptoss` | `gpt-oss` |
 | Thinking in `<think>` with an `enable_thinking` switch, as in Qwen3 | `qwen3` | `qwen3` |
-| `<think>` on DeepSeek V3 weights (`model_type` `deepseek_v3`), as in DeepSeek-V3.1 | `deepseek_v3` | `deepseek-v3` |
-| `<think>` on Qwen2 or Llama weights, as in the DeepSeek-R1 distills and QwQ | `deepseek_r1` | `deepseek-r1` |
+| `<think>` with a `thinking` switch on DeepSeek V3 weights (`model_type` `deepseek_v3`), as in DeepSeek-V3.1 | `deepseek_v3` | `deepseek-v3` |
+| `<think>` with no switch on DeepSeek V3, Qwen2 or Llama weights, as in DeepSeek-R1, its distills and QwQ | `deepseek_r1` | `deepseek-r1` |
 
 No rule takes `<think>` alone as a thinking format. A template can mention it
 only to strip past thinking, and the R1 parsers treat everything before

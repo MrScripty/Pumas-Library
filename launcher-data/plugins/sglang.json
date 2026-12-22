@@ -78,8 +78,8 @@
         "rules": [
           {"parser": "gpt-oss", "modelTypes": ["gpt_oss"]},
           {"parser": "qwen3", "chatTemplateContains": ["<think>", "enable_thinking"]},
-          {"parser": "deepseek-v3", "modelTypes": ["deepseek_v3"], "chatTemplateContains": ["<think>"]},
-          {"parser": "deepseek-r1", "modelTypes": ["qwen2", "llama"], "chatTemplateContains": ["<think>"]}
+          {"parser": "deepseek-v3", "modelTypes": ["deepseek_v3"], "chatTemplateContains": ["<think>", "thinking is defined"]},
+          {"parser": "deepseek-r1", "modelTypes": ["deepseek_v3", "qwen2", "llama"], "chatTemplateContains": ["<think>"]}
         ]
       },
       "memoryFraction": {

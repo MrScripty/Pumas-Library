@@ -235,7 +235,7 @@ async fn transformers_template_thinking(
 }
 
 /// The size and modification time of every file a package's chat template
-/// can come from, including the named templates in `chat_templates/`.
+/// can come from, including the named templates in `additional_chat_templates/`.
 async fn template_files_identity(
     package: &std::path::Path,
 ) -> Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)> {
@@ -243,12 +243,14 @@ async fn template_files_identity(
         "chat_template.jinja",
         "chat_template.json",
         "tokenizer_config.json",
-        "chat_templates",
+        crate::providers::output_parsers::NAMED_TEMPLATES_DIR,
     ]
     .iter()
     .map(|name| package.join(name))
     .collect();
-    if let Ok(mut entries) = fs::read_dir(package.join("chat_templates")).await {
+    if let Ok(mut entries) =
+        fs::read_dir(package.join(crate::providers::output_parsers::NAMED_TEMPLATES_DIR)).await
+    {
         while let Ok(Some(entry)) = entries.next_entry().await {
             paths.push(entry.path());
         }

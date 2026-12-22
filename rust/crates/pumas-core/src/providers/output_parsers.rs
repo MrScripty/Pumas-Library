@@ -403,9 +403,10 @@ pub struct ModelFormat {
 /// The chat template's own file, as Transformers saves it.
 const CHAT_TEMPLATE_FILE: &str = "chat_template.jinja";
 /// The folder of named templates (`tool_use.jinja`, ...) Transformers saves
-/// beside [`CHAT_TEMPLATE_FILE`], and how a reason names it.
-const NAMED_TEMPLATES_DIR: &str = "chat_templates";
-const NAMED_TEMPLATES_LABEL: &str = "chat_templates/";
+/// beside [`CHAT_TEMPLATE_FILE`] (`CHAT_TEMPLATE_DIR` in
+/// `transformers/utils/hub.py`), and how a reason names it.
+pub(crate) const NAMED_TEMPLATES_DIR: &str = "additional_chat_templates";
+const NAMED_TEMPLATES_LABEL: &str = "additional_chat_templates/";
 /// The model's architecture metadata.
 const CONFIG_FILE: &str = "config.json";
 /// Files whose JSON holds `chat_template`: a string, or named templates,
@@ -417,7 +418,7 @@ impl ModelFormat {
     /// Read the model's format from its package directory: `config.json`,
     /// and the chat templates the server renders. That is the first source
     /// that holds one: `chat_template.jinja` with the named templates in
-    /// `chat_templates/`, then `chat_template` in `chat_template.json`, then
+    /// `additional_chat_templates/`, then `chat_template` in `chat_template.json`, then
     /// in `tokenizer_config.json`. A stale template left in a later source
     /// does not choose the parser. A file that is missing shows nothing.
     pub async fn read(package: &Path) -> Self {
@@ -549,7 +550,7 @@ async fn read_text(path: &Path) -> Result<Option<String>, ()> {
     }
 }
 
-/// The named templates (`*.jinja`) in a `chat_templates/` folder, in name
+/// The named templates (`*.jinja`) in an `additional_chat_templates/` folder, in name
 /// order. A missing folder holds none; one that exists but cannot be
 /// listed, or holds a template that cannot be read, is an error.
 async fn named_templates(dir: &Path) -> Result<Vec<String>, ()> {

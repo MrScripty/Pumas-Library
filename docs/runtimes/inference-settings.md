@@ -27,7 +27,7 @@ Settings on other models are stored for other apps, and Pumas does not apply the
 
 ## Thinking Level
 
-Pumas offers a Thinking Level only for a model whose chat template reads `enable_thinking` or `reasoning_effort`: the template in a GGUF, or the one in a Transformers package's own files, the first of `chat_template.jinja` (with `chat_templates/`), `chat_template.json` and `tokenizer_config.json`, as vLLM and SGLang render it. The template's variables decide the choices:
+Pumas offers a Thinking Level only for a model whose chat template reads `enable_thinking` or `reasoning_effort`: the template in a GGUF, or the one in a Transformers package's own files, the first of `chat_template.jinja` (with `additional_chat_templates/`), `chat_template.json` and `tokenizer_config.json`, as vLLM and SGLang render it. The template's variables decide the choices:
 
 - With `enable_thinking`, the choices are Off and On.
 - With `reasoning_effort`, the choices are Low, Medium and High.

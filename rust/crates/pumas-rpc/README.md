@@ -171,8 +171,10 @@ read the status it publishes.
   that, the token is kept for this session only and the status says so.
 - **Sharing** starts when it is on, the notice is accepted, the box is
   enrolled and an endpoint is allowed, even with no picked model served yet
-  (`shared_models_reason` says so). Every launch opens a listener with a new
-  key, runs `configure` against it, then `run` (which takes no `--engine`).
+  (`shared_models_reason` says so). It is off whenever Pumas starts, even if
+  it was on when Pumas quit; the switch is not kept. Every launch opens a
+  listener with a new key, runs `configure` against it, then `run` (which
+  takes no `--engine`).
   Secrets travel on their own pipes. When the shared models being served
   change, the listener is updated in place and the connector picks the
   change up from its own poll of `/v1/models`; it is not signalled or

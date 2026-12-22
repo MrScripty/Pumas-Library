@@ -162,6 +162,7 @@ struct Harness {
     _dir: tempfile::TempDir,
     dir: PathBuf,
     supervisor: ConnectorSupervisor,
+    secrets: pumas_library::secret_store::SecretStore,
     memory: Arc<MemorySecrets>,
     host: Arc<FakeHost>,
 }
@@ -215,11 +216,27 @@ fn start(install: bool) -> Harness {
     }
     let (secrets, memory) = pumas_library::secret_store::SecretStore::in_memory();
     let host = FakeHost::new();
-    let supervisor = ConnectorSupervisor::start(
+    let supervisor = supervise(&root, &secrets, &host);
+    Harness {
+        _dir: dir,
+        dir: root.join(CONNECTOR),
+        supervisor,
+        secrets,
+        memory,
+        host,
+    }
+}
+
+fn supervise(
+    root: &Path,
+    secrets: &pumas_library::secret_store::SecretStore,
+    host: &Arc<FakeHost>,
+) -> ConnectorSupervisor {
+    ConnectorSupervisor::start(
         SupervisorConfig {
-            connectors_dir: root.clone(),
+            connectors_dir: root.to_owned(),
             registry: Arc::new(crate::plugins::registry()),
-            secrets,
+            secrets: secrets.clone(),
             tools: HostTools {
                 git: None,
                 go: None,
@@ -227,17 +244,20 @@ fn start(install: bool) -> Harness {
             },
         },
         host.clone(),
-    );
-    Harness {
-        _dir: dir,
-        dir: root.join(CONNECTOR),
-        supervisor,
-        memory,
-        host,
-    }
+    )
 }
 
 impl Harness {
+    /// Quit Pumas and start it again on the same settings, keychain and
+    /// host, as after a restart.
+    async fn restart(&mut self) {
+        tokio::time::timeout(Duration::from_secs(30), self.supervisor.shutdown())
+            .await
+            .expect("the supervisor stops");
+        let root = self.dir.parent().unwrap().to_owned();
+        self.supervisor = supervise(&root, &self.secrets, &self.host);
+    }
+
     fn instance(&self) -> PathBuf {
         self.dir.join("instance")
     }
@@ -1126,6 +1146,60 @@ async fn off_names_every_missing_condition() {
         .unwrap()
         .clone();
     assert_eq!(videos["eligible"], false);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sharing_does_not_start_by_itself_after_a_restart() {
+    if !on_this_host() {
+        return;
+    }
+    let mut harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    harness.share().await;
+    harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    assert_eq!(harness.read("run.count").trim(), "1");
+
+    // Pumas quits while sharing and starts again: everything sharing needs
+    // is still set up, but it stays off until the owner turns it on.
+    harness.restart().await;
+    // The first status, before the first reconcile, is `off` with nothing
+    // missing; wait for what the reconcile decides.
+    let off = harness
+        .wait("the first reconcile after the restart", |status| {
+            status["state"]["state"] != "off"
+                || status["state"]["missing"]
+                    .as_array()
+                    .is_some_and(|missing| !missing.is_empty())
+        })
+        .await;
+    assert_eq!(off["state"]["state"], "off", "{off:#}");
+    assert_eq!(
+        off["state"]["missing"],
+        json!([{"code": "sharing_off", "reason": "sharing is off"}]),
+        "{off:#}"
+    );
+    assert_eq!(off["policy"]["sharing"], false, "{off:#}");
+    assert_eq!(off["enrolment"]["state"], "enrolled", "{off:#}");
+    assert_eq!(
+        off["policy"]["picked_models"][0]["model_id"],
+        "llm/qwen/qwen3-8b"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(harness.read("run.count").trim(), "1", "no process started");
+    assert!(!harness.instance().join("connector.pid").exists());
+
+    // The owner turns it on: it launches.
+    harness.share().await;
+    harness
+        .wait("online again", |status| {
+            status["state"]["state"] == "online"
+        })
+        .await;
+    assert_eq!(harness.read("run.count").trim(), "2");
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -2,10 +2,11 @@
 //! and 5).
 //!
 //! One JSON file per connector, `<launcher data>/connectors/<id>/settings.json`.
-//! It holds the owner's decisions (the accepted notice, the sharing switch,
-//! the picked models, allowed endpoints and controls), the enrolment's
-//! public facts (server, box, keychain account) and usage totals as counts.
-//! It never holds a secret: the box token lives only in the secret store.
+//! It holds the owner's decisions (the accepted notice, the picked models,
+//! allowed endpoints and controls), the enrolment's public facts (server,
+//! box, keychain account) and usage totals as counts. It never holds a
+//! secret: the box token lives only in the secret store. The sharing switch
+//! is not kept: sharing never starts by itself when Pumas starts.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -21,7 +22,10 @@ pub struct ConnectorSettings {
     /// The notice the owner accepted; `None` until then.
     #[serde(default)]
     pub notice: Option<NoticeAcceptance>,
-    #[serde(default)]
+    /// This session's sharing switch. It is never saved, and a value an
+    /// older Pumas saved is dropped at load: after a restart sharing stays
+    /// off until the owner turns it on.
+    #[serde(default, skip_serializing)]
     pub sharing: bool,
     /// The models the owner picked, by library model id, with the name the
     /// network sees.
@@ -161,7 +165,10 @@ pub fn load(connector_dir: &Path) -> Result<ConnectorSettings, String> {
                     settings.version
                 ));
             }
-            Ok(settings)
+            Ok(ConnectorSettings {
+                sharing: false,
+                ..settings
+            })
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ConnectorSettings {
             version: SETTINGS_VERSION,
@@ -197,7 +204,10 @@ mod tests {
         let mut settings = load(dir.path()).unwrap();
         assert_eq!(settings.version, SETTINGS_VERSION);
         assert!(!settings.sharing);
-        settings.sharing = true;
+        settings.picked_models.push(PickedModel {
+            model_id: "llm/qwen".into(),
+            alias: "qwen".into(),
+        });
         settings.usage.calls.insert("chat:completed".into(), 2);
         save(dir.path(), &settings).unwrap();
         assert_eq!(load(dir.path()).unwrap(), settings);
@@ -241,5 +251,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(settings_path(dir.path()), b"{").unwrap();
         assert!(load(dir.path()).unwrap_err().contains("do not decode"));
+    }
+
+    #[test]
+    fn the_sharing_switch_is_not_kept_across_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = load(dir.path()).unwrap();
+        settings.sharing = true;
+        settings.allowed_endpoints.push("chat".into());
+        save(dir.path(), &settings).unwrap();
+        let saved = std::fs::read_to_string(settings_path(dir.path())).unwrap();
+        assert!(!saved.contains("\"sharing\""), "{saved}");
+        let loaded = load(dir.path()).unwrap();
+        assert!(!loaded.sharing);
+        assert_eq!(loaded.allowed_endpoints, ["chat"]);
+        // A file an older Pumas saved with sharing on still loads, with
+        // sharing off and everything else kept.
+        std::fs::write(
+            settings_path(dir.path()),
+            br#"{"version":1,"sharing":true,"allowed_endpoints":["chat"]}"#,
+        )
+        .unwrap();
+        let older = load(dir.path()).unwrap();
+        assert!(!older.sharing);
+        assert_eq!(older.allowed_endpoints, ["chat"]);
     }
 }

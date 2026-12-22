@@ -13,6 +13,13 @@ const directory = 'build/release-attribution/default';
 const targets = ['x86_64-unknown-linux-gnu', 'aarch64-apple-darwin', 'x86_64-pc-windows-msvc'];
 const baseInputs = ['rust/Cargo.lock', 'rust/Cargo.toml', 'rust/crates/pumas-core/Cargo.toml', 'rust/crates/pumas-rpc/Cargo.toml', 'rust/crates/pumas-app-manager/Cargo.toml', 'pnpm-lock.yaml', 'electron/package.json', 'frontend/package.json', 'rust/deny.toml'];
 const pinned = 'scripts/release/licenses/crate-LICENSE';
+const shippedImageInputs = [
+  'frontend/public/community-tokens-icon.LICENSE.txt',
+  'frontend/public/community-tokens-icon.png',
+  'frontend/public/strata-icon.LICENSE.txt',
+  'frontend/public/strata-icon.svg',
+  'frontend/public/strata-icon-dark.svg',
+];
 const python = process.env.PYTHON || (process.platform === 'win32' ? 'python' : 'python3');
 const hash = data => createHash('sha256').update(data).digest('hex');
 
@@ -43,6 +50,13 @@ function fixture(t) {
   for (const name of baseInputs) {
     write(name, '{}\n');
     inputs[name] = hash('{}\n');
+  }
+  // The shipped marks and their notices, with their real bytes: the notices
+  // are UTF-8 text with LF endings (one has a non-ASCII ©).
+  for (const name of shippedImageInputs) {
+    const data = fs.readFileSync(path.join(source, name));
+    write(name, data);
+    inputs[name] = hash(data);
   }
   // Pinned upstream texts keep their exact bytes, including CRLF line endings.
   const legal = 'Pinned upstream terms\r\nsecond line\r\n';
@@ -80,6 +94,9 @@ test('attribution survives a Windows-style checkout with original legal bytes', 
   const checked = spawnSync(process.execPath, [path.join(checkout, 'scripts/release/check-attribution.cjs')], { encoding: 'utf8' });
   assert.equal(checked.status, 0, checked.stderr);
   assert.equal(fs.readFileSync(path.join(checkout, pinned), 'utf8'), legal);
+  for (const name of shippedImageInputs) {
+    assert.deepEqual(fs.readFileSync(path.join(checkout, name)), fs.readFileSync(path.join(source, name)), name);
+  }
 });
 
 test('checker asks for generation when the collection is missing or for another version', t => {

@@ -441,6 +441,10 @@ async fn enrols_shares_reports_events_lists_models_live_and_drains() {
         .wait("online", |status| status["state"]["state"] == "online")
         .await;
     let listener = online["listener"].as_str().unwrap().to_owned();
+    assert_eq!(
+        online["policy"]["slots"], 2,
+        "the served model's capacity, within the maximum"
+    );
     let configure = harness.read("configure.args");
     assert!(
         configure.contains(&format!("--engine\n{listener}\n")),
@@ -870,6 +874,11 @@ async fn install_without_go_is_refused_with_its_reason() {
     let harness = start(false);
     let outcome = harness.command(Command::Install).await;
     assert_eq!(outcome["success"], true, "{outcome}");
+    assert_eq!(
+        outcome["status"]["install"],
+        serde_json::json!({"state": "installing", "stage": "detect_tools", "step": 1, "steps": 6}),
+        "the first stage and its place among the build's stages"
+    );
     let failed = harness
         .wait("the install failure", |status| {
             status["install"]["state"] == "failed"
@@ -879,6 +888,26 @@ async fn install_without_go_is_refused_with_its_reason() {
         .as_str()
         .unwrap()
         .contains("git is not installed"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rebuild_names_the_build_that_keeps_running() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    let outcome = harness.command(Command::Install).await;
+    assert_eq!(outcome["success"], true, "{outcome}");
+    assert_eq!(outcome["status"]["install"]["installed_commit"], COMMIT);
+    let failed = harness
+        .wait("the rebuild failure", |status| {
+            status["install"]["state"] == "failed"
+        })
+        .await;
+    assert_eq!(
+        failed["install"]["installed_commit"], COMMIT,
+        "the earlier build still runs: {failed:#}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1031,6 +1060,7 @@ async fn sharing_starts_with_no_model_served_and_picks_one_up_when_it_loads() {
         !harness.read("run.args").contains("--slots"),
         "no capacity is known yet"
     );
+    assert!(online["policy"].get("slots").is_none(), "{online:#}");
     harness.wait_listed(&[]).await;
     harness.host.serve(&["llm/qwen/qwen3-8b"]);
     harness
@@ -1040,6 +1070,9 @@ async fn sharing_starts_with_no_model_served_and_picks_one_up_when_it_loads() {
         .await;
     harness.wait_listed(&["qwen3-8b"]).await;
     assert_eq!(harness.read("run.count").trim(), "1", "not restarted");
+    // The running process keeps the `--slots` it was launched with (none).
+    let loaded = harness.status();
+    assert!(loaded["policy"].get("slots").is_none(), "{loaded:#}");
     harness.assert_no_unexpected_signal();
 }
 

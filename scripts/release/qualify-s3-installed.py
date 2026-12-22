@@ -795,7 +795,7 @@ def main():
     binary = args.binary.resolve()
     check(binary.is_file(), "missing production binary")
     provenance = validate_provenance(
-        json.loads(args.provenance.read_text()), binary, ROOT, args.source_head
+        json.loads(args.provenance.read_text(encoding="utf-8")), binary, ROOT, args.source_head
     )
     args.output.mkdir(parents=True, exist_ok=True)
     payload = {
@@ -815,7 +815,9 @@ def main():
         stage.mkdir()
         installed.mkdir()
         payload["packaged_files"] = stage_verified_inputs(stage, binary, provenance)
-        (stage / "qualification.json").write_text(json.dumps(payload, indent=2) + "\n")
+        (stage / "qualification.json").write_text(
+            json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+        )
         with tarfile.open(archive_path, "w:gz") as archive:
             for path in sorted(stage.iterdir()):
                 archive.add(path, arcname=path.name)
@@ -868,7 +870,9 @@ def main():
         )
     payload["archive_sha256"] = digest(archive_path)
     payload["result"] = "passed"
-    (args.output / "installed-result.json").write_text(json.dumps(payload, indent=2) + "\n")
+    (args.output / "installed-result.json").write_text(
+        json.dumps(payload, indent=2) + "\n", encoding="utf-8"
+    )
     print(
         json.dumps(
             {

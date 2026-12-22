@@ -19,5 +19,6 @@ export function EngineIcon({ src, onError }: EngineIconProps) {
     const style = { maskImage: mask, WebkitMaskImage: mask } as CSSProperties;
     return <span className="engine-mark" data-icon={src} style={style} aria-hidden="true" />;
   }
-  return <img src={src} alt="" onError={onError} />;
+  // A raster mark (PNG) is drawn whole, uncropped; see `.engine img.raster`.
+  return <img src={src} alt="" className={/\.png$/i.test(src) ? 'raster' : undefined} onError={onError} />;
 }

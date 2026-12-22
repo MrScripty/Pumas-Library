@@ -1,8 +1,8 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { InstallationProgress } from '../types/versions';
 import { LocalModelsList } from './LocalModelsList';
-import { runtimeInstallStatus, type RuntimeInstallView } from './RuntimeInstallRow';
+import { runtimeInstallStatus, type RuntimeInstallFailureView, type RuntimeInstallView } from './RuntimeInstallRow';
 import { selectHeaderInstall, getHeaderStatusInfo } from './HeaderStatus';
 
 const downloading: InstallationProgress = {
@@ -30,6 +30,44 @@ const install: RuntimeInstallView = {
   name: 'llama.cpp',
   provider: 'llama_cpp',
 };
+
+const failure: RuntimeInstallFailureView = {
+  appId: 'sd-cpp',
+  tag: 'master-1257-9496c7b',
+  startedAt: '2026-12-22T10:00:00+00:00',
+  error: 'Network error: connection refused',
+  name: 'stable-diffusion.cpp',
+  provider: 'sd_cpp',
+};
+
+function renderFailures(
+  runtimeInstallFailures: readonly RuntimeInstallFailureView[],
+  onDismiss = vi.fn<(appId: string, startedAt: string) => Promise<string | null>>().mockResolvedValue(null),
+  onOpen = vi.fn()
+) {
+  render(
+    <LocalModelsList
+      modelGroups={[]}
+      filter="downloads"
+      starredModels={new Set()}
+      excludedModels={new Set()}
+      selectedAppId={null}
+      totalModels={0}
+      hasFilters={true}
+      relatedModelsById={{}}
+      expandedRelated={new Set()}
+      onToggleStar={vi.fn()}
+      onToggleLink={vi.fn()}
+      onToggleRelated={vi.fn()}
+      onOpenRelatedUrl={vi.fn()}
+      runtimeInstalls={[install]}
+      runtimeInstallFailures={runtimeInstallFailures}
+      onOpenRuntimeInstall={onOpen}
+      onDismissRuntimeInstallFailure={onDismiss}
+    />
+  );
+  return { onDismiss, onOpen };
+}
 
 function renderDownloads(runtimeInstalls: readonly RuntimeInstallView[], onOpen = vi.fn()) {
   render(
@@ -136,6 +174,66 @@ describe('runtime installs in the Downloads list', () => {
     renderDownloads([]);
     expect(screen.getByText('No downloads in progress.')).toBeVisible();
     expect(screen.queryByRole('region', { name: /Runtimes/ })).not.toBeInTheDocument();
+  });
+});
+
+describe('failed runtime installs in the Downloads list', () => {
+  it('lists a failed attempt with the backend reason beside the running installs', () => {
+    renderFailures([failure]);
+    const group = screen.getByRole('region', { name: /Runtimes/ });
+    expect(within(group).getByRole('heading')).toHaveTextContent('Runtimes 2');
+    const row = group.querySelector('[data-runtime-install-failure="sd-cpp"]') as HTMLElement;
+    expect(row).toHaveTextContent('stable-diffusion.cpp master-1257-9496c7b');
+    expect(row).toHaveTextContent('Install failed: Network error: connection refused');
+    expect(row).toHaveTextContent('Failed');
+    expect(within(row).queryByRole('progressbar')).toBeNull();
+  });
+
+  it('dismisses the attempt it shows through the backend', async () => {
+    const { onDismiss } = renderFailures([failure]);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Dismiss the failed install of stable-diffusion.cpp master-1257-9496c7b' }));
+    });
+    expect(onDismiss).toHaveBeenCalledWith('sd-cpp', '2026-12-22T10:00:00+00:00');
+  });
+
+  it('says why a dismissal cleared nothing', async () => {
+    const onDismiss = vi.fn<(appId: string, startedAt: string) => Promise<string | null>>()
+      .mockResolvedValue('stable-diffusion.cpp keeps no failed install that started then');
+    renderFailures([failure], onDismiss);
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Dismiss the failed install/ }));
+    });
+    expect(screen.getByText('Not dismissed: stable-diffusion.cpp keeps no failed install that started then')).toBeInTheDocument();
+  });
+
+  it('opens the runtime versions only when an engine opens them', () => {
+    const { onOpen } = renderFailures([failure, { ...failure, appId: 'unknown', provider: null, name: 'unknown' }]);
+    fireEvent.click(screen.getByRole('button', { name: 'Open the versions of stable-diffusion.cpp' }));
+    expect(onOpen).toHaveBeenCalledWith('sd-cpp');
+    expect(screen.getAllByRole('button', { name: /Open the versions of/ })).toHaveLength(1);
+  });
+
+  it('lists failures only where they can be dismissed', () => {
+    render(
+      <LocalModelsList
+        modelGroups={[]}
+        filter="downloads"
+        starredModels={new Set()}
+        excludedModels={new Set()}
+        selectedAppId={null}
+        totalModels={0}
+        hasFilters={true}
+        relatedModelsById={{}}
+        expandedRelated={new Set()}
+        onToggleStar={vi.fn()}
+        onToggleLink={vi.fn()}
+        onToggleRelated={vi.fn()}
+        onOpenRelatedUrl={vi.fn()}
+        runtimeInstallFailures={[failure]}
+      />
+    );
+    expect(screen.getByText('No downloads in progress.')).toBeInTheDocument();
   });
 });
 

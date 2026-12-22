@@ -1,9 +1,11 @@
 /**
- * The backend's runtime installations in progress (`list_runtime_installs`),
- * shared by every consumer in the renderer.
+ * The backend's runtime installations in progress and its last failed
+ * attempt per app (`list_runtime_installs`), shared by every consumer in the
+ * renderer.
  *
- * Which installs are active is the backend's answer; this store only holds
- * the latest one. The backend offers no push stream for installation
+ * Which installs are active, and which failed, is the backend's answer; this
+ * store only holds the latest one. A failure stays listed until the backend
+ * drops it (a new attempt, or `dismissRuntimeInstallFailure`). The backend offers no push stream for installation
  * progress, so the store reads it: often while an install runs and seldom
  * while none does. Reading starts with the first subscriber and stops with
  * the last, and an answer that arrives after reading stopped is dropped.
@@ -31,15 +33,26 @@ export interface RuntimeInstallEntry {
   progress: InstallationProgress | null;
 }
 
+/** A runtime installation attempt the backend reports failed. */
+export interface RuntimeInstallFailureEntry {
+  appId: string;
+  tag: string;
+  /** When the attempt started; with `appId` it names the attempt to dismiss. */
+  startedAt: string;
+  /** Why it failed, in the backend's words. */
+  error: string;
+}
+
 export interface RuntimeInstallsState {
   installs: readonly RuntimeInstallEntry[];
+  failures: readonly RuntimeInstallFailureEntry[];
   /** True once the backend has answered. */
   loaded: boolean;
   /** Why the latest read failed; the last answer is kept meanwhile. */
   error: string | null;
 }
 
-const INITIAL_STATE: RuntimeInstallsState = { installs: [], loaded: false, error: null };
+const INITIAL_STATE: RuntimeInstallsState = { installs: [], failures: [], loaded: false, error: null };
 
 let currentState: RuntimeInstallsState = INITIAL_STATE;
 const listeners = new Set<() => void>();
@@ -58,7 +71,16 @@ export function projectRuntimeInstalls(response: RuntimeInstallsResponse): Runti
   }));
 }
 
-function sameInstalls(a: readonly RuntimeInstallEntry[], b: readonly RuntimeInstallEntry[]): boolean {
+export function projectRuntimeInstallFailures(response: RuntimeInstallsResponse): RuntimeInstallFailureEntry[] {
+  return response.failures.map((failure) => ({
+    appId: failure.app_id,
+    tag: failure.tag,
+    startedAt: failure.started_at,
+    error: failure.error,
+  }));
+}
+
+function sameEntries<T>(a: readonly T[], b: readonly T[]): boolean {
   return a.length === b.length && JSON.stringify(a) === JSON.stringify(b);
 }
 
@@ -67,11 +89,17 @@ function setState(next: RuntimeInstallsState) {
   if (
     next.loaded === currentState.loaded
     && next.error === currentState.error
-    && sameInstalls(next.installs, currentState.installs)
+    && sameEntries(next.installs, currentState.installs)
+    && sameEntries(next.failures, currentState.failures)
   ) {
     return;
   }
-  currentState = next;
+  // An unchanged list keeps its reference, so its consumers' memos hold.
+  currentState = {
+    ...next,
+    installs: sameEntries(next.installs, currentState.installs) ? currentState.installs : next.installs,
+    failures: sameEntries(next.failures, currentState.failures) ? currentState.failures : next.failures,
+  };
   for (const listener of listeners) {
     listener();
   }
@@ -116,7 +144,12 @@ export function refreshRuntimeInstalls(): Promise<void> {
       }
       const response = await api.list_runtime_installs();
       if (readGeneration !== generation) return;
-      setState({ installs: projectRuntimeInstalls(response), loaded: true, error: null });
+      setState({
+        installs: projectRuntimeInstalls(response),
+        failures: projectRuntimeInstallFailures(response),
+        loaded: true,
+        error: null,
+      });
     } catch (caught) {
       if (readGeneration !== generation) return;
       const message = caught instanceof Error && caught.message.trim()
@@ -178,6 +211,29 @@ export function useRuntimeInstalls(): RuntimeInstallsState {
     }
   }, []);
   return state;
+}
+
+/**
+ * Ask the backend to forget a failed attempt, then read the list again so it
+ * no longer shows. Resolves to null once the backend dismissed it, or to the
+ * reason it did not (it keeps no such failure, or the request failed).
+ */
+export async function dismissRuntimeInstallFailure(appId: string, startedAt: string): Promise<string | null> {
+  let reason: string | null;
+  try {
+    if (!isAPIAvailable()) {
+      return 'The desktop backend is not available.';
+    }
+    const outcome = await api.dismiss_runtime_install_failure(appId, startedAt);
+    reason = outcome.dismissed ? null : (outcome.reason ?? 'The backend kept the failure.');
+  } catch (caught) {
+    reason = caught instanceof Error && caught.message.trim()
+      ? caught.message
+      : 'The failure could not be dismissed.';
+    logger.warn('Failed to dismiss a runtime install failure', { appId, error: reason });
+  }
+  await refreshRuntimeInstalls();
+  return reason;
 }
 
 /** The install the backend reports for `appId`, if one runs. */

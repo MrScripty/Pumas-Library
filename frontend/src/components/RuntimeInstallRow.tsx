@@ -1,12 +1,13 @@
 /**
- * A runtime installation the backend reports in progress, shown in the
- * Downloads list beside model downloads. It uses the library row's columns;
- * opening it leads to the runtime's version manager, where its full
- * progress, log and cancel live.
+ * A runtime installation the backend reports in progress, or its last
+ * failed attempt, shown in the Downloads list beside model downloads. Both
+ * use the library row's columns; opening one leads to the runtime's version
+ * manager, where its full progress, log and cancel live.
  */
 
-import { ChevronRight, Cpu } from 'lucide-react';
-import type { RuntimeInstallEntry } from '../hooks/useRuntimeInstalls';
+import { useState } from 'react';
+import { AlertCircle, ChevronRight, Cpu, X } from 'lucide-react';
+import type { RuntimeInstallEntry, RuntimeInstallFailureEntry } from '../hooks/useRuntimeInstalls';
 import type { InstallationProgress } from '../types/versions';
 import { getInstallActivityPresentation } from '../utils/installActivityPresentation';
 import { formatBytes } from '../utils/formatters';
@@ -14,13 +15,19 @@ import { hueStyle } from './calm/EngineGlyph';
 import { formatGb } from './calm/format';
 import { Tooltip } from './ui';
 
-/** A listed install with the engine names the shell resolved for its app. */
-export interface RuntimeInstallView extends RuntimeInstallEntry {
+/** The engine names the shell resolved for a listed app. */
+interface RuntimeEngineNames {
   /** The engine's display name, or the app id when no engine names it. */
   name: string;
   /** The runtime provider that opens this app's version manager, if any. */
   provider: string | null;
 }
+
+/** A listed install with the engine names the shell resolved for its app. */
+export interface RuntimeInstallView extends RuntimeInstallEntry, RuntimeEngineNames {}
+
+/** A listed failed attempt with the engine names the shell resolved for its app. */
+export interface RuntimeInstallFailureView extends RuntimeInstallFailureEntry, RuntimeEngineNames {}
 
 export interface RuntimeInstallStatus {
   /** Whole percent, or null while the share done is unknown. */
@@ -108,6 +115,85 @@ export function RuntimeInstallRow({ install, onOpen, stale = null }: RuntimeInst
         {open && (
           <Tooltip content="Open its progress">
             <button type="button" className="act go" aria-label={`Open the progress of ${title}`} onClick={open}>
+              <ChevronRight className="i sm" aria-hidden="true" />
+            </button>
+          </Tooltip>
+        )}
+      </div>
+    </li>
+  );
+}
+
+interface RuntimeInstallFailureRowProps {
+  failure: RuntimeInstallFailureView;
+  /** Opens the runtime's version manager. Offered only when an engine opens it. */
+  onOpen?: (appId: string) => void;
+  /**
+   * Asks the backend to forget the failure. Resolves to null once it did, or
+   * to the reason it did not.
+   */
+  onDismiss: (appId: string, startedAt: string) => Promise<string | null>;
+  /** Why the list could not be read again; the row is then its last known state. */
+  stale?: string | null;
+}
+
+/**
+ * A runtime install attempt that failed, with the backend's reason, until it
+ * is dismissed or another attempt starts. The row only projects the backend's
+ * failure; dismissing asks the backend, and the row goes once the list no
+ * longer reports it.
+ */
+export function RuntimeInstallFailureRow({ failure, onOpen, onDismiss, stale = null }: RuntimeInstallFailureRowProps) {
+  const [dismissing, setDismissing] = useState(false);
+  const [dismissRefusal, setDismissRefusal] = useState<string | null>(null);
+  const title = `${failure.name} ${failure.tag}`;
+  const open = onOpen && failure.provider ? () => onOpen(failure.appId) : undefined;
+  const dismiss = async () => {
+    setDismissing(true);
+    setDismissRefusal(null);
+    const refusal = await onDismiss(failure.appId, failure.startedAt);
+    setDismissing(false);
+    setDismissRefusal(refusal);
+  };
+  const reason = `Install failed: ${failure.error}`;
+  const detail = dismissRefusal
+    ? `Not dismissed: ${dismissRefusal}`
+    : stale ? `${reason} · not refreshed: ${stale}` : reason;
+  return (
+    <li className="row" style={hueStyle(failure.provider)} data-runtime-install-failure={failure.appId}>
+      <span />
+      <span className="kind" aria-hidden="true">
+        <Cpu className="i sm" />
+      </span>
+      <span className="name">
+        <span className="n1" title={title}>{title}</span>
+        <span className="n2 error" title={detail}>{detail}</span>
+      </span>
+      <span className="cell fmt">RUNTIME</span>
+      <span className="cell quant" />
+      <span className="cell size" />
+      <span className="mods" />
+      <span className="status">
+        <span className="err" title={failure.error}>
+          <AlertCircle className="i sm" aria-hidden="true" />
+          Failed
+        </span>
+      </span>
+      <div className="actions">
+        <Tooltip content="Dismiss">
+          <button
+            type="button"
+            className="act"
+            aria-label={`Dismiss the failed install of ${title}`}
+            disabled={dismissing}
+            onClick={() => { void dismiss(); }}
+          >
+            <X className="i sm" aria-hidden="true" />
+          </button>
+        </Tooltip>
+        {open && (
+          <Tooltip content="Open its versions">
+            <button type="button" className="act go" aria-label={`Open the versions of ${failure.name}`} onClick={open}>
               <ChevronRight className="i sm" aria-hidden="true" />
             </button>
           </Tooltip>

@@ -20,6 +20,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
 
+- Failed runtime installs stay visible. Each version manager keeps its last
+  failed install or repair attempt, with its reason, until another attempt
+  starts or the user dismisses it; a cancelled attempt is not a failure.
+  `list_runtime_installs` reports these in a new `failures` array (additive),
+  and the new `dismiss_runtime_install_failure {app_id, started_at}` RPC
+  clears one, with a reason when nothing matched. Downloads › Runtimes lists
+  each failed attempt with the backend's reason and a Dismiss control, also
+  after a reload or when the failure happened while another view was open
+  (#282).
+
+### Fixed
+
+- An ending runtime install is never missing from `list_runtime_installs`:
+  the attempt's end (its settled progress and any failure) is recorded before
+  it stops being reported as installing. Refusals of a second install name
+  the runtime as its plugin manifest does (`llama.cpp`, not `llama-cpp`)
+  (#282).
+
 ## [0.9.0] - 2026-12-21
 
 ### Added

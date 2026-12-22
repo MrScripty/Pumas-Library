@@ -195,6 +195,12 @@ connector plugin (ADR 0017, proposed in
   It was checked end to end on Linux, serving real completions from library
   models through a local gateway; all 24 scenarios passed
   ([#368](https://github.com/MrScripty/Pumas-Library/pull/368)).
+- Sharing works on Windows x86_64. Each backend change runs a Windows CI
+  check of the whole connector: ct-agent.exe built by Pumas from upstream
+  `main`, enrolment, sharing, a chat call, a streamed call, a Ctrl-Break
+  drain and an abort. It uses a local gateway and a stub engine, and the
+  secrets travel only on pipe handles
+  ([evidence](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/evidence/community-tokens-windows-x86_64.json)).
 - The privacy notice now also names the computer's name and hardware (chip,
   memory, GPU, OS), which ct-agent sends with every enrolment and start, so
   it asks for acceptance again.
@@ -295,12 +301,10 @@ size and a **Remove prepared files** action
   with reasons, but has not yet generated an image with the Nunchaku extra
   installed.
 - **Strata.** It serves on Linux with an NVIDIA GPU only.
-- **Community Tokens on Windows and macOS.** The Windows connector is built
-  and declared, but it is `planned`: sharing stays unavailable on Windows,
-  with its reason, until a Windows host records its evidence. The macOS
-  variant is also `planned`, until Apple Silicon CI records its evidence.
-  Sharing is qualified on Linux x86_64 only
-  ([#365](https://github.com/MrScripty/Pumas-Library/pull/365)).
+- **Community Tokens on macOS.** The macOS connector variant is `planned`,
+  until Apple Silicon CI records its evidence. Sharing is qualified on Linux
+  x86_64 and Windows x86_64. The Windows evidence comes from GitHub's
+  hosted Windows runners, not a Windows desktop.
 - **Runtimes that Pumas does not manage on some platforms.** Pumas refuses
   these profiles, with the reason:
   - Basalt on Windows and macOS. Basalt publishes Windows builds, but Pumas

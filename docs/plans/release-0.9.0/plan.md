@@ -181,8 +181,9 @@ evidence in its PR; the release notes should list them.
   hardware is available. The Vulkan, ROCm and SYCL builds are listed but
   were not run.
 - **Strata:** serves on Linux with an NVIDIA GPU only ([#236]).
-- **Community Tokens on Windows and macOS:** both connector variants are
-  `planned`; sharing is qualified on Linux x86_64 only ([#365]).
+- **Community Tokens on macOS:** the connector variant is `planned`;
+  sharing is qualified on Linux x86_64 and on Windows x86_64, the latter by
+  the Windows CI check `community-tokens-windows-e2e` ([#365]).
 - **Intel Macs:** runtime builds for Intel Macs are no longer offered
   ([#323]).
 - **Basalt on Windows and macOS, trellis.cpp and Strata on macOS, Strata

@@ -72,8 +72,8 @@
       "os": "windows",
       "arch": "x86_64",
       "source": "upstream-main",
-      "qualification": "planned",
-      "reason": "Qualified once a Windows host records its evidence: ct-agent.exe built from this source, its secrets on inherited pipe handles, and a Ctrl-Break drain"
+      "qualification": "qualified",
+      "evidence": "community-tokens-windows-x86_64"
     }
   ],
   "connector": {

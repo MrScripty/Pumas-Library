@@ -83,15 +83,19 @@ fn the_community_tokens_manifest_decodes_into_typed_sections() {
     );
     assert_eq!(section.stop.abort.windows_event, None);
 
-    // Windows builds ct-agent.exe from the same source; it is listed and
-    // installable, and shares once a Windows host records its evidence.
+    // Windows builds ct-agent.exe from the same source and shares, on the
+    // evidence of the Windows CI end-to-end check.
     let windows = connector
         .variants
         .iter()
         .find(|variant| variant.os == VariantOs::Windows)
         .unwrap();
     assert_eq!(windows.id, "windows-x86_64");
-    assert_eq!(windows.qualification, Qualification::Planned);
+    assert_eq!(windows.qualification, Qualification::Qualified);
+    assert_eq!(
+        windows.evidence.as_deref(),
+        Some("community-tokens-windows-x86_64")
+    );
     assert_eq!(windows.source.as_deref(), Some("upstream-main"));
     assert_eq!(
         connector

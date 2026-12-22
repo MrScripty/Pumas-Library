@@ -20,6 +20,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
 
+### Changed
+
+- The Community Tokens connector shares on Windows x86_64. Its
+  `windows-x86_64` variant is qualified, so Pumas no longer refuses sharing
+  on Windows because no Windows host has recorded evidence. A new Build job,
+  "Community Tokens connector E2E (windows-2025)", checks the connector on
+  every backend change. Pumas's own connector install builds `ct-agent.exe`
+  from upstream `main`. A local `ct-gateway` is built from the same commit,
+  and a stub engine stands behind Pumas's gateway, so no model is
+  downloaded. The job then checks that the connector:
+  - enrols with a confirmation code, shares, and serves a chat call and a
+    streamed call;
+  - drains on `CTRL_BREAK_EVENT` during a stream;
+  - comes back online after a Pumas restart with its box token from
+    Credential Manager;
+  - ends its whole process tree on an abort.
+
+  ct-agent's secrets arrive only on the pipe handles its command line
+  names, never in its argv or environment. The result is in
+  [`evidence/community-tokens-windows-x86_64.json`](launcher-data/plugins/evidence/community-tokens-windows-x86_64.json).
+
 ## [0.9.0] - 2026-12-21
 
 ### Added
@@ -761,14 +782,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   connector listener's `/v1/models` itself. If a connector has not exited
   10 seconds after its drain signal, Pumas now stops its process tree, as it
   already did after an abort, and the stop reports `killed_at_stop_bound`.
-  The Windows variant is now real but `planned`: `ct-agent.exe`, built from
+  The Windows variant is now real: `ct-agent.exe`, built from
   the same source, reads its secrets
   from inherited pipe handles whose values `--token-fd` and
   `--engine-key-fd` name, runs in a console process group of its own, and
   drains on `CTRL_BREAK_EVENT`; an abort ends its process tree. Connector
   manifests gain an optional `stop.drain.windowsEvent`, which a connector
-  with a Windows variant must declare. Sharing stays unavailable on Windows,
-  with its reason, until a Windows host records its evidence. The source
+  with a Windows variant must declare. The source
   build now finds `git.exe` and `go.exe` on Windows.
 - The Community Tokens connector builds ct-agent from upstream
   `economyofwisdom/communitytokens.org` at `main`, not from the fork's

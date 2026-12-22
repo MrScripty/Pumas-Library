@@ -148,6 +148,8 @@ import {
   decodeRuntimeProfilesSnapshotResponse,
   decodeRuntimeProfileStopOutcome,
   decodeRuntimeInstallsOutcome,
+  decodeDismissRuntimeInstallFailureOutcome,
+  decodeDismissRuntimeInstallFailureParams,
   decodeRuntimeProvidersOutcome,
   decodeRuntimeStopOutcome,
   decodeRuntimeVersionParams,
@@ -343,6 +345,10 @@ export const RPC_METHOD_CONTRACTS = {
   cancel_installation: contract(decodeRuntimeAppParams, decodeCancelInstallationOutcome),
   get_installation_progress: contract(decodeRuntimeAppParams, decodeInstallationProgressOutcome),
   list_runtime_installs: contract(decodeEmptyParams, decodeRuntimeInstallsOutcome),
+  dismiss_runtime_install_failure: contract(
+    decodeDismissRuntimeInstallFailureParams,
+    decodeDismissRuntimeInstallFailureOutcome
+  ),
   get_version_status: contract(decodeRuntimeAppParams, decodeVersionStatusOutcome),
   get_version_info: contract(decodeRuntimeVersionParams, decodeVersionInfoOutcome),
   get_github_cache_status: contract(decodeRuntimeAppParams, decodeGithubCacheStatusOutcome),

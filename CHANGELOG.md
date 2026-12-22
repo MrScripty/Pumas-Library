@@ -22,6 +22,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Sharing no longer starts by itself when Pumas starts. The connector's
+  settings kept the sharing switch, so a Pumas restarted while sharing
+  launched the connector again on its own. Sharing is now a choice for
+  the session: after a restart it is off (`sharing_off`) until the owner
+  turns it on, and the picked models, endpoints, enrolment and accepted
+  notice are kept. A settings file an older Pumas saved with sharing on
+  still loads, with sharing off.
+
 - A llama.cpp router profile serves each model with the context it asks
   for while other models stay loaded. Pumas refused an explicit
   `context_size` for a second model whenever any model was loaded ("Unload

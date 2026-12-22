@@ -187,6 +187,8 @@ read the status it publishes.
   redacted; when it exits non-zero, its last such line is in `last_error`.
 - Settings and usage totals (counts only) live in
   `<launcher data>/connectors/<id>/settings.json`; the token never does.
+  The sharing switch is not kept: when Pumas starts, sharing is off until
+  the owner turns it on, even if it was on when Pumas quit.
   Status changes stream on `/events/connector-updates` (`connector-update`).
 
 ## Explicit S3 model import

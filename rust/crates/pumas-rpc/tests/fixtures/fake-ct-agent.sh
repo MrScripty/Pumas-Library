@@ -11,7 +11,7 @@
 #   hold-configure   configure waits until a "configure-go" file appears
 #   enroll-fail      enroll fails with confirm_timeout
 #   already-serving  run stops at once with reason already_serving
-#   ignore-drain     run ignores the first drain signal (drain.ignored)
+#   ignore-drain     run ignores every SIGTERM (drain.ignored), so only SIGKILL ends it
 #   crash            run exits 1 after connecting
 #   bad-version      run writes a line of protocol version 2
 # Test fixture only: arguments come from the supervisor under test.
@@ -74,7 +74,7 @@ case "$command" in
     trap 'echo HUP >> signals.unexpected' HUP
     trap 'echo QUIT >> signals.unexpected' QUIT
     if [ -e ignore-drain ]; then
-      trap 'echo 1 > drain.ignored; trap - TERM' TERM
+      trap 'echo 1 > drain.ignored' TERM
     else
       trap 'line shutting_down ",\"mode\":\"drain\",\"in_flight\":0"; line stopped ",\"box\":\"testbox\",\"reason\":\"drained\""; exit 0' TERM
     fi

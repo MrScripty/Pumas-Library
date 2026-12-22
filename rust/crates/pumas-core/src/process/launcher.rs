@@ -173,7 +173,10 @@ impl BinaryLaunchConfig {
         Self {
             tag: tag.to_owned(),
             version_dir: version_dir.to_path_buf(),
-            binary_path: version_dir.join(crate::basalt_distribution::SERVER_PYTHON),
+            binary_path: crate::cuda_libraries::join_relative(
+                version_dir,
+                crate::basalt_distribution::SERVER_PYTHON,
+            ),
             command: None,
             extra_args: Vec::new(),
             env_vars: HashMap::new(),

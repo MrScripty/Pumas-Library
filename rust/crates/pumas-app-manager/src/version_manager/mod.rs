@@ -1817,9 +1817,11 @@ impl VersionManager {
                 .ok_or_else(|| PumasError::VersionNotFound {
                     tag: tag.to_string(),
                 })?;
-            // A llama.cpp release listed as unavailable says why it cannot
-            // install (a versioned release whose build release is missing).
-            if self.app_id == AppId::LlamaCpp {
+            // A llama.cpp or Basalt release listed as unavailable says why it
+            // cannot install (a versioned llama.cpp release whose build
+            // release is missing; a Basalt release with no archive for this
+            // platform).
+            if matches!(self.app_id, AppId::LlamaCpp | AppId::Basalt) {
                 if let Some(reason) = &release.unavailable_reason {
                     return Err(PumasError::InstallationFailed {
                         message: reason.clone(),

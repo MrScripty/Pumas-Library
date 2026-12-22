@@ -1,0 +1,86 @@
+{
+  "id": "basalt-linux-x86_64",
+  "description": "Basalt on Linux x64 (ADR 0014): every published release listed through the shared version manager, v0.10.0 installed by Pumas's own runtime install (GitHub digest-verified archive, server environment from the archive's pyproject.toml), and the older interfaces of v0.5.6 and v0.5.7 driven by discovery, each serving Inkling 2 Mini NVFP4-DQ8 through Pumas's serving.",
+  "plugin": "basalt",
+  "variant": "linux-x86-64",
+  "pull_request": null,
+  "source": {
+    "kind": "github_release",
+    "repo": "jesdga95/basalt",
+    "installed": "v0.10.0",
+    "archive": "basalt-v0.10.0-linux-x64.tar.gz",
+    "archiveSha256": "9770620da927d1cb6e6d3e0a5235f04f3cd12d49457ae837060ded0833251392",
+    "olderInterfaces": [
+      "v0.5.6",
+      "v0.5.7"
+    ],
+    "olderInterfacesNote": "the owner's existing installs, copied into the scratch launcher root (no download)"
+  },
+  "host": {
+    "os": "Linux Mint (Ubuntu 24.04 base), kernel 7.0.0-31, glibc 2.39",
+    "gpu": "NVIDIA GeForce RTX 5090 Laptop GPU (compute 12.0), 24 GB, driver 595.84, shared with other processes",
+    "python": "3.12.3 (host python3)",
+    "cublas": "CUDA 13 cuBLAS 13.8.1 from PUMAS_BASALT_CUDA_LIB_DIR; the host's loader has only CUDA 12"
+  },
+  "tested": {
+    "date": "2026-12-22",
+    "procedure": "A scratch Pumas (debug pumas-rpc, scratch HOME, XDG, TMPDIR, registry and launcher root, no D-Bus session) listed Basalt with get_available_versions, installed v0.10.0 with install_version, indexed a hard link of the library's Inkling 2 Mini NVFP4-DQ8 pack with scan_shared_storage, and served it with serve_model on the basalt-default profile, then chatted through POST /v1/chat/completions and unserved it with unserve_model. It was served again with Requests at Once 2 (two chats at once). v0.5.7 (Requests at Once 2) and v0.5.6 (unset) were activated with switch_version and served the same way.",
+    "result": "every serve loaded and answered; refusals below carried their reasons"
+  },
+  "runs": [
+    {
+      "release": "v0.10.0",
+      "requestsAtOnce": null,
+      "args": "no --gpu",
+      "serveSeconds": 9.7,
+      "vramLoadedMiB": 20153,
+      "reply": "Paris"
+    },
+    {
+      "release": "v0.10.0",
+      "requestsAtOnce": 2,
+      "args": "--max-running 2 (declared in serve.server --help)",
+      "serveSeconds": 11.0,
+      "vramLoadedMiB": 20723,
+      "reply": "Paris; two chats at once answered 11 and 23",
+      "runtimeLog": "slots 2 x up to 8192 ctx"
+    },
+    {
+      "release": "v0.5.7",
+      "requestsAtOnce": 2,
+      "args": "--parallel 2 --slot-full-context (declared in its help)",
+      "serveSeconds": 23.5,
+      "vramLoadedMiB": 21969,
+      "reply": "Paris; two chats at once answered 11 and 23",
+      "runtimeLog": "slots 2 x 8192 ctx"
+    },
+    {
+      "release": "v0.5.6",
+      "requestsAtOnce": null,
+      "args": "no --gpu",
+      "serveSeconds": 15.0,
+      "vramLoadedMiB": 20878,
+      "reply": "Paris"
+    }
+  ],
+  "refusals": [
+    {
+      "case": "v0.10.0 served with no CUDA 13 cuBLAS on the loader path",
+      "reason": "Basalt needs NVIDIA's CUDA 13 libraries libcublas.so.13, libcublasLt.so.13, which Pumas does not install: install CUDA 13's cuBLAS so the system loader finds it (ldconfig), or start Pumas with PUMAS_BASALT_CUDA_LIB_DIR set to the directory that holds it"
+    },
+    {
+      "case": "v0.10.0 with Requests at Once 65",
+      "reason": "This Basalt release serves at most 64 requests at once (--max-running 1..64); set Requests at Once to 64 or fewer on this profile, or install another Basalt release"
+    },
+    {
+      "case": "v0.5.7 with Requests at Once 9",
+      "reason": "This Basalt release serves at most 8 requests at once (--parallel 1..8); set Requests at Once to 8 or fewer on this profile, or install another Basalt release"
+    }
+  ],
+  "listing": "23 releases listed, v0.1.0 to v0.10.0. v0.1.0 to v0.3.1 are listed unavailable with \"Basalt <tag> publishes no release archives\"; v0.3.2 to v0.10.0 install.",
+  "before": "The previous build listed v0.5.6 and v0.5.7 only and passed --gpu auto, which v0.5.7 and later refuse: basalt --gpu-plan --gpu auto on v0.5.7 and v0.10.0 answers error \"gpu \\\"auto\\\": expected a card number like 0, a list like 0,1 (the first is the main card), or all\". With no --gpu both plan card 0.",
+  "unproven": [
+    "The minisign signature on release.json: Pumas does not check it (ADR 0014 open question 3). release.json's hashes match the GitHub digests Pumas verifies.",
+    "Releases other than v0.5.6, v0.5.7 and v0.10.0 were not installed or run; they are driven by the same discovery."
+  ]
+}

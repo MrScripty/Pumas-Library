@@ -19,6 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   launch are refused with a reason naming it; Pumas never installs the
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
+- Basalt version management: every published Basalt release is listed and
+  any of them installs through the shared version manager, with no version
+  pinned. A release without an archive for the host stays listed with the
+  reason. Pumas drives each release by what it declares: its server
+  requirements (`requirements.txt`, or `pyproject.toml` from 0.8), its slot
+  flag and range (`--parallel` or `--max-running`), and no `--gpu auto`,
+  which 0.5.7 and later refuse. Basalt now installs on Windows x64, Windows
+  Arm64 and Linux Arm64 as well as Linux x64. A launch without cuBLAS 13 or
+  the Visual C++ runtime the engine links is refused with what to install;
+  Pumas installs neither. Linux x64 ran on an RTX 5090 Laptop GPU (v0.10.0,
+  v0.5.7 and v0.5.6). On the other three platforms, Pumas's handling is
+  verified in CI against a stub; it has never run on real Basalt or a
+  Blackwell GPU there. See [docs/runtimes/basalt.md](docs/runtimes/basalt.md).
 
 ## [0.9.0] - 2026-12-21
 

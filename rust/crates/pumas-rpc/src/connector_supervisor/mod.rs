@@ -128,9 +128,7 @@ impl ConnectorSupervisor {
                 manifest.clone(),
                 config.connectors_dir.join(&manifest.id),
                 host.clone(),
-                config.secrets.clone(),
-                config.tools.clone(),
-                config.github.clone(),
+                &config,
                 updates.clone(),
                 stop,
             );
@@ -174,7 +172,9 @@ impl ConnectorSupervisor {
         force_refresh: bool,
     ) -> ConnectorVersionsOutcome {
         let refused = |reason: String| {
-            ConnectorVersionsOutcome::Refused(ConnectorCommandOutcome::refused(reason, None))
+            ConnectorVersionsOutcome::Refused(Box::new(ConnectorCommandOutcome::refused(
+                reason, None,
+            )))
         };
         let Some(manifest) = self.manifests.get(connector_id) else {
             return refused(format!("no connector plugin is named {connector_id:?}"));

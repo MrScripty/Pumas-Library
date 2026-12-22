@@ -183,13 +183,13 @@ pub(super) struct Actor {
     updates: broadcast::Sender<ConnectorStatus>,
 }
 
+/// Start the actor of `manifest`; it shares `config`'s secret store, host
+/// tools and GitHub client.
 pub(super) fn spawn(
     manifest: ConnectorManifest,
     dir: PathBuf,
     host: Arc<dyn ConnectorHost>,
-    secrets: SecretStore,
-    tools: HostTools,
-    github: Option<Arc<GitHubClient>>,
+    config: &super::SupervisorConfig,
     updates: broadcast::Sender<ConnectorStatus>,
     stop: watch::Receiver<bool>,
 ) -> (
@@ -212,9 +212,9 @@ pub(super) fn spawn(
         manifest,
         dir,
         host,
-        secrets,
-        tools,
-        github,
+        secrets: config.secrets.clone(),
+        tools: config.tools.clone(),
+        github: config.github.clone(),
         install_stages: &BuildStage::ALL,
         stop,
         settings,

@@ -567,7 +567,7 @@ pub(crate) struct ConnectorVersionsParams {
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) enum ConnectorVersionsOutcome {
     Listed(ConnectorVersionsListing),
-    Refused(ConnectorCommandOutcome),
+    Refused(Box<ConnectorCommandOutcome>),
 }
 
 /// Every published release, prereleases included, newest first. A release

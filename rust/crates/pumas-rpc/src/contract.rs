@@ -3943,7 +3943,8 @@ mod inference_settings_tests {
                     "applied": false,
                     "refusal": "not_accepted_by_runtime",
                     "note": "Ollama's OpenAI-compatible endpoint, which Pumas uses, has no field for this setting"
-                }
+                },
+                {"provider": "strata", "applied": true}
             ])
         );
     }

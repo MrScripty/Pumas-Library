@@ -714,7 +714,7 @@ its main process, which streams `GET /v1/artifacts/{id}` to the renderer as
 
 A loaded Basalt profile advertises chat generation and the modalities its owned session reports. Set per-model defaults through the model inference settings JSON-RPC methods. For a single operation, `options.kind` is `text_generation`. Alongside `temperature`, `top_p`, and `max_tokens`, the optional `sampling` object accepts `reasoning_effort`, `top_k`, `min_p`, `repetition_penalty`, `presence_penalty`, `frequency_penalty`, and `seed`. Pumas rejects sampling objects for providers that have not enabled these settings. Explicit values override saved settings. See [Managed Basalt](../runtimes/basalt.md).
 
-Saved settings also apply to typed operations served by llama.cpp, Ollama and Torch: `text_generation` requests receive the saved sampling and Thinking Level, and `image_generation` and `video_generation` options the request omits take the saved values. `options.sampling` stays Basalt-only. See [Saved inference settings](../runtimes/inference-settings.md).
+Saved settings also apply to typed operations served by llama.cpp, Ollama, Strata and Torch: `text_generation` requests receive the saved sampling and Thinking Level, and `image_generation` and `video_generation` options the request omits take the saved values. `options.sampling` stays Basalt-only. See [Saved inference settings](../runtimes/inference-settings.md).
 
 ## stable-diffusion.cpp generation
 

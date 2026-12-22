@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   launch are refused with a reason naming it; Pumas never installs the
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
+
 - One size limit for the Hugging Face caches, about 2 GB by default, that you
   can change under Library maintenance, **Hugging Face cache**. Saved
   searches, repository file lists and model details count against it
@@ -31,12 +32,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Refresh** in Find models searches Hugging Face again instead of reusing
   the saved result (`search_hf_models` takes `refresh: true`).
 
-### Changed
+- Basalt version management: every published Basalt release is listed and
+  any of them installs through the shared version manager, with no version
+  pinned. A release without an archive for the host stays listed with the
+  reason. Pumas drives each release by what it declares: its server
+  requirements (`requirements.txt`, or `pyproject.toml` from 0.8), its slot
+  flag and range (`--parallel` or `--max-running`), and no `--gpu auto`,
+  which 0.5.7 and later refuse. Basalt now installs on Windows x64, Windows
+  Arm64 and Linux Arm64 as well as Linux x64. A launch without cuBLAS 13 or
+  the Visual C++ runtime the engine links is refused with what to install;
+  Pumas installs neither. Linux x64 ran on an RTX 5090 Laptop GPU (v0.10.0,
+  v0.5.7 and v0.5.6). On the other three platforms, Pumas's handling is
+  verified in CI against a stub; it has never run on real Basalt or a
+  Blackwell GPU there. See [docs/runtimes/basalt.md](docs/runtimes/basalt.md).
 
-- Hugging Face cache results no longer expire after 24 hours, or at any age.
-  A saved search, file list or model detail is reused until the size limit
-  removes it, you refresh it, or a newer search shows the repository changed.
-  Offline records report `freshness: "fresh"` with no end time.
+- A GGUF text model served by Strata receives its saved settings, as on
+  llama.cpp. The Thinking Level reaches Strata's chat requests through the
+  chat template variables Strata reads (`chat_template_kwargs`:
+  `enable_thinking` false for Off, true for On, and `reasoning_effort` for
+  Low, Medium and High), and every sampling setting is sent as its own
+  field. A value the request states under any name Strata reads for it
+  (`reasoning_effort`, `reasoning.effort`, a thinking budget,
+  `max_completion_tokens`, `repetition_penalty`) wins. The settings editor
+  lists Strata beside llama.cpp and Ollama.
 
 - Failed runtime installs stay visible. Each version manager keeps its last
   failed install or repair attempt, with its reason, until another attempt
@@ -47,6 +65,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   each failed attempt with the backend's reason and a Dismiss control, also
   after a reload or when the failure happened while another view was open
   (#282).
+
+### Changed
+
+- Hugging Face cache results no longer expire after 24 hours, or at any age.
+  A saved search, file list or model detail is reused until the size limit
+  removes it, you refresh it, or a newer search shows the repository changed.
+  Offline records report `freshness: "fresh"` with no end time.
 
 ### Fixed
 

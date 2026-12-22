@@ -18,10 +18,13 @@
 //!   starts and shared by every model it loads; each parallel request reserves
 //!   its own context (memory = context x N per model). `OLLAMA_MAX_QUEUE`
 //!   (512) queues the rest.
-//! * Basalt 0.5.6 and 0.5.7: `--parallel N`, 1 to 8, default 1, the rest wait
-//!   their turn. `--max-context` is divided among the slots unless
-//!   `--slot-full-context` gives each slot all of it, at N times the KV cache,
-//!   taken from the expert cache.
+//! * Basalt: the form and range the installed release declares in its help,
+//!   default 1, the rest wait their turn. Up to 0.5, `--parallel N` (1 to 8)
+//!   divides `--max-context` among the slots unless `--slot-full-context`
+//!   gives each slot all of it, at N times the KV cache, taken from the expert
+//!   cache; 0.6 backs every slot from a KV pool that reaches the whole context;
+//!   0.7 renamed the setting `--max-running N` (1 to 64). See
+//!   `basalt_distribution::DeclaredFlags`.
 //!
 //! So a context length the run sets is each request's own: llama.cpp gets
 //! `--ctx-size context x N` in split caches, Basalt `--slot-full-context`.
@@ -45,10 +48,6 @@ use super::run_options::FreeMemoryObservation;
 /// summary and one sub-agent at once. Requests beyond the slots queue in the
 /// runtime rather than fail.
 pub const AGENT_CLIENT_SLOTS: u32 = 4;
-
-/// Basalt's own `--parallel` range in the installed releases (`PARALLEL_MAX`
-/// in `serve/config.py` of 0.5.6 and 0.5.7); Basalt refuses more at startup.
-pub const BASALT_MAX_SLOTS: u32 = 8;
 
 /// llama.cpp's most sequences per context (`LLAMA_MAX_SEQ`): b10883 refused
 /// `--parallel 257` with "n_seq_max must be <= 256".
@@ -173,9 +172,9 @@ impl SlotRuntime {
 
     pub(crate) fn maximum(self) -> Option<u32> {
         match self {
-            Self::Basalt => Some(BASALT_MAX_SLOTS),
+            // Each release declares its own range; the launch checks it.
+            Self::Basalt | Self::Ollama => None,
             Self::LlamaCppDedicated | Self::LlamaCppRouter => Some(LLAMA_CPP_MAX_SLOTS),
-            Self::Ollama => None,
         }
     }
 
@@ -190,7 +189,7 @@ impl SlotRuntime {
                 "Ollama takes parallel requests (OLLAMA_NUM_PARALLEL) once, when the preset's Ollama starts; set them on the preset",
             ),
             Self::Basalt => Some(
-                "Basalt takes parallel requests from the preset (--parallel); set them on the preset",
+                "Basalt takes parallel requests from the preset; set them on the preset",
             ),
         }
     }
@@ -249,11 +248,11 @@ pub fn preset_parallel_requests(
         ),
         SlotRuntime::Basalt => (
             Some(1),
-            format!(
-                "Requests Basalt serves at once (--parallel, at most {BASALT_MAX_SLOTS}). Each \
-                 keeps the whole context; their KV cache comes out of Basalt's expert cache. \
-                 Unset, 1, Basalt's own default. Applies when this preset's Basalt next starts."
-            ),
+            "Requests Basalt serves at once, up to the most the installed release accepts \
+             (--max-running, or --parallel before Basalt 0.7). Each can reach the whole \
+             context; their KV cache comes out of Basalt's memory. Unset, 1, Basalt's own \
+             default. Applies when this preset's Basalt next starts."
+                .to_string(),
         ),
     };
     Some(PresetParallelRequests {
@@ -302,11 +301,6 @@ pub(crate) fn slot_count_refusal(
         return Some("parallel requests must be at least 1".to_string());
     }
     match (runtime, runtime.maximum()) {
-        (SlotRuntime::Basalt, Some(maximum)) if slots > maximum => {
-            return Some(format!(
-                "Basalt serves at most {maximum} requests at once (its --parallel range); choose {maximum} or fewer"
-            ));
-        }
         (_, Some(maximum)) if slots > maximum => {
             return Some(format!(
                 "llama.cpp serves at most {maximum} requests at once (LLAMA_MAX_SEQ); choose {maximum} or fewer"
@@ -381,7 +375,7 @@ pub(crate) fn plan_slots(
         // The router's slots share the context of each model's preset entry.
         SlotRuntime::LlamaCppRouter => false,
         SlotRuntime::LlamaCppDedicated => context.is_some(),
-        // Basalt gets `--slot-full-context` whenever it has more than one.
+        // Every Basalt slot can reach the whole context.
         SlotRuntime::Basalt | SlotRuntime::Ollama => true,
     };
     let (default_slots, default_fits) = match runtime {
@@ -654,15 +648,6 @@ pub(crate) fn llama_cpp_slot_args(slots: u32, context: Option<u32>) -> Vec<Strin
             "--no-kv-unified".to_string(),
         ]),
         None => args.push("--kv-unified".to_string()),
-    }
-    args
-}
-
-/// Basalt arguments for `slots` slots: each slot keeps the whole context.
-pub(crate) fn basalt_slot_args(slots: u32) -> Vec<String> {
-    let mut args = vec!["--parallel".to_string(), slots.to_string()];
-    if slots > 1 {
-        args.push("--slot-full-context".to_string());
     }
     args
 }

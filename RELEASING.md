@@ -384,14 +384,26 @@ Instead of the artifacts' bytes it uses GitHub's stored SHA-256 of each asset,
 so only the metadata assets are downloaded, and each must match its stored
 digest before it is read. Set `GH_REPO` to check a fork.
 
+The assets name no commit, so also confirm that the tag still names the commit
+the draft was built from, the `head_sha` of the Build run whose candidate the
+draft holds:
+
+```bash
+gh api repos/MrScripty/Pumas-Library/commits/vX.Y.Z --jq .sha
+gh run view BUILD_RUN_ID --json headSha --jq .headSha
+```
+
+Rerunning the Draft release workflow repeats the same comparison.
+
 CI invokes the same generator with its actual run/attempt build identity. It
 requires unchanged tracked source and both generated attribution profiles for
 this checkout and version in `build/release-attribution/` (CI downloads the
 `release-attribution` artifact; locally, generate them first). It
 writes sixteen SPDX 2.3 package inventories, project license, combined
-default/S3 notices, and SHA-256 checksums over all other final files. SPDX `filesAnalyzed=false` is intentional: these describe
-exact artifact bytes and referenced attribution inputs, not exhaustive
-extracted-file or native transitive component analysis. No artifact bundles an
+default/S3 notices, and SHA-256 checksums over all other final files. SPDX
+`filesAnalyzed=false` is intentional: these describe exact artifact bytes and
+referenced attribution inputs, not exhaustive extracted-file or native
+transitive component analysis. No artifact bundles an
 inference runtime, so no SBOM lists one; the collected notices describe ONNX
 Runtime and uv as downloaded by Pumas. Native package inspection, current audits
 and maintainer license/notice acceptance remain separate gates. Embedded notice

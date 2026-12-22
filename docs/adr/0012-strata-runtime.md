@@ -80,7 +80,8 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   lists it. Nothing is pinned. A release without an update feed for this
   host is listed with that reason.
 - **The headless Control package is the runtime**, never the desktop app.
-  Control is what Pumas launches (`bin/strata`), and it holds the server,
+  Control is what Pumas launches (`bin/strata`, `bin\strata.cmd` on
+  Windows), and it holds the server,
   setup and the tools.
 - **The feed chooses the packages.** It is a release asset, downloaded and
   checked against the SHA-256 GitHub publishes for it. Pumas takes the Control
@@ -114,7 +115,10 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   records come from the same GitHub releases, over TLS: they prove the bytes
   are the ones published there, not who published them. Then Control installs
   each engine package with `strata components install-file`, which checks the
-  manifest's signature against the keys Control ships, every file's hash and
+  manifest's signature against the keys Control ships (Strata's feed key, an
+  Ed25519 key that signs `strata-feed.json` and every engine package
+  manifest:
+  [UPDATES.md](https://github.com/Niko1221/Strata/blob/v0.2.38/tools/packaging/UPDATES.md)), every file's hash and
   the package's fit, and test-starts the engine (`--version`, and the shape
   for a shape engine) before it is kept. Control checks the files again at
   every start.
@@ -122,15 +126,47 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   packages as Control lays them out; and `STRATA.json`, which records the
   release, the feed's sequence and SHA-256, and every package chosen and
   skipped. The verified downloads are not kept.
-- **Linux only for now.** Pumas launches managed runtimes on Windows and
-  macOS only where they are qualified there, and Strata is not yet. A host
-  without an NVIDIA GPU is refused at listing time. Strata publishes AMD
-  (ROCm) and Intel (SYCL) engines, but Pumas does not detect those GPUs for
-  Strata yet. The NVIDIA driver belongs to the operating system; a driver
-  older than a package needs is named in the refusal with the download page.
-  Before Windows is qualified, Strata's per-user folders there
-  (`LOCALAPPDATA`, `APPDATA`) need the same redirection as the XDG folders
-  on Linux, and the launcher and Python paths need their Windows layout.
+- **Every platform Strata publishes for** (amended 2026-12-22): Linux
+  x86-64 and ARM64, Windows x86-64 and macOS on Apple silicon. The feed is
+  `strata-feed.json`, or `strata-feed-linux-aarch64.json` on Linux ARM64.
+  The Control package is a `tar.gz` on Linux and macOS, started from
+  `bin/strata` with Python at `python/bin/python3`, and a `zip` on Windows,
+  started from `bin\strata.cmd` with Python at `python\python.exe` (Strata's
+  [`terminal/bin/strata`](https://github.com/Niko1221/Strata/blob/v0.2.38/terminal/bin/strata)
+  and [`terminal/bin/strata.cmd`](https://github.com/Niko1221/Strata/blob/v0.2.38/terminal/bin/strata.cmd)).
+  On Windows, Strata's per-user folders (`APPDATA`, `LOCALAPPDATA`) are
+  redirected into Pumas's Strata state as the XDG folders are on Linux, and
+  Python runs in UTF-8 mode as Strata's launcher runs it.
+  - **The backend comes from the host**: Metal on Apple silicon, CUDA with
+    an NVIDIA GPU (the driver's compute capability and version choose the
+    build, CUDA 13 or 12), else HIP with an AMD GPU, chosen by the card's
+    LLVM target (`gfx1100`) against each package's `archs`. Pumas reads AMD
+    targets from the kernel's KFD topology on Linux
+    (`platform::amd_gpu`), as Strata's own setup does
+    ([AMD_HIP.md](https://github.com/Niko1221/Strata/blob/v0.2.38/docs/AMD_HIP.md)),
+    and reads none on Windows yet.
+  - **The HIP engines are not offered yet.** Pumas chooses them, but a
+    host whose GPU is AMD is refused with the reason: ROCm support is
+    deferred, and Pumas's AMD detection has not been checked on an AMD
+    card. Strata's Intel (SYCL) engines are not chosen: Pumas does not
+    detect Intel GPUs for Strata. A host with no GPU Pumas finds is refused
+    at listing time with the reason.
+  - **What each platform's qualification rests on.** Linux x86-64 is
+    qualified on live runs
+    ([evidence](../../launcher-data/plugins/evidence/strata-linux-x86_64.json)).
+    Windows, macOS and Linux ARM64 are qualified on Pumas's handling
+    verified in CI against a stub: package selection from a feed carrying
+    the release's exact asset names, the Control archive unpacked, the
+    engine installs through Control's launcher, and the serve process
+    started, health-checked, restarted and stopped through a stand-in
+    launcher. They have never run on real Strata or a GPU on that platform
+    ([Windows](../../launcher-data/plugins/evidence/strata-windows-x86_64.json),
+    [macOS](../../launcher-data/plugins/evidence/strata-macos-aarch64.json),
+    [Linux ARM64](../../launcher-data/plugins/evidence/strata-linux-aarch64.json)).
+    GitHub's runners have no GPU and are not asked to download Strata's
+    packages.
+  - The NVIDIA driver belongs to the operating system; a driver older than
+    a package needs is named in the refusal with the download page.
 
 ### Models declare their files: component declarations
 

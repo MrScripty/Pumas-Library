@@ -40,14 +40,32 @@ pub const FEED_ASSET_LINUX_AARCH64: &str = "strata-feed-linux-aarch64.json";
 /// thousands of times larger is not one.
 pub const MAX_FEED_BYTES: u64 = 16 * 1024 * 1024;
 
-/// Paths inside an installed version.
-pub const LAUNCHER: &str = "bin/strata";
+/// Paths inside an installed version, as this platform's Control package
+/// lays them out: Linux and macOS start Control from `bin/strata` with
+/// Python at `python/bin/python3`; Windows from `bin\strata.cmd` with
+/// Python at `python\python.exe` (Strata's own launchers,
+/// `terminal/bin/strata` and `terminal/bin/strata.cmd`). Run a program
+/// through [`installed_path`], which joins these with the platform's
+/// separator.
+pub const LAUNCHER: &str = if cfg!(windows) {
+    WINDOWS_LAUNCHER
+} else {
+    UNIX_LAUNCHER
+};
+pub const UNIX_LAUNCHER: &str = "bin/strata";
+pub const WINDOWS_LAUNCHER: &str = "bin/strata.cmd";
 pub const CONTROL_ENTRY: &str = "strata.py";
 /// Control's installer, which prepares a model, and the private Python it
 /// runs with. Pumas runs it as Strata's own app runner does (see
 /// `serving::prepare_model`).
 pub const SETUP_ENTRY: &str = "setup.py";
-pub const PYTHON: &str = "python/bin/python3";
+pub const PYTHON: &str = if cfg!(windows) {
+    WINDOWS_PYTHON
+} else {
+    UNIX_PYTHON
+};
+pub const UNIX_PYTHON: &str = "python/bin/python3";
+pub const WINDOWS_PYTHON: &str = "python/python.exe";
 pub const COMPONENTS_DIR: &str = "components";
 /// What the install chose and why, written by the installer.
 pub const RECORD: &str = "STRATA.json";
@@ -55,6 +73,15 @@ pub const RECORD: &str = "STRATA.json";
 /// Files an installed version needs before it can serve. A version missing
 /// one is reported as incomplete instead of failing at launch.
 pub const REQUIRED_FILES: [&str; 5] = [LAUNCHER, CONTROL_ENTRY, SETUP_ENTRY, PYTHON, RECORD];
+
+/// `relative` (one of the paths above) inside `version_dir`, joined part by
+/// part: Windows's command interpreter, which runs `strata.cmd`, takes a
+/// program path with its own separators only.
+pub fn installed_path(version_dir: &std::path::Path, relative: &str) -> std::path::PathBuf {
+    relative
+        .split('/')
+        .fold(version_dir.to_path_buf(), |path, part| path.join(part))
+}
 
 /// The `runtime` value of a Strata component declaration.
 pub const COMPONENTS_RUNTIME: &str = "strata";
@@ -252,6 +279,9 @@ pub struct HostFacts {
     pub cuda_archs: Vec<String>,
     /// The NVIDIA driver's version (`595.84`), when the driver says.
     pub nvidia_driver: Option<String>,
+    /// The LLVM target (`gfx1100`) of each AMD GPU; empty without one, or
+    /// where Pumas cannot read them (`platform::amd_gpu`).
+    pub amd_gfx: Vec<String>,
 }
 
 /// Strata's name for this host's platform.
@@ -278,16 +308,20 @@ impl HostFacts {
             platform: host_platform(),
             cuda_archs,
             nvidia_driver: nvidia_driver_version(),
+            amd_gfx: crate::platform::amd_gpu::gfx_targets().to_vec(),
         }
     }
 
     /// The engine backend this host runs: Metal on Apple silicon, CUDA with
-    /// an NVIDIA GPU.
+    /// an NVIDIA GPU, else HIP with an AMD GPU (NVIDIA first, as Strata's own
+    /// updater orders them).
     fn backend(&self) -> Option<&'static str> {
         if self.platform == Some("macos-arm64") {
             Some("metal")
         } else if !self.cuda_archs.is_empty() {
             Some("cuda")
+        } else if !self.amd_gfx.is_empty() {
+            Some("hip")
         } else {
             None
         }
@@ -322,29 +356,34 @@ pub fn feed_asset(platform: &str) -> &'static str {
 /// feed's own refusals (no package for this GPU, an older driver) come when
 /// a version is installed.
 pub fn host_refusal(host: &HostFacts) -> Option<String> {
-    let Some(platform) = host.platform else {
+    if host.platform.is_none() {
         return Some(format!(
             "Strata publishes packages for Linux (x86-64 and ARM64), Windows x86-64 and macOS on \
              Apple silicon; this host is {} {}",
             std::env::consts::OS,
             std::env::consts::ARCH
         ));
-    };
-    if !platform.starts_with("linux-") {
-        return Some(format!(
-            "Strata publishes {platform} packages, but Pumas launches Strata only on Linux so far"
-        ));
     }
-    if host.backend().is_none() {
-        return Some(
-            "Strata's engines run on a GPU. Pumas runs its NVIDIA (CUDA) engines, and the \
-             NVIDIA driver reports no device here. Strata's AMD (ROCm) and Intel (SYCL) engines \
-             are published too; Pumas does not detect those GPUs for Strata yet"
+    match host.backend() {
+        None => Some(
+            "Strata's engines run on a GPU, and Pumas finds none here it runs them on: the \
+             NVIDIA driver reports no device, and no AMD GPU is listed (Pumas reads AMD GPUs \
+             on Linux only). Strata's Intel (SYCL) engines are published too; Pumas does not \
+             detect Intel GPUs for Strata yet"
                 .into(),
-        );
+        ),
+        Some("hip") => Some(format!(
+            "this host's AMD GPU ({}) would run Strata's HIP engines. {HIP_PLANNED}",
+            host.amd_gfx.join(", ")
+        )),
+        Some(_) => None,
     }
-    None
 }
+
+/// Why Strata's AMD (HIP) engines are not installed yet. Pumas chooses them
+/// by the card's target ([`choose`]); none has run under Pumas.
+pub const HIP_PLANNED: &str = "Pumas support for Strata's AMD (HIP) engines is planned: \
+     ROCm support is deferred, and Pumas's AMD detection has not been checked on an AMD card";
 
 // ---------------------------------------------------------------- choosing
 
@@ -416,6 +455,13 @@ fn fit_reasons(package: &EnginePackage, host: &HostFacts, control_version: &str)
             ));
         }
     }
+    if package.backend == "hip" && !package.archs.iter().any(|arch| host.amd_gfx.contains(arch)) {
+        reasons.push(format!(
+            "{label} has code for {}; this host's GPU is {}",
+            package.archs.join(", "),
+            host.amd_gfx.join(", ")
+        ));
+    }
     if package.backend == "cuda" {
         let cuda: Vec<String> = package
             .archs
@@ -478,6 +524,12 @@ pub fn select(feed: &Feed, host: &HostFacts) -> Result<Selection, String> {
     if let Some(reason) = host_refusal(host) {
         return Err(reason);
     }
+    choose(feed, host)
+}
+
+/// [`select`] without the host refusal: the packages this host would take,
+/// including the HIP engines that are not offered yet ([`HIP_PLANNED`]).
+pub fn choose(feed: &Feed, host: &HostFacts) -> Result<Selection, String> {
     let platform = host.platform.unwrap_or_default();
     let control = feed
         .control

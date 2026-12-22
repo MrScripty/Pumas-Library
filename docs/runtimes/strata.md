@@ -8,13 +8,23 @@ on the SSD. The decisions are in [ADR 0012](../adr/0012-strata-runtime.md).
 
 ## Host requirements
 
-- Linux with an NVIDIA GPU (tested on x86-64; Strata also publishes ARM64
-  Linux packages, which Pumas selects the same way), and an NVIDIA driver at least
-  as new as the engine packages need (driver 580.65 for the CUDA 13 builds,
-  575.51 for the CUDA 12 builds of current releases). The driver belongs to
-  the operating system; Pumas does not install it.
-- Strata also publishes Windows, macOS, AMD (ROCm) and Intel (SYCL) packages.
-  Pumas does not launch those yet; the versions list says why.
+One of the platforms Strata publishes packages for, with its GPU:
+
+| Platform | GPU | Status in Pumas |
+| --- | --- | --- |
+| Linux x86-64 | NVIDIA (CUDA) | Run live on an RTX 5090 ([evidence](../../launcher-data/plugins/evidence/strata-linux-x86_64.json)) |
+| Windows x86-64 | NVIDIA (CUDA) | Pumas's handling verified in CI against a stub; never run on real Strata or a GPU on Windows ([evidence](../../launcher-data/plugins/evidence/strata-windows-x86_64.json)) |
+| macOS, Apple silicon | Metal | Pumas's handling verified in CI against a stub; never run on real Strata or a GPU on macOS ([evidence](../../launcher-data/plugins/evidence/strata-macos-aarch64.json)) |
+| Linux ARM64 | NVIDIA (CUDA, DGX Spark) | Pumas's handling verified in CI against a stub; never run on real Strata, a GPU or an ARM64 host ([evidence](../../launcher-data/plugins/evidence/strata-linux-aarch64.json)) |
+| Linux, Windows | AMD (HIP) | Planned: Pumas chooses the build for the card's target but refuses it, with the reason; ROCm support is deferred |
+| Linux, Windows | Intel (SYCL) | Not chosen: Pumas does not detect Intel GPUs for Strata |
+
+- With an NVIDIA GPU, a driver at least as new as the engine packages need.
+  For v0.2.38 that is 580.65 for the CUDA 13 builds, and 575.51 on Linux or
+  576.02 on Windows for the CUDA 12 builds. The driver belongs to the
+  operating system; Pumas does not install it.
+- A host Pumas finds no usable GPU on is refused before any download; the
+  versions list says why.
 
 ## Install a version
 
@@ -25,8 +35,9 @@ on the SSD. The decisions are in [ADR 0012](../adr/0012-strata-runtime.md).
    private Python) and every engine package that fits this computer's GPU
    and driver. For each package, GitHub's published SHA-256 and size must
    match the feed's, and the download is verified against them. Strata's own
-   `components install-file` then checks each engine's signature and files
-   and test-starts it. Nothing is compiled. With v0.2.38 on an RTX 50-series
+   `components install-file` (run through `bin/strata`, or `bin\strata.cmd`
+   on Windows) then checks each engine's signature and files and
+   test-starts it. Nothing is compiled. With v0.2.38 on an RTX 50-series
    GPU this is about 3.43 GB (Control and seven engines).
 3. Activate the version, or pin it in a profile.
 

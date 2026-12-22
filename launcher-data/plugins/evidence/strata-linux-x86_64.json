@@ -1,8 +1,8 @@
 {
   "id": "strata-linux-x86_64",
-  "description": "The Strata plugin's linux variant (ADR 0012): official Niko1221/Strata release packages (the headless Control package and every engine package that fits the host, chosen from the release's update feed), installed by Pumas's own install_version with nothing built, serving a library Qwen4-35B-A3B GGUF through the strata_serve mode and the gateway. Before ADR 0012 the plugin built the alesha-pro/Strata fork from source; the fork run and two official runs are recorded here side by side.",
+  "description": "The Strata plugin's linux-x86_64 variant (ADR 0012): official Niko1221/Strata release packages (the headless Control package and every engine package that fits the host, chosen from the release's update feed), installed by Pumas's own install_version with nothing built, serving a library Qwen4-35B-A3B GGUF through the strata_serve mode and the gateway. Before ADR 0012 the plugin built the alesha-pro/Strata fork from source; the fork run and two official runs are recorded here side by side.",
   "plugin": "strata",
-  "variant": "linux",
+  "variant": "linux-x86_64",
   "source": {
     "kind": "github_release",
     "repo": "Niko1221/Strata",

@@ -1,0 +1,30 @@
+{
+  "id": "strata-linux-aarch64",
+  "description": "The Strata plugin's linux-aarch64 variant: Linux ARM64 with an NVIDIA (CUDA) GPU (Strata builds these for DGX Spark, sm_121), from the official Niko1221/Strata releases (ADR 0012). Pumas's handling verified in CI against a stub: Pumas reads the release's own strata-feed-linux-aarch64.json and chooses its Control tarball and the newest CUDA 13 engine packages from a feed carrying v0.2.38's exact asset names, on every CI host. Unpacking, the engine installs and the serve lifecycle are the Linux code that the live linux-x86_64 run (strata-linux-x86_64) and the Linux CI legs exercise; no CI leg runs on an ARM64 host. Never run on real Strata, a GPU or an ARM64 host on this platform.",
+  "plugin": "strata",
+  "variant": "linux-aarch64",
+  "pull_request": 385,
+  "verified": "Pumas's handling verified in CI against a stub",
+  "notVerified": "never run on real Strata or a GPU on this platform",
+  "fixtures": {
+    "feed": "Niko1221/Strata v0.2.38 strata-feed.json and strata-feed-linux-aarch64.json, trimmed, with their exact asset names",
+    "platform": "linux-aarch64"
+  },
+  "tests": [
+    "strata_distribution::tests::windows_with_an_nvidia_card_takes_the_windows_cuda_packages",
+    "strata_distribution::tests::apple_silicon_takes_the_metal_packages_with_no_gpu_driver",
+    "strata_distribution::tests::linux_arm64_reads_its_own_feed_and_takes_its_newest_packages",
+    "strata_distribution::tests::each_platform_starts_control_from_its_own_launcher",
+    "strata_distribution::tests::hosts_strata_cannot_run_here_are_refused_with_the_reason",
+    "version_manager::installer::strata::tests::this_platforms_control_package_installs_each_engine_through_its_own_launcher",
+    "version_manager::installer::strata::tests::a_control_package_missing_its_python_or_a_failed_engine_install_is_refused_with_the_reason",
+    "runtime_profiles::process_owner::platform_tests::strata_profile_starts_through_its_launcher_listens_restarts_and_stops_its_whole_tree",
+    "runtime_profiles::process_owner::platform_tests::platform_table_matches_the_plugin_manifests"
+  ],
+  "ci": {
+    "workflow": ".github/workflows/build.yml",
+    "job": "Native QA (ubuntu-24.04, windows-2025, macos-15)",
+    "runner": "scripts/rust/native_qualification.py",
+    "note": "the selection tests run on every leg; no leg is an ARM64 host"
+  }
+}

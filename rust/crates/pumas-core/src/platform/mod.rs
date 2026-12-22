@@ -18,6 +18,7 @@
 //! - **Windows**: Native filesystem authority, durable publication, and desktop support
 //! - **macOS**: Native filesystem authority, durable publication, and desktop support
 
+pub mod amd_gpu;
 pub(crate) mod capability_fs;
 pub mod child_environment;
 pub mod filesystem;

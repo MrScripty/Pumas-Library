@@ -22,6 +22,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Strata installs and serves on every platform it publishes packages for:
+  Linux x86-64 and ARM64, Windows x86-64 (NVIDIA) and macOS on Apple silicon
+  (Metal). Pumas picks each platform's Control archive and engine packages
+  from the release's feed, starts Control from its own launcher there, and
+  keeps Strata's Windows folders inside Pumas's state. Only Linux x86-64 has
+  run live; Windows, macOS and Linux ARM64 are Pumas's handling verified in
+  CI against a stub, never run on real Strata or a GPU there. AMD GPUs are
+  detected on Linux and their HIP build chosen, but refused with the reason
+  until ROCm support lands
+  ([ADR 0012](https://github.com/MrScripty/Pumas-Library/blob/main/docs/adr/0012-strata-runtime.md),
+  [guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/strata.md)).
 - Strata's Linux variant is qualified on its own evidence record,
   [`evidence/strata-linux-x86_64.json`](launcher-data/plugins/evidence/strata-linux-x86_64.json),
   instead of the legacy platform table.

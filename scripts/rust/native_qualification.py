@@ -83,6 +83,10 @@ GROUPS = (
             f("native_"),
             # Upstream's Windows trellis.cpp zips install the server beside its DLLs.
             f("trellis_cpp_windows_zips_install_the_server_beside_its_dlls", WINDOWS),
+            # This host's Strata Control archive, of upstream's layout and asset
+            # name, unpacks and installs each engine through its own launcher
+            # (a stand-in; no real Strata package is downloaded or run).
+            f("version_manager::installer::strata::tests"),
         ),
     ),
     Group(
@@ -108,7 +112,8 @@ GROUPS = (
             # passes it, and refuses a path outside them.
             f("runtime_profiles::launch_specs::torch_tests::torch_model_roots_admit"),
             f("runtime_profiles::launch_specs::torch_tests::joined_model_roots"),
-            # trellis.cpp and llama.cpp (dedicated and router) profiles'
+            # trellis.cpp, llama.cpp (dedicated and router) and Strata (through
+            # its own launcher) profiles'
             # process trees start, own their listener, restart and stop with
             # nothing left running (Unix process groups, Windows Jobs); a
             # router commits a preset edit through its owning worker, and
@@ -124,6 +129,10 @@ GROUPS = (
             # The trellis.cpp restart policy reads process and host memory.
             f("system::memory::tests"),
             f("trellis_cpp_distribution::tests"),
+            # Strata's packages for every platform from feeds with upstream's
+            # exact asset names, and the AMD targets read from KFD topology.
+            f("strata_distribution::tests"),
+            f("platform::amd_gpu::tests"),
             # Library volumes (ADR 0013): filesystem facts (FAT, network,
             # read-only), the symbolic-link probe, links replacing files in
             # one rename (Windows file symbolic links), native libraries

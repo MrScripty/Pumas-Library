@@ -48,10 +48,10 @@ use crate::contract::{
     SetConnectorPolicyParams,
 };
 use pumas_app_manager::release_binary::{self, ReleaseBinarySpec};
+use pumas_app_manager::source_build::HostTools;
 use pumas_library::network::GitHubClient;
 use pumas_library::plugins::connector::ConnectorManifest;
 use pumas_library::plugins::manifest::{host_variant, InstallerStrategy, Qualification};
-use pumas_app_manager::source_build::HostTools;
 use pumas_library::plugins::PluginRegistry;
 use pumas_library::secret_store::SecretStore;
 use std::collections::BTreeMap;

@@ -35,14 +35,14 @@ fn upstream_assets() -> Vec<String> {
 
 /// Upstream's name for the agent on `os` and `arch`, by Go's naming.
 fn upstream_agent(os: VariantOs, arch: VariantArch) -> String {
-    let goos = match os {
-        VariantOs::Linux => "linux",
-        VariantOs::Macos => "darwin",
-        VariantOs::Windows => "windows",
+    let goos = match os.as_str() {
+        "macos" => "darwin",
+        other => other,
     };
-    let goarch = match arch {
-        VariantArch::X86_64 => "amd64",
-        VariantArch::Aarch64 => "arm64",
+    let goarch = match arch.as_str() {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => panic!("no Go name for {other}"),
     };
     let exe = if os == VariantOs::Windows { ".exe" } else { "" };
     format!("ct-agent-{goos}-{goarch}{exe}")
@@ -119,10 +119,22 @@ fn every_release_variant_installs_upstreams_agent_for_its_platform() {
         .iter()
         .filter(|variant| variant.source.as_deref() == Some(source.id.as_str()))
     {
-        let arch = variant.arch.expect("a release variant names its architecture");
+        let arch = variant
+            .arch
+            .expect("a release variant names its architecture");
         let spec = ReleaseBinarySpec::from_variant(source, variant, "ct-agent").unwrap();
-        assert_eq!(spec.asset, upstream_agent(variant.os, arch), "{}", variant.id);
-        assert_eq!(unavailable_reason(&published, &spec), None, "{}", variant.id);
+        assert_eq!(
+            spec.asset,
+            upstream_agent(variant.os, arch),
+            "{}",
+            variant.id
+        );
+        assert_eq!(
+            unavailable_reason(&published, &spec),
+            None,
+            "{}",
+            variant.id
+        );
         platforms.push((variant.os, arch));
     }
     // Pumas runs plugins on macOS on Apple Silicon only, so upstream's
@@ -134,7 +146,10 @@ fn every_release_variant_installs_upstreams_agent_for_its_platform() {
         (VariantOs::Windows, VariantArch::X86_64),
         (VariantOs::Windows, VariantArch::Aarch64),
     ] {
-        assert!(platforms.contains(&platform), "{platform:?} has a release variant");
+        assert!(
+            platforms.contains(&platform),
+            "{platform:?} has a release variant"
+        );
     }
 }
 
@@ -142,7 +157,10 @@ fn every_release_variant_installs_upstreams_agent_for_its_platform() {
 fn a_release_missing_the_asset_or_its_checksum_file_names_what_it_lacks() {
     let mut assets = upstream_assets();
     assets.retain(|name| name != "SHA256SUMS" && name != "ct-agent-linux-amd64");
-    let reason = unavailable_reason(&release("v0.2.0", false, &assets), &spec("ct-agent-linux-amd64"));
+    let reason = unavailable_reason(
+        &release("v0.2.0", false, &assets),
+        &spec("ct-agent-linux-amd64"),
+    );
     assert_eq!(
         reason.as_deref(),
         Some("release v0.2.0 publishes no ct-agent-linux-amd64 or SHA256SUMS")
@@ -159,7 +177,10 @@ fn the_default_release_is_the_newest_full_one_else_the_newest_prerelease() {
         release("v0.2.0", false, &all),
         release("v0.1.0", false, &all),
     ];
-    assert_eq!(default_release(&releases, &spec).unwrap().tag_name, "v0.2.0");
+    assert_eq!(
+        default_release(&releases, &spec).unwrap().tag_name,
+        "v0.2.0"
+    );
     let prereleases = vec![
         release("v0.3.0-rc.2", true, &all),
         release("v0.3.0-rc.1", true, &all),
@@ -187,7 +208,10 @@ fn checksum_files_are_read_as_upstreams_release_script_checks_them() {
         "not a sum".to_owned(),
         String::new(),
     ] {
-        assert!(parse_checksums("SHA256SUMS", bad.as_bytes()).is_err(), "{bad:?}");
+        assert!(
+            parse_checksums("SHA256SUMS", bad.as_bytes()).is_err(),
+            "{bad:?}"
+        );
     }
     let twice = format!("{a}  ct-agent\n{b}  ct-agent\n");
     assert_eq!(
@@ -203,7 +227,10 @@ fn the_checksum_file_must_list_the_asset_with_its_digest() {
     };
     let digest = sha256_hex(b"agent");
     let sums = format!("{digest}  ct-agent-linux-amd64\n");
-    assert_eq!(check.check("ct-agent-linux-amd64", &digest, sums.as_bytes()), Ok(()));
+    assert_eq!(
+        check.check("ct-agent-linux-amd64", &digest, sums.as_bytes()),
+        Ok(())
+    );
     let other = sha256_hex(b"other");
     assert!(check
         .check("ct-agent-linux-amd64", &other, sums.as_bytes())
@@ -376,7 +403,11 @@ async fn an_asset_the_checksum_file_disagrees_with_is_not_installed() {
     .await
     .unwrap_err();
     assert_eq!(error.stage, BuildStage::Fetch);
-    assert!(error.reason.contains("SHA256SUMS lists"), "{}", error.reason);
+    assert!(
+        error.reason.contains("SHA256SUMS lists"),
+        "{}",
+        error.reason
+    );
     assert_eq!(source_build::installed(&installs).unwrap(), None);
 }
 

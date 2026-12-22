@@ -705,8 +705,12 @@ fn install(
     go_version: &str,
     go_mod_go: &str,
 ) -> Result<SourceBuildReceipt, SourceBuildError> {
-    publish(install_root, &spec.entry, commit, built, |sha256, executable| {
-        SourceBuildReceipt {
+    publish(
+        install_root,
+        &spec.entry,
+        commit,
+        built,
+        |sha256, executable| SourceBuildReceipt {
             source: "development".into(),
             repo: spec.repo.clone(),
             git_ref: spec.git_ref.clone(),
@@ -717,8 +721,8 @@ fn install(
             sha256,
             built_at: chrono::Utc::now().to_rfc3339(),
             executable,
-        }
-    })
+        },
+    )
     .map_err(|reason| fail(BuildStage::Install, reason))
 }
 

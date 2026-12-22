@@ -23,10 +23,10 @@ use pumas_library::connectors::process as connector_process;
 use pumas_library::connectors::settings::{self, ConnectorSettings, Enrolment, NoticeAcceptance};
 use pumas_library::connectors::template::{render, TemplateValues};
 use pumas_library::connectors::{notice_version, restart_delay};
+use pumas_library::network::GitHubClient;
 use pumas_library::plugins::connector::{
     CommandName, ConnectorEvent, ConnectorManifest, SecretPersistence,
 };
-use pumas_library::network::GitHubClient;
 use pumas_library::plugins::manifest::{host_variant, InstallerStrategy, Qualification};
 use pumas_library::secret_store::{
     connector_token_account, generate_ephemeral_key, Secret, SecretKind, SecretStore,

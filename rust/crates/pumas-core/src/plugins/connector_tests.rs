@@ -89,14 +89,22 @@ fn the_community_tokens_manifest_decodes_into_typed_sections() {
     let release = &connector.release.sources[1];
     assert_eq!(release.kind, ReleaseSourceKind::GithubRelease);
     assert_eq!(release.installer, InstallerStrategy::ReleaseBinary);
-    assert_eq!(release.repo.as_deref(), Some("economyofwisdom/communitytokens.org"));
+    assert_eq!(
+        release.repo.as_deref(),
+        Some("economyofwisdom/communitytokens.org")
+    );
     assert_eq!(release.checksums.as_deref(), Some("SHA256SUMS"));
     for variant in connector
         .variants
         .iter()
         .filter(|variant| variant.source.as_deref() == Some(release.id.as_str()))
     {
-        assert_eq!(variant.qualification, Qualification::Planned, "{}", variant.id);
+        assert_eq!(
+            variant.qualification,
+            Qualification::Planned,
+            "{}",
+            variant.id
+        );
         assert!(
             variant
                 .reason
@@ -108,10 +116,13 @@ fn the_community_tokens_manifest_decodes_into_typed_sections() {
     }
     let linux = |arch| crate::plugins::manifest::variant_for(&connector.variants, "linux", arch);
     assert_eq!(linux("x86_64").unwrap().id, "linux-x86_64");
-    assert_eq!(linux("x86_64").unwrap().source.as_deref(), Some("upstream-main"));
+    assert_eq!(
+        linux("x86_64").unwrap().source.as_deref(),
+        Some("upstream-main")
+    );
     assert_eq!(linux("aarch64").unwrap().id, "linux-aarch64-release");
-    let windows = crate::plugins::manifest::variant_for(&connector.variants, "windows", "x86_64")
-        .unwrap();
+    let windows =
+        crate::plugins::manifest::variant_for(&connector.variants, "windows", "x86_64").unwrap();
     assert_eq!(windows.id, "windows-x86_64-release");
     assert_eq!(windows.asset.as_deref(), Some("ct-agent-windows-amd64.exe"));
     assert_eq!(
@@ -533,7 +544,10 @@ fn endpoints_controls_events_results_and_stop_are_checked() {
     );
     refused(
         |value| {
-            value["variants"][0].as_object_mut().unwrap().remove("asset");
+            value["variants"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("asset");
         },
         "installs from a release_binary source and must name its asset",
     );

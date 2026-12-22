@@ -19,7 +19,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The stages a release install runs, in order.
-pub const STAGES: [BuildStage; 3] = [BuildStage::ResolveRef, BuildStage::Fetch, BuildStage::Install];
+pub const STAGES: [BuildStage; 3] = [
+    BuildStage::ResolveRef,
+    BuildStage::Fetch,
+    BuildStage::Install,
+];
 
 /// What a `release_binary` install of one variant needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -221,13 +225,23 @@ pub async fn install(
     let mut releases = github
         .get_releases(&spec.repo, false)
         .await
-        .map_err(|error| resolve(format!("the releases of {} cannot be listed: {error}", spec.repo)))?;
+        .map_err(|error| {
+            resolve(format!(
+                "the releases of {} cannot be listed: {error}",
+                spec.repo
+            ))
+        })?;
     if tag.is_some_and(|tag| !releases.iter().any(|release| release.tag_name == tag)) {
         // A release published since the listing was cached.
         releases = github
             .get_releases(&spec.repo, true)
             .await
-            .map_err(|error| resolve(format!("the releases of {} cannot be listed: {error}", spec.repo)))?;
+            .map_err(|error| {
+                resolve(format!(
+                    "the releases of {} cannot be listed: {error}",
+                    spec.repo
+                ))
+            })?;
     }
     let release = match tag {
         Some(tag) => releases
@@ -235,7 +249,10 @@ pub async fn install(
             .find(|release| release.tag_name == tag)
             .ok_or_else(|| resolve(format!("{} has no release {tag}", spec.repo)))?,
         None if releases.is_empty() => {
-            return Err(resolve(format!("{} has published no release yet", spec.repo)));
+            return Err(resolve(format!(
+                "{} has published no release yet",
+                spec.repo
+            )));
         }
         None => default_release(&releases, spec).ok_or_else(|| {
             resolve(format!(
@@ -270,7 +287,8 @@ pub async fn install(
         let tag = tag.clone();
         async move {
             // unavailable_reason found every asset this reads.
-            let size = size.ok_or_else(|| fail(BuildStage::Fetch, format!("{tag} has no {name}")))?;
+            let size =
+                size.ok_or_else(|| fail(BuildStage::Fetch, format!("{tag} has no {name}")))?;
             github
                 .fetch_verified_release_asset(&spec.repo, &tag, &name, size)
                 .await
@@ -289,15 +307,20 @@ pub async fn install(
 
     check(BuildStage::Install)?;
     progress(BuildStage::Install);
-    let io = |error: std::io::Error| fail(BuildStage::Install, format!("the install failed: {error}"));
+    let io =
+        |error: std::io::Error| fail(BuildStage::Install, format!("the install failed: {error}"));
     let _ = std::fs::remove_dir_all(scratch);
     std::fs::create_dir_all(scratch).map_err(io)?;
     let downloaded = scratch.join(&spec.asset);
     let result = std::fs::write(&downloaded, &binary)
         .map_err(io)
         .and_then(|()| {
-            source_build::publish(install_root, &spec.entry, &commit, &downloaded, |installed, executable| {
-                SourceBuildReceipt {
+            source_build::publish(
+                install_root,
+                &spec.entry,
+                &commit,
+                &downloaded,
+                |installed, executable| SourceBuildReceipt {
                     source: "release".into(),
                     repo: spec.repo.clone(),
                     git_ref: tag.clone(),
@@ -308,8 +331,8 @@ pub async fn install(
                     sha256: installed,
                     built_at: chrono::Utc::now().to_rfc3339(),
                     executable,
-                }
-            })
+                },
+            )
             .map_err(|reason| fail(BuildStage::Install, reason))
         });
     let _ = std::fs::remove_dir_all(scratch);

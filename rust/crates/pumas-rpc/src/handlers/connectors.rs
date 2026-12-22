@@ -5,9 +5,8 @@ use super::shared::parse_params;
 use crate::connector_supervisor::{Command, ConnectorSupervisor};
 use crate::contract::{
     AcceptConnectorNoticeParams, ConnectorCommandOutcome, ConnectorIdParams,
-    ConnectorVersionsParams, InstallConnectorParams,
-    ConnectorStatusOutcome, ConnectorStatusParams, SetConnectorPolicyParams,
-    SetConnectorSharingParams, StartConnectorEnrollmentParams,
+    ConnectorStatusOutcome, ConnectorStatusParams, ConnectorVersionsParams, InstallConnectorParams,
+    SetConnectorPolicyParams, SetConnectorSharingParams, StartConnectorEnrollmentParams,
 };
 use crate::server::AppState;
 use axum::extract::State;

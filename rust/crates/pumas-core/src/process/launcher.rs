@@ -751,6 +751,8 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
+    // `LD_LIBRARY_PATH` and its `:` separator are unix only.
+    #[cfg(unix)]
     #[test]
     fn sd_server_loads_its_own_cuda_libraries_before_the_hosts_path() {
         let temp_dir = TempDir::new().unwrap();

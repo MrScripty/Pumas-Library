@@ -20,8 +20,9 @@ const APPS: [AppId; 6] = [
     AppId::TrellisCpp,
 ];
 
-/// Traversal, absolute, multi-component and empty forms, on every platform.
-const REFUSED_TAGS: [&str; 13] = [
+/// Traversal, absolute, multi-component and empty forms, and names Windows
+/// maps to a device, strips or reads as a stream, on every platform.
+const REFUSED_TAGS: [&str; 20] = [
     "../x",
     "..",
     ".",
@@ -35,6 +36,13 @@ const REFUSED_TAGS: [&str; 13] = [
     "a\\b",
     "C:\\x",
     "x\0y",
+    "CON",
+    "nul.txt",
+    "COM1",
+    "lpt9.zip",
+    "v1.0.",
+    "v1.0 ",
+    "a:b",
 ];
 
 /// Each path under `root` with its kind and size: enough to see a created,
@@ -140,6 +148,45 @@ async fn installer_dispatch_refuses_a_non_directory_tag_before_any_filesystem_ef
             assert_tag_refusal(error, app_id, tag);
         }
         assert_eq!(tree(scope.path()), before, "{app_id} wrote to disk");
+    }
+}
+
+#[test]
+fn windows_reserved_names_are_refused_in_any_case_and_with_any_extension() {
+    for tag in [
+        "con",
+        "Prn",
+        "aux.tar.gz",
+        "NUL.",
+        "com0",
+        "Com9.zip",
+        "LPT1",
+        "lpt¹",
+        "COM³.x",
+        "con .txt",
+        "a:",
+        ":a",
+        "v1.0  ",
+        "v1. ",
+    ] {
+        let error = validate_version_tag(tag).unwrap_err();
+        assert_tag_refusal(error, AppId::LlamaCpp, tag);
+    }
+}
+
+#[test]
+fn names_that_only_resemble_reserved_names_remain_valid() {
+    for tag in [
+        "CONSOLE",
+        "COM10",
+        "LPT",
+        "con1",
+        "nul-x",
+        "xcon",
+        "aux_1.0",
+        "com1a.zip",
+    ] {
+        validate_version_tag(tag).unwrap();
     }
 }
 

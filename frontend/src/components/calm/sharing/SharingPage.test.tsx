@@ -14,7 +14,7 @@ function descriptor(status: ConnectorStatus | null, network: Partial<Network> = 
     controls: { allow_tools: { default: false }, vouched_only: { default: true }, concurrency: { max: 2 } },
     endpoints: [],
     host: { qualified: true, variant: 'linux-x86_64' },
-    license: { spdx: 'AGPL-3.0', source: 'https://github.com/MrScripty/communitytokens.org' },
+    license: { spdx: 'AGPL-3.0', source: 'https://github.com/economyofwisdom/communitytokens.org' },
     network: {
       id: 'community-tokens',
       display_name: 'Community Tokens',
@@ -41,8 +41,8 @@ function status(overrides: Partial<ConnectorStatus> = {}): ConnectorStatus {
     install: {
       state: 'installed',
       source: 'development',
-      repo: 'https://github.com/MrScripty/communitytokens.org',
-      git_ref: 'pumas/integration',
+      repo: 'https://github.com/economyofwisdom/communitytokens.org',
+      git_ref: 'main',
       commit: '5740cd4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       go_version: '1.25.1',
       sha256: 'ab'.repeat(32),
@@ -139,7 +139,7 @@ describe('SharingPage', () => {
     expect(provenance).toHaveTextContent('Development build');
     expect(provenance).toHaveTextContent('AGPL-3.0');
     expect(provenance).toHaveTextContent('5740cd4aaaaa');
-    expect(provenance).toHaveTextContent('https://github.com/MrScripty/communitytokens.org');
+    expect(provenance).toHaveTextContent('https://github.com/economyofwisdom/communitytokens.org');
   });
 
   it('shows the notice when it is not current and accepts its version', async () => {

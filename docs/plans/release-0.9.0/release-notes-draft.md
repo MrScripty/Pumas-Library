@@ -189,6 +189,10 @@ connector plugin (ADR 0017, proposed in
   from the listener itself, and a connector that does not stop within 10
   seconds of its drain signal is stopped
   ([#365](https://github.com/MrScripty/Pumas-Library/pull/365)).
+- The connector is built from the upstream Community Tokens repository's
+  `main`. It was checked end to end, serving real completions from library
+  models through a local gateway. The privacy notice now also names the
+  computer's name and hardware, so it asks for acceptance again.
 
 ### Presets
 

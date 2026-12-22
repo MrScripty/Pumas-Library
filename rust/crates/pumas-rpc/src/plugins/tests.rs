@@ -503,7 +503,7 @@ fn the_community_tokens_connector_is_never_an_inference_backend() {
 }
 
 #[test]
-fn the_community_tokens_evidence_records_the_tested_fork_head() {
+fn the_community_tokens_evidence_records_the_tested_upstream_commit() {
     let path = plugins_dir().join("evidence/community-tokens-linux-x86_64.json");
     let record: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -513,12 +513,16 @@ fn the_community_tokens_evidence_records_the_tested_fork_head() {
     assert_eq!(record["plugin"], "community-tokens");
     assert_eq!(record["source"]["repo"], serde_json::json!(source.repo));
     assert_eq!(record["source"]["ref"], serde_json::json!(source.git_ref));
-    // The evidence follows the integration head; it names a full commit.
+    // The manifest names a branch; the evidence names the full commit of it
+    // that was built and tested, and the build's receipt agrees.
     let commit = record["source"]["commit"].as_str().unwrap();
     assert!(
         commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "{commit}"
     );
+    assert_eq!(record["receipt"]["commit"], record["source"]["commit"]);
+    assert_eq!(record["receipt"]["repo"], record["source"]["repo"]);
+    assert_eq!(record["receipt"]["ref"], record["source"]["ref"]);
 }
 
 #[test]

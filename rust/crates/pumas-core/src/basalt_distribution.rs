@@ -223,7 +223,7 @@ for d in dependencies:
     if not d.strip() or d.lstrip().startswith("-") or any(c in d for c in "\r\n\x00"):
         sys.exit("This Basalt release's pyproject.toml declares a dependency Pumas will not "
                  "pass to pip: %r" % d)
-with open(out, "w", encoding="utf-8") as file:
+with open(out, "w", encoding="utf-8", newline="\n") as file:
     file.writelines(d + "\n" for d in dependencies)
 "#;
 

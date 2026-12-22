@@ -666,6 +666,8 @@ class Gateway:
         else:
             self.command = [str(self.binary)]
             self.db = str(self.dir / "ct.db")
+        self.secrets = {}
+        self.invite()
         self.port, internal = free_port(), free_port()
         self.origin = f"http://{DOMAIN}:{self.port}"
         with self.log_path.open("wb") as log:
@@ -697,7 +699,6 @@ class Gateway:
 
         wait_until("ct-gateway answers", answers, seconds=60)
         self.server = f"http://127.0.0.1:{self.port}"
-        self.secrets = {}
 
     def wsl_distribution(self):
         """Import a WSL 1 distribution whose root holds only the gateway."""
@@ -752,13 +753,16 @@ class Gateway:
         return response.status, payload, {k.lower(): v for k, v in response.getheaders()}
 
     def invite(self):
+        """Make an invite before the gateway serves: one process at a time
+        opens the database (WSL 1's file locks are not shared across the
+        processes it runs)."""
         made = subprocess.run(
             self.command + ["admin", "--db", self.db, "invite", "pumas acceptance"],
             capture_output=True,
             text=True,
-            check=True,
             timeout=60,
         )
+        require(made.returncode == 0, "ct-gateway admin invite", made.stderr[-1500:])
         self.secrets["invite"] = made.stdout.strip()
         require(self.secrets["invite"], "an invite", made.stderr[-500:])
 
@@ -1106,7 +1110,6 @@ def first_run(binary, root, args, manifest, engine):
         require(reply.get("success") is True, "the sharing policy", reply)
 
         # Enrolment: the page's steps, then the confirmation code Pumas shows.
-        gateway.invite()
         code = gateway.start_enrolment()
         started = time.monotonic()
         reply = backend.rpc(

@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
 
+### Fixed
+
+- Connector usage survives a killed Pumas. A sharing session's usage was
+  saved only when the connector exited, so a Pumas killed mid-session lost
+  that session's calls and tokens. The running launch's counts are now
+  saved to the connector's settings as each call ends, and the exit adds
+  only what was not saved yet; `totals` (which include the running
+  session) count each call once.
+
 ## [0.9.0] - 2026-12-21
 
 ### Added

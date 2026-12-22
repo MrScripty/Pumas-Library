@@ -89,6 +89,9 @@ struct Run {
     /// The last error line the connector wrote (code, message, time): it
     /// explains the exit that follows it.
     reported_error: Option<(Option<String>, String, String)>,
+    /// What this launch's listener had counted when its usage was last
+    /// added to the persisted totals (see `Actor::checkpoint_usage`).
+    persisted: settings::UsageTotals,
 }
 
 struct Enrol {
@@ -494,9 +497,11 @@ impl Actor {
                     }
                 }
                 Event::Drained => self.signal_drain(),
-                // Only the published count changes.
+                // The published count changes, and a call that ended is
+                // checkpointed below.
                 Event::InFlight => {}
             }
+            self.checkpoint_usage();
             self.reconcile().await;
             self.publish();
         }
@@ -589,9 +594,9 @@ impl Actor {
         let mut listener = None;
         let mut in_flight = 0;
         let mut session = self.session.clone();
-        // The enrolment's totals include the running launch, which is
-        // persisted only when it exits: the persisted sums plus what exit
-        // will add, so the figure never jumps when sharing stops.
+        // The enrolment's totals include the running launch: the persisted
+        // sums plus what the next checkpoint or the exit will add, so the
+        // figure never jumps when sharing stops.
         let mut totals = self.settings.usage.clone();
         for (endpoint, count) in &self.pending_refused {
             *totals
@@ -604,7 +609,9 @@ impl Actor {
             listener = Some(run.listener.url());
             in_flight = status.in_flight as u64;
             add_listener_usage(&mut session, &status);
-            add_listener_usage(&mut totals, &status);
+            let mut counted = settings::UsageTotals::default();
+            add_listener_usage(&mut counted, &status);
+            totals.add(&counted.since(&run.persisted));
             if matches!(state, ConnectorState::Online) {
                 if let ListenerState::Paused {
                     reason: PauseReason::OwnerActive,
@@ -732,6 +739,31 @@ impl Actor {
 
     fn save(&mut self) -> Result<(), String> {
         settings::save(&self.dir, &self.settings)
+    }
+
+    /// Persist what the running launch counted since its last checkpoint
+    /// (finished shared calls, tokens, and calls the connector refused), so
+    /// a Pumas that is killed keeps the usage of the session it was in. It
+    /// runs after every event the actor handles and saves only when a count
+    /// changed: a call's end changes the listener's in-flight count, and
+    /// the connector reports each call it relays, so every call is saved
+    /// as it ends.
+    fn checkpoint_usage(&mut self) {
+        let Some(run) = self.run.as_mut() else {
+            return;
+        };
+        let mut counted = settings::UsageTotals::default();
+        add_listener_usage(&mut counted, &run.listener.status());
+        let mut grown = counted.since(&run.persisted);
+        if grown.is_empty() && self.pending_refused.is_empty() {
+            return;
+        }
+        grown.refused_by_connector = std::mem::take(&mut self.pending_refused);
+        self.settings.usage.add(&grown);
+        run.persisted = counted;
+        if let Err(error) = self.save() {
+            self.last_error = Some((None, error, now()));
+        }
     }
 
     async fn refresh_served(&mut self) {
@@ -1517,6 +1549,7 @@ impl Actor {
             configured: false,
             last_stopped: None,
             reported_error: None,
+            persisted: Default::default(),
         });
     }
 
@@ -1852,11 +1885,13 @@ impl Actor {
             return;
         }
         // Each listener counts its own launch; the session and the
-        // persisted totals keep the sums.
+        // persisted totals keep the sums. Checkpoints persisted part of it
+        // already, so only what they did not is added.
         let status = run.listener.status();
         add_listener_usage(&mut self.session, &status);
-        let mut totals = settings::UsageTotals::default();
-        add_listener_usage(&mut totals, &status);
+        let mut counted = settings::UsageTotals::default();
+        add_listener_usage(&mut counted, &status);
+        let mut totals = counted.since(&run.persisted);
         totals.refused_by_connector = std::mem::take(&mut self.pending_refused);
         self.settings.usage.add(&totals);
         let _ = run.listener.shutdown().await;

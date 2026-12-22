@@ -104,6 +104,37 @@ impl UsageTotals {
         self.tokens_in = self.tokens_in.saturating_add(other.tokens_in);
         self.tokens_out = self.tokens_out.saturating_add(other.tokens_out);
     }
+
+    /// What `self` counted since `earlier`, an earlier reading of the same
+    /// counters (which only grow): each count less its earlier value, with
+    /// counts that did not change left out.
+    pub fn since(&self, earlier: &UsageTotals) -> UsageTotals {
+        fn grown(
+            now: &BTreeMap<String, u64>,
+            then: &BTreeMap<String, u64>,
+        ) -> BTreeMap<String, u64> {
+            now.iter()
+                .filter_map(|(key, count)| {
+                    let grown = count.saturating_sub(then.get(key).copied().unwrap_or(0));
+                    (grown > 0).then(|| (key.clone(), grown))
+                })
+                .collect()
+        }
+        UsageTotals {
+            calls: grown(&self.calls, &earlier.calls),
+            refused_by_connector: grown(&self.refused_by_connector, &earlier.refused_by_connector),
+            tokens_in: self.tokens_in.saturating_sub(earlier.tokens_in),
+            tokens_out: self.tokens_out.saturating_sub(earlier.tokens_out),
+        }
+    }
+
+    /// Whether nothing is counted.
+    pub fn is_empty(&self) -> bool {
+        self.calls.is_empty()
+            && self.refused_by_connector.is_empty()
+            && self.tokens_in == 0
+            && self.tokens_out == 0
+    }
 }
 
 /// Where a connector's settings live.
@@ -170,6 +201,39 @@ mod tests {
         settings.usage.calls.insert("chat:completed".into(), 2);
         save(dir.path(), &settings).unwrap();
         assert_eq!(load(dir.path()).unwrap(), settings);
+    }
+
+    #[test]
+    fn usage_since_an_earlier_reading_is_what_grew_and_adds_back_to_the_whole() {
+        let mut earlier = UsageTotals::default();
+        earlier.calls.insert("chat:completed".into(), 2);
+        earlier.calls.insert("chat:refused".into(), 1);
+        earlier.tokens_in = 10;
+        earlier.tokens_out = 40;
+        let mut now = earlier.clone();
+        *now.calls.get_mut("chat:completed").unwrap() += 3;
+        now.calls.insert("images:completed".into(), 1);
+        now.refused_by_connector.insert("chat".into(), 2);
+        now.tokens_in = 25;
+        now.tokens_out = 90;
+        let grown = now.since(&earlier);
+        assert_eq!(
+            grown.calls,
+            BTreeMap::from([
+                ("chat:completed".to_owned(), 3),
+                ("images:completed".to_owned(), 1)
+            ])
+        );
+        assert_eq!(
+            grown.refused_by_connector,
+            BTreeMap::from([("chat".to_owned(), 2)])
+        );
+        assert_eq!((grown.tokens_in, grown.tokens_out), (15, 50));
+        let mut whole = earlier.clone();
+        whole.add(&grown);
+        assert_eq!(whole, now);
+        assert!(now.since(&now).is_empty());
+        assert!(!grown.is_empty());
     }
 
     #[test]

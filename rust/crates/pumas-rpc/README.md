@@ -187,6 +187,9 @@ read the status it publishes.
   redacted; when it exits non-zero, its last such line is in `last_error`.
 - Settings and usage totals (counts only) live in
   `<launcher data>/connectors/<id>/settings.json`; the token never does.
+  The running launch's usage is saved as each call ends (and when it
+  exits), so a Pumas that is killed keeps it; `totals` are the saved sums
+  plus what is not saved yet, so nothing is counted twice.
   Status changes stream on `/events/connector-updates` (`connector-update`).
 
 ## Explicit S3 model import

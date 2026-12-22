@@ -204,21 +204,26 @@ async fn wait_for_install_cancel(cancel_flag: Arc<AtomicBool>) {
 /// drive or root prefix, and no NUL. Release tags such as `v0.5.1` or
 /// `b1234+cpu` pass unchanged.
 ///
-/// A tag must also name the same ordinary directory on every platform, so the
-/// single-component names Windows maps elsewhere are refused everywhere: a
-/// reserved device name (`CON`, `nul.txt`, `COM1.tar`), a name ending in a dot
-/// or space (Win32 strips them, so two tags could share one directory), and a
-/// `:` (alternate data stream syntax).
+/// Three more forms are refused on every platform, because Windows does not
+/// create them as the directory named: a reserved device name (`CON`,
+/// `nul.txt`, `COM1.tar`), a name ending in a dot or space (Win32 strips
+/// them, so two tags could share one directory), and a `:` (alternate data
+/// stream syntax). Every operation on a version's directory goes through this
+/// check, not only installs.
 pub(crate) fn validate_version_tag(tag: &str) -> Result<()> {
     let mut components = Path::new(tag).components();
     let single_normal = matches!(
         (components.next(), components.next()),
         (Some(std::path::Component::Normal(name)), None) if name == std::ffi::OsStr::new(tag)
     );
-    let problem = if !single_normal || tag.contains(['/', '\\', '\0']) {
+    // `:` is checked before the component test: Windows parses `a:b` as a
+    // drive prefix, and the reason should be the same on every platform.
+    let problem = if tag.contains(['/', '\\', '\0']) {
         None
     } else if tag.contains(':') {
         Some("`:` is alternate data stream syntax on Windows")
+    } else if !single_normal {
+        None
     } else if tag.ends_with(['.', ' ']) {
         Some("Windows strips a trailing dot or space from a directory name")
     } else if is_windows_reserved_name(tag) {
@@ -246,7 +251,7 @@ pub(crate) fn validate_version_tag(tag: &str) -> Result<()> {
 /// compared case-insensitively.
 fn is_windows_reserved_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
-    let upper = stem.to_uppercase();
+    let upper = stem.to_ascii_uppercase();
     if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
         return true;
     }

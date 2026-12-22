@@ -175,6 +175,27 @@ fn windows_reserved_names_are_refused_in_any_case_and_with_any_extension() {
 }
 
 #[test]
+fn each_refused_form_names_its_problem() {
+    for (tag, problem) in [
+        ("nul.txt", "reserved device name"),
+        ("COM1", "reserved device name"),
+        ("v1.0.", "trailing dot or space"),
+        ("v1.0 ", "trailing dot or space"),
+        ("ab:c", "alternate data stream"),
+        ("a:b", "alternate data stream"),
+        ("../x", "without separators"),
+    ] {
+        match validate_version_tag(tag).unwrap_err() {
+            PumasError::Validation { field, message } => {
+                assert_eq!(field, "tag");
+                assert!(message.contains(problem), "{tag:?}: {message}");
+            }
+            other => panic!("{tag:?} was not refused as a tag: {other:?}"),
+        }
+    }
+}
+
+#[test]
 fn names_that_only_resemble_reserved_names_remain_valid() {
     for tag in [
         "CONSOLE",
@@ -192,7 +213,21 @@ fn names_that_only_resemble_reserved_names_remain_valid() {
 
 #[test]
 fn release_tags_remain_valid() {
-    for tag in ["v0.5.1", "b1234+cpu", "v1.24.2+cpu", "v2.9.1", "1.0.0-rc.1"] {
+    // One of each shape the shipped runtimes' upstreams publish.
+    for tag in [
+        "v0.5.1",
+        "b1234+cpu",
+        "b7000",
+        "b1234+cuda-13",
+        "v1.24.2+cpu",
+        "v2.9.1",
+        "1.0.0-rc.1",
+        "master-445-860a78e",
+        "master-1257-9496c7b+cuda",
+        "2.14.0",
+        "1.0.0rc1",
+        "0.10.1.post1",
+    ] {
         validate_version_tag(tag).unwrap();
     }
 }

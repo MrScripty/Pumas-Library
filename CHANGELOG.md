@@ -22,12 +22,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- Runtime install tags that Windows would not create as named are refused on
-  every platform, before any download, with the existing `tag` reason:
-  reserved device names in any case and with any extension (`CON`,
-  `nul.txt`, `COM1`, `lpt9.zip`), names ending in a dot or space (`v1.0.`),
-  and `:` stream syntax (`a:b`). Every release tag the shipped runtimes'
-  upstreams publish still installs (#270).
+- Runtime version tags that Windows would not create as named are refused on
+  every platform, before any download, with the existing `tag` reason and a
+  clause naming the problem: reserved device names in any case and with any
+  extension (`CON`, `nul.txt`, `COM1`, `lpt9.zip`), names ending in a dot or
+  space (`v1.0.`, `v1.0 `), and `:` stream syntax (`a:b`). The check guards
+  every operation on a version's directory, not only installs. Current
+  release tags of the shipped runtimes still install (#270).
 
 ## [0.9.0] - 2026-12-21
 

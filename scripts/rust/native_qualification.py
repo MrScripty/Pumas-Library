@@ -129,6 +129,15 @@ GROUPS = (
             # The trellis.cpp restart policy reads process and host memory.
             f("system::memory::tests"),
             f("trellis_cpp_distribution::tests"),
+            # Basalt on every platform it publishes: the archive by OS and
+            # arch, the server requirements its archive declares, the slot
+            # flags its help declares, and a launch refused before Basalt runs
+            # when the host lacks cuBLAS or the Visual C++ runtime the engine
+            # links (stub engines: a PE on Windows, an ELF on Linux).
+            f("basalt_distribution::tests"),
+            f("a_windows_launch_without_cublas_or_the_msvc_runtime", WINDOWS),
+            # Reading the libraries a native file links (ELF and PE).
+            f("native_links::tests"),
             # Strata's packages for every platform from feeds with upstream's
             # exact asset names, and the AMD targets read from KFD topology.
             f("strata_distribution::tests"),

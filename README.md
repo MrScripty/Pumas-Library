@@ -4,11 +4,7 @@ Share one local model library across your applications, without keeping duplicat
 
 Pumas Library combines a reusable Rust backend with an optional desktop app. Search Hugging Face, resume downloads, import existing files, and keep model metadata and runtime requirements alongside the files they describe. Applications can embed the Rust API or connect to the local HTTP/JSON-RPC server.
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/images/pumas-library-hero-light.png">
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/pumas-library-hero-dark.png">
-  <img alt="The Pumas Library desktop app: the library lists language, vision-language, decision, image (including image-to-3D), video and speech models, one of them part-way through its download, with the run panel open on a llama.cpp model" src="docs/images/pumas-library-hero-dark.png">
-</picture>
+![The Pumas Library desktop app, split diagonally to show the dark theme on the left and the light theme on the right: the library lists language, vision-language, decision, image (including image-to-3D), video and speech models, one of them part-way through its download, with the run panel open on a llama.cpp model](docs/images/pumas-library-hero.png)
 
 ## Run the desktop app
 

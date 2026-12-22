@@ -110,11 +110,15 @@ download menu requests that repository's details.
   free pages; after the user lowers the bound and rows were evicted, the
   database is compacted (`VACUUM`) so the file shrinks.
 - When it runs: at once when the bound is set; after a write only when the
-  stores may have passed the bound. A write adds its size to a running
-  estimate per cache directory in this process, and the stores are measured
-  (every file and row listed) and evicted only when the estimate passes the
-  bound or none is known yet (the first write after start). Writes by other
-  processes are enforced by those processes.
+  stores may have passed the bound. A tree or detail write adds the bytes it
+  left on disk to a running estimate of the files per cache directory in
+  this process; the search store's used pages are read directly (a cheap
+  query). The stores are measured (every file and row listed) and evicted
+  only when that sum passes the bound or no estimate is known yet (the first
+  write after start). A write-triggered eviction goes below the bound by the
+  bytes written since the last measurement, so writing at the bound measures
+  about once per that much writing. Writes by other processes are enforced by
+  those processes.
 - A search key's `kind` is nullable, and SQLite keeps NULLs distinct in a
   primary key, so earlier builds stored a new row each time a search with no
   kind was repeated (673 such rows on the owner's install). A write now
@@ -122,20 +126,25 @@ download menu requests that repository's details.
   cache keeps only the newest row per key (with a `token` tag if any of them
   had one).
 - Only regular files with the tree or detail name count and can be removed;
-  download records and anything else in the directory are left alone. A
+  download records and anything else in the directory are left alone. Only
+  detail records actually up for removal are read to check them. A
   detail record in an active rate-limit cooldown keeps its backoff, and a
   detail-named file this build cannot admit (corrupt, foreign, another
   version) is left untouched: both still count against the bound, and the
   oldest other records go instead.
 - Bound 0 is refused with a reason. When a new bound is saved but eviction
-  fails, the settings carry `eviction_error` and the next write tries again.
+  fails, the settings carry `eviction_error` and the next write tries again;
+  if the stores cannot even be measured, the error itself says the size was
+  saved.
   Publishing a detail record checks only its own target: an existing target
   must be an admitted record not in an active cooldown.
 - Eviction holds the detail directory admission, so a detail record is not
   removed while it is being replaced. Search and tree writes do not hold it;
   instead a row is deleted only if it still has the `searched_at` or
   `cached_at` that was measured, and a file only if it still has the measured
-  length and modification time, so a record rewritten meanwhile stays.
+  length, modification time and (on Unix) device and inode, so a record
+  rewritten meanwhile stays: every cache write is an atomic rename, so a
+  rewrite is a new inode even where the clock is coarse.
   Coordination is per process and per lexical directory path; separate
   processes and path aliases are not coordinated.
 - Offline discovery projects each detail record into its listing entry as it

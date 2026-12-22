@@ -171,19 +171,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_takes_refresh_and_ignores_a_malformed_one() {
+    async fn refresh_reaches_hugging_face_and_a_repeat_without_it_reuses_the_cache() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let searches = Arc::new(Mutex::new(0_usize));
+        let seen = searches.clone();
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                let line = String::from_utf8_lossy(&request).to_string();
+                let body = if line.starts_with("GET /models?search=") {
+                    *seen.lock().unwrap() += 1;
+                    r#"[{"modelId":"acme/tiny","pipeline_tag":"text-generation"}]"#
+                } else {
+                    "{}"
+                };
+                let _ = socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\
+                             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await;
+            }
+        });
         let root = tempfile::TempDir::new().unwrap();
-        let state = build_test_app_state_with_hf(root.path()).await;
-        // The offline view sends nothing upstream, so either form answers
-        // locally; a malformed optional is ignored as for the others.
-        for refresh in [json!(true), json!("yes")] {
-            let found = search_hf_models(
-                &state,
-                &json!({"query": "cache:", "limit": 5, "refresh": refresh}),
-            )
-            .await
-            .unwrap();
-            assert_eq!(found["success"], true, "{found}");
-        }
+        let api = crate::handlers::test_support::build_test_api_with_hf_fixture(
+            root.path(),
+            pumas_library::model_library::test_support::HfLoopbackFixture::parse(&origin).unwrap(),
+        )
+        .await;
+        let state =
+            crate::handlers::test_support::build_test_app_state_with_api(root.path(), api).await;
+        let search = |refresh: Value| {
+            let state = &state;
+            async move {
+                let mut params = json!({"query": "tiny", "limit": 5, "hydrate_limit": 0});
+                if !refresh.is_null() {
+                    params["refresh"] = refresh;
+                }
+                let found = search_hf_models(state, &params).await.unwrap();
+                assert_eq!(found["success"], true, "{found}");
+            }
+        };
+        search(Value::Null).await;
+        assert_eq!(*searches.lock().unwrap(), 1);
+        // Without refresh (or with a malformed one, ignored like the other
+        // optionals) the cached search answers.
+        search(Value::Null).await;
+        search(json!("yes")).await;
+        search(json!(false)).await;
+        assert_eq!(*searches.lock().unwrap(), 1);
+        search(json!(true)).await;
+        assert_eq!(*searches.lock().unwrap(), 2);
+        server.abort();
     }
 }

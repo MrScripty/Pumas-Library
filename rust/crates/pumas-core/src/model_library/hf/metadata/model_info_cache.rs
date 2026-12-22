@@ -730,7 +730,6 @@ impl HuggingFaceClient {
             }
         };
         let budget_guard = slot.lock_owned().await;
-        let written = serde_json::to_vec_pretty(&observation).map_or(0, |bytes| bytes.len() as u64);
         let result = self
             .store_lifetime
             .spawn_blocking(move || {
@@ -738,10 +737,12 @@ impl HuggingFaceClient {
                 let _budget_admission = budget_guard;
                 #[cfg(test)]
                 metadata_fixture_effect_gate(&path);
+                // The bytes now on disk, as the bound measures them.
                 budget::publish(&path, &observation)
+                    .map(|()| std::fs::metadata(&path).map_or(0, |metadata| metadata.len()))
             })
             .await;
-        if matches!(result, Ok(Ok(()))) {
+        if let Ok(Ok(written)) = result {
             self.enforce_cache_bound(written).await;
         } else {
             tracing::warn!(

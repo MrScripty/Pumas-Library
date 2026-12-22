@@ -298,7 +298,7 @@ impl HuggingFaceClient {
                     }
                 }
 
-                // The rows were rewritten in place; nothing new to count.
+                // Search rows are measured by the database's pages directly.
                 self.enforce_cache_bound(0).await;
                 return Ok(enriched.into_iter().map(|(model, _)| model).collect());
             }
@@ -341,10 +341,8 @@ impl HuggingFaceClient {
                 warn!("Failed to cache repo details for {}: {}", model.repo_id, e);
             }
         }
-        let written = enriched.iter().fold(0_u64, |total, (model, _)| {
-            total.saturating_add(serde_json::to_vec(model).map_or(0, |bytes| bytes.len() as u64))
-        });
-        self.enforce_cache_bound(written).await;
+        // Search rows are measured by the database's pages directly.
+        self.enforce_cache_bound(0).await;
 
         Ok(enriched.into_iter().map(|(model, _)| model).collect())
     }

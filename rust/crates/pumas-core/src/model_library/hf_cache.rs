@@ -1054,7 +1054,7 @@ impl HfSearchCache {
     /// its cache stores instead; this serves a search cache used on its own.
     pub fn check_and_evict(&self) -> Result<usize> {
         let max_size_bytes = self.get_config()?.max_size_bytes;
-        let victims = oldest_first(self.bound_records()?, max_size_bytes);
+        let victims = oldest_first(self.bound_records()?, max_size_bytes, |_| true);
         let keys: Vec<_> = victims.into_iter().map(|record| record.key).collect();
         self.remove_bound_records(&keys)
     }
@@ -1112,7 +1112,6 @@ impl HfSearchCache {
             records.push(BoundRecord {
                 observed: observed(stored_at),
                 bytes: u64::try_from(bytes).unwrap_or(0),
-                evictable: true,
                 key,
             });
         }
@@ -1134,7 +1133,6 @@ impl HfSearchCache {
             records.push(BoundRecord {
                 observed: observed(at.clone()),
                 bytes: u64::try_from(bytes).unwrap_or(0),
-                evictable: true,
                 key: SearchCacheKey::Repo { repo_id, at },
             });
         }
@@ -1143,14 +1141,7 @@ impl HfSearchCache {
         // so they add up to the pages the database actually uses (indexes
         // and page overhead included, free pages not), so the bound and the
         // reported use match the file.
-        let pages = |pragma: &str| {
-            conn.query_row(&format!("PRAGMA {pragma}"), [], |row| row.get::<_, i64>(0))
-                .map(|value| u64::try_from(value).unwrap_or(0))
-                .map_err(database_error)
-        };
-        let used_bytes = pages("page_count")?
-            .saturating_sub(pages("freelist_count")?)
-            .saturating_mul(pages("page_size")?);
+        let used_bytes = Self::used_page_bytes_of(&conn)?;
         let estimated = records
             .iter()
             .fold(0_u64, |total, record| total.saturating_add(record.bytes));
@@ -1161,8 +1152,40 @@ impl HfSearchCache {
                 )
                 .unwrap_or(u64::MAX);
             }
+            // Rounding down leaves a remainder; the rows still add up to
+            // the used pages exactly.
+            let scaled = records
+                .iter()
+                .fold(0_u64, |total, record| total.saturating_add(record.bytes));
+            if let Some(last) = records.last_mut() {
+                last.bytes = last.bytes.saturating_add(used_bytes.saturating_sub(scaled));
+            }
         }
         Ok(records)
+    }
+
+    /// The bytes of the database pages in use (free pages excluded): what
+    /// the search store counts against the size bound.
+    pub(crate) fn used_page_bytes(&self) -> Result<u64> {
+        let conn = self.conn.lock().map_err(|e| PumasError::Database {
+            message: format!("Failed to lock database: {}", e),
+            source: None,
+        })?;
+        Self::used_page_bytes_of(&conn)
+    }
+
+    fn used_page_bytes_of(conn: &Connection) -> Result<u64> {
+        let pages = |pragma: &str| {
+            conn.query_row(&format!("PRAGMA {pragma}"), [], |row| row.get::<_, i64>(0))
+                .map(|value| u64::try_from(value).unwrap_or(0))
+                .map_err(|e| PumasError::Database {
+                    message: format!("Failed to read HF search cache size: {}", e),
+                    source: Some(e),
+                })
+        };
+        Ok(pages("page_count")?
+            .saturating_sub(pages("freelist_count")?)
+            .saturating_mul(pages("page_size")?))
     }
 
     /// Return the database's free pages to the file system, after evictions

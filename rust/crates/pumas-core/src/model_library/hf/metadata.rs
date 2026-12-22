@@ -411,9 +411,17 @@ impl HuggingFaceClient {
         };
 
         // Cache the result
-        let written = serde_json::to_vec(&tree).map_or(0, |bytes| bytes.len() as u64);
-        write_repo_file_tree_cache(cache_file, &tree, seen_with, self.store_lifetime.clone())
-            .await?;
+        write_repo_file_tree_cache(
+            cache_file.clone(),
+            &tree,
+            seen_with,
+            self.store_lifetime.clone(),
+        )
+        .await?;
+        // The bytes now on disk, as the bound measures them.
+        let written = tokio::fs::metadata(&cache_file)
+            .await
+            .map_or(0, |metadata| metadata.len());
         self.enforce_cache_bound(written).await;
 
         Ok((tree, Some(seen_with)))

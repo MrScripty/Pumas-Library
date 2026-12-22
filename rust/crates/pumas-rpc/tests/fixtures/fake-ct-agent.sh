@@ -13,6 +13,8 @@
 #   already-serving  run stops at once with reason already_serving
 #   ignore-drain     run ignores every SIGTERM (drain.ignored), so only SIGKILL ends it
 #   crash            run exits 1 after connecting
+#   run-error        run logs a call on stderr, writes an error line with the code
+#                    the file holds, and exits 1
 #   bad-version      run writes a line of protocol version 2
 # Test fixture only: arguments come from the supervisor under test.
 set -u
@@ -83,6 +85,12 @@ case "$command" in
     line connected ',"box":"testbox","api":"x","models":[]'
     line call ',"endpoint":"/v1/chat/completions","outcome":"refused","status":403,"duration_ms":1,"surprise":true'
     echo "not json"
+    if [ -e run-error ]; then
+      echo "00:00:01 request 1 done: 200, 12 prompt + 3 completion tokens, 0.2 s" >&2
+      code=$(cat run-error)
+      line error ",\"error\":\"$code\",\"message\":\"the run ended with $code\""
+      exit 1
+    fi
     if [ -e crash ]; then
       echo "ct-agent: starting the relay" >&2
       echo "ct-agent: gateway closed for token $token and key $key; giving up" >&2

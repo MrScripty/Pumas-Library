@@ -86,7 +86,9 @@ struct Run {
     killed_at_bound: bool,
     configured: bool,
     last_stopped: Option<(String, bool)>,
-    last_error_code: Option<String>,
+    /// The last error line the connector wrote (code, message, time): it
+    /// explains the exit that follows it.
+    reported_error: Option<(Option<String>, String, String)>,
 }
 
 struct Enrol {
@@ -587,11 +589,22 @@ impl Actor {
         let mut listener = None;
         let mut in_flight = 0;
         let mut session = self.session.clone();
+        // The enrolment's totals include the running launch, which is
+        // persisted only when it exits: the persisted sums plus what exit
+        // will add, so the figure never jumps when sharing stops.
+        let mut totals = self.settings.usage.clone();
+        for (endpoint, count) in &self.pending_refused {
+            *totals
+                .refused_by_connector
+                .entry(endpoint.clone())
+                .or_default() += count;
+        }
         if let Some(run) = &self.run {
             let status = run.listener.status();
             listener = Some(run.listener.url());
             in_flight = status.in_flight as u64;
             add_listener_usage(&mut session, &status);
+            add_listener_usage(&mut totals, &status);
             if matches!(state, ConnectorState::Online) {
                 if let ListenerState::Paused {
                     reason: PauseReason::OwnerActive,
@@ -699,7 +712,7 @@ impl Actor {
             in_flight,
             engine: self.engine.clone(),
             session: usage_parts(&session),
-            totals: usage_parts(&self.settings.usage),
+            totals: usage_parts(&totals),
             last_error: self.last_error.clone(),
             malformed_lines: self.malformed,
             unknown_events: self.unknown_events,
@@ -1493,7 +1506,7 @@ impl Actor {
             killed_at_bound: false,
             configured: false,
             last_stopped: None,
-            last_error_code: None,
+            reported_error: None,
         });
     }
 
@@ -1781,8 +1794,7 @@ impl Actor {
                     .map(|reason| (redact(&reason), record.terminal_reason));
             }
             ConnectorEvent::Error => {
-                run.last_error_code = record.code.clone();
-                self.last_error = Some((
+                let reported = (
                     record.code,
                     redact(
                         record
@@ -1791,14 +1803,26 @@ impl Actor {
                             .unwrap_or("the connector reported an error"),
                     ),
                     now(),
-                ));
+                );
+                run.reported_error = Some(reported.clone());
+                self.last_error = Some(reported);
             }
             _ => {}
         }
     }
 
     async fn on_exit(&mut self, code: Option<i32>, reason: Option<String>) {
-        let reason = self.with_stderr_tail(code, reason);
+        // An error line the connector wrote explains its exit. With JSON
+        // events that line is on standard output, so the last standard-error
+        // line is whatever it logged before (a call, say) and must not
+        // replace it.
+        let reported = self.run.as_ref().and_then(|run| run.reported_error.clone());
+        let reason = if reported.is_some() {
+            self.stderr_tail = None;
+            reason
+        } else {
+            self.with_stderr_tail(code, reason)
+        };
         let Some(mut run) = self.run.take() else {
             return;
         };
@@ -1831,9 +1855,9 @@ impl Actor {
             self.last_error = Some((None, error, now()));
         }
         let terminal_codes = &self.manifest.connector.results.terminal;
-        let error_terminal = run
-            .last_error_code
+        let error_terminal = reported
             .as_ref()
+            .and_then(|(code, _, _)| code.as_ref())
             .is_some_and(|code| terminal_codes.contains(code));
         if let Some(failure) = run.stop_failure.take() {
             self.hold_failed(failure);
@@ -1863,13 +1887,18 @@ impl Actor {
                 reason,
                 complete: true,
             };
-        } else if error_terminal {
-            let (code_name, message) = self
-                .last_error
-                .as_ref()
-                .map(|(code, message, _)| (code.clone().unwrap_or_default(), message.clone()))
-                .unwrap_or_default();
-            self.hold_failed(format!("{code_name}: {message}"));
+        } else if let Some((code_name, message, time)) = reported.clone().filter(|_| error_terminal)
+        {
+            self.hold_failed(format!(
+                "{}: {message}",
+                code_name.as_deref().unwrap_or_default()
+            ));
+            // The error keeps the code the connector gave it.
+            self.last_error = Some((code_name, message, time));
+        } else if let Some(reported) = reported {
+            // A retryable error stays shown while the restart waits.
+            self.schedule_restart(None);
+            self.last_error = Some(reported);
         } else {
             self.schedule_restart(Some(reason.unwrap_or_else(|| match code {
                 Some(code) => format!("the connector exited with code {code}"),

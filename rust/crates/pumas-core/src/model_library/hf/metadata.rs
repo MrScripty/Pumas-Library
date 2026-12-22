@@ -411,6 +411,12 @@ impl HuggingFaceClient {
         };
 
         // Cache the result
+        let file_len = |path: PathBuf| async move {
+            tokio::fs::metadata(&path)
+                .await
+                .map_or(0, |metadata| metadata.len())
+        };
+        let replaced = file_len(cache_file.clone()).await;
         write_repo_file_tree_cache(
             cache_file.clone(),
             &tree,
@@ -418,11 +424,10 @@ impl HuggingFaceClient {
             self.store_lifetime.clone(),
         )
         .await?;
-        // The bytes now on disk, as the bound measures them.
-        let written = tokio::fs::metadata(&cache_file)
-            .await
-            .map_or(0, |metadata| metadata.len());
-        self.enforce_cache_bound(written).await;
+        // How much the files grew, as the bound measures them: a refetch
+        // replaces the earlier tree.
+        let grown = file_len(cache_file).await.saturating_sub(replaced);
+        self.enforce_cache_bound(grown).await;
 
         Ok((tree, Some(seen_with)))
     }

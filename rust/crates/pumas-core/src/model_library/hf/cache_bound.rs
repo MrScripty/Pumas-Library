@@ -13,12 +13,12 @@
 //! be changed. Lowering it evicts at once.
 //!
 //! Measuring lists every file, so a write does not measure: it adds the
-//! bytes it wrote to a running estimate of the files per cache directory (in
-//! this process), the search store's used pages are read directly, and the
-//! stores are measured and evicted only when that sum passes the bound, or
-//! before any figure is known. A write-triggered eviction goes below the
-//! bound by the bytes written since the last measurement, so a steady run of
-//! writes at the bound measures about once per that much writing.
+//! bytes it grew the files by to a running estimate per cache directory (in
+//! this process), the search store is summed by one query, and the stores
+//! are measured and evicted only when that total passes the bound, or before
+//! any figure is known. A write-triggered eviction frees a further
+//! `1 / WRITE_EVICTION_SHARE` of the bound, so writing at the bound measures
+//! about once per that share of it rather than on every write.
 
 use super::HuggingFaceClient;
 use crate::model_library::hf_cache::{HfSearchCache, SearchCacheKey, HF_CACHE_DEFAULT_MAX_BYTES};
@@ -29,6 +29,11 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
+
+/// A write-triggered eviction goes this fraction of the bound (one part in
+/// this many) below it, so the next writes fit without measuring again.
+/// Relative to the user's bound, not a size of its own.
+const WRITE_EVICTION_SHARE: u64 = 16;
 
 const UNSETTABLE: &str = "The Hugging Face cache size cannot be changed: the search cache \
                           database, which keeps the setting, is unavailable";
@@ -276,22 +281,26 @@ fn remove_if_unchanged(
     }
 }
 
-/// Measure every store and, when `evict_to` is given, remove the oldest
-/// records until the rest fit that many bytes. Returns the bound as it
-/// stands afterwards.
+/// When the stores pass `over` bytes, remove the oldest records until the
+/// rest fit `to`.
+#[derive(Clone, Copy)]
+struct Evict {
+    over: u64,
+    to: u64,
+}
+
+/// Measure every store and, with `evict`, remove the oldest records as it
+/// says. Returns the bound as it stands afterwards.
 fn apply(
     cache_dir: &Path,
     search: Option<&HfSearchCache>,
-    evict_to: Option<u64>,
+    evict: Option<Evict>,
 ) -> Result<Applied> {
     let max_bytes = max_bytes(search)?;
     let mut records = Vec::new();
     if let Some(cache) = search {
         let rows = cache.bound_records()?;
-        let row_total = rows
-            .iter()
-            .fold(0_u64, |total, record| total.saturating_add(record.bytes));
-        let overhead = cache.used_page_bytes()?.saturating_sub(row_total);
+        let overhead = cache.schema_bytes()?;
         records.extend(rows.into_iter().map(|record| BoundRecord {
             observed: record.observed,
             bytes: record.bytes,
@@ -311,9 +320,12 @@ fn apply(
         let slot = usage.slot(record.key.store());
         *slot = slot.saturating_add(record.bytes);
     }
+    let total = records
+        .iter()
+        .fold(0_u64, |total, record| total.saturating_add(record.bytes));
     let mut root = None;
-    let victims = match evict_to {
-        Some(target) => {
+    let victims = match evict {
+        Some(Evict { over, to: target }) if total > over => {
             let dir = match crate::platform::capability_fs::open_directory(cache_dir) {
                 Ok(dir) => Some(root.insert(dir)),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -335,17 +347,13 @@ fn apply(
                 _ => true,
             })
         }
-        None => Vec::new(),
+        _ => Vec::new(),
     };
     let mut rows = Vec::new();
-    let mut row_bytes = 0_u64;
     let mut files_removed = 0;
     for victim in &victims {
         match &victim.key {
-            Key::Search(key) => {
-                rows.push(key.clone());
-                row_bytes = row_bytes.saturating_add(victim.bytes);
-            }
+            Key::Search(key) => rows.push(key.clone()),
             Key::SearchOverhead => {}
             Key::File { name, identity, .. } => {
                 let dir = match &root {
@@ -369,16 +377,9 @@ fn apply(
         Some(cache) => cache.remove_bound_records(&rows)?,
         None => 0,
     };
-    if rows_removed > 0 {
-        // Rows rewritten since they were measured stay; the figure is
-        // approximate until the next measurement.
-        let removed_share = if rows.is_empty() {
-            0
-        } else {
-            u64::try_from(u128::from(row_bytes) * rows_removed as u128 / rows.len() as u128)
-                .unwrap_or(row_bytes)
-        };
-        usage.search = usage.search.saturating_sub(removed_share);
+    if let (Some(cache), true) = (search, rows_removed > 0) {
+        // Rows rewritten since they were measured stay: count what is there.
+        usage.search = cache.store_bytes()?;
     }
     let evicted_records = files_removed + rows_removed;
     if evicted_records > 0 {
@@ -437,30 +438,29 @@ impl HuggingFaceClient {
                     Run::Measure => apply(&cache_dir, search, None).map(|done| Some(done.bound)),
                     Run::Enforce { added } => {
                         let max_bytes = max_bytes(search)?;
-                        let written = match estimate(&cache_dir) {
-                            Some(known) => {
-                                let search_bytes = match search {
-                                    Some(cache) => cache.used_page_bytes()?,
-                                    None => 0,
-                                };
-                                let written = known.written_since.saturating_add(added);
-                                if known
-                                    .files
-                                    .saturating_add(written)
-                                    .saturating_add(search_bytes)
-                                    <= max_bytes
-                                {
-                                    record_write(&cache_dir, added);
-                                    return Ok(None);
-                                }
-                                written
+                        if let Some(known) = estimate(&cache_dir) {
+                            let search_bytes = match search {
+                                Some(cache) => cache.store_bytes()?,
+                                None => 0,
+                            };
+                            if known
+                                .files
+                                .saturating_add(known.written_since)
+                                .saturating_add(added)
+                                .saturating_add(search_bytes)
+                                <= max_bytes
+                            {
+                                record_write(&cache_dir, added);
+                                return Ok(None);
                             }
-                            None => 0,
+                        }
+                        // Over the bound (or not known): free a share of it
+                        // beyond, so the next writes fit without measuring.
+                        let evict = Evict {
+                            over: max_bytes,
+                            to: max_bytes.saturating_sub(max_bytes / WRITE_EVICTION_SHARE),
                         };
-                        // Leave room for as much writing as came since the
-                        // last measurement before measuring again.
-                        apply(&cache_dir, search, Some(max_bytes.saturating_sub(written)))
-                            .map(|done| Some(done.bound))
+                        apply(&cache_dir, search, Some(evict)).map(|done| Some(done.bound))
                     }
                     Run::Set(max_bytes) => {
                         let Some(cache) = search else {
@@ -469,7 +469,11 @@ impl HuggingFaceClient {
                             });
                         };
                         cache.set_max_size_bytes(max_bytes)?;
-                        match apply(&cache_dir, search, Some(max_bytes)) {
+                        let evict = Evict {
+                            over: max_bytes,
+                            to: max_bytes,
+                        };
+                        match apply(&cache_dir, search, Some(evict)) {
                             Ok(done) => {
                                 if done.rows_removed > 0 {
                                     // Return freed pages to the disk.
@@ -532,9 +536,9 @@ impl HuggingFaceClient {
             .ok_or_else(|| PumasError::Other("HF cache bound was not measured".into()))
     }
 
-    /// Keep the stores within the bound after writing `added_bytes` to the
-    /// tree or detail files (0 for search-cache writes, whose pages are read
-    /// directly). A failure is logged, not returned: the write it follows
+    /// Keep the stores within the bound after a write that grew the tree or
+    /// detail files by `added_bytes` (0 for search-cache writes, which are
+    /// summed directly). A failure is logged, not returned: the write it follows
     /// already succeeded, and the next write enforces the bound again.
     pub(crate) async fn enforce_cache_bound(&self, added_bytes: u64) {
         if let Err(error) = self
@@ -728,15 +732,17 @@ mod tests {
                 .bytes
         };
         let (search_row, repo_row) = (row_bytes(true), row_bytes(false));
+        // The database's own pages count too and are never evicted.
+        let schema = stores.search.schema_bytes().unwrap();
 
         let before = stores.client.cache_bound().await.unwrap();
         assert_eq!(before.max_bytes, HF_CACHE_DEFAULT_MAX_BYTES);
         assert_eq!(before.repo_tree_bytes, 2000);
         assert_eq!(before.model_detail_bytes, detail_bytes);
-        assert_eq!(before.search_cache_bytes, search_row + repo_row);
+        assert_eq!(before.search_cache_bytes, search_row + repo_row + schema);
         assert_eq!(
             before.used_bytes,
-            2000 + detail_bytes + search_row + repo_row
+            2000 + detail_bytes + search_row + repo_row + schema
         );
         assert_eq!(before.evicted_records, 0);
 
@@ -752,30 +758,34 @@ mod tests {
         assert_eq!(stores.search.get_stats().unwrap().search_count, 0);
         assert!(detail.exists() && new_tree.exists());
         assert_eq!(stores.search.get_stats().unwrap().repo_count, 1);
-        assert_eq!(after.used_bytes, 1000 + detail_bytes + repo_row);
+        assert_eq!(after.used_bytes, 1000 + detail_bytes + repo_row + schema);
         assert_eq!(
             stores.search.get_config().unwrap().max_size_bytes,
             before.used_bytes - 1000 - search_row
         );
 
         // Lower again: the detail record and the repository row go next.
-        let after = stores.client.set_cache_max_bytes(1000).await.unwrap();
+        let after = stores
+            .client
+            .set_cache_max_bytes(1000 + schema)
+            .await
+            .unwrap();
         assert_eq!(after.evicted_records, 2);
         assert!(!detail.exists());
         assert_eq!(stores.search.get_stats().unwrap().repo_count, 0);
         assert!(new_tree.exists());
-        assert_eq!(after.used_bytes, 1000);
+        assert_eq!(after.used_bytes, 1000 + schema);
         assert_eq!(std::fs::metadata(&other).unwrap().len(), 5000);
     }
 
     #[tokio::test]
     async fn records_are_never_expired_by_age_and_writes_enforce_the_bound() {
         let stores = stores();
-        // The empty database's own pages count too and cannot be evicted.
-        let base = stores.search.used_page_bytes().unwrap();
+        // The database's own pages count too and cannot be evicted.
+        let base = stores.search.schema_bytes().unwrap();
         // A year-old record of every kind stays while the stores fit.
         let tree = stores.cache_dir.join("hf_acme_year_files.json");
-        write_aged(&tree, 1000, 365);
+        write_aged(&tree, 5000, 365);
         let detail = super::super::metadata::seed_test_detail_record(&stores.client, "acme/year");
         age_file(&detail, 365);
         stores
@@ -808,7 +818,10 @@ mod tests {
 
         // A bound below what is stored is enforced by the next write,
         // oldest first; the newest record stays.
-        stores.search.set_max_size_bytes(1000 + base).unwrap();
+        // Room for the new file and the schema after a write-triggered
+        // eviction, which frees a share of the bound beyond it.
+        let max = ((1000 + base) * WRITE_EVICTION_SHARE).div_ceil(WRITE_EVICTION_SHARE - 1) + 16;
+        stores.search.set_max_size_bytes(max).unwrap();
         let fresh = stores.cache_dir.join("hf_acme_fresh_files.json");
         write_aged(&fresh, 1000, 0);
         stores.client.enforce_cache_bound(1000).await;
@@ -951,27 +964,31 @@ mod tests {
     #[tokio::test]
     async fn writes_within_the_estimate_do_not_measure_and_passing_it_does() {
         let stores = stores();
-        let base = stores.search.used_page_bytes().unwrap();
-        stores.search.set_max_size_bytes(1500 + base).unwrap();
+        let base = stores.search.store_bytes().unwrap();
+        stores.search.set_max_size_bytes(base + 100_000).unwrap();
         let first = stores.cache_dir.join("hf_acme_first_files.json");
-        write_aged(&first, 1000, 2);
-        stores.client.enforce_cache_bound(1000).await;
+        write_aged(&first, 50_000, 3);
+        stores.client.enforce_cache_bound(50_000).await;
         assert!(first.exists());
         // A file written behind this process's back is not seen while the
         // estimate says the stores fit...
         let second = stores.cache_dir.join("hf_acme_second_files.json");
-        write_aged(&second, 200, 1);
+        write_aged(&second, 200, 2);
         stores.client.enforce_cache_bound(10).await;
         assert!(first.exists() && second.exists());
+        assert_eq!(stores.client.cache_measurements(), 1);
         // ...and a write that passes the estimate measures and evicts,
-        // oldest first, to below the bound by what was written since.
-        stores.client.enforce_cache_bound(600).await;
-        assert!(!first.exists() && second.exists());
+        // oldest first.
+        let third = stores.cache_dir.join("hf_acme_third_files.json");
+        write_aged(&third, 50_000, 0);
+        stores.client.enforce_cache_bound(50_000).await;
+        assert_eq!(stores.client.cache_measurements(), 2);
+        assert!(!first.exists() && second.exists() && third.exists());
         // So does a write with no estimate known.
-        write_aged(&first, 1400, 3);
+        write_aged(&first, 60_000, 4);
         stores.client.forget_cache_usage_estimate();
         stores.client.enforce_cache_bound(0).await;
-        assert!(!first.exists() && second.exists());
+        assert!(!first.exists() && second.exists() && third.exists());
     }
 
     #[tokio::test]
@@ -990,36 +1007,40 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn small_writes_at_the_bound_measure_once_per_the_room_they_used() {
+    async fn small_writes_at_the_bound_measure_once_per_a_share_of_it() {
         let stores = stores();
-        stores.search.set_max_size_bytes(10_000).unwrap();
-        // Fill the files to the bound (the empty search store uses a few
-        // pages, which count too).
-        let search_bytes = stores.search.used_page_bytes().unwrap();
-        stores
-            .search
-            .set_max_size_bytes(10_000 + search_bytes)
-            .unwrap();
-        for index in 0..10 {
+        let base = stores.search.store_bytes().unwrap();
+        let max = base + 36_000;
+        stores.search.set_max_size_bytes(max).unwrap();
+        // Fill the bound exactly with 90-byte files, oldest first: without
+        // the share freed beyond the bound, every later write would measure.
+        for index in 0..400 {
             let tree = stores
                 .cache_dir
                 .join(format!("hf_acme_fill{index}_files.json"));
-            write_aged(&tree, 1000, 100 - index);
+            write_aged(&tree, 90, 1000 - index);
         }
         stores.client.enforce_cache_bound(0).await;
         assert_eq!(stores.client.cache_measurements(), 1);
-        // Ten small writes: the first passes the bound, measures and leaves
-        // room for the writing since; the rest fit in that room.
-        for index in 0..10 {
+        let writes = 200_u64;
+        for index in 0..writes {
             let tree = stores
                 .cache_dir
                 .join(format!("hf_acme_small{index}_files.json"));
             write_aged(&tree, 90, 0);
             stores.client.enforce_cache_bound(90).await;
+            assert!(tree.exists());
         }
-        assert_eq!(stores.client.cache_measurements(), 2);
-        assert!(!stores.cache_dir.join("hf_acme_fill0_files.json").exists());
         let bound = stores.client.cache_bound().await.unwrap();
         assert!(bound.used_bytes <= bound.max_bytes, "{bound:?}");
+        // One write-triggered measurement per share of the bound written,
+        // not one per write, and the share does not shrink with use.
+        let share = max / WRITE_EVICTION_SHARE;
+        let expected = usize::try_from((writes * 90).div_ceil(share)).unwrap();
+        let measured = stores.client.cache_measurements() - 2;
+        assert!(
+            (1..=expected).contains(&measured),
+            "{measured} measurements for {writes} writes (expected at most {expected})"
+        );
     }
 }

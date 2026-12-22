@@ -34,6 +34,28 @@ const LEGACY_DEFAULT_MAX_SIZE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const SIZE_BOUND_SCOPE_KEY: &str = "max_size_bytes_scope";
 const SIZE_BOUND_SCOPE: &str = "hf-cache-stores";
 
+/// A search row's bytes against the size bound: its stored values, plus the
+/// key columns again in the primary-key index and `searched_at` again in
+/// `idx_search_cache_time`, plus a row id in each index. An estimate of what
+/// SQLite stores, the same at every measurement, so eviction and the figures
+/// agree; page fill and free pages are not counted.
+const SEARCH_ROW_BYTES: &str = "(2 * (length(CAST(query_normalized AS BLOB)) \
+     + COALESCE(length(CAST(kind AS BLOB)), 0) + 16) \
+     + length(CAST(result_repo_ids AS BLOB)) + 2 * length(CAST(searched_at AS BLOB)) \
+     + COALESCE(length(CAST(seen_with AS BLOB)), 0) + 16)";
+
+/// A repository row's bytes against the size bound, as for searches: its
+/// stored values, plus `repo_id`, `last_accessed` and `last_modified` again
+/// in their indexes, plus a row id in each index.
+const REPO_ROW_BYTES: &str = "(2 * length(CAST(repo_id AS BLOB)) \
+     + 2 * COALESCE(length(CAST(last_modified AS BLOB)), 0) \
+     + length(CAST(name AS BLOB)) + length(CAST(developer AS BLOB)) \
+     + length(CAST(kind AS BLOB)) + length(CAST(formats AS BLOB)) \
+     + length(CAST(quants AS BLOB)) + COALESCE(length(CAST(download_options AS BLOB)), 0) \
+     + length(CAST(url AS BLOB)) + length(CAST(cached_at AS BLOB)) \
+     + 2 * length(CAST(last_accessed AS BLOB)) + COALESCE(length(CAST(seen_with AS BLOB)), 0) \
+     + 3 * 8 + 3 * 8)";
+
 /// Default search TTL (24 hours). No longer applied: kept for the
 /// configuration's shape.
 const DEFAULT_SEARCH_TTL_SECONDS: u64 = 24 * 60 * 60;
@@ -1059,10 +1081,10 @@ impl HfSearchCache {
         self.remove_bound_records(&keys)
     }
 
-    /// Every row as a record against the size bound: search rows sized by
-    /// their stored text, repository rows by their recorded size, both scaled
-    /// to the database's used pages. A row whose time cannot be read counts
-    /// as the oldest.
+    /// Every row as a record against the size bound, sized by its stored
+    /// bytes and the copies its table's indexes keep (`SEARCH_ROW_BYTES`,
+    /// `REPO_ROW_BYTES`). A row whose time cannot be read counts as the
+    /// oldest.
     pub(crate) fn bound_records(&self) -> Result<Vec<BoundRecord<SearchCacheKey>>> {
         let conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
@@ -1079,15 +1101,10 @@ impl HfSearchCache {
         };
         let mut records = Vec::new();
         let mut statement = conn
-            .prepare(
-                r#"
-                SELECT query_normalized, kind, result_limit, result_offset, searched_at,
-                       length(query_normalized) + COALESCE(length(kind), 0)
-                         + length(result_repo_ids) + length(searched_at)
-                         + COALESCE(length(seen_with), 0) + 16
-                FROM search_cache
-                "#,
-            )
+            .prepare(&format!(
+                "SELECT query_normalized, kind, result_limit, result_offset, searched_at, \
+                 {SEARCH_ROW_BYTES} FROM search_cache"
+            ))
             .map_err(database_error)?;
         let rows = statement
             .query_map([], |row| {
@@ -1117,7 +1134,9 @@ impl HfSearchCache {
         }
         drop(statement);
         let mut statement = conn
-            .prepare("SELECT repo_id, cached_at, data_size_bytes FROM repo_details")
+            .prepare(&format!(
+                "SELECT repo_id, cached_at, {REPO_ROW_BYTES} FROM repo_details"
+            ))
             .map_err(database_error)?;
         let rows = statement
             .query_map([], |row| {
@@ -1136,56 +1155,64 @@ impl HfSearchCache {
                 key: SearchCacheKey::Repo { repo_id, at },
             });
         }
-        drop(statement);
-        // The row sizes above are estimates of the stored data. Scale them
-        // so they add up to the pages the database actually uses (indexes
-        // and page overhead included, free pages not), so the bound and the
-        // reported use match the file.
-        let used_bytes = Self::used_page_bytes_of(&conn)?;
-        let estimated = records
-            .iter()
-            .fold(0_u64, |total, record| total.saturating_add(record.bytes));
-        if estimated > 0 && used_bytes > estimated {
-            for record in &mut records {
-                record.bytes = u64::try_from(
-                    u128::from(record.bytes) * u128::from(used_bytes) / u128::from(estimated),
-                )
-                .unwrap_or(u64::MAX);
-            }
-            // Rounding down leaves a remainder; the rows still add up to
-            // the used pages exactly.
-            let scaled = records
-                .iter()
-                .fold(0_u64, |total, record| total.saturating_add(record.bytes));
-            if let Some(last) = records.last_mut() {
-                last.bytes = last.bytes.saturating_add(used_bytes.saturating_sub(scaled));
-            }
-        }
         Ok(records)
     }
 
-    /// The bytes of the database pages in use (free pages excluded): what
-    /// the search store counts against the size bound.
-    pub(crate) fn used_page_bytes(&self) -> Result<u64> {
+    /// The bytes the search store counts against the size bound: every
+    /// row's estimate (as `bound_records` gives it) plus the schema pages.
+    /// One aggregate query, cheap enough to run on every write.
+    pub(crate) fn store_bytes(&self) -> Result<u64> {
         let conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
             source: None,
         })?;
-        Self::used_page_bytes_of(&conn)
+        let rows: i64 = conn
+            .query_row(
+                &format!(
+                    "SELECT (SELECT COALESCE(SUM({SEARCH_ROW_BYTES}), 0) FROM search_cache) \
+                          + (SELECT COALESCE(SUM({REPO_ROW_BYTES}), 0) FROM repo_details)"
+                ),
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| PumasError::Database {
+                message: format!("Failed to measure the HF search cache: {}", e),
+                source: Some(e),
+            })?;
+        Ok(u64::try_from(rows)
+            .unwrap_or(0)
+            .saturating_add(Self::schema_bytes_of(&conn)?))
     }
 
-    fn used_page_bytes_of(conn: &Connection) -> Result<u64> {
-        let pages = |pragma: &str| {
-            conn.query_row(&format!("PRAGMA {pragma}"), [], |row| row.get::<_, i64>(0))
-                .map(|value| u64::try_from(value).unwrap_or(0))
-                .map_err(|e| PumasError::Database {
-                    message: format!("Failed to read HF search cache size: {}", e),
-                    source: Some(e),
-                })
+    /// The pages every SQLite database holds whatever its rows: the header
+    /// page and one root page per table and index. Counted against the
+    /// bound, never evicted.
+    pub(crate) fn schema_bytes(&self) -> Result<u64> {
+        let conn = self.conn.lock().map_err(|e| PumasError::Database {
+            message: format!("Failed to lock database: {}", e),
+            source: None,
+        })?;
+        Self::schema_bytes_of(&conn)
+    }
+
+    fn schema_bytes_of(conn: &Connection) -> Result<u64> {
+        let database_error = |e: rusqlite::Error| PumasError::Database {
+            message: format!("Failed to read the HF search cache schema: {}", e),
+            source: Some(e),
         };
-        Ok(pages("page_count")?
-            .saturating_sub(pages("freelist_count")?)
-            .saturating_mul(pages("page_size")?))
+        let trees: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE rootpage > 0",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(database_error)?;
+        let page_size: i64 = conn
+            .query_row("PRAGMA page_size", [], |row| row.get(0))
+            .map_err(database_error)?;
+        Ok(u64::try_from(trees.saturating_add(1))
+            .unwrap_or(0)
+            .saturating_mul(u64::try_from(page_size).unwrap_or(0)))
     }
 
     /// Return the database's free pages to the file system, after evictions

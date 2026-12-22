@@ -737,9 +737,13 @@ impl HuggingFaceClient {
                 let _budget_admission = budget_guard;
                 #[cfg(test)]
                 metadata_fixture_effect_gate(&path);
-                // The bytes now on disk, as the bound measures them.
-                budget::publish(&path, &observation)
-                    .map(|()| std::fs::metadata(&path).map_or(0, |metadata| metadata.len()))
+                // How much the files grew, as the bound measures them: a
+                // revalidation replaces the earlier record.
+                let len = |path: &std::path::Path| {
+                    std::fs::metadata(path).map_or(0, |metadata| metadata.len())
+                };
+                let replaced = len(&path);
+                budget::publish(&path, &observation).map(|()| len(&path).saturating_sub(replaced))
             })
             .await;
         if let Ok(Ok(written)) = result {

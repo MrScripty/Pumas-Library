@@ -104,21 +104,24 @@ download menu requests that repository's details.
   cache hit rewrites repository rows from data already held and keeps their
   `cached_at`, so `observed_at` stays when Hugging Face was last asked. A
   search whose repository rows were evicted is a miss, not a partial result.
-- Sizes are file lengths for trees and details, and `search.sqlite`'s used
-  pages (page count less free pages, indexes included) for the search
-  cache, shared among its rows by their stored sizes. Ordinary writes reuse
-  free pages; after the user lowers the bound and rows were evicted, the
-  database is compacted (`VACUUM`) so the file shrinks.
+- Sizes are file lengths for trees and details. For the search cache each
+  row counts its stored bytes plus the copies its table's indexes keep, and
+  the database's header and table and index root pages count as a floor
+  that is never evicted. This is an estimate of what SQLite stores (page fill
+  and free pages are not counted), the same at every measurement, so the
+  figures and eviction agree. Ordinary writes reuse free pages; after the
+  user lowers the bound and rows were evicted, the database is compacted
+  (`VACUUM`) so the file shrinks.
 - When it runs: at once when the bound is set; after a write only when the
-  stores may have passed the bound. A tree or detail write adds the bytes it
-  left on disk to a running estimate of the files per cache directory in
-  this process; the search store's used pages are read directly (a cheap
-  query). The stores are measured (every file and row listed) and evicted
-  only when that sum passes the bound or no estimate is known yet (the first
-  write after start). A write-triggered eviction goes below the bound by the
-  bytes written since the last measurement, so writing at the bound measures
-  about once per that much writing. Writes by other processes are enforced by
-  those processes.
+  stores may have passed the bound. A tree or detail write adds how much it
+  grew the files (a rewrite counts only what it added) to a running estimate
+  per cache directory in this process; the search store is summed by one
+  query. The stores are measured (every file and row listed) and evicted
+  only when that total passes the bound or no estimate is known yet (the
+  first write after start). A write-triggered eviction frees a further
+  sixteenth of the bound, so writing at the bound measures about once per
+  sixteenth written, however long it runs. Writes by other processes are
+  enforced by those processes.
 - A search key's `kind` is nullable, and SQLite keeps NULLs distinct in a
   primary key, so earlier builds stored a new row each time a search with no
   kind was repeated (673 such rows on the owner's install). A write now
@@ -144,7 +147,10 @@ download menu requests that repository's details.
   `cached_at` that was measured, and a file only if it still has the measured
   length, modification time and (on Unix) device and inode, so a record
   rewritten meanwhile stays: every cache write is an atomic rename, so a
-  rewrite is a new inode even where the clock is coarse.
+  rewrite is a new inode even where the clock is coarse. Off Unix the check
+  is length and modification time only, so on a file system with a coarse
+  clock (FAT, exFAT) a same-length rewrite within one clock tick can still be
+  removed; it is fetched again on next use.
   Coordination is per process and per lexical directory path; separate
   processes and path aliases are not coordinated.
 - Offline discovery projects each detail record into its listing entry as it

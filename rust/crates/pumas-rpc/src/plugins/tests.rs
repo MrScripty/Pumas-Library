@@ -24,11 +24,7 @@ fn fixture(name: &str) -> serde_json::Value {
     serde_json::from_str(&text).unwrap()
 }
 
-const BASALT_EMBEDDED: bool = cfg!(all(
-    feature = "basalt",
-    target_os = "linux",
-    target_arch = "x86_64"
-));
+const BASALT_EMBEDDED: bool = cfg!(feature = "basalt");
 
 #[test]
 fn every_shipped_manifest_decodes_and_is_embedded_where_its_build_allows() {
@@ -153,6 +149,8 @@ fn each_manifest_projects_the_provider_behavior_pumas_had_before_manifests() {
 fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
     // `get_runtime_providers.json` was captured from main before manifests
     // (every runtime installed, no device narrowing) on a build with Basalt.
+    // Basalt's slot range is since the installed release's (no fixed
+    // maximum), with its description.
     // The descriptor fields ADR 0014 and the installed-build device default
     // add, and the serving tasks added for video and speech, are additive:
     // with them removed, the output is byte-for-byte what main returned.

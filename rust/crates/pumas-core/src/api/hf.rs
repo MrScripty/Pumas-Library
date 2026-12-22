@@ -4635,6 +4635,15 @@ pub(super) mod tests {
         root: &std::path::Path,
         download_base_url: Option<String>,
     ) -> PumasApi {
+        recovery_api_fixture_with_search_cache(root, download_base_url, None).await
+    }
+
+    /// The recovery fixture with the SQLite search cache the builder attaches.
+    pub(crate) async fn recovery_api_fixture_with_search_cache(
+        root: &std::path::Path,
+        download_base_url: Option<String>,
+        search_cache: Option<Arc<model_library::HfSearchCache>>,
+    ) -> PumasApi {
         use crate::api::{
             PrimaryState, ReconciliationCoordinator, RuntimeTasks, WatcherWriteSuppressor,
         };
@@ -4657,6 +4666,9 @@ pub(super) mod tests {
         let persistence = Arc::new(model_library::DownloadPersistence::new(&root.join("state")));
         client.set_persistence(persistence.clone());
         client.set_download_importer(Arc::new(model_library::ModelImporter::new(library.clone())));
+        if let Some(cache) = search_cache {
+            client.set_search_cache(cache);
+        }
         let tasks = RuntimeTasks::default();
         library
             .install_mutation_authority(

@@ -620,6 +620,78 @@ fn trellis_cpp_windows_zips_install_the_server_beside_its_dlls() {
     }
 }
 
+/// A Basalt release zip, as upstream publishes it for Windows x64 and Arm64
+/// (one top directory `basalt-<tag>-<platform>`, the engine under `bin`, no
+/// Python environment), installs with the engine at this platform's entry
+/// and the server requirements the archive declares. Run on every host: the
+/// format follows the asset's name, the engine's file name the host's.
+#[test]
+fn native_basalt_zips_install_the_engine_and_declare_the_server_requirements() {
+    use pumas_library::basalt_distribution::{self as basalt, PythonRequirements};
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    if cfg!(windows) {
+        assert_eq!(
+            NativeRuntime::Basalt.entry_relative_path(),
+            "bin/basalt.exe"
+        );
+        assert_eq!(basalt::SERVER_PYTHON, ".venv/Scripts/python.exe");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for asset in [
+        "basalt-v0.10.0-windows-x64.zip",
+        "basalt-v0.10.0-windows-arm64.zip",
+    ] {
+        let path = dir.path().join(asset);
+        let top = asset.trim_end_matches(".zip");
+        let mut writer = ZipWriter::new(File::create(&path).unwrap());
+        for (entry, contents) in [
+            (basalt::ENTRY, &b"MZ stub engine"[..]),
+            ("serve/server.py", b"print('stub')\n"),
+            (
+                basalt::PYPROJECT_FILE,
+                b"[project]\nrequires-python = \">=3.12,<3.15\"\ndependencies = []\n",
+            ),
+        ] {
+            writer
+                .start_file(format!("{top}/{entry}"), SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(contents).unwrap();
+        }
+        writer.finish().unwrap();
+        let stage = dir.path().join(format!("{asset}.stage"));
+        std::fs::create_dir(&stage).unwrap();
+        VersionInstaller::extract_native_archive_from(
+            NativeRuntime::Basalt,
+            File::open(&path).unwrap(),
+            &stage,
+            asset,
+        )
+        .unwrap();
+        assert!(stage.join(basalt::ENTRY).is_file(), "{asset}");
+        assert!(stage.join("serve/server.py").is_file(), "{asset}");
+        assert_eq!(
+            basalt::declared_python_requirements(&stage).unwrap(),
+            PythonRequirements::Project(stage.join(basalt::PYPROJECT_FILE)),
+            "{asset}"
+        );
+    }
+    // A format no runtime extracts is refused with the runtime's name.
+    let stage = dir.path().join("unknown.stage");
+    std::fs::create_dir(&stage).unwrap();
+    let error = VersionInstaller::extract_native_archive_from(
+        NativeRuntime::Basalt,
+        File::open(dir.path().join("basalt-v0.10.0-windows-x64.zip")).unwrap(),
+        &stage,
+        "basalt-v0.10.0-windows-x64.7z",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("Unsupported Basalt archive format"),
+        "{error}"
+    );
+}
+
 /// Live: the current trellis.cpp releases as GitHub lists them now (no tag is
 /// pinned). Every asset of the newest published release other than the
 /// `trellis-studio-*` desktop app (and any listed sidecar) must be offered for

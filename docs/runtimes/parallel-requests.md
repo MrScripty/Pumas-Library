@@ -11,7 +11,7 @@ The setting is called **Requests at once** in the run panel and in a preset's se
 | llama.cpp, one process per model | Each run, or the preset | Up to 4, as many as fit (see below) | The run's context length, or shared: llama.cpp's own context when none is set |
 | llama.cpp router | The preset | 4 | Shared: the model's context |
 | Ollama (managed) | The preset (`OLLAMA_NUM_PARALLEL`) | Pumas' own `OLLAMA_NUM_PARALLEL`, else 1 | Ollama's own context, reserved per request |
-| Basalt | The preset (`--parallel`, 1 to 8) | 1 | The whole context (`--slot-full-context`) |
+| Basalt | The preset (`--max-running`, or `--parallel` before 0.7), up to what the release declares | 1 | The whole context |
 | Torch | Not settable | 1 per device | Not applicable |
 | ONNX, trellis.cpp, external runtimes | Not settable | Not reported | Not applicable |
 
@@ -48,9 +48,9 @@ Pumas sets `OLLAMA_NUM_PARALLEL` for a managed Ollama preset that sets a count. 
 
 ### Basalt
 
-Basalt 0.5.6 and 0.5.7 take `--parallel N` (1 to 8, default 1). Other requests wait in its router queue. Its `--max-context` is divided among the slots unless `--slot-full-context` gives each slot all of it. The slots' KV cache comes out of Basalt's expert cache.
+Each Basalt release declares its own setting and range in its server's `--help`. Up to 0.6 it is `--parallel N` (1 to 8 in 0.5, 1 to 64 in 0.6); in 0.5 `--max-context` is divided among the slots unless `--slot-full-context` gives each slot all of it. From 0.6 the slots share one KV pool that reaches the whole context, and 0.7 renamed the setting `--max-running N` (1 to 64). Other requests wait in Basalt's queue.
 
-Pumas passes `--parallel N --slot-full-context` when a preset sets more than one. When the preset sets none, it passes nothing, so a Basalt release without `--parallel` still starts. A change applies when the preset's Basalt next starts. Saving a preset with more than 8 is refused with the reason.
+Pumas reads the installed release's help when a preset sets more than one, and passes the flag it declares, with `--slot-full-context` where the release has it. A count above the release's stated range, or a release that declares no such setting, is refused at launch with the reason. When the preset sets none, Pumas passes nothing. A change applies when the preset's Basalt next starts.
 
 ### Torch and ONNX
 
@@ -70,7 +70,7 @@ Update events and the gateway's snapshot do not carry it. A client that needs th
 ## API
 
 - `ModelServingConfig.parallel_requests` (optional) sets the count per run where the provider mode lists the `parallel_requests` request control: the dedicated llama.cpp mode. Elsewhere a set value is refused as `unsupported_placement`, with the place to set it instead.
-- `RuntimeSchedulerSettings.parallel_requests` (optional) sets it on a managed preset. Saving refuses 0, values above the runtime's maximum (8 for Basalt, 256 for llama.cpp), and runtimes that take no setting.
+- `RuntimeSchedulerSettings.parallel_requests` (optional) sets it on a managed preset. Saving refuses 0, values above the runtime's maximum (256 for llama.cpp; Basalt's range is the installed release's, checked at launch), and runtimes that take no setting.
 - `get_model_run_options` accepts an optional draft: `profile_id`, `device_mode`, `context_size` and `parallel_requests` (a 0 is refused). For the draft's provider, the answer's `parallel_requests` plan gives:
   - the slot count and its source;
   - the default and the maximum;

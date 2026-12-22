@@ -1,5 +1,5 @@
 import type { BaseResponse } from './api-common';
-import type { AvailableVersionsOutcome, CancelInstallationOutcome, CheckVersionDependenciesOutcome, GetReleaseDependenciesOutcome, GithubCacheStatusOutcome, InstallationProgressOutcome, InstalledVersionsOutcome, InstallVersionDependenciesOutcome, InstallVersionOutcome, RemoveVersionOutcome, RepairVersionOutcome, RuntimeInstallsOutcome, SelectedVersionOutcome, SetDefaultVersionOutcome, SwitchVersionOutcome, ValidateInstallationsOutcome, VersionInfoOutcome, VersionRepairOutcome, VersionStatusOutcome } from '@pumas/desktop-contract';
+import type { AvailableVersionsOutcome, CancelInstallationOutcome, CheckVersionDependenciesOutcome, DismissRuntimeInstallFailureOutcome, GetReleaseDependenciesOutcome, GithubCacheStatusOutcome, InstallationProgressOutcome, InstalledVersionsOutcome, InstallVersionDependenciesOutcome, InstallVersionOutcome, RemoveVersionOutcome, RepairVersionOutcome, RuntimeInstallsOutcome, SelectedVersionOutcome, SetDefaultVersionOutcome, SwitchVersionOutcome, ValidateInstallationsOutcome, VersionInfoOutcome, VersionRepairOutcome, VersionStatusOutcome } from '@pumas/desktop-contract';
 export type { VersionReleaseAsset, VersionReleaseInfo } from '@pumas/desktop-contract';
 
 // ============================================================================
@@ -21,6 +21,8 @@ export type VersionRepairResponse = VersionRepairOutcome;
 export type RepairVersionResponse = RepairVersionOutcome;
 
 export type RuntimeInstallsResponse = RuntimeInstallsOutcome;
+
+export type DismissRuntimeInstallFailureResponse = DismissRuntimeInstallFailureOutcome;
 
 export type SwitchVersionResponse = SwitchVersionOutcome;
 

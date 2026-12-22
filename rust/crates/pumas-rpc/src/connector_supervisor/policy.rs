@@ -25,6 +25,9 @@ pub(super) fn routable_endpoints(manifest: &ConnectorManifest) -> BTreeSet<Conne
 pub(super) struct Effective {
     /// Picked models a profile serves now.
     pub(super) shared: Vec<SharedModel>,
+    /// The aliases of picked models no profile serves now: the listener
+    /// refuses their calls as unavailable for now, not as unknown.
+    pub(super) unserved: BTreeSet<String>,
     /// Allowed endpoints that a shared model's capabilities give.
     pub(super) endpoints: BTreeSet<ConnectorEndpoint>,
     /// `--slots`: the largest capacity among shared models (1 when unknown),
@@ -75,6 +78,7 @@ pub(super) fn effective(
     served: &[ServedModelFact],
 ) -> Effective {
     let mut shared = Vec::new();
+    let mut unserved = BTreeSet::new();
     let mut slots: Option<u32> = None;
     for pick in &settings.picked_models {
         if let Some(fact) = served.iter().find(|fact| fact.model_id == pick.model_id) {
@@ -84,6 +88,8 @@ pub(super) fn effective(
             });
             let capacity = fact.slots.unwrap_or(1).max(1);
             slots = Some(slots.map_or(capacity, |slots| slots.max(capacity)));
+        } else {
+            unserved.insert(pick.alias.clone());
         }
     }
     // Sharing starts with zero served models (owner decision 2026-12-17):
@@ -104,6 +110,7 @@ pub(super) fn effective(
         .map(|control| control.max);
     Effective {
         shared,
+        unserved,
         endpoints,
         slots: match (slots, max) {
             (Some(slots), Some(max)) => Some(slots.min(max)),

@@ -781,6 +781,48 @@ pub struct RepoFileTree {
     pub cache_version: u32,
 }
 
+/// How a cached Hugging Face record was seen: by an anonymous request, or by
+/// a request that carried the user's Hugging Face token.
+///
+/// A token-seen record can describe a gated or private repository. It is kept
+/// after sign-out and is tagged so a consumer can say how it was learned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HfSeenWith {
+    /// The request carried no Hugging Face credential.
+    Anonymous,
+    /// The request carried the user's Hugging Face token.
+    Token,
+}
+
+impl HfSeenWith {
+    /// Classify a request by whether it carried an `Authorization` value.
+    pub(crate) fn from_auth<T>(auth: Option<&T>) -> Self {
+        if auth.is_some() {
+            Self::Token
+        } else {
+            Self::Anonymous
+        }
+    }
+
+    /// The stored and wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Anonymous => "anonymous",
+            Self::Token => "token",
+        }
+    }
+
+    /// Parse the stored spelling. Unknown values are not a tag.
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "anonymous" => Some(Self::Anonymous),
+            "token" => Some(Self::Token),
+            _ => None,
+        }
+    }
+}
+
 impl RepoFileTree {
     /// The Hub's size and Git blob id for one regular file, when recorded.
     pub(crate) fn regular_file_detail(&self, filename: &str) -> Option<&RegularFileInfo> {

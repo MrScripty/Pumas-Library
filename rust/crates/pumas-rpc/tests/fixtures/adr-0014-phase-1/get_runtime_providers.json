@@ -455,8 +455,8 @@
           "provider_mode": "basalt_serve",
           "scope": "preset",
           "default_slots": 1,
-          "maximum": 8,
-          "description": "Requests Basalt serves at once (--parallel, at most 8). Each keeps the whole context; their KV cache comes out of Basalt's expert cache. Unset, 1, Basalt's own default. Applies when this preset's Basalt next starts."
+          "maximum": null,
+          "description": "Requests Basalt serves at once, up to the most the installed release accepts (--max-running, or --parallel before Basalt 0.7). Each can reach the whole context; their KV cache comes out of Basalt's memory. Unset, 1, Basalt's own default. Applies when this preset's Basalt next starts."
         }
       ]
     }

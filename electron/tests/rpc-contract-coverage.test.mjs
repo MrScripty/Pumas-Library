@@ -106,6 +106,8 @@ const BRIDGE_CALLS = {
   cancel_installation: (api) => api.cancel_installation('ollama'),
   get_installation_progress: (api) => api.get_installation_progress('ollama'),
   list_runtime_installs: (api) => api.list_runtime_installs(),
+  dismiss_runtime_install_failure: (api) =>
+    api.dismiss_runtime_install_failure('llama-cpp', '2026-12-22T10:00:00+00:00'),
   get_version_status: (api) => api.get_version_status('ollama'),
   get_version_info: (api) => api.get_version_info('v1.0.0', 'ollama'),
   get_github_cache_status: (api) => api.get_github_cache_status('ollama'),

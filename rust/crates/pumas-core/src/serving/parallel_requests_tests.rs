@@ -237,7 +237,8 @@ fn preset_defaults_follow_each_runtimes_evidence() {
 
     let basalt = plan_slots(SlotRuntime::Basalt, auto, &facts);
     assert_eq!(basalt.slots, 1);
-    assert_eq!(basalt.maximum, Some(BASALT_MAX_SLOTS));
+    // The installed release declares its own range; the launch checks it.
+    assert_eq!(basalt.maximum, None);
     // Basalt's slots keep the whole context whether or not the run sets one.
     let unset = plan_slots(
         SlotRuntime::Basalt,
@@ -254,9 +255,8 @@ fn preset_defaults_follow_each_runtimes_evidence() {
 fn preset_settings_are_refused_with_reasons() {
     assert!(preset_refusal(Some(SlotRuntime::Ollama), 0).is_some());
     assert!(preset_refusal(Some(SlotRuntime::Ollama), 16).is_none());
-    let basalt = preset_refusal(Some(SlotRuntime::Basalt), BASALT_MAX_SLOTS + 1).unwrap();
-    assert!(basalt.contains("at most 8"), "{basalt}");
-    assert!(preset_refusal(Some(SlotRuntime::Basalt), BASALT_MAX_SLOTS).is_none());
+    assert!(preset_refusal(Some(SlotRuntime::Basalt), 0).is_some());
+    assert!(preset_refusal(Some(SlotRuntime::Basalt), 64).is_none());
     assert!(preset_refusal(None, 2).is_some());
     let llama = preset_refusal(Some(SlotRuntime::LlamaCppRouter), LLAMA_CPP_MAX_SLOTS + 1).unwrap();
     assert!(llama.contains("at most 256"), "{llama}");
@@ -276,11 +276,6 @@ fn launch_arguments_carry_the_slots_and_their_cache() {
     assert_eq!(
         llama_cpp_slot_args(4, None),
         ["--parallel", "4", "--kv-unified"]
-    );
-    assert_eq!(basalt_slot_args(1), ["--parallel", "1"]);
-    assert_eq!(
-        basalt_slot_args(3),
-        ["--parallel", "3", "--slot-full-context"]
     );
 }
 

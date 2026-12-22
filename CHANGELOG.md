@@ -19,11 +19,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   launch are refused with a reason naming it; Pumas never installs the
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
+- Basalt version management: every published Basalt release is listed and
+  any of them installs through the shared version manager, with no version
+  pinned. A release without an archive for the host stays listed with the
+  reason. Pumas drives each release by what it declares: its server
+  requirements (`requirements.txt`, or `pyproject.toml` from 0.8), its slot
+  flag and range (`--parallel` or `--max-running`), and no `--gpu auto`,
+  which 0.5.7 and later refuse. Basalt now installs on Windows x64, Windows
+  Arm64 and Linux Arm64 as well as Linux x64. A launch without cuBLAS 13 or
+  the Visual C++ runtime the engine links is refused with what to install;
+  Pumas installs neither. Linux x64 ran on an RTX 5090 Laptop GPU (v0.10.0,
+  v0.5.7 and v0.5.6). On the other three platforms, Pumas's handling is
+  verified in CI against a stub; it has never run on real Basalt or a
+  Blackwell GPU there. See [docs/runtimes/basalt.md](docs/runtimes/basalt.md).
+
+- A GGUF text model served by Strata receives its saved settings, as on
+  llama.cpp. The Thinking Level reaches Strata's chat requests through the
+  chat template variables Strata reads (`chat_template_kwargs`:
+  `enable_thinking` false for Off, true for On, and `reasoning_effort` for
+  Low, Medium and High), and every sampling setting is sent as its own
+  field. A value the request states under any name Strata reads for it
+  (`reasoning_effort`, `reasoning.effort`, a thinking budget,
+  `max_completion_tokens`, `repetition_penalty`) wins. The settings editor
+  lists Strata beside llama.cpp and Ollama.
+
+- Failed runtime installs stay visible. Each version manager keeps its last
+  failed install or repair attempt, with its reason, until another attempt
+  starts or the user dismisses it; a cancelled attempt is not a failure.
+  `list_runtime_installs` reports these in a new `failures` array (additive),
+  and the new `dismiss_runtime_install_failure {app_id, started_at}` RPC
+  clears one, with a reason when nothing matched. Downloads › Runtimes lists
+  each failed attempt with the backend's reason and a Dismiss control, also
+  after a reload or when the failure happened while another view was open
+  (#282).
+
 - The engine rail and the engine lists show the vLLM and SGLang marks instead
   of their monograms. Each SVG records its source revision, licence or usage
   terms, and what was changed.
 
 ### Fixed
+
+- Connector listener: a call for a model the owner picked to share that no
+  profile serves now is refused 503 `model_unavailable`, with its reason,
+  instead of 404 `model_not_shared`. Until the connector's next rescan
+  withdraws the model (up to 30 s for Community Tokens), the network is told
+  the model is shared here but unavailable for now. 404 `model_not_shared`
+  stays for models the owner never picked.
 
 - A llama.cpp router profile serves each model with the context it asks
   for while other models stay loaded. Pumas refused an explicit
@@ -38,6 +79,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   each now use 5.3 GB of VRAM between them (measured 2026-12-22 with
   `nvidia-smi` per process). Before, Qwen3-VL-2B was refused at 8192 and
   loaded with a 153,600-token context in 19.8 GB, 21.3 GB in all.
+- Find models' **Cached details (offline)** now lists every repository Pumas
+  has seen, not only anonymous file-lookup details. It also reads the search
+  cache's repository rows in `search.sqlite`, and details fetched while signed
+  in to Hugging Face are kept in their own record next to the anonymous one.
+  Gated and private records stay listed after sign-out. Each row shows how it
+  was seen (anonymously, with your Hugging Face token, or not recorded) and
+  the access it reported. On an install with 1,710 cached repositories and no
+  anonymous details, the view went from 0 results to all of them.
+- The Hugging Face caches record how each record was seen. `search.sqlite`
+  gains a nullable `seen_with` column (`anonymous` or `token`) on its search
+  and repository tables, repository tree files gain a `seen_with` field, and
+  token-seen detail records carry `"seen_with": "token"`. Older rows stay
+  untagged, and anonymous detail records keep their existing format.
+
+- An ending runtime install is never missing from `list_runtime_installs`:
+  the attempt's end (its settled progress and any failure) is recorded before
+  it stops being reported as installing. Refusals of a second install name
+  the runtime as its plugin manifest does (`llama.cpp`, not `llama-cpp`)
+  (#282).
+
+- Runtime version tags that Windows would not create as named are refused on
+  every platform, before any download, with the existing `tag` reason and a
+  clause naming the problem: reserved device names in any case and with any
+  extension (`CON`, `nul.txt`, `COM1`, `lpt9.zip`), names ending in a dot or
+  space (`v1.0.`, `v1.0 `), and `:` stream syntax (`a:b`). The check guards
+  every operation on a version's directory, not only installs. Current
+  release tags of the shipped runtimes still install (#270).
 
 ## [0.9.0] - 2026-12-21
 

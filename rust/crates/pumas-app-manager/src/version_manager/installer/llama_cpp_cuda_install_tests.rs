@@ -486,7 +486,7 @@ async fn a_failed_repair_is_kept_like_a_failed_installation() {
     let error = outcome(manager.repair_version(CUDA_TAG).await.unwrap())
         .await
         .unwrap_err();
-    // Its end was recorded before it stopped being reported as installing.
+    // The failure is kept, and the repair is no longer installing.
     let status = manager.install_status().await;
     assert_eq!(status.installing_tag, None);
     let failure = status.last_failure.expect("the failed repair is kept");

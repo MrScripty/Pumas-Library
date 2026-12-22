@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct RuntimeInstallsOutcome {
     success: bool,
     /// One entry per app with an installation in progress, ordered by app id.
+    /// An attempt that has just failed stays here, its progress already
+    /// reporting the failure, until the app records it in `failures`.
     installs: Vec<RuntimeInstall>,
     /// One entry per app whose last installation or repair attempt failed,
     /// ordered by app id. A cancelled attempt is not listed. An entry stays

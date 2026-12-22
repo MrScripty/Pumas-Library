@@ -1,4 +1,4 @@
-import { Activity, Bookmark, CircleArrowUp, MessagesSquare, Power, Share2, Square } from 'lucide-react';
+import { Activity, Bookmark, CircleArrowUp, Info, MessagesSquare, Power, Share2, Square } from 'lucide-react';
 import type { ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contract';
 import type { ModelInfo } from '../../../types/apps';
 import { useConnectors, type ConnectorCommand } from '../../../hooks/useConnectors';
@@ -225,8 +225,9 @@ function InstalledPage({ descriptor, status, refusal, busy, run, libraryModels, 
           </p>
         )}
         {status?.last_error && (
-          <p className="message error" data-testid="connector-last-error" title={formatTime(status.last_error.time)}>
-            {status.last_error.message}
+          <p className="message error" data-testid="connector-last-error">
+            <span>{status.last_error.message}</span>
+            <span className="note">{formatTime(status.last_error.time)}</span>
           </p>
         )}
         {status?.shared_models_reason && (
@@ -300,7 +301,18 @@ function SharingActions({ id, sharing, stopping, busy, run }: {
   );
 }
 
-/** The facts strip: the build, the box, the shared models and the calls, live. */
+/** A focusable info mark whose tooltip holds a fact's detail, for pointer, keyboard and screen reader users alike. */
+function DetailsTip({ label, content, testId }: { label: string; content: string; testId: string }) {
+  return (
+    <Tooltip content={content} wraps>
+      <button type="button" className="act" style={{ width: 24, height: 24 }} aria-label={label} data-testid={testId}>
+        <Info className="i xs" aria-hidden="true" />
+      </button>
+    </Tooltip>
+  );
+}
+
+/** The facts strip: the build, the shared models and the calls, live. */
 function LiveFacts({ descriptor, status, busy, run }: {
   descriptor: ConnectorDescriptor;
   status: ConnectorStatus;
@@ -316,8 +328,8 @@ function LiveFacts({ descriptor, status, busy, run }: {
           `Commit ${install.commit} on ${install.git_ref}`,
           `Built ${formatTime(install.built_at)} with Go ${install.go_version}`,
           `SHA-256 ${install.sha256}`,
-        ].join('\n')
-      : undefined;
+        ].join('. ')
+      : null;
   const commit = install.state === 'installed' ? install.commit : install.state === 'not_installed' ? null : install.installed_commit ?? null;
   const calls = callTotal(status.session);
 
@@ -331,9 +343,10 @@ function LiveFacts({ descriptor, status, busy, run }: {
         </div>
       )}
       <dl className="facts" data-testid="connector-status">
-        <Fact icon={<Bookmark className="i xs" aria-hidden="true" />} label="Version" title={provenance} testId="connector-version">
-          <span className="mono">{commit?.slice(0, 7)}</span>
+        <Fact icon={<Bookmark className="i xs" aria-hidden="true" />} label="Version" testId="connector-version">
+          <span className="mono commit">{commit?.slice(0, 7)}</span>
           {install.state === 'installed' && <span className="note">{install.git_ref}</span>}
+          {provenance && <DetailsTip label="Build details" content={provenance} testId="connector-provenance" />}
           {install.state === 'installing' ? (
             <ProgressTrack label={`${descriptor.display_name} update`} {...buildProgress(install)} />
           ) : (
@@ -361,13 +374,17 @@ function LiveFacts({ descriptor, status, busy, run }: {
         <Fact
           icon={<MessagesSquare className="i xs" aria-hidden="true" />}
           label="Calls this session"
-          title={[...usageLines(status.session), `All time: ${usageText(status.totals)}`].join('\n')}
           testId="connector-session"
         >
           {formatCount(calls)}
           <span className="note">
             {formatCount(status.session.tokens_in)} in / {formatCount(status.session.tokens_out)} out tokens
           </span>
+          <DetailsTip
+            label="Call details"
+            content={[...usageLines(status.session), `All time: ${usageText(status.totals)}`].join('. ')}
+            testId="connector-call-details"
+          />
         </Fact>
       </dl>
     </>

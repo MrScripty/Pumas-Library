@@ -938,6 +938,9 @@ async fn sharing_starts_with_no_model_served_and_picks_one_up_when_it_loads() {
         })
         .await;
     assert_eq!(harness.read("run.count").trim(), "1", "not restarted");
+    // The running process keeps the `--slots` it was launched with (none).
+    let loaded = harness.status();
+    assert!(loaded["policy"].get("slots").is_none(), "{loaded:#}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

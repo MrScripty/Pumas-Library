@@ -181,9 +181,10 @@ pub(crate) struct ConnectorPolicy {
     models: Vec<ConnectorModelEligibility>,
     allow_tools: bool,
     vouched_only: bool,
-    /// Calls the connector takes at once: the largest capacity among the
-    /// models it shares now, within the connector's maximum. Absent while it
-    /// shares none.
+    /// Calls the connector takes at once. While it runs, the value it was
+    /// launched with (a model load or unload does not change it); otherwise
+    /// what the next launch takes: the largest capacity among the models
+    /// shared now, within the connector's maximum. Absent when none applies.
     #[serde(skip_serializing_if = "Option::is_none")]
     slots: Option<u32>,
 }

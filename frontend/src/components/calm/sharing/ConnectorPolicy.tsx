@@ -159,7 +159,7 @@ export function ConnectorPolicy({ descriptor, policy, libraryModels, busy, run }
           <div className="field" data-testid="connector-slots">
             <span>
               Calls at once
-              <small>Set by the shared models’ presets</small>
+              <small>Set at start by the shared models’ presets</small>
             </span>
             <span className="field-value">
               {policy.slots ?? '–'} <span className="note">of {max}</span>

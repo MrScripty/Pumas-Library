@@ -516,6 +516,7 @@
 .calm .group-h { margin: 16px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-3); }
 .calm .field-value { justify-self: end; color: var(--text); font-variant-numeric: tabular-nums; }
 /* A connector's update builds in its version cell: the bar takes its own line. */
+.calm .fact dd .mono.commit { flex: none; }
 .calm .fact dd:has(> .prog) { flex-wrap: wrap; }
 .calm .fact dd > .prog { flex: 1 0 100%; min-width: 0; }
 

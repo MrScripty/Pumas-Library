@@ -178,10 +178,11 @@ describe('SharingPage: install', () => {
     const version = await screen.findByTestId('connector-version');
     expect(version).toHaveTextContent('5740cd4');
     expect(version).toHaveTextContent('pumas/integration');
-    const fact = version.closest('.fact');
-    expect(fact?.getAttribute('title')).toContain('Development build of https://github.com/MrScripty/communitytokens.org');
-    expect(fact?.getAttribute('title')).toContain(`SHA-256 ${'ab'.repeat(32)}`);
-    expect(fact?.getAttribute('title')).toContain('Go 1.25.1');
+    // The provenance describes a focusable info button, for keyboard and screen reader users.
+    const commit = screen.getByRole('button', { name: 'Build details' });
+    expect(commit).toHaveAccessibleDescription(/Development build of https:\/\/github\.com\/MrScripty\/communitytokens\.org/);
+    expect(commit).toHaveAccessibleDescription(new RegExp(`SHA-256 ${'ab'.repeat(32)}`));
+    expect(commit).toHaveAccessibleDescription(/Go 1\.25\.1/);
     fireEvent.click(screen.getByTestId('connector-update'));
     expect(api.install_connector).toHaveBeenCalledWith('community-tokens');
     // While the update builds, the page stays and the bar sits in the version cell.
@@ -390,7 +391,7 @@ describe('SharingPage: sharing and live status', () => {
     const session = screen.getByTestId('connector-session');
     expect(session).toHaveTextContent('5');
     expect(session).toHaveTextContent('40 in / 90 out tokens');
-    expect(session.closest('.fact')?.getAttribute('title')).toContain('All time: 3 calls, 120 in / 450 out tokens');
+    expect(screen.getByRole('button', { name: 'Call details' })).toHaveAccessibleDescription(/All time: 3 calls, 120 in \/ 450 out tokens/);
     expect(screen.getByTestId('connector-stop')).toBeInTheDocument();
     expect(screen.queryByTestId('connector-start')).toBeNull();
     expect(screen.queryByTestId('connector-missing')).toBeNull();

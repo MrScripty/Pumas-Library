@@ -78,6 +78,9 @@ struct Run {
     /// Relaunch right after the exit (the argv must change).
     relaunch: bool,
     aborted_in_flight: usize,
+    /// The `--slots` this process was launched with; model loads and unloads
+    /// do not change it (see `Effective::launch_key`).
+    launched_slots: Option<u32>,
     kill_at: Option<Instant>,
     configured: bool,
     last_stopped: Option<(String, bool)>,
@@ -714,9 +717,14 @@ impl Actor {
                     .collect(),
                 allow_tools: effective.allow_tools,
                 vouched_only: effective.vouched_only,
-                slots: (!effective.shared.is_empty())
-                    .then_some(effective.slots)
-                    .flatten(),
+                // A running connector keeps the slots it was launched with;
+                // otherwise the slots the next launch takes.
+                slots: match &self.run {
+                    Some(run) => run.launched_slots,
+                    None => (!effective.shared.is_empty())
+                        .then_some(effective.slots)
+                        .flatten(),
+                },
             },
             listener,
             in_flight,
@@ -1496,6 +1504,7 @@ impl Actor {
             }
         };
         self.state = ConnectorState::Starting;
+        let effective_slots = effective.slots;
         self.run = Some(Run {
             phase: Phase::Configuring { token },
             in_flight: listener.watch_in_flight(),
@@ -1509,6 +1518,7 @@ impl Actor {
             stop_failure: None,
             relaunch: false,
             aborted_in_flight: 0,
+            launched_slots: effective_slots,
             kill_at: None,
             configured: false,
             last_stopped: None,
@@ -1549,6 +1559,7 @@ impl Actor {
                 fd: None,
             },
         )?;
+        run.launched_slots = run.effective.slots;
         let mut values = BTreeMap::new();
         for secret in &self.manifest.connector.secrets {
             values.insert(

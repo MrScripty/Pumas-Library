@@ -153,21 +153,29 @@ fn validate_llama_cpp_placement(
         }
     }
 
+    // The router keeps each model's context in that model's own preset entry,
+    // and llama.cpp's preset reload unloads only a running model whose entry
+    // changed. Other models on the profile keep their own contexts, so only
+    // this model being served at another context blocks the change.
     if let Some(requested_context_size) = request.config.context_size {
-        if context
-            .served_models
-            .iter()
-            .filter(|status| {
-                status.provider == request.config.provider
-                    && status.profile_id == request.config.profile_id
-                    && served_model_reserves_gateway_alias(status)
-            })
-            .any(|status| status.context_size != Some(requested_context_size))
-        {
+        if let Some(current) = context.served_models.iter().find(|status| {
+            status.model_id == model_id
+                && status.provider == request.config.provider
+                && status.profile_id == request.config.profile_id
+                && served_model_reserves_gateway_alias(status)
+                && status.context_size != Some(requested_context_size)
+        }) {
             errors.push(unsupported_placement(
                 model_id,
                 request,
-                "llama.cpp router context size cannot be changed while models are loaded on the selected profile",
+                format!(
+                    "llama.cpp router already serves this model with {} on the selected profile; unload it before serving it with context {requested_context_size}, because applying a new context reloads the model",
+                    current
+                        .context_size
+                        .map_or("its default context".to_string(), |size| format!(
+                            "context {size}"
+                        ))
+                ),
             ));
         }
     }

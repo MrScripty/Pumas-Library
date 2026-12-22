@@ -190,9 +190,18 @@ connector plugin (ADR 0017, proposed in
   seconds of its drain signal is stopped
   ([#365](https://github.com/MrScripty/Pumas-Library/pull/365)).
 - The connector is built from the upstream Community Tokens repository's
-  `main`. It was checked end to end, serving real completions from library
-  models through a local gateway. The privacy notice now also names the
-  computer's name and hardware, so it asks for acceptance again.
+  `main` (tested at
+  [6da5cb9](https://github.com/economyofwisdom/communitytokens.org/commit/6da5cb9)).
+  It was checked end to end on Linux, serving real completions from library
+  models through a local gateway; all 24 scenarios passed
+  ([#368](https://github.com/MrScripty/Pumas-Library/pull/368)).
+- The privacy notice now also names the computer's name and hardware (chip,
+  memory, GPU, OS), which ct-agent sends with every enrolment and start, so
+  it asks for acceptance again.
+- Sharing totals include the running session, not only finished ones.
+- When ct-agent stops with an error, such as `box_disabled`, the status shows
+  that error and its code rather than the last line it logged. A retryable
+  error stays shown while the connector restarts.
 
 ### Presets
 

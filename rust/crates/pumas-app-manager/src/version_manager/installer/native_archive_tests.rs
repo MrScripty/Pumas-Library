@@ -327,6 +327,84 @@ async fn ollama_cached_archive_is_reverified_by_hash() {
     assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), 0);
 }
 
+/// A loopback GitHub API and artifact origin serving `assets` of release
+/// `tag`, each with its publisher digest.
+async fn serve_ollama_assets(tag: &'static str, assets: Vec<(String, Vec<u8>)>) -> OllamaFixture {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base_url = format!("http://{}", listener.local_addr().unwrap());
+    let archive_requests = Arc::new(AtomicUsize::new(0));
+    let requests = archive_requests.clone();
+    let listed: Vec<_> = assets
+        .iter()
+        .enumerate()
+        .map(|(index, (name, bytes))| {
+            serde_json::json!({
+                "id": 5000 + index,
+                "name": name,
+                "size": bytes.len(),
+                "browser_download_url": format!("{base_url}/assets/{name}"),
+                "digest": format!("sha256:{}", sha256_hex(bytes)),
+            })
+        })
+        .collect();
+    let server = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = listener.accept().await else {
+                return;
+            };
+            let mut request = [0; 4096];
+            let read = stream.read(&mut request).await.unwrap_or(0);
+            let line = String::from_utf8_lossy(&request[..read])
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned();
+            let path = line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_owned();
+            let body = if path == format!("/repos/ollama/ollama/releases/tags/{tag}") {
+                Some(
+                    serde_json::to_vec(&serde_json::json!({"tag_name": tag, "assets": listed}))
+                        .unwrap(),
+                )
+            } else {
+                path.strip_prefix("/assets/").and_then(|name| {
+                    requests.fetch_add(1, Ordering::SeqCst);
+                    assets
+                        .iter()
+                        .find(|(asset, _)| asset == name)
+                        .map(|(_, bytes)| bytes.clone())
+                })
+            };
+            let Some(body) = body else {
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                continue;
+            };
+            let _ = stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .as_bytes(),
+                )
+                .await;
+            let _ = stream.write_all(&body).await;
+        }
+    });
+    OllamaFixture {
+        base_url,
+        archive_requests,
+        server,
+    }
+}
+
 /// The format upstream publishes this host's Ollama server in: zips on
 /// Windows, `.tar.zst` on Linux, `.tgz` on macOS.
 const HOST_OLLAMA_EXTENSION: &str = if cfg!(windows) {
@@ -337,20 +415,14 @@ const HOST_OLLAMA_EXTENSION: &str = if cfg!(windows) {
     "tgz"
 };
 
-/// Upstream's names for this host's standard archive and its ROCm add-on
-/// (empty where upstream publishes none), from the shared naming rule.
-fn host_ollama_archive_names() -> (String, String) {
-    use pumas_library::ollama_distribution::{addon_archive_names, archive_names};
-    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    let pick = |names: Vec<String>| {
-        names
-            .into_iter()
-            .find(|name| name.ends_with(&format!(".{HOST_OLLAMA_EXTENSION}")))
-    };
-    (
-        pick(archive_names(os, arch).unwrap()).unwrap(),
-        pick(addon_archive_names(os, arch, "rocm")).unwrap_or_default(),
-    )
+/// Upstream's name for this host's standard archive, from the shared naming
+/// rule.
+fn host_ollama_archive_name() -> String {
+    pumas_library::ollama_distribution::archive_names(std::env::consts::OS, std::env::consts::ARCH)
+        .unwrap()
+        .into_iter()
+        .find(|name| name.ends_with(&format!(".{HOST_OLLAMA_EXTENSION}")))
+        .unwrap()
 }
 
 /// Where upstream's standard archive keeps the server on this host:
@@ -402,273 +474,13 @@ fn host_ollama_archive(files: &[(&str, &[u8])]) -> Vec<u8> {
     }
 }
 
-/// A loopback GitHub API and artifact origin serving `assets` of release
-/// `tag`, each with its publisher digest. The asset named `corrupt` is
-/// served with bytes that do not match its digest.
-async fn serve_ollama_assets_with(
-    tag: &'static str,
-    assets: Vec<(String, Vec<u8>)>,
-    corrupt: Option<String>,
-) -> OllamaFixture {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let archive_requests = Arc::new(AtomicUsize::new(0));
-    let requests = archive_requests.clone();
-    let listed: Vec<_> = assets
-        .iter()
-        .enumerate()
-        .map(|(index, (name, bytes))| {
-            serde_json::json!({
-                "id": 5000 + index,
-                "name": name,
-                "size": bytes.len(),
-                "browser_download_url": format!("{base_url}/assets/{name}"),
-                "digest": format!("sha256:{}", sha256_hex(bytes)),
-            })
-        })
-        .collect();
-    let server = tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                return;
-            };
-            let mut request = [0; 4096];
-            let read = stream.read(&mut request).await.unwrap_or(0);
-            let line = String::from_utf8_lossy(&request[..read])
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned();
-            let path = line
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or_default()
-                .to_owned();
-            let body = if path == format!("/repos/ollama/ollama/releases/tags/{tag}") {
-                Some(
-                    serde_json::to_vec(&serde_json::json!({"tag_name": tag, "assets": listed}))
-                        .unwrap(),
-                )
-            } else {
-                path.strip_prefix("/assets/").and_then(|name| {
-                    requests.fetch_add(1, Ordering::SeqCst);
-                    assets
-                        .iter()
-                        .find(|(asset, _)| asset == name)
-                        .map(|(asset, bytes)| {
-                            let mut bytes = bytes.clone();
-                            if corrupt.as_ref() == Some(asset) {
-                                bytes[0] ^= 0xff;
-                            }
-                            bytes
-                        })
-                })
-            };
-            let Some(body) = body else {
-                let _ = stream
-                    .write_all(
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    )
-                    .await;
-                continue;
-            };
-            let _ = stream
-                .write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    )
-                    .as_bytes(),
-                )
-                .await;
-            let _ = stream.write_all(&body).await;
-        }
-    });
-    OllamaFixture {
-        base_url,
-        archive_requests,
-        server,
-    }
-}
-
-async fn serve_ollama_assets(tag: &'static str, assets: Vec<(String, Vec<u8>)>) -> OllamaFixture {
-    serve_ollama_assets_with(tag, assets, None).await
-}
-
-/// The ROCm set (`<tag>+rocm`) installs this host's standard archive and
-/// upstream's ROCm add-on (`lib/ollama/rocm`), each verified by its publisher
-/// digest, into one version with the server at the launch path: zips on
-/// Windows, `.tar.zst` on Linux. Where upstream publishes no ROCm add-on
-/// (macOS) the set is refused with the reason, before any download.
-#[tokio::test]
-async fn ollama_rocm_set_installs_the_standard_archive_and_its_add_on_as_one_version() {
-    const SET_TAG: &str = "v0.1.2+rocm";
-    let (standard, rocm) = host_ollama_archive_names();
-    let server = pumas_library::ollama_distribution::LAUNCH_BINARY_NAME;
-    let standard_archive = host_ollama_archive(&[
-        (host_ollama_server_entry(), b"ollama server".as_slice()),
-        ("lib/ollama/libggml-base.so", b"base runner"),
-        ("lib/ollama/cuda_v13/libggml-cuda.so", b"cuda runner"),
-    ]);
-    let rocm_archive = host_ollama_archive(&[("lib/ollama/rocm/libggml-hip.so", b"rocm runner")]);
-    let mut assets = vec![(standard.clone(), standard_archive)];
-    if !rocm.is_empty() {
-        assets.push((rocm.clone(), rocm_archive));
-    }
-    let fixture = serve_ollama_assets(TAG, assets.clone()).await;
-    let release = GitHubRelease {
-        tag_name: SET_TAG.into(),
-        name: format!("{TAG} (ROCm)"),
-        assets: assets
-            .iter()
-            .map(|(name, bytes)| GitHubAsset {
-                name: name.clone(),
-                size: bytes.len() as u64,
-                download_url: format!("{}/assets/{name}", fixture.base_url),
-                content_type: None,
-            })
-            .collect(),
-        asset_release_tag: Some(TAG.into()),
-        ..ollama_release(&fixture, 0)
-    };
-    let root = tempfile::tempdir().unwrap();
-    let (installer, _) = ollama_installer(root.path(), &fixture.base_url);
-    let (tx, mut rx) = mpsc::channel(4096);
-    let result = installer.install_version(SET_TAG, &release, tx).await;
-
-    if rocm.is_empty() {
-        let error = result.unwrap_err().to_string();
-        assert!(error.contains("no ROCm add-on archive"), "{error}");
-        assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), 0);
-        return;
-    }
-    result.unwrap();
-    let version = root.path().join("ollama-versions").join(SET_TAG);
-    assert_eq!(
-        pumas_library::ollama_distribution::launch_binary(&version),
-        version.join(server)
-    );
-    assert_eq!(
-        std::fs::read(version.join(server)).unwrap(),
-        b"ollama server"
-    );
-    for (path, contents) in [
-        ("lib/ollama/libggml-base.so", b"base runner".as_slice()),
-        ("lib/ollama/cuda_v13/libggml-cuda.so", b"cuda runner"),
-        ("lib/ollama/rocm/libggml-hip.so", b"rocm runner"),
-    ] {
-        assert_eq!(
-            std::fs::read(version.join(path)).unwrap(),
-            contents,
-            "{path}"
-        );
-    }
-    assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), 2);
-    // Download progress counts the whole set: it never starts over at the
-    // add-on, and it ends at the set's total.
-    let set_total: u64 = assets.iter().map(|(_, bytes)| bytes.len() as u64).sum();
-    let mut reported = Vec::new();
-    while let Ok(update) = rx.try_recv() {
-        if let ProgressUpdate::Download {
-            downloaded_bytes,
-            total_bytes,
-            ..
-        } = update
-        {
-            assert_eq!(total_bytes, Some(set_total));
-            reported.push(downloaded_bytes);
-        }
-    }
-    assert!(
-        reported.windows(2).all(|pair| pair[0] <= pair[1]),
-        "{reported:?}"
-    );
-    assert_eq!(reported.last(), Some(&set_total), "{reported:?}");
-    for (name, bytes) in &assets {
-        let cached = root.path().join("launcher-data/cache/downloads").join(name);
-        assert_eq!(&std::fs::read(cached).unwrap(), bytes, "{name}");
-    }
-    assert!(MetadataManager::new(root.path())
-        .get_installed_version(SET_TAG, Some(AppId::Ollama))
-        .unwrap()
-        .is_some());
-}
-
-/// A set whose add-on fails its publisher digest installs nothing and keeps
-/// the standard archive it verified, whether that came from the cache or was
-/// downloaded in this attempt.
-#[tokio::test]
-async fn ollama_failed_rocm_set_keeps_the_verified_standard_archive() {
-    const SET_TAG: &str = "v0.1.2+rocm";
-    let (standard, rocm) = host_ollama_archive_names();
-    if rocm.is_empty() {
-        return;
-    }
-    let standard_archive =
-        host_ollama_archive(&[(host_ollama_server_entry(), b"ollama server".as_slice())]);
-    let rocm_archive = host_ollama_archive(&[("lib/ollama/rocm/libggml-hip.so", b"rocm")]);
-    for cached in [false, true] {
-        let fixture = serve_ollama_assets_with(
-            TAG,
-            vec![
-                (standard.clone(), standard_archive.clone()),
-                (rocm.clone(), rocm_archive.clone()),
-            ],
-            Some(rocm.clone()),
-        )
-        .await;
-        let root = tempfile::tempdir().unwrap();
-        let cache = root.path().join("launcher-data/cache/downloads");
-        if cached {
-            std::fs::create_dir_all(&cache).unwrap();
-            std::fs::write(cache.join(&standard), &standard_archive).unwrap();
-        }
-        let release = GitHubRelease {
-            tag_name: SET_TAG.into(),
-            name: format!("{TAG} (ROCm)"),
-            assets: [(&standard, &standard_archive), (&rocm, &rocm_archive)]
-                .into_iter()
-                .map(|(name, bytes)| GitHubAsset {
-                    name: name.clone(),
-                    size: bytes.len() as u64,
-                    download_url: format!("{}/assets/{name}", fixture.base_url),
-                    content_type: None,
-                })
-                .collect(),
-            asset_release_tag: Some(TAG.into()),
-            ..ollama_release(&fixture, 0)
-        };
-        let (installer, _) = ollama_installer(root.path(), &fixture.base_url);
-        let (tx, rx) = mpsc::channel(1);
-        drop(rx);
-        let error = installer
-            .install_version(SET_TAG, &release, tx)
-            .await
-            .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("does not match the publisher digest"),
-            "{error}"
-        );
-
-        let downloads = if cached { 1 } else { 2 };
-        assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), downloads);
-        assert_eq!(
-            std::fs::read(cache.join(&standard)).unwrap(),
-            standard_archive,
-            "cached: {cached}"
-        );
-        assert!(!cache.join(&rocm).exists());
-        assert!(!root.path().join("ollama-versions").join(SET_TAG).exists());
-    }
-}
-
-/// The standard archive alone installs under the release's own tag, with
-/// `ollama.exe` (`ollama` elsewhere) at the launch path.
+/// This host's standard archive, in upstream's format and layout (a zip with
+/// `ollama.exe` at its root on Windows, a `.tar.zst` with `bin/ollama` on
+/// Linux), installs under the release's tag, verified by its publisher
+/// digest, with the server at the launch path beside `lib/ollama`.
 #[tokio::test]
 async fn ollama_standard_archive_installs_the_server_at_the_launch_path() {
-    let (standard, _) = host_ollama_archive_names();
+    let standard = host_ollama_archive_name();
     let server = pumas_library::ollama_distribution::LAUNCH_BINARY_NAME;
     let archive = host_ollama_archive(&[
         (host_ollama_server_entry(), b"ollama server".as_slice()),
@@ -695,29 +507,6 @@ async fn ollama_standard_archive_installs_the_server_at_the_launch_path() {
         b"ollama server"
     );
     assert!(version.join("lib/ollama/libggml-base.so").is_file());
-}
-
-/// A tag naming a build Pumas does not install is refused before any
-/// download, with the builds it does install.
-#[tokio::test]
-async fn ollama_install_refuses_an_unknown_build_tag() {
-    let archive = genuine_archive();
-    let fixture = serve_ollama_release(archive.clone(), Some(sha256_hex(&archive))).await;
-    let root = tempfile::tempdir().unwrap();
-    let (installer, _) = ollama_installer(root.path(), &fixture.base_url);
-    let (tx, rx) = mpsc::channel(1);
-    drop(rx);
-    let error = installer
-        .install_version(
-            "v0.1.2+mlx",
-            &ollama_release(&fixture, archive.len() as u64),
-            tx,
-        )
-        .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("+rocm"), "{error}");
-    assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), 0);
 }
 
 #[cfg(unix)]

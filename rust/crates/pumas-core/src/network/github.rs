@@ -1372,18 +1372,6 @@ impl GitHubClient {
                 std::env::consts::ARCH,
             );
         }
-        if app_id == AppId::Ollama {
-            // The ROCm add-on set ranks first where the shared host probe
-            // recommends ROCm (an AMD compute device and no NVIDIA GPU); it
-            // never gates install (ADR 0015 section 5).
-            use crate::trellis_cpp_distribution::{HostGpu, TrellisBuild};
-            return crate::ollama_distribution::installable_releases(
-                releases,
-                std::env::consts::OS,
-                std::env::consts::ARCH,
-                HostGpu::probe().recommended_build() == Some(TrellisBuild::Rocm),
-            );
-        }
         if app_id == AppId::Basalt {
             return releases
                 .into_iter()
@@ -1399,15 +1387,41 @@ impl GitHubClient {
                 .collect();
         }
         // Populate archive_size from platform-matched assets
-        Self::populate_archive_sizes(&mut releases);
+        Self::populate_archive_sizes(&mut releases, app_id);
         releases
     }
 
-    /// Populate archive_size from the largest release asset.
-    fn populate_archive_sizes(releases: &mut [GitHubRelease]) {
+    /// Populate archive_size from platform-matched release assets.
+    /// For Ollama, this selects the binary for the current platform (e.g., ollama-linux-amd64.tgz).
+    fn populate_archive_sizes(releases: &mut [GitHubRelease], app_id: AppId) {
+        match app_id {
+            AppId::Ollama => Self::populate_ollama_archive_sizes_for(
+                releases,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            ),
+            _ => {
+                // Default: use the largest asset as the archive size
+                for release in releases.iter_mut() {
+                    if let Some(largest) = release.assets.iter().max_by_key(|a| a.size) {
+                        release.archive_size = Some(largest.size);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Size each Ollama release by its archive for `os`/`arch`, or record why
+    /// it has none, keeping a reason the listing already set.
+    fn populate_ollama_archive_sizes_for(releases: &mut [GitHubRelease], os: &str, arch: &str) {
         for release in releases.iter_mut() {
-            if let Some(largest) = release.assets.iter().max_by_key(|a| a.size) {
-                release.archive_size = Some(largest.size);
+            match crate::ollama_distribution::select_archive(&release.assets, os, arch) {
+                Ok(asset) => release.archive_size = Some(asset.size),
+                Err(refusal) => {
+                    if release.unavailable_reason.is_none() {
+                        release.unavailable_reason = Some(refusal.reason().to_owned());
+                    }
+                }
             }
         }
     }
@@ -3254,9 +3268,7 @@ mod tests {
             github_release(vec![github_asset("Ollama.dmg", 5)]),
         ];
         releases[2].unavailable_reason = Some("set earlier".to_string());
-        let releases =
-            crate::ollama_distribution::installable_releases(releases, "macos", "aarch64", false);
-        assert_eq!(releases.len(), 3, "macOS has no add-on sets");
+        GitHubClient::populate_ollama_archive_sizes_for(&mut releases, "macos", "aarch64");
 
         let reason = releases[0].unavailable_reason.as_deref().unwrap();
         assert!(reason.contains("publishes no server archive"), "{reason}");

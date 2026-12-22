@@ -118,8 +118,7 @@ install through the version manager.
 - **Ollama on Windows**
   ([#399](https://github.com/MrScripty/Pumas-Library/pull/399)). Managed
   Ollama is offered on Windows x64 and arm64: upstream's standard zip for
-  each architecture (on x64 with NVIDIA CUDA, Vulkan and CPU runners), and on
-  x64 a `+rocm` set with upstream's ROCm add-on.
+  each architecture (on x64 with NVIDIA CUDA, Vulkan and CPU runners).
 - **Parallel requests**
   ([guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/parallel-requests.md),
   [#298](https://github.com/MrScripty/Pumas-Library/pull/298)). Pumas sets and
@@ -325,9 +324,8 @@ size and a **Remove prepared files** action
 - **Managed Ollama on Windows**
   ([#399](https://github.com/MrScripty/Pumas-Library/pull/399)). Pumas's
   install, launch, health and stop handling is verified in Windows CI against
-  a stub; it has never been run on real Ollama or a GPU. The `+rocm` set has
-  been installed only from test archives and never run on an AMD GPU. Pumas
-  does not detect AMD GPUs on Windows, so choose the `+rocm` build yourself.
+  a stub; it has never been run on real Ollama or a GPU. Upstream's ROCm and
+  MLX add-ons are not offered.
 - **Intel Macs.** Runtime builds are no longer offered.
 - **Import resume.** A truncated file has been resumed live only at 1 MB.
   Larger resumes are covered by simulated tests.

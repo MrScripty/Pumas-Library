@@ -160,9 +160,8 @@ evidence in its PR; the release notes should list them.
 - **Prepared files:** show and remove a model's prepared files [#340].
 - **Ollama on macOS:** upstream's darwin archive on Apple Silicon [#336];
   managed Ollama offered on Apple Silicon Macs [#343].
-- **Ollama on Windows:** managed Ollama offered on Windows, with a `+rocm`
-  set on Linux and Windows x64; verified in Windows CI against a stub only
-  [#399].
+- **Ollama on Windows:** managed Ollama offered on Windows (upstream's
+  standard zips); verified in Windows CI against a stub only [#399].
 - **Work labels:** runtime-neutral generation work labels [#338];
   `mesh_generation` in the `/v1/models` labels [#342].
 - Also: library volumes ([ADR 0013](../../adr/0013-library-volumes.md),
@@ -196,8 +195,7 @@ evidence in its PR; the release notes should list them.
   CI only (no Mac host).
 - **Ollama on Windows** ([#399]): Pumas's install, launch, health and stop
   handling verified in Windows CI against a stub; never run on real Ollama or
-  a GPU. The `+rocm` set is fixture-verified only, and Windows has no AMD GPU
-  detection.
+  a GPU. Upstream's ROCm and MLX add-ons are not offered.
 - **Import A2b:** a truncated file has been resumed live only at 1 MB (owner
   accepted, 2026-12-18).
 - **stable-diffusion.cpp:** LTX-2.5 video and MiniMax-H3-Image ship without a

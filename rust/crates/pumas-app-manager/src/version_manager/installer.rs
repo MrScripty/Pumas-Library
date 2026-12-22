@@ -1306,59 +1306,19 @@ impl ExpectedArchive {
     }
 }
 
-/// The Ollama archives one build installs (the standard archive, then any
-/// add-on extracted over it) and their publisher evidence.
+/// One Ollama archive selected for installation and its publisher evidence.
 struct OllamaArchive<'a> {
     tag: &'a str,
     release: &'a GitHubRelease,
-    /// The standard archive's stable asset URL, recorded in installation
-    /// metadata.
+    client: &'a reqwest::Client,
+    download_url: &'a str,
+    /// The release's stable asset URL, recorded in installation metadata.
     recorded_download_url: String,
     total_size: u64,
-    parts: &'a [OllamaArchivePart],
-}
-
-/// Where one archive's download sits in its install set's progress.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SetProgress {
-    /// Bytes of the set's earlier archives, downloaded or cached.
-    done: u64,
-    /// Bytes of the whole set.
-    total: u64,
-}
-
-impl SetProgress {
-    /// The set's downloaded bytes and total once this archive has
-    /// `downloaded` of its `archive_total` bytes.
-    fn with(self, downloaded: u64, archive_total: Option<u64>) -> (u64, Option<u64>) {
-        let set_downloaded = self.done.saturating_add(downloaded);
-        let floor = self
-            .done
-            .saturating_add(archive_total.unwrap_or(downloaded));
-        (set_downloaded, Some(self.total.max(floor)))
-    }
-
-    fn percent(done: u64, total: u64) -> f32 {
-        if total == 0 {
-            100.0
-        } else {
-            (done as f64 / total as f64 * 100.0).min(100.0) as f32
-        }
-    }
-}
-
-/// One publisher-verified Ollama archive of a build.
-struct OllamaArchivePart {
-    asset_name: String,
-    client: reqwest::Client,
-    download_url: String,
-    /// Its size from the publisher's evidence.
-    size: u64,
-    /// Its place in the download cache.
-    archive_path: PathBuf,
-    /// The cached archive still hashes to the publisher digest.
+    asset_name: &'a str,
+    archive_path: &'a Path,
     cache_valid: bool,
-    expected: ExpectedArchive,
+    expected: &'a ExpectedArchive,
 }
 
 /// Cumulative extraction bounds for one native runtime archive, derived from
@@ -2394,19 +2354,12 @@ impl VersionInstaller {
         Self::validate_native_tag(tag)?;
         info!("Starting Ollama binary installation for {}", tag);
 
-        // The standard archive (e.g. ollama-windows-amd64.zip), then the
-        // add-on the tag's build names (`+rocm`), extracted over it.
-        let build = pumas_library::ollama_distribution::OllamaBuild::of_tag(tag)
-            .map_err(|message| PumasError::InstallationFailed { message })?;
-        let assets = Self::select_ollama_build_assets_for_platform(
-            &release.assets,
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            build,
-        )?;
-        let recorded_download_url = assets[0].download_url.clone();
+        // Select platform-appropriate asset (e.g., ollama-linux-amd64.tgz)
+        let asset = self.select_ollama_asset(&release.assets)?;
+        let asset_name = asset.name.clone();
+        let recorded_download_url = asset.download_url.clone();
 
-        // Like llama.cpp, each archive is authorized only by the publisher's
+        // Like llama.cpp, the archive is authorized only by the publisher's
         // SHA-256 from a fresh GitHub API response; cached discovery has no
         // digest and cannot authorize bytes.
         let github = self
@@ -2415,6 +2368,41 @@ impl VersionInstaller {
             .ok_or_else(|| PumasError::Config {
                 message: "Ollama requires the configured shared GitHub asset resolver".into(),
             })?;
+        let selection = github
+            .resolve_release_asset(self.app_id.github_repo(), &release.tag_name, &asset_name)
+            .await
+            .map_err(|error| PumasError::InstallationFailed {
+                message: format!("Could not verify Ollama release asset: {error}"),
+            })?;
+        let expected = ExpectedArchive::from_selection(&selection)?;
+        let download_url = selection.download_url().to_owned();
+        let total_size = expected.size.unwrap_or(asset.size);
+        let client = self.native_download_client(&download_url)?;
+
+        info!(
+            "Selected publisher-verified Ollama asset: {} ({} bytes)",
+            asset_name, total_size
+        );
+
+        // Create log file
+        let log_dir = self.logs_dir();
+        fs::create_dir_all(&log_dir).await.ok();
+        let log_path = log_dir.join(format!(
+            "install-ollama-{}-{}.log",
+            self.slugify_tag(tag),
+            Utc::now().format("%Y%m%d-%H%M%S")
+        ));
+
+        // Start progress tracking with actual asset size from GitHub
+        {
+            let mut tracker = self.progress_tracker.write().await;
+            tracker.start_installation(
+                tag,
+                Some(total_size),
+                None,
+                Some(log_path.to_string_lossy().as_ref()),
+            );
+        }
 
         // Use download cache directory to avoid re-downloading on reinstalls
         let cache_downloads = self
@@ -2430,88 +2418,41 @@ impl VersionInstaller {
                 source: Some(e),
             })?;
 
-        let mut parts = Vec::with_capacity(assets.len());
-        let mut total_size = 0_u64;
-        for asset in assets {
-            let asset_name = asset.name.clone();
-            let selection = github
-                .resolve_release_asset(
-                    self.app_id.github_repo(),
-                    release.asset_release(),
-                    &asset_name,
-                )
-                .await
-                .map_err(|error| PumasError::InstallationFailed {
-                    message: format!("Could not verify Ollama release asset {asset_name}: {error}"),
-                })?;
-            let expected = ExpectedArchive::from_selection(&selection)?;
-            let download_url = selection.download_url().to_owned();
-            let size = expected.size.unwrap_or(asset.size);
-            total_size = total_size.saturating_add(size);
-            let client = self.native_download_client(&download_url)?;
+        let archive_path = cache_downloads.join(&asset_name);
+
+        // A cached archive is reused only when it still hashes to the
+        // publisher digest; a matching size alone proves nothing.
+        let cache_valid = Self::cached_archive_matches(&archive_path, &expected).await?;
+        if cache_valid {
             info!(
-                "Selected publisher-verified Ollama asset: {} ({} bytes)",
-                asset_name, size
-            );
-            let archive_path = cache_downloads.join(&asset_name);
-            // A cached archive is reused only when it still hashes to the
-            // publisher digest; a matching size alone proves nothing.
-            let cache_valid = Self::cached_archive_matches(&archive_path, &expected).await?;
-            if cache_valid {
-                info!(
-                    "Using cached download re-verified by SHA-256: {} ({} bytes)",
-                    asset_name, size
-                );
-            }
-            parts.push(OllamaArchivePart {
-                asset_name,
-                client,
-                download_url,
-                size,
-                archive_path,
-                cache_valid,
-                expected,
-            });
-        }
-
-        // Create log file
-        let log_dir = self.logs_dir();
-        fs::create_dir_all(&log_dir).await.ok();
-        let log_path = log_dir.join(format!(
-            "install-ollama-{}-{}.log",
-            self.slugify_tag(tag),
-            Utc::now().format("%Y%m%d-%H%M%S")
-        ));
-
-        // Start progress tracking with the archives' sizes from GitHub
-        {
-            let mut tracker = self.progress_tracker.write().await;
-            tracker.start_installation(
-                tag,
-                Some(total_size),
-                None,
-                Some(log_path.to_string_lossy().as_ref()),
+                "Using cached download re-verified by SHA-256: {} ({} bytes)",
+                asset_name, total_size
             );
         }
 
-        // Download the archives (skipping verified cached ones)
+        // Download binary asset (skip if cache is valid)
         let result = self
             .do_ollama_install(
                 OllamaArchive {
                     tag,
                     release,
+                    client: &client,
+                    download_url: &download_url,
                     recorded_download_url,
                     total_size,
-                    parts: &parts,
+                    asset_name: &asset_name,
+                    archive_path: &archive_path,
+                    cache_valid,
+                    expected: &expected,
                 },
                 &progress_tx,
             )
             .await;
 
-        // Cached downloads are kept, even when the install fails: an archive
-        // reaches the cache only once it matches its publisher digest (a
-        // failed download stays a `.part` file), and it is re-hashed before
-        // any reuse. A failed add-on never costs the standard archive.
+        // Keep cached download on success, remove on failure
+        if result.is_err() {
+            let _ = fs::remove_file(&archive_path).await;
+        }
 
         // Update progress tracker
         {
@@ -4263,52 +4204,41 @@ impl VersionInstaller {
         let OllamaArchive {
             tag,
             release,
+            client,
+            download_url,
             recorded_download_url,
             total_size,
-            parts,
+            asset_name,
+            archive_path,
+            cache_valid,
+            expected,
         } = archive;
+        // Check cancellation
+        self.check_cancelled()?;
 
-        // Step 1: Download each archive (skip verified cached ones). Progress
-        // counts the whole set, so it never starts over between archives.
-        let mut done = 0_u64;
-        for part in parts {
-            self.check_cancelled()?;
-            if part.cache_valid {
-                done = done.saturating_add(part.size);
-                // Update progress to show we're using cache
-                {
-                    let mut tracker = self.progress_tracker.write().await;
-                    tracker.update_stage(
-                        InstallationStage::Download,
-                        SetProgress::percent(done, total_size),
-                        Some("Using cached download"),
-                    );
-                    tracker.update_download_progress(done, Some(total_size), None);
-                }
-                self.send_progress(
-                    progress_tx,
-                    ProgressUpdate::Download {
-                        downloaded_bytes: done,
-                        total_bytes: Some(total_size),
-                        speed_bytes_per_sec: None,
-                    },
-                )
-                .await;
-            } else {
-                self.download_archive(
-                    &part.client,
-                    &part.download_url,
-                    &part.archive_path,
-                    &part.expected,
-                    SetProgress {
-                        done,
-                        total: total_size,
-                    },
-                    progress_tx,
-                )
-                .await?;
-                done = done.saturating_add(part.size);
+        // Step 1: Download binary asset (skip if using cache)
+        if cache_valid {
+            // Update progress to show we're using cache
+            {
+                let mut tracker = self.progress_tracker.write().await;
+                tracker.update_stage(
+                    InstallationStage::Download,
+                    100.0,
+                    Some("Using cached download"),
+                );
             }
+            self.send_progress(
+                progress_tx,
+                ProgressUpdate::Download {
+                    downloaded_bytes: total_size,
+                    total_bytes: Some(total_size),
+                    speed_bytes_per_sec: None,
+                },
+            )
+            .await;
+        } else {
+            self.download_archive(client, download_url, archive_path, expected, progress_tx)
+                .await?;
         }
 
         // Check cancellation
@@ -4325,7 +4255,7 @@ impl VersionInstaller {
             .tempdir_in(&versions)
             .map_err(|e| PumasError::io_with_path(e, &versions))?;
 
-        // Step 3: Extract the archives, in order, into the stage
+        // Step 3: Extract binary from archive
         {
             let mut tracker = self.progress_tracker.write().await;
             tracker.update_stage(
@@ -4343,33 +4273,22 @@ impl VersionInstaller {
         )
         .await;
 
-        let archives: Vec<(PathBuf, String, ExpectedArchive)> = parts
-            .iter()
-            .map(|part| {
-                (
-                    part.archive_path.clone(),
-                    part.asset_name.clone(),
-                    part.expected.clone(),
-                )
-            })
-            .collect();
+        let archive_path = archive_path.to_path_buf();
         let stage_for_extract = stage.path().to_path_buf();
+        let asset_name = asset_name.to_string();
+        let expected_for_extract = expected.clone();
         tokio::task::spawn_blocking(move || {
-            for (archive_path, asset_name, expected) in &archives {
-                // Hash and extract the same open handle, so the bytes
-                // extracted are exactly the bytes that matched the digest.
-                let mut archive = File::open(archive_path)
-                    .map_err(|e| PumasError::io_with_path(e, archive_path))?;
-                expected.verify_file(&mut archive, archive_path)?;
-                Self::extract_ollama_binary_from(archive, &stage_for_extract, asset_name)?;
-            }
-            Self::finalize_ollama_binary(&stage_for_extract)
+            // Hash and extract the same open handle, so the bytes extracted
+            // are exactly the bytes that matched the publisher digest.
+            let mut archive = File::open(&archive_path)
+                .map_err(|e| PumasError::io_with_path(e, &archive_path))?;
+            expected_for_extract.verify_file(&mut archive, &archive_path)?;
+            Self::extract_ollama_binary_from(archive, &stage_for_extract, &asset_name)
         })
         .await
         .map_err(|e| {
             PumasError::Other(format!("Failed to join Ollama extraction task: {}", e))
         })??;
-        info!("Ollama binary extraction complete");
 
         {
             let mut tracker = self.progress_tracker.write().await;
@@ -4662,17 +4581,19 @@ impl VersionInstaller {
         Ok(())
     }
 
-    /// The Ollama archives `build` installs on `os`/`arch`, by exact upstream
-    /// name: the standard archive, then its add-on. Other builds (MLX,
-    /// JetPack) are never selected.
-    fn select_ollama_build_assets_for_platform<'a>(
+    /// Select the appropriate Ollama binary asset for the current platform.
+    /// Uses exact matching to avoid selecting variant builds (ROCm, Jetpack, etc.).
+    fn select_ollama_asset<'a>(&self, assets: &'a [GitHubAsset]) -> Result<&'a GitHubAsset> {
+        Self::select_ollama_asset_for_platform(assets, std::env::consts::OS, std::env::consts::ARCH)
+    }
+
+    fn select_ollama_asset_for_platform<'a>(
         assets: &'a [GitHubAsset],
         os: &str,
         arch: &str,
-        build: pumas_library::ollama_distribution::OllamaBuild,
-    ) -> Result<Vec<&'a GitHubAsset>> {
-        use pumas_library::ollama_distribution::{select_build_archives, ArchiveRefusal};
-        select_build_archives(assets, os, arch, build).map_err(|refusal| match refusal {
+    ) -> Result<&'a GitHubAsset> {
+        use pumas_library::ollama_distribution::{select_archive, ArchiveRefusal};
+        select_archive(assets, os, arch).map_err(|refusal| match refusal {
             ArchiveRefusal::Host(reason) => PumasError::UnsupportedPlatform {
                 reason: reason.to_owned(),
             },
@@ -4799,17 +4720,15 @@ impl VersionInstaller {
             && (name.ends_with(".zip") || name.ends_with(".tar.gz") || name.ends_with(".tgz"))
     }
 
-    /// Extract one verified Ollama archive into `version_dir`, then validate
-    /// the whole output, so that an add-on extracted next never writes through
-    /// a link the previous archive left. The caller locates the launch binary
-    /// once every archive is extracted ([`Self::finalize_ollama_binary`]).
+    /// Extract a verified Ollama archive into `version_dir`, then validate the
+    /// whole output before the launch binary is located and made executable.
     ///
     /// Ollama releases are distributed as:
     /// - Linux: ollama-linux-amd64.tar.zst (Zstandard compressed tar, current format)
     /// - Linux (legacy): ollama-linux-amd64.tgz (gzip compressed tar)
     /// - macOS: ollama-darwin.tgz (universal; older releases: ollama-darwin-arm64)
-    /// - Windows: ollama-windows-amd64.zip (ollama.exe beside lib/ollama), plus
-    ///   the ollama-windows-amd64-rocm.zip add-on for the ROCm set
+    /// - Windows: ollama-windows-amd64.zip or ollama-windows-arm64.zip
+    ///   (ollama.exe beside lib/ollama)
     fn extract_ollama_binary_from(
         archive: File,
         version_dir: &Path,
@@ -4832,7 +4751,11 @@ impl VersionInstaller {
 
         // No link may leave the output and no special file may exist before
         // anything inside it is renamed or has its permissions changed.
-        Self::validate_native_output(version_dir)
+        Self::validate_native_output(version_dir)?;
+        Self::finalize_ollama_binary(version_dir)?;
+
+        info!("Ollama binary extraction complete");
+        Ok(())
     }
 
     /// Extract a llama.cpp binary archive and ensure llama-server is executable.
@@ -5640,15 +5563,13 @@ impl VersionInstaller {
     /// Download `url` to `archive_path`, hashing as it streams. The bytes are
     /// written to a sibling `.part` file and renamed into place only after
     /// they match the publisher digest and size, so the cache never holds an
-    /// unverified archive. Progress is reported for the whole install set:
-    /// `set.done` bytes of earlier archives plus this one's, of `set.total`.
+    /// unverified archive.
     async fn download_archive(
         &self,
         client: &reqwest::Client,
         url: &str,
         archive_path: &Path,
         expected: &ExpectedArchive,
-        set: SetProgress,
         progress_tx: &mpsc::Sender<ProgressUpdate>,
     ) -> Result<()> {
         info!("Downloading archive from {}", url);
@@ -5782,18 +5703,17 @@ impl VersionInstaller {
                     None
                 };
 
-                // Update progress for the whole set
-                let (set_downloaded, set_total) = set.with(downloaded, total_size);
+                // Update progress
                 {
                     let mut tracker = self.progress_tracker.write().await;
-                    tracker.update_download_progress(set_downloaded, set_total, speed);
+                    tracker.update_download_progress(downloaded, total_size, speed);
                 }
 
                 self.send_progress(
                     progress_tx,
                     ProgressUpdate::Download {
-                        downloaded_bytes: set_downloaded,
-                        total_bytes: set_total,
+                        downloaded_bytes: downloaded,
+                        total_bytes: total_size,
                         speed_bytes_per_sec: speed,
                     },
                 )
@@ -7407,13 +7327,8 @@ mod tests {
         .map(github_asset)
         .collect();
         let select = |os, arch| {
-            VersionInstaller::select_ollama_build_assets_for_platform(
-                &assets,
-                os,
-                arch,
-                pumas_library::ollama_distribution::OllamaBuild::Standard,
-            )
-            .map(|assets| assets[0].name.clone())
+            VersionInstaller::select_ollama_asset_for_platform(&assets, os, arch)
+                .map(|asset| asset.name.clone())
         };
         for (os, arch, expected) in [
             ("linux", "x86_64", "ollama-linux-amd64.tar.zst"),

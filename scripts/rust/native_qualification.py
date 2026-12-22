@@ -81,8 +81,6 @@ GROUPS = (
             f("locked_stage_stays_owned", WINDOWS),
             # Acquisition workspace cleanup must run on every native host.
             f("native_"),
-            # An Ollama +rocm set resolves from the listing for install.
-            f("version_manager::tests::ollama_rocm_set_tags_resolve_from_the_listing"),
             # Upstream's Windows trellis.cpp zips install the server beside its DLLs.
             f("trellis_cpp_windows_zips_install_the_server_beside_its_dlls", WINDOWS),
         ),
@@ -126,8 +124,8 @@ GROUPS = (
             # The trellis.cpp restart policy reads process and host memory.
             f("system::memory::tests"),
             f("trellis_cpp_distribution::tests"),
-            # Upstream's exact Ollama archive names per host (Windows zips,
-            # the +rocm add-on set; MLX and installers never selected).
+            # Upstream's exact Ollama archive names per host (Windows zips;
+            # add-ons and installers never selected).
             f("ollama_distribution::tests"),
             # Library volumes (ADR 0013): filesystem facts (FAT, network,
             # read-only), the symbolic-link probe, links replacing files in

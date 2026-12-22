@@ -7,16 +7,12 @@
 //!   `ollama-darwin.tgz`). The standard archive carries the CPU runner and the
 //!   GPU runners upstream builds by default: CUDA and Vulkan on Linux and
 //!   Windows x64, Metal on macOS.
-//! - **Add-ons.** Upstream publishes optional archives that are extracted into
-//!   the same directory as the standard one ([Windows] and [Linux] install
-//!   guides): `-rocm` adds the ROCm runner for AMD GPUs. Pumas lists the
-//!   standard archive under the release's own tag (`v0.40.25`) and the
-//!   standard archive with an add-on as one install set under a build tag
-//!   (`v0.40.25+rocm`), as ADR 0015 section 5 maps them. The `-mlx` add-on
-//!   (the MLX engine for safetensors models, on NVIDIA CUDA 13 with cuDNN 9)
-//!   is not listed: Pumas registers GGUF models with Ollama, which the MLX
-//!   engine does not serve. The `-jetpack6` add-on waits for a Linux aarch64
-//!   Pumas (ADR 0015 phase 2).
+//! - **Add-ons.** Upstream also publishes optional archives that are
+//!   extracted over the standard one ([Windows] and [Linux] install guides):
+//!   `-rocm` (AMD GPUs), `-mlx` (the MLX engine for safetensors models, on
+//!   NVIDIA CUDA) and `-jetpack6` (Jetson). Pumas installs the standard
+//!   archive only and never selects an add-on, an installer
+//!   (`OllamaSetup.exe`, `install.ps1`) or an app bundle.
 //! - **Launch binary.** Pumas launches `ollama serve` from the version
 //!   directory's root (`ollama`, or `ollama.exe` on Windows); upstream finds
 //!   its runners in `lib/ollama` beside it.
@@ -26,7 +22,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::models::{GitHubAsset, GitHubRelease};
+use crate::models::GitHubAsset;
 
 /// Archive formats the installer extracts, most current first.
 const ARCHIVE_EXTENSIONS: [&str; 4] = ["tar.zst", "tgz", "tar.gz", "zip"];
@@ -87,143 +83,6 @@ fn with_archive_extensions(stems: &[String]) -> Vec<String> {
             ARCHIVE_EXTENSIONS
                 .iter()
                 .map(move |extension| format!("{stem}.{extension}"))
-        })
-        .collect()
-}
-
-/// One installable Ollama build: the standard archive alone, or with one of
-/// upstream's add-on archives extracted over it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum OllamaBuild {
-    /// The standard archive, listed under the release's own tag.
-    Standard,
-    /// The standard archive plus the `-rocm` add-on, for AMD GPUs.
-    Rocm,
-}
-
-impl OllamaBuild {
-    /// Every build, in listing order when no observation ranks them.
-    pub const ALL: [Self; 2] = [Self::Standard, Self::Rocm];
-
-    /// The add-on's name in upstream's archive names and in Pumas's build tag
-    /// (`v0.40.25+rocm`); `None` for the standard archive.
-    pub fn addon(self) -> Option<&'static str> {
-        match self {
-            Self::Standard => None,
-            Self::Rocm => Some("rocm"),
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Standard => "standard",
-            Self::Rocm => "ROCm",
-        }
-    }
-
-    /// The build an installed or listed tag names: no build part is the
-    /// standard archive; any other build part is refused with the reason.
-    pub fn of_tag(tag: &str) -> Result<Self, String> {
-        let Some((_, suffix)) = tag.rsplit_once('+') else {
-            return Ok(Self::Standard);
-        };
-        Self::ALL
-            .into_iter()
-            .find(|build| build.addon() == Some(suffix))
-            .ok_or_else(|| {
-                format!(
-                    "Ollama {tag} names the build {suffix:?}, which Pumas does not install; the \
-                     builds are the standard archive (no build part) and +rocm"
-                )
-            })
-    }
-}
-
-/// Upstream's archive names for `addon` on `os`/`arch`, preferred first;
-/// empty where upstream publishes no add-ons (macOS).
-pub fn addon_archive_names(os: &str, arch: &str, addon: &str) -> Vec<String> {
-    if os == "macos" || crate::platform::runtime_host_refusal_for(os, arch).is_some() {
-        return Vec::new();
-    }
-    with_archive_extensions(&[format!("ollama-{os}-{}-{addon}", upstream_arch(arch))])
-}
-
-/// The release assets `build` installs on `os`/`arch`: the standard archive
-/// first, then its add-on, or the reason the release has none.
-pub fn select_build_archives<'a>(
-    assets: &'a [GitHubAsset],
-    os: &str,
-    arch: &str,
-    build: OllamaBuild,
-) -> Result<Vec<&'a GitHubAsset>, ArchiveRefusal> {
-    let standard = select_archive(assets, os, arch)?;
-    let Some(addon) = build.addon() else {
-        return Ok(vec![standard]);
-    };
-    let names = addon_archive_names(os, arch, addon);
-    let found = names
-        .iter()
-        .find_map(|name| assets.iter().find(|asset| &asset.name == name))
-        .ok_or_else(|| {
-            ArchiveRefusal::NoArchive(format!(
-                "This Ollama release publishes no {} add-on archive for {os}-{arch}: looked \
-                 for {names:?}",
-                build.label()
-            ))
-        })?;
-    Ok(vec![standard, found])
-}
-
-/// The installable entries of Ollama `releases` for `os`/`arch`: each release
-/// under its own tag with its standard archive, and, when it publishes the
-/// add-on for this platform, under `<tag>+rocm` with both archives as one
-/// set. A release with no standard archive here is listed once, with the
-/// reason. Where the host probe recommends ROCm (`rocm_recommended`: an AMD
-/// GPU compute device and no NVIDIA GPU) the ROCm set is listed first, so it
-/// is the recommended build; elsewhere the standard archive is.
-pub fn installable_releases(
-    releases: Vec<GitHubRelease>,
-    os: &str,
-    arch: &str,
-    rocm_recommended: bool,
-) -> Vec<GitHubRelease> {
-    let order = |build: OllamaBuild| match build {
-        OllamaBuild::Rocm if rocm_recommended => 0,
-        OllamaBuild::Standard => 1,
-        OllamaBuild::Rocm => 2,
-    };
-    let mut builds = OllamaBuild::ALL;
-    builds.sort_by_key(|build| order(*build));
-    releases
-        .into_iter()
-        .flat_map(|release| {
-            let mut entries: Vec<GitHubRelease> = builds
-                .iter()
-                .filter_map(|build| {
-                    let assets = select_build_archives(&release.assets, os, arch, *build).ok()?;
-                    let total: u64 = assets.iter().map(|asset| asset.size).sum();
-                    let mut entry = release.clone();
-                    if let Some(addon) = build.addon() {
-                        entry.tag_name = format!("{}+{addon}", release.tag_name);
-                        entry.name = format!("{} ({})", release.tag_name, build.label());
-                        entry.asset_release_tag = Some(release.tag_name.clone());
-                        entry.assets = assets.into_iter().cloned().collect();
-                    }
-                    entry.archive_size = Some(total);
-                    entry.total_size = Some(total);
-                    Some(entry)
-                })
-                .collect();
-            if entries.is_empty() {
-                let mut unavailable = release;
-                if unavailable.unavailable_reason.is_none() {
-                    unavailable.unavailable_reason = select_archive(&unavailable.assets, os, arch)
-                        .err()
-                        .map(|refusal| refusal.reason().to_owned());
-                }
-                entries.push(unavailable);
-            }
-            entries
         })
         .collect()
 }
@@ -289,8 +148,8 @@ mod tests {
         let json = match tag {
             // Current naming: universal `ollama-darwin.tgz` plus the app bundles.
             "v0.40.23" => include_str!("../tests/fixtures/ollama_releases/v0.40.23.json"),
-            // Current release when Windows was qualified: the standard,
-            // ROCm, MLX and arm64 Windows zips.
+            // Current release when Windows was qualified: the amd64 and
+            // arm64 Windows zips beside the ROCm and MLX add-ons.
             "v0.40.25" => include_str!("../tests/fixtures/ollama_releases/v0.40.25.json"),
             // First release with the `.tgz` archive.
             "v0.5.8" => include_str!("../tests/fixtures/ollama_releases/v0.5.8.json"),
@@ -392,111 +251,42 @@ mod tests {
         );
     }
 
-    fn asset_names<'a>(assets: &[&'a GitHubAsset]) -> Vec<&'a str> {
-        assets.iter().map(|asset| asset.name.as_str()).collect()
-    }
-
+    /// Upstream's exact v0.40.25 Windows zips, by arch.
     #[test]
     fn windows_builds_use_upstreams_exact_zip_names() {
         let release = recorded("v0.40.25");
-        let build = |arch, build| {
-            select_build_archives(&release.assets, "windows", arch, build).map(|a| asset_names(&a))
-        };
         assert_eq!(
-            build("x86_64", OllamaBuild::Standard),
-            Ok(vec!["ollama-windows-amd64.zip"])
+            selected(&release, "windows", "x86_64"),
+            Some("ollama-windows-amd64.zip")
         );
         assert_eq!(
-            build("x86_64", OllamaBuild::Rocm),
-            Ok(vec![
-                "ollama-windows-amd64.zip",
-                "ollama-windows-amd64-rocm.zip"
-            ])
+            selected(&release, "windows", "aarch64"),
+            Some("ollama-windows-arm64.zip")
         );
-        assert_eq!(
-            build("aarch64", OllamaBuild::Standard),
-            Ok(vec!["ollama-windows-arm64.zip"])
-        );
-        // Upstream publishes no arm64 ROCm add-on: refused with what it looked for.
-        let Err(ArchiveRefusal::NoArchive(reason)) = build("aarch64", OllamaBuild::Rocm) else {
-            panic!("arm64 has no ROCm add-on");
-        };
-        assert!(reason.contains("ROCm add-on"), "{reason}");
-        assert!(reason.contains("ollama-windows-arm64-rocm.zip"), "{reason}");
     }
 
+    /// The add-ons (`-rocm`, `-mlx`, `-jetpack6`), the installers and the app
+    /// bundles are never the selected archive.
     #[test]
-    fn the_mlx_and_installer_assets_are_never_selected() {
+    fn add_ons_and_installers_are_never_selected() {
         let release = recorded("v0.40.25");
-        for (os, arch) in [("windows", "x86_64"), ("linux", "x86_64")] {
-            for build in OllamaBuild::ALL {
-                let names =
-                    asset_names(&select_build_archives(&release.assets, os, arch, build).unwrap());
-                assert!(
-                    names
-                        .iter()
-                        .all(|name| !name.contains("mlx") && !name.ends_with(".exe")),
-                    "{os} {build:?}: {names:?}"
-                );
-            }
+        for (os, arch) in [
+            ("windows", "x86_64"),
+            ("windows", "aarch64"),
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+            ("macos", "aarch64"),
+        ] {
+            let name = selected(&release, os, arch).unwrap();
+            assert!(
+                ["rocm", "mlx", "jetpack"]
+                    .iter()
+                    .all(|addon| !name.contains(addon))
+                    && !name.ends_with(".exe")
+                    && !name.ends_with(".ps1"),
+                "{os}-{arch}: {name}"
+            );
         }
-    }
-
-    #[test]
-    fn windows_listing_offers_the_standard_zip_and_the_rocm_set() {
-        let listed = |arch, rocm_recommended| {
-            installable_releases(
-                vec![recorded("v0.40.25")],
-                "windows",
-                arch,
-                rocm_recommended,
-            )
-        };
-        let tags = |entries: &[GitHubRelease]| {
-            entries
-                .iter()
-                .map(|entry| entry.tag_name.clone())
-                .collect::<Vec<_>>()
-        };
-        // Without an AMD GPU the standard zip (NVIDIA, Vulkan, CPU) comes first.
-        let entries = listed("x86_64", false);
-        assert_eq!(tags(&entries), ["v0.40.25", "v0.40.25+rocm"]);
-        let rocm = &entries[1];
-        assert_eq!(rocm.asset_release(), "v0.40.25");
-        assert_eq!(rocm.name, "v0.40.25 (ROCm)");
-        assert_eq!(
-            rocm.assets
-                .iter()
-                .map(|a| a.name.as_str())
-                .collect::<Vec<_>>(),
-            ["ollama-windows-amd64.zip", "ollama-windows-amd64-rocm.zip"]
-        );
-        assert_eq!(rocm.total_size, Some(1_808_745_969 + 343_002_051));
-        assert_eq!(entries[0].archive_size, Some(1_808_745_969));
-        // An AMD GPU puts the ROCm set first.
-        assert_eq!(tags(&listed("x86_64", true)), ["v0.40.25+rocm", "v0.40.25"]);
-        // arm64 has the standard zip only.
-        assert_eq!(tags(&listed("aarch64", true)), ["v0.40.25"]);
-    }
-
-    #[test]
-    fn a_release_without_an_archive_here_is_listed_once_with_the_reason() {
-        let entries = installable_releases(vec![recorded("v0.5.7")], "macos", "aarch64", false);
-        assert_eq!(entries.len(), 1);
-        let reason = entries[0].unavailable_reason.as_deref().unwrap();
-        assert!(reason.contains("macos-aarch64"), "{reason}");
-        // macOS has no add-ons.
-        let entries = installable_releases(vec![recorded("v0.40.25")], "macos", "aarch64", true);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].tag_name, "v0.40.25");
-    }
-
-    #[test]
-    fn build_tags_name_the_standard_archive_or_an_add_on() {
-        assert_eq!(OllamaBuild::of_tag("v0.40.25"), Ok(OllamaBuild::Standard));
-        assert_eq!(OllamaBuild::of_tag("v0.40.25+rocm"), Ok(OllamaBuild::Rocm));
-        let refusal = OllamaBuild::of_tag("v0.40.25+mlx").unwrap_err();
-        assert!(refusal.contains("\"mlx\""), "{refusal}");
     }
 
     #[test]

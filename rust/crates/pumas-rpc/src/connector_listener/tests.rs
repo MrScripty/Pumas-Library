@@ -148,6 +148,7 @@ fn config(endpoints: &[ConnectorEndpoint]) -> ConnectorListenerConfig {
                 served_id: "llm/not-served".into(),
             },
         ],
+        unserved_aliases: ["dropped".to_owned()].into(),
         endpoints: endpoints.iter().copied().collect(),
         allow_tools: false,
     }
@@ -499,6 +500,8 @@ async fn a_model_not_shared_or_not_served_is_refused_without_naming_anything_loc
             404,
         ),
         ("idle", "model_unavailable", 503),
+        // Picked, and no profile serves it now.
+        ("dropped", "model_unavailable", 503),
     ] {
         let (got, body) = fixture.chat(json!({"model": model, "messages": []})).await;
         assert_eq!(got, status, "{model}");
@@ -510,9 +513,50 @@ async fn a_model_not_shared_or_not_served_is_refused_without_naming_anything_loc
     }
     assert_eq!(
         fixture.count(ConnectorEndpoint::Chat, CallOutcome::Refused),
-        4
+        5
     );
     assert!(fixture.stub.seen.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_picked_model_that_stops_being_served_is_unavailable_until_unpicked() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let call = json!({"model": "llama", "messages": []});
+    assert_eq!(fixture.chat(call.clone()).await.0, StatusCode::OK);
+
+    // Its profile stopped serving it: the supervisor moves it to the
+    // unserved picks, and until the connector's next rescan withdraws it
+    // the network's calls are refused for now, with the reason.
+    let mut unserved = config(&[ConnectorEndpoint::Chat]);
+    unserved
+        .shared_models
+        .retain(|model| model.alias != "llama");
+    unserved.unserved_aliases.insert("llama".into());
+    fixture.handle.update(unserved.clone()).unwrap();
+    let (status, body) = fixture.chat(call.clone()).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"]["code"], "model_unavailable");
+    assert!(body["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("not being served now"));
+    let list: Value = fixture
+        .request(reqwest::Method::GET, "/v1/models")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list["data"], json!([]), "{list}");
+
+    // The owner unpicked it: now it is not offered at all.
+    unserved.unserved_aliases.remove("llama");
+    fixture.handle.update(unserved).unwrap();
+    let (status, body) = fixture.chat(call).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(body["error"]["code"], "model_not_shared");
+    assert_eq!(fixture.stub.seen.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -720,6 +764,13 @@ fn videos_and_empty_endpoint_sets_are_refused_with_a_reason() {
     let mut short = config(&[ConnectorEndpoint::Chat]);
     short.key = Secret::new("short");
     assert!(short.validate().is_err());
+    let mut both = config(&[ConnectorEndpoint::Chat]);
+    both.unserved_aliases.insert("llama".into());
+    assert!(both
+        .validate()
+        .unwrap_err()
+        .reason()
+        .contains("both served and not served"));
 }
 
 #[test]

@@ -974,7 +974,7 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
     assert!(thinking
         .runtimes
         .as_ref()
-        .is_some_and(|runtimes| runtimes.len() == 2));
+        .is_some_and(|runtimes| runtimes.len() == 3));
 
     // A level the template cannot honour is refused with its reason.
     let mut refused = settings.clone();

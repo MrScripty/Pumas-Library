@@ -3,7 +3,7 @@
 use super::{validate_hf_repo_id, HfModelInfoResponse, HuggingFaceClient, REPO_CACHE_TTL_SECS};
 #[cfg(test)]
 use crate::metadata::atomic_write_json;
-use crate::{models::HuggingFaceModel, PumasError, Result};
+use crate::{model_library::types::HfSeenWith, models::HuggingFaceModel, PumasError, Result};
 use chrono::{DateTime, Utc};
 use reqwest::{header, StatusCode};
 use serde::{Deserialize, Serialize};
@@ -89,6 +89,17 @@ struct Observation {
     validated_at: Option<DateTime<Utc>>,
     ttl_seconds: u64,
     blocked_until: Option<DateTime<Utc>>,
+    // Absent on every anonymous record, including all written before token
+    // records existed, so older builds still read anonymous records. Only a
+    // record learned with the user's token carries `"token"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    seen_with: Option<HfSeenWith>,
+}
+
+impl Observation {
+    fn seen_with(&self) -> HfSeenWith {
+        self.seen_with.unwrap_or(HfSeenWith::Anonymous)
+    }
 }
 
 fn invalid(message: &str) -> PumasError {
@@ -133,10 +144,25 @@ fn valid_observation(cached: &Observation, url: &str, repo: &str) -> bool {
             .is_none_or(|value| value.len() <= 1024 && DateTime::parse_from_rfc2822(value).is_ok())
 }
 
+// The file key separates token-learned records from anonymous ones, so an
+// authenticated lookup never replaces or reads the anonymous observation.
+fn observation_key(url: &str, seen_with: HfSeenWith) -> String {
+    let identity = match seen_with {
+        HfSeenWith::Anonymous => std::borrow::Cow::Borrowed(url),
+        HfSeenWith::Token => std::borrow::Cow::Owned(format!("token:{url}")),
+    };
+    hex::encode(Sha256::digest(identity.as_bytes()))
+}
+fn observation_file_name(url: &str, seen_with: HfSeenWith) -> String {
+    format!("hf_{}_metadata_v1.json", observation_key(url, seen_with))
+}
 fn cache_path(client: &HuggingFaceClient, url: &str) -> PathBuf {
     // Exact endpoint and repository identity; legacy slash-to-underscore names
     // must not alias different repositories or source overrides.
-    client.get_cache_path(&hex::encode(Sha256::digest(url.as_bytes())), "metadata_v1")
+    client.get_cache_path(&observation_key(url, HfSeenWith::Anonymous), "metadata_v1")
+}
+fn token_cache_path(client: &HuggingFaceClient, url: &str) -> PathBuf {
+    client.get_cache_path(&observation_key(url, HfSeenWith::Token), "metadata_v1")
 }
 fn bounded_header(headers: &header::HeaderMap, key: header::HeaderName) -> Option<String> {
     let mut values = headers.get_all(key).iter();
@@ -213,7 +239,10 @@ fn unsigned_seconds(value: &str) -> Option<u64> {
         .then(|| value.parse().ok())
         .flatten()
 }
-fn cache_policy(headers: &header::HeaderMap) -> (bool, u64) {
+// A token record lives only in this user's private cache, so `private` and
+// `Vary: Authorization` do not prevent storing it; `no-store` and `Vary: *`
+// still do.
+fn cache_policy(headers: &header::HeaderMap, authenticated: bool) -> (bool, u64) {
     let mut ttl = REPO_CACHE_TTL_SECS;
     let mut total = 0usize;
     for value in headers.get_all(header::CACHE_CONTROL) {
@@ -227,7 +256,8 @@ fn cache_policy(headers: &header::HeaderMap) -> (bool, u64) {
         for directive in value.split(',').map(str::trim) {
             let (key, value) = directive.split_once('=').unwrap_or((directive, ""));
             match key.to_ascii_lowercase().as_str() {
-                "private" | "no-store" => return (false, 0),
+                "private" if !authenticated => return (false, 0),
+                "no-store" => return (false, 0),
                 "no-cache" => ttl = 0,
                 "max-age" => ttl = ttl.min(unsigned_seconds(value.trim_matches('"')).unwrap_or(0)),
                 _ => {}
@@ -241,7 +271,8 @@ fn cache_policy(headers: &header::HeaderMap) -> (bool, u64) {
         total = total.saturating_add(value.len());
         if total > 4096
             || value.split(',').any(|part| {
-                ["*", "authorization"].contains(&part.trim().to_ascii_lowercase().as_str())
+                let part = part.trim().to_ascii_lowercase();
+                part == "*" || (part == "authorization" && !authenticated)
             })
         {
             return (false, 0);
@@ -261,13 +292,15 @@ fn cache_policy(headers: &header::HeaderMap) -> (bool, u64) {
 }
 
 impl HuggingFaceClient {
-    /// Maximum complete anonymous model-detail observation files per cache directory.
+    /// Maximum complete model-detail observation files (anonymous and
+    /// token-seen together) per cache directory.
     pub const MODEL_DETAIL_CACHE_RECORD_LIMIT: usize = budget::RECORD_LIMIT;
-    /// Maximum logical bytes in complete anonymous model-detail observation files.
+    /// Maximum logical bytes in complete model-detail observation files,
+    /// anonymous and token-seen together.
     /// Atomic staging overhead and other HF cache families are accounted separately.
     pub const MODEL_DETAIL_CACHE_BYTE_LIMIT: u64 = budget::BYTE_LIMIT;
 
-    /// Read the anonymous detail cache's `(record_count, logical_bytes)` without HTTP.
+    /// Read the detail cache's `(record_count, logical_bytes)` without HTTP.
     /// Counts exact detail filenames only, including corrupt/future regular files.
     /// Nonregular entries and incomplete bounded scans return errors without cleanup.
     pub async fn model_detail_cache_usage(&self) -> Result<(usize, u64)> {
@@ -341,7 +374,9 @@ impl HuggingFaceClient {
             .await
             .ok()
             .flatten()
-            .filter(|cached| valid_observation(cached, &url, repo));
+            .filter(|cached| {
+                cached.seen_with() == HfSeenWith::Anonymous && valid_observation(cached, &url, repo)
+            });
         let now = Utc::now();
         if let Some(cached) = &cached {
             if !force_refresh
@@ -388,6 +423,7 @@ impl HuggingFaceClient {
             validated_at: None,
             ttl_seconds: 0,
             blocked_until: None,
+            seen_with: None,
         });
         if response.status() == StatusCode::TOO_MANY_REQUESTS {
             let retry =
@@ -415,7 +451,7 @@ impl HuggingFaceClient {
                 cause: None,
             });
         }
-        let (store, mut ttl) = cache_policy(response.headers());
+        let (store, mut ttl) = cache_policy(response.headers(), false);
         let store = store && response.url().as_str() == url;
         let etag =
             bounded_header(response.headers(), header::ETAG).filter(|value| valid_etag(value));
@@ -503,22 +539,102 @@ impl HuggingFaceClient {
         Ok(Self::convert_search_result(model))
     }
 
-    // This path cannot touch observations, even if credentials disappear
-    // between the routing decision and the actual snapshot request.
+    // Authenticated lookups always ask Hugging Face. The credential is read
+    // when the request is built: a sign-out since routing sends the request
+    // anonymously and records nothing, so this path never touches anonymous
+    // observations. A request that carried the token records a separate
+    // token-tagged observation for offline browsing.
     async fn get_model_info_live(&self, repo: &str) -> Result<HuggingFaceModel> {
+        let url = format!("{}/models/{repo}", self.api_base_url());
         #[cfg(test)]
-        {
-            let url = format!("{}/models/{repo}", self.api_base_url());
-            metadata_fixture_live_gate(&cache_path(self, &url).with_extension("live-fixture"))
-                .await;
+        metadata_fixture_live_gate(&cache_path(self, &url).with_extension("live-fixture")).await;
+        let (response, authenticated) = self.send_model_info_request(&url).await?;
+        if !response.status().is_success() {
+            // The token no longer sees this repository, or it is gone: drop
+            // its token-seen record rather than keep listing it offline.
+            if authenticated && matches!(response.status().as_u16(), 401 | 403 | 404) {
+                self.discard_token_observation(&url).await;
+            }
+            return Err(super::model_info_status_error(response.status(), repo));
         }
-        let (model, _) = self.get_model_snapshot(repo).await?;
+        let (store, ttl) = cache_policy(response.headers(), authenticated);
+        let store = authenticated && store && response.url().as_str() == url;
+        let etag =
+            bounded_header(response.headers(), header::ETAG).filter(|value| valid_etag(value));
+        let modified = bounded_header(response.headers(), header::LAST_MODIFIED)
+            .filter(|value| DateTime::parse_from_rfc2822(value).is_ok());
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(super::model_info_transport_error)?;
+        let parsed = super::parse_model_info(&bytes)?;
+        let model = Self::convert_search_result(parsed.model);
         if model.repo_id != repo {
             return Err(invalid(
                 "HuggingFace model metadata identified a different repository",
             ));
         }
+        if store && bytes.len() <= BODY_LIMIT {
+            self.save_token_observation(repo, url, bytes, etag, modified, ttl)
+                .await;
+        } else if authenticated {
+            // As for anonymous records: a response that may not be stored
+            // (`no-store`, `Vary: *`, a redirect) replaces nothing, so the
+            // earlier token-seen record goes rather than outlive it.
+            self.discard_token_observation(&url).await;
+        }
         Ok(model)
+    }
+
+    async fn discard_token_observation(&self, url: &str) {
+        let path = token_cache_path(self, url);
+        let Ok(slot) = refresh_slots().acquire(&path) else {
+            tracing::warn!("HuggingFace metadata cache invalidation admission unavailable");
+            return;
+        };
+        let guard = slot.lock_owned().await;
+        self.discard_metadata_observation(path, guard).await;
+    }
+
+    async fn save_token_observation(
+        &self,
+        repo: &str,
+        url: String,
+        bytes: bytes::Bytes,
+        etag: Option<String>,
+        last_modified: Option<String>,
+        ttl_seconds: u64,
+    ) {
+        let Some(body) = String::from_utf8(bytes.to_vec())
+            .ok()
+            .and_then(|body| RawValue::from_string(body).ok())
+        else {
+            return;
+        };
+        let observation = Observation {
+            version: 1,
+            url,
+            body: Some(body),
+            etag,
+            last_modified,
+            validated_at: Some(Utc::now()),
+            ttl_seconds,
+            blocked_until: None,
+            seen_with: Some(HfSeenWith::Token),
+        };
+        if !valid_observation(&observation, &observation.url, repo) {
+            return;
+        }
+        let path = token_cache_path(self, &observation.url);
+        let Ok(slot) = refresh_slots().acquire(&path) else {
+            tracing::warn!(
+                "HuggingFace metadata cache admission unavailable; live metadata remains usable"
+            );
+            return;
+        };
+        let guard = slot.lock_owned().await;
+        self.save_metadata_observation(path, observation, guard)
+            .await;
     }
 
     #[cfg(test)]
@@ -998,7 +1114,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn authenticated_requests_bypass_anonymous_cache_and_never_persist_private_payloads() {
+    async fn authenticated_requests_keep_anonymous_records_and_record_token_seen_details_apart() {
         let fixture = Fixture::new(vec![
             ("200 OK", "", body("acme/model", 'a', 1)),
             ("200 OK", "", body("acme/model", 'b', 999)),
@@ -1031,6 +1147,15 @@ mod tests {
             original
         );
         assert!(!fixture.path(&client, "private/model").exists());
+        // Each authenticated lookup is recorded apart, tagged as token-seen.
+        for repo in ["acme/model", "private/model"] {
+            let token_path = token_cache_path(&client, &format!("{}/models/{repo}", fixture.base));
+            let recorded: Observation =
+                serde_json::from_slice(&std::fs::read(token_path).unwrap()).unwrap();
+            assert_eq!(recorded.seen_with, Some(HfSeenWith::Token));
+        }
+        let anonymous: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        assert!(anonymous.get("seen_with").is_none());
         assert!(fixture
             .request(1)
             .contains("authorization: bearer owned-fixture-token\r\n"));
@@ -1045,6 +1170,44 @@ mod tests {
             Some(1)
         );
         assert_eq!(fixture.count(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_later_unstorable_or_denied_token_response_removes_the_token_record() {
+        for (status, headers) in [
+            ("200 OK", "Cache-Control: no-store\r\n"),
+            ("200 OK", "Vary: *\r\n"),
+            ("403 Forbidden", ""),
+            ("404 Not Found", ""),
+        ] {
+            let later = if status.starts_with("200") {
+                body("acme/model", 'b', 2)
+            } else {
+                "{}".into()
+            };
+            let fixture = Fixture::new(vec![
+                ("200 OK", "", body("acme/model", 'a', 1)),
+                ("200 OK", "", body("acme/model", 'a', 1)),
+                (status, headers, later),
+            ])
+            .await;
+            let root = tempfile::tempdir().unwrap();
+            let client = fixture.client(root.path()).await;
+            client.get_model_info_cached("acme/model").await.unwrap();
+            let anonymous = std::fs::read(fixture.path(&client, "acme/model")).unwrap();
+            *client.auth_token.write().await = Some("owned-fixture-token".into());
+            client.get_model_info_cached("acme/model").await.unwrap();
+            let token_path =
+                token_cache_path(&client, &format!("{}/models/acme/model", fixture.base));
+            assert!(token_path.exists(), "{status} {headers}");
+            let _ = client.get_model_info_cached("acme/model").await;
+            assert!(!token_path.exists(), "{status} {headers}");
+            // The anonymous record is not touched.
+            assert_eq!(
+                std::fs::read(fixture.path(&client, "acme/model")).unwrap(),
+                anonymous
+            );
+        }
     }
 
     #[tokio::test]
@@ -1281,7 +1444,7 @@ mod tests {
             header::VARY,
             header::HeaderValue::from_bytes(b"\xff").unwrap(),
         );
-        assert_eq!(cache_policy(&headers), (false, 0));
+        assert_eq!(cache_policy(&headers, false), (false, 0));
     }
 
     #[tokio::test]
@@ -1412,7 +1575,7 @@ mod tests {
         let mut headers = header::HeaderMap::new();
         headers.insert(header::CACHE_CONTROL, "max-age=90".parse().unwrap());
         headers.insert(header::AGE, "20".parse().unwrap());
-        assert_eq!(cache_policy(&headers), (true, 70));
+        assert_eq!(cache_policy(&headers, false), (true, 70));
         headers.insert(header::RETRY_AFTER, "10".parse().unwrap());
         assert_eq!(retry_seconds(&headers, now), Some(10));
         headers.insert(

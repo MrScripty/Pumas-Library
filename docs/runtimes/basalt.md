@@ -22,7 +22,7 @@ See the [Basalt platform requirements](https://github.com/jesdga95/basalt/blob/v
 - cuBLAS 13 where the system finds it: `libcublas.so.13` and `libcublasLt.so.13` on the Linux loader path, or `cublas64_13.dll` and `cublasLt64_13.dll` beside `basalt.exe` or on `PATH` on Windows. Pumas does not install them. A launch without them is refused before Basalt starts, and the reason says what to install. On Windows the reason links NVIDIA's `libcublas` download for the host's architecture.
 - Releases up to v0.7 also link the CUDA 13 runtime. Pumas checks every CUDA library the installed engine links.
 - On Windows, a release built with the dynamic MSVC runtime (v0.9.0 and earlier) needs the [Visual C++ v14 Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) for its architecture. Pumas reads the engine's imports. If it imports `VCRUNTIME140.dll` or `MSVCP140.dll` and the host has neither, the launch is refused with that link.
-- Python 3 with its venv module on `PATH` (`python3` or `python`). Releases from v0.7.0 need Python 3.12 or newer.
+- Python 3 with its venv module on `PATH` (`python3` or `python`; on Windows `python`, not the Microsoft Store alias). Releases from v0.7.0 need Python 3.12 or newer. Basalt uses the host's Python, not the Python Pumas manages for Torch, vLLM and SGLang, because that one has no Arm64 build for Linux or Windows.
 - The Linux archives need glibc 2.38 (Ubuntu 24.04 or newer).
 - Enough memory to load the chosen pack. The managed launcher runs Basalt's GPU planner (`basalt --gpu-plan`) under the profile's CUDA device visibility before it starts the server.
 

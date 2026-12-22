@@ -227,6 +227,37 @@ with open(out, "w", encoding="utf-8") as file:
     file.writelines(d + "\n" for d in dependencies)
 "#;
 
+/// The host's Python 3 that builds a release's server environment: the first
+/// `python3` or `python` (`python` first on Windows, where python.org installs
+/// it under that name) in any directory of the search path `path`, skipping
+/// the Microsoft Store aliases in `WindowsApps`, which are not Python.
+///
+/// Basalt uses the host's Python, not Pumas's managed CPython, because the
+/// managed CPython has no Linux or Windows Arm64 build, and Basalt publishes
+/// both.
+pub fn host_python(path: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+    let names: &[&str] = if cfg!(windows) {
+        &["python", "python3"]
+    } else {
+        &["python3", "python"]
+    };
+    let directories: Vec<PathBuf> = path
+        .map(|path| std::env::split_paths(path).collect())
+        .unwrap_or_default();
+    names.iter().find_map(|name| {
+        directories
+            .iter()
+            .filter(|directory| {
+                !directory
+                    .components()
+                    .any(|part| part.as_os_str().eq_ignore_ascii_case("WindowsApps"))
+            })
+            .find_map(|directory| {
+                crate::platform::host_program::locate_in([directory.clone()], name)
+            })
+    })
+}
+
 /// The flags an installed release's server and engine declare, read from
 /// their help (`serve.server --help`) and flag list (`basalt --list-flags`),
 /// without their dashes, each with the most its help says it accepts
@@ -489,7 +520,13 @@ pub(crate) async fn prepare_launch(
     if let Some(directory) = &cuda_dir {
         let separator = crate::cuda_libraries::library_search_path_variable()
             .map_or(':', |(_, separator)| separator);
-        if directory.to_string_lossy().contains(separator) {
+        let Some(text) = directory.to_str() else {
+            return Err(unavailable(
+                "PUMAS_BASALT_CUDA_LIB_DIR must be a Unicode path; move cuBLAS to a directory \
+                 whose name is",
+            ));
+        };
+        if text.contains(separator) {
             return Err(unavailable(
                 "PUMAS_BASALT_CUDA_LIB_DIR cannot be used as a loader path entry: it contains \
                  the path separator; move cuBLAS to a directory without one",

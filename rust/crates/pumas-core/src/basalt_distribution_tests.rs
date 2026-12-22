@@ -176,9 +176,7 @@ fn the_server_requirements_are_what_the_archive_declares() {
 /// runs it. Skipped where the host has no Python 3.11 or newer.
 #[test]
 fn a_projects_dependencies_are_written_for_pip_and_its_python_range_is_enforced() {
-    let Some(python) = ["python3", "python"].into_iter().find_map(|name| {
-        crate::platform::host_program::locate_on_path(std::env::var_os("PATH").as_deref(), name)
-    }) else {
+    let Some(python) = host_python(std::env::var_os("PATH").as_deref()) else {
         return;
     };
     let run = |pyproject: &str| -> (bool, String, String) {
@@ -408,15 +406,18 @@ fn a_windows_engines_libraries_are_found_beside_it() {
     let engine = bin.join("basalt.exe");
     let dirs = host_library_dirs(ArchivePlatform::WindowsX64, &engine, None);
     assert_eq!(dirs.first(), Some(&bin));
+    // The engine's folder alone: the host's own cuBLAS (a CUDA toolkit) may
+    // be in System32 or on PATH.
+    let dirs = &dirs[..1];
     assert!(!host_library_found(
         ArchivePlatform::WindowsX64,
-        &dirs,
+        dirs,
         "cublas64_13.dll"
     ));
     std::fs::write(bin.join("cublas64_13.dll"), b"MZ").unwrap();
     assert!(host_library_found(
         ArchivePlatform::WindowsX64,
-        &dirs,
+        dirs,
         "cublas64_13.dll"
     ));
     // A CUDA library directory Pumas was given is searched first.

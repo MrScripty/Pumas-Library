@@ -2120,6 +2120,7 @@ impl VersionInstaller {
         )
         .map_err(|error| format!("the wheel HTTP client could not be created: {error}"))?;
         Ok(super::torch_wheels::TorchWheelAcquisition {
+            label: runtime_label(self.app_id),
             consumer,
             root,
             lease: std::sync::Arc::new(staging._lock.clone()),

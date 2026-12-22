@@ -3085,6 +3085,7 @@ impl VersionInstaller {
                 cause: Some(error.to_string()),
             })?;
         let acquisition = torch_wheels::TorchWheelAcquisition {
+            label: "Torch",
             consumer,
             root: wheel_root,
             // The version manager's install lock, held for the whole repair,

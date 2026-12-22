@@ -1,6 +1,6 @@
 #!/bin/sh
 # A fake ct-agent for the connector supervisor's tests. It speaks the JSON
-# lines of ct-agent at the fork's pumas/integration head (Community Tokens
+# lines of ct-agent at upstream main, e7ce08f (Community Tokens
 # ADR 0038: one result or error line per one-shot command, exit codes 0, 1
 # and 2, SIGTERM drains and SIGINT aborts), reads its secrets from the
 # descriptors it is given, and records what it saw in its working directory

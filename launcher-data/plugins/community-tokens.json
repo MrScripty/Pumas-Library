@@ -13,11 +13,11 @@
   "release": {
     "sources": [
       {
-        "id": "fork-dev",
+        "id": "upstream-main",
         "kind": "git_source",
         "installer": "source_build",
-        "repo": "MrScripty/communitytokens.org",
-        "ref": "pumas/integration",
+        "repo": "economyofwisdom/communitytokens.org",
+        "ref": "main",
         "build": {
           "tool": "go",
           "package": "./cmd/ct-agent",
@@ -47,7 +47,7 @@
       "id": "linux-x86_64",
       "os": "linux",
       "arch": "x86_64",
-      "source": "fork-dev",
+      "source": "upstream-main",
       "qualification": "qualified",
       "evidence": "community-tokens-linux-x86_64"
     },
@@ -55,7 +55,7 @@
       "id": "linux-aarch64",
       "os": "linux",
       "arch": "aarch64",
-      "source": "fork-dev",
+      "source": "upstream-main",
       "qualification": "planned",
       "reason": "Pumas ships no Linux aarch64 build yet"
     },
@@ -63,7 +63,7 @@
       "id": "macos-arm64",
       "os": "macos",
       "arch": "aarch64",
-      "source": "fork-dev",
+      "source": "upstream-main",
       "qualification": "planned",
       "reason": "Qualified once CI on Apple Silicon runners records its evidence"
     },
@@ -71,7 +71,7 @@
       "id": "windows-x86_64",
       "os": "windows",
       "arch": "x86_64",
-      "source": "fork-dev",
+      "source": "upstream-main",
       "qualification": "planned",
       "reason": "Qualified once a Windows host records its evidence: ct-agent.exe built from this source, its secrets on inherited pipe handles, and a Ctrl-Break drain"
     }
@@ -93,6 +93,8 @@
       "serverOverride": true,
       "discloses": [
         "box_name",
+        "computer_name",
+        "hardware_chip_memory_gpu_os",
         "engine_name_version",
         "model_names_capabilities",
         "per_call_counts_timings"

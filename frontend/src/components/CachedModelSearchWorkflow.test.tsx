@@ -94,9 +94,18 @@ vi.mock('./ModelImportDialog', () => ({
 
 vi.mock('./LocalModelsList', () => ({ LocalModelsList: () => null }));
 const base = process.env['PUMAS_HF_UI_RPC_URL'];
-function fixture(name: string): RemoteModelInfo {
-  return { repoId: `acme/${name}`, name, developer: 'acme', kind: 'text-generation', formats: ['gguf'], quants: ['Q4_K_M'], url: `https://huggingface.co/acme/${name}`, downloads: 1, compatibleEngines: [], downloadOptions: [], modelCard: { pumas_discovery: { source: 'anonymous-hf-detail-cache', discovery_only: true, visibility_observed: 'public-ungated', source_url: `https://huggingface.co/api/models/acme/${name}`, observed_at: '2026-01-01T00:00:00Z', fresh_until: '2026-01-01T01:00:00Z', freshness: 'stale', revision_observed: name === 'NoRevision' ? null : name === 'Beta' ? 'b'.repeat(40) : 'a'.repeat(40) } } };
+function fixture(name: string, owner = 'acme', discovery: Record<string, unknown> = {}): RemoteModelInfo {
+  const repoId = `${owner}/${name}`;
+  return { repoId, name, developer: owner, kind: 'text-generation', formats: ['gguf'], quants: ['Q4_K_M'], url: `https://huggingface.co/${repoId}`, downloads: 1, compatibleEngines: [], downloadOptions: [], modelCard: { pumas_discovery: { source: 'anonymous-hf-detail-cache', seen_with: 'anonymous', discovery_only: true, visibility_observed: 'public-ungated', source_url: `https://huggingface.co/api/models/${repoId}`, observed_at: '2026-01-01T00:00:00Z', fresh_until: '2026-01-01T01:00:00Z', freshness: 'stale', revision_observed: name === 'NoRevision' ? null : name === 'Beta' ? 'b'.repeat(40) : 'a'.repeat(40), ...discovery } } };
 }
+// Mirrors the qualification seed: anonymous details, nonpublic details and one search-cache row.
+const cachedFixtures = () => [
+  fixture('Alpha'), fixture('Beta'), fixture('NoRevision'),
+  fixture('OnlineFixture', 'acme', { source: 'hf-search-cache', seen_with: null, visibility_observed: 'unknown', revision_observed: null }),
+  fixture('Hidden', 'gated', { visibility_observed: 'gated' }),
+  fixture('Hidden', 'private', { visibility_observed: 'private' }),
+  fixture('Hidden', 'unknown', { visibility_observed: 'unknown' }),
+];
 async function search(query: string, kind: string | null, limit: number, hydrateLimit: number) {
   if (base) {
     const response = await fetch(`${base}/rpc`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal: AbortSignal.timeout(5000), body: JSON.stringify({ jsonrpc: '2.0', id: 321, method: 'search_hf_models', params: { query, kind, limit, hydrate_limit: hydrateLimit } }) });
@@ -106,7 +115,7 @@ async function search(query: string, kind: string | null, limit: number, hydrate
   }
   if (query.startsWith('cache:')) {
     const tokens = query.slice(6).trim().toLowerCase().split(/\s+/).filter(Boolean);
-    return { success: true, models: ['Alpha', 'Beta', 'NoRevision'].map(fixture).filter(m => tokens.every(token => `${m.repoId} multilingual`.toLowerCase().includes(token))) };
+    return { success: true, models: cachedFixtures().filter(m => tokens.every(token => `${m.repoId} ${m.name === 'OnlineFixture' ? '' : 'multilingual'}`.toLowerCase().includes(token))) };
   }
   return query === 'online-fixture' ? { success: true, models: [{ ...fixture('OnlineFixture'), totalSizeBytes: 1048576 }] } : { success: false, error: 'Owned upstream unavailable' };
 }
@@ -118,15 +127,19 @@ function query(value: string) { fireEvent.change(screen.getByRole('searchbox'), 
 describe('mounted cached discovery workflow (actual loopback RPC when configured)', () => {
   beforeEach(() => { mocks.search.mockReset().mockImplementation(search); mocks.details.mockReset(); mocks.start.mockReset(); });
   afterEach(cleanup);
-  it('shows saved provenance, excludes nonpublic rows and never offers new downloads', async () => {
+  it('shows saved provenance, labels nonpublic and search-cache rows and never offers new downloads', async () => {
     mount(); await screen.findByText('Beta');
-    expect(screen.queryByText('Hidden')).not.toBeInTheDocument();
+    expect(screen.getAllByText('Hidden')).toHaveLength(3);
+    expect(screen.getByText('Access when observed: private')).toBeInTheDocument();
+    expect(screen.getByText('Access when observed: gated')).toBeInTheDocument();
+    expect(screen.getByText('Source: https://huggingface.co/api/models/acme/OnlineFixture')).toBeInTheDocument();
+    expect(screen.getByText('Seen: not recorded')).toBeInTheDocument();
     expect(screen.getAllByText('Cached observation · stale').length).toBeGreaterThan(0);
     expect(screen.getByText('Source: https://huggingface.co/api/models/acme/Beta')).toBeInTheDocument();
     expect(screen.getByText('b'.repeat(40))).toBeInTheDocument();
-    expect(screen.getByText('Not recorded')).toBeInTheDocument();
+    expect(screen.getAllByText('Not recorded')).toHaveLength(2);
     expect(screen.queryByRole('button', { name: /download options|load details|all files/i })).not.toBeInTheDocument();
-    expect(screen.getAllByText(/Switch to Hugging Face search for current download details/)).toHaveLength(3);
+    expect(screen.getAllByText(/Switch to Hugging Face search for current download details/)).toHaveLength(7);
     expect(mocks.search).toHaveBeenCalledWith('cache:', null, 25, 0);
     expect(mocks.details).not.toHaveBeenCalled(); expect(mocks.start).not.toHaveBeenCalled();
     query('Beta multilingual');

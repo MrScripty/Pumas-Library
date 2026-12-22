@@ -52,6 +52,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   each now use 5.3 GB of VRAM between them (measured 2026-12-22 with
   `nvidia-smi` per process). Before, Qwen3-VL-2B was refused at 8192 and
   loaded with a 153,600-token context in 19.8 GB, 21.3 GB in all.
+- Find models' **Cached details (offline)** now lists every repository Pumas
+  has seen, not only anonymous file-lookup details. It also reads the search
+  cache's repository rows in `search.sqlite`, and details fetched while signed
+  in to Hugging Face are kept in their own record next to the anonymous one.
+  Gated and private records stay listed after sign-out. Each row shows how it
+  was seen (anonymously, with your Hugging Face token, or not recorded) and
+  the access it reported. On an install with 1,710 cached repositories and no
+  anonymous details, the view went from 0 results to all of them.
+- The Hugging Face caches record how each record was seen. `search.sqlite`
+  gains a nullable `seen_with` column (`anonymous` or `token`) on its search
+  and repository tables, repository tree files gain a `seen_with` field, and
+  token-seen detail records carry `"seen_with": "token"`. Older rows stay
+  untagged, and anonymous detail records keep their existing format.
 
 - An ending runtime install is never missing from `list_runtime_installs`:
   the attempt's end (its settled progress and any failure) is recorded before

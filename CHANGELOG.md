@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- vLLM and SGLang plugins: managed Tier 1 OpenAI-compatible servers, one per
+  served model, installed from their official releases into managed Python
+  environments that resolve each release's own Torch with no pins. vLLM runs
+  on Linux and WSL2 on the GPU (`cuda` build) or the CPU (`cpu` build).
+  SGLang runs on Linux with an NVIDIA GPU. Both use one shared install,
+  launch, readiness and serving mechanism, with usage statistics off.
+  `/v1/models` reports their engine, version and device. See
+  [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
+
 ## [0.9.0] - 2026-12-21
 
 ### Added
@@ -509,14 +520,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   otherwise, and offered in the **Try it** panel. MiniMax-H3-Image (text to
   image and reference-image editing) serves through its upstream recipe from a
   component declaration.
-- vLLM and SGLang plugins: managed Tier 1 OpenAI-compatible servers, one per
-  served model, installed from their official releases into managed Python
-  environments that resolve each release's own Torch with no pins. vLLM runs
-  on Linux and WSL2 on the GPU (`cuda` build) or the CPU (`cpu` build).
-  SGLang runs on Linux with an NVIDIA GPU. Both use one shared install,
-  launch, readiness and serving mechanism, with usage statistics off.
-  `/v1/models` reports their engine, version and device. See
-  [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
 
 ### Changed
 

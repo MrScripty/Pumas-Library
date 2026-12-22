@@ -287,7 +287,7 @@ impl BinaryLaunchConfig {
         let version_dir = version_dir.as_ref().to_path_buf();
         Self {
             tag: tag.into(),
-            binary_path: crate::strata_distribution::installed_path(
+            binary_path: crate::cuda_libraries::join_relative(
                 &version_dir,
                 crate::strata_distribution::LAUNCHER,
             ),

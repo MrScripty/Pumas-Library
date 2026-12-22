@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{installed_path, COMPONENTS_DIR, COMPONENTS_RUNTIME, LAUNCHER, PYTHON, SETUP_ENTRY};
+use super::{COMPONENTS_DIR, COMPONENTS_RUNTIME, LAUNCHER, PYTHON, SETUP_ENTRY};
+use crate::cuda_libraries::join_relative;
 
 /// Files kept in a profile's runtime directory.
 pub const RUN_CONFIG_FILE: &str = "strata-run.json";
@@ -1614,7 +1615,7 @@ pub async fn prepare_model(
     let scan_output = data_dir.join(SCAN_PENDING_FILE);
     let status = run_strata(
         version_dir,
-        &installed_path(version_dir, LAUNCHER),
+        &join_relative(version_dir, LAUNCHER),
         model_home.model_environment(version_dir, &data_dir),
         vec![
             "scan".into(),
@@ -1707,7 +1708,7 @@ pub async fn prepare_model(
     let setup_output = data_dir.join(SETUP_OUTPUT_FILE);
     let status = run_strata(
         version_dir,
-        &installed_path(version_dir, PYTHON),
+        &join_relative(version_dir, PYTHON),
         setup_environment,
         setup,
         &setup_output,

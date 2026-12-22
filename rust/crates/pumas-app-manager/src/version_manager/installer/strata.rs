@@ -278,7 +278,10 @@ fn install_in(
         std::io::copy(&mut file, &mut target)
             .map_err(|error| PumasError::io_with_path(error, &copy))?;
         drop(target);
-        let mut command = Command::new(strata::installed_path(stage, strata::LAUNCHER));
+        let mut command = Command::new(pumas_library::cuda_libraries::join_relative(
+            stage,
+            strata::LAUNCHER,
+        ));
         command
             .args(["components", "install-file"])
             .arg(&copy)

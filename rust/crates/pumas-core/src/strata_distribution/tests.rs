@@ -1887,7 +1887,7 @@ fn amd_cards_are_chosen_the_build_for_their_target_but_not_offered_yet() {
 #[test]
 fn each_platform_starts_control_from_its_own_launcher() {
     let parts = |relative| {
-        installed_path(Path::new("v"), relative)
+        crate::cuda_libraries::join_relative(Path::new("v"), relative)
             .components()
             .map(|part| part.as_os_str().to_string_lossy().into_owned())
             .collect::<Vec<_>>()

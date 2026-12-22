@@ -45,8 +45,9 @@ pub const MAX_FEED_BYTES: u64 = 16 * 1024 * 1024;
 /// Python at `python/bin/python3`; Windows from `bin\strata.cmd` with
 /// Python at `python\python.exe` (Strata's own launchers,
 /// `terminal/bin/strata` and `terminal/bin/strata.cmd`). Run a program
-/// through [`installed_path`], which joins these with the platform's
-/// separator.
+/// through [`crate::cuda_libraries::join_relative`], which joins these part
+/// by part: Windows's command interpreter, which runs `strata.cmd`, takes a
+/// program path with its own separators only.
 pub const LAUNCHER: &str = if cfg!(windows) {
     WINDOWS_LAUNCHER
 } else {
@@ -73,15 +74,6 @@ pub const RECORD: &str = "STRATA.json";
 /// Files an installed version needs before it can serve. A version missing
 /// one is reported as incomplete instead of failing at launch.
 pub const REQUIRED_FILES: [&str; 5] = [LAUNCHER, CONTROL_ENTRY, SETUP_ENTRY, PYTHON, RECORD];
-
-/// `relative` (one of the paths above) inside `version_dir`, joined part by
-/// part: Windows's command interpreter, which runs `strata.cmd`, takes a
-/// program path with its own separators only.
-pub fn installed_path(version_dir: &std::path::Path, relative: &str) -> std::path::PathBuf {
-    relative
-        .split('/')
-        .fold(version_dir.to_path_buf(), |path, part| path.join(part))
-}
 
 /// The `runtime` value of a Strata component declaration.
 pub const COMPONENTS_RUNTIME: &str = "strata";

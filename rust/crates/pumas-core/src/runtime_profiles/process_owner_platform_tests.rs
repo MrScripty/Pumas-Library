@@ -118,8 +118,7 @@ const STRATA_ARGS_FILE: &str = "launcher-args.txt";
 /// through the command interpreter, as a real one does.
 fn strata_launch_config(root: &Path, address: std::net::SocketAddr) -> BinaryLaunchConfig {
     let mut config = BinaryLaunchConfig::strata_server("v0.2.38", root);
-    let launcher =
-        crate::strata_distribution::installed_path(root, crate::strata_distribution::LAUNCHER);
+    let launcher = crate::cuda_libraries::join_relative(root, crate::strata_distribution::LAUNCHER);
     std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
     let exe = std::env::current_exe().unwrap();
     let stub = entry("stub_server_entry");
@@ -350,8 +349,8 @@ fn each_platform_names_the_managed_runtimes_it_qualifies() {
     assert_eq!(
         refusal(Provider::Basalt, "macos"),
         "Basalt profiles cannot be launched as managed processes on macOS; the managed \
-         runtimes supported there are: Torch, ONNX Runtime, llama.cpp, Ollama, Strata. Basalt is out \
-         of scope on macOS: Basalt publishes no macOS build"
+         runtimes supported there are: Torch, ONNX Runtime, llama.cpp, Ollama, Strata. \
+         Basalt is out of scope on macOS: Basalt publishes no macOS build"
     );
     assert!(refusal(Provider::TrellisCpp, "macos")
         .ends_with("trellis.cpp is out of scope on macOS: trellis.cpp publishes no macOS build"));

@@ -404,7 +404,8 @@ test('runtime install failure dismissals decode producer replies and requests', 
   }
   const request = { app_id: 'llama-cpp', started_at: '2026-12-22T10:00:00+00:00' };
   assert.equal(contract.decodeDismissRuntimeInstallFailureParams(request).status, 'valid');
-  for (const patch of [{ app_id: undefined }, { started_at: 9 }, { extra: true }]) {
+  for (const patch of [{ app_id: undefined }, { started_at: 9 }, { extra: true }, { app_id: '' }, { started_at: '' },
+    { started_at: 'x'.repeat(4097) }]) {
     assert.equal(contract.decodeDismissRuntimeInstallFailureParams({ ...request, ...patch }).status, 'invalid');
   }
 });

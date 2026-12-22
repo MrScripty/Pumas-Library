@@ -5,7 +5,7 @@
  * manager, where its full progress, log and cancel live.
  */
 
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AlertCircle, ChevronRight, Cpu, X } from 'lucide-react';
 import type { RuntimeInstallEntry, RuntimeInstallFailureEntry } from '../hooks/useRuntimeInstalls';
 import type { InstallationProgress } from '../types/versions';
@@ -146,28 +146,45 @@ interface RuntimeInstallFailureRowProps {
 export function RuntimeInstallFailureRow({ failure, onOpen, onDismiss, stale = null }: RuntimeInstallFailureRowProps) {
   const [dismissing, setDismissing] = useState(false);
   const [dismissRefusal, setDismissRefusal] = useState<string | null>(null);
+  const rowRef = useRef<HTMLLIElement>(null);
   const title = `${failure.name} ${failure.tag}`;
   const open = onOpen && failure.provider ? () => onOpen(failure.appId) : undefined;
   const dismiss = async () => {
+    if (dismissing) return;
+    // Where focus goes once the row is gone: the next row, the one before,
+    // or the list that held it.
+    const row = rowRef.current;
+    const neighbour = row?.nextElementSibling ?? row?.previousElementSibling;
+    const list = row?.closest<HTMLElement>('.lib-list') ?? null;
     setDismissing(true);
     setDismissRefusal(null);
     const refusal = await onDismiss(failure.appId, failure.startedAt);
     setDismissing(false);
     setDismissRefusal(refusal);
+    if (refusal === null && !row?.isConnected) {
+      const next = neighbour?.isConnected ? neighbour.querySelector<HTMLElement>('button, a[href]') : null;
+      if (next) {
+        next.focus();
+      } else if (list?.isConnected) {
+        list.tabIndex = -1;
+        list.focus();
+      }
+    }
   };
-  const reason = `Install failed: ${failure.error}`;
-  const detail = dismissRefusal
-    ? `Not dismissed: ${dismissRefusal}`
-    : stale ? `${reason} · not refreshed: ${stale}` : reason;
+  const reason = stale ? `${failure.error} · not refreshed: ${stale}` : failure.error;
+  const detail = dismissRefusal ? `${reason} · Not dismissed: ${dismissRefusal}` : reason;
   return (
-    <li className="row" style={hueStyle(failure.provider)} data-runtime-install-failure={failure.appId}>
+    <li ref={rowRef} className="row" style={hueStyle(failure.provider)} data-runtime-install-failure={failure.appId}>
       <span />
       <span className="kind" aria-hidden="true">
         <Cpu className="i sm" />
       </span>
       <span className="name">
         <span className="n1" title={title}>{title}</span>
-        <span className="n2 error" title={detail}>{detail}</span>
+        <span className="n2 error" title={detail}>
+          {reason}
+          {dismissRefusal && <span role="alert"> · Not dismissed: {dismissRefusal}</span>}
+        </span>
       </span>
       <span className="cell fmt">RUNTIME</span>
       <span className="cell quant" />
@@ -185,7 +202,7 @@ export function RuntimeInstallFailureRow({ failure, onOpen, onDismiss, stale = n
             type="button"
             className="act"
             aria-label={`Dismiss the failed install of ${title}`}
-            disabled={dismissing}
+            aria-disabled={dismissing || undefined}
             onClick={() => { void dismiss(); }}
           >
             <X className="i sm" aria-hidden="true" />

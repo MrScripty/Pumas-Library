@@ -2165,6 +2165,13 @@ fn refine_named(name: &str, schema: &mut Value) {
                 properties["download_id"]["pumasUtf8Max"] = MAX_IDENTIFIER_BYTES.into();
                 properties["download_id"]["minLength"] = 1.into();
             }
+            "DismissRuntimeInstallFailureParams" => {
+                // As the backend parser bounds them.
+                for field in ["app_id", "started_at"] {
+                    properties[field]["pumasUtf8Max"] = MAX_IDENTIFIER_BYTES.into();
+                    properties[field]["minLength"] = 1.into();
+                }
+            }
             "DownloadProgressOutcome" | "DownloadStatusFoundOutcome" => {
                 properties["libraryModelId"]["pumasPortablePath"] = true.into();
                 properties["libraryModelId"]["pumasUtf8Max"] = MAX_IDENTIFIER_BYTES.into();

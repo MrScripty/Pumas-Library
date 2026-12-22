@@ -460,9 +460,10 @@ pub struct VersionManager {
     lifecycle_lock: Arc<Mutex<()>>,
     /// Currently installing tag (exclusive access only).
     installing_tag: Arc<Mutex<Option<String>>>,
-    /// The last failed installation or repair attempt. Written only while
-    /// `installing_tag` is held, so a reader holding it sees an attempt
-    /// either running or ended.
+    /// The last failed installation or repair attempt. An attempt's end sets
+    /// it while `installing_tag` is held, so a reader holding that lock sees
+    /// an attempt either running or ended. A dismissal clears it without that
+    /// lock, but only when it is the failure that started at the given time.
     last_failure: Arc<std::sync::Mutex<Option<InstallFailure>>>,
     /// The runtime's name in messages, from its plugin manifest; the app id
     /// until the owner names it.

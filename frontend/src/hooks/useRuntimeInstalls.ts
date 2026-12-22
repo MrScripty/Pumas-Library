@@ -232,8 +232,19 @@ export async function dismissRuntimeInstallFailure(appId: string, startedAt: str
       : 'The failure could not be dismissed.';
     logger.warn('Failed to dismiss a runtime install failure', { appId, error: reason });
   }
-  await refreshRuntimeInstalls();
+  await refreshRuntimeInstallsFromNow();
   return reason;
+}
+
+/**
+ * Read the list with a read that starts now: a read already under way began
+ * before the change this renderer just made, so its answer may not show it.
+ */
+async function refreshRuntimeInstallsFromNow(): Promise<void> {
+  if (flight && flight.generation === generation) {
+    await flight.promise;
+  }
+  await refreshRuntimeInstalls();
 }
 
 /** The install the backend reports for `appId`, if one runs. */

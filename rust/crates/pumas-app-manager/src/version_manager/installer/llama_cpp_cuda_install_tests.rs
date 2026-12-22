@@ -460,6 +460,13 @@ async fn a_cuda_build_installed_without_its_libraries_is_repaired_in_place() {
         .await
         .unwrap_err();
     assert!(refused.contains("needs no repair"), "{refused}");
+    // A failed repair is kept like a failed installation, and its end was
+    // recorded before it stopped being reported as installing.
+    let status = manager.install_status().await;
+    assert_eq!(status.installing_tag, None);
+    let failure = status.last_failure.expect("the failed repair is kept");
+    assert_eq!(failure.tag, CUDA_TAG);
+    assert_eq!(failure.error, refused);
     manager.shutdown_installations().await.unwrap();
 }
 

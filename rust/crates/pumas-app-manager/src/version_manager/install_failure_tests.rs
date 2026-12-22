@@ -5,12 +5,22 @@
 use super::*;
 use tempfile::TempDir;
 
-/// A Torch manager whose staging fails with `message`, or, when `cancel` is
-/// set, as if the user cancelled while it ran. Torch stages without network
-/// access under this override, so no release lookup or download happens.
+/// How a failing attempt was stopped while it ran.
+#[derive(Clone, Copy)]
+enum Stop {
+    No,
+    /// The user cancelled it.
+    Cancel,
+    /// Pumas began shutting down.
+    Shutdown,
+}
+
+/// A Torch manager whose staging fails with `message`, after the attempt was
+/// stopped as `stop` says. Torch stages without network access under this
+/// override, so no release lookup or download happens.
 async fn failing_torch_manager(
     message: &'static str,
-    cancel: bool,
+    stop: Stop,
 ) -> (VersionManager, TempDir, Arc<std::sync::Mutex<Vec<bool>>>) {
     let root = TempDir::new().unwrap();
     let manager = VersionManager::new(root.path(), AppId::Torch)
@@ -22,13 +32,16 @@ async fn failing_torch_manager(
     let observed = kept_during_attempt.clone();
     let last_failure = manager.last_failure.clone();
     let cancel_flag = manager.cancel_flag.clone();
+    let shutting_down = manager.torch_shutting_down.clone();
     let manager = manager.with_torch_stage_override(move |_| {
         observed
             .lock()
             .unwrap()
             .push(lock_failure(&last_failure).is_some());
-        if cancel {
-            cancel_flag.store(true, Ordering::SeqCst);
+        match stop {
+            Stop::No => {}
+            Stop::Cancel => cancel_flag.store(true, Ordering::SeqCst),
+            Stop::Shutdown => shutting_down.store(true, Ordering::SeqCst),
         }
         Err(PumasError::InstallationFailed {
             message: message.into(),
@@ -54,7 +67,7 @@ async fn run_to_end(manager: &VersionManager, tag: &str) -> String {
 
 #[tokio::test]
 async fn a_failed_attempt_is_kept_with_its_start_and_reason() {
-    let (manager, _root, _) = failing_torch_manager("wheel index refused", false).await;
+    let (manager, _root, _) = failing_torch_manager("wheel index refused", Stop::No).await;
     let message = run_to_end(&manager, "v2.14.0").await;
     let status = manager.install_status().await;
     assert_eq!(status.installing_tag, None);
@@ -74,7 +87,7 @@ async fn a_failed_attempt_is_kept_with_its_start_and_reason() {
 
 #[tokio::test]
 async fn an_ending_attempt_is_always_seen_running_or_failed() {
-    let (manager, _root, _) = failing_torch_manager("refused", false).await;
+    let (manager, _root, _) = failing_torch_manager("refused", Stop::No).await;
     let _updates = manager.install_version("v2.14.0").await.unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
@@ -102,7 +115,7 @@ async fn an_ending_attempt_is_always_seen_running_or_failed() {
 
 #[tokio::test]
 async fn a_new_attempt_replaces_the_kept_failure() {
-    let (manager, _root, kept_during_attempt) = failing_torch_manager("refused", false).await;
+    let (manager, _root, kept_during_attempt) = failing_torch_manager("refused", Stop::No).await;
     run_to_end(&manager, "v2.14.0").await;
     let first = manager.install_status().await.last_failure.unwrap();
     run_to_end(&manager, "v2.13.0").await;
@@ -111,10 +124,9 @@ async fn a_new_attempt_replaces_the_kept_failure() {
     let second = manager.install_status().await.last_failure.unwrap();
     assert_eq!(second.tag, "v2.13.0");
     // The older attempt's dismissal clears nothing.
-    if first.started_at != second.started_at {
-        assert!(!manager.dismiss_install_failure(&first.started_at).await);
-        assert!(manager.install_status().await.last_failure.is_some());
-    }
+    assert_ne!(first.started_at, second.started_at);
+    assert!(!manager.dismiss_install_failure(&first.started_at).await);
+    assert!(manager.install_status().await.last_failure.is_some());
     assert!(manager.dismiss_install_failure(&second.started_at).await);
     assert!(manager.install_status().await.last_failure.is_none());
     assert!(!manager.dismiss_install_failure(&second.started_at).await);
@@ -123,12 +135,30 @@ async fn a_new_attempt_replaces_the_kept_failure() {
 
 #[tokio::test]
 async fn a_cancelled_attempt_is_not_a_failure() {
-    let (manager, _root, _) = failing_torch_manager("stopped", true).await;
+    let (manager, _root, _) = failing_torch_manager("stopped", Stop::Cancel).await;
     run_to_end(&manager, "v2.14.0").await;
     let status = manager.install_status().await;
     assert_eq!(status.installing_tag, None);
     assert!(status.last_failure.is_none());
     manager.shutdown_installations().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_attempt_ended_by_shutdown_is_not_a_failure() {
+    let (manager, _root, kept_during_attempt) =
+        failing_torch_manager("stopped", Stop::Shutdown).await;
+    // Shutdown may close the channel before the outcome is sent.
+    let _updates = manager.install_version("v2.14.0").await.unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while kept_during_attempt.lock().unwrap().is_empty()
+            || manager.install_status().await.installing_tag.is_some()
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the attempt ends");
+    assert!(manager.install_status().await.last_failure.is_none());
 }
 
 #[tokio::test]

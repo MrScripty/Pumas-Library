@@ -180,7 +180,7 @@ impl super::HuggingFaceClient {
                 }
                 if let Some(cache) = search_cache {
                     let ttl_seconds = cache.get_config()?.last_modified_check_threshold;
-                    for row in cache.list_repo_details()? {
+                    for row in cache.list_repo_summaries()? {
                         if details.contains_key(&row.repo_id) || found.contains_key(&row.repo_id) {
                             continue;
                         }

@@ -600,13 +600,14 @@ impl HfSearchCache {
         Ok(Some(repo_details_from_row(row)))
     }
 
-    /// Every cached repository record, for offline browsing.
+    /// Every cached repository record without its download options, for
+    /// offline browsing.
     ///
     /// Read-only: unlike a search hit, this does not touch `last_accessed`,
     /// so browsing the offline view does not reorder eviction. Download
     /// options are not read (they come back empty): the offline view never
     /// shows them, and they are most of each row.
-    pub fn list_repo_details(&self) -> Result<Vec<CachedRepoDetails>> {
+    pub fn list_repo_summaries(&self) -> Result<Vec<CachedRepoDetails>> {
         let conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
             source: None,

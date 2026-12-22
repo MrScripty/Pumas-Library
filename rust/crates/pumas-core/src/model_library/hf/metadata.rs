@@ -735,8 +735,17 @@ struct StoredRepoFileTree {
 struct ReadRepoFileTree {
     #[serde(flatten)]
     tree: RepoFileTree,
-    #[serde(default)]
+    // Lenient: a tag value from a later build reads as not recorded instead
+    // of making the whole tree unreadable.
+    #[serde(default, deserialize_with = "lenient_seen_with")]
     seen_with: Option<HfSeenWith>,
+}
+
+fn lenient_seen_with<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<HfSeenWith>, D::Error> {
+    let value = <Option<String> as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(value.as_deref().and_then(HfSeenWith::parse))
 }
 
 async fn write_repo_file_tree_cache(

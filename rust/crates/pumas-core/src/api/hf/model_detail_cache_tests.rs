@@ -740,7 +740,7 @@ async fn search_cache_rewrite_without_a_token_keeps_a_token_seen_tag() {
         .cache_repo_details_seen_with(&model, &[], Some(model_library::HfSeenWith::Anonymous))
         .unwrap();
     assert_eq!(
-        cache.list_repo_details().unwrap()[0].seen_with,
+        cache.list_repo_summaries().unwrap()[0].seen_with,
         Some(model_library::HfSeenWith::Anonymous)
     );
 }

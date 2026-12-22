@@ -1006,7 +1006,17 @@ fn create_private_cache_dir(cache_dir: &std::path::Path) -> Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(cache_dir, std::fs::Permissions::from_mode(0o700))?;
+        // A volume without POSIX modes, or a directory owned by another
+        // account, still caches; it just cannot be made owner-only.
+        if let Err(error) =
+            std::fs::set_permissions(cache_dir, std::fs::Permissions::from_mode(0o700))
+        {
+            warn!(
+                path = %cache_dir.display(),
+                %error,
+                "Could not make the Hugging Face cache directory owner-only"
+            );
+        }
     }
     Ok(())
 }

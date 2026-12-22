@@ -402,7 +402,7 @@ export default function InferencePluginsApp() {
             presetSetup={enginePresetSetup}
           />
         ) : view.kind === 'sharing' ? (
-          <SharingPage libraryModels={libraryModels} />
+          <SharingPage libraryModels={libraryModels} theme={theme.resolved} />
         ) : view.kind === 'engine' ? (
           <div className="view">
             <p className="note">This engine is not registered by the backend.</p>

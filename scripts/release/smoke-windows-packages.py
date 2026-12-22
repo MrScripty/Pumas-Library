@@ -53,11 +53,12 @@ def start_desktop(executable, root):
                     timeout=15,
                 )
                 process.wait(timeout=10)
-            print(log_path.read_text(errors="replace"))
+            print(log_path.read_text(errors="replace", encoding="utf-8"))
     # Windows GUI executables may log only to electron-log's file transport.
     logs = [log_path, *user_data.glob("logs/*.log")]
     if not any(
-        "Release smoke startup succeeded" in path.read_text(errors="replace") for path in logs
+        "Release smoke startup succeeded" in path.read_text(errors="replace", encoding="utf-8")
+        for path in logs
     ):
         raise RuntimeError("Desktop did not report successful backend initialization")
 
@@ -65,7 +66,7 @@ def start_desktop(executable, root):
 def verify(directory, variant="full"):
     if sys.platform != "win32":
         raise RuntimeError("Windows installer verification requires native Windows")
-    version = json.loads((ROOT / "electron/package.json").read_text())["version"]
+    version = json.loads((ROOT / "electron/package.json").read_text(encoding="utf-8"))["version"]
     inference_disabled = variant == "no-inference"
     if inference_disabled:
         installer = directory / f"PumasLibrary_{version}_Setup_Windows_x86_64_NoInference.exe"

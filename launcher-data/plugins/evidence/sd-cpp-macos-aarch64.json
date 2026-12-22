@@ -1,0 +1,27 @@
+{
+  "id": "sd-cpp-macos-aarch64",
+  "description": "The stable-diffusion.cpp plugin's macos variant (ADR 0011, ADR 0014), qualified by owner decision on 2026-12-22 so that it installs and launches on macOS. Pumas's install, launch, health and stop handling verified in CI against a stub; never run on real sd.cpp or a GPU on this platform. Hosted runners have no GPU and too little disk and bandwidth to download upstream's builds or a model, so neither is downloaded: the checks prove Pumas's own handling, not that sd.cpp generates images on macOS.",
+  "plugin": "sd-cpp",
+  "variant": "macos",
+  "ci": {
+    "workflow": ".github/workflows/build.yml",
+    "job": "Native QA",
+    "runner": "macos-15",
+    "script": "scripts/rust/native_qualification.py",
+    "label": "ci:macos"
+  },
+  "verified": {
+    "assetSelection": "sd_cpp_distribution::tests: upstream's asset names of releases master-1283-9c4cbc6 (current), master-886-15f335d and master-506-c9cd497, selected by OS, architecture and GPU (the recommended build follows the host's NVIDIA or AMD GPU); hosts with no upstream build are refused with the reason",
+    "extraction": "version_manager::installer::sd_cpp::tests: fixture zips laid out as upstream's CI packs them (flat bin directory) extract with the server Pumas launches at the version root; a zip without the server and a tag without a build are refused with the reason",
+    "commandLine": "api::state_runtime_profiles::tests::sd_cpp_command_line_names_the_server_components_scratch_and_key and runtime_profiles::launch_specs::sd_serve_tests: the listener, component, CPU, scratch and key-file arguments, with paths as the child takes them",
+    "refusals": "sd_cpp_distribution::tests::a_cuda_build_without_a_fitting_driver_is_refused_with_the_reason (no NVIDIA driver, or one older than the build's CUDA runtime), plus the platform and archive refusals above",
+    "lifecycle": "runtime_profiles::process_owner::platform_tests::sd_cpp_profile_starts_listens_restarts_and_stops_its_whole_tree: a stand-in server (the test executable, answering /health) is launched as an sd_serve profile, owns its listener, answers, and is stopped and restarted with its whole process tree ended",
+    "servePath": "handlers::serving_sd_cpp::tests and sd_cpp_runtime::tests (pumas-rpc): the recipe, capabilities and job requests against a loopback stand-in, with the launch key",
+    "extractionDetail": "the Darwin arm64 zip installs sd-server executable at the version root; the managed process runs in a process group ended with Pumas"
+  },
+  "unproven": [
+    "No real stable-diffusion.cpp build has been installed or run on macOS.",
+    "No image or video has been generated on macOS, on any GPU or on the CPU.",
+    "Whether upstream's build loads its own libraries on this platform (DLL or dylib resolution) is not tested; the Linux library check does not run here."
+  ]
+}

@@ -83,6 +83,11 @@ GROUPS = (
             f("native_"),
             # Upstream's Windows trellis.cpp zips install the server beside its DLLs.
             f("trellis_cpp_windows_zips_install_the_server_beside_its_dlls", WINDOWS),
+            # stable-diffusion.cpp from fixtures of upstream's zips (no real
+            # build is downloaded): this host's zips extract with the server
+            # Pumas launches (sd-server.exe on Windows) beside its libraries,
+            # and a zip without it or a tag without a build is refused.
+            f("version_manager::installer::sd_cpp::tests"),
         ),
     ),
     Group(
@@ -124,6 +129,14 @@ GROUPS = (
             # The trellis.cpp restart policy reads process and host memory.
             f("system::memory::tests"),
             f("trellis_cpp_distribution::tests"),
+            # stable-diffusion.cpp: asset selection by OS, arch and GPU against
+            # upstream's current and past asset names, the driver refusal, the
+            # sd_serve listener and the command line Pumas builds (server,
+            # components, scratch and key). Its stand-in lifecycle runs with
+            # process_owner::platform_tests above. No GPU or model is used.
+            f("sd_cpp_distribution::tests"),
+            f("runtime_profiles::launch_specs::sd_serve_tests"),
+            f("api::state_runtime_profiles::tests::sd_cpp_"),
             # Library volumes (ADR 0013): filesystem facts (FAT, network,
             # read-only), the symbolic-link probe, links replacing files in
             # one rename (Windows file symbolic links), native libraries
@@ -248,6 +261,11 @@ GROUPS = (
                 "integration_tests::tests::unix_termination_signals_complete_the_owned_shutdown",
                 UNIX,
             ),
+            # The sd-server serve path against a loopback stand-in: it reads
+            # the recipe and capabilities with the launch key, and refuses a
+            # declaration the recipe does not fit with the reason.
+            f("handlers::serving_sd_cpp::tests"),
+            f("sd_cpp_runtime::tests"),
         ),
     ),
     Group(

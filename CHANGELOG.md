@@ -19,6 +19,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   launch are refused with a reason naming it; Pumas never installs the
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
+- stable-diffusion.cpp installs and launches on Windows x64 and Apple
+  silicon macOS. Its Windows and macOS variants are qualified by owner
+  decision: Pumas's install, launch, health and stop handling verified in CI
+  against a stub; never run on real sd.cpp or a GPU on these platforms. The
+  `windows-2025` and `macos-15` Native QA legs check, with fixtures and no
+  download, asset selection by OS, architecture and GPU against upstream's
+  current and past asset names, extraction with `sd-server.exe` beside its
+  DLLs and CUDA runtime, the command line Pumas builds, the refusals with
+  their reasons, and start, health, restart and stop of a stand-in server's
+  process tree. See
+  [docs/runtimes/stable-diffusion-cpp.md](docs/runtimes/stable-diffusion-cpp.md#platform-qualification).
 
 ### Fixed
 

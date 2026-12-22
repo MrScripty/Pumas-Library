@@ -177,7 +177,9 @@ connector plugin (ADR 0017, proposed in
 [#348](https://github.com/MrScripty/Pumas-Library/pull/348)).
 
 - A new **Sharing** view installs the connector, shows its privacy notice and
-  enrols the box with an invite.
+  enrols the box. It says how to get the one-time enrolment code, with a
+  **Get your code** link to the network's page
+  ([#361](https://github.com/MrScripty/Pumas-Library/pull/361)).
 - You choose which models and endpoints to share, and start and stop sharing
   with a draining stop.
 - The connector sees only a per-launch loopback listener that serves the

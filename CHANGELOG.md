@@ -30,6 +30,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `max_completion_tokens`, `repetition_penalty`) wins. The settings editor
   lists Strata beside llama.cpp and Ollama.
 
+- Failed runtime installs stay visible. Each version manager keeps its last
+  failed install or repair attempt, with its reason, until another attempt
+  starts or the user dismisses it; a cancelled attempt is not a failure.
+  `list_runtime_installs` reports these in a new `failures` array (additive),
+  and the new `dismiss_runtime_install_failure {app_id, started_at}` RPC
+  clears one, with a reason when nothing matched. Downloads › Runtimes lists
+  each failed attempt with the backend's reason and a Dismiss control, also
+  after a reload or when the failure happened while another view was open
+  (#282).
+
 ### Fixed
 
 - A llama.cpp router profile serves each model with the context it asks
@@ -45,6 +55,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   each now use 5.3 GB of VRAM between them (measured 2026-12-22 with
   `nvidia-smi` per process). Before, Qwen3-VL-2B was refused at 8192 and
   loaded with a 153,600-token context in 19.8 GB, 21.3 GB in all.
+
+- An ending runtime install is never missing from `list_runtime_installs`:
+  the attempt's end (its settled progress and any failure) is recorded before
+  it stops being reported as installing. Refusals of a second install name
+  the runtime as its plugin manifest does (`llama.cpp`, not `llama-cpp`)
+  (#282).
 
 ## [0.9.0] - 2026-12-21
 

@@ -317,7 +317,8 @@ impl OwnedRouterModelOperation {
     ///
     /// Returns false when its context already matches. Rejects ambiguous model
     /// sections, externally edited files, and stale owner/listener receipts.
-    /// The caller owns the runtime's all-models-unloaded/reload precondition.
+    /// The caller owns the runtime's selected-model-unloaded/reload precondition;
+    /// the reload leaves models whose own sections are unchanged running.
     pub async fn set_model_context(&mut self, model_id: &str, context_size: u32) -> Result<bool> {
         if self.command_pending {
             return Err(failure("Router preset command completion is unobserved"));

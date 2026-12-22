@@ -174,7 +174,8 @@ read the status it publishes.
   (`shared_models_reason` says so). Every launch opens a listener with a new
   key, runs `configure` against it, then `run` (which takes no `--engine`).
   Secrets travel on their own pipes. When the shared models being served
-  change, the listener is updated and the connector gets SIGHUP; it is not
+  change, the listener is updated in place and the connector picks the
+  change up from its own poll of `/v1/models`; it is not signalled or
   restarted.
 - **Events** are bounded lines decoded at the boundary; an unsupported
   version stops the instance with both versions. Exits the manifest calls

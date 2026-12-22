@@ -1323,6 +1323,8 @@ struct OllamaArchivePart {
     asset_name: String,
     client: reqwest::Client,
     download_url: String,
+    /// Its size from the publisher's evidence.
+    size: u64,
     /// Its place in the download cache.
     archive_path: PathBuf,
     /// The cached archive still hashes to the publisher digest.
@@ -2436,6 +2438,7 @@ impl VersionInstaller {
                 asset_name,
                 client,
                 download_url,
+                size,
                 archive_path,
                 cache_valid,
                 expected,
@@ -2476,9 +2479,11 @@ impl VersionInstaller {
             )
             .await;
 
-        // Keep cached downloads on success, remove them on failure
+        // Keep cached downloads on success. On failure remove only what this
+        // attempt downloaded: a part reused from the cache matched its digest
+        // and is re-hashed before any later reuse.
         if result.is_err() {
-            for part in &parts {
+            for part in parts.iter().filter(|part| !part.cache_valid) {
                 let _ = fs::remove_file(&part.archive_path).await;
             }
         }
@@ -4251,11 +4256,12 @@ impl VersionInstaller {
                         Some("Using cached download"),
                     );
                 }
+                // Each part reports its own bytes, as a download does.
                 self.send_progress(
                     progress_tx,
                     ProgressUpdate::Download {
-                        downloaded_bytes: total_size,
-                        total_bytes: Some(total_size),
+                        downloaded_bytes: part.size,
+                        total_bytes: Some(part.size),
                         speed_bytes_per_sec: None,
                     },
                 )

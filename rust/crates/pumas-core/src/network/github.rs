@@ -1373,13 +1373,15 @@ impl GitHubClient {
             );
         }
         if app_id == AppId::Ollama {
-            // An AMD GPU compute device ranks the ROCm add-on set first; it
+            // The ROCm add-on set ranks first where the shared host probe
+            // recommends ROCm (an AMD compute device and no NVIDIA GPU); it
             // never gates install (ADR 0015 section 5).
+            use crate::trellis_cpp_distribution::{HostGpu, TrellisBuild};
             return crate::ollama_distribution::installable_releases(
                 releases,
                 std::env::consts::OS,
                 std::env::consts::ARCH,
-                crate::trellis_cpp_distribution::HostGpu::probe().amd,
+                HostGpu::probe().recommended_build() == Some(TrellisBuild::Rocm),
             );
         }
         if app_id == AppId::Basalt {

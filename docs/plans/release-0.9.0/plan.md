@@ -161,7 +161,8 @@ evidence in its PR; the release notes should list them.
 - **Ollama on macOS:** upstream's darwin archive on Apple Silicon [#336];
   managed Ollama offered on Apple Silicon Macs [#343].
 - **Ollama on Windows:** managed Ollama offered on Windows, with a `+rocm`
-  set on Linux and Windows x64; verified in Windows CI against a stub only.
+  set on Linux and Windows x64; verified in Windows CI against a stub only
+  [#399].
 - **Work labels:** runtime-neutral generation work labels [#338];
   `mesh_generation` in the `/v1/models` labels [#342].
 - Also: library volumes ([ADR 0013](../../adr/0013-library-volumes.md),
@@ -193,9 +194,9 @@ evidence in its PR; the release notes should list them.
 - **Ollama on Intel Macs:** not managed there; Pumas refuses its profiles.
   Managed Ollama is offered on Apple Silicon Macs ([#343]), proven by macOS
   CI only (no Mac host).
-- **Ollama on Windows:** Pumas's install, launch, health and stop handling
-  verified in Windows CI against a stub; never run on real Ollama or a GPU.
-  The `+rocm` set is fixture-verified only, and Windows has no AMD GPU
+- **Ollama on Windows** ([#399]): Pumas's install, launch, health and stop
+  handling verified in Windows CI against a stub; never run on real Ollama or
+  a GPU. The `+rocm` set is fixture-verified only, and Windows has no AMD GPU
   detection.
 - **Import A2b:** a truncated file has been resumed live only at 1 MB (owner
   accepted, 2026-12-18).
@@ -365,3 +366,4 @@ Merged since the 2026-12-09 refresh: [#240], [#250], [#251], [#252], [#269],
 [#362]: https://github.com/MrScripty/Pumas-Library/pull/362
 [#365]: https://github.com/MrScripty/Pumas-Library/pull/365
 [#368]: https://github.com/MrScripty/Pumas-Library/pull/368
+[#399]: https://github.com/MrScripty/Pumas-Library/pull/399

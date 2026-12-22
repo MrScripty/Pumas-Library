@@ -327,33 +327,89 @@ async fn ollama_cached_archive_is_reverified_by_hash() {
     assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), 0);
 }
 
-/// Upstream's zip names for this host's standard archive and its ROCm add-on,
-/// from the shared naming rule.
-fn host_ollama_zip_names() -> (String, String) {
+/// The format upstream publishes this host's Ollama server in: zips on
+/// Windows, `.tar.zst` on Linux, `.tgz` on macOS.
+const HOST_OLLAMA_EXTENSION: &str = if cfg!(windows) {
+    "zip"
+} else if cfg!(target_os = "linux") {
+    "tar.zst"
+} else {
+    "tgz"
+};
+
+/// Upstream's names for this host's standard archive and its ROCm add-on
+/// (empty where upstream publishes none), from the shared naming rule.
+fn host_ollama_archive_names() -> (String, String) {
     use pumas_library::ollama_distribution::{addon_archive_names, archive_names};
     let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
-    let zip = |names: Vec<String>| names.into_iter().find(|name| name.ends_with(".zip"));
+    let pick = |names: Vec<String>| {
+        names
+            .into_iter()
+            .find(|name| name.ends_with(&format!(".{HOST_OLLAMA_EXTENSION}")))
+    };
     (
-        zip(archive_names(os, arch).unwrap()).unwrap(),
-        zip(addon_archive_names(os, arch, "rocm")).unwrap_or_default(),
+        pick(archive_names(os, arch).unwrap()).unwrap(),
+        pick(addon_archive_names(os, arch, "rocm")).unwrap_or_default(),
     )
 }
 
-fn zip_archive(files: &[(&str, &[u8])]) -> Vec<u8> {
-    use zip::{write::SimpleFileOptions, ZipWriter};
-    let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    for (path, contents) in files {
-        writer
-            .start_file(*path, SimpleFileOptions::default())
-            .unwrap();
-        writer.write_all(contents).unwrap();
+/// Where upstream's standard archive keeps the server on this host:
+/// `ollama.exe` at the root on Windows, `bin/ollama` in the Linux tarball,
+/// `ollama` at the root of the macOS archive.
+fn host_ollama_server_entry() -> &'static str {
+    if cfg!(windows) {
+        "ollama.exe"
+    } else if cfg!(target_os = "linux") {
+        "bin/ollama"
+    } else {
+        "ollama"
     }
-    writer.finish().unwrap().into_inner()
+}
+
+/// An archive in this host's upstream format holding `files`.
+fn host_ollama_archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+    match HOST_OLLAMA_EXTENSION {
+        "zip" => {
+            use zip::{write::SimpleFileOptions, ZipWriter};
+            let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for (path, contents) in files {
+                writer
+                    .start_file(*path, SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(contents).unwrap();
+            }
+            writer.finish().unwrap().into_inner()
+        }
+        "tar.zst" => {
+            let mut builder = tar::Builder::new(zstd::Encoder::new(Vec::new(), 0).unwrap());
+            for (path, contents) in files {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(contents.len() as u64);
+                header.set_mode(0o755);
+                header.set_entry_type(tar::EntryType::Regular);
+                header.set_cksum();
+                builder.append_data(&mut header, path, *contents).unwrap();
+            }
+            builder.into_inner().unwrap().finish().unwrap()
+        }
+        _ => {
+            let entries: Vec<(&str, &[u8], u32)> = files
+                .iter()
+                .map(|(path, contents)| (*path, *contents, 0o755))
+                .collect();
+            tarball(&entries, &[])
+        }
+    }
 }
 
 /// A loopback GitHub API and artifact origin serving `assets` of release
-/// `tag`, each with its publisher digest.
-async fn serve_ollama_assets(tag: &'static str, assets: Vec<(String, Vec<u8>)>) -> OllamaFixture {
+/// `tag`, each with its publisher digest. The asset named `corrupt` is
+/// served with bytes that do not match its digest.
+async fn serve_ollama_assets_with(
+    tag: &'static str,
+    assets: Vec<(String, Vec<u8>)>,
+    corrupt: Option<String>,
+) -> OllamaFixture {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let archive_requests = Arc::new(AtomicUsize::new(0));
@@ -399,7 +455,13 @@ async fn serve_ollama_assets(tag: &'static str, assets: Vec<(String, Vec<u8>)>) 
                     assets
                         .iter()
                         .find(|(asset, _)| asset == name)
-                        .map(|(_, bytes)| bytes.clone())
+                        .map(|(asset, bytes)| {
+                            let mut bytes = bytes.clone();
+                            if corrupt.as_ref() == Some(asset) {
+                                bytes[0] ^= 0xff;
+                            }
+                            bytes
+                        })
                 })
             };
             let Some(body) = body else {
@@ -429,25 +491,29 @@ async fn serve_ollama_assets(tag: &'static str, assets: Vec<(String, Vec<u8>)>) 
     }
 }
 
-/// Upstream's Windows layout: `ollama.exe` at the archive root beside its
-/// `lib/ollama` runners; the ROCm add-on adds `lib/ollama/rocm`. The ROCm
-/// set (`<tag>+rocm`) installs both zips, verified by their publisher
-/// digests, into one version, with the server at the launch path. On a host
-/// with no ROCm add-on (macOS) the set is refused with the reason.
+async fn serve_ollama_assets(tag: &'static str, assets: Vec<(String, Vec<u8>)>) -> OllamaFixture {
+    serve_ollama_assets_with(tag, assets, None).await
+}
+
+/// The ROCm set (`<tag>+rocm`) installs this host's standard archive and
+/// upstream's ROCm add-on (`lib/ollama/rocm`), each verified by its publisher
+/// digest, into one version with the server at the launch path: zips on
+/// Windows, `.tar.zst` on Linux. Where upstream publishes no ROCm add-on
+/// (macOS) the set is refused with the reason, before any download.
 #[tokio::test]
-async fn ollama_rocm_set_installs_the_standard_zip_and_its_add_on_as_one_version() {
+async fn ollama_rocm_set_installs_the_standard_archive_and_its_add_on_as_one_version() {
     const SET_TAG: &str = "v0.1.2+rocm";
-    let (standard, rocm) = host_ollama_zip_names();
+    let (standard, rocm) = host_ollama_archive_names();
     let server = pumas_library::ollama_distribution::LAUNCH_BINARY_NAME;
-    let standard_zip = zip_archive(&[
-        (server, b"ollama server".as_slice()),
-        ("lib/ollama/ggml-base.dll", b"base runner"),
-        ("lib/ollama/cuda_v13/ggml-cuda.dll", b"cuda runner"),
+    let standard_archive = host_ollama_archive(&[
+        (host_ollama_server_entry(), b"ollama server".as_slice()),
+        ("lib/ollama/libggml-base.so", b"base runner"),
+        ("lib/ollama/cuda_v13/libggml-cuda.so", b"cuda runner"),
     ]);
-    let rocm_zip = zip_archive(&[("lib/ollama/rocm/ggml-hip.dll", b"rocm runner")]);
-    let mut assets = vec![(standard.clone(), standard_zip.clone())];
+    let rocm_archive = host_ollama_archive(&[("lib/ollama/rocm/libggml-hip.so", b"rocm runner")]);
+    let mut assets = vec![(standard.clone(), standard_archive)];
     if !rocm.is_empty() {
-        assets.push((rocm.clone(), rocm_zip.clone()));
+        assets.push((rocm.clone(), rocm_archive));
     }
     let fixture = serve_ollama_assets(TAG, assets.clone()).await;
     let release = GitHubRelease {
@@ -459,7 +525,7 @@ async fn ollama_rocm_set_installs_the_standard_zip_and_its_add_on_as_one_version
                 name: name.clone(),
                 size: bytes.len() as u64,
                 download_url: format!("{}/assets/{name}", fixture.base_url),
-                content_type: Some("application/zip".into()),
+                content_type: None,
             })
             .collect(),
         asset_release_tag: Some(TAG.into()),
@@ -488,9 +554,9 @@ async fn ollama_rocm_set_installs_the_standard_zip_and_its_add_on_as_one_version
         b"ollama server"
     );
     for (path, contents) in [
-        ("lib/ollama/ggml-base.dll", b"base runner".as_slice()),
-        ("lib/ollama/cuda_v13/ggml-cuda.dll", b"cuda runner"),
-        ("lib/ollama/rocm/ggml-hip.dll", b"rocm runner"),
+        ("lib/ollama/libggml-base.so", b"base runner".as_slice()),
+        ("lib/ollama/cuda_v13/libggml-cuda.so", b"cuda runner"),
+        ("lib/ollama/rocm/libggml-hip.so", b"rocm runner"),
     ] {
         assert_eq!(
             std::fs::read(version.join(path)).unwrap(),
@@ -509,15 +575,74 @@ async fn ollama_rocm_set_installs_the_standard_zip_and_its_add_on_as_one_version
         .is_some());
 }
 
-/// The standard Windows zip alone installs under the release's own tag,
-/// with `ollama.exe` (`ollama` elsewhere) at the launch path.
+/// A set whose add-on fails its publisher digest installs nothing and keeps
+/// the standard archive this attempt reused from the cache.
 #[tokio::test]
-async fn ollama_standard_zip_installs_the_server_at_the_launch_path() {
-    let (standard, _) = host_ollama_zip_names();
+async fn a_failed_rocm_set_keeps_the_cached_standard_archive() {
+    const SET_TAG: &str = "v0.1.2+rocm";
+    let (standard, rocm) = host_ollama_archive_names();
+    if rocm.is_empty() {
+        return;
+    }
+    let standard_archive =
+        host_ollama_archive(&[(host_ollama_server_entry(), b"ollama server".as_slice())]);
+    let rocm_archive = host_ollama_archive(&[("lib/ollama/rocm/libggml-hip.so", b"rocm")]);
+    let fixture = serve_ollama_assets_with(
+        TAG,
+        vec![
+            (standard.clone(), standard_archive.clone()),
+            (rocm.clone(), rocm_archive.clone()),
+        ],
+        Some(rocm.clone()),
+    )
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let cache = root.path().join("launcher-data/cache/downloads");
+    std::fs::create_dir_all(&cache).unwrap();
+    std::fs::write(cache.join(&standard), &standard_archive).unwrap();
+    let release = GitHubRelease {
+        tag_name: SET_TAG.into(),
+        name: format!("{TAG} (ROCm)"),
+        assets: [(&standard, &standard_archive), (&rocm, &rocm_archive)]
+            .into_iter()
+            .map(|(name, bytes)| GitHubAsset {
+                name: name.clone(),
+                size: bytes.len() as u64,
+                download_url: format!("{}/assets/{name}", fixture.base_url),
+                content_type: None,
+            })
+            .collect(),
+        asset_release_tag: Some(TAG.into()),
+        ..ollama_release(&fixture, 0)
+    };
+    let (installer, _) = ollama_installer(root.path(), &fixture.base_url);
+    let (tx, rx) = mpsc::channel(1);
+    drop(rx);
+    let error = installer
+        .install_version(SET_TAG, &release, tx)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("SHA-256"), "{error}");
+
+    // Only the add-on was requested; the cached standard archive stays.
+    assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        std::fs::read(cache.join(&standard)).unwrap(),
+        standard_archive
+    );
+    assert!(!cache.join(&rocm).exists());
+    assert!(!root.path().join("ollama-versions").join(SET_TAG).exists());
+}
+
+/// The standard archive alone installs under the release's own tag, with
+/// `ollama.exe` (`ollama` elsewhere) at the launch path.
+#[tokio::test]
+async fn ollama_standard_archive_installs_the_server_at_the_launch_path() {
+    let (standard, _) = host_ollama_archive_names();
     let server = pumas_library::ollama_distribution::LAUNCH_BINARY_NAME;
-    let archive = zip_archive(&[
-        (server, b"ollama server".as_slice()),
-        ("lib/ollama/ggml-base.dll", b"base runner"),
+    let archive = host_ollama_archive(&[
+        (host_ollama_server_entry(), b"ollama server".as_slice()),
+        ("lib/ollama/libggml-base.so", b"base runner"),
     ]);
     let fixture = serve_ollama_assets(TAG, vec![(standard.clone(), archive.clone())]).await;
     let release = GitHubRelease {
@@ -525,7 +650,7 @@ async fn ollama_standard_zip_installs_the_server_at_the_launch_path() {
             name: standard.clone(),
             size: archive.len() as u64,
             download_url: format!("{}/assets/{standard}", fixture.base_url),
-            content_type: Some("application/zip".into()),
+            content_type: None,
         }],
         ..ollama_release(&fixture, archive.len() as u64)
     };
@@ -539,7 +664,7 @@ async fn ollama_standard_zip_installs_the_server_at_the_launch_path() {
         std::fs::read(version.join(server)).unwrap(),
         b"ollama server"
     );
-    assert!(version.join("lib/ollama/ggml-base.dll").is_file());
+    assert!(version.join("lib/ollama/libggml-base.so").is_file());
 }
 
 /// A tag naming a build Pumas does not install is refused before any

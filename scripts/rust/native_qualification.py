@@ -81,6 +81,8 @@ GROUPS = (
             f("locked_stage_stays_owned", WINDOWS),
             # Acquisition workspace cleanup must run on every native host.
             f("native_"),
+            # An Ollama +rocm set resolves from the listing for install.
+            f("version_manager::tests::ollama_rocm_set_tags_resolve_from_the_listing"),
             # Upstream's Windows trellis.cpp zips install the server beside its DLLs.
             f("trellis_cpp_windows_zips_install_the_server_beside_its_dlls", WINDOWS),
         ),

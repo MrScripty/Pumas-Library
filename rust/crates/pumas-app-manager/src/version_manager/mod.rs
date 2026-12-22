@@ -1808,7 +1808,11 @@ impl VersionManager {
                 return Err(PumasError::InstallationFailed { message: reason });
             }
         }
-        if self.app_id.uses_native_archive_installer() || self.python_server.is_some() {
+        // Ollama lists add-on sets (`<tag>+rocm`) that only the listing holds.
+        if self.app_id.uses_native_archive_installer()
+            || self.python_server.is_some()
+            || self.app_id == AppId::Ollama
+        {
             let release = self
                 .get_available_releases(false)
                 .await?
@@ -1817,9 +1821,10 @@ impl VersionManager {
                 .ok_or_else(|| PumasError::VersionNotFound {
                     tag: tag.to_string(),
                 })?;
-            // A llama.cpp release listed as unavailable says why it cannot
-            // install (a versioned release whose build release is missing).
-            if self.app_id == AppId::LlamaCpp {
+            // A llama.cpp or Ollama release listed as unavailable says why it
+            // cannot install (a versioned llama.cpp release whose build
+            // release is missing, an Ollama release with no archive here).
+            if matches!(self.app_id, AppId::LlamaCpp | AppId::Ollama) {
                 if let Some(reason) = &release.unavailable_reason {
                     return Err(PumasError::InstallationFailed {
                         message: reason.clone(),
@@ -2272,6 +2277,85 @@ mod tests {
                 "{tag:?}"
             );
         }
+    }
+
+    /// An Ollama `+rocm` set resolves from the listing, with both archives
+    /// and the publisher release its assets live in; a host with no ROCm
+    /// add-on (macOS) does not list it.
+    #[tokio::test]
+    async fn ollama_rocm_set_tags_resolve_from_the_listing() {
+        use pumas_library::ollama_distribution::{addon_archive_names, archive_names};
+        let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+        let Ok(standard) = archive_names(os, arch) else {
+            return;
+        };
+        let rocm = addon_archive_names(os, arch, "rocm");
+        let asset = |name: &String| pumas_library::network::GitHubAsset {
+            name: name.clone(),
+            size: 10,
+            download_url: format!(
+                "https://github.com/ollama/ollama/releases/download/v0.1.2/{name}"
+            ),
+            content_type: None,
+        };
+        let root = TempDir::new().unwrap();
+        pumas_library::network::ReleasesCache::new(
+            root.path().join("launcher-data/cache"),
+            Duration::from_secs(3600),
+        )
+        .set_disk(
+            AppId::Ollama.github_repo(),
+            &[pumas_library::network::GitHubRelease {
+                tag_name: "v0.1.2".into(),
+                name: "v0.1.2".into(),
+                published_at: "2026-12-01T00:00:00Z".into(),
+                body: None,
+                tarball_url: None,
+                zipball_url: None,
+                prerelease: false,
+                assets: std::iter::once(&standard[0])
+                    .chain(rocm.first())
+                    .map(asset)
+                    .collect(),
+                html_url: "https://github.com/ollama/ollama/releases/tag/v0.1.2".into(),
+                total_size: None,
+                archive_size: None,
+                dependencies_size: None,
+                unavailable_reason: None,
+                install_availability: None,
+                target_commitish: None,
+                asset_release_tag: None,
+            }],
+        )
+        .unwrap();
+        let mut manager = VersionManager::new(root.path(), AppId::Ollama)
+            .await
+            .unwrap();
+        // Discovery reads the seeded cache; nothing answers this address.
+        manager.github_client = Arc::new(
+            GitHubClient::with_loopback_api(
+                manager.cache_dir(),
+                Duration::from_secs(3600),
+                "http://127.0.0.1:9".into(),
+            )
+            .unwrap(),
+        );
+
+        let standard_release = manager.resolve_installable_release("v0.1.2").await.unwrap();
+        assert_eq!(standard_release.asset_release(), "v0.1.2");
+        let set = manager.resolve_installable_release("v0.1.2+rocm").await;
+        if rocm.is_empty() {
+            assert!(
+                matches!(set, Err(PumasError::VersionNotFound { .. })),
+                "{set:?}"
+            );
+            return;
+        }
+        let set = set.unwrap();
+        assert_eq!(set.asset_release(), "v0.1.2");
+        let names: Vec<_> = set.assets.iter().map(|asset| asset.name.clone()).collect();
+        assert_eq!(names, vec![standard[0].clone(), rocm[0].clone()]);
+        assert_eq!(set.total_size, Some(20));
     }
 
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

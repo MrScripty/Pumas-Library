@@ -169,8 +169,9 @@ async fn managed_ollama_launches_answers_and_stops_with_its_whole_tree() {
     let scratch = tempfile::tempdir().unwrap();
     let root = launcher_root(scratch.path());
     let models = root.join("ollama-model-store");
-    // SAFETY: the one test in this executable that reads the environment;
-    // the stand-in entries run only in launched copies.
+    // SAFETY: set before this test starts the API or any thread of its own.
+    // The executable's other tests, run in this process, return at once
+    // without touching the environment (they act only in launched copies).
     unsafe {
         std::env::set_var("PUMAS_REGISTRY_DB_PATH", root.join("registry.db"));
         // The model store Pumas's user chose; owned children inherit it.

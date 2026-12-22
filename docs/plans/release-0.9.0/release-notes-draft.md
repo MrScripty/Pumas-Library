@@ -115,9 +115,11 @@ install through the version manager.
 - **Ollama on Apple Silicon Macs**
   ([#336](https://github.com/MrScripty/Pumas-Library/pull/336),
   [#343](https://github.com/MrScripty/Pumas-Library/pull/343)).
-- **Ollama on Windows.** Managed Ollama is offered on Windows x64 and arm64:
-  upstream's standard zip (NVIDIA, AMD through Vulkan, CPU), and on x64 a
-  `+rocm` set with upstream's ROCm add-on.
+- **Ollama on Windows**
+  ([#399](https://github.com/MrScripty/Pumas-Library/pull/399)). Managed
+  Ollama is offered on Windows x64 and arm64: upstream's standard zip for
+  each architecture (on x64 with NVIDIA CUDA, Vulkan and CPU runners), and on
+  x64 a `+rocm` set with upstream's ROCm add-on.
 - **Parallel requests**
   ([guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/parallel-requests.md),
   [#298](https://github.com/MrScripty/Pumas-Library/pull/298)). Pumas sets and
@@ -320,9 +322,10 @@ size and a **Remove prepared files** action
   - Ollama on Intel Macs.
 - **Managed Ollama on Apple Silicon** is proven only by macOS CI. No Mac
   host was available.
-- **Managed Ollama on Windows.** Pumas's install, launch, health and stop
-  handling is verified in Windows CI against a stub; it has never been run on
-  real Ollama or a GPU. The `+rocm` set has been installed only from test
+- **Managed Ollama on Windows**
+  ([#399](https://github.com/MrScripty/Pumas-Library/pull/399)). Pumas's
+  install, launch, health and stop handling is verified in Windows CI against
+  a stub; it has never been run on real Ollama or a GPU. The `+rocm` set has been installed only from test
   archives and never run on an AMD GPU. Pumas does not detect AMD GPUs on
   Windows, so choose the `+rocm` build yourself.
 - **Intel Macs.** Runtime builds are no longer offered.

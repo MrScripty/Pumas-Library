@@ -485,10 +485,12 @@ async fn shared_call(
             .runs_beside(&model.served_id, ahead)
             .await
     {
-        drop(in_flight);
+        // Recorded before the slot is released, as every call is, so a
+        // status that sees the count drop sees the call.
         shared
             .usage
             .record(endpoint, CallOutcome::Busy, Tokens::default());
+        drop(in_flight);
         return busy();
     }
 

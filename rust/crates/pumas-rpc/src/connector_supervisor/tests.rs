@@ -1348,26 +1348,32 @@ async fn usage_is_saved_as_calls_end_and_counted_once_when_sharing_stops() {
         .nth(1)
         .unwrap()
         .to_owned();
-    let status = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .post(format!("{url}/v1/chat/completions"))
-        .bearer_auth(key)
-        .json(&json!({"model": "qwen3-8b", "messages": []}))
-        .send()
-        .await
-        .unwrap()
-        .status();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let call = |model: &'static str| {
+        client
+            .post(format!("{url}/v1/chat/completions"))
+            .bearer_auth(&key)
+            .json(&json!({"model": model, "messages": []}))
+            .send()
+    };
+    let status = call("qwen3-8b").await.unwrap().status();
     assert!(status.is_success(), "{status}");
+    // A call the listener refuses never enters flight, and the connector
+    // reports nothing for it: it is saved all the same.
+    let status = call("never-picked").await.unwrap().status();
+    assert_eq!(status, 404);
 
     // While sharing still runs, the settings file already holds the call
-    // that ended and the call the connector refused (the fake reports one
-    // at start): a Pumas killed now keeps them.
+    // that ended, the listener's refusal and the call the connector
+    // refused (the fake reports one at start): a Pumas killed now keeps
+    // them.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     let saved = loop {
         let saved = saved_usage(&harness);
-        if saved["calls"]["chat:completed"] == 1 && saved["refused_by_connector"]["chat"] == 1 {
+        if saved["calls"]["chat:completed"] == 1
+            && saved["calls"]["chat:refused"] == 1
+            && saved["refused_by_connector"]["chat"] == 1
+        {
             break saved;
         }
         assert!(

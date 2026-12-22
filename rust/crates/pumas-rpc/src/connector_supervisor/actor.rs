@@ -70,6 +70,8 @@ struct Run {
     listener: ConnectorListenerHandle,
     /// The listener's in-flight count; each change republishes the status.
     in_flight: watch::Receiver<usize>,
+    /// The listener's recorded calls; each change checkpoints usage.
+    usage: watch::Receiver<u64>,
     key: Secret,
     effective: Effective,
     child: ChildHandle,
@@ -125,6 +127,7 @@ enum Event {
     KillDue,
     Drained,
     InFlight,
+    Usage,
 }
 
 enum InstallMessage {
@@ -440,14 +443,20 @@ impl Actor {
                     Some(StopMode::Drain { signalled: false })
                 );
                 let kill_at = self.run.as_ref().and_then(|run| run.kill_at);
-                let (run_messages, listener, in_flight) = match self.run.as_mut() {
+                let (run_messages, listener, in_flight, usage) = match self.run.as_mut() {
                     Some(Run {
                         messages,
                         listener,
                         in_flight,
+                        usage,
                         ..
-                    }) => (Some(messages), Some(&*listener), Some(in_flight)),
-                    None => (None, None, None),
+                    }) => (
+                        Some(messages),
+                        Some(&*listener),
+                        Some(in_flight),
+                        Some(usage),
+                    ),
+                    None => (None, None, None, None),
                 };
                 let enrol_messages = self.enrol.as_mut().map(|enrol| &mut enrol.messages);
                 let install_messages = self.install_messages.as_mut();
@@ -487,6 +496,15 @@ impl Actor {
                             std::future::pending::<()>().await;
                         }
                     } => Event::InFlight,
+                    () = async {
+                        let changed = match usage {
+                            Some(usage) => usage.changed().await.is_ok(),
+                            None => false,
+                        };
+                        if !changed {
+                            std::future::pending::<()>().await;
+                        }
+                    } => Event::Usage,
                 }
             };
             match event {
@@ -526,9 +544,10 @@ impl Actor {
                     }
                 }
                 Event::Drained => self.signal_drain(),
-                // The published count changes, and a call that ended is
-                // checkpointed below.
+                // The published count changes.
                 Event::InFlight => {}
+                // A call was recorded: the checkpoint below saves it.
+                Event::Usage => {}
             }
             self.checkpoint_usage();
             self.reconcile().await;
@@ -782,9 +801,9 @@ impl Actor {
     /// (finished shared calls, tokens, and calls the connector refused), so
     /// a Pumas that is killed keeps the usage of the session it was in. It
     /// runs after every event the actor handles and saves only when a count
-    /// changed: a call's end changes the listener's in-flight count, and
-    /// the connector reports each call it relays, so every call is saved
-    /// as it ends.
+    /// changed. The listener signals each call it records (`Event::Usage`),
+    /// and the connector reports each call it refuses, so every call is
+    /// saved as it ends.
     fn checkpoint_usage(&mut self) {
         let Some(run) = self.run.as_mut() else {
             return;
@@ -1563,6 +1582,7 @@ impl Actor {
         self.run = Some(Run {
             phase: Phase::Configuring { token },
             in_flight: listener.watch_in_flight(),
+            usage: listener.watch_usage(),
             listener,
             key,
             effective,

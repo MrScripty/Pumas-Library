@@ -42,7 +42,7 @@ base64 = "=0.23.1"
 crc32fast = "=1.5.6"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 # Safe API; build the checksum-pinned bundled libjpeg-turbo statically by default.
-turbojpeg = { version = "=1.5.1", default-features = false, features = ["cmake"] }
+turbojpeg = { version = "=1.6.0", default-features = false, features = ["cmake"] }
 turbojpeg-sys = { version = "=1.2.0", default-features = false }
 schemars = { version = "=1.2.3", optional = true }
 tempfile = { workspace = true, optional = true }

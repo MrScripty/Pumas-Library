@@ -52,8 +52,8 @@ def load_current(repository, profile="default"):
     )
     if not (base / INVENTORY).is_file() or not (base / NOTICES).is_file():
         raise ValueError(f"Release attribution has not been generated in {base}; run {command}")
-    inventory = json.loads((base / INVENTORY).read_text())
-    version = json.loads((repository / "package.json").read_text())["version"]
+    inventory = json.loads((base / INVENTORY).read_text(encoding="utf-8"))
+    version = json.loads((repository / "package.json").read_text(encoding="utf-8"))["version"]
     if inventory.get("release_version") != version:
         raise ValueError(
             f"Release attribution was generated for {inventory.get('release_version')}, "

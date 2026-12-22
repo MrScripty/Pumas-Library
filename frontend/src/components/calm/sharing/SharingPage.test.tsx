@@ -2,11 +2,21 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contract';
 import type { ModelInfo } from '../../../types/apps';
-import { SharingPage } from './SharingPage';
+import { SharingPage as Page } from './SharingPage';
+
+type PageProps = Parameters<typeof Page>[0];
+/** The page on the light theme unless a test picks one. */
+function SharingPage(props: Omit<PageProps, 'theme'> & { theme?: PageProps['theme'] }) {
+  return <Page theme="light" {...props} />;
+}
 
 type Network = ConnectorDescriptor['network'];
 
-function descriptor(status: ConnectorStatus | null, network: Partial<Network> = {}): ConnectorDescriptor {
+function descriptor(
+  status: ConnectorStatus | null,
+  network: Partial<Network> = {},
+  overrides: Partial<ConnectorDescriptor> = {},
+): ConnectorDescriptor {
   return {
     id: 'community-tokens',
     display_name: 'Community Tokens',
@@ -25,11 +35,14 @@ function descriptor(status: ConnectorStatus | null, network: Partial<Network> = 
       enroll_steps: [],
       ...network,
     },
-    notice: { version: '2026-12-16', discloses: ['the box name', 'per-call counts and timings'] },
+    notice: { version: '2026-12-16', discloses: ['box_name', 'computer_name', 'hardware_chip_memory_gpu_os', 'per_call_counts_timings'] },
+    image: 'community-tokens-icon.png',
+    image_credit: 'Community Tokens logo © Economy of Wisdom Foundation, CC BY-NC-ND 4.0',
     secrets: [],
     sources: [],
     variants: [],
     status,
+    ...overrides,
   };
 }
 
@@ -78,11 +91,15 @@ function status(overrides: Partial<ConnectorStatus> = {}): ConnectorStatus {
 
 const models = [{ id: 'llm/qwen', name: 'Qwen', category: 'llm' }, { id: 'llm/other', name: 'Other', category: 'llm' }] as ModelInfo[];
 
-function installApi(initial: ConnectorStatus | null, network: Partial<Network> = {}) {
+function installApi(
+  initial: ConnectorStatus | null,
+  network: Partial<Network> = {},
+  overrides: Partial<ConnectorDescriptor> = {},
+) {
   let push: ((status: ConnectorStatus) => void) | null = null;
   const ok = (next?: ConnectorStatus) => Promise.resolve({ success: true, status: next ?? null });
   const api = {
-    get_connectors: vi.fn(() => Promise.resolve({ success: true, connectors: [descriptor(initial, network)] })),
+    get_connectors: vi.fn(() => Promise.resolve({ success: true, connectors: [descriptor(initial, network, overrides)] })),
     open_url: vi.fn(() => Promise.resolve({ success: true })),
     onConnectorUpdate: vi.fn((callback: (status: ConnectorStatus) => void) => {
       push = callback;
@@ -104,68 +121,150 @@ afterEach(() => {
   delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 });
 
-describe('SharingPage', () => {
-  it('offers install and shows the build stage while it runs', async () => {
-    const { api, push } = installApi(status({ install: { state: 'not_installed' } }));
+
+const ENROLL_URL = 'https://communitytokens.org/#share-your-computer';
+
+describe('SharingPage: install', () => {
+  it('shows a connector that is not installed like an engine that is not, with licence and source', async () => {
+    const { api } = installApi(status({ install: { state: 'not_installed' } }));
     render(<SharingPage libraryModels={models} />);
-    fireEvent.click(await screen.findByTestId('connector-install'));
+    expect(await screen.findByRole('heading', { level: 1, name: 'Community Tokens is not installed' })).toBeInTheDocument();
+    expect(screen.getByText('Share served models with the Community Tokens network.')).toBeInTheDocument();
+    const meta = screen.getByTestId('connector-meta');
+    expect(meta).toHaveTextContent('AGPL-3.0');
+    expect(within(meta).getByRole('link', { name: 'Source' })).toHaveAttribute('href', 'https://github.com/economyofwisdom/communitytokens.org');
+    // Nothing that needs an install shows yet.
+    expect(screen.queryByTestId('connector-enrolment')).toBeNull();
+    expect(screen.queryByTestId('connector-start')).toBeNull();
+    fireEvent.click(screen.getByTestId('connector-install'));
     expect(api.install_connector).toHaveBeenCalledWith('community-tokens');
-    push(status({ install: { state: 'installing', stage: 'go build' } }));
-    expect(screen.getByTestId('connector-install-progress')).toHaveTextContent('go build');
   });
 
-  it('names served models by the alias the network sees, never the library id', async () => {
-    const base = status();
-    installApi(
-      status({
-        policy: {
-          ...base.policy,
-          served_models: [
-            { model_id: 'llm/qwen', shared_as: 'qwen', endpoints: ['chat'] },
-            { model_id: 'llm/other', endpoints: ['chat'] },
-          ],
-        },
-      }),
-    );
+  it('shows the build as the shared progress bar, with the stage in words and its step', async () => {
+    const { push } = installApi(status({ install: { state: 'not_installed' } }));
     render(<SharingPage libraryModels={models} />);
-    const shared = await screen.findByTestId('connector-shared-served');
-    expect(shared).toHaveTextContent(/^qwen$/);
+    await screen.findByTestId('connector-install');
+    push(status({ install: { state: 'installing', stage: 'fetch', step: 3, steps: 6 } }));
+    const bar = screen.getByRole('progressbar', { name: 'Community Tokens build' });
+    expect(bar).toHaveAttribute('aria-valuenow', '33');
+    expect(bar).toHaveAttribute('aria-valuetext', 'Fetching the source, step 3 of 6');
+    expect(screen.getByTestId('connector-install-progress')).toHaveTextContent('Fetching the source · 3 of 6');
+    expect(screen.queryByTestId('connector-install')).toBeNull();
+    // A stage this build has no words for shows as the backend named it.
+    push(status({ install: { state: 'installing', stage: 'sign_binary', step: 7, steps: 7 } }));
+    expect(screen.getByTestId('connector-install-progress')).toHaveTextContent('Sign binary · 7 of 7');
   });
 
-  it('shows provenance and licence once installed', async () => {
+  it('shows a failed install with its stage and reason, and offers to try again', async () => {
+    const { api } = installApi(status({ install: { state: 'failed', stage: 'check_go', reason: 'Go 1.27 or newer is needed; found go1.22.' } }));
+    render(<SharingPage libraryModels={models} />);
+    expect(await screen.findByTestId('connector-install-failed')).toHaveTextContent('Checking the Go version failed: Go 1.27 or newer is needed; found go1.22.');
+    fireEvent.click(screen.getByTestId('connector-install'));
+    expect(screen.getByTestId('connector-install')).toHaveTextContent('Try again');
+    expect(api.install_connector).toHaveBeenCalledWith('community-tokens');
+  });
+
+  it('shows the backend reason on a host that is not qualified', async () => {
+    installApi(status({ install: { state: 'not_installed' } }), {}, {
+      host: { qualified: false, reason: 'No qualified build for linux-aarch64.' },
+    });
+    render(<SharingPage libraryModels={models} />);
+    expect(await screen.findByTestId('connector-host-reason')).toHaveTextContent('No qualified build for linux-aarch64.');
+  });
+
+  it('shows the version once installed, its provenance on hover, and updates by installing again', async () => {
+    const { api, push } = installApi(status());
+    render(<SharingPage libraryModels={models} />);
+    const version = await screen.findByTestId('connector-version');
+    expect(version).toHaveTextContent('5740cd4');
+    expect(version).toHaveTextContent('main');
+    // The provenance describes a focusable info button, for keyboard and screen reader users.
+    const commit = screen.getByRole('button', { name: 'Build details' });
+    expect(commit).toHaveAccessibleDescription(/Development build of https:\/\/github\.com\/economyofwisdom\/communitytokens\.org/);
+    expect(commit).toHaveAccessibleDescription(new RegExp(`SHA-256 ${'ab'.repeat(32)}`));
+    expect(commit).toHaveAccessibleDescription(/Go 1\.25\.1/);
+    fireEvent.click(screen.getByTestId('connector-update'));
+    expect(api.install_connector).toHaveBeenCalledWith('community-tokens');
+    // While the update builds, the page stays and the bar sits in the version cell.
+    push(status({ install: { state: 'installing', stage: 'build', step: 5, steps: 6, installed_commit: '5740cd4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } }));
+    expect(within(screen.getByTestId('connector-version')).getByRole('progressbar', { name: 'Community Tokens update' }))
+      .toHaveAttribute('aria-valuenow', '67');
+    expect(screen.getByTestId('connector-enrolment')).toBeInTheDocument();
+    push(status({ install: { state: 'failed', stage: 'build', reason: 'go build exited with 1', installed_commit: '5740cd4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' } }));
+    expect(screen.getByTestId('connector-install-failed')).toHaveTextContent('Update failed at building: go build exited with 1');
+    expect(screen.getByTestId('connector-version')).toHaveTextContent('5740cd4');
+  });
+});
+
+describe('SharingPage: mark', () => {
+  it('shows the manifest mark whole and credits it in its name and tooltip', async () => {
     installApi(status());
-    render(<SharingPage libraryModels={models} />);
-    const provenance = await screen.findByTestId('connector-provenance');
-    expect(provenance).toHaveTextContent('Development build');
-    expect(provenance).toHaveTextContent('AGPL-3.0');
-    expect(provenance).toHaveTextContent('5740cd4aaaaa');
-    expect(provenance).toHaveTextContent('https://github.com/economyofwisdom/communitytokens.org');
+    const { container } = render(<SharingPage libraryModels={models} />);
+    const mark = await screen.findByRole('img', { name: 'Community Tokens logo © Economy of Wisdom Foundation, CC BY-NC-ND 4.0' });
+    expect(mark.querySelector('img')).toHaveAttribute('src', './community-tokens-icon.png');
+    expect(mark.querySelector('img')).toHaveClass('raster');
+    fireEvent.mouseEnter(mark);
+    expect(container.querySelector('.p-head h1')).toHaveTextContent('Community Tokens');
   });
 
-  it('shows the notice when it is not current and accepts its version', async () => {
+  it('uses the dark image on the dark theme and a monogram without any', async () => {
+    installApi(status(), {}, { image_dark: 'community-tokens-icon-dark.png' });
+    const { unmount } = render(<SharingPage libraryModels={models} theme="dark" />);
+    expect((await screen.findByTestId('connector-mark')).querySelector('img')).toHaveAttribute('src', './community-tokens-icon-dark.png');
+    unmount();
+    installApi(status(), {}, { image: undefined, image_credit: undefined });
+    const { container } = render(<SharingPage libraryModels={models} />);
+    await screen.findByTestId('connector-state');
+    expect(screen.queryByTestId('connector-mark')).toBeNull();
+    expect(container.querySelector('.p-head .engine img')).toBeNull();
+    expect(container.querySelector('.p-head .engine .mono-glyph')).toHaveTextContent('C');
+  });
+});
+
+describe('SharingPage: notice', () => {
+  it('lists what the network sees in words, keeps the full notice behind a disclosure, and accepts its version', async () => {
     const base = status();
     const { api } = installApi(status({ policy: { ...base.policy, notice_current: false } }));
     render(<SharingPage libraryModels={models} />);
     const notice = await screen.findByTestId('connector-notice');
-    expect(within(notice).getByTestId('connector-notice-discloses')).toHaveTextContent('per-call counts and timings');
+    const discloses = within(notice).getByTestId('connector-notice-discloses');
+    expect(within(discloses).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'This box’s name',
+      'This computer’s name',
+      'Its hardware: chip, memory, GPU and OS',
+      'Call counts and timings',
+    ]);
+    const full = within(notice).getByTestId('connector-notice-full');
+    expect(full.tagName).toBe('DETAILS');
+    expect(full).not.toHaveAttribute('open');
+    expect(full).toHaveTextContent('Strangers’ prompts and files run on this machine.');
     fireEvent.click(within(notice).getByTestId('connector-notice-accept'));
     expect(api.accept_connector_notice).toHaveBeenCalledWith('community-tokens', '2026-12-16');
   });
 
-  it('enrols with the invite code and server, and shows the backend refusal', async () => {
+  it('hides the notice once its version is accepted', async () => {
+    installApi(status());
+    render(<SharingPage libraryModels={models} />);
+    await screen.findByTestId('connector-enrolment');
+    expect(screen.queryByTestId('connector-notice')).toBeNull();
+  });
+});
+
+describe('SharingPage: enrolment', () => {
+  it('enrols with the code and a server from the disclosure, and shows the backend refusal', async () => {
     const { api } = installApi(status());
     render(<SharingPage libraryModels={models} />);
     fireEvent.change(await screen.findByTestId('connector-invite-code'), { target: { value: ' INV-1 ' } });
+    expect(screen.getByTestId('connector-server-options').tagName).toBe('DETAILS');
     fireEvent.change(screen.getByTestId('connector-server'), { target: { value: 'http://127.0.0.1:8080' } });
     fireEvent.click(screen.getByTestId('connector-enrol'));
     expect(api.start_connector_enrollment).toHaveBeenCalledWith('community-tokens', 'INV-1', 'http://127.0.0.1:8080');
     expect(await screen.findByTestId('connector-refusal')).toHaveTextContent('No picked model is being served');
   });
 
-  it('shows the network’s enrolment guidance and links to the page that issues the code', async () => {
-    const enrollUrl = 'https://communitytokens.org/#share-your-computer';
+  it('shows the network’s steps as a numbered list, labels the field, and links to the page that issues the code', async () => {
     const { api } = installApi(status(), {
-      enroll_url: enrollUrl,
+      enroll_url: ENROLL_URL,
       enroll_code_label: 'Enrolment code',
       enroll_steps: ['Get an invite.', 'Enter it on the page.', 'Paste the one-time code here.'],
     });
@@ -182,9 +281,9 @@ describe('SharingPage', () => {
     ]);
     expect(field).toHaveAccessibleDescription('Get an invite. Enter it on the page. Paste the one-time code here.');
     const link = screen.getByRole('link', { name: 'Get your code' });
-    expect(link).toHaveAttribute('href', enrollUrl);
+    expect(link).toHaveAttribute('href', ENROLL_URL);
     fireEvent.click(link);
-    await waitFor(() => expect(api.open_url).toHaveBeenCalledWith(enrollUrl));
+    await waitFor(() => expect(api.open_url).toHaveBeenCalledWith(ENROLL_URL));
     // The page serves only the default gateway; another server has its own.
     fireEvent.change(screen.getByTestId('connector-server'), { target: { value: 'https://other.example' } });
     expect(screen.queryByRole('link', { name: 'Get your code' })).not.toBeInTheDocument();
@@ -200,31 +299,67 @@ describe('SharingPage', () => {
     expect(screen.queryByRole('link', { name: 'Get your code' })).not.toBeInTheDocument();
   });
 
-  it('sends the confirmation back to the tab that issued the code, not a new page', async () => {
-    installApi(status({
-      enrolment: { state: 'enrolling' },
-      state: { state: 'awaiting_confirmation', confirm_code: 'K7-42Q', expires_at: '2026-12-17T10:05:00Z' },
-    }), { enroll_url: 'https://communitytokens.org/#share-your-computer' });
+  it('shows the backend’s reason when enrolment failed', async () => {
+    installApi(status({ enrolment: { state: 'failed', reason: 'The code has expired.' } }));
     render(<SharingPage libraryModels={models} />);
-    const enrolling = await screen.findByTestId('connector-enrolling');
-    // A new tab of the network's page cannot confirm: the enrolment lives in the tab that started it.
-    expect(enrolling).toHaveTextContent('in the browser tab where you got your code');
-    expect(within(enrolling).queryByRole('link')).not.toBeInTheDocument();
+    expect(await screen.findByTestId('connector-enrol-failed')).toHaveTextContent('The code has expired.');
   });
 
-  it('shows the confirmation code with its expiry and offers cancel', async () => {
+  it('shows the confirmation code large with its expiry, sends it back to the tab that issued the code, and offers cancel', async () => {
     const { api } = installApi(status({
       enrolment: { state: 'enrolling' },
       state: { state: 'awaiting_confirmation', confirm_code: 'K7-42Q', expires_at: '2026-12-17T10:05:00Z' },
-    }));
+    }), { enroll_url: ENROLL_URL });
     render(<SharingPage libraryModels={models} />);
-    expect(await screen.findByTestId('connector-confirm-code')).toHaveTextContent('K7-42Q');
-    expect(screen.getByTestId('connector-confirm-expiry')).toBeInTheDocument();
+    const code = await screen.findByTestId('connector-confirm-code');
+    expect(code).toHaveTextContent('K7-42Q');
+    expect(code).toHaveClass('confirm-code');
+    expect(screen.getByTestId('connector-confirm-expiry')).toHaveTextContent('Expires');
+    // A new tab of the network's page cannot confirm: the enrolment lives in the tab that started it.
+    const enrolling = screen.getByTestId('connector-enrolling');
+    expect(enrolling).toHaveTextContent('in the browser tab where you got your code');
+    expect(within(enrolling).queryByRole('link')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('connector-invite-code')).toBeNull();
     fireEvent.click(screen.getByTestId('connector-enrol-cancel'));
     expect(api.cancel_connector_enrollment).toHaveBeenCalledWith('community-tokens');
   });
 
-  it('shows where the token lives and warns that removal leaves the box registered', async () => {
+  it('retries on the chosen server after a cancel and after a failure', async () => {
+    const { api, push } = installApi(status());
+    render(<SharingPage libraryModels={models} />);
+    const enrol = async (code: string) => {
+      fireEvent.change(await screen.findByTestId('connector-invite-code'), { target: { value: code } });
+      fireEvent.click(screen.getByTestId('connector-enrol'));
+    };
+    fireEvent.change(await screen.findByTestId('connector-server'), { target: { value: 'http://127.0.0.1:8080' } });
+    await enrol('INV-1');
+    push(status({ enrolment: { state: 'enrolling' }, state: { state: 'starting' } }));
+    fireEvent.click(await screen.findByTestId('connector-enrol-cancel'));
+    push(status());
+    // The chosen server stays in view when the form comes back.
+    expect(await screen.findByTestId('connector-server-options')).toHaveAttribute('open');
+    expect(screen.getByTestId('connector-server')).toHaveValue('http://127.0.0.1:8080');
+    await enrol('INV-2');
+    push(status({ enrolment: { state: 'enrolling' }, state: { state: 'starting' } }));
+    await screen.findByTestId('connector-enrolling');
+    push(status({ enrolment: { state: 'failed', reason: 'The code has expired.' } }));
+    await screen.findByTestId('connector-enrol-failed');
+    await enrol('INV-3');
+    expect(vi.mocked(api.start_connector_enrollment).mock.calls).toEqual([
+      ['community-tokens', 'INV-1', 'http://127.0.0.1:8080'],
+      ['community-tokens', 'INV-2', 'http://127.0.0.1:8080'],
+      ['community-tokens', 'INV-3', 'http://127.0.0.1:8080'],
+    ]);
+  });
+
+  it('says it is asking for a code before one arrives', async () => {
+    installApi(status({ enrolment: { state: 'enrolling' }, state: { state: 'starting' } }));
+    render(<SharingPage libraryModels={models} />);
+    expect(await screen.findByTestId('connector-enrolling')).toHaveTextContent('Asking Community Tokens for a code');
+    expect(screen.queryByTestId('connector-confirm-code')).toBeNull();
+  });
+
+  it('shows an enrolled box on one line with where its token lives, and warns that removal leaves it registered', async () => {
     const { api } = installApi(status({
       enrolment: {
         state: 'enrolled', box_name: 'orange-box', server: 'http://127.0.0.1:8080', enrolled_at: '2026-12-17T10:00:00Z',
@@ -232,12 +367,70 @@ describe('SharingPage', () => {
       },
     }));
     render(<SharingPage libraryModels={models} />);
-    expect(await screen.findByTestId('connector-token-place')).toHaveTextContent('this session only');
+    const enrolled = await screen.findByTestId('connector-enrolled');
+    expect(enrolled).toHaveTextContent('orange-box');
+    expect(enrolled).toHaveTextContent('http://127.0.0.1:8080');
+    expect(screen.getByTestId('connector-token-place')).toHaveTextContent('this session only');
     expect(screen.getByTestId('connector-token-place')).toHaveTextContent('The OS keychain is not reachable.');
+    expect(screen.queryByTestId('connector-invite-code')).toBeNull();
     fireEvent.click(screen.getByTestId('connector-remove-enrolment'));
     expect(screen.getByTestId('connector-remove-warning')).toHaveTextContent('stays registered on Community Tokens');
     fireEvent.click(screen.getByTestId('connector-remove-enrolment-confirm'));
     expect(api.remove_connector_enrollment).toHaveBeenCalledWith('community-tokens');
+  });
+});
+
+describe('SharingPage: sharing and live status', () => {
+  it('lists what must happen before sharing starts, without repeating it in the status line', async () => {
+    installApi(status());
+    render(<SharingPage libraryModels={models} />);
+    expect(await screen.findByTestId('connector-missing')).toHaveTextContent('This box is not enrolled yet.');
+    expect(screen.getByTestId('connector-state')).toHaveTextContent(/^Off$/);
+    expect(screen.queryByTestId('connector-state-reason')).toBeNull();
+  });
+
+  it('starts sharing from the header', async () => {
+    const { api } = installApi(status());
+    render(<SharingPage libraryModels={models} />);
+    fireEvent.click(await screen.findByTestId('connector-start'));
+    expect(api.set_connector_sharing).toHaveBeenCalledWith('community-tokens', true, false);
+  });
+
+  it('shows an online connector: lit status, ring, shared aliases, calls in flight and this session’s calls', async () => {
+    const base = status();
+    installApi(status({
+      state: { state: 'online' },
+      in_flight: 2,
+      policy: {
+        ...base.policy,
+        sharing: true,
+        served_models: [
+          { model_id: 'llm/qwen', shared_as: 'qwen', endpoints: ['chat'] },
+          { model_id: 'llm/other', endpoints: ['chat'] },
+        ],
+      },
+      session: { calls: [{ endpoint: 'chat', outcome: 'ok', count: 5 }], refused_by_connector: [], tokens_in: 40, tokens_out: 90 },
+      // The totals include the running session.
+      totals: { calls: [{ endpoint: 'chat', outcome: 'ok', count: 8 }], refused_by_connector: [], tokens_in: 160, tokens_out: 540 },
+    }));
+    const { container } = render(<SharingPage libraryModels={models} />);
+    expect(await screen.findByTestId('connector-state')).toHaveTextContent('Online');
+    expect(container.querySelector('.p-head .state i')).toHaveClass('on');
+    expect(container.querySelector('.p-head .engine')).toHaveAttribute('data-state', 'running');
+    // The network sees the alias, never the library id.
+    expect(screen.getByTestId('connector-shared-served')).toHaveTextContent(/^qwen$/);
+    expect(screen.getByTestId('connector-in-flight')).toHaveTextContent('2');
+    const session = screen.getByTestId('connector-session');
+    expect(session).toHaveTextContent('5');
+    expect(session).toHaveTextContent('40 in / 90 out tokens');
+    expect(screen.getByRole('button', { name: 'Call details' })).toHaveAccessibleDescription('chat ok: 5');
+    const totals = screen.getByTestId('connector-totals');
+    expect(totals).toHaveTextContent('8');
+    expect(totals).toHaveTextContent('160 in / 540 out tokens');
+    expect(screen.getByRole('button', { name: 'Call details since enrolment' })).toHaveAccessibleDescription('chat ok: 8');
+    expect(screen.getByTestId('connector-stop')).toBeInTheDocument();
+    expect(screen.queryByTestId('connector-start')).toBeNull();
+    expect(screen.queryByTestId('connector-missing')).toBeNull();
   });
 
   it('stops sharing by draining by default, aborts on stop now, and shows what the drain waits on', async () => {
@@ -252,24 +445,59 @@ describe('SharingPage', () => {
     await waitFor(() => expect(api.set_connector_sharing).toHaveBeenLastCalledWith('community-tokens', false, true));
     push(status({ policy: { ...base.policy, sharing: true }, state: { state: 'stopping', waiting_on: ['chat call 1'] } }));
     expect(screen.getByTestId('connector-draining')).toHaveTextContent('waiting on chat call 1');
+    expect(screen.getByTestId('connector-stop')).toBeDisabled();
   });
 
-  it('renders backend eligibility and reasons for endpoints without deciding them', async () => {
-    const base = status();
-    // The backend says videos is ineligible even though it is in the allowed list.
-    installApi(status({ policy: { ...base.policy, allowed_endpoints: ['chat', 'videos'] } }));
+  it('shows a stopped connector with the backend’s reason and offers to start again', async () => {
+    installApi(status({ state: { state: 'stopped', reason: 'You stopped sharing.', complete: true } }));
+    const { container } = render(<SharingPage libraryModels={models} />);
+    expect(await screen.findByTestId('connector-state')).toHaveTextContent('Stopped');
+    expect(screen.getByTestId('connector-state-reason')).toHaveTextContent('You stopped sharing.');
+    expect(container.querySelector('.p-head .engine')).toHaveAttribute('data-state', 'stopped');
+    expect(screen.getByTestId('connector-start')).toBeInTheDocument();
+  });
+
+  it('shows a failed connector with its reason, the error ring and the last error', async () => {
+    installApi(status({
+      state: { state: 'failed', reason: 'ct-agent exited with status 2.' },
+      last_error: { code: 'box_disabled', message: 'gateway refused the box token', time: '2026-12-17T10:00:00Z' },
+    }));
+    const { container } = render(<SharingPage libraryModels={models} />);
+    expect(await screen.findByTestId('connector-state')).toHaveTextContent('Failed');
+    expect(screen.getByTestId('connector-state-reason')).toHaveTextContent('ct-agent exited with status 2.');
+    expect(container.querySelector('.p-head .engine')).toHaveAttribute('data-state', 'error');
+    expect(screen.getByTestId('connector-last-error')).toHaveTextContent('gateway refused the box token');
+    expect(screen.getByTestId('connector-last-error-code')).toHaveTextContent('box_disabled');
+  });
+
+  it('shows status reasons live: owner active, no served models and reconnecting', async () => {
+    const { push } = installApi(status());
     render(<SharingPage libraryModels={models} />);
-    const videos = await screen.findByTestId('connector-endpoint-videos');
-    expect(videos).toBeDisabled();
-    expect(videos).not.toBeChecked();
-    expect(screen.getByTestId('connector-endpoint-reason-videos')).toHaveTextContent('owner decided not to share video');
-    expect(screen.getByTestId('connector-endpoint-chat')).toBeChecked();
+    await screen.findByTestId('connector-state');
+    push(status({ state: { state: 'paused', reason: 'owner_active' } }));
+    expect(screen.getByTestId('connector-state')).toHaveTextContent('You are using this machine');
+    push(status({ state: { state: 'online' }, shared_models_reason: 'No picked model is being served now.' }));
+    expect(screen.getByTestId('connector-shared-models-reason')).toHaveTextContent('No picked model is being served now.');
+    push(status({ state: { state: 'reconnecting', retry_in_ms: 4000 } }));
+    expect(screen.getByTestId('connector-state')).toHaveTextContent('Next try in 4 s');
   });
 
+  it('keeps a streamed status that arrives while the snapshot is loading', async () => {
+    let resolve: (value: unknown) => void = () => undefined;
+    const { api, push } = installApi(status());
+    api.get_connectors.mockImplementationOnce(() => new Promise((r) => { resolve = r; }) as never);
+    render(<SharingPage libraryModels={models} />);
+    push(status({ state: { state: 'online' } }));
+    await act(async () => resolve({ success: true, connectors: [descriptor(status())] }));
+    expect(screen.getByTestId('connector-state')).toHaveTextContent('Online');
+  });
+});
+
+describe('SharingPage: models and network options', () => {
   it('picks models, shows served state, and sends policy changes to the backend', async () => {
     const { api } = installApi(status());
     render(<SharingPage libraryModels={models} />);
-    expect(await screen.findByTestId('connector-model-served-llm/qwen')).toHaveTextContent('Not served now');
+    expect(await screen.findByTestId('connector-model-served-llm/qwen')).toHaveTextContent('Not served');
     fireEvent.click(screen.getByTestId('connector-model-llm/other'));
     expect(api.set_connector_policy).toHaveBeenLastCalledWith({
       connector_id: 'community-tokens',
@@ -282,37 +510,15 @@ describe('SharingPage', () => {
       connector_id: 'community-tokens',
       picked_models: [{ model_id: 'llm/qwen', alias: 'qwen-small' }],
     }));
-    expect(screen.getByTestId('connector-allow-tools')).toHaveAttribute('aria-checked', 'false');
-    expect(screen.getByTestId('connector-vouched-only')).toHaveAttribute('aria-checked', 'true');
-    fireEvent.click(screen.getByTestId('connector-allow-tools'));
-    await waitFor(() => expect(api.set_connector_policy).toHaveBeenLastCalledWith({ connector_id: 'community-tokens', allow_tools: true }));
   });
 
-  it('shows status reasons live: owner active, no served models, reconnecting, last error and totals', async () => {
-    const { push } = installApi(status());
+  it('marks a served pick as served', async () => {
+    const base = status();
+    installApi(status({ policy: { ...base.policy, picked_models: [{ model_id: 'llm/qwen', alias: 'qwen', served: true }] } }));
     render(<SharingPage libraryModels={models} />);
-    expect(await screen.findByTestId('connector-missing')).toHaveTextContent('This box is not enrolled yet.');
-    expect(screen.getByTestId('connector-totals')).toHaveTextContent('3 calls, 120 in / 450 out tokens');
-    push(status({ state: { state: 'paused', reason: 'owner_active' } }));
-    expect(screen.getByTestId('connector-state')).toHaveTextContent('You are using this machine');
-    push(status({ state: { state: 'online' }, shared_models_reason: 'No picked model is being served now.' }));
-    expect(screen.getByTestId('connector-shared-models-reason')).toHaveTextContent('No picked model is being served now.');
-    push(status({
-      state: { state: 'reconnecting', retry_in_ms: 4000 },
-      last_error: { message: 'gateway closed the connection', time: '2026-12-17T10:00:00Z' },
-    }));
-    expect(screen.getByTestId('connector-state')).toHaveTextContent('Next try in 4 s');
-    expect(screen.getByTestId('connector-last-error')).toHaveTextContent('gateway closed the connection');
-  });
-
-  it('keeps a streamed status that arrives while the snapshot is loading', async () => {
-    let resolve: (value: unknown) => void = () => undefined;
-    const { api, push } = installApi(status());
-    api.get_connectors.mockImplementationOnce(() => new Promise((r) => { resolve = r; }) as never);
-    render(<SharingPage libraryModels={models} />);
-    push(status({ state: { state: 'online' } }));
-    await act(async () => resolve({ success: true, connectors: [descriptor(status())] }));
-    expect(screen.getByTestId('connector-state')).toHaveTextContent('Online');
+    const served = await screen.findByTestId('connector-model-served-llm/qwen');
+    expect(served).toHaveTextContent(/^Served$/);
+    expect(served).toHaveClass('on');
   });
 
   it('lists only the backend model list, disables ineligible models with their reason, and keeps an ineligible pick removable', async () => {
@@ -351,5 +557,35 @@ describe('SharingPage', () => {
     expect(screen.queryByTestId('connector-model-reason-llm/qwen')).toBeNull();
     fireEvent.click(picked);
     expect(api.set_connector_policy).toHaveBeenLastCalledWith({ connector_id: 'community-tokens', picked_models: [] });
+  });
+
+  it('renders backend eligibility and reasons for request kinds as switches, without deciding them', async () => {
+    const base = status();
+    // The backend says videos is ineligible even though it is in the allowed list.
+    const { api } = installApi(status({ policy: { ...base.policy, allowed_endpoints: ['chat', 'videos'] } }));
+    render(<SharingPage libraryModels={models} />);
+    const videos = await screen.findByRole('switch', { name: /Video/ });
+    expect(videos).toBe(screen.getByTestId('connector-endpoint-videos'));
+    expect(videos).toBeDisabled();
+    expect(videos).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('connector-endpoint-videos-reason')).toHaveTextContent('owner decided not to share video');
+    const chat = screen.getByRole('switch', { name: 'Chat' });
+    expect(chat).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(chat);
+    expect(api.set_connector_policy).toHaveBeenLastCalledWith({ connector_id: 'community-tokens', allowed_endpoints: ['videos'] });
+  });
+
+  it('shows the slots the backend works out against the manifest maximum, and sends switch changes', async () => {
+    const base = status();
+    const { api, push } = installApi(status());
+    render(<SharingPage libraryModels={models} />);
+    // No model shared now: the backend sends no slots.
+    expect(await screen.findByTestId('connector-slots')).toHaveTextContent('– of 2');
+    push(status({ policy: { ...base.policy, slots: 2 } }));
+    expect(screen.getByTestId('connector-slots')).toHaveTextContent('2 of 2');
+    expect(screen.getByTestId('connector-allow-tools')).toHaveAttribute('aria-checked', 'false');
+    expect(screen.getByTestId('connector-vouched-only')).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(screen.getByRole('switch', { name: 'Tool calls' }));
+    await waitFor(() => expect(api.set_connector_policy).toHaveBeenLastCalledWith({ connector_id: 'community-tokens', allow_tools: true }));
   });
 });

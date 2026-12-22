@@ -22,8 +22,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 
 use super::manifest::{
-    identity_violations, is_app_id, release_violations, variant_violations, Identity, License,
-    Maintainer, PluginKind, Qualification, Release, StorageNames, Variant, VariantOs,
+    identity_violations, is_app_id, is_shipped_image, release_violations, variant_violations,
+    Identity, License, Maintainer, PluginKind, Qualification, Release, StorageNames, Variant,
+    VariantOs,
 };
 use crate::providers::OpenAiGatewayEndpoint;
 
@@ -47,7 +48,29 @@ pub struct ConnectorManifest {
     #[serde(default)]
     pub storage: Option<StorageNames>,
     pub variants: Vec<Variant>,
+    /// How the desktop draws the connector.
+    #[serde(default)]
+    pub presentation: Option<ConnectorPresentation>,
     pub connector: Connector,
+}
+
+/// A connector's mark. Without one the desktop draws a monogram.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct ConnectorPresentation {
+    /// An image file the desktop ships, such as `community-tokens-icon.png`.
+    #[serde(default)]
+    pub image: Option<String>,
+    /// The same mark for a dark background, when `image` suits only a light
+    /// one. Without it the desktop shows `image` on both themes.
+    #[serde(default)]
+    pub image_dark: Option<String>,
+    /// One line crediting the mark's owner and licence, shown with it, such
+    /// as "Community Tokens logo © Economy of Wisdom Foundation, CC BY-NC-ND
+    /// 4.0". Needs an `image`.
+    #[serde(default)]
+    pub credit: Option<String>,
 }
 
 /// The `connector` section.
@@ -718,6 +741,33 @@ impl ConnectorManifest {
         );
         release_violations(&self.release, &mut fail);
         variant_violations(&self.variants, &self.release, &mut fail);
+        if let Some(presentation) = &self.presentation {
+            for (field, image) in [
+                ("image", &presentation.image),
+                ("imageDark", &presentation.image_dark),
+            ] {
+                if let Some(image) = image {
+                    if !is_shipped_image(image) {
+                        fail(format!(
+                            "presentation.{field} {image:?} must be a shipped file name such as \
+                             \"community-tokens-icon.png\""
+                        ));
+                    }
+                }
+            }
+            if presentation.image.is_none()
+                && (presentation.image_dark.is_some() || presentation.credit.is_some())
+            {
+                fail("presentation.imageDark and presentation.credit need an image".to_string());
+            }
+            if let Some(credit) = &presentation.credit {
+                if !is_one_line_text(credit) {
+                    fail(format!(
+                        "presentation.credit {credit:?} must be one line of text"
+                    ));
+                }
+            }
+        }
         if let Some(storage) = &self.storage {
             if storage.versions_dir.is_some()
                 || storage.active_version_marker.is_some()

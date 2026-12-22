@@ -208,6 +208,13 @@ connector plugin (ADR 0017, proposed in
 - When ct-agent stops with an error, such as `box_disabled`, the status shows
   that error and its code rather than the last line it logged. A retryable
   error stays shown while the connector restarts.
+- Sharing looks like an engine page, with about half the text: the
+  connector's mark and state, its build progress, a facts strip with the
+  version, the shared models, calls in flight, this session's calls and the
+  calls since enrolment, then the notice, enrolment, shared models and
+  network options. Community Tokens shows its own logo, credited in the
+  release notices
+  ([#363](https://github.com/MrScripty/Pumas-Library/pull/363)).
 
 ### Presets
 

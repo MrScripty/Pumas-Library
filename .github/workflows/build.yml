@@ -607,7 +607,7 @@ jobs:
       - name: Test native packaged release contracts
         if: matrix.shard == 'torch'
         working-directory: scripts/release
-        run: python -m unittest -v test_inference_release test_release_metadata
+        run: python -m unittest -v test_inference_release test_release_metadata test_shipped_image_notices test_text_io_encoding
       - name: Test native headless owner root identity
         if: matrix.shard == 'torch'
         working-directory: scripts/release

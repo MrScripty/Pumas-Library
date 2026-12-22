@@ -84,7 +84,7 @@ def backend_environment(root: Path) -> dict[str, str]:
 def wait_for_backend(process: subprocess.Popen[bytes], log_path: Path) -> str:
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        log = log_path.read_text(errors="replace")
+        log = log_path.read_text(errors="replace", encoding="utf-8")
         match = re.search(r"RPC_PORT=(\d+)", log)
         if process.poll() is not None:
             raise RuntimeError(f"Backend exited with {process.returncode}: {log[-3000:]}")
@@ -92,7 +92,7 @@ def wait_for_backend(process: subprocess.Popen[bytes], log_path: Path) -> str:
             return f"http://127.0.0.1:{match[1]}"
         time.sleep(0.1)
     raise RuntimeError(
-        f"Backend did not announce a port: {log_path.read_text(errors='replace')[-3000:]}"
+        f"Backend did not announce a port: {log_path.read_text(errors='replace', encoding='utf-8')[-3000:]}"
     )
 
 
@@ -642,9 +642,15 @@ class EvidenceCollectionFixture(unittest.TestCase):
                     *INSTALL_REPORTS,
                 },
             )
-            self.assertEqual(json.loads((output / "acceptance.json").read_text()), result)
-            self.assertEqual((output / "initial-backend-session.txt").read_text(), "backend log")
-            self.assertEqual((output / "restart-backend-session.txt").read_text(), "restart log")
+            self.assertEqual(
+                json.loads((output / "acceptance.json").read_text(encoding="utf-8")), result
+            )
+            self.assertEqual(
+                (output / "initial-backend-session.txt").read_text(encoding="utf-8"), "backend log"
+            )
+            self.assertEqual(
+                (output / "restart-backend-session.txt").read_text(encoding="utf-8"), "restart log"
+            )
 
     def test_failure_retains_log_without_install_reports(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -669,9 +675,9 @@ class EvidenceCollectionFixture(unittest.TestCase):
                 },
             )
             self.assertEqual(
-                json.loads((output / "restart-cpu-operation-failure.json").read_text())[
-                    "failure_type"
-                ],
+                json.loads(
+                    (output / "restart-cpu-operation-failure.json").read_text(encoding="utf-8")
+                )["failure_type"],
                 "CalledProcessError",
             )
 
@@ -802,7 +808,7 @@ class RestartAcceptanceFixture(unittest.TestCase):
                             env=os.environ.copy(),
                             timeout=0.25,
                         )
-                group = int(leader_path.read_text())
+                group = int(leader_path.read_text(encoding="utf-8"))
                 retained = next(child for child in UN_DRAINED_POSIX_CHILDREN if child.pid == group)
                 self.assertIsNone(retained.returncode, "leader was reaped before group drain")
                 self.assertTrue(posix_group_has_live_members(group))
@@ -850,7 +856,7 @@ class RestartAcceptanceFixture(unittest.TestCase):
                     timeout=0.25,
                 )
             self.assertIn(message, str(raised.exception))
-            leader = int(leader_path.read_text())
+            leader = int(leader_path.read_text(encoding="utf-8"))
             with self.assertRaises(ProcessLookupError):
                 os.kill(leader, 0)
             time.sleep(1.2)
@@ -1043,7 +1049,9 @@ class RestartAcceptanceFixture(unittest.TestCase):
                 ):
                     with self.assertRaisesRegex(RuntimeError, "fresh CPU tensor operation"):
                         run_restart_cpu_operation(root)
-                    report = json.loads((root / "restart-cpu-operation-failure.json").read_text())
+                    report = json.loads(
+                        (root / "restart-cpu-operation-failure.json").read_text(encoding="utf-8")
+                    )
                     self.assertEqual(report["failure_type"], "RuntimeError")
                     self.assertEqual(json.loads(report["stdout_tail"]), output)
 
@@ -1066,7 +1074,9 @@ class RestartAcceptanceFixture(unittest.TestCase):
             with patch.object(sys.modules[__name__], "run_bounded_subprocess", side_effect=failure):
                 with self.assertRaises(subprocess.CalledProcessError) as raised:
                     run_restart_cpu_operation(root)
-            report = json.loads((root / "restart-cpu-operation-failure.json").read_text())
+            report = json.loads(
+                (root / "restart-cpu-operation-failure.json").read_text(encoding="utf-8")
+            )
             self.assertEqual(report["failure_type"], "CalledProcessError")
             self.assertEqual(report["returncode"], 1)
             self.assertLessEqual(len(report["stdout_tail"]), 2048)
@@ -1091,7 +1101,9 @@ class RestartAcceptanceFixture(unittest.TestCase):
             with patch.object(sys.modules[__name__], "run_bounded_subprocess", side_effect=failure):
                 with self.assertRaises(subprocess.TimeoutExpired):
                     run_restart_cpu_operation(root)
-            report = json.loads((root / "restart-cpu-operation-failure.json").read_text())
+            report = json.loads(
+                (root / "restart-cpu-operation-failure.json").read_text(encoding="utf-8")
+            )
             self.assertEqual(report["failure_type"], "TimeoutExpired")
             self.assertEqual(report["timeout_seconds"], 60)
             self.assertEqual(report["stdout_tail"], "partial stdout")
@@ -1230,7 +1242,9 @@ class RestartAcceptanceFixture(unittest.TestCase):
                 self.assertIn(b"parent-tail", raised.exception.stdout)
                 self.assertIn(b"parent-error", raised.exception.stderr)
                 self.assertEqual({thread.ident for thread in threading.enumerate()} - before, set())
-                self.assertTrue(posix_group_has_live_members(int(pid_path.read_text())))
+                self.assertTrue(
+                    posix_group_has_live_members(int(pid_path.read_text(encoding="utf-8")))
+                )
                 self.assertFalse(completion_path.exists())
             finally:
                 if pid_path.exists():
@@ -1238,7 +1252,7 @@ class RestartAcceptanceFixture(unittest.TestCase):
                     while not completion_path.exists() and time.monotonic() < deadline:
                         time.sleep(0.05)
                     self.assertTrue(completion_path.exists(), "detached descendant did not exit")
-                    detached_group = int(pid_path.read_text())
+                    detached_group = int(pid_path.read_text(encoding="utf-8"))
                     while (
                         posix_group_has_live_members(detached_group) and time.monotonic() < deadline
                     ):
@@ -1677,6 +1691,7 @@ def managed_python_evidence(root: Path, expected_python: str | None) -> dict:
         text=True,
         timeout=30,
         check=True,
+        encoding="utf-8",
     )
     observed = json.loads(identity.stdout)
     base_path = Path(observed["base_executable"])

@@ -163,6 +163,60 @@ fn enrolment_guidance_is_optional_and_checked() {
 }
 
 #[test]
+fn a_connector_mark_is_an_optional_shipped_image() {
+    let manifest = decode(&shipped()).unwrap();
+    let presentation = manifest
+        .as_connector()
+        .unwrap()
+        .presentation
+        .clone()
+        .unwrap();
+    assert_eq!(
+        presentation.image.as_deref(),
+        Some("community-tokens-icon.png")
+    );
+    assert_eq!(presentation.image_dark, None);
+    assert_eq!(
+        presentation.credit.as_deref(),
+        Some("Community Tokens logo © Economy of Wisdom Foundation, CC BY-NC-ND 4.0")
+    );
+
+    // Without a mark the desktop draws a monogram.
+    let mut value = shipped();
+    value.as_object_mut().unwrap().remove("presentation");
+    assert_eq!(
+        decode(&value).unwrap().as_connector().unwrap().presentation,
+        None
+    );
+
+    refused(
+        |value| value["presentation"]["image"] = "../logo.png".into(),
+        "presentation.image \"../logo.png\" must be a shipped file name",
+    );
+    refused(
+        |value| value["presentation"]["imageDark"] = "logo.gif".into(),
+        "presentation.imageDark \"logo.gif\" must be a shipped file name",
+    );
+    refused(
+        |value| value["presentation"]["engineImage"] = "logo.png".into(),
+        "unknown field",
+    );
+    refused(
+        |value| value["presentation"]["credit"] = "Logo\n© someone".into(),
+        "presentation.credit \"Logo\\n© someone\" must be one line of text",
+    );
+    refused(
+        |value| {
+            value["presentation"]
+                .as_object_mut()
+                .unwrap()
+                .remove("image");
+        },
+        "presentation.imageDark and presentation.credit need an image",
+    );
+}
+
+#[test]
 fn shared_video_and_routeless_endpoints_are_never_offered_and_say_why() {
     assert_eq!(
         ConnectorEndpoint::Chat.offer(),

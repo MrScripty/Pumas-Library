@@ -18,7 +18,7 @@ from pathlib import Path
 import release_attribution
 
 ROOT = Path(__file__).resolve().parents[2]
-PLAN = json.loads((ROOT / "scripts/release/artifact-plan.json").read_text())
+PLAN = json.loads((ROOT / "scripts/release/artifact-plan.json").read_text(encoding="utf-8"))
 OS_ARCH = {
     "linux": "linux-x86_64",
     "macos": "macos-arm64",
@@ -39,10 +39,11 @@ def main() -> None:
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--os", choices=sorted(OS_ARCH), required=True)
     parser.add_argument(
-        "--version", default=json.loads((ROOT / "package.json").read_text())["version"]
+        "--version",
+        default=json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"],
     )
     args = parser.parse_args()
-    source_version = json.loads((ROOT / "package.json").read_text())["version"]
+    source_version = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
     if args.version != source_version:
         raise SystemExit("Archive version must match the source manifest")
 

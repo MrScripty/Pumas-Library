@@ -13,3 +13,9 @@ scripts/release/licenses/* -text -whitespace
 # Byte copies of upstream images whose C2PA metadata and recorded digests
 # (strata-icon.LICENSE.txt) a line-ending conversion would break.
 frontend/public/strata-icon*.svg -text -whitespace
+# Shipped image notices: the release attribution hashes them, and each holds
+# the digests of the images beside it.
+frontend/public/*.LICENSE.txt -text -whitespace
+# The Community Tokens logo is a byte copy whose digest
+# community-tokens-icon.LICENSE.txt records.
+frontend/public/community-tokens-icon.png binary

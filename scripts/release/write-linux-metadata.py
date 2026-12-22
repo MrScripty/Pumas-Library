@@ -20,7 +20,7 @@ def hash_file(path, algorithm="sha256"):
 
 
 def write_metadata(directory, extracted):
-    version = json.loads((ROOT / "package.json").read_text())["version"]
+    version = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
     inventory, notices = release_attribution.load_current(ROOT)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     subjects = []
@@ -124,9 +124,13 @@ def write_metadata(directory, extracted):
             "files": files,
             "relationships": relationships,
         }
-        (directory / (filename + ".spdx.json")).write_text(json.dumps(document, indent=2) + "\n")
+        (directory / (filename + ".spdx.json")).write_text(
+            json.dumps(document, indent=2) + "\n", encoding="utf-8"
+        )
     shutil.copyfile(notices, directory / f"PumasLibrary_{version}_ThirdPartyNotices.txt")
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, encoding="utf-8"
+    ).strip()
     patch = subprocess.check_output(["git", "diff", "HEAD", "--binary"], cwd=ROOT)
     provenance = {
         "_type": "https://in-toto.io/Statement/v1",
@@ -162,11 +166,13 @@ def write_metadata(directory, extracted):
         },
     }
     (directory / f"PumasLibrary_{version}_Provenance.jsonl").write_text(
-        json.dumps(provenance) + "\n"
+        json.dumps(provenance) + "\n", encoding="utf-8"
     )
     checksums_name = f"PumasLibrary_{version}_Checksums_SHA256.txt"
     final = sorted(p for p in directory.iterdir() if p.is_file() and p.name != checksums_name)
-    (directory / checksums_name).write_text("".join(f"{hash_file(p)}  {p.name}\n" for p in final))
+    (directory / checksums_name).write_text(
+        "".join(f"{hash_file(p)}  {p.name}\n" for p in final), encoding="utf-8"
+    )
     print(
         f"Wrote per-installer SPDX inventories, unsigned provenance and checksums for {len(final)} files"
     )

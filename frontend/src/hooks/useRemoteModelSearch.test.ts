@@ -41,7 +41,7 @@ const baseRemoteModel = (overrides: Partial<RemoteModelInfo> = {}): RemoteModelI
 
 function cachedModel(): RemoteModelInfo {
   return baseRemoteModel({ modelCard: { pumas_discovery: {
-    source: 'anonymous-hf-detail-cache', source_url: 'https://huggingface.co/api/models/acme/model-a',
+    source: 'anonymous-hf-detail-cache', seen_with: 'anonymous', source_url: 'https://huggingface.co/api/models/acme/model-a',
     observed_at: '2026-01-01T00:00:00Z', freshness: 'stale', fresh_until: '2026-01-02T00:00:00Z',
     revision_observed: 'a'.repeat(40), discovery_only: true, visibility_observed: 'public-ungated',
   } } });
@@ -169,6 +169,45 @@ describe('useRemoteModelSearch', () => {
     expect(result.current.results[0]?.cachedDiscovery?.freshness).toBe('stale');
     await act(async () => { await result.current.hydrateModelDetails(cachedModel()); });
     expect(getHfDownloadDetailsMock).not.toHaveBeenCalled();
+  });
+
+  it('projects token-seen and search-cache records with how they were seen', async () => {
+    const tagged = (discovery: Record<string, unknown>) => baseRemoteModel({ modelCard: { pumas_discovery: {
+      ...cachedModel().modelCard?.['pumas_discovery'] as Record<string, unknown>, ...discovery,
+    } } });
+    searchHfModelsMock.mockResolvedValue({ success: true, models: [
+      tagged({ source: 'authenticated-hf-detail-cache', seen_with: 'token', visibility_observed: 'private' }),
+      tagged({ source: 'hf-search-cache', seen_with: null, visibility_observed: 'unknown', revision_observed: null }),
+    ] });
+    const { result } = renderHook(() => useRemoteModelSearch({ enabled: true, searchQuery: '', source: 'cached' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(result.current.results.map((model) => model.cachedDiscovery && {
+      source: model.cachedDiscovery.source,
+      seenWith: model.cachedDiscovery.seenWith,
+      visibilityObserved: model.cachedDiscovery.visibilityObserved,
+    })).toEqual([
+      { source: 'authenticated-hf-detail-cache', seenWith: 'token', visibilityObserved: 'private' },
+      { source: 'hf-search-cache', seenWith: null, visibilityObserved: 'unknown' },
+    ]);
+  });
+
+  it('rejects an unknown cached source or a seen-with tag that contradicts it', async () => {
+    for (const discovery of [
+      { source: 'provider-spoof' },
+      { seen_with: 'someone-else' },
+      { seen_with: undefined },
+      { source: 'anonymous-hf-detail-cache', seen_with: 'token' },
+      { source: 'anonymous-hf-detail-cache', seen_with: null },
+      { source: 'authenticated-hf-detail-cache', seen_with: 'anonymous' },
+    ]) {
+      searchHfModelsMock.mockResolvedValue({ success: true, models: [baseRemoteModel({ modelCard: { pumas_discovery: {
+        ...cachedModel().modelCard?.['pumas_discovery'] as Record<string, unknown>, ...discovery,
+      } } })] });
+      const { result, unmount } = renderHook(() => useRemoteModelSearch({ enabled: true, searchQuery: '', source: 'cached' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(result.current.error).toBe('Cached search returned incomplete provenance.');
+      unmount();
+    }
   });
 
   it('cancels queued searches and hides results immediately when the source switches', async () => {

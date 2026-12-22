@@ -41,6 +41,19 @@ import type { RowEngineInfo } from './LocalModelRow';
  */
 const INLINE_CHOICES = 3;
 
+const SEEN_WITH_LABEL = {
+  anonymous: 'anonymously',
+  token: 'with your Hugging Face token',
+  unrecorded: 'not recorded',
+} as const;
+
+const VISIBILITY_LABEL = {
+  'public-ungated': 'public',
+  gated: 'gated',
+  private: 'private',
+  unknown: 'not recorded',
+} as const;
+
 export interface FindModelRowProps {
   model: RemoteModelInfo;
   downloadKey: string;
@@ -386,6 +399,10 @@ export function FindModelRow({
             {model.cachedDiscovery.freshness === 'stale' ? 'Cached observation · stale' : 'Cached observation · within TTL at search'}
           </p>
           <p className="wrap">Source: {model.cachedDiscovery.sourceUrl}</p>
+          <p>Seen: {SEEN_WITH_LABEL[model.cachedDiscovery.seenWith ?? 'unrecorded']}</p>
+          {model.cachedDiscovery.visibilityObserved !== 'public-ungated' && (
+            <p>Access when observed: {VISIBILITY_LABEL[model.cachedDiscovery.visibilityObserved]}</p>
+          )}
           <p>Observed: <time dateTime={model.cachedDiscovery.observedAt}>{model.cachedDiscovery.observedAt}</time></p>
           {model.cachedDiscovery.freshUntil && (
             <p>Cache freshness until: <time dateTime={model.cachedDiscovery.freshUntil}>{model.cachedDiscovery.freshUntil}</time></p>

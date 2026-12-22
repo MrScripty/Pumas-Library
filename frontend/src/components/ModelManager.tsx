@@ -556,7 +556,7 @@ export function ModelManager({
           ))}
       </div>
       {remoteSearchSource === 'cached' && (
-        <p className="note">Saved public observations. No live refresh. Current access and downloads require an online check.</p>
+        <p className="note">Saved Hugging Face observations, including ones seen with your token; they stay after sign-out. No live refresh. Current access and downloads require an online check.</p>
       )}
       <FindModelsList
         models={filteredRemoteResults}

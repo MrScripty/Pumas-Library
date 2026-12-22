@@ -353,6 +353,9 @@ describe('FindModelRow', () => {
   it('shows a saved observation without download choices but keeps existing download controls', () => {
     const props = callbacks();
     const cachedDiscovery = {
+      source: 'authenticated-hf-detail-cache' as const,
+      seenWith: 'token' as const,
+      visibilityObserved: 'gated' as const,
       freshness: 'stale' as const,
       sourceUrl: 'https://huggingface.co/api/models/org/test-model',
       observedAt: '2026-11-01T00:00:00Z',
@@ -370,6 +373,8 @@ describe('FindModelRow', () => {
     const observation = screen.getByLabelText('Cached discovery observation');
     expect(observation).toHaveTextContent('Cached observation · stale');
     expect(observation).toHaveTextContent('Revision observed: Not recorded');
+    expect(observation).toHaveTextContent('Seen: with your Hugging Face token');
+    expect(observation).toHaveTextContent('Access when observed: gated');
     expect(screen.getByText('Switch to Hugging Face search for current download details.')).toBeInTheDocument();
     expect(screen.getByText('Download details require online check')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /download options|queue another/i })).not.toBeInTheDocument();

@@ -433,6 +433,31 @@ pub struct ReleaseBuild {
     /// Architectures it exists for; empty for all its variants cover.
     #[serde(default)]
     pub arch: Vec<VariantArch>,
+    /// Programs the host must have for it to run. Checked before an
+    /// install downloads anything and before every launch; never installed.
+    #[serde(default)]
+    pub host_programs: Vec<HostProgramRequirement>,
+}
+
+/// A program a Tier 1 build runs that the host owns, such as the CUDA
+/// compiler, and where the build's libraries look for it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct HostProgramRequirement {
+    /// The program's file name (`nvcc`).
+    pub program: String,
+    /// What the build uses it for, completing "it ...".
+    pub purpose: String,
+    /// What the host installs to have it (`the CUDA toolkit`).
+    pub provided_by: String,
+    /// Variables naming a directory whose `bin` holds it, searched after
+    /// `PATH`; each must be one owned runtimes inherit.
+    #[serde(default)]
+    pub home_variables: Vec<String>,
+    /// Absolute directories searched last.
+    #[serde(default)]
+    pub directories: Vec<String>,
 }
 
 /// A host build tool and where its version floor comes from.
@@ -1496,6 +1521,17 @@ impl InferenceBackendManifest {
                     device_modes: build.device_modes.clone(),
                     device: build.device,
                     preload: build.preload.clone(),
+                    host_programs: build
+                        .host_programs
+                        .iter()
+                        .map(|needed| spec::HostProgram {
+                            program: needed.program.clone(),
+                            purpose: needed.purpose.clone(),
+                            provided_by: needed.provided_by.clone(),
+                            home_variables: needed.home_variables.clone(),
+                            directories: needed.directories.clone(),
+                        })
+                        .collect(),
                     arch: build
                         .arch
                         .iter()
@@ -1761,6 +1797,43 @@ impl InferenceBackendManifest {
                         "release build {id:?} preload {library:?} must be a shared library's \
                          file name"
                     ));
+                }
+            }
+            for needed in &build.host_programs {
+                let program = &needed.program;
+                if !is_path_component(program) {
+                    fail(format!(
+                        "release build {id:?} host program {program:?} must be a file name"
+                    ));
+                }
+                if needed.purpose.trim().is_empty() || needed.provided_by.trim().is_empty() {
+                    fail(format!(
+                        "release build {id:?} host program {program:?} needs a purpose and \
+                         what provides it, for the refusal that names it"
+                    ));
+                }
+                // The server only sees variables owned runtimes inherit, so
+                // a home it would not see cannot be where it finds the program.
+                for home in &needed.home_variables {
+                    if !crate::platform::child_environment::is_inherited(std::ffi::OsStr::new(home))
+                    {
+                        fail(format!(
+                            "release build {id:?} host program {program:?} home variable \
+                             {home:?} is not one owned runtimes inherit"
+                        ));
+                    }
+                }
+                // Validated the same on every host: a Linux build's
+                // directories are absolute there, though not on Windows.
+                for directory in &needed.directories {
+                    if !(directory.starts_with('/')
+                        || std::path::Path::new(directory).is_absolute())
+                    {
+                        fail(format!(
+                            "release build {id:?} host program {program:?} directory \
+                             {directory:?} must be absolute"
+                        ));
+                    }
                 }
             }
         }

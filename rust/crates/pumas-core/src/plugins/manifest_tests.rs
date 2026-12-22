@@ -479,6 +479,44 @@ fn a_tier1_manifest_breaking_a_launch_or_build_rule_is_refused_with_the_rule() {
             Box::new(|v| v["release"]["sources"][1]["asset"] = "vllm-*.tar.gz".into()),
         ),
         (
+            "host program \"bin/nvcc\" must be a file name",
+            Box::new(|v| {
+                v["release"]["builds"][0]["hostPrograms"] = serde_json::json!([{"program": "nvcc", "purpose": "compiles kernels",
+                    "providedBy": "the CUDA toolkit", "homeVariables": ["CUDA_HOME"],
+                    "directories": ["/usr/local/cuda/bin"]}]);
+                v["release"]["builds"][0]["hostPrograms"][0]["program"] = "bin/nvcc".into();
+            }),
+        ),
+        (
+            "needs a purpose and what provides it",
+            Box::new(|v| {
+                v["release"]["builds"][0]["hostPrograms"] = serde_json::json!([{"program": "nvcc", "purpose": "compiles kernels",
+                    "providedBy": "the CUDA toolkit", "homeVariables": ["CUDA_HOME"],
+                    "directories": ["/usr/local/cuda/bin"]}]);
+                v["release"]["builds"][0]["hostPrograms"][0]["providedBy"] = " ".into();
+            }),
+        ),
+        (
+            "home variable \"MY_CUDA\" is not one owned runtimes inherit",
+            Box::new(|v| {
+                v["release"]["builds"][0]["hostPrograms"] = serde_json::json!([{"program": "nvcc", "purpose": "compiles kernels",
+                    "providedBy": "the CUDA toolkit", "homeVariables": ["CUDA_HOME"],
+                    "directories": ["/usr/local/cuda/bin"]}]);
+                v["release"]["builds"][0]["hostPrograms"][0]["homeVariables"] =
+                    serde_json::json!(["MY_CUDA"]);
+            }),
+        ),
+        (
+            "directory \"cuda/bin\" must be absolute",
+            Box::new(|v| {
+                v["release"]["builds"][0]["hostPrograms"] = serde_json::json!([{"program": "nvcc", "purpose": "compiles kernels",
+                    "providedBy": "the CUDA toolkit", "homeVariables": ["CUDA_HOME"],
+                    "directories": ["/usr/local/cuda/bin"]}]);
+                v["release"]["builds"][0]["hostPrograms"][0]["directories"] =
+                    serde_json::json!(["cuda/bin"]);
+            }),
+        ),
+        (
             "only read by an openai_compatible adapter",
             Box::new(|v| {
                 v["adapter"]["tier"] = "custom".into();

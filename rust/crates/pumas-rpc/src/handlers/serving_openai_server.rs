@@ -11,21 +11,16 @@
 use std::time::Duration;
 
 use pumas_library::{
-    models::{
-        ModelServeErrorCode, RuntimeDeviceSettings, RuntimeLifecycleState, ServeModelRequest,
-        ServeModelResponse, ServedModelLoadState, ServedModelStatus,
-    },
+    models::{ModelServeErrorCode, ServeModelRequest},
     providers::openai_server::OpenAiServerLaunch,
-    runtime_profiles::{OwnedRuntimeProfileObservation, RuntimeProfileLaunchOverrides},
+    runtime_profiles::OwnedRuntimeProfileObservation,
     serving::ServingLoadOperation,
 };
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::serving::{
-    decorate_serving_snapshot, effective_gateway_alias_from_config, non_critical_failure_response,
-    serving_error,
-};
+use super::serving::{non_critical_failure_response, serving_error};
+use super::serving_owned_server as owned_server;
 use crate::{provider_clients::read_bounded, server::AppState};
 
 /// One read of the server's health or model list. A server loading a model
@@ -168,15 +163,12 @@ async fn serve_openai_server_model(
         match super::resolve_profile_runtime_version(state, &manager, profile, None).await? {
             Ok(version) => version,
             Err(reason) => {
-                let message = match reason {
-                    super::ProfileRuntimeVersionRefusal::NoActiveVersion => {
-                        format!("Install and activate a {name} version first")
-                    }
-                    super::ProfileRuntimeVersionRefusal::NotInstalled(message) => message,
-                };
                 return non_critical_failure_response(
                     state,
-                    refusal(ModelServeErrorCode::MissingRuntime, message),
+                    refusal(
+                        ModelServeErrorCode::MissingRuntime,
+                        owned_server::missing_runtime_message(&name, reason),
+                    ),
                 )
                 .await;
             }
@@ -188,50 +180,13 @@ async fn serve_openai_server_model(
             &tag,
             &version_dir,
             Some(&request.model_id),
-            Some(RuntimeProfileLaunchOverrides {
-                device: Some(RuntimeDeviceSettings {
-                    mode: request.config.device_mode,
-                    device_id: request.config.device_id.clone(),
-                    gpu_layers: None,
-                    tensor_split: None,
-                    cpu_moe_layers: None,
-                    fit_target_mib: None,
-                    fit_min_context: None,
-                    ubatch_size: None,
-                }),
-                context_size: request.config.context_size,
-            }),
+            Some(owned_server::launch_overrides(&request)),
         )
         .await;
     drop(lease);
-
-    let owned = match launch {
-        Ok(receipt) if receipt.response.success => receipt.observation,
-        Ok(receipt) => {
-            let message = receipt
-                .response
-                .error
-                .unwrap_or_else(|| format!("Could not start the {name} profile"));
-            return non_critical_failure_response(
-                state,
-                refusal(ModelServeErrorCode::ProviderLoadFailed, message),
-            )
-            .await;
-        }
-        Err(pumas_library::PumasError::DeviceNotAvailable { device }) => {
-            return non_critical_failure_response(
-                state,
-                refusal(ModelServeErrorCode::DeviceUnavailable, device),
-            )
-            .await;
-        }
-        Err(pumas_library::PumasError::InvalidParams { message }) => {
-            return non_critical_failure_response(
-                state,
-                refusal(ModelServeErrorCode::ProviderLoadFailed, message),
-            )
-            .await;
-        }
+    // The launch reads the model's package from the library; a model the
+    // library does not have is that refusal, not a failed start.
+    let launch = match launch {
         Err(pumas_library::PumasError::ModelNotFound { model_id }) => {
             return non_critical_failure_response(
                 state,
@@ -242,53 +197,29 @@ async fn serve_openai_server_model(
             )
             .await;
         }
-        Err(error) => return Err(error),
+        launch => launch,
     };
-    let Some(owned) = owned else {
-        return non_critical_failure_response(
-            state,
-            refusal(
-                ModelServeErrorCode::ProviderLoadFailed,
-                format!("{name} launch did not establish process ownership"),
-            ),
-        )
-        .await;
+    let owned = match owned_server::owned_from_launch(state, &request, &name, launch).await? {
+        Ok(owned) => owned,
+        Err(response) => return Ok(response),
     };
 
     // Loading, compiling and capturing a model takes as long as its size and
     // the device make it: readiness is waited for while the owned process
     // runs, and ends when it stops.
-    let ready = async {
-        loop {
-            let current = state.api.observe_owned_runtime_profile(profile)?;
-            if current.as_ref() != Some(&owned) || owned.state != RuntimeLifecycleState::Running {
-                return Ok::<_, pumas_library::PumasError>(None);
-            }
-            if state
-                .api
-                .owned_runtime_profile_has_listener(profile, &owned)?
-            {
-                if let Some(facts) =
-                    probe_ready(state, &owned, &spec.launch, &request.model_id).await
-                {
-                    return Ok(Some(facts));
-                }
-            }
-            tokio::time::sleep(PROBE_INTERVAL).await;
-        }
-    }
+    let (session, alias, launch_spec) = (&owned, request.model_id.as_str(), &spec.launch);
+    let ready = owned_server::wait_until_ready(
+        state,
+        profile,
+        &owned,
+        PROBE_INTERVAL,
+        move || async move { Ok(probe_ready(state, session, launch_spec, alias).await) },
+    )
     .await;
-
     let facts = match ready {
         Ok(Some(facts)) => facts,
         failure => {
-            let stopped = state
-                .api
-                .stop_runtime_profile_if_generation(profile.clone(), owned.generation)
-                .await;
-            if let Err(error) = stopped {
-                tracing::warn!(%error, "Could not finish cleanup after {name} readiness failure");
-            }
+            owned_server::stop_unready(state, profile, &owned, &name).await;
             failure?;
             return non_critical_failure_response(
                 state,
@@ -304,46 +235,13 @@ async fn serve_openai_server_model(
             .await;
         }
     };
-    let status = ServedModelStatus {
-        model_id: request.model_id.clone(),
-        model_alias: Some(effective_gateway_alias_from_config(&request)),
-        provider: request.config.provider,
-        profile_id: profile.clone(),
-        load_state: ServedModelLoadState::Loaded,
-        device_mode: request.config.device_mode,
-        device_id: request.config.device_id.clone(),
-        gpu_layers: None,
-        tensor_split: None,
-        context_size: facts.context_size.or(request.config.context_size),
-        keep_loaded: request.config.keep_loaded,
-        endpoint_url: Some(owned.endpoint_url.clone()),
-        memory_bytes: None,
-        loaded_at: None,
-        last_error: None,
-    };
-    let mut snapshot = match state
-        .api
-        .record_served_model_for_operation_and_owned_profile(operation, status.clone(), &owned)
-    {
-        Ok(snapshot) => snapshot,
-        Err(error) => {
-            state
-                .api
-                .stop_runtime_profile_if_generation(profile.clone(), owned.generation)
-                .await?;
-            return Err(error);
-        }
-    };
-    decorate_serving_snapshot(state, &mut snapshot);
-    Ok(serde_json::to_value(ServeModelResponse {
-        success: true,
-        error: None,
-        loaded: true,
-        loaded_models_unchanged: false,
-        status: Some(status),
-        load_error: None,
-        snapshot: Some(snapshot),
-    })?)
+    let status = owned_server::loaded_status(
+        &request,
+        request.config.provider,
+        &owned,
+        facts.context_size.or(request.config.context_size),
+    );
+    owned_server::publish_loaded(state, operation, status, &owned).await
 }
 
 #[cfg(test)]

@@ -68,7 +68,13 @@ Python environment. It needs no adapter code; see
 - `release.builds` lists the builds a release installs as, each with an `id`
   (it becomes the listed tag `{release}+{id}`), its `source`, its
   `deviceModes`, its `device` (`cuda` or `cpu`), its `preload` libraries
-  (file names in its environment's `lib`) and its `arch`.
+  (file names in its environment's `lib`), its `arch`, and its
+  `hostPrograms`: programs the host owns that the build runs, such as the
+  CUDA compiler. Each names the `program`, its `purpose`, what it is
+  `providedBy`, the `homeVariables` whose `bin` holds it (variables owned
+  runtimes inherit) and absolute `directories`, searched after `PATH`. An
+  install is refused before it downloads anything, and a launch is refused,
+  when one is missing; Pumas never installs them.
 - Each build's source is `python_index` with `venv: true`, a `project`, its
   `indexes` and the `artifactOrigins` that every resolved wheel must come
   from. Every URL is `https`. An origin is a normalized URL ending in `/`.

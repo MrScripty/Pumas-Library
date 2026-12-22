@@ -584,6 +584,35 @@ fn tier1_servers_share_one_adapter_launch_and_installer() {
     use pumas_library::models::RuntimeDeviceMode::{Cpu, Gpu, SpecificDevice};
     assert_eq!(modes("vllm"), [Gpu, SpecificDevice, Cpu]);
     assert_eq!(modes("sglang"), [Gpu, SpecificDevice]);
+    // SGLang compiles CUDA kernels on first use, so its build needs the
+    // host's CUDA compiler; vLLM's wheels need no host program.
+    let host_programs = |app: &str| -> Vec<String> {
+        crate::plugins::openai_server_spec(app)
+            .unwrap()
+            .builds
+            .iter()
+            .flat_map(|build| {
+                build
+                    .host_programs
+                    .iter()
+                    .map(|needed| needed.program.clone())
+            })
+            .collect()
+    };
+    assert_eq!(host_programs("sglang"), ["nvcc"]);
+    assert!(host_programs("vllm").is_empty());
+    let reason = crate::plugins::openai_server_spec("sglang").unwrap().builds[0]
+        .host_program_refusal("SGLang", |_| None)
+        .unwrap();
+    assert!(reason.contains("needs nvcc"), "{reason}");
+    assert!(
+        reason.contains("Install the CUDA toolkit on this host"),
+        "{reason}"
+    );
+    assert!(
+        reason.contains("$CUDA_HOME/bin, $CUDA_PATH/bin, or /usr/local/cuda/bin"),
+        "{reason}"
+    );
 }
 
 #[test]

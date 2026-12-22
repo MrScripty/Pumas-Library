@@ -17,7 +17,14 @@
        "allowPrereleaseDependencies": true}
     ],
     "builds": [
-      {"id": "cuda", "source": "pypi", "deviceModes": ["gpu", "specific_device"], "device": "cuda"}
+      {"id": "cuda", "source": "pypi", "deviceModes": ["gpu", "specific_device"], "device": "cuda",
+       "hostPrograms": [
+         {"program": "nvcc",
+          "purpose": "compiles the CUDA kernels SGLang's attention and GEMM libraries build when a model first runs",
+          "providedBy": "the CUDA toolkit",
+          "homeVariables": ["CUDA_HOME", "CUDA_PATH"],
+          "directories": ["/usr/local/cuda/bin"]}
+       ]}
     ]
   },
 

@@ -26,7 +26,11 @@ it.
 - **Readiness and serving.** A model is ready when its server answers
   `/health` and its `/v1/models` lists the model's library id
   ([`serving_openai_server.rs`](../../rust/crates/pumas-rpc/src/handlers/serving_openai_server.rs)).
-  Pumas waits as long as the owned process runs, with no fixed deadline. Chat
+  Pumas waits as long as the owned process runs, with no fixed deadline.
+  Launching, the launch refusals, the readiness wait, stopping a server that
+  never became ready and recording the served model are the serve flow
+  Strata and Basalt use too
+  ([`serving_owned_server.rs`](../../rust/crates/pumas-rpc/src/handlers/serving_owned_server.rs)). Chat
   and completions pass through the gateway to the server's own endpoints.
 - **Profiles and placement.** One refusal set checks every Tier 1 profile
   (managed, in a declared mode, on a declared device mode). GPU, CPU and
@@ -65,7 +69,9 @@ version.
 The versions list shows each release once per build, for example
 `v0.35.0 (cuda)` and `v0.35.0 (cpu)`. A release without a CPU wheel for this
 machine says so. A CPU build's wheel is verified against GitHub's published
-SHA-256 before pip may use it. The CPU build preloads the `libiomp5.so` that
+SHA-256 before pip may use it. It is downloaded first, through the same
+shared, resumable download, and pip resolves from that copy, so it is fetched
+once. The CPU build preloads the `libiomp5.so` that
 its environment installs, as upstream requires.
 
 - **vLLM** runs on Linux, including WSL2, which is never refused. Upstream
@@ -98,8 +104,18 @@ model (`cuda` or `cpu`).
 
 ## Known limits
 
-- SGLang compiles some kernels at first use, and pip installs need the CUDA
-  toolkit (`nvcc`) on the host. Pumas does not check for it, so a missing
-  toolkit shows in the server's log.
+- SGLang compiles some CUDA kernels when a model first runs, so it needs the
+  CUDA toolkit's compiler (`nvcc`) on the host. The manifest declares it
+  (`hostPrograms`), and Pumas looks for it where SGLang's libraries do: on
+  `PATH`, in `$CUDA_HOME/bin` or `$CUDA_PATH/bin`, and in
+  `/usr/local/cuda/bin`. An install without it is refused before anything is
+  downloaded, and so is a launch, with the reason naming `nvcc` and the CUDA
+  toolkit. Pumas does not install the toolkit; like the driver, it is the
+  host's.
+- Saved generation settings are not sent to either server. Pumas applies
+  saved settings to GGUF models (llama.cpp, Ollama) and Basalt packs. The
+  Transformers models these servers load have no settings surface for any
+  runtime yet: their saved settings are stored for other apps, as for every
+  runtime that serves them.
 - A dependency that pip reports without a SHA-256, such as a direct-URL
   wheel, refuses the install and names the artifact.

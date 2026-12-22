@@ -43,6 +43,7 @@ fn cpu_wheel() -> VerifiedWheel {
     VerifiedWheel {
         url: CPU_WHEEL.into(),
         sha256: CPU_SHA.into(),
+        local: None,
     }
 }
 
@@ -309,17 +310,87 @@ fn the_cpu_build_locks_only_its_publisher_verified_wheel() {
     assert!(reason.contains("publisher-verified"), "{reason}");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_held_release_wheel_resolves_from_its_copy_and_locks_by_its_publisher_url() {
+    let spec = manifest_spec("vllm");
+    let cpu = build(&spec, "cpu");
+    let file = "/launcher-data/cache/vllm-wheels/set-1/vllm-0.35.0+cpu-cp38-abi3-manylinux_2_35_x86_64.whl";
+    let wheel = VerifiedWheel {
+        local: Some(PathBuf::from(file)),
+        ..cpu_wheel()
+    };
+    let plan = InstallPlan::new(cpu, "0.35.0", Some(&wheel), &paths()).unwrap();
+    // The dry run reads the held copy: nothing fetches the wheel again.
+    let local = reqwest::Url::from_file_path(file).unwrap();
+    assert_eq!(plan.root, format!("vllm @ {local}#sha256={CPU_SHA}"));
+    assert!(!plan.root.contains("github.com"), "{}", plan.root);
+    let torch = entry(
+        "torch",
+        "2.13.0+cpu",
+        "https://download.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl",
+        Some(SHA),
+    );
+    // pip may report the copy's URL percent-encoded; it is the same file.
+    let reported = format!("file://{}", file.replace('+', "%2B"));
+    let ours = entry(
+        "vllm",
+        "0.35.0+cpu",
+        &format!("{reported}#sha256={CPU_SHA}"),
+        Some(CPU_SHA),
+    );
+    let lock = lock_from_report(
+        &json!({"install": [ours, torch.clone()]}),
+        &plan,
+        cpu,
+        Some(&wheel),
+    )
+    .unwrap();
+    assert_eq!(lock[0].url, CPU_WHEEL);
+    // Any other local file is not from a declared origin.
+    let elsewhere = entry(
+        "vllm",
+        "0.35.0+cpu",
+        "file:///tmp/vllm-0.35.0+cpu-cp38-abi3-manylinux_2_35_x86_64.whl",
+        Some(CPU_SHA),
+    );
+    let reason = lock_from_report(
+        &json!({"install": [elsewhere, torch.clone()]}),
+        &plan,
+        cpu,
+        Some(&wheel),
+    )
+    .unwrap_err();
+    assert!(reason.contains("declared origins"), "{reason}");
+    // A dependency at the copy's path is not the release wheel.
+    let impostor = entry("torch", "2.13.0+cpu", &reported, Some(SHA));
+    let reason = lock_from_report(
+        &json!({"install": [entry("vllm", "0.35.0+cpu", &reported, Some(CPU_SHA)), impostor]}),
+        &plan,
+        cpu,
+        Some(&wheel),
+    )
+    .unwrap_err();
+    assert!(reason.contains("declared origins"), "{reason}");
+}
+
 #[test]
 fn acquired_wheels_install_by_name_version_and_hash_from_their_directory() {
     let spec = manifest_spec("vllm");
     let plan = InstallPlan::new(build(&spec, "cuda"), "0.35.0", None, &paths()).unwrap();
-    let args = strings(&plan.install_from_wheels(Path::new("/wheels/set-1")).args);
-    let tail: Vec<_> = args[args.len() - 6..].iter().map(String::as_str).collect();
+    let args = strings(
+        &plan
+            .install_from_wheels(&[Path::new("/wheels/release"), Path::new("/wheels/set-1")])
+            .args,
+    );
+    let tail: Vec<_> = args[args.len() - 8..].iter().map(String::as_str).collect();
     assert_eq!(
         tail,
         [
             "--report",
             "/versions/.torch-install-x/runtime/install-records/pip-install.json",
+            "--find-links",
+            "/wheels/release",
             "--find-links",
             "/wheels/set-1",
             "--requirement",

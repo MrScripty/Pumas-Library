@@ -722,6 +722,14 @@ async fn prepare_openai_server_launch(
             behavior.display_name
         )));
     }
+    // Programs the host owns, such as the CUDA compiler, are looked for
+    // where the server will look, at every launch: the host may have
+    // removed them since the install.
+    if let Some(reason) =
+        build.host_program_refusal(&behavior.display_name, |name| std::env::var_os(name))
+    {
+        return Err(refuse(reason));
+    }
     // `auto` runs on the build's own device; a CPU build sees no GPU.
     if build.device == BuildDevice::Cpu {
         crate::runtime_profiles::hide_gpus_for_cpu(&mut launch_spec.env_vars);

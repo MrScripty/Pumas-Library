@@ -180,6 +180,38 @@ impl PlannedCommand {
 pub(super) struct VerifiedWheel {
     pub url: String,
     pub sha256: String,
+    /// The wheel's verified local copy, once the shared download holds it:
+    /// the resolution then reads it instead of downloading it again.
+    pub local: Option<PathBuf>,
+}
+
+impl VerifiedWheel {
+    /// Where the resolution reads the wheel from: its held local copy as a
+    /// `file:` URL, else the publisher's URL.
+    fn requirement_url(&self) -> Result<String> {
+        match &self.local {
+            Some(path) => reqwest::Url::from_file_path(path)
+                .map(String::from)
+                .map_err(|()| {
+                    failed(format!(
+                        "the verified wheel {} is not at an absolute path",
+                        path.display()
+                    ))
+                }),
+            None => Ok(self.url.clone()),
+        }
+    }
+
+    /// Whether a resolved `url` is this wheel's held local copy.
+    fn is_local_copy(&self, url: &str) -> bool {
+        self.local.as_ref().is_some_and(|local| {
+            reqwest::Url::parse(url)
+                .ok()
+                .filter(|url| url.scheme() == "file")
+                .and_then(|url| url.to_file_path().ok())
+                .is_some_and(|path| &path == local)
+        })
+    }
 }
 
 impl InstallPlan {
@@ -193,7 +225,11 @@ impl InstallPlan {
         let project = source.project.clone();
         let root = match (&source.release_asset, wheel) {
             (Some(_), Some(wheel)) => {
-                format!("{project} @ {}#sha256={}", wheel.url, wheel.sha256)
+                format!(
+                    "{project} @ {}#sha256={}",
+                    wheel.requirement_url()?,
+                    wheel.sha256
+                )
             }
             (None, None) => format!("{project}=={version}"),
             (Some(_), None) => {
@@ -296,16 +332,15 @@ impl InstallPlan {
     }
 
     /// The install of the lock from the acquired wheels in `wheels`: pip
-    /// reads only that directory, by each wheel's name, version and hash.
-    pub(super) fn install_from_wheels(&self, wheels: &Path) -> PlannedCommand {
+    /// reads only those directories, by each wheel's name, version and hash.
+    pub(super) fn install_from_wheels(&self, wheels: &[&Path]) -> PlannedCommand {
         let mut command = self.install_local.clone();
         let at = command.args.len() - 2;
         command.args.splice(
             at..at,
-            [
-                OsString::from("--find-links"),
-                wheels.as_os_str().to_owned(),
-            ],
+            wheels
+                .iter()
+                .flat_map(|dir| [OsString::from("--find-links"), dir.as_os_str().to_owned()]),
         );
         command
     }
@@ -425,6 +460,12 @@ pub(super) fn lock_from_report(
             .and_then(serde_json::Value::as_str)
             .ok_or(format!("{name} has no download URL"))?;
         let url = url.split_once('#').map_or(url, |(url, _)| url).to_owned();
+        // The verified release-asset wheel, read from its held local copy,
+        // is locked by the publisher's URL it was verified against.
+        let url = match wheel {
+            Some(wheel) if name == project && wheel.is_local_copy(&url) => wheel.url.clone(),
+            _ => url,
+        };
         let sha256 = entry
             .pointer("/download_info/archive_info/hashes/sha256")
             .and_then(serde_json::Value::as_str)
@@ -583,6 +624,11 @@ impl VersionInstaller {
         if let Some(reason) = &release.unavailable_reason {
             return Err(failed(reason.clone()));
         }
+        // Before anything is downloaded: a build the host cannot run is not
+        // installed, and the reason names the program it lacks.
+        if let Some(reason) = build.host_program_refusal(name, |name| std::env::var_os(name)) {
+            return Err(failed(reason));
+        }
         let wheel = match &build.source.release_asset {
             Some(pattern) => Some(
                 self.verified_release_wheel(pattern, upstream, release, arch)
@@ -642,6 +688,7 @@ impl VersionInstaller {
         Ok(VerifiedWheel {
             url: selection.download_url().to_owned(),
             sha256: expected.sha256,
+            local: None,
         })
     }
 
@@ -668,128 +715,181 @@ impl VersionInstaller {
         .await?;
         let pip_cache = super::super::torch_workspace::managed_pip_cache_dir(&self.launcher_root)?;
         let runtime = staging.path().join("runtime");
-        for minor in &minors {
-            self.check_cancelled()?;
-            let interpreter = super::super::torch_alternatives::ensure_managed_torch_interpreter(
-                &python_root,
-                &self.torch_cleanup,
-                minor,
-            )
-            .await?;
-            let paths = InstallPaths {
-                interpreter: interpreter.executable.clone(),
-                runtime: runtime.clone(),
-                pip_cache: pip_cache.clone(),
-            };
-            let plan = InstallPlan::new(build, version, wheel, &paths)?;
-            let records = paths.records();
-            let created = records.clone();
-            torch::spawn_blocking_with_stage(staging.clone(), move || {
-                std::fs::create_dir_all(created).map_err(PumasError::from)
-            })
-            .await
-            .map_err(|error| failed(format!("Runtime staging task failed: {error}")))??;
-            self.run_runtime_command(
-                plan.venv.command(),
-                log_path,
-                &format!("Creating managed Python {minor} environment"),
-                progress_tx,
-                Some(staging.clone()),
-            )
-            .await?;
-            let status = self
-                .run_runtime_command_status(
-                    plan.resolve.command(),
-                    log_path,
-                    &format!(
-                        "Resolving {name} {version} ({}) for Python {minor}",
-                        build.id
-                    ),
-                    progress_tx,
-                    Some(staging.clone()),
-                )
-                .await?;
-            if !status.success() {
-                info!("{name} {version} does not resolve for Python {minor} ({status})");
-                let retry = runtime.clone();
+        let (wheel, held_release) = match wheel {
+            Some(wheel) => {
+                let (wheel, held) = self
+                    .acquire_release_wheel(
+                        tag,
+                        &build.source.project,
+                        wheel,
+                        staging,
+                        log_path,
+                        progress_tx,
+                    )
+                    .await?;
+                (Some(wheel), held)
+            }
+            None => (None, None),
+        };
+        let wheel = wheel.as_ref();
+        // The held release wheel, by the name the lock gives it.
+        let held_already: std::collections::HashMap<String, PathBuf> = wheel
+            .and_then(|wheel| wheel.local.clone())
+            .map(|file| (distribution_name(&build.source.project), file))
+            .into_iter()
+            .collect();
+        let staged: Result<torch::StagedPythonRuntime> = async {
+            for minor in &minors {
+                self.check_cancelled()?;
+                let interpreter =
+                    super::super::torch_alternatives::ensure_managed_torch_interpreter(
+                        &python_root,
+                        &self.torch_cleanup,
+                        minor,
+                    )
+                    .await?;
+                let paths = InstallPaths {
+                    interpreter: interpreter.executable.clone(),
+                    runtime: runtime.clone(),
+                    pip_cache: pip_cache.clone(),
+                };
+                let plan = InstallPlan::new(build, version, wheel, &paths)?;
+                let records = paths.records();
+                let created = records.clone();
                 torch::spawn_blocking_with_stage(staging.clone(), move || {
-                    std::fs::remove_dir_all(retry)
+                    std::fs::create_dir_all(created).map_err(PumasError::from)
                 })
                 .await
-                .map_err(|error| failed(format!("Retry cleanup task failed: {error}")))?
-                .map_err(PumasError::from)?;
-                continue;
-            }
-            let report = read_json(&records.join("pip-resolution.json"))?;
-            let lock = lock_from_report(&report, &plan, build, wheel).map_err(|reason| {
-                failed(format!("{name} {version} resolution refused: {reason}"))
-            })?;
-            std::fs::write(runtime.join(LOCK_FILE), lock_text(&lock)).map_err(PumasError::from)?;
-            std::fs::write(
-                runtime.join(RESOLUTION_FILE),
-                serde_json::to_vec_pretty(&lock)?,
-            )
-            .map_err(PumasError::from)?;
-            std::fs::write(records.join(LOCAL_LOCK_FILE), local_lock_text(&lock))
-                .map_err(PumasError::from)?;
-            let (held, local_files) = self
-                .acquire_locked_wheels(tag, minor, &lock, staging, log_path, progress_tx)
-                .await?;
-            let installed = async {
-                let install = match &held {
-                    Some(held) => plan.install_from_wheels(held.directory()),
-                    None => plan.install.clone(),
-                };
+                .map_err(|error| failed(format!("Runtime staging task failed: {error}")))??;
                 self.run_runtime_command(
-                    install.command(),
+                    plan.venv.command(),
                     log_path,
-                    &format!("Installing {name} {version} ({})", build.id),
+                    &format!("Creating managed Python {minor} environment"),
                     progress_tx,
                     Some(staging.clone()),
                 )
                 .await?;
-                verify_install_report(
-                    name,
-                    &read_json(&records.join("pip-install.json"))?,
-                    &lock,
-                    &local_files,
-                )?;
-                let record = RuntimeRecord {
-                    app: self.app_id.as_str().to_owned(),
-                    tag: tag.to_owned(),
-                    build: build.id.clone(),
-                    project: plan.project.clone(),
-                    version: version.to_owned(),
-                    python: minor.clone(),
-                    artifacts: lock.clone(),
-                };
+                let status = self
+                    .run_runtime_command_status(
+                        plan.resolve.command(),
+                        log_path,
+                        &format!(
+                            "Resolving {name} {version} ({}) for Python {minor}",
+                            build.id
+                        ),
+                        progress_tx,
+                        Some(staging.clone()),
+                    )
+                    .await?;
+                if !status.success() {
+                    info!("{name} {version} does not resolve for Python {minor} ({status})");
+                    let retry = runtime.clone();
+                    torch::spawn_blocking_with_stage(staging.clone(), move || {
+                        std::fs::remove_dir_all(retry)
+                    })
+                    .await
+                    .map_err(|error| failed(format!("Retry cleanup task failed: {error}")))?
+                    .map_err(PumasError::from)?;
+                    continue;
+                }
+                let report = read_json(&records.join("pip-resolution.json"))?;
+                let lock = lock_from_report(&report, &plan, build, wheel).map_err(|reason| {
+                    failed(format!("{name} {version} resolution refused: {reason}"))
+                })?;
+                std::fs::write(runtime.join(LOCK_FILE), lock_text(&lock))
+                    .map_err(PumasError::from)?;
                 std::fs::write(
-                    runtime.join(RUNTIME_RECORD_FILE),
-                    serde_json::to_vec_pretty(&record)?,
+                    runtime.join(RESOLUTION_FILE),
+                    serde_json::to_vec_pretty(&lock)?,
                 )
                 .map_err(PumasError::from)?;
-                Ok(torch::StagedPythonRuntime {
-                    path: runtime.clone(),
-                    python_version: Some(minor.clone()),
-                })
-            }
-            .await;
-            // A failed attempt keeps its verified wheels for the next try; a
-            // cancelled one removes them, as Torch's do.
-            return match held {
-                Some(held) => {
-                    let usage = self.torch_wheel_use(installed.is_ok());
-                    settled_result(installed, held.finish(usage).await)
+                std::fs::write(records.join(LOCAL_LOCK_FILE), local_lock_text(&lock))
+                    .map_err(PumasError::from)?;
+                let (held, local_files) = self
+                    .acquire_locked_wheels(
+                        tag,
+                        minor,
+                        &lock,
+                        &held_already,
+                        staging,
+                        log_path,
+                        progress_tx,
+                    )
+                    .await?;
+                let installed = async {
+                    let install = match &held {
+                        Some(held) => {
+                            let mut dirs: Vec<&Path> = held_release
+                                .iter()
+                                .map(super::torch_wheels::HeldWheels::directory)
+                                .collect();
+                            dirs.push(held.directory());
+                            plan.install_from_wheels(&dirs)
+                        }
+                        None => plan.install.clone(),
+                    };
+                    self.run_runtime_command(
+                        install.command(),
+                        log_path,
+                        &format!("Installing {name} {version} ({})", build.id),
+                        progress_tx,
+                        Some(staging.clone()),
+                    )
+                    .await?;
+                    verify_install_report(
+                        name,
+                        &read_json(&records.join("pip-install.json"))?,
+                        &lock,
+                        &local_files,
+                    )?;
+                    let record = RuntimeRecord {
+                        app: self.app_id.as_str().to_owned(),
+                        tag: tag.to_owned(),
+                        build: build.id.clone(),
+                        project: plan.project.clone(),
+                        version: version.to_owned(),
+                        python: minor.clone(),
+                        artifacts: lock.clone(),
+                    };
+                    std::fs::write(
+                        runtime.join(RUNTIME_RECORD_FILE),
+                        serde_json::to_vec_pretty(&record)?,
+                    )
+                    .map_err(PumasError::from)?;
+                    Ok(torch::StagedPythonRuntime {
+                        path: runtime.clone(),
+                        python_version: Some(minor.clone()),
+                    })
                 }
-                None => installed,
-            };
-        }
-        Err(failed(format!(
-            "{name} {version} ({}) resolves for none of the managed Python versions ({}); see \
+                .await;
+                // A failed attempt keeps its verified wheels for the next try; a
+                // cancelled one removes them, as Torch's do.
+                return match held {
+                    Some(held) => {
+                        let usage = self.torch_wheel_use(installed.is_ok());
+                        settled_result(installed, held.finish(usage).await)
+                    }
+                    None => installed,
+                };
+            }
+            Err(failed(format!(
+                "{name} {version} ({}) resolves for none of the managed Python versions ({}); see \
              the installation log",
-            build.id,
-            minors.join(", ")
-        )))
+                build.id,
+                minors.join(", ")
+            )))
+        }
+        .await;
+        // The release wheel is held until the outcome is known: kept for the
+        // next try when the attempt fails, and removed when it is cancelled,
+        // as Torch's wheels are.
+        match held_release {
+            Some(held) => {
+                let usage = self.torch_wheel_use(staged.is_ok());
+                settled_result(staged, held.finish(usage).await)
+            }
+            None => staged,
+        }
     }
 }
 
@@ -803,6 +903,7 @@ impl VersionInstaller {
         tag: &str,
         minor: &str,
         lock: &[LockedArtifact],
+        held_already: &std::collections::HashMap<String, PathBuf>,
         staging: &Arc<torch::TorchPendingStage>,
         log_path: &Path,
         progress_tx: &mpsc::Sender<ProgressUpdate>,
@@ -820,6 +921,7 @@ impl VersionInstaller {
         };
         let wheels = match lock
             .iter()
+            .filter(|artifact| !held_already.contains_key(&artifact.name))
             .map(|artifact| {
                 super::torch_wheels::LockedWheel::new(
                     &artifact.name,
@@ -852,6 +954,7 @@ impl VersionInstaller {
         );
         match acquisition.hold(&selection, wheels.clone(), true).await? {
             Ok(held) => {
+                local_files.extend(held_already.clone());
                 for wheel in &wheels {
                     local_files.insert(wheel.name.clone(), held.file(wheel));
                 }
@@ -863,6 +966,73 @@ impl VersionInstaller {
                     &format!("the wheels cannot use it: {reason}"),
                 );
                 Ok((None, local_files))
+            }
+        }
+    }
+}
+
+impl VersionInstaller {
+    /// Download a build's verified release-asset wheel through the shared
+    /// resumable acquisition before anything resolves, and hold it, so the
+    /// dry run reads that copy instead of fetching the wheel whole without
+    /// resume. Without acquisition the wheel resolves from its URL, and the
+    /// log says why.
+    async fn acquire_release_wheel(
+        &self,
+        tag: &str,
+        project: &str,
+        wheel: &VerifiedWheel,
+        staging: &Arc<torch::TorchPendingStage>,
+        log_path: &Path,
+        progress_tx: &mpsc::Sender<ProgressUpdate>,
+    ) -> Result<(VerifiedWheel, Option<super::torch_wheels::HeldWheels>)> {
+        let acquisition = match self.runtime_wheel_acquisition(staging, log_path) {
+            Ok(acquisition) => acquisition,
+            Err(reason) => {
+                self.note_torch_pip_downloads(log_path, &reason);
+                return Ok((wheel.clone(), None));
+            }
+        };
+        let locked = match super::torch_wheels::LockedWheel::new(project, &wheel.url, &wheel.sha256)
+        {
+            Ok(locked) => locked,
+            Err(reason) => {
+                self.note_torch_pip_downloads(
+                    log_path,
+                    &format!("the release wheel cannot use it: {reason}"),
+                );
+                return Ok((wheel.clone(), None));
+            }
+        };
+        let name = torch::runtime_label(self.app_id);
+        self.announce_torch_wheel_download(
+            progress_tx,
+            &format!("Downloading the verified {name} release wheel"),
+        )
+        .await;
+        let selection = format!(
+            "{}|{tag}|{}-{}|release-wheel",
+            self.app_id.as_str(),
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        );
+        match acquisition
+            .hold(&selection, vec![locked.clone()], false)
+            .await?
+        {
+            Ok(held) => {
+                let verified = VerifiedWheel {
+                    local: Some(held.file(&locked)),
+                    ..wheel.clone()
+                };
+                Ok((verified, Some(held)))
+            }
+            Err(reason) => {
+                self.note_torch_pip_downloads(
+                    log_path,
+                    &format!("the release wheel cannot use it: {reason}"),
+                );
+                Ok((wheel.clone(), None))
             }
         }
     }

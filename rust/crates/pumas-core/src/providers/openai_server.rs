@@ -157,7 +157,110 @@ pub struct PythonServerBuild {
     /// for every architecture the plugin's variants cover.
     #[serde(default)]
     pub arch: Vec<String>,
+    /// Programs the host must have for the build to run, such as the CUDA
+    /// compiler. Pumas checks for them and never installs them.
+    #[serde(default)]
+    pub host_programs: Vec<HostProgram>,
     pub source: PythonServerSource,
+}
+
+/// A program a build runs that the host owns, and where the build's
+/// libraries look for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostProgram {
+    /// The program's file name (`nvcc`).
+    pub program: String,
+    /// What the build uses it for, completing "it ...".
+    pub purpose: String,
+    /// What the host installs to have it (`the CUDA toolkit`).
+    pub provided_by: String,
+    /// Variables naming a directory whose `bin` holds the program
+    /// (`CUDA_HOME`), searched after `PATH`, in order.
+    #[serde(default)]
+    pub home_variables: Vec<String>,
+    /// Absolute directories searched last (`/usr/local/cuda/bin`).
+    #[serde(default)]
+    pub directories: Vec<String>,
+}
+
+impl HostProgram {
+    /// The directories searched for the program, in order: `PATH`, each
+    /// home variable's `bin`, then the declared directories. `var` reads
+    /// the environment the server inherits.
+    pub fn search_directories(
+        &self,
+        var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Vec<std::path::PathBuf> {
+        let mut directories: Vec<std::path::PathBuf> = var("PATH")
+            .map(|path| std::env::split_paths(&path).collect())
+            .unwrap_or_default();
+        directories.extend(
+            self.home_variables
+                .iter()
+                .filter_map(|name| var(name))
+                .filter(|home| !home.is_empty())
+                .map(|home| std::path::PathBuf::from(home).join("bin")),
+        );
+        directories.extend(self.directories.iter().map(std::path::PathBuf::from));
+        directories
+    }
+
+    /// Where this was looked for, for a refusal.
+    fn searched(&self) -> String {
+        let mut places = vec!["PATH".to_string()];
+        places.extend(
+            self.home_variables
+                .iter()
+                .map(|name| format!("${name}/bin")),
+        );
+        places.extend(self.directories.iter().cloned());
+        match places.as_slice() {
+            [only] => only.clone(),
+            [rest @ .., last] => format!("{}, or {last}", rest.join(", ")),
+            [] => String::new(),
+        }
+    }
+}
+
+impl PythonServerBuild {
+    /// Why the host cannot run this build, naming every program it lacks
+    /// and what provides it, or `None` when it has them all. `var` reads
+    /// the environment the server inherits.
+    pub fn host_program_refusal(
+        &self,
+        name: &str,
+        var: impl Fn(&str) -> Option<std::ffi::OsString>,
+    ) -> Option<String> {
+        let missing: Vec<String> = self
+            .host_programs
+            .iter()
+            .filter(|needed| {
+                crate::platform::host_program::locate_in(
+                    needed.search_directories(&var),
+                    &needed.program,
+                )
+                .is_none()
+            })
+            .map(|needed| {
+                let hint = needed
+                    .home_variables
+                    .first()
+                    .map(|home| format!(", or set {home} to where it is installed"))
+                    .unwrap_or_default();
+                format!(
+                    "{} needs {}, which {}; it is not on {}. Install {} on this host \
+                     (Pumas does not install it){hint}",
+                    format_args!("{name}'s {} build", self.id),
+                    needed.program,
+                    needed.purpose,
+                    needed.searched(),
+                    needed.provided_by,
+                )
+            })
+            .collect();
+        (!missing.is_empty()).then(|| missing.join(". "))
+    }
 }
 
 impl PythonServerBuild {
@@ -517,6 +620,7 @@ mod tests {
             device: BuildDevice::Cpu,
             preload: Vec::new(),
             arch: vec!["x86_64".into()],
+            host_programs: Vec::new(),
             source: PythonServerSource {
                 project: "p".into(),
                 indexes: vec!["https://pypi.org/simple".into()],
@@ -531,5 +635,54 @@ mod tests {
         assert!(reason.contains("cpu build"), "{reason}");
         assert_eq!(build.default_device_mode(), Some(RuntimeDeviceMode::Cpu));
         assert!(build.targets_arch("x86_64") && !build.targets_arch("aarch64"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_build_needing_a_host_program_names_it_where_it_looked_and_what_provides_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let mut build = PythonServerBuild {
+            id: "cuda".into(),
+            device_modes: vec![RuntimeDeviceMode::Gpu],
+            device: BuildDevice::Cuda,
+            preload: Vec::new(),
+            arch: Vec::new(),
+            host_programs: vec![HostProgram {
+                program: "nvcc".into(),
+                purpose: "compiles its kernels".into(),
+                provided_by: "the CUDA toolkit".into(),
+                home_variables: vec!["CUDA_HOME".into()],
+                directories: vec!["/nonexistent/cuda/bin".into()],
+            }],
+            source: PythonServerSource {
+                project: "p".into(),
+                indexes: vec!["https://pypi.org/simple".into()],
+                artifact_origins: Vec::new(),
+                release_asset: None,
+                allow_prerelease_dependencies: false,
+            },
+        };
+        let none = |_: &str| None;
+        let reason = build.host_program_refusal("SGLang", none).unwrap();
+        assert_eq!(
+            reason,
+            "SGLang's cuda build needs nvcc, which compiles its kernels; it is not on PATH, \
+             $CUDA_HOME/bin, or /nonexistent/cuda/bin. Install the CUDA toolkit on this host \
+             (Pumas does not install it), or set CUDA_HOME to where it is installed"
+        );
+
+        let bin = home.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        std::fs::write(bin.join("nvcc"), "").unwrap();
+        std::fs::set_permissions(bin.join("nvcc"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cuda_home = home.path().as_os_str().to_owned();
+        let var = |name: &str| (name == "CUDA_HOME").then(|| cuda_home.clone());
+        assert_eq!(build.host_program_refusal("SGLang", var), None);
+        let on_path = |name: &str| (name == "PATH").then(|| bin.as_os_str().to_owned());
+        assert_eq!(build.host_program_refusal("SGLang", on_path), None);
+
+        build.host_programs.clear();
+        assert_eq!(build.host_program_refusal("SGLang", none), None);
     }
 }

@@ -49,6 +49,10 @@ mod serving_ollama;
 #[cfg(feature = "inference-plugins")]
 mod serving_onnx;
 #[cfg(feature = "inference-plugins")]
+mod serving_openai_server;
+#[cfg(feature = "inference-plugins")]
+mod serving_owned_server;
+#[cfg(feature = "inference-plugins")]
 mod serving_sd_cpp;
 #[cfg(feature = "inference-plugins")]
 mod serving_strata;

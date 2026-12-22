@@ -8,8 +8,8 @@ const COMMIT: &str = "5fac9d5e1e7634965a0c94bc5128f2ec8a0e24a9";
 
 fn spec() -> GoSourceSpec {
     GoSourceSpec {
-        repo: "MrScripty/communitytokens.org".into(),
-        git_ref: "pumas/integration".into(),
+        repo: "economyofwisdom/communitytokens.org".into(),
+        git_ref: "main".into(),
         package: "./cmd/ct-agent".into(),
         module_proxy: "https://proxy.golang.org".into(),
         entry: "ct-agent".into(),
@@ -41,7 +41,7 @@ fn fakes(go_line: &str, go_version: &str) -> Fakes {
             r#"echo "git $*" >> {log}
 env | sort | sed 's/^/  git-env /' >> {log}
 case " $* " in
-  *" ls-remote "*) printf '{COMMIT}\trefs/heads/pumas/integration\n' ;;
+  *" ls-remote "*) printf '{COMMIT}\trefs/heads/main\n' ;;
   *" init "*) for last; do :; done; mkdir -p "$last" ;;
   *" fetch "*) : ;;
   *" checkout "*) dir=$(echo "$*" | sed 's/.* -C \([^ ]*\) .*/\1/'); printf 'module x\n\ngo {go_line}\n\ntoolchain go9.9.9\n' > "$dir/go.mod" ;;
@@ -108,7 +108,7 @@ fn a_head_is_resolved_fetched_by_commit_built_and_recorded_as_development() {
 
     let log = log(&fakes);
     assert!(log.contains(&format!(
-        "fetch -q --depth=1 --no-tags --no-recurse-submodules -- https://github.com/MrScripty/communitytokens.org {COMMIT}"
+        "fetch -q --depth=1 --no-tags --no-recurse-submodules -- https://github.com/economyofwisdom/communitytokens.org {COMMIT}"
     )));
     assert!(log.contains("protocol.allow=never"));
     for setting in [

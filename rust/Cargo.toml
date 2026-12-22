@@ -6,7 +6,7 @@ members = ["crates/pumas-core", "crates/pumas-app-manager", "crates/pumas-rpc", 
 default-members = ["crates/pumas-core", "crates/pumas-app-manager", "crates/pumas-rpc", "crates/pumas-uniffi"]
 
 [workspace.package]
-version = "0.8.2"
+version = "0.9.0"
 edition = "2021"
 authors = ["Jeremy"]
 license = "MIT"
@@ -131,6 +131,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_Networking_WinSock",
     "Win32_Foundation",
+    "Win32_System_Console",
     "Wdk_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_Storage_FileSystem",

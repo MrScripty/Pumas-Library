@@ -1,0 +1,20 @@
+{
+  "id": "sglang-linux-x86_64",
+  "description": "The SGLang plugin's linux variant (ADR 0014 Tier 1): the +cuda build from PyPI in its own Pumas-managed Python environment, serving a library chat model through the generic OpenAI-compatible adapter. WSL2 is Linux to Pumas and is covered by this variant.",
+  "plugin": "sglang",
+  "variant": "linux",
+  "source": {
+    "kind": "python_index",
+    "project": "sglang",
+    "builds": ["cuda"]
+  },
+  "host": {
+    "os": "Linux Mint (Ubuntu 24.04 base), kernel 7.0.0-31, glibc 2.39",
+    "gpu": "NVIDIA GeForce RTX 5090 Laptop GPU, 24 GB, shared with other processes"
+  },
+  "tested": {
+    "dates": ["2026-12-22"],
+    "procedure": "Fixture tests only, with no runtime installed: the manifest's projection, the install plan each build would run (venv, pip dry-run report, hash lock, locked install), the lock's origin and SHA-256 checks on recorded reports, the launch arguments and environment (hubs offline; SGLang sends no usage statistics), the memory fraction from free memory, and readiness and /v1/models against a fake OpenAI-compatible server.",
+    "result": "every fixture test passes; a live install and serve awaits the owner's approval to download SGLang and its Torch"
+  }
+}

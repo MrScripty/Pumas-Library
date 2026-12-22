@@ -302,7 +302,7 @@ pub(crate) struct ConnectorStatus {
     engine: Option<ConnectorEngine>,
     /// This session.
     session: ConnectorUsage,
-    /// This enrolment, persisted as counts.
+    /// This enrolment, persisted as counts, including this session.
     totals: ConnectorUsage,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_error: Option<ConnectorLastError>,

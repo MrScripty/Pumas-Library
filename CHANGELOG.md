@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- vLLM and SGLang plugins: managed Tier 1 OpenAI-compatible servers, one per
+  served model, installed from their official releases into managed Python
+  environments that resolve each release's own Torch with no pins. vLLM runs
+  on Linux and WSL2 on the GPU (`cuda` build) or the CPU (`cpu` build).
+  SGLang runs on Linux with an NVIDIA GPU. Both use one shared install,
+  launch, readiness and serving mechanism, with usage statistics off.
+  SGLang needs the host's CUDA compiler (`nvcc`): without it, its install and
+  launch are refused with a reason naming it; Pumas never installs the
+  toolkit. `/v1/models` reports their engine, version and device. See
+  [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
+
+## [0.9.0] - 2026-12-21
+
+### Added
+
 - Managed Ollama on Apple Silicon Macs. Ollama profiles now launch as
   managed processes on macOS (arm64) and its versions are offered there, as
   on Linux. Intel Macs stay refused before any download with the existing
@@ -44,8 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   configures it against a fresh connector listener and key, then runs it with
   its secrets on pipes. Sharing starts once the notice is accepted, the box is
   enrolled and an endpoint is allowed, even before a picked model is loaded;
-  when models load or unload the listener is updated and the connector is
-  sent SIGHUP instead of a restart. Events are decoded and mapped to a closed
+  when models load or unload the listener is updated, and the connector polls
+  its model list instead of a restart. Events are decoded and mapped to a closed
   state set, terminal exits are not restarted, stop and quit drain shared
   calls, and usage totals persist as counts. The connector's standard error
   is logged with its secrets redacted, and its last line explains a failed
@@ -740,14 +755,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   shows the same progress bar, pause, resume or retry, and hold-to-cancel as
   a Library row. The search's refusals, a retry and the Hugging Face sign-in
   for a gated repository show under the row.
+- The Community Tokens connector follows the rebuilt ct-agent at the fork's
+  `pumas/integration` head (its ADRs 0030, 0031 and 0038). Pumas no longer
+  sends it SIGHUP when the shared models change: ct-agent polls the
+  connector listener's `/v1/models` itself. If a connector has not exited
+  10 seconds after its drain signal, Pumas now stops its process tree, as it
+  already did after an abort, and the stop reports `killed_at_stop_bound`.
+  The Windows variant is now real but `planned`: `ct-agent.exe`, built from
+  the same source, reads its secrets
+  from inherited pipe handles whose values `--token-fd` and
+  `--engine-key-fd` name, runs in a console process group of its own, and
+  drains on `CTRL_BREAK_EVENT`; an abort ends its process tree. Connector
+  manifests gain an optional `stop.drain.windowsEvent`, which a connector
+  with a Windows variant must declare. Sharing stays unavailable on Windows,
+  with its reason, until a Windows host records its evidence. The source
+  build now finds `git.exe` and `go.exe` on Windows.
+- The Community Tokens connector builds ct-agent from upstream
+  `economyofwisdom/communitytokens.org` at `main`, not from the fork's
+  integration branch. Its evidence records the tested commit, 6da5cb9 (the
+  agent of e7ce08f with its version raised to 0.1.13), which served real
+  llama.cpp completions from the library through a local gateway. Upstream
+  main's flags, event types, fields and 14 error codes are those the
+  manifest already used. The privacy notice now also names
+  the computer's name and its hardware (chip, memory, GPU, OS), which
+  ct-agent sends with every enrolment and start, so the notice is shown
+  again for acceptance. A connector's `totals` now include the running
+  session, which was counted only once sharing stopped. When ct-agent's run
+  or enrolment ends with an error line, such as `box_disabled`, that error
+  and its code are
+  what the status shows, not the last line it logged on standard error; a
+  retryable error stays shown while the connector restarts.
 - Sharing shows a connector as an engine page, with much less text. Before
   install it shows the same "not installed" block as an engine. Its build
   uses the Downloads progress bar, with the stage in words and its step
   (`install.step` and `install.steps`, new in the status). Once installed,
   the header has the connector's mark, its state and Start or Stop. Below it
   are the licence and source, and a facts strip: version (with Update,
-  provenance on hover), shared models, calls in flight and this session's
-  calls. The sections follow: the notice (what the network sees, with the
+  provenance on hover), shared models, calls in flight, this session's
+  calls and the calls since enrolment. The sections follow: the notice (what the network sees, with the
   full text behind a disclosure), enrolment, shared models and network
   options. Enrolment shows the network's steps as a numbered list and the
   confirmation code large. Network options show the calls taken at once

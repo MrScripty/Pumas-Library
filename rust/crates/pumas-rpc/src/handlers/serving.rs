@@ -129,6 +129,12 @@ pub(super) async fn serve_validated(
             // serve's stack frame.
             super::serving_strata::boxed_serve_strata_model(state, request, operation).await
         }
+        Some(ProviderServingAdapterKind::OpenAiCompatible) => {
+            // Boxed where it is made: its future would otherwise grow every
+            // serve's stack frame.
+            super::serving_openai_server::boxed_serve_openai_server_model(state, request, operation)
+                .await
+        }
         None => {
             let error = serving_error(
                 ModelServeErrorCode::UnsupportedProvider,

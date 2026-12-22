@@ -231,22 +231,23 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotIn("ORT_DYLIB_PATH", observed)
             self.assertEqual(observed["PUMAS_REGISTRY_DB_PATH"], str(Path(tmp) / "registry.db"))
 
-    def test_current_unbumped_source_cannot_be_relabelled(self):
+    def test_contract_carries_the_source_version_and_refuses_a_malformed_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             repository = Path(tmp)
             (repository / "rust").mkdir()
             (repository / "rust/Cargo.toml").write_text(
-                '[workspace.package]\nversion="0.7.0"\n', encoding="utf-8"
+                '[workspace.package]\nversion="0.9"\n', encoding="utf-8"
             )
             with patch.object(
                 ci.build, "source_identity", return_value={"head": "a" * 40, "tree": "b" * 40}
             ):
-                with self.assertRaisesRegex(ValueError, "v0.8"):
+                with self.assertRaisesRegex(ValueError, "candidate version required"):
                     ci.contract_for(repository, "linux-x86_64", b"{}", "test")
                 (repository / "rust/Cargo.toml").write_text(
-                    '[workspace.package]\nversion="0.8.0"\n', encoding="utf-8"
+                    '[workspace.package]\nversion="0.9.0"\n', encoding="utf-8"
                 )
                 contract = ci.contract_for(repository, "linux-x86_64", b"{}", "test")
+                self.assertEqual(contract["expected"]["version"], "0.9.0")
                 self.assertEqual(
                     ci.build.core_projection(contract["expected"]["build_info"]),
                     contract["expected"]["core_build_info"],

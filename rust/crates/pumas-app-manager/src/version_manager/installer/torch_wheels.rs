@@ -28,6 +28,18 @@ use tokio::sync::oneshot;
 
 /// Acquisition consumer scope that owns Torch runtime wheels.
 pub(crate) const TORCH_WHEEL_CONSUMER: &str = "runtime.torch";
+
+/// The acquisition consumer scope that owns a managed Python runtime's
+/// wheels: Torch's, and each Tier 1 server's own, so no two runtimes' install
+/// locks guard one wheel root.
+pub(crate) fn wheel_consumer(app: crate::AppId) -> Option<&'static str> {
+    match app {
+        crate::AppId::Torch => Some(TORCH_WHEEL_CONSUMER),
+        crate::AppId::Vllm => Some("runtime.vllm"),
+        crate::AppId::Sglang => Some("runtime.sglang"),
+        _ => None,
+    }
+}
 const WHEEL_SET_PREFIX: &str = "set-";
 const WHEEL_SET_DIGEST_CHARS: usize = 32;
 const DEMAND_PREFIX: &str = "wheels";
@@ -208,6 +220,8 @@ pub(super) enum WheelUse {
 
 /// Shared acquisition authority for one Torch install attempt.
 pub(super) struct TorchWheelAcquisition {
+    /// The runtime these wheels are for, as its messages name it.
+    pub(super) label: &'static str,
     pub(super) consumer: Arc<AcquisitionConsumer>,
     pub(super) root: PathBuf,
     /// The Torch versions lock held by this attempt; it serializes every
@@ -416,6 +430,7 @@ impl TorchWheelAcquisition {
         });
         match ready_rx.await {
             Ok(()) => Ok(Ok(HeldWheels {
+                label: self.label,
                 directory,
                 grant: Some(grant),
                 consumer: self.consumer.clone(),
@@ -425,14 +440,18 @@ impl TorchWheelAcquisition {
             })),
             Err(_) => {
                 let outcome = task.await.map_err(|error| {
-                    PumasError::Other(format!("Torch wheel acquisition task failed: {error}"))
+                    PumasError::Other(format!(
+                        "{} wheel acquisition task failed: {error}",
+                        self.label
+                    ))
                 })?;
                 let error = match outcome {
                     Err(error) => error,
                     Ok(()) => {
-                        return Err(PumasError::Other(
-                            "Torch wheel acquisition ended without handing off its files".into(),
-                        ))
+                        return Err(PumasError::Other(format!(
+                            "{} wheel acquisition ended without handing off its files",
+                            self.label
+                        )))
                     }
                 };
                 let shutting_down = self.shutdown_flag.load(Ordering::SeqCst);
@@ -445,8 +464,9 @@ impl TorchWheelAcquisition {
                 }
                 Err(PumasError::InstallationFailed {
                     message: format!(
-                        "Torch wheel download failed; downloaded bytes are kept so the next \
-                         install resumes them: {error}"
+                        "{} wheel download failed; downloaded bytes are kept so the next \
+                         install resumes them: {error}",
+                        self.label
                     ),
                 })
             }
@@ -607,9 +627,10 @@ impl TorchWheelAcquisition {
             Ok(failures) if failures.is_empty() => {}
             Ok(failures) => warn!(
                 failures = %failures.join("; "),
-                "Settled Torch wheel workspaces were retained"
+                "Settled {} wheel workspaces were retained",
+                self.label
             ),
-            Err(error) => warn!(%error, "Torch wheel workspace cleanup was skipped"),
+            Err(error) => warn!(%error, "{} wheel workspace cleanup was skipped", self.label),
         }
     }
 }
@@ -628,6 +649,7 @@ async fn remove_workspace(consumer: &AcquisitionConsumer, grant: ReservedDirecto
 
 /// A verified wheel set whose use lease is held until [`Self::finish`].
 pub(super) struct HeldWheels {
+    label: &'static str,
     directory: PathBuf,
     grant: Option<ReservedDirectory>,
     consumer: Arc<AcquisitionConsumer>,
@@ -651,12 +673,14 @@ impl HeldWheels {
         if let Some(done) = self.done.take() {
             let _ = done.send(outcome);
         }
-        let task = self
-            .task
-            .take()
-            .ok_or_else(|| PumasError::Other("Torch wheel use was already settled".into()))?;
+        let task = self.task.take().ok_or_else(|| {
+            PumasError::Other(format!("{} wheel use was already settled", self.label))
+        })?;
         let result = task.await.map_err(|error| {
-            PumasError::Other(format!("Torch wheel acquisition task failed: {error}"))
+            PumasError::Other(format!(
+                "{} wheel acquisition task failed: {error}",
+                self.label
+            ))
         })?;
         match (outcome, result) {
             (WheelUse::Consumed, Ok(())) => {}
@@ -664,9 +688,10 @@ impl HeldWheels {
                 if self.released.load(Ordering::SeqCst) => {}
             (_, Err(error)) => return Err(error),
             (_, Ok(())) => {
-                return Err(PumasError::Other(
-                    "Torch wheel use settled instead of being released".into(),
-                ))
+                return Err(PumasError::Other(format!(
+                    "{} wheel use settled instead of being released",
+                    self.label
+                )))
             }
         }
         if outcome != WheelUse::Retain {

@@ -1,4 +1,4 @@
-import { Activity, Bookmark, CircleArrowUp, Info, MessagesSquare, Power, Share2, Square } from 'lucide-react';
+import { Activity, Bookmark, CircleArrowUp, Info, MessagesSquare, Power, Share2, Sigma, Square } from 'lucide-react';
 import type { ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contract';
 import type { ModelInfo } from '../../../types/apps';
 import { useConnectors, type ConnectorCommand } from '../../../hooks/useConnectors';
@@ -13,7 +13,7 @@ import { themedImageSrc } from '../engines';
 import type { ResolvedTheme } from '../useThemePreference';
 import { ConnectorEnrolment, ConnectorNotice } from './ConnectorSetup';
 import { ConnectorPolicy } from './ConnectorPolicy';
-import { buildProgress, connectorStateText, formatCount, formatTime, stageText, usageLines, usageText, callTotal } from './connectorText';
+import { buildProgress, connectorStateText, formatCount, formatTime, stageText, usageLines, callTotal } from './connectorText';
 
 type Run = (command: ConnectorCommand) => Promise<boolean>;
 
@@ -227,6 +227,9 @@ function InstalledPage({ descriptor, status, refusal, busy, run, libraryModels, 
         {status?.last_error && (
           <p className="message error" data-testid="connector-last-error">
             <span>{status.last_error.message}</span>
+            {status.last_error.code && (
+              <span className="mono note" data-testid="connector-last-error-code">{status.last_error.code}</span>
+            )}
             <span className="note">{formatTime(status.last_error.time)}</span>
           </p>
         )}
@@ -380,11 +383,23 @@ function LiveFacts({ descriptor, status, busy, run }: {
           <span className="note">
             {formatCount(status.session.tokens_in)} in / {formatCount(status.session.tokens_out)} out tokens
           </span>
-          <DetailsTip
-            label="Call details"
-            content={[...usageLines(status.session), `All time: ${usageText(status.totals)}`].join('. ')}
-            testId="connector-call-details"
-          />
+          {calls > 0 && (
+            <DetailsTip label="Call details" content={usageLines(status.session).join('. ')} testId="connector-call-details" />
+          )}
+        </Fact>
+        {/* The backend's totals include the running session. */}
+        <Fact
+          icon={<Sigma className="i xs" aria-hidden="true" />}
+          label="Calls since enrolment"
+          testId="connector-totals"
+        >
+          {formatCount(callTotal(status.totals))}
+          <span className="note">
+            {formatCount(status.totals.tokens_in)} in / {formatCount(status.totals.tokens_out)} out tokens
+          </span>
+          {callTotal(status.totals) > 0 && (
+            <DetailsTip label="Call details since enrolment" content={usageLines(status.totals).join('. ')} testId="connector-totals-details" />
+          )}
         </Fact>
       </dl>
     </>

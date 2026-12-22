@@ -171,25 +171,25 @@ pub(super) fn derive_managed_profile_launch_specs(
             endpoint_url: endpoint_url.clone(),
             port,
             extra_args,
-            env_vars: profile_runtime_env_vars(profile, &endpoint_url, port, launch_strategy)?,
+            env_vars: profile_runtime_env_vars(
+                profile,
+                behavior,
+                &endpoint_url,
+                port,
+                launch_strategy,
+            )?,
             parallel_requests: launched_parallel_requests(profile, launch_strategy),
             pid_file: runtime_dir.join("runtime.pid"),
             log_file: runtime_dir.join("runtime.log"),
             // trellis.cpp answers `/health` while it listens, whatever its
             // weights; serving checks the files before publishing readiness.
-            health_check_url: if matches!(
-                profile.provider,
-                crate::models::RuntimeProviderId::Torch
-                    | crate::models::RuntimeProviderId::Basalt
-                    | crate::models::RuntimeProviderId::TrellisCpp
-            ) {
-                RuntimeEndpointUrl::parse(format!(
-                    "{}/health",
+            health_check_url: match health_path(profile, behavior) {
+                Some(path) => RuntimeEndpointUrl::parse(format!(
+                    "{}{path}",
                     endpoint_url.as_str().trim_end_matches('/')
                 ))
-                .map_err(|message| PumasError::InvalidParams { message })?
-            } else {
-                endpoint_url
+                .map_err(|message| PumasError::InvalidParams { message })?,
+                None => endpoint_url,
             },
             runtime_dir,
             device: profile.device.clone(),
@@ -199,6 +199,25 @@ pub(super) fn derive_managed_profile_launch_specs(
     }
 
     Ok(specs)
+}
+
+/// The path a managed profile's runtime answers health on, when it has one:
+/// a Tier 1 server's declared path, else `/health` for the runtimes that
+/// serve it.
+fn health_path<'a>(
+    profile: &RuntimeProfileConfig,
+    behavior: &'a ProviderBehavior,
+) -> Option<&'a str> {
+    if let Some(spec) = &behavior.openai_server {
+        return Some(spec.launch.health_path.as_str());
+    }
+    matches!(
+        profile.provider,
+        crate::models::RuntimeProviderId::Torch
+            | crate::models::RuntimeProviderId::Basalt
+            | crate::models::RuntimeProviderId::TrellisCpp
+    )
+    .then_some("/health")
 }
 
 fn allocate_implicit_runtime_port(
@@ -255,6 +274,7 @@ pub(super) fn endpoint_port(endpoint_url: &RuntimeEndpointUrl) -> Option<Runtime
 
 fn profile_runtime_env_vars(
     profile: &RuntimeProfileConfig,
+    behavior: &ProviderBehavior,
     endpoint_url: &RuntimeEndpointUrl,
     port: RuntimePort,
     launch_strategy: RuntimeProfileLaunchStrategy,
@@ -297,6 +317,23 @@ fn profile_runtime_env_vars(
                 env_vars.insert(
                     host_protocol::PARENT_PID_ENV.into(),
                     std::process::id().to_string(),
+                );
+            }
+        }
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::OpenAiServer,
+        ) => {
+            // The server's own telemetry off and its hubs offline, as its
+            // manifest declares, over the owned child environment (which
+            // already turns third-party telemetry off and the Hub offline).
+            // The interpreter is isolated (`-I`), so user site packages and
+            // `PYTHON*` variables never reach it.
+            if let Some(spec) = &behavior.openai_server {
+                env_vars.extend(
+                    spec.launch
+                        .env
+                        .iter()
+                        .map(|(name, value)| (name.clone(), value.clone())),
                 );
             }
         }
@@ -419,6 +456,11 @@ fn profile_runtime_extra_args(
             args.extend(runtime_listener_args(endpoint_url, port)?);
             Ok(args)
         }
+        // The module, model, alias and listener arguments are rendered per
+        // model at launch from the plugin's declaration, before the preset's.
+        RuntimeProfileLaunchStrategy::BinaryProcess(
+            RuntimeProfileBinaryLaunchKind::OpenAiServer,
+        ) => Ok(Vec::new()),
         RuntimeProfileLaunchStrategy::InProcessRuntime(_) => Ok(Vec::new()),
         RuntimeProfileLaunchStrategy::ExternalOnly => Ok(Vec::new()),
     }
@@ -1105,4 +1147,150 @@ pub fn managed_runtime_dir(
         .join("runtime-profiles")
         .join(provider_segment)
         .join(profile_id.as_str())
+}
+
+#[cfg(test)]
+mod openai_server_tests {
+    //! Tier 1 servers (vLLM, SGLang) derive their launch from their manifest.
+    use super::*;
+    use crate::models::{RuntimeProviderId, RuntimeProviderMode};
+
+    fn behavior(plugin: &str) -> ProviderBehavior {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../launcher-data/plugins")
+            .join(format!("{plugin}.json"));
+        let json = std::fs::read_to_string(&path).unwrap();
+        let manifest = crate::plugins::PluginManifest::decode(plugin, &json).unwrap();
+        ProviderBehavior::from_manifest(manifest.as_inference_backend().unwrap()).unwrap()
+    }
+
+    fn spec_for(
+        provider: RuntimeProviderId,
+        mode: RuntimeProviderMode,
+        device: RuntimeDeviceMode,
+        behavior: ProviderBehavior,
+    ) -> RuntimeProfileLaunchSpec {
+        let mut config = RuntimeProfilesConfigFile::default_seed();
+        config.profiles.truncate(1);
+        let profile = &mut config.profiles[0];
+        profile.provider = provider;
+        profile.provider_mode = mode;
+        profile.device.mode = device;
+        profile.endpoint_url = None;
+        profile.port = None;
+        let registry = ProviderRegistry::from_behaviors([behavior]);
+        let mut specs =
+            derive_managed_profile_launch_specs(Path::new("/fixture"), &config, &registry).unwrap();
+        specs.remove(0)
+    }
+
+    #[test]
+    fn a_vllm_profile_launches_the_shared_server_with_usage_statistics_off() {
+        let spec = spec_for(
+            RuntimeProviderId::Vllm,
+            RuntimeProviderMode::VllmServe,
+            RuntimeDeviceMode::Gpu,
+            behavior("vllm"),
+        );
+        assert_eq!(
+            spec.launch_strategy,
+            RuntimeProfileLaunchStrategy::BinaryProcess(
+                RuntimeProfileBinaryLaunchKind::OpenAiServer
+            )
+        );
+        // The module, model and listener arguments are rendered per model.
+        assert!(spec.extra_args.is_empty(), "{:?}", spec.extra_args);
+        assert!(spec.health_check_url.as_str().ends_with("/health"));
+        let port = spec.port.value();
+        assert!(port > 20380, "{port}");
+        for (name, value) in [
+            ("VLLM_NO_USAGE_STATS", "1"),
+            ("VLLM_DO_NOT_TRACK", "1"),
+            ("TRANSFORMERS_OFFLINE", "1"),
+        ] {
+            assert_eq!(
+                spec.env_vars.get(name).map(String::as_str),
+                Some(value),
+                "{name}"
+            );
+        }
+        assert!(!spec.env_vars.contains_key("CUDA_VISIBLE_DEVICES"));
+    }
+
+    #[test]
+    fn a_cpu_vllm_profile_hides_every_gpu_with_the_shared_machinery() {
+        let spec = spec_for(
+            RuntimeProviderId::Vllm,
+            RuntimeProviderMode::VllmServe,
+            RuntimeDeviceMode::Cpu,
+            behavior("vllm"),
+        );
+        for variable in CPU_HIDDEN_DEVICE_VARIABLES {
+            assert_eq!(spec.env_vars.get(variable).map(String::as_str), Some(""));
+        }
+    }
+
+    #[test]
+    fn an_sglang_profile_uses_its_own_declaration_and_no_vllm_variables() {
+        let spec = spec_for(
+            RuntimeProviderId::Sglang,
+            RuntimeProviderMode::SglangServe,
+            RuntimeDeviceMode::Gpu,
+            behavior("sglang"),
+        );
+        assert_eq!(
+            spec.launch_strategy,
+            RuntimeProfileLaunchStrategy::BinaryProcess(
+                RuntimeProfileBinaryLaunchKind::OpenAiServer
+            )
+        );
+        assert!(spec.env_vars.keys().all(|name| !name.starts_with("VLLM_")));
+        assert_eq!(
+            spec.env_vars
+                .get("TRANSFORMERS_OFFLINE")
+                .map(String::as_str),
+            Some("1")
+        );
+    }
+
+    #[test]
+    fn the_declared_launch_renders_module_model_alias_listener_and_context() {
+        use crate::providers::openai_server::LaunchValues;
+        let vllm = behavior("vllm").openai_server.unwrap();
+        let values = LaunchValues {
+            model_dir: "/library/llm/qwen/qwen3-0_6b",
+            alias: "llm/qwen/qwen3-0_6b",
+            host: "127.0.0.1",
+            port: 20401,
+        };
+        let mut extra = vllm.launch.context_args(Some(8192));
+        extra.push("--enforce-eager".into());
+        assert_eq!(
+            vllm.launch.interpreter_args(&values, &extra),
+            [
+                "-I",
+                "-B",
+                "-m",
+                "vllm.entrypoints.openai.api_server",
+                "--model",
+                "/library/llm/qwen/qwen3-0_6b",
+                "--served-model-name",
+                "llm/qwen/qwen3-0_6b",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "20401",
+                "--max-model-len",
+                "8192",
+                "--enforce-eager"
+            ]
+        );
+        let sglang = behavior("sglang").openai_server.unwrap();
+        let args = sglang
+            .launch
+            .interpreter_args(&values, &sglang.launch.context_args(Some(4096)));
+        assert_eq!(args[3], "sglang.launch_server");
+        assert_eq!(args[4], "--model-path");
+        assert_eq!(&args[args.len() - 2..], ["--context-length", "4096"]);
+    }
 }

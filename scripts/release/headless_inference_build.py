@@ -2,8 +2,9 @@
 """Opt-in local inference candidate production; no download or publication.
 
 Caller-reviewed compatibility records remain mandatory. The archive packages no
-inference runtime; Pumas installs runtimes through its version manager. Older 0.7
-sources are refused before Cargo; this command never grants inference acceptance.
+inference runtime; Pumas installs runtimes through its version manager. A contract
+whose version is not the source's is refused before Cargo; this command never
+grants inference acceptance.
 """
 
 import argparse
@@ -134,7 +135,7 @@ def core_projection(rpc):
 def attribution_directory(repository):
     with (Path(repository) / "rust/Cargo.toml").open("rb") as stream:
         version = tomllib.load(stream)["workspace"]["package"]["version"]
-    require(package.matches(version, package.VERSION, 96), "v0.8 attribution version required")
+    require(package.matches(version, package.VERSION, 96), "attribution version required")
     return release_attribution.relative_directory("s3")
 
 

@@ -35,7 +35,8 @@ PLAN = json.loads(
 TARGETS = {target["id"]: target for target in PLAN["targets"]}
 HEX64 = re.compile(r"[a-f0-9]{64}\Z")
 HEX40 = re.compile(r"[a-f0-9]{40}\Z")
-VERSION = re.compile(r"0\.8\.(0|[1-9][0-9]*)(?:-[A-Za-z0-9.-]+)?\Z")
+# Any release version; equality with the source package is checked separately.
+VERSION = re.compile(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[A-Za-z0-9.-]+)?\Z")
 IDENTITY_KEYS = {
     "version",
     "source_commit",
@@ -286,7 +287,7 @@ def validate_contract(contract):
     )
     expected = contract.get("expected", {})
     exact_fields(expected, IDENTITY_KEYS, "compatibility identity")
-    require(matches(expected["version"], VERSION, 96), "v0.8 candidate version required")
+    require(matches(expected["version"], VERSION, 96), "candidate version required")
     require(
         matches(expected["source_commit"], HEX40, 40)
         and matches(expected["source_tree"], HEX40, 40),

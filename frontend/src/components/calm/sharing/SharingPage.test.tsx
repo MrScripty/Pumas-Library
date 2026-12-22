@@ -24,7 +24,7 @@ function descriptor(
     controls: { allow_tools: { default: false }, vouched_only: { default: true }, concurrency: { max: 2 } },
     endpoints: [],
     host: { qualified: true, variant: 'linux-x86_64' },
-    license: { spdx: 'AGPL-3.0', source: 'https://github.com/MrScripty/communitytokens.org' },
+    license: { spdx: 'AGPL-3.0', source: 'https://github.com/economyofwisdom/communitytokens.org' },
     network: {
       id: 'community-tokens',
       display_name: 'Community Tokens',
@@ -35,7 +35,7 @@ function descriptor(
       enroll_steps: [],
       ...network,
     },
-    notice: { version: '2026-12-16', discloses: ['box_name', 'per_call_counts_timings'] },
+    notice: { version: '2026-12-16', discloses: ['box_name', 'computer_name', 'hardware_chip_memory_gpu_os', 'per_call_counts_timings'] },
     image: 'community-tokens-icon.png',
     image_credit: 'Community Tokens logo © Economy of Wisdom Foundation, CC BY-NC-ND 4.0',
     secrets: [],
@@ -54,8 +54,8 @@ function status(overrides: Partial<ConnectorStatus> = {}): ConnectorStatus {
     install: {
       state: 'installed',
       source: 'development',
-      repo: 'https://github.com/MrScripty/communitytokens.org',
-      git_ref: 'pumas/integration',
+      repo: 'https://github.com/economyofwisdom/communitytokens.org',
+      git_ref: 'main',
       commit: '5740cd4aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
       go_version: '1.25.1',
       sha256: 'ab'.repeat(32),
@@ -132,7 +132,7 @@ describe('SharingPage: install', () => {
     expect(screen.getByText('Share served models with the Community Tokens network.')).toBeInTheDocument();
     const meta = screen.getByTestId('connector-meta');
     expect(meta).toHaveTextContent('AGPL-3.0');
-    expect(within(meta).getByRole('link', { name: 'Source' })).toHaveAttribute('href', 'https://github.com/MrScripty/communitytokens.org');
+    expect(within(meta).getByRole('link', { name: 'Source' })).toHaveAttribute('href', 'https://github.com/economyofwisdom/communitytokens.org');
     // Nothing that needs an install shows yet.
     expect(screen.queryByTestId('connector-enrolment')).toBeNull();
     expect(screen.queryByTestId('connector-start')).toBeNull();
@@ -177,10 +177,10 @@ describe('SharingPage: install', () => {
     render(<SharingPage libraryModels={models} />);
     const version = await screen.findByTestId('connector-version');
     expect(version).toHaveTextContent('5740cd4');
-    expect(version).toHaveTextContent('pumas/integration');
+    expect(version).toHaveTextContent('main');
     // The provenance describes a focusable info button, for keyboard and screen reader users.
     const commit = screen.getByRole('button', { name: 'Build details' });
-    expect(commit).toHaveAccessibleDescription(/Development build of https:\/\/github\.com\/MrScripty\/communitytokens\.org/);
+    expect(commit).toHaveAccessibleDescription(/Development build of https:\/\/github\.com\/economyofwisdom\/communitytokens\.org/);
     expect(commit).toHaveAccessibleDescription(new RegExp(`SHA-256 ${'ab'.repeat(32)}`));
     expect(commit).toHaveAccessibleDescription(/Go 1\.25\.1/);
     fireEvent.click(screen.getByTestId('connector-update'));
@@ -230,6 +230,8 @@ describe('SharingPage: notice', () => {
     const discloses = within(notice).getByTestId('connector-notice-discloses');
     expect(within(discloses).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       'This box’s name',
+      'This computer’s name',
+      'Its hardware: chip, memory, GPU and OS',
       'Call counts and timings',
     ]);
     const full = within(notice).getByTestId('connector-notice-full');
@@ -408,6 +410,8 @@ describe('SharingPage: sharing and live status', () => {
         ],
       },
       session: { calls: [{ endpoint: 'chat', outcome: 'ok', count: 5 }], refused_by_connector: [], tokens_in: 40, tokens_out: 90 },
+      // The totals include the running session.
+      totals: { calls: [{ endpoint: 'chat', outcome: 'ok', count: 8 }], refused_by_connector: [], tokens_in: 160, tokens_out: 540 },
     }));
     const { container } = render(<SharingPage libraryModels={models} />);
     expect(await screen.findByTestId('connector-state')).toHaveTextContent('Online');
@@ -419,7 +423,11 @@ describe('SharingPage: sharing and live status', () => {
     const session = screen.getByTestId('connector-session');
     expect(session).toHaveTextContent('5');
     expect(session).toHaveTextContent('40 in / 90 out tokens');
-    expect(screen.getByRole('button', { name: 'Call details' })).toHaveAccessibleDescription(/All time: 3 calls, 120 in \/ 450 out tokens/);
+    expect(screen.getByRole('button', { name: 'Call details' })).toHaveAccessibleDescription('chat ok: 5');
+    const totals = screen.getByTestId('connector-totals');
+    expect(totals).toHaveTextContent('8');
+    expect(totals).toHaveTextContent('160 in / 540 out tokens');
+    expect(screen.getByRole('button', { name: 'Call details since enrolment' })).toHaveAccessibleDescription('chat ok: 8');
     expect(screen.getByTestId('connector-stop')).toBeInTheDocument();
     expect(screen.queryByTestId('connector-start')).toBeNull();
     expect(screen.queryByTestId('connector-missing')).toBeNull();
@@ -452,13 +460,14 @@ describe('SharingPage: sharing and live status', () => {
   it('shows a failed connector with its reason, the error ring and the last error', async () => {
     installApi(status({
       state: { state: 'failed', reason: 'ct-agent exited with status 2.' },
-      last_error: { message: 'gateway refused the box token', time: '2026-12-17T10:00:00Z' },
+      last_error: { code: 'box_disabled', message: 'gateway refused the box token', time: '2026-12-17T10:00:00Z' },
     }));
     const { container } = render(<SharingPage libraryModels={models} />);
     expect(await screen.findByTestId('connector-state')).toHaveTextContent('Failed');
     expect(screen.getByTestId('connector-state-reason')).toHaveTextContent('ct-agent exited with status 2.');
     expect(container.querySelector('.p-head .engine')).toHaveAttribute('data-state', 'error');
     expect(screen.getByTestId('connector-last-error')).toHaveTextContent('gateway refused the box token');
+    expect(screen.getByTestId('connector-last-error-code')).toHaveTextContent('box_disabled');
   });
 
   it('shows status reasons live: owner active, no served models and reconnecting', async () => {

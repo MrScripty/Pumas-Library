@@ -23,6 +23,8 @@ const STAGE_TEXT: Record<string, string> = {
 /** What a network's operator receives (`network.discloses` in the connector manifest). */
 const DISCLOSURE_TEXT: Record<string, string> = {
   box_name: 'This box’s name',
+  computer_name: 'This computer’s name',
+  hardware_chip_memory_gpu_os: 'Its hardware: chip, memory, GPU and OS',
   engine_name_version: 'Engine name and version',
   model_names_capabilities: 'Model names and what they can do',
   per_call_counts_timings: 'Call counts and timings',
@@ -123,10 +125,4 @@ export function usageLines(usage: ConnectorUsage): string[] {
 
 export function callTotal(usage: ConnectorUsage): number {
   return usage.calls.reduce((sum, call) => sum + call.count, 0);
-}
-
-/** "3 calls, 120 in / 450 out tokens". */
-export function usageText(usage: ConnectorUsage): string {
-  const calls = callTotal(usage);
-  return `${formatCount(calls)} ${calls === 1 ? 'call' : 'calls'}, ${formatCount(usage.tokens_in)} in / ${formatCount(usage.tokens_out)} out tokens`;
 }

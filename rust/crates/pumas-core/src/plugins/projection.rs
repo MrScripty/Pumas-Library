@@ -45,6 +45,18 @@ impl ProviderBehavior {
                 });
             }
         }
+        for (mode, provider_mode) in manifest.worker.modes.iter().zip(&provider_modes) {
+            let tier1_mode =
+                launch_target(*provider_mode) == ProviderBinaryLaunchTarget::OpenAiServer;
+            if tier1_mode != (serving_adapter_kind == ProviderServingAdapterKind::OpenAiCompatible)
+            {
+                return Err(format!(
+                    "plugin {plugin} mode {} and its adapter tier disagree: only an \
+                     openai_compatible adapter runs a Tier 1 server mode",
+                    mode.id
+                ));
+            }
+        }
         let serving_placement_policy = placement_policy(manifest)?;
         for (mode, provider_mode) in manifest.worker.modes.iter().zip(&provider_modes) {
             let declared = manifest.request_controls(&mode.id);
@@ -110,6 +122,10 @@ impl ProviderBehavior {
                     })
                 })
                 .collect::<Result<_, _>>()?,
+            openai_server: match serving_adapter_kind {
+                ProviderServingAdapterKind::OpenAiCompatible => manifest.openai_server_spec(),
+                _ => None,
+            },
         })
     }
 }
@@ -152,13 +168,17 @@ fn legacy_adapter_kind(
 ) -> Result<ProviderServingAdapterKind, String> {
     let plugin = &manifest.id;
     let Some(custom) = &manifest.adapter.custom else {
-        return Err(match manifest.adapter.tier {
-            AdapterTier::OpenAiCompatible => format!(
-                "plugin {plugin} uses the generic OpenAI-compatible adapter, which this Pumas \
-                 does not have yet"
-            ),
-            _ => format!("plugin {plugin} names no adapter module"),
-        });
+        return match manifest.adapter.tier {
+            // Tier 1: the generic adapter runs the server its launch declares.
+            AdapterTier::OpenAiCompatible if manifest.openai_server_spec().is_some() => {
+                Ok(ProviderServingAdapterKind::OpenAiCompatible)
+            }
+            AdapterTier::OpenAiCompatible => Err(format!(
+                "plugin {plugin} uses the generic OpenAI-compatible adapter without a \
+                 worker.launch and release.builds it can run"
+            )),
+            _ => Err(format!("plugin {plugin} names no adapter module")),
+        };
     };
     Ok(match custom.id.as_str() {
         "ollama" => ProviderServingAdapterKind::OllamaProviderApi,
@@ -190,6 +210,10 @@ fn launch_target(mode: RuntimeProviderMode) -> ProviderBinaryLaunchTarget {
         RuntimeProviderMode::TrellisServe => ProviderBinaryLaunchTarget::TrellisServe,
         RuntimeProviderMode::SdServe => ProviderBinaryLaunchTarget::SdServe,
         RuntimeProviderMode::StrataServe => ProviderBinaryLaunchTarget::StrataServe,
+        // Every Tier 1 server shares one launch, from its manifest's spec.
+        RuntimeProviderMode::VllmServe | RuntimeProviderMode::SglangServe => {
+            ProviderBinaryLaunchTarget::OpenAiServer
+        }
     }
 }
 

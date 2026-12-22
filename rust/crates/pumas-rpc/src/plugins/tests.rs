@@ -79,6 +79,8 @@ fn the_registry_holds_the_embedded_plugins_in_builtin_order() {
     if BASALT_EMBEDDED {
         expected.push("basalt");
     }
+    // Tier 1 servers have no builtin constructor and follow them.
+    expected.extend(["vllm", "sglang"]);
     let ids: Vec<_> = registry
         .inference_backends()
         .map(PluginManifest::id)
@@ -137,7 +139,14 @@ fn each_manifest_projects_the_provider_behavior_pumas_had_before_manifests() {
             .map(|behavior| behavior.provider)
             .collect::<Vec<_>>()
     };
-    assert_eq!(order(&projection.providers), order(&builtin));
+    // The Tier 1 servers exist only as manifests (no duplicate constructor)
+    // and follow the builtin providers.
+    let mut expected = order(&builtin);
+    expected.extend([
+        pumas_library::models::RuntimeProviderId::Vllm,
+        pumas_library::models::RuntimeProviderId::Sglang,
+    ]);
+    assert_eq!(order(&projection.providers), expected);
 }
 
 #[test]
@@ -156,6 +165,11 @@ fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
         None,
     );
     let mut actual = serde_json::to_value(outcome).unwrap();
+    // The Tier 1 servers are providers added since: additive entries.
+    actual["providers"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|provider| !matches!(provider["provider"].as_str(), Some("vllm" | "sglang")));
     for provider in actual["providers"].as_array_mut().unwrap() {
         let provider = provider.as_object_mut().unwrap();
         for added in [
@@ -284,6 +298,8 @@ fn get_runtime_providers_carries_each_plugins_labels_and_engine_image() {
             "basalt_serve=Serve",
         ));
     }
+    expected.push(row("vllm", "vLLM", None, "vllm_serve=Serve"));
+    expected.push(row("sglang", "SGLang", None, "sglang_serve=Serve"));
     assert_eq!(presented, expected);
 }
 
@@ -324,6 +340,8 @@ fn get_plugins_lists_the_enabled_plugins_with_ties_in_registry_order() {
     expected.push(("sd-cpp".to_string(), 24));
     expected.push(("torch".to_string(), 25));
     expected.push(("strata".to_string(), 25));
+    expected.push(("vllm".to_string(), 26));
+    expected.push(("sglang".to_string(), 27));
     assert_eq!(ids, expected);
 }
 
@@ -349,6 +367,8 @@ fn storage_names_are_the_ones_pumas_already_persists() {
                 AppId::TrellisCpp => 20080,
                 AppId::SdCpp => 20180,
                 AppId::Strata => 20280,
+                AppId::Vllm => 20380,
+                AppId::Sglang => 20480,
                 other => other.default_port(),
             })
         );
@@ -483,7 +503,7 @@ fn the_community_tokens_connector_is_never_an_inference_backend() {
 }
 
 #[test]
-fn the_community_tokens_evidence_records_the_tested_fork_head() {
+fn the_community_tokens_evidence_records_the_tested_upstream_commit() {
     let path = plugins_dir().join("evidence/community-tokens-linux-x86_64.json");
     let record: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
@@ -493,12 +513,117 @@ fn the_community_tokens_evidence_records_the_tested_fork_head() {
     assert_eq!(record["plugin"], "community-tokens");
     assert_eq!(record["source"]["repo"], serde_json::json!(source.repo));
     assert_eq!(record["source"]["ref"], serde_json::json!(source.git_ref));
-    // The evidence follows the integration head; it names a full commit.
+    // The manifest names a branch; the evidence names the full commit of it
+    // that was built and tested, and the build's receipt agrees.
     let commit = record["source"]["commit"].as_str().unwrap();
     assert!(
         commit.len() == 40 && commit.bytes().all(|byte| byte.is_ascii_hexdigit()),
         "{commit}"
     );
+    assert_eq!(record["receipt"]["commit"], record["source"]["commit"]);
+    assert_eq!(record["receipt"]["repo"], record["source"]["repo"]);
+    assert_eq!(record["receipt"]["ref"], record["source"]["ref"]);
+}
+
+#[test]
+fn tier1_servers_share_one_adapter_launch_and_installer() {
+    use pumas_library::plugins::manifest::InstallerStrategy;
+    use pumas_library::providers::{ProviderBinaryLaunchTarget, ProviderServingAdapterKind};
+    let projection = ProviderProjection::from_registry(&registry());
+    let tier1: Vec<_> = projection
+        .providers
+        .providers()
+        .into_iter()
+        .filter(|behavior| {
+            behavior.serving_adapter_kind == ProviderServingAdapterKind::OpenAiCompatible
+        })
+        .collect();
+    let apps: Vec<_> = tier1
+        .iter()
+        .map(|behavior| behavior.managed_runtime_app_id.as_str())
+        .collect();
+    assert_eq!(apps, ["vllm", "sglang"]);
+    for behavior in tier1 {
+        let app = AppId::from_str(&behavior.managed_runtime_app_id).unwrap();
+        assert!(app.uses_python_server_installer());
+        assert!(behavior.openai_server.is_some());
+        for mode in &behavior.provider_modes {
+            assert_eq!(
+                behavior.managed_launch_target(*mode),
+                Some(
+                    pumas_library::providers::ProviderManagedLaunchTarget::BinaryProcess(
+                        ProviderBinaryLaunchTarget::OpenAiServer
+                    )
+                )
+            );
+        }
+        // Every build installs into a managed venv from a Python index.
+        let manifest = registry();
+        let backend = manifest
+            .get(app.as_str())
+            .unwrap()
+            .as_inference_backend()
+            .unwrap();
+        assert!(backend
+            .release
+            .sources
+            .iter()
+            .all(|source| source.installer == InstallerStrategy::PythonIndex && source.venv));
+    }
+    // vLLM runs on the GPU and the CPU; SGLang on NVIDIA GPUs.
+    let modes = |app: &str| {
+        projection
+            .providers
+            .providers()
+            .into_iter()
+            .find(|behavior| behavior.managed_runtime_app_id == app)
+            .unwrap()
+            .device_modes
+            .clone()
+    };
+    use pumas_library::models::RuntimeDeviceMode::{Cpu, Gpu, SpecificDevice};
+    assert_eq!(modes("vllm"), [Gpu, SpecificDevice, Cpu]);
+    assert_eq!(modes("sglang"), [Gpu, SpecificDevice]);
+    // SGLang compiles CUDA kernels on first use, so its build needs the
+    // host's CUDA compiler; vLLM's wheels need no host program.
+    let host_programs = |app: &str| -> Vec<String> {
+        crate::plugins::openai_server_spec(app)
+            .unwrap()
+            .builds
+            .iter()
+            .flat_map(|build| {
+                build
+                    .host_programs
+                    .iter()
+                    .map(|needed| needed.program.clone())
+            })
+            .collect()
+    };
+    assert_eq!(host_programs("sglang"), ["nvcc"]);
+    assert!(host_programs("vllm").is_empty());
+    // Searched where Torch's CUDA discovery looks; the refusal is checked
+    // against an empty home, so the test host's own toolkit does not matter.
+    let mut sglang = crate::plugins::openai_server_spec("sglang").unwrap().builds[0].clone();
+    let nvcc = &sglang.host_programs[0];
+    assert_eq!(nvcc.home_variables, ["CUDA_HOME", "CUDA_PATH"]);
+    assert_eq!(nvcc.directories, ["/usr/local/cuda/bin"]);
+    assert_eq!(nvcc.provided_by, "the CUDA toolkit");
+    let empty = tempfile::tempdir().unwrap();
+    let home = empty.path().as_os_str().to_owned();
+    let reason = sglang
+        .host_program_refusal("SGLang", |name| (name == "CUDA_PATH").then(|| home.clone()))
+        .unwrap();
+    assert!(
+        reason.starts_with("SGLang's cuda build needs nvcc"),
+        "{reason}"
+    );
+    assert!(reason.contains("it is not in $CUDA_PATH/bin ("), "{reason}");
+    assert!(
+        reason.contains("Install the CUDA toolkit on this host (Pumas does not install it)"),
+        "{reason}"
+    );
+    sglang.host_programs.clear();
+    assert_eq!(sglang.host_program_refusal("SGLang", |_| None), None);
 }
 
 #[test]

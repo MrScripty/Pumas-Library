@@ -87,9 +87,13 @@ install through the version manager.
   GGUF image-to-3D models on Linux and Windows.
 - **Basalt** (new;
   [guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/basalt.md),
-  [#173](https://github.com/MrScripty/Pumas-Library/pull/173)). It installs
-  a publisher-verified Basalt 0.5 release and serves one `.basalt` pack per
-  profile. It needs Linux x64 with an NVIDIA Blackwell GPU and CUDA 13.
+  [#173](https://github.com/MrScripty/Pumas-Library/pull/173),
+  [#400](https://github.com/MrScripty/Pumas-Library/pull/400)). It installs
+  any published Basalt release, checked against its GitHub digest, and serves
+  one `.basalt` pack per profile. It needs an NVIDIA Blackwell GPU and CUDA
+  13's cuBLAS. It has run on Linux x64. On Windows x64, Windows Arm64 and
+  Linux Arm64, Pumas's handling is verified in CI against a stub, but it has
+  never run on real Basalt or a Blackwell GPU there.
 - **llama.cpp on Windows and macOS**
   ([#269](https://github.com/MrScripty/Pumas-Library/pull/269),
   [report](https://github.com/MrScripty/Pumas-Library/blob/main/docs/plans/release-0.9.0/reports/llama-cpp-windows-macos.md)).
@@ -323,8 +327,7 @@ size and a **Remove prepared files** action
   ([#365](https://github.com/MrScripty/Pumas-Library/pull/365)).
 - **Runtimes that Pumas does not manage on some platforms.** Pumas refuses
   these profiles, with the reason:
-  - Basalt on Windows and macOS. Basalt publishes Windows builds, but Pumas
-    has not qualified them.
+  - Basalt on macOS. Basalt publishes no macOS build.
   - trellis.cpp on macOS.
   - Strata on Windows and macOS.
   - Ollama on Windows and on Intel Macs.

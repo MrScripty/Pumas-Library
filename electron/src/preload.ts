@@ -349,6 +349,8 @@ const electronAPI = {
   cancel_installation: (appId: string) =>
     apiCall('cancel_installation', { app_id: appId }),
   list_runtime_installs: () => apiCall('list_runtime_installs'),
+  dismiss_runtime_install_failure: (appId: string, startedAt: string) =>
+    apiCall('dismiss_runtime_install_failure', { app_id: appId, started_at: startedAt }),
 
   // ========================================
   // Cache & Background Fetch

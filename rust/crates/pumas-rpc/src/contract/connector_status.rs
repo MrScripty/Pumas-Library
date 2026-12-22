@@ -31,6 +31,13 @@ pub(crate) enum ConnectorState {
     Reconnecting {
         #[serde(skip_serializing_if = "Option::is_none")]
         retry_in_ms: Option<u64>,
+        /// Why: the connector's reason the connection ended (such as the
+        /// network's operator switching the box off), or why it exited.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+        /// The network refused the box token; `reason` says what to do.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        token_refused: bool,
     },
     /// Draining or aborting; `waiting_on` lists what the stop waits for.
     Stopping {
@@ -44,6 +51,9 @@ pub(crate) enum ConnectorState {
     },
     Failed {
         reason: String,
+        /// The network refused the box token; `reason` says what to do.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        token_refused: bool,
     },
 }
 

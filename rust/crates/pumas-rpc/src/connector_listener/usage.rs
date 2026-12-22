@@ -46,23 +46,45 @@ struct Totals {
 }
 
 /// This session's totals.
-#[derive(Default)]
-pub(crate) struct UsageTotals(Mutex<Totals>);
+pub(crate) struct UsageTotals {
+    totals: Mutex<Totals>,
+    /// How many calls are recorded: each record changes it, so a watcher
+    /// (the supervisor, which persists usage) wakes for every call.
+    recorded: watch::Sender<u64>,
+}
+
+impl Default for UsageTotals {
+    fn default() -> Self {
+        Self {
+            totals: Mutex::default(),
+            recorded: watch::Sender::new(0),
+        }
+    }
+}
 
 impl UsageTotals {
     pub(crate) fn record(&self, endpoint: ConnectorEndpoint, outcome: CallOutcome, tokens: Tokens) {
-        let mut totals = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *totals.calls.entry((endpoint, outcome)).or_default() += 1;
-        totals.tokens_in = totals.tokens_in.saturating_add(tokens.input.unwrap_or(0));
-        totals.tokens_out = totals.tokens_out.saturating_add(tokens.output.unwrap_or(0));
+        {
+            let mut totals = self
+                .totals
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            *totals.calls.entry((endpoint, outcome)).or_default() += 1;
+            totals.tokens_in = totals.tokens_in.saturating_add(tokens.input.unwrap_or(0));
+            totals.tokens_out = totals.tokens_out.saturating_add(tokens.output.unwrap_or(0));
+        }
+        // After the totals hold the call, so a watcher reads it.
+        self.recorded.send_modify(|count| *count += 1);
+    }
+
+    /// Changes each time a call is recorded.
+    pub(crate) fn watch(&self) -> watch::Receiver<u64> {
+        self.recorded.subscribe()
     }
 
     pub(crate) fn snapshot(&self) -> (Vec<EndpointCallCount>, u64, u64) {
         let totals = self
-            .0
+            .totals
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let calls = totals

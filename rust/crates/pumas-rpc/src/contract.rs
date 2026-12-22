@@ -416,6 +416,11 @@ pub(crate) enum RpcCommand {
     #[cfg(feature = "inference-plugins")]
     ListRuntimeInstalls,
     #[cfg(feature = "inference-plugins")]
+    DismissRuntimeInstallFailure {
+        app_id: String,
+        started_at: String,
+    },
+    #[cfg(feature = "inference-plugins")]
     GetModelRunOptions {
         model_id: String,
         draft: pumas_library::serving::RunOptionsDraft,
@@ -723,6 +728,8 @@ impl RpcCommand {
             #[cfg(feature = "inference-plugins")]
             Self::ListRuntimeInstalls => "list_runtime_installs",
             #[cfg(feature = "inference-plugins")]
+            Self::DismissRuntimeInstallFailure { .. } => "dismiss_runtime_install_failure",
+            #[cfg(feature = "inference-plugins")]
             Self::GetModelRunOptions { .. } => "get_model_run_options",
             #[cfg(feature = "inference-plugins")]
             Self::GetTorchRuntimeOptions => "get_torch_runtime_options",
@@ -906,6 +913,8 @@ pub(crate) enum RpcOutcome {
     #[cfg(feature = "inference-plugins")]
     RuntimeInstalls(RuntimeInstallsOutcome),
     #[cfg(feature = "inference-plugins")]
+    RuntimeInstallFailureDismissed(DismissRuntimeInstallFailureOutcome),
+    #[cfg(feature = "inference-plugins")]
     ModelRunOptions(Box<ModelRunOptionsOutcome>),
     #[cfg(feature = "inference-plugins")]
     TorchRuntimeOptions(TorchRuntimeOptionsOutcome),
@@ -1051,6 +1060,8 @@ impl RpcOutcome {
             Self::RuntimeProviders(value) => serde_json::to_value(value),
             #[cfg(feature = "inference-plugins")]
             Self::RuntimeInstalls(value) => serde_json::to_value(value),
+            #[cfg(feature = "inference-plugins")]
+            Self::RuntimeInstallFailureDismissed(value) => serde_json::to_value(value),
             #[cfg(feature = "inference-plugins")]
             Self::ModelRunOptions(value) => serde_json::to_value(value),
             #[cfg(feature = "inference-plugins")]
@@ -3863,7 +3874,8 @@ mod inference_settings_tests {
                     "applied": false,
                     "refusal": "not_accepted_by_runtime",
                     "note": "Ollama's OpenAI-compatible endpoint, which Pumas uses, has no field for this setting"
-                }
+                },
+                {"provider": "strata", "applied": true}
             ])
         );
     }
@@ -8523,6 +8535,18 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         "get_runtime_providers" => empty().map(|()| RpcCommand::GetRuntimeProviders),
         #[cfg(feature = "inference-plugins")]
         "list_runtime_installs" => empty().map(|()| RpcCommand::ListRuntimeInstalls),
+        #[cfg(feature = "inference-plugins")]
+        "dismiss_runtime_install_failure" => {
+            parse_params::<DismissRuntimeInstallFailureParams>(params).and_then(|params| {
+                let app_id =
+                    validate_bounded_non_empty("app_id", params.app_id, MAX_IDENTIFIER_BYTES)?;
+                validate_bounded_non_empty("started_at", params.started_at, MAX_IDENTIFIER_BYTES)
+                    .map(|started_at| RpcCommand::DismissRuntimeInstallFailure {
+                        app_id,
+                        started_at,
+                    })
+            })
+        }
         #[cfg(feature = "inference-plugins")]
         "get_model_run_options" => {
             parse_params::<ModelRunOptionsParams>(params).and_then(|params| {

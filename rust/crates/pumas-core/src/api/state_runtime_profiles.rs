@@ -92,7 +92,7 @@ pub(super) async fn launch_runtime_profile_with_receipt(
         spec.launch_strategy,
         RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::BasaltServe)
     ) {
-        crate::basalt_distribution::prepare_launch(&mut config).await?;
+        crate::basalt_distribution::prepare_launch(&mut config, spec.parallel_requests).await?;
     }
     if matches!(
         spec.launch_strategy,

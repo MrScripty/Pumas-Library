@@ -47,3 +47,20 @@ pub const fn library_search_path_variable() -> Option<(&'static str, char)> {
         None
     }
 }
+
+/// The loader search path that makes a child process find libraries in
+/// `directory` first, as `(variable, value)`, or `None` on a platform with
+/// no such variable (macOS). On Windows the inherited `PATH` follows the
+/// directory; on Linux the inherited `LD_LIBRARY_PATH` is never passed to
+/// owned children, so the path is that directory alone.
+pub fn library_search_path(directory: &Path) -> Option<(&'static str, String)> {
+    let (variable, separator) = library_search_path_variable()?;
+    let mut value = directory.to_string_lossy().into_owned();
+    if variable == "PATH" {
+        if let Some(inherited) = std::env::var_os("PATH").filter(|value| !value.is_empty()) {
+            value.push(separator);
+            value.push_str(&inherited.to_string_lossy());
+        }
+    }
+    Some((variable, value))
+}

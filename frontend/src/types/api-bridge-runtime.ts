@@ -40,6 +40,7 @@ import type {
 import type {
   CacheStatusResponse,
   CancelInstallationResponse,
+  DismissRuntimeInstallFailureResponse,
   GetActiveVersionResponse,
   GetAvailableVersionsResponse,
   GetDefaultVersionResponse,
@@ -91,8 +92,13 @@ export interface DesktopBridgeRuntimeAPI {
   // ========================================
   get_installation_progress(appId: string): Promise<InstallationProgressResponse | null>;
   cancel_installation(appId: string): Promise<CancelInstallationResponse>;
-  /** Runtime installations in progress across every version-managed app. */
+  /**
+   * Runtime installations in progress across every version-managed app, and
+   * each app's last failed attempt.
+   */
   list_runtime_installs(): Promise<RuntimeInstallsResponse>;
+  /** Forget the failed attempt of `appId` that started at `startedAt`. */
+  dismiss_runtime_install_failure(appId: string, startedAt: string): Promise<DismissRuntimeInstallFailureResponse>;
 
   // ========================================
   // Cache & Background Fetch

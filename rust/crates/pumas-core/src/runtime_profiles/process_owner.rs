@@ -182,8 +182,8 @@ fn failure(message: impl Into<String>) -> PumasError {
 /// On top of that, each runtime is qualified per platform:
 ///
 /// - Linux qualifies every binary runtime.
-/// - Windows qualifies Torch, ONNX Runtime, trellis.cpp, llama.cpp and
-///   stable-diffusion.cpp. Their whole lifecycle rests on the Job: start,
+/// - Windows qualifies Torch, ONNX Runtime, trellis.cpp, llama.cpp, Basalt
+///   and stable-diffusion.cpp. Their whole lifecycle rests on the Job: start,
 ///   listener attribution from the Job's TCP table, and stop and restart by
 ///   terminating the Job.
 /// - macOS (Apple Silicon) qualifies Torch, ONNX Runtime, llama.cpp, Ollama
@@ -204,6 +204,7 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
                 Provider::OnnxRuntime,
                 Provider::TrellisCpp,
                 Provider::LlamaCpp,
+                Provider::Basalt,
                 Provider::SdCpp,
             ],
         ),
@@ -262,10 +263,6 @@ fn platform_plan(provider: crate::models::RuntimeProviderId, os: &str) -> Option
         (Provider::Ollama, "windows") => {
             "A managed Ollama is not planned there: run Ollama yourself and add it as an \
              external profile"
-        }
-        (Provider::Basalt, "windows") => {
-            "Basalt support on Windows is planned: Basalt publishes Windows x64 builds, which \
-             Pumas does not offer yet"
         }
         (Provider::Basalt, "macos") => {
             "Basalt is out of scope on macOS: Basalt publishes no macOS build"

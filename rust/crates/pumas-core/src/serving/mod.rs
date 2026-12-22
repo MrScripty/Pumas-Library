@@ -1439,8 +1439,10 @@ mod tests {
         assert!(response.valid);
     }
 
-    #[test]
-    fn validation_rejects_llama_cpp_router_context_change_with_loaded_models() {
+    fn router_context_request_and_context(
+        loaded_model: &str,
+        loaded_context: Option<u32>,
+    ) -> (ServeModelRequest, ServingValidationContext) {
         let mut request = request();
         request.config.provider = RuntimeProviderId::LlamaCpp;
         request.config.profile_id = RuntimeProfileId::parse("llama-router").unwrap();
@@ -1459,17 +1461,58 @@ mod tests {
             tensor_split: None,
             cpu_moe_layers: None,
         });
-        let mut loaded = loaded_status("models/loaded", "llama-router", Some("loaded"));
-        loaded.context_size = Some(4096);
+        let mut loaded = loaded_status(loaded_model, "llama-router", Some("loaded"));
+        loaded.context_size = loaded_context;
         context.served_models = vec![loaded];
+        (request, context)
+    }
 
-        let response = validate(&request, &context);
+    /// Each router model keeps its own preset context, so another loaded
+    /// model's context, or its default one, does not block this model's.
+    #[test]
+    fn validation_accepts_llama_cpp_router_context_beside_other_loaded_models() {
+        for (loaded_model, loaded_context) in [
+            ("models/loaded", Some(4096)),
+            ("models/loaded", None),
+            ("models/example", Some(8192)),
+        ] {
+            let (request, context) =
+                router_context_request_and_context(loaded_model, loaded_context);
 
-        assert!(!response.valid);
-        assert!(response.errors.iter().any(|error| {
-            error.code == ModelServeErrorCode::UnsupportedPlacement
-                && error.message.contains("cannot be changed")
-        }));
+            let response = validate(&request, &context);
+
+            assert!(
+                response.valid,
+                "{loaded_model} at {loaded_context:?}: {:?}",
+                response.errors
+            );
+        }
+    }
+
+    #[test]
+    fn validation_rejects_llama_cpp_router_context_change_of_the_loaded_model() {
+        for (loaded_context, named) in [(Some(4096), "context 4096"), (None, "its default context")]
+        {
+            let (request, context) =
+                router_context_request_and_context("models/example", loaded_context);
+
+            let response = validate(&request, &context);
+
+            assert!(!response.valid);
+            assert!(
+                response.errors.iter().any(|error| {
+                    error.code == ModelServeErrorCode::UnsupportedPlacement
+                        && error
+                            .message
+                            .contains(&format!("already serves this model with {named}"))
+                        && error
+                            .message
+                            .contains("unload it before serving it with context 8192")
+                }),
+                "{:?}",
+                response.errors
+            );
+        }
     }
 
     #[test]

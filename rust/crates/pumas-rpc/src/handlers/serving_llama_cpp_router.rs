@@ -174,7 +174,11 @@ pub(super) async fn serve_llama_cpp_router_model(
                 let snapshot = current_serving_snapshot(state)
                     .await
                     .map_err(|_| "llama.cpp router serving state could not be observed")?;
-                ensure_router_context_change_allowed(&snapshot, &request.config.profile_id)?;
+                ensure_router_context_change_allowed(
+                    &snapshot,
+                    &request.config.profile_id,
+                    &request.model_id,
+                )?;
                 operation
                     .set_model_context(&router_model_id, context)
                     .await
@@ -319,7 +323,8 @@ pub(super) async fn serve_llama_cpp_router_model(
         }
     };
     // Keep router exclusion until Loaded is visible: releasing it earlier would
-    // let another context operation observe no loaded model and reload the router.
+    // let another operation on this model observe it unloaded and rewrite its
+    // preset entry, which reloads it, or start before this load is published.
     if let Some(operation) = operation {
         operation.finish()?;
     }
@@ -380,8 +385,19 @@ where
     if catalog.context_size == Some(context) {
         return Ok(());
     }
-    if !catalog.all_unloaded {
-        return Err("Unload all llama.cpp router models before changing model context size".into());
+    // Each model's context lives in its own preset entry. llama.cpp's
+    // `GET /models?reload=1` unloads only a running model whose entry changed
+    // and leaves the others running, so only the selected model must be
+    // unloaded before its entry is rewritten.
+    if !catalog.selected_unloaded {
+        return Err(format!(
+            "llama.cpp router is running this model with {}; unload it before serving it with context {context}, because applying a new context reloads the model",
+            catalog
+                .context_size
+                .map_or("its default context".to_string(), |size| format!(
+                    "context {size}"
+                ))
+        ));
     }
     tokio::time::timeout_at(deadline, set_context())
         .await
@@ -395,8 +411,7 @@ where
     if !ownership_matches()? || !owns_listener()? {
         return Err("llama.cpp router ownership changed during preset reload".into());
     }
-    if !catalog.all_unloaded || !catalog.selected_unloaded || catalog.context_size != Some(context)
-    {
+    if !catalog.selected_unloaded || catalog.context_size != Some(context) {
         return Err("llama.cpp router reloaded model context does not match the request".into());
     }
     Ok(())
@@ -496,17 +511,26 @@ async fn router_endpoint_after_launch(
         .map_err(|message| serving_error(ModelServeErrorCode::ProviderLoadFailed, message, request))
 }
 
+/// Rewriting a model's preset entry reloads only that model, so only a
+/// published Loaded row for the same model on this profile blocks it.
 fn ensure_router_context_change_allowed(
     snapshot: &pumas_library::models::ServingStatusSnapshot,
     profile_id: &pumas_library::models::RuntimeProfileId,
+    model_id: &str,
 ) -> Result<(), String> {
-    if snapshot.served_models.iter().any(|model| {
-        &model.profile_id == profile_id && model.load_state == ServedModelLoadState::Loaded
+    if let Some(current) = snapshot.served_models.iter().find(|model| {
+        model.model_id.trim() == model_id.trim()
+            && &model.profile_id == profile_id
+            && model.load_state == ServedModelLoadState::Loaded
     }) {
-        return Err(
-            "Clear or stop the existing llama.cpp serving session before changing context size"
-                .into(),
-        );
+        return Err(format!(
+            "Pumas already serves this model with {} on the llama.cpp router profile; unload it before changing its context size, because applying a new context reloads the model",
+            current
+                .context_size
+                .map_or("its default context".to_string(), |size| format!(
+                    "context {size}"
+                ))
+        ));
     }
     Ok(())
 }

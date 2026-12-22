@@ -1401,3 +1401,72 @@ async fn usage_is_saved_as_calls_end_and_counted_once_when_sharing_stops() {
     assert_eq!(saved_usage(&harness), saved, "counted once");
     assert_eq!(stopped["totals"], running["totals"], "{stopped:#}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_usage_save_that_failed_is_tried_again_on_the_next_event() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    harness.share().await;
+    let online = harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    let url = online["listener"].as_str().unwrap().to_owned();
+    let key = harness
+        .read("run.secrets")
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    // The settings file cannot be replaced while its temporary path is a
+    // directory, so the checkpoint for this call fails.
+    let blocker = harness.dir.join("settings.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    let status = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{url}/v1/chat/completions"))
+        .bearer_auth(key)
+        .json(&json!({"model": "qwen3-8b", "messages": []}))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert!(status.is_success(), "{status}");
+    harness
+        .wait("the failed save", |status| {
+            status["session"]["calls"]
+                .as_array()
+                .is_some_and(|calls| !calls.is_empty())
+                && status["last_error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("cannot be saved"))
+        })
+        .await;
+    assert!(saved_usage(&harness)["calls"]["chat:completed"].is_null());
+    // The disk recovers. The next event, which counts nothing new, saves
+    // the call, once.
+    std::fs::remove_dir(&blocker).unwrap();
+    harness
+        .host
+        .serve(&["llm/qwen/qwen3-8b", "llm/other/second"]);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let saved = saved_usage(&harness);
+        if saved["calls"]["chat:completed"] == 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the failed save was not tried again: {saved:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let running = harness.status();
+    assert_eq!(running["totals"], running["session"], "{running:#}");
+}

@@ -173,6 +173,9 @@ pub(super) struct Actor {
     session: settings::UsageTotals,
     /// Connector-refused calls not yet added to the persisted totals.
     pending_refused: BTreeMap<String, u64>,
+    /// The last save failed: the settings in memory (usage included) are
+    /// newer than the file, so the next checkpoint saves them again.
+    unsaved: bool,
     shutting_down: bool,
     /// The last stop's result (`stopped`) is shown until the next start or
     /// policy change, not replaced by `off` (ADR 0017 section 5: an
@@ -240,6 +243,7 @@ pub(super) fn spawn(
         reconciled: None,
         session: Default::default(),
         pending_refused: BTreeMap::new(),
+        unsaved: false,
         shutting_down: false,
         keep_stopped: false,
         unknown_events: 0,
@@ -794,7 +798,9 @@ impl Actor {
     }
 
     fn save(&mut self) -> Result<(), String> {
-        settings::save(&self.dir, &self.settings)
+        let saved = settings::save(&self.dir, &self.settings);
+        self.unsaved = saved.is_err();
+        saved
     }
 
     /// Persist what the running launch counted since its last checkpoint
@@ -803,7 +809,8 @@ impl Actor {
     /// runs after every event the actor handles and saves only when a count
     /// changed. The listener signals each call it records (`Event::Usage`),
     /// and the connector reports each call it refuses, so every call is
-    /// saved as it ends.
+    /// saved as it ends. A save that failed is tried again on the next
+    /// event, with nothing added twice: the counts are already in memory.
     fn checkpoint_usage(&mut self) {
         let Some(run) = self.run.as_mut() else {
             return;
@@ -811,7 +818,7 @@ impl Actor {
         let mut counted = settings::UsageTotals::default();
         add_listener_usage(&mut counted, &run.listener.status());
         let mut grown = counted.since(&run.persisted);
-        if grown.is_empty() && self.pending_refused.is_empty() {
+        if grown.is_empty() && self.pending_refused.is_empty() && !self.unsaved {
             return;
         }
         grown.refused_by_connector = std::mem::take(&mut self.pending_refused);

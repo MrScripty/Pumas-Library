@@ -143,6 +143,25 @@ describe('useRemoteModelSearch', () => {
     expect(searchHfModelsMock).toHaveBeenCalledTimes(3);
   });
 
+  it('sends an edited query as an ordinary search, not as the refresh asked for the old one', async () => {
+    const { result, rerender } = renderHook(
+      (props: { searchQuery: string }) => useRemoteModelSearch({ enabled: true, ...props }),
+      { initialProps: { searchQuery: 'mistral' } },
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    act(() => result.current.refresh());
+    rerender({ searchQuery: 'qwen' });
+    await act(async () => {
+      vi.advanceTimersByTime(300);
+      await Promise.resolve();
+    });
+    expect(searchHfModelsMock).toHaveBeenLastCalledWith('qwen', null, 25, 0);
+    expect(searchHfModelsMock).not.toHaveBeenCalledWith('qwen', null, 25, 0, true);
+  });
+
   it('does not refresh the offline cached view, which makes no request upstream', async () => {
     const { result } = renderHook(() => useRemoteModelSearch({
       enabled: true,
@@ -153,6 +172,7 @@ describe('useRemoteModelSearch', () => {
       vi.advanceTimersByTime(300);
       await Promise.resolve();
     });
+    expect(result.current.canRefresh).toBe(false);
     act(() => result.current.refresh());
     await act(async () => {
       vi.advanceTimersByTime(300);

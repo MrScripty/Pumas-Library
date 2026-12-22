@@ -110,3 +110,80 @@ pub async fn search_models_fts(
     let root = state.api.launcher_root().join("shared-resources/models");
     state.catalog_projection.search(search, root).await
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::handlers::test_support::{build_test_app_state, build_test_app_state_with_hf};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn hf_cache_settings_project_the_backend_bound_and_its_refusals() {
+        let root = tempfile::TempDir::new().unwrap();
+        let state = build_test_app_state_with_hf(root.path()).await;
+        let read = get_hf_cache_settings(&state).await.unwrap();
+        assert_eq!(read["success"], true);
+        assert_eq!(read["settings"]["max_bytes"], 2_000_000_000_u64);
+        assert_eq!(read["settings"]["default_max_bytes"], 2_000_000_000_u64);
+        assert_eq!(read["settings"]["max_bytes_settable"], true);
+        assert!(read["settings"]
+            .get("max_bytes_unsettable_reason")
+            .is_none());
+
+        let refused = set_hf_cache_settings(&state, &json!({"max_bytes": 0}))
+            .await
+            .unwrap();
+        assert_eq!(refused["success"], false);
+        assert!(refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("at least 1 byte"));
+
+        let saved = set_hf_cache_settings(&state, &json!({"max_bytes": 1_000_000}))
+            .await
+            .unwrap();
+        assert_eq!(saved["success"], true);
+        assert_eq!(saved["settings"]["max_bytes"], 1_000_000);
+        assert_eq!(saved["settings"]["evicted_records"], 0);
+        let read = get_hf_cache_settings(&state).await.unwrap();
+        assert_eq!(read["settings"]["max_bytes"], 1_000_000);
+
+        // Unknown fields are refused, not ignored.
+        assert!(
+            set_hf_cache_settings(&state, &json!({"max_bytes": 5, "max_records": 5}))
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn hf_cache_settings_without_an_hf_client_fail_with_a_reason() {
+        let root = tempfile::TempDir::new().unwrap();
+        let state = build_test_app_state(root.path()).await;
+        let read = get_hf_cache_settings(&state).await.unwrap();
+        assert_eq!(read["success"], false);
+        assert!(!read["error"].as_str().unwrap().is_empty());
+        let set = set_hf_cache_settings(&state, &json!({"max_bytes": 5}))
+            .await
+            .unwrap();
+        assert_eq!(set["success"], false);
+        assert!(!set["error"].as_str().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn search_takes_refresh_and_ignores_a_malformed_one() {
+        let root = tempfile::TempDir::new().unwrap();
+        let state = build_test_app_state_with_hf(root.path()).await;
+        // The offline view sends nothing upstream, so either form answers
+        // locally; a malformed optional is ignored as for the others.
+        for refresh in [json!(true), json!("yes")] {
+            let found = search_hf_models(
+                &state,
+                &json!({"query": "cache:", "limit": 5, "refresh": refresh}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(found["success"], true, "{found}");
+        }
+    }
+}

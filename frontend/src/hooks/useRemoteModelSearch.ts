@@ -44,7 +44,9 @@ export function useRemoteModelSearch({
   // An explicit refresh asks the backend to fetch the search again instead
   // of reusing its cached result; cached results never expire by age.
   const [refreshCount, setRefreshCount] = useState(0);
-  const refreshRequestedRef = useRef(false);
+  // The query a refresh was asked for: a query edited meanwhile is an
+  // ordinary search, not a refresh.
+  const refreshRequestedRef = useRef<string | null>(null);
   const selectedSource = effectiveSearchSource(searchQuery, source);
   const requestContext = JSON.stringify([enabled, selectedSource, searchQuery.trim()]);
   const visibleResults = resultContext === requestContext ? results : EMPTY_RESULTS;
@@ -116,8 +118,8 @@ export function useRemoteModelSearch({
           ? `cache:${trimmedQuery}` : trimmedQuery;
         // Discovery may reuse local details, but must not fetch a tree/config
         // for each result. A selected menu requests its details separately.
-        const refresh = refreshRequestedRef.current && selectedSource !== 'cached';
-        refreshRequestedRef.current = false;
+        const refresh = refreshRequestedRef.current === trimmedQuery && selectedSource !== 'cached';
+        refreshRequestedRef.current = null;
         const result = refresh
           ? await api.search_hf_models(query, null, 25, 0, true)
           : await api.search_hf_models(query, null, 25, 0);
@@ -159,11 +161,14 @@ export function useRemoteModelSearch({
     };
   }, [enabled, searchQuery, debounceMs, selectedSource, requestContext, refreshCount]);
 
+  // The offline view (including a typed `cache:` query) sends nothing
+  // upstream, so it has nothing to refresh.
+  const canRefresh = enabled && selectedSource !== 'cached' && searchQuery.trim() !== '';
   const refresh = useCallback(() => {
-    if (!enabled || selectedSource === 'cached' || !searchQuery.trim()) return;
-    refreshRequestedRef.current = true;
+    if (!canRefresh) return;
+    refreshRequestedRef.current = searchQuery.trim();
     setRefreshCount((count) => count + 1);
-  }, [enabled, selectedSource, searchQuery]);
+  }, [canRefresh, searchQuery]);
 
   const hydrateModelDetails = useCallback(async (model: RemoteModelInfo): Promise<void> => {
     if (!enabled || selectedSource === 'cached' || hydrationContextRef.current !== requestContext) return;
@@ -270,5 +275,6 @@ export function useRemoteModelSearch({
     hydrationErrors,
     hydrateModelDetails,
     refresh,
+    canRefresh,
   };
 }

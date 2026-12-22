@@ -59,7 +59,17 @@ async fn build_test_api_with_services(
 
 pub(crate) async fn build_test_app_state(launcher_root: &Path) -> AppState {
     let api = build_test_api(launcher_root).await;
+    build_test_app_state_with_api(launcher_root, api).await
+}
 
+/// App state over a test API with the Hugging Face client (and its search
+/// cache) enabled. No request leaves the machine unless a test sends one.
+pub(crate) async fn build_test_app_state_with_hf(launcher_root: &Path) -> AppState {
+    let api = build_test_api_with_services(launcher_root, true, false, None).await;
+    build_test_app_state_with_api(launcher_root, api).await
+}
+
+async fn build_test_app_state_with_api(launcher_root: &Path, api: PumasApi) -> AppState {
     #[cfg(not(feature = "inference-plugins"))]
     {
         AppState {

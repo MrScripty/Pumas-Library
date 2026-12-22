@@ -761,9 +761,9 @@ pub struct RegularFileInfo {
 pub const REPO_FILE_TREE_VERSION: u32 = 2;
 
 /// The one size bound over the Hugging Face cache stores and what each
-/// holds (#376). Bytes are each store's recorded sizes: file lengths for
-/// trees and detail records, stored row sizes for the search cache.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// holds (#376). Bytes are file lengths for trees and detail records, and
+/// the search database's used pages for the search cache.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HfCacheBound {
     /// The bound over all stores together, in bytes.
     pub max_bytes: u64,
@@ -781,6 +781,11 @@ pub struct HfCacheBound {
     pub evicted_records: usize,
     /// Whether the bound can be changed (it is kept with the search cache).
     pub max_bytes_settable: bool,
+    /// Why the bound cannot be changed, when it cannot.
+    pub max_bytes_unsettable_reason: Option<String>,
+    /// Set when a new bound was saved but the records over it could not be
+    /// removed yet; the next write tries again.
+    pub eviction_error: Option<String>,
 }
 
 /// Repository file tree from HuggingFace.

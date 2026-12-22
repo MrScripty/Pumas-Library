@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod model_info_cache;
-pub(super) use model_info_cache::is_detail_file_name;
+#[cfg(test)]
+pub(super) use model_info_cache::seed_test_detail_record;
+pub(super) use model_info_cache::{detail_file_evictable, is_detail_file_name};
 
 #[derive(serde::Deserialize)]
 struct HfModelInfoResponse {
@@ -409,9 +411,10 @@ impl HuggingFaceClient {
         };
 
         // Cache the result
+        let written = serde_json::to_vec(&tree).map_or(0, |bytes| bytes.len() as u64);
         write_repo_file_tree_cache(cache_file, &tree, seen_with, self.store_lifetime.clone())
             .await?;
-        self.enforce_cache_bound().await;
+        self.enforce_cache_bound(written).await;
 
         Ok((tree, Some(seen_with)))
     }
@@ -832,6 +835,84 @@ mod tests {
             request
         });
         (base_url, server)
+    }
+
+    fn upstream_row(
+        repo: &str,
+        last_modified: chrono::DateTime<chrono::Utc>,
+    ) -> crate::models::HuggingFaceModel {
+        crate::models::HuggingFaceModel {
+            repo_id: repo.into(),
+            name: repo.into(),
+            developer: "acme".into(),
+            kind: "text-generation".into(),
+            formats: vec![],
+            quants: vec![],
+            download_options: vec![],
+            url: String::new(),
+            release_date: Some(last_modified.to_rfc3339()),
+            model_card: None,
+            license: None,
+            downloads: None,
+            total_size_bytes: None,
+            quant_sizes: None,
+            compatible_engines: vec![],
+            observed_at: None,
+            cached: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cached_branch_tree_is_reused_at_any_age_until_a_search_saw_a_change() {
+        let (base_url, server) = serve_once(
+            "200 OK",
+            r#"[{"type":"file","path":"config.json"}]"#.to_string(),
+        )
+        .await;
+        let temp = TempDir::new().unwrap();
+        let search = std::sync::Arc::new(
+            crate::model_library::HfSearchCache::new(temp.path().join("search.sqlite")).unwrap(),
+        );
+        let mut client = HuggingFaceClient::new(temp.path().join("hf")).unwrap();
+        client.set_test_download_base_url(base_url);
+        client.set_search_cache(search.clone());
+        client.get_repo_files("acme/model").await.unwrap();
+        server.await.unwrap();
+        // The fixture answered once and is gone: any further request fails.
+        let cache_file = client.get_cache_path(
+            &revision_cache_key("acme/model", &DownloadRevision::legacy_main()),
+            "files",
+        );
+        let mut stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&cache_file).unwrap()).unwrap();
+        stored["cached_at"] = (chrono::Utc::now() - chrono::TimeDelta::days(30))
+            .to_rfc3339()
+            .into();
+        std::fs::write(&cache_file, serde_json::to_vec(&stored).unwrap()).unwrap();
+        // A month old, and a search saw a change from before it was cached.
+        search
+            .cache_repo_details(&upstream_row(
+                "acme/model",
+                chrono::Utc::now() - chrono::TimeDelta::days(31),
+            ))
+            .unwrap();
+        assert_eq!(
+            client
+                .get_repo_files("acme/model")
+                .await
+                .unwrap()
+                .regular_files,
+            ["config.json"]
+        );
+        // A search saw a change after it was cached: fetched again (and the
+        // gone fixture makes that fail).
+        search
+            .cache_repo_details(&upstream_row(
+                "acme/model",
+                chrono::Utc::now() - chrono::TimeDelta::days(1),
+            ))
+            .unwrap();
+        assert!(client.get_repo_files("acme/model").await.is_err());
     }
 
     #[tokio::test]

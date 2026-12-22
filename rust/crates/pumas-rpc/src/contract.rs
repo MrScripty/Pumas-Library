@@ -1327,6 +1327,13 @@ pub(crate) struct HfCacheSettingsWire {
     evicted_records: u64,
     /// Whether the bound can be changed.
     max_bytes_settable: bool,
+    /// Why the bound cannot be changed, when it cannot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_bytes_unsettable_reason: Option<String>,
+    /// A new bound was saved but the records over it could not be removed
+    /// yet; the next write tries again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    eviction_error: Option<String>,
 }
 
 /// `get_hf_cache_settings` and `set_hf_cache_settings` result. A refused or
@@ -1358,6 +1365,8 @@ impl HfCacheSettingsOutcome {
                     model_detail_bytes: bound.model_detail_bytes,
                     evicted_records: u64::try_from(bound.evicted_records).unwrap_or(u64::MAX),
                     max_bytes_settable: bound.max_bytes_settable,
+                    max_bytes_unsettable_reason: bound.max_bytes_unsettable_reason,
+                    eviction_error: bound.eviction_error,
                 }),
                 error: None,
             },

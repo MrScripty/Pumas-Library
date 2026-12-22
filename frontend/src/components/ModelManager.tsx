@@ -210,6 +210,7 @@ export function ModelManager({
     hydrateModelDetails,
     isCachedSearch,
     refresh: refreshRemoteSearch,
+    canRefresh: canRefreshRemoteSearch,
   } = useRemoteModelSearch({
     enabled: isDownloadMode,
     searchQuery: remoteQuery,
@@ -543,7 +544,7 @@ export function ModelManager({
           <button
             type="button"
             className="chip"
-            disabled={!remoteQuery.trim() || isRemoteLoading}
+            disabled={!canRefreshRemoteSearch || isRemoteLoading}
             onClick={refreshRemoteSearch}
             title="Search Hugging Face again instead of reusing the saved result"
           >

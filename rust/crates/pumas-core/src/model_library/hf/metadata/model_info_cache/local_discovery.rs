@@ -137,7 +137,12 @@ impl super::HuggingFaceClient {
                 // token detail, then search row) and only then apply the
                 // listing rules, so a record that is left out never falls
                 // back to a lesser record of the same repository.
-                let mut details: BTreeMap<String, Observation> = BTreeMap::new();
+                // Each record is projected while it is read, so only the
+                // listing entry (not the response body) is held per
+                // repository. A record's own error surfaces only if it is
+                // the one chosen.
+                type Projected = Result<Option<HuggingFaceModel>>;
+                let mut details: BTreeMap<String, (HfSeenWith, Projected)> = BTreeMap::new();
                 budget::visit_observations(&root, |observation| {
                     let Some(repo) = observation.url.strip_prefix(&source_prefix) else {
                         return Ok(());
@@ -145,26 +150,29 @@ impl super::HuggingFaceClient {
                     if observation.body.is_none() || observation.validated_at.is_none() {
                         return Ok(());
                     }
-                    let repo = repo.to_string();
+                    let seen_with = observation.seen_with();
                     if details
-                        .get(&repo)
-                        .is_none_or(|kept| kept.seen_with() != HfSeenWith::Anonymous)
+                        .get(repo)
+                        .is_none_or(|(kept, _)| *kept != HfSeenWith::Anonymous)
                     {
-                        details.insert(repo, observation);
+                        let projected = detail_model(repo, &observation, &filter);
+                        details.insert(repo.to_string(), (seen_with, projected));
                     }
                     Ok(())
                 })?;
                 // The directory admission covers only the detail files.
                 drop(guard);
                 let mut found: BTreeMap<String, HuggingFaceModel> = BTreeMap::new();
-                for (repo, observation) in &details {
-                    if let Some(model) = detail_model(repo, observation, &filter)? {
+                let mut chosen = std::collections::BTreeSet::new();
+                for (repo, (_, projected)) in details {
+                    if let Some(model) = projected? {
                         found.insert(model.repo_id.clone(), model);
                     }
+                    chosen.insert(repo);
                 }
                 if let Some(cache) = search_cache {
                     for row in cache.list_repo_summaries()? {
-                        if details.contains_key(&row.repo_id) || found.contains_key(&row.repo_id) {
+                        if chosen.contains(&row.repo_id) || found.contains_key(&row.repo_id) {
                             continue;
                         }
                         if let Some(model) = search_row_model(row, &source_prefix, &filter) {

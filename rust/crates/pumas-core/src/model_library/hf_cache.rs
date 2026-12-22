@@ -38,7 +38,8 @@ const SIZE_BOUND_SCOPE: &str = "hf-cache-stores";
 /// configuration's shape.
 const DEFAULT_SEARCH_TTL_SECONDS: u64 = 24 * 60 * 60;
 
-/// Default lastModified check threshold (24 hours).
+/// Default lastModified check threshold (24 hours). No longer applied: a
+/// repository row is rechecked whenever a search reports a newer lastModified.
 const DEFAULT_LAST_MODIFIED_CHECK_SECONDS: u64 = 24 * 60 * 60;
 
 /// Default rate limit window (5 minutes).
@@ -402,8 +403,6 @@ impl HfSearchCache {
         Ok(())
     }
 
-    /// Move a saved legacy default (4 GiB, this store only) to the bound over
-    /// every HF cache store, once. A value a user could have chosen is kept.
     /// Keep one row per search key: the newest.
     ///
     /// The key's `kind` is nullable and SQLite keeps NULLs distinct in a
@@ -451,6 +450,8 @@ impl HfSearchCache {
         Ok(())
     }
 
+    /// Move a saved legacy default (4 GiB, this store only) to the bound over
+    /// every HF cache store, once. A value a user could have chosen is kept.
     fn migrate_size_bound(&self) -> Result<()> {
         let mut conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
@@ -959,6 +960,28 @@ impl HfSearchCache {
         download_options: &[DownloadOption],
         seen_with: Option<HfSeenWith>,
     ) -> Result<()> {
+        self.write_repo_details(model, download_options, seen_with, false)
+    }
+
+    /// Rewrite a repository row from data already held (a cache hit's
+    /// re-enrichment), keeping its `cached_at`: nothing new was observed, so
+    /// neither its observation time nor its place in the size bound's
+    /// oldest-first order moves.
+    pub(crate) fn rewrite_repo_details_unobserved(
+        &self,
+        model: &HuggingFaceModel,
+        seen_with: Option<HfSeenWith>,
+    ) -> Result<()> {
+        self.write_repo_details(model, &model.download_options, seen_with, true)
+    }
+
+    fn write_repo_details(
+        &self,
+        model: &HuggingFaceModel,
+        download_options: &[DownloadOption],
+        seen_with: Option<HfSeenWith>,
+        keep_cached_at: bool,
+    ) -> Result<()> {
         let formats_json = serde_json::to_string(&model.formats).unwrap_or_else(|_| "[]".into());
         let quants_json = serde_json::to_string(&model.quants).unwrap_or_else(|_| "[]".into());
         let download_options_json =
@@ -988,7 +1011,11 @@ impl HfSearchCache {
             (repo_id, last_modified, name, developer, kind, formats, quants,
              download_options, url, downloads, total_size_bytes,
              cached_at, last_accessed, data_size_bytes, seen_with)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
+                    CASE WHEN ?16 THEN COALESCE(
+                        (SELECT cached_at FROM repo_details WHERE repo_id = ?1), ?12)
+                    ELSE ?12 END,
+                    ?13, ?14,
                     COALESCE(?15, (SELECT seen_with FROM repo_details WHERE repo_id = ?1)))
             "#,
             params![
@@ -1006,7 +1033,8 @@ impl HfSearchCache {
                 now,
                 now,
                 data_size as i64,
-                seen_with.map(HfSeenWith::as_str)
+                seen_with.map(HfSeenWith::as_str),
+                keep_cached_at
             ],
         )
         .map_err(|e| PumasError::Database {
@@ -1028,13 +1056,13 @@ impl HfSearchCache {
         let max_size_bytes = self.get_config()?.max_size_bytes;
         let victims = oldest_first(self.bound_records()?, max_size_bytes);
         let keys: Vec<_> = victims.into_iter().map(|record| record.key).collect();
-        self.remove_bound_records(&keys)?;
-        Ok(keys.len())
+        self.remove_bound_records(&keys)
     }
 
     /// Every row as a record against the size bound: search rows sized by
-    /// their stored text, repository rows by their recorded size. A row
-    /// whose time cannot be read counts as the oldest.
+    /// their stored text, repository rows by their recorded size, both scaled
+    /// to the database's used pages. A row whose time cannot be read counts
+    /// as the oldest.
     pub(crate) fn bound_records(&self) -> Result<Vec<BoundRecord<SearchCacheKey>>> {
         let conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
@@ -1069,6 +1097,7 @@ impl HfSearchCache {
                         kind: row.get(1)?,
                         limit: row.get(2)?,
                         offset: row.get(3)?,
+                        at: String::new(),
                     },
                     row.get::<_, String>(4)?,
                     row.get::<_, i64>(5)?,
@@ -1076,10 +1105,14 @@ impl HfSearchCache {
             })
             .map_err(database_error)?;
         for row in rows {
-            let (key, at, bytes) = row.map_err(database_error)?;
+            let (mut key, stored_at, bytes) = row.map_err(database_error)?;
+            if let SearchCacheKey::Search { at, .. } = &mut key {
+                at.clone_from(&stored_at);
+            }
             records.push(BoundRecord {
-                observed: observed(at),
+                observed: observed(stored_at),
                 bytes: u64::try_from(bytes).unwrap_or(0),
+                evictable: true,
                 key,
             });
         }
@@ -1099,18 +1132,59 @@ impl HfSearchCache {
         for row in rows {
             let (repo_id, at, bytes) = row.map_err(database_error)?;
             records.push(BoundRecord {
-                observed: observed(at),
+                observed: observed(at.clone()),
                 bytes: u64::try_from(bytes).unwrap_or(0),
-                key: SearchCacheKey::Repo(repo_id),
+                evictable: true,
+                key: SearchCacheKey::Repo { repo_id, at },
             });
+        }
+        drop(statement);
+        // The row sizes above are estimates of the stored data. Scale them
+        // so they add up to the pages the database actually uses (indexes
+        // and page overhead included, free pages not), so the bound and the
+        // reported use match the file.
+        let pages = |pragma: &str| {
+            conn.query_row(&format!("PRAGMA {pragma}"), [], |row| row.get::<_, i64>(0))
+                .map(|value| u64::try_from(value).unwrap_or(0))
+                .map_err(database_error)
+        };
+        let used_bytes = pages("page_count")?
+            .saturating_sub(pages("freelist_count")?)
+            .saturating_mul(pages("page_size")?);
+        let estimated = records
+            .iter()
+            .fold(0_u64, |total, record| total.saturating_add(record.bytes));
+        if estimated > 0 && used_bytes > estimated {
+            for record in &mut records {
+                record.bytes = u64::try_from(
+                    u128::from(record.bytes) * u128::from(used_bytes) / u128::from(estimated),
+                )
+                .unwrap_or(u64::MAX);
+            }
         }
         Ok(records)
     }
 
-    /// Delete the given rows in one transaction.
-    pub(crate) fn remove_bound_records(&self, keys: &[SearchCacheKey]) -> Result<()> {
+    /// Return the database's free pages to the file system, after evictions
+    /// the user asked for by lowering the bound. Ordinary writes reuse free
+    /// pages, so the file does not grow past its largest size meanwhile.
+    pub(crate) fn compact(&self) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| PumasError::Database {
+            message: format!("Failed to lock database: {}", e),
+            source: None,
+        })?;
+        conn.execute_batch("VACUUM")
+            .map_err(|e| PumasError::Database {
+                message: format!("Failed to compact the HF search cache: {}", e),
+                source: Some(e),
+            })
+    }
+
+    /// Delete the given rows in one transaction, each only if it still
+    /// holds the observation that was measured. Returns how many went.
+    pub(crate) fn remove_bound_records(&self, keys: &[SearchCacheKey]) -> Result<usize> {
         if keys.is_empty() {
-            return Ok(());
+            return Ok(0);
         }
         let mut conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
@@ -1121,28 +1195,30 @@ impl HfSearchCache {
             source: Some(e),
         };
         let tx = conn.transaction().map_err(database_error)?;
+        let mut removed = 0;
         for key in keys {
-            match key {
+            removed += match key {
                 SearchCacheKey::Search {
                     query,
                     kind,
                     limit,
                     offset,
+                    at,
                 } => tx.execute(
                     "DELETE FROM search_cache WHERE query_normalized = ?1 AND kind IS ?2 \
-                     AND result_limit = ?3 AND result_offset = ?4",
-                    params![query, kind, limit, offset],
+                     AND result_limit = ?3 AND result_offset = ?4 AND searched_at = ?5",
+                    params![query, kind, limit, offset, at],
                 ),
-                SearchCacheKey::Repo(repo_id) => tx.execute(
-                    "DELETE FROM repo_details WHERE repo_id = ?1",
-                    params![repo_id],
+                SearchCacheKey::Repo { repo_id, at } => tx.execute(
+                    "DELETE FROM repo_details WHERE repo_id = ?1 AND cached_at = ?2",
+                    params![repo_id, at],
                 ),
             }
             .map_err(database_error)?;
         }
         tx.commit().map_err(database_error)?;
-        debug!("Evicted {} HF search cache rows", keys.len());
-        Ok(())
+        debug!("Evicted {removed} HF search cache rows");
+        Ok(removed)
     }
 
     /// Get cache statistics.
@@ -1268,8 +1344,15 @@ pub(crate) enum SearchCacheKey {
         kind: Option<String>,
         limit: i64,
         offset: i64,
+        /// The row's stored `searched_at`: a row rewritten since it was
+        /// measured is a newer observation and is not evicted.
+        at: String,
     },
-    Repo(String),
+    Repo {
+        repo_id: String,
+        /// The row's stored `cached_at`, as for searches.
+        at: String,
+    },
 }
 
 #[cfg(test)]

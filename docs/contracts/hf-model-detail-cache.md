@@ -94,13 +94,27 @@ download menu requests that repository's details.
   is saved as `max_size_bytes` in `search.sqlite`'s `cache_config`; a saved
   value equal to the old 4 GiB default (never user-chosen: no setting existed)
   moves to the new default once, and the key `max_size_bytes_scope` records
-  that. Without a search cache the default applies and cannot be changed.
-- A rolling window: after each write (search, tree, detail), and at once when
-  the bound is set, the records observed longest ago are removed across all
+  that. Without a search cache the default applies and cannot be changed;
+  the settings then carry `max_bytes_unsettable_reason`. The config's
+  `search_ttl_seconds` and `last_modified_check_threshold` are kept for the
+  shape but no longer applied.
+- A rolling window: the records observed longest ago are removed across all
   three stores until the rest fit. Observation time is a search row's
-  `searched_at`, a repository row's `cached_at`, and a file's last write.
-  Sizes are file lengths and the stored row sizes. A search whose repository
-  rows were evicted is a miss, not a partial result.
+  `searched_at`, a repository row's `cached_at`, and a file's last write. A
+  cache hit rewrites repository rows from data already held and keeps their
+  `cached_at`, so `observed_at` stays when Hugging Face was last asked. A
+  search whose repository rows were evicted is a miss, not a partial result.
+- Sizes are file lengths for trees and details, and `search.sqlite`'s used
+  pages (page count less free pages, indexes included) for the search
+  cache, shared among its rows by their stored sizes. Ordinary writes reuse
+  free pages; after the user lowers the bound and rows were evicted, the
+  database is compacted (`VACUUM`) so the file shrinks.
+- When it runs: at once when the bound is set; after a write only when the
+  stores may have passed the bound. A write adds its size to a running
+  estimate per cache directory in this process, and the stores are measured
+  (every file and row listed) and evicted only when the estimate passes the
+  bound or none is known yet (the first write after start). Writes by other
+  processes are enforced by those processes.
 - A search key's `kind` is nullable, and SQLite keeps NULLs distinct in a
   primary key, so earlier builds stored a new row each time a search with no
   kind was repeated (673 such rows on the owner's install). A write now
@@ -108,13 +122,24 @@ download menu requests that repository's details.
   cache keeps only the newest row per key (with a `token` tag if any of them
   had one).
 - Only regular files with the tree or detail name count and can be removed;
-  download records and anything else in the directory are left alone.
-- Bound 0 is refused with a reason. Publishing a detail record checks only its
-  own target: an existing target must be an admitted record not in an active
-  cooldown.
-- Eviction holds the detail directory admission, so a record is not removed
-  while it is being replaced. Coordination is per process and per lexical
-  directory path; separate processes and path aliases are not coordinated.
+  download records and anything else in the directory are left alone. A
+  detail record in an active rate-limit cooldown keeps its backoff, and a
+  detail-named file this build cannot admit (corrupt, foreign, another
+  version) is left untouched: both still count against the bound, and the
+  oldest other records go instead.
+- Bound 0 is refused with a reason. When a new bound is saved but eviction
+  fails, the settings carry `eviction_error` and the next write tries again.
+  Publishing a detail record checks only its own target: an existing target
+  must be an admitted record not in an active cooldown.
+- Eviction holds the detail directory admission, so a detail record is not
+  removed while it is being replaced. Search and tree writes do not hold it;
+  instead a row is deleted only if it still has the `searched_at` or
+  `cached_at` that was measured, and a file only if it still has the measured
+  length and modification time, so a record rewritten meanwhile stays.
+  Coordination is per process and per lexical directory path; separate
+  processes and path aliases are not coordinated.
+- Offline discovery projects each detail record into its listing entry as it
+  reads it, so it holds listing entries, not response bodies.
 - The desktop shows the bound and each store's use under Library maintenance,
   **Hugging Face cache**, and sends a new size; Find models has a **Refresh**
   button that searches Hugging Face again.

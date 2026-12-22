@@ -71,10 +71,25 @@ describe('HfCacheSizePanel', () => {
   });
 
   it('disables changes when the backend cannot save a size', async () => {
-    getSettings.mockResolvedValue({ success: true, settings: { ...settings, max_bytes_settable: false } });
+    getSettings.mockResolvedValue({ success: true, settings: {
+      ...settings, max_bytes_settable: false, max_bytes_unsettable_reason: 'Backend reason: no settings store.',
+    } });
     await open();
     expect(screen.getByLabelText('Cache size (GB)')).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
-    expect(screen.getByText(/cannot be changed/)).toBeInTheDocument();
+    expect(screen.getByText('Backend reason: no settings store.')).toBeInTheDocument();
+  });
+
+  it('shows that a size was saved but not yet enforced, in the backend words', async () => {
+    getSettings.mockResolvedValue({ success: true, settings });
+    setSettings.mockResolvedValue({
+      success: true,
+      settings: { ...settings, max_bytes: 1_000_000_000, eviction_error: 'The new size was saved, but older records could not be removed yet: busy' },
+    });
+    await open();
+    fireEvent.change(screen.getByLabelText('Cache size (GB)'), { target: { value: '1' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('could not be removed yet: busy');
+    expect(screen.getByRole('status')).toHaveTextContent('Saved.');
   });
 });

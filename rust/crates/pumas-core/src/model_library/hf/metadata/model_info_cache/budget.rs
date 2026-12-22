@@ -113,6 +113,24 @@ pub(super) fn usage(path: &Path) -> Result<(usize, u64)> {
     ))
 }
 
+/// Whether the size bound may evict the detail file `name` (`bytes` long)
+/// in `root`: only an admitted observation outside an active cooldown, the
+/// same rule `publish` uses to replace one. A record in a cooldown keeps its
+/// backoff, and corrupt, foreign or future-version files are left untouched;
+/// they still count against the bound.
+pub(in crate::model_library::hf) fn evictable(root: &Dir, name: &str, bytes: u64) -> bool {
+    owned_name(name)
+        && read_observation(root, Path::new(name), bytes)
+            .ok()
+            .flatten()
+            .is_some_and(|observation| {
+                known_observation(name, &observation)
+                    && observation
+                        .blocked_until
+                        .is_none_or(|until| until <= Utc::now())
+            })
+}
+
 // Read-only discovery reuses this family's filename, handle and identity
 // admission. The size bound limits how much there is to read.
 pub(super) fn visit_observations(

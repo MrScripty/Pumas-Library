@@ -27,7 +27,9 @@ const MAX_REFRESH_PARTICIPANTS: usize = 32;
 mod budget;
 mod local_discovery;
 
-pub(in crate::model_library::hf) use budget::owned_name as is_detail_file_name;
+pub(in crate::model_library::hf) use budget::{
+    evictable as detail_file_evictable, owned_name as is_detail_file_name,
+};
 
 // A narrow registry for anonymous observation refreshes. Weak entries cannot
 // retain a client, payload, credential or physical store lifetime. The bound
@@ -728,6 +730,7 @@ impl HuggingFaceClient {
             }
         };
         let budget_guard = slot.lock_owned().await;
+        let written = serde_json::to_vec_pretty(&observation).map_or(0, |bytes| bytes.len() as u64);
         let result = self
             .store_lifetime
             .spawn_blocking(move || {
@@ -739,7 +742,7 @@ impl HuggingFaceClient {
             })
             .await;
         if matches!(result, Ok(Ok(()))) {
-            self.enforce_cache_bound().await;
+            self.enforce_cache_bound(written).await;
         } else {
             tracing::warn!(
                 "HuggingFace metadata cache write unavailable; live metadata remains usable"
@@ -842,6 +845,34 @@ async fn metadata_fixture_live_gate(path: &std::path::Path) {
                 .unwrap();
         }
     }
+}
+
+/// Write an admitted anonymous detail record for `repo` into the client's
+/// cache, validated now, for tests outside this module.
+#[cfg(test)]
+pub(in crate::model_library::hf) fn seed_test_detail_record(
+    client: &HuggingFaceClient,
+    repo: &str,
+) -> PathBuf {
+    let url = format!("{}/models/{repo}", client.api_base_url());
+    let body = format!(
+        r#"{{"modelId":"{repo}","sha":"{}","downloads":1,"pipeline_tag":"text-generation","tags":["safetensors"]}}"#,
+        "a".repeat(40)
+    );
+    let observation = Observation {
+        version: 1,
+        url: url.clone(),
+        body: Some(RawValue::from_string(body).unwrap()),
+        etag: Some("\"seed\"".into()),
+        last_modified: None,
+        validated_at: Some(Utc::now()),
+        ttl_seconds: REPO_CACHE_TTL_SECS,
+        blocked_until: None,
+        seen_with: None,
+    };
+    let path = cache_path(client, &url);
+    atomic_write_json(&path, &observation, false).unwrap();
+    path
 }
 
 #[cfg(test)]
@@ -996,6 +1027,71 @@ mod tests {
         assert!(fixture.request(1).contains("if-none-match: \"a\"\r\n"));
     }
 
+    fn upstream_row(
+        repo: &str,
+        last_modified: chrono::DateTime<Utc>,
+    ) -> crate::models::HuggingFaceModel {
+        crate::models::HuggingFaceModel {
+            repo_id: repo.into(),
+            name: repo.into(),
+            developer: "acme".into(),
+            kind: "text-generation".into(),
+            formats: vec![],
+            quants: vec![],
+            download_options: vec![],
+            url: String::new(),
+            release_date: Some(last_modified.to_rfc3339()),
+            model_card: None,
+            license: None,
+            downloads: None,
+            total_size_bytes: None,
+            quant_sizes: None,
+            compatible_engines: vec![],
+            observed_at: None,
+            cached: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_detail_is_revalidated_only_when_a_search_saw_a_later_change() {
+        let fixture = Fixture::new(vec![
+            ("200 OK", "ETag: \"a\"\r\n", body("acme/model", 'a', 12)),
+            ("304 Not Modified", "ETag: \"a\"\r\n", String::new()),
+        ])
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        let search = Arc::new(
+            crate::model_library::HfSearchCache::new(root.path().join("search.sqlite")).unwrap(),
+        );
+        let mut client = fixture.client(root.path()).await;
+        client.set_search_cache(search.clone());
+        client.get_model_info_cached("acme/model").await.unwrap();
+        fixture.expire(&client);
+        // Changed before the record was validated: reused, no request.
+        search
+            .cache_repo_details(&upstream_row(
+                "acme/model",
+                Utc::now() - chrono::TimeDelta::days(3),
+            ))
+            .unwrap();
+        client.get_model_info_cached("acme/model").await.unwrap();
+        assert_eq!(fixture.count(), 1);
+        // Changed after it: revalidated with its validator.
+        search
+            .cache_repo_details(&upstream_row(
+                "acme/model",
+                Utc::now() - chrono::TimeDelta::days(1),
+            ))
+            .unwrap();
+        client.get_model_info_cached("acme/model").await.unwrap();
+        assert_eq!(fixture.count(), 2);
+        assert!(fixture.request(1).contains("if-none-match: \"a\"\r\n"));
+        // The 304 refreshed the validation time, so the same change does not
+        // trigger again.
+        client.get_model_info_cached("acme/model").await.unwrap();
+        assert_eq!(fixture.count(), 2);
+    }
+
     #[tokio::test]
     async fn etag_304_revalidates_exact_body_and_200_replaces_it() {
         let fixture = Fixture::new(vec![
@@ -1120,6 +1216,47 @@ mod tests {
                 assert!(!fixture.path(&client, "acme/model").exists());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn the_size_bound_keeps_cooldown_and_unreadable_records_and_evicts_the_rest() {
+        let fixture = Fixture::new(vec![
+            ("429 Too Many Requests", "Retry-After: 600\r\n", "{}".into()),
+            ("200 OK", "", body("other/model", 'b', 2)),
+        ])
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        let mut client = fixture.client(root.path()).await;
+        client.set_search_cache(Arc::new(
+            crate::model_library::HfSearchCache::new(root.path().join("search.sqlite")).unwrap(),
+        ));
+        assert!(client.get_model_info_cached("acme/model").await.is_err());
+        client.get_model_info_cached("other/model").await.unwrap();
+        let cooldown = fixture.path(&client, "acme/model");
+        let ordinary = fixture.path(&client, "other/model");
+        // A detail-named file this build cannot read (another version).
+        let unreadable = root
+            .path()
+            .join(format!("hf_{}_metadata_v1.json", "e".repeat(64)));
+        std::fs::write(&unreadable, br#"{"version":999}"#).unwrap();
+        assert!(cooldown.exists() && ordinary.exists());
+
+        let bound = client.set_cache_max_bytes(1).await.unwrap();
+        // The cooldown keeps its backoff and the unknown file is untouched;
+        // both still count. The ordinary record goes.
+        assert!(cooldown.exists() && unreadable.exists());
+        assert!(!ordinary.exists());
+        assert_eq!(bound.evicted_records, 1);
+        assert_eq!(
+            bound.model_detail_bytes,
+            std::fs::metadata(&cooldown).unwrap().len()
+                + std::fs::metadata(&unreadable).unwrap().len()
+        );
+        assert!(matches!(
+            client.get_model_info_cached("acme/model").await,
+            Err(PumasError::RateLimited { .. })
+        ));
+        assert_eq!(fixture.count(), 2);
     }
 
     #[tokio::test]

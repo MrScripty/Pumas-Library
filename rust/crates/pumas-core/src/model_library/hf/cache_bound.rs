@@ -11,15 +11,24 @@
 //! The bound is saved with the search cache's settings (`cache_config`
 //! `max_size_bytes`). Without a search cache the default applies and cannot
 //! be changed. Lowering it evicts at once.
+//!
+//! Measuring lists every store, so a write does not measure: it adds its
+//! size to a running estimate per cache directory (in this process), and
+//! the stores are measured and evicted only when the estimate passes the
+//! bound, or before any figure is known.
 
 use super::HuggingFaceClient;
 use crate::model_library::hf_cache::{HfSearchCache, SearchCacheKey, HF_CACHE_DEFAULT_MAX_BYTES};
 use crate::model_library::types::HfCacheBound;
 use crate::{PumasError, Result};
 use chrono::{DateTime, Utc};
+use std::collections::HashMap;
 use std::ffi::OsString;
-use std::path::Path;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+
+const UNSETTABLE: &str = "The Hugging Face cache size cannot be changed: the search cache \
+                          database, which keeps the setting, is unavailable";
 
 /// One record that counts against the bound.
 #[derive(Debug, Clone)]
@@ -27,11 +36,15 @@ pub(crate) struct BoundRecord<K> {
     /// When the record was last learned from Hugging Face.
     pub(crate) observed: DateTime<Utc>,
     pub(crate) bytes: u64,
+    /// Whether the bound may remove it. A record it may not remove (a
+    /// detail in a rate-limit cooldown, a file this build cannot read)
+    /// still counts.
+    pub(crate) evictable: bool,
     pub(crate) key: K,
 }
 
 /// The records to remove so the rest fit `max_bytes`: observed longest ago
-/// first, ties in the given order.
+/// first, ties in the given order, skipping records that may not be removed.
 pub(crate) fn oldest_first<K>(
     mut records: Vec<BoundRecord<K>>,
     max_bytes: u64,
@@ -45,6 +58,9 @@ pub(crate) fn oldest_first<K>(
     for record in records {
         if total <= max_bytes {
             break;
+        }
+        if !record.evictable {
+            continue;
         }
         total = total.saturating_sub(record.bytes);
         victims.push(record);
@@ -62,14 +78,20 @@ enum Store {
 #[derive(Debug, Clone)]
 enum Key {
     Search(SearchCacheKey),
-    File(Store, OsString),
+    /// A file as measured: removed only if it is still that file.
+    File {
+        store: Store,
+        name: OsString,
+        modified: Option<cap_std::time::SystemTime>,
+        bytes: u64,
+    },
 }
 
 impl Key {
     fn store(&self) -> Store {
         match self {
             Self::Search(_) => Store::Search,
-            Self::File(store, _) => *store,
+            Self::File { store, .. } => *store,
         }
     }
 }
@@ -100,7 +122,10 @@ fn file_records(cache_dir: &Path) -> Result<Vec<BoundRecord<Key>>> {
     {
         let entry = entry.map_err(|e| PumasError::io_with_path(e, cache_dir))?;
         let name = entry.file_name();
-        let Some(store) = name.to_str().and_then(file_store) else {
+        let Some((text, store)) = name
+            .to_str()
+            .and_then(|text| file_store(text).map(|store| (text, store)))
+        else {
             continue;
         };
         let metadata = match root.symlink_metadata(&name) {
@@ -112,15 +137,22 @@ fn file_records(cache_dir: &Path) -> Result<Vec<BoundRecord<Key>>> {
         if !metadata.is_file() {
             continue;
         }
-        let observed = metadata
-            .modified()
-            .ok()
+        let modified = metadata.modified().ok();
+        let observed = modified
             .map(|time| DateTime::<Utc>::from(time.into_std()))
             .unwrap_or(DateTime::UNIX_EPOCH);
+        let evictable = store != Store::ModelDetail
+            || super::metadata::detail_file_evictable(&root, text, metadata.len());
         records.push(BoundRecord {
             observed,
             bytes: metadata.len(),
-            key: Key::File(store, name),
+            evictable,
+            key: Key::File {
+                store,
+                name,
+                modified,
+                bytes: metadata.len(),
+            },
         });
     }
     Ok(records)
@@ -150,9 +182,65 @@ fn max_bytes(search: Option<&HfSearchCache>) -> Result<u64> {
     })
 }
 
+/// The last measured use of each cache directory plus what was written
+/// since, in this process.
+fn usage_estimates() -> &'static Mutex<HashMap<PathBuf, u64>> {
+    static ESTIMATES: OnceLock<Mutex<HashMap<PathBuf, u64>>> = OnceLock::new();
+    ESTIMATES.get_or_init(Default::default)
+}
+
+fn set_estimate(cache_dir: &Path, used: u64) {
+    if let Ok(mut estimates) = usage_estimates().lock() {
+        estimates.insert(cache_dir.to_path_buf(), used);
+    }
+}
+
+/// Add `added` to the directory's estimate if one is known and the sum
+/// still fits `max_bytes`. `false` means the stores must be measured.
+fn add_within_estimate(cache_dir: &Path, added: u64, max_bytes: u64) -> bool {
+    let Ok(mut estimates) = usage_estimates().lock() else {
+        return false;
+    };
+    match estimates.get_mut(cache_dir) {
+        Some(used) if used.saturating_add(added) <= max_bytes => {
+            *used = used.saturating_add(added);
+            true
+        }
+        _ => false,
+    }
+}
+
+struct Applied {
+    bound: HfCacheBound,
+    rows_removed: usize,
+}
+
+/// Remove `name` only if it is still the regular file that was measured: a
+/// file rewritten since is a newer observation.
+fn remove_if_unchanged(
+    dir: &cap_std::fs::Dir,
+    name: &OsString,
+    modified: Option<cap_std::time::SystemTime>,
+    bytes: u64,
+) -> std::io::Result<bool> {
+    let metadata = match dir.symlink_metadata(name) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    if !metadata.is_file() || metadata.len() != bytes || metadata.modified().ok() != modified {
+        return Ok(false);
+    }
+    match dir.remove_file(name) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 /// Measure every store and, when `evict`, remove the oldest records until
 /// the rest fit. Returns the bound as it stands afterwards.
-fn apply(cache_dir: &Path, search: Option<&HfSearchCache>, evict: bool) -> Result<HfCacheBound> {
+fn apply(cache_dir: &Path, search: Option<&HfSearchCache>, evict: bool) -> Result<Applied> {
     let max_bytes = max_bytes(search)?;
     let mut records = Vec::new();
     if let Some(cache) = search {
@@ -163,6 +251,7 @@ fn apply(cache_dir: &Path, search: Option<&HfSearchCache>, evict: bool) -> Resul
                 .map(|record| BoundRecord {
                     observed: record.observed,
                     bytes: record.bytes,
+                    evictable: record.evictable,
                     key: Key::Search(record.key),
                 }),
         );
@@ -179,11 +268,21 @@ fn apply(cache_dir: &Path, search: Option<&HfSearchCache>, evict: bool) -> Resul
         Vec::new()
     };
     let mut rows = Vec::new();
+    let mut row_bytes = 0_u64;
+    let mut files_removed = 0;
     let mut root = None;
     for victim in &victims {
         match &victim.key {
-            Key::Search(key) => rows.push(key.clone()),
-            Key::File(_, name) => {
+            Key::Search(key) => {
+                rows.push(key.clone());
+                row_bytes = row_bytes.saturating_add(victim.bytes);
+            }
+            Key::File {
+                name,
+                modified,
+                bytes,
+                ..
+            } => {
                 let dir = match &root {
                     Some(dir) => dir,
                     None => root.insert(
@@ -191,65 +290,122 @@ fn apply(cache_dir: &Path, search: Option<&HfSearchCache>, evict: bool) -> Resul
                             .map_err(|e| PumasError::io_with_path(e, cache_dir))?,
                     ),
                 };
-                match dir.remove_file(name) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(PumasError::io_with_path(error, cache_dir)),
+                if remove_if_unchanged(dir, name, *modified, *bytes)
+                    .map_err(|e| PumasError::io_with_path(e, cache_dir))?
+                {
+                    files_removed += 1;
+                    let slot = usage.slot(victim.key.store());
+                    *slot = slot.saturating_sub(victim.bytes);
                 }
             }
         }
-        let slot = usage.slot(victim.key.store());
-        *slot = slot.saturating_sub(victim.bytes);
     }
-    if let Some(cache) = search {
-        cache.remove_bound_records(&rows)?;
+    let rows_removed = match search {
+        Some(cache) => cache.remove_bound_records(&rows)?,
+        None => 0,
+    };
+    if rows_removed > 0 {
+        // Rows rewritten since they were measured stay; the figure is
+        // approximate until the next measurement.
+        let removed_share = if rows.is_empty() {
+            0
+        } else {
+            u64::try_from(u128::from(row_bytes) * rows_removed as u128 / rows.len() as u128)
+                .unwrap_or(row_bytes)
+        };
+        usage.search = usage.search.saturating_sub(removed_share);
     }
-    if !victims.is_empty() {
+    let evicted_records = files_removed + rows_removed;
+    if evicted_records > 0 {
         tracing::debug!(
-            evicted = victims.len(),
+            evicted = evicted_records,
             max_bytes,
             "Evicted the oldest Hugging Face cache records"
         );
     }
-    Ok(HfCacheBound {
-        max_bytes,
-        default_max_bytes: HF_CACHE_DEFAULT_MAX_BYTES,
-        used_bytes: usage
-            .search
-            .saturating_add(usage.tree)
-            .saturating_add(usage.detail),
-        search_cache_bytes: usage.search,
-        repo_tree_bytes: usage.tree,
-        model_detail_bytes: usage.detail,
-        evicted_records: victims.len(),
-        max_bytes_settable: search.is_some(),
+    let used_bytes = usage
+        .search
+        .saturating_add(usage.tree)
+        .saturating_add(usage.detail);
+    set_estimate(cache_dir, used_bytes);
+    Ok(Applied {
+        bound: HfCacheBound {
+            max_bytes,
+            default_max_bytes: HF_CACHE_DEFAULT_MAX_BYTES,
+            used_bytes,
+            search_cache_bytes: usage.search,
+            repo_tree_bytes: usage.tree,
+            model_detail_bytes: usage.detail,
+            evicted_records,
+            max_bytes_settable: search.is_some(),
+            max_bytes_unsettable_reason: search.is_none().then(|| UNSETTABLE.to_string()),
+            eviction_error: None,
+        },
+        rows_removed,
     })
 }
 
+#[derive(Clone, Copy)]
+enum Run {
+    Measure,
+    /// After a write of about `added` bytes.
+    Enforce {
+        added: u64,
+    },
+    Set(u64),
+}
+
 impl HuggingFaceClient {
-    async fn run_cache_bound(&self, set: Option<u64>, evict: bool) -> Result<HfCacheBound> {
+    async fn run_cache_bound(&self, run: Run) -> Result<Option<HfCacheBound>> {
         // Serialized with model-detail writes, which hold the same directory
-        // admission, so a record is never removed while it is being replaced.
+        // admission, so a detail record is never removed while it is being
+        // replaced. Search rows and tree files can be rewritten meanwhile;
+        // eviction then leaves the newer row or file in place.
         let guard = self.lock_model_detail_dir().await?;
         let cache_dir = self.cache_dir.clone();
         let search: Option<Arc<HfSearchCache>> = self.search_cache.clone();
         self.store_lifetime
             .spawn_blocking(move || {
                 let _admission = guard;
-                if let Some(max_bytes) = set {
-                    match &search {
-                        Some(cache) => cache.set_max_size_bytes(max_bytes)?,
-                        None => {
+                let search = search.as_deref();
+                match run {
+                    Run::Measure => apply(&cache_dir, search, false).map(|done| Some(done.bound)),
+                    Run::Enforce { added } => {
+                        if add_within_estimate(&cache_dir, added, max_bytes(search)?) {
+                            return Ok(None);
+                        }
+                        apply(&cache_dir, search, true).map(|done| Some(done.bound))
+                    }
+                    Run::Set(max_bytes) => {
+                        let Some(cache) = search else {
                             return Err(PumasError::Config {
-                                message: "The Hugging Face cache size cannot be changed: the \
-                                          search cache database, which keeps the setting, is \
-                                          unavailable"
-                                    .into(),
-                            })
+                                message: UNSETTABLE.into(),
+                            });
+                        };
+                        cache.set_max_size_bytes(max_bytes)?;
+                        match apply(&cache_dir, search, true) {
+                            Ok(done) => {
+                                if done.rows_removed > 0 {
+                                    // Return freed pages to the disk.
+                                    if let Err(error) = cache.compact() {
+                                        tracing::warn!(%error, "HF search cache not compacted");
+                                    }
+                                }
+                                Ok(Some(done.bound))
+                            }
+                            // Saved, but not yet enforced: say so with the
+                            // stores as they stand.
+                            Err(error) => {
+                                let mut bound = apply(&cache_dir, search, false)?.bound;
+                                bound.eviction_error = Some(format!(
+                                    "The new size was saved, but older records could not be \
+                                     removed yet: {error}"
+                                ));
+                                Ok(Some(bound))
+                            }
                         }
                     }
                 }
-                apply(&cache_dir, search.as_deref(), evict)
             })
             .await
             .map_err(|error| {
@@ -260,12 +416,15 @@ impl HuggingFaceClient {
     /// The size bound over the Hugging Face caches and what each store holds
     /// now. Reads only.
     pub async fn cache_bound(&self) -> Result<HfCacheBound> {
-        self.run_cache_bound(None, false).await
+        self.run_cache_bound(Run::Measure)
+            .await?
+            .ok_or_else(|| PumasError::Other("HF cache bound was not measured".into()))
     }
 
     /// Set the size bound over the Hugging Face caches, in bytes, and evict
     /// the oldest records at once until the stores fit it. Refused for 0 and
-    /// when there is no search cache to keep the setting.
+    /// when there is no search cache to keep the setting. When the size is
+    /// saved but eviction fails, the result carries `eviction_error`.
     pub async fn set_cache_max_bytes(&self, max_bytes: u64) -> Result<HfCacheBound> {
         if max_bytes == 0 {
             return Err(PumasError::Validation {
@@ -273,15 +432,28 @@ impl HuggingFaceClient {
                 message: "The Hugging Face cache size must be at least 1 byte".into(),
             });
         }
-        self.run_cache_bound(Some(max_bytes), true).await
+        self.run_cache_bound(Run::Set(max_bytes))
+            .await?
+            .ok_or_else(|| PumasError::Other("HF cache bound was not measured".into()))
     }
 
-    /// Evict down to the bound after a write. A failure is logged, not
-    /// returned: the write it follows already succeeded, and the next write
-    /// enforces the bound again.
-    pub(crate) async fn enforce_cache_bound(&self) {
-        if let Err(error) = self.run_cache_bound(None, true).await {
+    /// Keep the stores within the bound after a write of about
+    /// `added_bytes`. A failure is logged, not returned: the write it follows
+    /// already succeeded, and the next write enforces the bound again.
+    pub(crate) async fn enforce_cache_bound(&self, added_bytes: u64) {
+        if let Err(error) = self
+            .run_cache_bound(Run::Enforce { added: added_bytes })
+            .await
+        {
             tracing::warn!(%error, "Hugging Face cache size bound not enforced");
+        }
+    }
+
+    /// Forget this directory's usage estimate, so the next write measures.
+    #[cfg(test)]
+    pub(crate) fn forget_cache_usage_estimate(&self) {
+        if let Ok(mut estimates) = usage_estimates().lock() {
+            estimates.remove(&self.cache_dir);
         }
     }
 }
@@ -294,8 +466,21 @@ mod tests {
         BoundRecord {
             observed: DateTime::from_timestamp(seconds, 0).unwrap(),
             bytes,
+            evictable: true,
             key,
         }
+    }
+
+    #[test]
+    fn a_record_the_bound_may_not_remove_still_counts_and_is_skipped() {
+        let mut protected = record(5, 10, "protected");
+        protected.evictable = false;
+        let records = vec![protected, record(10, 10, "old"), record(20, 10, "new")];
+        let victims: Vec<_> = oldest_first(records, 20)
+            .into_iter()
+            .map(|record| record.key)
+            .collect();
+        assert_eq!(victims, ["old"]);
     }
 
     #[test]
@@ -392,10 +577,6 @@ mod tests {
             .unwrap();
     }
 
-    fn detail_name(index: u8) -> String {
-        format!("hf_{}_metadata_v1.json", format!("{index:02x}").repeat(32))
-    }
-
     #[tokio::test]
     async fn one_bound_spans_all_three_stores_and_evicts_the_oldest_first() {
         let stores = stores();
@@ -412,8 +593,9 @@ mod tests {
             "UPDATE search_cache SET searched_at = ?1",
             &rfc3339_days_ago(40),
         );
-        let detail = stores.cache_dir.join(detail_name(1));
-        write_aged(&detail, 1000, 30);
+        let detail = super::super::metadata::seed_test_detail_record(&stores.client, "acme/detail");
+        age_file(&detail, 30);
+        let detail_bytes = std::fs::metadata(&detail).unwrap().len();
         stores
             .search
             .cache_repo_details(&model("acme/row"))
@@ -441,9 +623,12 @@ mod tests {
         let before = stores.client.cache_bound().await.unwrap();
         assert_eq!(before.max_bytes, HF_CACHE_DEFAULT_MAX_BYTES);
         assert_eq!(before.repo_tree_bytes, 2000);
-        assert_eq!(before.model_detail_bytes, 1000);
+        assert_eq!(before.model_detail_bytes, detail_bytes);
         assert_eq!(before.search_cache_bytes, search_row + repo_row);
-        assert_eq!(before.used_bytes, 3000 + search_row + repo_row);
+        assert_eq!(
+            before.used_bytes,
+            2000 + detail_bytes + search_row + repo_row
+        );
         assert_eq!(before.evicted_records, 0);
 
         // Lowering the bound evicts at once: just enough for the two oldest,
@@ -458,7 +643,7 @@ mod tests {
         assert_eq!(stores.search.get_stats().unwrap().search_count, 0);
         assert!(detail.exists() && new_tree.exists());
         assert_eq!(stores.search.get_stats().unwrap().repo_count, 1);
-        assert_eq!(after.used_bytes, 2000 + repo_row);
+        assert_eq!(after.used_bytes, 1000 + detail_bytes + repo_row);
         assert_eq!(
             stores.search.get_config().unwrap().max_size_bytes,
             before.used_bytes - 1000 - search_row
@@ -480,8 +665,8 @@ mod tests {
         // A year-old record of every kind stays while the stores fit.
         let tree = stores.cache_dir.join("hf_acme_year_files.json");
         write_aged(&tree, 1000, 365);
-        let detail = stores.cache_dir.join(detail_name(2));
-        write_aged(&detail, 1000, 365);
+        let detail = super::super::metadata::seed_test_detail_record(&stores.client, "acme/year");
+        age_file(&detail, 365);
         stores
             .search
             .cache_search_results("q", None, 10, 0, &["acme/row".to_string()])
@@ -500,7 +685,7 @@ mod tests {
             "UPDATE repo_details SET cached_at = ?1",
             &rfc3339_days_ago(365),
         );
-        stores.client.enforce_cache_bound().await;
+        stores.client.enforce_cache_bound(0).await;
         assert!(tree.exists() && detail.exists());
         let cached = stores
             .search
@@ -515,7 +700,7 @@ mod tests {
         stores.search.set_max_size_bytes(1000).unwrap();
         let fresh = stores.cache_dir.join("hf_acme_fresh_files.json");
         write_aged(&fresh, 1000, 0);
-        stores.client.enforce_cache_bound().await;
+        stores.client.enforce_cache_bound(0).await;
         assert!(fresh.exists());
         assert!(!tree.exists() && !detail.exists());
         assert_eq!(stores.client.cache_bound().await.unwrap().used_bytes, 1000);
@@ -602,5 +787,76 @@ mod tests {
                 .max_size_bytes,
             123456
         );
+    }
+
+    #[tokio::test]
+    async fn a_row_or_file_rewritten_after_it_was_measured_is_not_evicted() {
+        let stores = stores();
+        stores
+            .search
+            .cache_search_results("q", None, 10, 0, &["acme/row".to_string()])
+            .unwrap();
+        let measured = stores.search.bound_records().unwrap();
+        // The search is repeated before eviction acts on the measurement.
+        sql(
+            &stores.db,
+            "UPDATE search_cache SET searched_at = ?1",
+            &Utc::now().to_rfc3339(),
+        );
+        let keys: Vec<_> = measured.into_iter().map(|record| record.key).collect();
+        assert_eq!(stores.search.remove_bound_records(&keys).unwrap(), 0);
+        assert_eq!(stores.search.get_stats().unwrap().search_count, 1);
+
+        let tree = stores.cache_dir.join("hf_acme_race_files.json");
+        write_aged(&tree, 100, 3);
+        let dir = crate::platform::capability_fs::open_directory(&stores.cache_dir).unwrap();
+        let name = OsString::from("hf_acme_race_files.json");
+        let modified = dir.symlink_metadata(&name).unwrap().modified().ok();
+        // Rewritten with the same size: only the time tells it apart.
+        write_aged(&tree, 100, 0);
+        assert!(!remove_if_unchanged(&dir, &name, modified, 100).unwrap());
+        assert!(tree.exists());
+        let modified = dir.symlink_metadata(&name).unwrap().modified().ok();
+        assert!(remove_if_unchanged(&dir, &name, modified, 100).unwrap());
+        assert!(!tree.exists());
+    }
+
+    #[tokio::test]
+    async fn writes_within_the_estimate_do_not_measure_and_passing_it_does() {
+        let stores = stores();
+        stores.search.set_max_size_bytes(1500).unwrap();
+        let first = stores.cache_dir.join("hf_acme_first_files.json");
+        write_aged(&first, 1000, 2);
+        stores.client.enforce_cache_bound(1000).await;
+        assert!(first.exists());
+        // A file written behind this process's back is not seen while the
+        // estimate says the stores fit...
+        let second = stores.cache_dir.join("hf_acme_second_files.json");
+        write_aged(&second, 1000, 1);
+        stores.client.enforce_cache_bound(10).await;
+        assert!(first.exists() && second.exists());
+        // ...and a write that passes the estimate measures and evicts.
+        stores.client.enforce_cache_bound(1000).await;
+        assert!(!first.exists() && second.exists());
+        // So does a write with no estimate known.
+        write_aged(&first, 1000, 3);
+        stores.client.forget_cache_usage_estimate();
+        stores.client.enforce_cache_bound(0).await;
+        assert!(!first.exists() && second.exists());
+    }
+
+    #[tokio::test]
+    async fn an_unsettable_bound_and_a_saved_but_unenforced_bound_carry_reasons() {
+        let stores = stores();
+        let without_search = HuggingFaceClient::new(stores.cache_dir.join("other")).unwrap();
+        let bound = without_search.cache_bound().await.unwrap();
+        assert!(!bound.max_bytes_settable);
+        assert!(bound
+            .max_bytes_unsettable_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("search cache database")));
+        let bound = stores.client.cache_bound().await.unwrap();
+        assert!(bound.max_bytes_settable && bound.max_bytes_unsettable_reason.is_none());
+        assert!(bound.eviction_error.is_none());
     }
 }

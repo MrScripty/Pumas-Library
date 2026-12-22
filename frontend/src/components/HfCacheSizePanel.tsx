@@ -76,6 +76,7 @@ export function HfCacheSizePanel() {
         setNotice(evicted > 0
           ? `Saved. ${evicted} oldest ${evicted === 1 ? 'record was' : 'records were'} removed to fit.`
           : 'Saved.');
+        if (result.settings.eviction_error) setError(result.settings.eviction_error);
       } else {
         setError(result.error);
       }
@@ -173,8 +174,8 @@ export function HfCacheSizePanel() {
                   Use default ({formatBytes(settings.default_max_bytes)})
                 </button>
               </form>
-              {!settings.max_bytes_settable && (
-                <p className="note">The size cannot be changed because the search cache database is unavailable.</p>
+              {!settings.max_bytes_settable && settings.max_bytes_unsettable_reason && (
+                <p className="note">{settings.max_bytes_unsettable_reason}</p>
               )}
             </>
           )}

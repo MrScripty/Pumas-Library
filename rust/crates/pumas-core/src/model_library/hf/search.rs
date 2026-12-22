@@ -162,6 +162,18 @@ async fn cache_repo_details_async(
     .map_err(|err| PumasError::Other(format!("Failed to join HF repo cache write task: {}", err)))?
 }
 
+async fn rewrite_repo_details_unobserved_async(
+    cache: Arc<HfSearchCache>,
+    model: HuggingFaceModel,
+    seen_with: Option<HfSeenWith>,
+) -> Result<()> {
+    tokio::task::spawn_blocking(move || cache.rewrite_repo_details_unobserved(&model, seen_with))
+        .await
+        .map_err(|err| {
+            PumasError::Other(format!("Failed to join HF repo cache write task: {}", err))
+        })?
+}
+
 async fn needs_repo_refresh_async(
     cache: Arc<HfSearchCache>,
     repo_id: String,
@@ -269,9 +281,15 @@ impl HuggingFaceClient {
 
                 for (model, learned) in &enriched {
                     let rewrite_seen_with = row_seen_with(None, *learned);
-                    if let Err(e) =
-                        cache_repo_details_async(cache.clone(), model.clone(), rewrite_seen_with)
-                            .await
+                    // No search was sent, so the row keeps its observation
+                    // time (and its place in the size bound's order); a tree
+                    // fetched meanwhile keeps its own file time.
+                    if let Err(e) = rewrite_repo_details_unobserved_async(
+                        cache.clone(),
+                        model.clone(),
+                        rewrite_seen_with,
+                    )
+                    .await
                     {
                         warn!(
                             "Failed to refresh cached repo details for {}: {}",
@@ -280,7 +298,8 @@ impl HuggingFaceClient {
                     }
                 }
 
-                self.enforce_cache_bound().await;
+                // The rows were rewritten in place; nothing new to count.
+                self.enforce_cache_bound(0).await;
                 return Ok(enriched.into_iter().map(|(model, _)| model).collect());
             }
             Ok(None) => {
@@ -322,7 +341,10 @@ impl HuggingFaceClient {
                 warn!("Failed to cache repo details for {}: {}", model.repo_id, e);
             }
         }
-        self.enforce_cache_bound().await;
+        let written = enriched.iter().fold(0_u64, |total, (model, _)| {
+            total.saturating_add(serde_json::to_vec(model).map_or(0, |bytes| bytes.len() as u64))
+        });
+        self.enforce_cache_bound(written).await;
 
         Ok(enriched.into_iter().map(|(model, _)| model).collect())
     }

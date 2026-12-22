@@ -25,8 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   together, and when it is reached the oldest saved results are removed
   first. It replaces the search cache's 4 GiB limit, the unlimited file lists
   and the 256-record / 64 MiB limit on model details. Lowering it removes the
-  oldest results at once; an install still on the old 4 GiB default moves to
-  the new default once.
+  oldest results at once and shrinks the search database file; an install
+  still on the old 4 GiB default moves to the new default once. A model
+  detail held back by a Hugging Face rate limit keeps its wait time.
 - **Refresh** in Find models searches Hugging Face again instead of reusing
   the saved result (`search_hf_models` takes `refresh: true`).
 

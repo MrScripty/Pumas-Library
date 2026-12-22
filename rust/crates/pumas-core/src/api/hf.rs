@@ -365,10 +365,12 @@ impl PumasApi {
 
     /// Search for models on HuggingFace.
     ///
-    /// Uses intelligent caching to minimize API calls:
-    /// - Cached results are returned immediately if fresh (< 24 hours)
+    /// Uses the Hugging Face caches to minimize API calls:
+    /// - A cached search is returned at once, whatever its age, until the
+    ///   cache size bound evicts it (`search_hf_models_with_options` with
+    ///   `refresh` asks again)
     /// - Model details including download sizes are enriched from cache
-    /// - Falls back to API when cache is stale or missing
+    /// - Falls back to the API when the search is not cached
     pub async fn search_hf_models(
         &self,
         query: &str,

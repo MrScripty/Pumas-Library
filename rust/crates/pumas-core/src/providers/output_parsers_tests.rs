@@ -362,7 +362,8 @@ async fn a_named_tool_use_template_in_additional_chat_templates_chooses_the_pars
     let fixture = unknown_family().jinja_template("{{ messages }}");
     let other = fixture.dir.path().join("chat_templates");
     std::fs::create_dir(&other).unwrap();
-    std::fs::write(other.join("tool_use.jinja"), "<function=").unwrap();
+    // Read, this would choose `qwen3_coder` and fail the test.
+    std::fs::write(other.join("tool_use.jinja"), "<function=x><parameter=y>").unwrap();
     let named = fixture.dir.path().join("additional_chat_templates");
     std::fs::create_dir(&named).unwrap();
     std::fs::write(

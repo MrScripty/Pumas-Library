@@ -694,9 +694,14 @@ fn explicit_aliases(dialect: GenerationDialect, key: &str) -> &'static [&'static
             "chat_template_kwargs.enable_thinking",
             "chat_template_kwargs.thinking",
         ],
-        // SGLang also takes a top-level `thinking` toggle.
+        // SGLang also takes a top-level `thinking` toggle and a `reasoning`
+        // object (`effort` or `reasoning_effort`, `enabled` or `enable`).
         (Sglang, THINKING_KEY) => &[
             "thinking",
+            "reasoning.effort",
+            "reasoning.reasoning_effort",
+            "reasoning.enabled",
+            "reasoning.enable",
             "chat_template_kwargs.reasoning_effort",
             "chat_template_kwargs.enable_thinking",
             "chat_template_kwargs.thinking",

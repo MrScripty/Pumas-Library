@@ -280,6 +280,22 @@ fn each_servers_own_thinking_fields_count_as_the_callers_choice() {
         (GenerationDialect::Sglang, json!({"thinking": "enabled"})),
         (
             GenerationDialect::Sglang,
+            json!({"reasoning": {"effort": "none"}}),
+        ),
+        (
+            GenerationDialect::Sglang,
+            json!({"reasoning": {"reasoning_effort": "low"}}),
+        ),
+        (
+            GenerationDialect::Sglang,
+            json!({"reasoning": {"enabled": true}}),
+        ),
+        (
+            GenerationDialect::Sglang,
+            json!({"reasoning": {"enable": "yes"}}),
+        ),
+        (
+            GenerationDialect::Sglang,
             json!({"chat_template_kwargs": {"thinking": false}}),
         ),
     ] {

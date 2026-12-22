@@ -39,11 +39,11 @@ Pumas offers a Thinking Level only for a model whose chat template reads `enable
 | On | `chat_template_kwargs.enable_thinking: true` | Not sent; the model's own default applies |
 | Low, Medium, High | `chat_template_kwargs.enable_thinking: true` plus `chat_template_kwargs.reasoning_effort` | `reasoning_effort` at that level |
 
-A request that states its own thinking wins on every runtime: `reasoning_effort` or the template's own variables, and also `thinking_token_budget` on vLLM and `thinking` on SGLang.
+A request that states its own thinking wins on every runtime: `reasoning_effort` or the template's own variables, and also `thinking_token_budget` on vLLM, and `thinking` or a `reasoning` object (`effort`, `enabled`) on SGLang.
 
 Pumas sends the Thinking Level on chat requests only. Raw completions have no chat template. Ollama has no plain "on" value, and some Ollama versions refuse an effort level for a model without effort levels, so Pumas does not send On to Ollama. Ollama also refuses a thinking effort for a model it does not report as thinking. So for Low, Medium or High, Pumas asks Ollama for the model's capabilities and sends the level only when they include `thinking`, unless the request states its own level. An older Ollama (such as 0.15) may still refuse an effort level for a thinking model whose Ollama renderer takes none; that request fails with Ollama's 400 and its reason. Choosing On or Off for that model avoids it.
 
-Pumas reads the template's thinking variables again whenever the GGUF file, or a Transformers package's template file, changes. The editor and every request use the same reading. If the template cannot be read, the editor shows the reason and a save is refused with it (a validation error, `-32005`). Requests still get the other saved values but no Thinking Level.
+Pumas reads the template's thinking variables again whenever the GGUF file, or a Transformers package's template file, changes; for a Transformers package that includes a change of its permissions. A template that could not be read is read again on the next request. The editor and every request use the same reading. If the template cannot be read, the editor shows the reason and a save is refused with it (a validation error, `-32005`). Requests still get the other saved values but no Thinking Level.
 
 ## API
 

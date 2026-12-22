@@ -171,7 +171,7 @@ async fn load_inference_snapshot(
             Err(files) if template == TemplateRead::BestEffort => {
                 tracing::warn!(
                     "Applying no saved thinking level to {model_id}: its chat template \
-                     ({files}) could not be read"
+                     could not be read ({files})"
                 );
                 models::ChatTemplateThinking::NONE
             }
@@ -198,17 +198,18 @@ async fn load_inference_snapshot(
 
 /// The thinking controls of a Transformers package's chat template, read
 /// as the launch reads it for its parsers, or the template files that could
-/// not be read. Every request reads them, so the result is kept per package
-/// and read again only when a template file's size or modification time
-/// changes.
+/// not be read. Every request reads them, so a successful read is kept per
+/// package and read again when a template file's size, modification time or
+/// (on Unix) status change time differs, which a permission change also
+/// moves. A failed read is never kept: it is read again on every call.
 async fn transformers_template_thinking(
     package: &std::path::Path,
 ) -> std::result::Result<models::ChatTemplateThinking, String> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    type Identity = Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)>;
-    type Read = std::result::Result<models::ChatTemplateThinking, String>;
-    static READ: OnceLock<Mutex<HashMap<std::path::PathBuf, (Identity, Read)>>> = OnceLock::new();
+    static READ: OnceLock<
+        Mutex<HashMap<std::path::PathBuf, (TemplateFilesIdentity, models::ChatTemplateThinking)>>,
+    > = OnceLock::new();
 
     let identity = template_files_identity(package).await;
     let cache = READ.get_or_init(Default::default);
@@ -218,7 +219,7 @@ async fn transformers_template_thinking(
         .and_then(|read| read.get(package).cloned())
     {
         if known == identity {
-            return read;
+            return Ok(read);
         }
     }
     let format = crate::providers::output_parsers::ModelFormat::read(package).await;
@@ -228,17 +229,24 @@ async fn transformers_template_thinking(
         )),
         Some(files) => Err(files),
     };
-    if let Ok(mut cached) = cache.lock() {
-        cached.insert(package.to_path_buf(), (identity, read.clone()));
+    if let (Ok(thinking), Ok(mut cached)) = (&read, cache.lock()) {
+        cached.insert(package.to_path_buf(), (identity, *thinking));
     }
     read
 }
 
-/// The size and modification time of every file a package's chat template
+/// Each template source's path, size, modification time and status change
+/// time (Unix only); a missing file has none.
+type TemplateFilesIdentity = Vec<(
+    std::path::PathBuf,
+    u64,
+    Option<std::time::SystemTime>,
+    Option<(i64, i64)>,
+)>;
+
+/// The size, modification and status change times of every file a package's chat template
 /// can come from, including the named templates in `additional_chat_templates/`.
-async fn template_files_identity(
-    package: &std::path::Path,
-) -> Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)> {
+async fn template_files_identity(package: &std::path::Path) -> TemplateFilesIdentity {
     let mut paths: Vec<std::path::PathBuf> = [
         "chat_template.jinja",
         "chat_template.json",
@@ -258,13 +266,29 @@ async fn template_files_identity(
     paths.sort();
     let mut identity = Vec::with_capacity(paths.len());
     for path in paths {
-        let (len, modified) = match fs::metadata(&path).await {
-            Ok(metadata) => (metadata.len(), metadata.modified().ok()),
-            Err(_) => (0, None),
+        let (len, modified, changed) = match fs::metadata(&path).await {
+            Ok(metadata) => (
+                metadata.len(),
+                metadata.modified().ok(),
+                status_changed(&metadata),
+            ),
+            Err(_) => (0, None, None),
         };
-        identity.push((path, len, modified));
+        identity.push((path, len, modified, changed));
     }
     identity
+}
+
+/// When a file's status (permissions, owner, links) last changed.
+#[cfg(unix)]
+fn status_changed(metadata: &std::fs::Metadata) -> Option<(i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    Some((metadata.ctime(), metadata.ctime_nsec()))
+}
+
+#[cfg(not(unix))]
+fn status_changed(_metadata: &std::fs::Metadata) -> Option<(i64, i64)> {
+    None
 }
 
 async fn load_effective_model_metadata(

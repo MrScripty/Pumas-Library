@@ -415,9 +415,66 @@ async fn an_unreadable_transformers_template_is_refused_by_the_editor_with_its_r
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("could not be read (tokenizer_config.json)"),
+        error.contains("could not be read (tokenizer_config.json: not valid JSON ("),
         "{error}"
     );
+}
+
+/// The Thinking Level choices the editor offers for a model.
+async fn thinking_levels(state: &AppState, model_id: &str) -> Result<Vec<Value>, String> {
+    let settings = state
+        .api
+        .get_inference_settings(model_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(settings
+        .iter()
+        .find(|setting| setting.key == "reasoning_effort")
+        .and_then(|setting| setting.constraints.as_ref())
+        .and_then(|constraints| constraints.allowed_values.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|level| level["value"].clone())
+        .collect())
+}
+
+#[tokio::test]
+async fn a_changed_or_repaired_transformers_template_is_read_again() {
+    let (_temp_dir, state) = gateway_test_state().await;
+    saved_transformers_model(&state).await;
+    let template = state
+        .api
+        .model_library()
+        .library_root()
+        .join("llm/test/thinker/tokenizer_config.json");
+    // A new template is read, not the kept one.
+    std::fs::write(
+        &template,
+        json!({"chat_template": "{{ reasoning_effort }}"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        thinking_levels(&state, "llm/test/thinker").await.unwrap(),
+        [json!("low"), json!("medium"), json!("high")]
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |bits| std::fs::Permissions::from_mode(bits);
+        std::fs::set_permissions(&template, mode(0o000)).unwrap();
+        // A privileged user reads the file whatever its mode.
+        if std::fs::read(&template).is_err() {
+            let error = thinking_levels(&state, "llm/test/thinker")
+                .await
+                .unwrap_err();
+            assert!(error.contains("tokenizer_config.json: "), "{error}");
+        }
+        std::fs::set_permissions(&template, mode(0o644)).unwrap();
+        assert_eq!(
+            thinking_levels(&state, "llm/test/thinker").await.unwrap(),
+            [json!("low"), json!("medium"), json!("high")]
+        );
+    }
 }
 
 #[tokio::test]

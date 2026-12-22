@@ -331,7 +331,7 @@ async fn a_model_without_a_chat_template_or_readable_metadata_says_so() {
         "{reason}"
     );
     assert!(
-        reason.ends_with("(tokenizer_config.json could not be read)"),
+        reason.contains("(tokenizer_config.json could not be read: not valid JSON ("),
         "{reason}"
     );
 }
@@ -397,7 +397,7 @@ async fn an_unreadable_template_file_is_reported_and_no_later_one_stands_in() {
     assert_eq!(format.unreadable, ["chat_template.jinja"]);
     assert_eq!(
         format.unreadable_templates().as_deref(),
-        Some("chat_template.jinja")
+        Some("chat_template.jinja: not UTF-8 text")
     );
     assert_eq!(
         chosen(&launch("vllm"), ParserKind::ToolCalls, &format),

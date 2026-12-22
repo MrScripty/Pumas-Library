@@ -460,13 +460,38 @@ async fn a_cuda_build_installed_without_its_libraries_is_repaired_in_place() {
         .await
         .unwrap_err();
     assert!(refused.contains("needs no repair"), "{refused}");
-    // A failed repair is kept like a failed installation, and its end was
-    // recorded before it stopped being reported as installing.
+    manager.shutdown_installations().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_repair_is_kept_like_a_failed_installation() {
+    let root = tempfile::TempDir::new().unwrap();
+    let server = FixtureServer::start().await;
+    publish_release(
+        &server,
+        root.path(),
+        build_archive(&["libcudart.so.12", "libcublas.so.12"]),
+    );
+    let api = test_api(root.path()).await;
+    let mut manager = llama_manager(root.path(), &api, &server).await;
+    install(&manager, CUDA_TAG).await.unwrap();
+    let version_dir = manager.version_path(CUDA_TAG).unwrap();
+    std::fs::remove_dir_all(version_dir.join("cuda")).unwrap();
+    // The package indexes are gone, so the repair cannot find what it needs.
+    let mut gone = sources(&server);
+    gone.requirement_indexes = vec![format!("{}/gone/simple/", server.base_url)];
+    gone.wheel_index = format!("{}/gone/simple/", server.base_url);
+    manager.cuda_availability = Arc::new(CudaAvailability::new(gone));
+
+    let error = outcome(manager.repair_version(CUDA_TAG).await.unwrap())
+        .await
+        .unwrap_err();
+    // Its end was recorded before it stopped being reported as installing.
     let status = manager.install_status().await;
     assert_eq!(status.installing_tag, None);
     let failure = status.last_failure.expect("the failed repair is kept");
     assert_eq!(failure.tag, CUDA_TAG);
-    assert_eq!(failure.error, refused);
+    assert_eq!(failure.error, error);
     manager.shutdown_installations().await.unwrap();
 }
 

@@ -227,6 +227,24 @@ describe('failed runtime installs in the Downloads list', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: /Dismiss the failed install of Basalt/ }));
   });
 
+  it('leaves focus the user moved elsewhere during a dismissal', async () => {
+    const second = { ...failure, appId: 'basalt', name: 'Basalt', tag: 'v0.4.0', startedAt: '2026-12-22T09:00:00+00:00' };
+    const onDismiss = vi.fn<(appId: string, startedAt: string) => Promise<string | null>>();
+    const { rerender, props } = renderFailures([failure, second], onDismiss);
+    const open = screen.getByRole('button', { name: 'Open the versions of stable-diffusion.cpp' });
+    onDismiss.mockImplementation(async () => {
+      rerender(<LocalModelsList {...props} runtimeInstallFailures={[second]} />);
+      // The user tabbed on while the request ran (to a control that stays).
+      screen.getByRole('button', { name: 'Open the versions of Basalt' }).focus();
+      return null;
+    });
+    expect(open).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /Dismiss the failed install of stable-diffusion.cpp/ }));
+    });
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Open the versions of Basalt' }));
+  });
+
   it('opens the runtime versions only when an engine opens them', () => {
     const { onOpen } = renderFailures([failure, { ...failure, appId: 'unknown', provider: null, name: 'unknown' }]);
     fireEvent.click(screen.getByRole('button', { name: 'Open the versions of stable-diffusion.cpp' }));

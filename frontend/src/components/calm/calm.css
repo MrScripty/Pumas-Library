@@ -292,7 +292,7 @@
   position: relative; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; color: var(--text-3);
 }
 .calm .act:hover:not(:disabled) { background: var(--shelf-2); color: var(--text); }
-.calm .act:disabled { opacity: 0.4; }
+.calm .act:disabled, .calm .act[aria-disabled="true"] { opacity: 0.4; }
 .calm .act.reveal { opacity: 0; }
 .calm .row:hover .act.reveal, .calm .row:focus-within .act.reveal, .calm .act.reveal:focus-visible { opacity: 1; }
 .calm .act.go { color: var(--text-2); border: 1px solid var(--rule); }

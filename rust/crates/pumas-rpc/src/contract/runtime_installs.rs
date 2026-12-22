@@ -127,8 +127,11 @@ impl RuntimeInstallsOutcome {
 
 impl RuntimeInstall {
     /// The installation of `tag` that `app_id` reports as running, or `None`
-    /// once its own progress says it has finished: the app still names the
-    /// tag while its installer unwinds, but the attempt is over.
+    /// once its own progress says it has succeeded: the app still names the
+    /// tag while its installer unwinds, but the attempt is over. An attempt
+    /// whose progress says it failed stays listed until the app records the
+    /// failure and stops naming the tag, which it does at once, so the
+    /// attempt is never in neither list.
     ///
     /// `progress` is attached only while it is this attempt's; a snapshot of
     /// another tag belongs to an earlier attempt. A snapshot the wire cannot
@@ -139,10 +142,9 @@ impl RuntimeInstall {
         progress: Option<pumas_library::models::InstallationProgress>,
     ) -> Option<Self> {
         let progress = progress.filter(|progress| progress.tag.as_deref() == Some(tag.as_str()));
-        if progress
-            .as_ref()
-            .is_some_and(|progress| progress.completed_at.is_some())
-        {
+        if progress.as_ref().is_some_and(|progress| {
+            progress.completed_at.is_some() && progress.success == Some(true)
+        }) {
             return None;
         }
         let progress = match InstallationProgressOutcome::new(progress) {
@@ -275,6 +277,17 @@ mod tests {
         finished.completed_at = Some("done".into());
         finished.success = Some(true);
         assert!(RuntimeInstall::new("llama-cpp".into(), "b2".into(), Some(finished)).is_none());
+    }
+
+    #[test]
+    fn an_attempt_its_progress_reports_failed_is_listed_until_it_ends() {
+        let mut failed = super::super::installation_progress_fixture();
+        failed.tag = Some("b2".into());
+        failed.completed_at = Some("done".into());
+        failed.success = Some(false);
+        failed.error = Some("refused".into());
+        let install = RuntimeInstall::new("llama-cpp".into(), "b2".into(), Some(failed)).unwrap();
+        assert_eq!(install.tag, "b2");
     }
 
     #[test]

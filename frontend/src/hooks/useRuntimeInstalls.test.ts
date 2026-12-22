@@ -272,6 +272,47 @@ describe('useRuntimeInstalls', () => {
     unmount();
   });
 
+  it('shows the list read after the dismissal, not one already under way', async () => {
+    listRuntimeInstallsMock.mockResolvedValueOnce(FAILED);
+    const { result, unmount } = renderHook(() => useRuntimeInstalls());
+    await flush();
+    // A poll starts before the dismissal and answers from before it.
+    let early!: (value: RuntimeInstallsOutcome) => void;
+    let after!: (value: RuntimeInstallsOutcome) => void;
+    listRuntimeInstallsMock
+      .mockReturnValueOnce(new Promise((resolve) => { early = resolve; }))
+      .mockReturnValueOnce(new Promise((resolve) => { after = resolve; }))
+      .mockResolvedValue(NONE);
+    void refreshRuntimeInstalls();
+    let dismissed!: (value: DismissRuntimeInstallFailureOutcome) => void;
+    dismissMock.mockReturnValue(new Promise((resolve) => { dismissed = resolve; }));
+    let reason: string | null = 'unset';
+    let shownWhenDone: unknown = 'unset';
+    const dismissal = dismissRuntimeInstallFailure('llama-cpp', '2026-12-10T10:00:00Z').then((value) => {
+      reason = value;
+      // What the row sees once its dismissal resolves.
+      shownWhenDone = result.current.failures;
+    });
+    await act(async () => {
+      dismissed({ success: true, dismissed: true });
+    });
+    await flush();
+    await act(async () => {
+      early(FAILED);
+    });
+    await flush();
+    // The read after the dismissal answers last.
+    await act(async () => {
+      after(NONE);
+    });
+    await act(async () => {
+      await dismissal;
+    });
+    expect(reason).toBeNull();
+    expect(shownWhenDone).toEqual([]);
+    unmount();
+  });
+
   it('keeps a failure the backend did not dismiss and says why', async () => {
     listRuntimeInstallsMock.mockResolvedValue(FAILED);
     dismissMock

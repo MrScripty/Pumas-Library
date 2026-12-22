@@ -161,18 +161,22 @@ export function RuntimeInstallFailureRow({ failure, onOpen, onDismiss, stale = n
     const refusal = await onDismiss(failure.appId, failure.startedAt);
     setDismissing(false);
     setDismissRefusal(refusal);
-    if (refusal === null && !row?.isConnected) {
+    // Only focus that went with the row moves; focus the user put
+    // elsewhere meanwhile stays.
+    const lost = !document.activeElement || document.activeElement === document.body;
+    if (refusal === null && !row?.isConnected && lost) {
       const next = neighbour?.isConnected ? neighbour.querySelector<HTMLElement>('button, a[href]') : null;
       if (next) {
         next.focus();
       } else if (list?.isConnected) {
-        list.tabIndex = -1;
+        list.setAttribute('tabindex', '-1');
+        list.addEventListener('blur', () => list.removeAttribute('tabindex'), { once: true });
         list.focus();
       }
     }
   };
   const reason = stale ? `${failure.error} · not refreshed: ${stale}` : failure.error;
-  const detail = dismissRefusal ? `${reason} · Not dismissed: ${dismissRefusal}` : reason;
+  const detail = dismissRefusal ? `Not dismissed: ${dismissRefusal} · ${reason}` : reason;
   return (
     <li ref={rowRef} className="row" style={hueStyle(failure.provider)} data-runtime-install-failure={failure.appId}>
       <span />
@@ -182,8 +186,9 @@ export function RuntimeInstallFailureRow({ failure, onOpen, onDismiss, stale = n
       <span className="name">
         <span className="n1" title={title}>{title}</span>
         <span className="n2 error" title={detail}>
+          {/* First, so the line's ellipsis never hides it. */}
+          {dismissRefusal && <span role="alert">Not dismissed: {dismissRefusal} · </span>}
           {reason}
-          {dismissRefusal && <span role="alert"> · Not dismissed: {dismissRefusal}</span>}
         </span>
       </span>
       <span className="cell fmt">RUNTIME</span>

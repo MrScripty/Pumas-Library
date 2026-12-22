@@ -40,9 +40,8 @@ describe('runtime provider presentation from the producer registry', () => {
       basalt: './basalt-icon.svg',
       trellis_cpp: null,
       sd_cpp: null,
-      // The Tier 1 servers ship no image: the monogram.
-      vllm: null,
-      sglang: null,
+      vllm: './vllm-icon.svg',
+      sglang: './sglang-icon.svg',
     };
     const byTheme = {
       light: { ...common, strata: './strata-icon.svg' },

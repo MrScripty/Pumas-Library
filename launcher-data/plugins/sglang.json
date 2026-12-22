@@ -89,7 +89,7 @@
     "controls": {"context_size": {"args": ["--context-length", "{value}"]}}
   },
 
-  "presentation": {"sidebarPriority": 27, "enabledByDefault": true},
+  "presentation": {"sidebarPriority": 27, "enabledByDefault": true, "engineImage": "sglang-icon.svg"},
 
   "legacy": {
     "githubRepo": "sgl-project/sglang",

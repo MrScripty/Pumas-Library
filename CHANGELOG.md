@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   launch are refused with a reason naming it; Pumas never installs the
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
+- The engine rail and the engine lists show the vLLM and SGLang marks instead
+  of their monograms. Each SVG records its source revision, licence or usage
+  terms, and what was changed.
 
 ### Fixed
 

@@ -29,9 +29,9 @@ describe('runtime provider presentation from the producer registry', () => {
     // Before ADR 0014 phase 1 the shell resolved these from its own table and
     // `./{appId}-icon.svg`; trellis.cpp had no shipped file and so shows its
     // monogram, which a missing image now draws directly, as does
-    // stable-diffusion.cpp, which ships no image either. Strata's mark is
-    // new; its outer bars suit only one background, so it names one image
-    // per theme.
+    // stable-diffusion.cpp, which ships no image either. Strata's, vLLM's
+    // and SGLang's marks are new. Strata's outer bars suit only one
+    // background, so it names one image per theme.
     const common: Record<string, string | null> = {
       ollama: './ollama-icon.svg',
       llama_cpp: './llama-cpp-icon.svg',

@@ -45,6 +45,7 @@ case "$command" in
   enroll)
     line confirm ',"confirm_code":"ABC-123","expires_at":"2026-12-17T00:10:00.000Z"'
     if [ -e enroll-fail ]; then
+      echo "Waiting for Confirm on the page (up to 10 minutes)." >&2
       line error ',"error":"confirm_timeout","message":"nobody pressed Confirm"'
       exit 1
     fi

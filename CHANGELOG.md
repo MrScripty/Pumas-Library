@@ -765,8 +765,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the computer's name and its hardware (chip, memory, GPU, OS), which
   ct-agent sends with every enrolment and start, so the notice is shown
   again for acceptance. A connector's `totals` now include the running
-  session, which was counted only once sharing stopped. When ct-agent ends
-  with an error line, such as `box_disabled`, that error and its code are
+  session, which was counted only once sharing stopped. When ct-agent's run
+  or enrolment ends with an error line, such as `box_disabled`, that error
+  and its code are
   what the status shows, not the last line it logged on standard error; a
   retryable error stays shown while the connector restarts.
 

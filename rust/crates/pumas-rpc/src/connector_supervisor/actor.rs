@@ -1137,7 +1137,17 @@ impl Actor {
             }
             Some(ChildMessage::Line(line)) => line,
             Some(ChildMessage::Exited { code, reason }) => {
-                let reason = self.with_stderr_tail(code, reason);
+                // As for a run: an error line the connector wrote explains
+                // the exit, not the last status line it logged on standard
+                // error.
+                let reason = match enrol.error.clone() {
+                    Some((code_name, message)) => {
+                        self.stderr_tail = None;
+                        self.last_error = Some((code_name, message, now()));
+                        reason
+                    }
+                    None => self.with_stderr_tail(code, reason),
+                };
                 return self.finish_enrolment(code, reason).await;
             }
             None => {

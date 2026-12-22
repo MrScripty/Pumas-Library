@@ -711,6 +711,16 @@ async fn a_failed_enrolment_shows_its_code_and_cancel_stops_it() {
         })
         .await;
     assert_eq!(failed["enrolment"]["code"], "confirm_timeout");
+    // The error line explains the failure, not the status line before it.
+    let failed = harness
+        .wait("the enrolment's error", |status| {
+            status["last_error"]["code"] == "confirm_timeout"
+        })
+        .await;
+    assert_eq!(
+        failed["last_error"]["message"], "nobody pressed Confirm",
+        "{failed:#}"
+    );
 
     std::fs::remove_file(harness.instance().join("enroll-fail")).unwrap();
     std::fs::write(harness.instance().join("hold-confirm"), "").unwrap();
@@ -1266,4 +1276,13 @@ async fn the_status_follows_shared_calls_in_flight() {
     harness
         .wait("no call in flight", |status| status["in_flight"] == 0)
         .await;
+    // The finished call counts in the enrolment's totals while sharing runs.
+    let counted = harness
+        .wait("the call counted", |status| {
+            status["session"]["calls"]
+                .as_array()
+                .is_some_and(|calls| !calls.is_empty())
+        })
+        .await;
+    assert_eq!(counted["totals"], counted["session"], "{counted:#}");
 }

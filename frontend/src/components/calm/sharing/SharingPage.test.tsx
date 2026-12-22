@@ -303,6 +303,8 @@ describe('SharingPage', () => {
     }));
     expect(screen.getByTestId('connector-state')).toHaveTextContent('Next try in 4 s');
     expect(screen.getByTestId('connector-last-error')).toHaveTextContent('gateway closed the connection');
+    push(status({ state: { state: 'reconnecting', retry_in_ms: 1000, reason: 'box switched off by the gateway steward' } }));
+    expect(screen.getByTestId('connector-state')).toHaveTextContent('box switched off by the gateway steward. Next try in 1 s');
   });
 
   it('keeps a streamed status that arrives while the snapshot is loading', async () => {

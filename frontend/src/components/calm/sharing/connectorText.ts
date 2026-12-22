@@ -27,11 +27,10 @@ export function connectorStateText(state: ConnectorState): { title: string; deta
       return { title: 'Online', detail: null };
     case 'paused':
       return { title: 'Paused', detail: PAUSE_TEXT[state.reason] ?? state.reason };
-    case 'reconnecting':
-      return {
-        title: 'Reconnecting',
-        detail: state.retry_in_ms != null ? `Next try in ${seconds(state.retry_in_ms)}` : null,
-      };
+    case 'reconnecting': {
+      const retry = state.retry_in_ms != null ? `Next try in ${seconds(state.retry_in_ms)}` : null;
+      return { title: 'Reconnecting', detail: [state.reason, retry].filter(Boolean).join('. ') || null };
+    }
     case 'stopping':
       return {
         title: 'Stopping',

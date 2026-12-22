@@ -50,6 +50,9 @@ pub(super) enum Message {
 const STOP_GRACE: Duration = Duration::from_secs(10);
 /// How long the stale-instance scan waits for a leftover process.
 const STALE_GRACE: Duration = Duration::from_secs(5);
+/// What a refused box token needs: the owner's action, in Pumas's terms
+/// (the connector's own wording names its own commands).
+const TOKEN_REFUSED: &str = "the network no longer accepts this box's token; remove the enrolment and enrol again with a new enrolment code";
 
 enum Phase {
     /// `configure` runs; `run` follows when it succeeds.
@@ -1585,9 +1588,14 @@ impl Actor {
         let reason = redact(&reason);
         self.held = Some(reason.clone());
         self.last_error = Some((None, reason.clone(), now()));
-        self.state = ConnectorState::Failed { reason };
+        self.state = ConnectorState::Failed {
+            reason,
+            token_refused: false,
+        };
     }
 
+    /// Restart after a delay. `reason`, when given, is the last error; the
+    /// state shows the last error as why it restarts.
     fn schedule_restart(&mut self, reason: Option<String>) {
         if let Some(reason) = reason {
             self.last_error = Some((None, redact(&reason), now()));
@@ -1597,6 +1605,11 @@ impl Actor {
         self.restart_at = Some(Instant::now() + delay);
         self.state = ConnectorState::Reconnecting {
             retry_in_ms: Some(delay.as_millis() as u64),
+            reason: self
+                .last_error
+                .as_ref()
+                .map(|(_, message, _)| message.clone()),
+            token_refused: false,
         };
     }
 
@@ -1757,6 +1770,12 @@ impl Actor {
             ConnectorEvent::Reconnecting if !stopping => {
                 self.state = ConnectorState::Reconnecting {
                     retry_in_ms: record.retry_in_ms,
+                    reason: if record.token_refused {
+                        Some(TOKEN_REFUSED.to_owned())
+                    } else {
+                        record.reason.as_deref().map(redact)
+                    },
+                    token_refused: record.token_refused,
                 };
             }
             ConnectorEvent::EngineDetected => {
@@ -1864,11 +1883,10 @@ impl Actor {
         if let Err(error) = self.save() {
             self.last_error = Some((None, error, now()));
         }
-        let terminal_codes = &self.manifest.connector.results.terminal;
-        let error_terminal = reported
-            .as_ref()
-            .and_then(|(code, _, _)| code.as_ref())
-            .is_some_and(|code| terminal_codes.contains(code));
+        let results = &self.manifest.connector.results;
+        let reported_code = reported.as_ref().and_then(|(code, _, _)| code.as_ref());
+        let error_terminal = reported_code.is_some_and(|code| results.terminal.contains(code));
+        let token_refused = reported_code.is_some_and(|code| results.token_refused.contains(code));
         if let Some(failure) = run.stop_failure.take() {
             self.hold_failed(failure);
         } else if let Some(mode) = run.stopping {
@@ -1899,16 +1917,25 @@ impl Actor {
             };
         } else if let Some((code_name, message, time)) = reported.clone().filter(|_| error_terminal)
         {
-            self.hold_failed(format!(
-                "{}: {message}",
-                code_name.as_deref().unwrap_or_default()
-            ));
-            // The error keeps the code the connector gave it.
+            if token_refused {
+                // The owner's action, not the connector's own commands.
+                self.hold_failed(TOKEN_REFUSED.to_owned());
+                if let ConnectorState::Failed { token_refused, .. } = &mut self.state {
+                    *token_refused = true;
+                }
+            } else {
+                self.hold_failed(format!(
+                    "{}: {message}",
+                    code_name.as_deref().unwrap_or_default()
+                ));
+            }
+            // The error keeps the code and words the connector gave it.
             self.last_error = Some((code_name, message, time));
         } else if let Some(reported) = reported {
-            // A retryable error stays shown while the restart waits.
-            self.schedule_restart(None);
+            // A retryable error stays shown, and says why, while the
+            // restart waits.
             self.last_error = Some(reported);
+            self.schedule_restart(None);
         } else {
             self.schedule_restart(Some(reason.unwrap_or_else(|| match code {
                 Some(code) => format!("the connector exited with code {code}"),

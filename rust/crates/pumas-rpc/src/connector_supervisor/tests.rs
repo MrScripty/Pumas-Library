@@ -595,6 +595,12 @@ async fn an_unexpected_exit_is_restarted_with_backoff() {
         .unwrap_or_default();
     assert!(message.contains("giving up"), "{waiting}");
     assert!(message.contains("[redacted]"), "{message}");
+    // The state says why it restarts.
+    assert_eq!(
+        waiting["state"]["reason"].as_str(),
+        Some(message),
+        "{waiting}"
+    );
     for secret in harness
         .read("run.secrets")
         .lines()
@@ -665,6 +671,87 @@ async fn a_retryable_error_line_stays_shown_while_it_restarts() {
     assert_eq!(
         waiting["last_error"]["message"], "the run ended with gateway_unreachable",
         "{waiting:#}"
+    );
+    assert_eq!(
+        waiting["state"]["reason"], "the run ended with gateway_unreachable",
+        "{waiting:#}"
+    );
+    assert!(
+        waiting["state"].get("token_refused").is_none(),
+        "{waiting:#}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_box_token_fails_with_the_owners_action() {
+    if !on_this_host() {
+        return;
+    }
+    let (harness, failed) = run_error("token_refused").await;
+    assert_eq!(failed["state"]["state"], "failed", "{failed:#}");
+    assert_eq!(failed["state"]["token_refused"], true, "{failed:#}");
+    let reason = failed["state"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("no longer accepts this box's token")
+            && reason.contains("remove the enrolment and enrol again"),
+        "{reason}"
+    );
+    // The connector's own code and words stay in the last error.
+    assert_eq!(failed["last_error"]["code"], "token_refused", "{failed:#}");
+    assert_eq!(
+        failed["last_error"]["message"], "the run ended with token_refused",
+        "{failed:#}"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(harness.read("run.count").trim(), "1", "not restarted");
+}
+
+/// A run that reports `disconnected` and keeps reconnecting.
+async fn disconnected(reason: &str, token_refused: bool) -> Value {
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    std::fs::write(harness.instance().join("disconnect"), reason).unwrap();
+    if token_refused {
+        std::fs::write(harness.instance().join("disconnect-token"), "").unwrap();
+    }
+    harness.share().await;
+    harness
+        .wait("reconnecting", |status| {
+            status["state"]["state"] == "reconnecting"
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reconnecting_carries_the_connectors_reason() {
+    if !on_this_host() {
+        return;
+    }
+    let waiting = disconnected("box switched off by the gateway steward", false).await;
+    assert_eq!(
+        waiting["state"],
+        json!({
+            "state": "reconnecting",
+            "retry_in_ms": 1000,
+            "reason": "box switched off by the gateway steward",
+        }),
+        "{waiting:#}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reconnecting_after_a_refused_token_says_to_enrol_again() {
+    if !on_this_host() {
+        return;
+    }
+    let waiting = disconnected("the gateway refused the box token", true).await;
+    assert_eq!(waiting["state"]["token_refused"], true, "{waiting:#}");
+    let reason = waiting["state"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("remove the enrolment and enrol again"),
+        "{reason}"
     );
 }
 

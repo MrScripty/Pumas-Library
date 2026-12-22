@@ -236,7 +236,9 @@
         },
         "disconnected": {
           "to": "reconnecting",
-          "retryInMs": "/retry_in_ms"
+          "retryInMs": "/retry_in_ms",
+          "reason": "/reason",
+          "tokenRefused": "/token_refused"
         },
         "engine_lost": "engine_lost",
         "call": {
@@ -292,6 +294,9 @@
         "gateway_unreachable",
         "gateway_refused",
         "internal"
+      ],
+      "tokenRefused": [
+        "token_refused"
       ]
     },
     "stop": {

@@ -439,13 +439,17 @@ pub struct DetailedEventMapping {
     /// `reconnecting`: the delay before the next attempt.
     #[serde(default)]
     pub retry_in_ms: Option<String>,
+    /// `reconnecting`: a boolean that is true when the network refused the
+    /// box token (the `keychain` secret enrolment obtained).
+    #[serde(default)]
+    pub token_refused: Option<String>,
     /// `call`: the call's outcome.
     #[serde(default)]
     pub outcome: Option<String>,
     /// `call`: the endpoint, read from a path.
     #[serde(default)]
     pub endpoint: Option<EndpointField>,
-    /// `stopped`: the stop reason.
+    /// `stopped`: the stop reason; `reconnecting`: why the connection ended.
     #[serde(default)]
     pub reason: Option<String>,
     /// `stopped`: reasons that need the user rather than a restart.
@@ -467,6 +471,7 @@ impl DetailedEventMapping {
             ("engine", self.engine.is_some()),
             ("capabilities", self.capabilities.is_some()),
             ("retryInMs", self.retry_in_ms.is_some()),
+            ("tokenRefused", self.token_refused.is_some()),
             ("outcome", self.outcome.is_some()),
             ("endpoint", self.endpoint.is_some()),
             ("reason", self.reason.is_some()),
@@ -487,6 +492,7 @@ impl DetailedEventMapping {
             ("engine", &self.engine),
             ("capabilities", &self.capabilities),
             ("retryInMs", &self.retry_in_ms),
+            ("tokenRefused", &self.token_refused),
             ("outcome", &self.outcome),
             ("reason", &self.reason),
             ("code", &self.code),
@@ -507,7 +513,7 @@ impl DetailedEventMapping {
 fn allowed_fields(event: ConnectorEvent) -> &'static [&'static str] {
     match event {
         ConnectorEvent::EngineDetected => &["engine", "capabilities"],
-        ConnectorEvent::Reconnecting => &["retryInMs"],
+        ConnectorEvent::Reconnecting => &["retryInMs", "reason", "tokenRefused"],
         ConnectorEvent::Call => &["outcome", "endpoint"],
         ConnectorEvent::Stopped => &["reason", "terminalReasons"],
         ConnectorEvent::Error => &["code", "message"],
@@ -544,6 +550,10 @@ pub struct Results {
     /// Error codes that may be retried.
     #[serde(default)]
     pub retry: Vec<String>,
+    /// Terminal error codes that mean the network refused the box token, so
+    /// the owner must enrol again.
+    #[serde(default)]
+    pub token_refused: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1187,6 +1197,14 @@ fn result_violations(results: &Results, fail: &mut impl FnMut(String)) {
             fail(format!(
                 "connector.results error code {code:?} is listed twice; a code is terminal or \
                  retried, not both"
+            ));
+        }
+    }
+    for code in &results.token_refused {
+        if !results.terminal.contains(code) {
+            fail(format!(
+                "connector.results.tokenRefused code {code:?} must be terminal: a refused token \
+                 needs the owner to enrol again"
             ));
         }
     }

@@ -177,7 +177,11 @@ read the status it publishes.
 - **Events** are bounded lines decoded at the boundary; an unsupported
   version stops the instance with both versions. Exits the manifest calls
   terminal (and `already_serving`) are not restarted; others restart with
-  backoff and jitter.
+  backoff and jitter. `reconnecting` carries its `reason`: the connector's
+  (such as the network's operator switching the box off) or why the process
+  exited. A refused box token sets `token_refused` on `reconnecting` or
+  `failed`, whose reason tells the owner to remove the enrolment and enrol
+  again; `last_error` keeps the connector's own code and words.
 - **Stop** closes listener admission, waits for shared calls, then sends the
   drain signal; quitting Pumas drains. The stale-instance scan stops a
   connector a crashed Pumas left running.

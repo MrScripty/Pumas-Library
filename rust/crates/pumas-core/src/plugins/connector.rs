@@ -76,6 +76,18 @@ pub struct Network {
     pub id: String,
     pub display_name: String,
     pub homepage: String,
+    /// The network's page that issues the one-time code the `enroll`
+    /// command takes as `{invite_code}`, when the network has such a page.
+    #[serde(default)]
+    pub enroll_url: Option<String>,
+    /// What the network calls that code, such as "Enrolment code". Absent:
+    /// the desktop's generic wording.
+    #[serde(default)]
+    pub enroll_code_label: Option<String>,
+    /// Short steps, in order, from getting that code to confirming the
+    /// enrolment on the network's page. Absent: no steps are shown.
+    #[serde(default)]
+    pub enroll_steps: Option<Vec<String>>,
     /// The gateway `{server_url}` names unless the user overrides it.
     pub default_server: String,
     /// Whether the user may name another gateway.
@@ -744,6 +756,11 @@ fn is_https_url(value: &str) -> bool {
             .any(|ch| ch.is_whitespace() || ch.is_control())
 }
 
+/// Text the desktop shows as one line: not blank, no control characters.
+fn is_one_line_text(value: &str) -> bool {
+    !value.trim().is_empty() && !value.chars().any(char::is_control)
+}
+
 fn network_violations(network: &Network, fail: &mut impl FnMut(String)) {
     if !is_app_id(&network.id) {
         fail(format!(
@@ -762,6 +779,35 @@ fn network_violations(network: &Network, fail: &mut impl FnMut(String)) {
             fail(format!(
                 "connector.network.{field} {value:?} must be an https URL"
             ));
+        }
+    }
+    if let Some(url) = &network.enroll_url {
+        if !is_https_url(url) {
+            fail(format!(
+                "connector.network.enrollUrl {url:?} must be an https URL"
+            ));
+        }
+    }
+    if let Some(label) = &network.enroll_code_label {
+        if !is_one_line_text(label) {
+            fail(format!(
+                "connector.network.enrollCodeLabel {label:?} must be one line of text"
+            ));
+        }
+    }
+    if let Some(steps) = &network.enroll_steps {
+        if steps.is_empty() {
+            fail(
+                "connector.network.enrollSteps must name at least one step, or be left out"
+                    .to_string(),
+            );
+        }
+        for step in steps {
+            if !is_one_line_text(step) {
+                fail(format!(
+                    "connector.network.enrollSteps entry {step:?} must be one line of text"
+                ));
+            }
         }
     }
     if network.discloses.is_empty() {

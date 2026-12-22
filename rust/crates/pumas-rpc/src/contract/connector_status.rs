@@ -531,6 +531,9 @@ pub(crate) struct ConnectorStatusParams {
 #[serde(deny_unknown_fields)]
 pub(crate) struct StartConnectorEnrollmentParams {
     pub(crate) connector_id: String,
+    /// The one-time code the connector's network issues, from the page its
+    /// descriptor names as `network.enroll_url`. The name is historical; it
+    /// fills the manifest's `{invite_code}` template variable.
     pub(crate) invite_code: String,
     /// Another gateway, where the network allows it; the default otherwise.
     #[serde(default)]

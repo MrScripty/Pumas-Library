@@ -7,7 +7,7 @@
 //!
 //! - **Install** builds a development source with the `source_build`
 //!   installer (`pumas_app_manager::source_build`).
-//! - **Enrolment** checks the secret store before the invite is used, runs
+//! - **Enrolment** checks the secret store before the enrolment code is used, runs
 //!   `enroll` against a listener, shows the `confirm` code, and keeps the
 //!   `box_token` of the `enrolled` line only in the secret store (or, if the
 //!   store fails after enrolment, in memory for this session, with that

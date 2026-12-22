@@ -4,7 +4,9 @@ import type { ConnectorDescriptor, ConnectorStatus } from '@pumas/desktop-contra
 import type { ModelInfo } from '../../../types/apps';
 import { SharingPage } from './SharingPage';
 
-function descriptor(status: ConnectorStatus | null): ConnectorDescriptor {
+type Network = ConnectorDescriptor['network'];
+
+function descriptor(status: ConnectorStatus | null, network: Partial<Network> = {}): ConnectorDescriptor {
   return {
     id: 'community-tokens',
     display_name: 'Community Tokens',
@@ -20,6 +22,8 @@ function descriptor(status: ConnectorStatus | null): ConnectorDescriptor {
       default_server: 'https://communitytokens.org',
       server_override: true,
       discloses: ['the box name'],
+      enroll_steps: [],
+      ...network,
     },
     notice: { version: '2026-12-16', discloses: ['the box name', 'per-call counts and timings'] },
     secrets: [],
@@ -74,11 +78,12 @@ function status(overrides: Partial<ConnectorStatus> = {}): ConnectorStatus {
 
 const models = [{ id: 'llm/qwen', name: 'Qwen', category: 'llm' }, { id: 'llm/other', name: 'Other', category: 'llm' }] as ModelInfo[];
 
-function installApi(initial: ConnectorStatus | null) {
+function installApi(initial: ConnectorStatus | null, network: Partial<Network> = {}) {
   let push: ((status: ConnectorStatus) => void) | null = null;
   const ok = (next?: ConnectorStatus) => Promise.resolve({ success: true, status: next ?? null });
   const api = {
-    get_connectors: vi.fn(() => Promise.resolve({ success: true, connectors: [descriptor(initial)] })),
+    get_connectors: vi.fn(() => Promise.resolve({ success: true, connectors: [descriptor(initial, network)] })),
+    open_url: vi.fn(() => Promise.resolve({ success: true })),
     onConnectorUpdate: vi.fn((callback: (status: ConnectorStatus) => void) => {
       push = callback;
       return () => undefined;
@@ -155,6 +160,56 @@ describe('SharingPage', () => {
     fireEvent.click(screen.getByTestId('connector-enrol'));
     expect(api.start_connector_enrollment).toHaveBeenCalledWith('community-tokens', 'INV-1', 'http://127.0.0.1:8080');
     expect(await screen.findByTestId('connector-refusal')).toHaveTextContent('No picked model is being served');
+  });
+
+  it('shows the network’s enrolment guidance and links to the page that issues the code', async () => {
+    const enrollUrl = 'https://communitytokens.org/#share-your-computer';
+    const { api } = installApi(status(), {
+      enroll_url: enrollUrl,
+      enroll_code_label: 'Enrolment code',
+      enroll_steps: ['Get an invite.', 'Enter it on the page.', 'Paste the one-time code here.'],
+    });
+    render(<SharingPage libraryModels={models} />);
+    const field = await screen.findByLabelText(/Enrolment code/);
+    expect(field).toBe(screen.getByTestId('connector-invite-code'));
+    expect(screen.queryByText('Invite code')).not.toBeInTheDocument();
+    const steps = screen.getByTestId('connector-enrol-steps');
+    expect(steps.tagName).toBe('OL');
+    expect(within(steps).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'Get an invite.',
+      'Enter it on the page.',
+      'Paste the one-time code here.',
+    ]);
+    expect(field).toHaveAccessibleDescription('Get an invite. Enter it on the page. Paste the one-time code here.');
+    const link = screen.getByRole('link', { name: 'Get your code' });
+    expect(link).toHaveAttribute('href', enrollUrl);
+    fireEvent.click(link);
+    await waitFor(() => expect(api.open_url).toHaveBeenCalledWith(enrollUrl));
+    // The page serves only the default gateway; another server has its own.
+    fireEvent.change(screen.getByTestId('connector-server'), { target: { value: 'https://other.example' } });
+    expect(screen.queryByRole('link', { name: 'Get your code' })).not.toBeInTheDocument();
+  });
+
+  it('falls back to the generic wording when the network gives no guidance', async () => {
+    installApi(status());
+    render(<SharingPage libraryModels={models} />);
+    const field = await screen.findByLabelText(/Invite code/);
+    expect(field).toBe(screen.getByTestId('connector-invite-code'));
+    expect(field).not.toHaveAttribute('aria-describedby');
+    expect(screen.queryByTestId('connector-enrol-steps')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Get your code' })).not.toBeInTheDocument();
+  });
+
+  it('sends the confirmation back to the tab that issued the code, not a new page', async () => {
+    installApi(status({
+      enrolment: { state: 'enrolling' },
+      state: { state: 'awaiting_confirmation', confirm_code: 'K7-42Q', expires_at: '2026-12-17T10:05:00Z' },
+    }), { enroll_url: 'https://communitytokens.org/#share-your-computer' });
+    render(<SharingPage libraryModels={models} />);
+    const enrolling = await screen.findByTestId('connector-enrolling');
+    // A new tab of the network's page cannot confirm: the enrolment lives in the tab that started it.
+    expect(enrolling).toHaveTextContent('in the browser tab where you got your code');
+    expect(within(enrolling).queryByRole('link')).not.toBeInTheDocument();
   });
 
   it('shows the confirmation code with its expiry and offers cancel', async () => {

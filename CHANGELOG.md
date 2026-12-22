@@ -1366,6 +1366,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A CPU runtime preset also hides Vulkan devices from ggml-based runtimes
   (`GGML_VK_VISIBLE_DEVICES` empty, beside the CUDA and ROCm variables), so a
   ggml Vulkan build (llama.cpp, stable-diffusion.cpp) sees no GPU device.
+- The Sharing view's enrolment now says how to get the code it asks for. A
+  connector manifest's `network` may name `enrollUrl` (the network's page
+  that issues the one-time code, an https URL), `enrollCodeLabel` and
+  `enrollSteps`; `get_connectors` projects them as `enroll_url`,
+  `enroll_code_label` and `enroll_steps`, and the view shows the label, the
+  steps and a "Get your code" link, with the generic wording when a
+  manifest gives none. For Community Tokens the field reads "Enrolment
+  code", not "Invite code": the invite goes into the network's page, which
+  issues the one-time code `ct-agent enroll` takes.
 
 ### Security
 

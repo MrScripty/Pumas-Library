@@ -636,7 +636,7 @@ async fn a_store_failure_after_enrolment_keeps_the_token_for_the_session() {
     assert!(status["enrolment"]["token_reason"]
         .as_str()
         .unwrap()
-        .contains("new invite"));
+        .contains("new enrolment code"));
     harness.share().await;
     harness
         .wait("online", |status| status["state"]["state"] == "online")

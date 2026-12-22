@@ -1318,6 +1318,35 @@ struct OllamaArchive<'a> {
     parts: &'a [OllamaArchivePart],
 }
 
+/// Where one archive's download sits in its install set's progress.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SetProgress {
+    /// Bytes of the set's earlier archives, downloaded or cached.
+    done: u64,
+    /// Bytes of the whole set.
+    total: u64,
+}
+
+impl SetProgress {
+    /// The set's downloaded bytes and total once this archive has
+    /// `downloaded` of its `archive_total` bytes.
+    fn with(self, downloaded: u64, archive_total: Option<u64>) -> (u64, Option<u64>) {
+        let set_downloaded = self.done.saturating_add(downloaded);
+        let floor = self
+            .done
+            .saturating_add(archive_total.unwrap_or(downloaded));
+        (set_downloaded, Some(self.total.max(floor)))
+    }
+
+    fn percent(done: u64, total: u64) -> f32 {
+        if total == 0 {
+            100.0
+        } else {
+            (done as f64 / total as f64 * 100.0).min(100.0) as f32
+        }
+    }
+}
+
 /// One publisher-verified Ollama archive of a build.
 struct OllamaArchivePart {
     asset_name: String,
@@ -4239,25 +4268,28 @@ impl VersionInstaller {
             parts,
         } = archive;
 
-        // Step 1: Download each archive (skip verified cached ones)
+        // Step 1: Download each archive (skip verified cached ones). Progress
+        // counts the whole set, so it never starts over between archives.
+        let mut done = 0_u64;
         for part in parts {
             self.check_cancelled()?;
             if part.cache_valid {
+                done = done.saturating_add(part.size);
                 // Update progress to show we're using cache
                 {
                     let mut tracker = self.progress_tracker.write().await;
                     tracker.update_stage(
                         InstallationStage::Download,
-                        100.0,
+                        SetProgress::percent(done, total_size),
                         Some("Using cached download"),
                     );
+                    tracker.update_download_progress(done, Some(total_size), None);
                 }
-                // Each part reports its own bytes, as a download does.
                 self.send_progress(
                     progress_tx,
                     ProgressUpdate::Download {
-                        downloaded_bytes: part.size,
-                        total_bytes: Some(part.size),
+                        downloaded_bytes: done,
+                        total_bytes: Some(total_size),
                         speed_bytes_per_sec: None,
                     },
                 )
@@ -4268,9 +4300,14 @@ impl VersionInstaller {
                     &part.download_url,
                     &part.archive_path,
                     &part.expected,
+                    SetProgress {
+                        done,
+                        total: total_size,
+                    },
                     progress_tx,
                 )
                 .await?;
+                done = done.saturating_add(part.size);
             }
         }
 
@@ -5603,13 +5640,15 @@ impl VersionInstaller {
     /// Download `url` to `archive_path`, hashing as it streams. The bytes are
     /// written to a sibling `.part` file and renamed into place only after
     /// they match the publisher digest and size, so the cache never holds an
-    /// unverified archive.
+    /// unverified archive. Progress is reported for the whole install set:
+    /// `set.done` bytes of earlier archives plus this one's, of `set.total`.
     async fn download_archive(
         &self,
         client: &reqwest::Client,
         url: &str,
         archive_path: &Path,
         expected: &ExpectedArchive,
+        set: SetProgress,
         progress_tx: &mpsc::Sender<ProgressUpdate>,
     ) -> Result<()> {
         info!("Downloading archive from {}", url);
@@ -5743,17 +5782,18 @@ impl VersionInstaller {
                     None
                 };
 
-                // Update progress
+                // Update progress for the whole set
+                let (set_downloaded, set_total) = set.with(downloaded, total_size);
                 {
                     let mut tracker = self.progress_tracker.write().await;
-                    tracker.update_download_progress(downloaded, total_size, speed);
+                    tracker.update_download_progress(set_downloaded, set_total, speed);
                 }
 
                 self.send_progress(
                     progress_tx,
                     ProgressUpdate::Download {
-                        downloaded_bytes: downloaded,
-                        total_bytes: total_size,
+                        downloaded_bytes: set_downloaded,
+                        total_bytes: set_total,
                         speed_bytes_per_sec: speed,
                     },
                 )

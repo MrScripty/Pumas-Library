@@ -533,8 +533,7 @@ async fn ollama_rocm_set_installs_the_standard_archive_and_its_add_on_as_one_ver
     };
     let root = tempfile::tempdir().unwrap();
     let (installer, _) = ollama_installer(root.path(), &fixture.base_url);
-    let (tx, rx) = mpsc::channel(1);
-    drop(rx);
+    let (tx, mut rx) = mpsc::channel(4096);
     let result = installer.install_version(SET_TAG, &release, tx).await;
 
     if rocm.is_empty() {
@@ -565,6 +564,26 @@ async fn ollama_rocm_set_installs_the_standard_archive_and_its_add_on_as_one_ver
         );
     }
     assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), 2);
+    // Download progress counts the whole set: it never starts over at the
+    // add-on, and it ends at the set's total.
+    let set_total: u64 = assets.iter().map(|(_, bytes)| bytes.len() as u64).sum();
+    let mut reported = Vec::new();
+    while let Ok(update) = rx.try_recv() {
+        if let ProgressUpdate::Download {
+            downloaded_bytes,
+            total_bytes,
+            ..
+        } = update
+        {
+            assert_eq!(total_bytes, Some(set_total));
+            reported.push(downloaded_bytes);
+        }
+    }
+    assert!(
+        reported.windows(2).all(|pair| pair[0] <= pair[1]),
+        "{reported:?}"
+    );
+    assert_eq!(reported.last(), Some(&set_total), "{reported:?}");
     for (name, bytes) in &assets {
         let cached = root.path().join("launcher-data/cache/downloads").join(name);
         assert_eq!(&std::fs::read(cached).unwrap(), bytes, "{name}");

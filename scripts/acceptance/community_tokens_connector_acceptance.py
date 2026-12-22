@@ -555,8 +555,9 @@ def process_environment(pid):
     return command_line, env
 
 
-def credential_entries(marker):
-    """Windows Credential Manager entries naming MARKER: names and sizes only."""
+def credential_entries(marker, delete=False):
+    """Windows Credential Manager entries naming MARKER: names and sizes only.
+    With DELETE, each is also deleted."""
     import ctypes
     from ctypes import wintypes
 
@@ -585,6 +586,8 @@ def credential_entries(marker):
         ctypes.POINTER(ctypes.POINTER(ctypes.POINTER(Credential))),
     ]
     advapi32.CredFree.argtypes = [ctypes.c_void_p]
+    advapi32.CredDeleteW.restype = wintypes.BOOL
+    advapi32.CredDeleteW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
     count = wintypes.DWORD()
     found = ctypes.POINTER(ctypes.POINTER(Credential))()
     if not advapi32.CredEnumerateW(None, 0, ctypes.byref(count), ctypes.byref(found)):
@@ -600,6 +603,8 @@ def credential_entries(marker):
                 entries.append(
                     {"target": credential.TargetName, "bytes": credential.CredentialBlobSize}
                 )
+                if delete and not advapi32.CredDeleteW(credential.TargetName, credential.Type, 0):
+                    entries[-1]["delete_error"] = ctypes.get_last_error()
     finally:
         advapi32.CredFree(found)
     return entries
@@ -1029,8 +1034,29 @@ def scan_for_tokens(root):
     emit("no_token_in_files")
 
 
+def run_credential_marker():
+    """What names this run's box token entry: its gateway and its box, so
+    an enrolment the host already had is neither counted nor touched."""
+    return f"127.0.0.1:{RUNNING['gateway'].port}:{BOX}.pumas-library.connector-token"
+
+
 def keychain_entries():
-    return credential_entries("pumas-library.connector-token") if WINDOWS else None
+    return credential_entries(run_credential_marker()) if WINDOWS else None
+
+
+def release_enrolment(backend):
+    """After a failure: remove this run's enrolment, and on Windows delete a
+    Credential Manager entry for it that is left (say, the backend had
+    exited). Linux runs use a scratch keyring that goes with the root."""
+    if backend.process.poll() is None:
+        try:
+            backend.rpc("remove_connector_enrollment", {"connector_id": CONNECTOR}, timeout=30)
+        except Exception as error:  # cleanup goes on
+            emit("cleanup_enrolment_not_removed", error=str(error)[:300])
+    if WINDOWS and RUNNING.get("gateway"):
+        left = credential_entries(run_credential_marker(), delete=True)
+        if left:
+            emit("cleanup_credentials_deleted", entries=left)
 
 
 # ------------------------------------------------------------------ flow
@@ -1209,7 +1235,12 @@ def first_run(binary, root, args, manifest, engine):
         draining, first_chunk = {}, threading.Event()
         caller = threading.Thread(target=gateway.stream, args=(40, draining, first_chunk))
         caller.start()
-        require(first_chunk.wait(60), "the drained stream's first chunk", draining)
+        # The event is also set when the call ends, so ask for content too.
+        require(
+            first_chunk.wait(60) and draining["status"] == 200 and draining["chunks"] >= 1,
+            "the drained stream's first chunk",
+            draining,
+        )
         started = time.monotonic()
         stop_sharing(backend, abort=False)
         status = backend.wait_state(
@@ -1243,6 +1274,7 @@ def first_run(binary, root, args, manifest, engine):
         return gateway
     except BaseException:
         EVIDENCE["backend_log"] = backend.log_tail()
+        release_enrolment(backend)
         if backend.process.poll() is None:
             backend.process.kill()
         raise
@@ -1277,7 +1309,11 @@ def second_run(binary, root, args, gateway):
         aborted, first_chunk = {}, threading.Event()
         caller = threading.Thread(target=gateway.stream, args=(300, aborted, first_chunk))
         caller.start()
-        require(first_chunk.wait(60), "the aborted stream's first chunk", aborted)
+        require(
+            first_chunk.wait(60) and aborted["status"] == 200 and aborted["chunks"] >= 1,
+            "the aborted stream's first chunk",
+            aborted,
+        )
         members = tree(pid)
         started = time.monotonic()
         stop_sharing(backend, abort=True)
@@ -1292,7 +1328,7 @@ def second_run(binary, root, args, gateway):
         require(
             ended_after < STOP_BOUND_SECONDS, "the abort ended inside the stop bound", ended_after
         )
-        require(aborted["chunks"] < 300 and not aborted["done"], "the stream was cut", aborted)
+        require(1 <= aborted["chunks"] < 300 and not aborted["done"], "the stream was cut", aborted)
         emit(
             "aborted",
             tree=members,
@@ -1315,6 +1351,7 @@ def second_run(binary, root, args, gateway):
         emit("backend_shut_down", label="second")
     except BaseException:
         EVIDENCE["backend_log"] = backend.log_tail()
+        release_enrolment(backend)
         if backend.process.poll() is None:
             backend.process.kill()
         raise

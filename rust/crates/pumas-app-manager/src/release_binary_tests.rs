@@ -258,15 +258,17 @@ impl Drop for Fixture {
 }
 
 async fn serve(tag: &'static str, files: Vec<(String, Vec<u8>)>) -> Fixture {
-    serve_with(tag, files, None).await
+    serve_with(tag, files, None, true).await
 }
 
 /// [`serve`], downloading `tampered` (a name and content) in place of the
-/// file GitHub reports a digest for.
+/// file GitHub reports a digest for. Unless `listed`, the release listing
+/// leaves the release out, as for one older than the listing reaches.
 async fn serve_with(
     tag: &'static str,
     files: Vec<(String, Vec<u8>)>,
     tampered: Option<(String, Vec<u8>)>,
+    listed: bool,
 ) -> Fixture {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
@@ -309,8 +311,11 @@ async fn serve_with(
             let prefix = format!("/repos/{REPO}");
             let body = if path == format!("{prefix}/releases/tags/{tag}") {
                 Some(serde_json::to_vec(&release).unwrap())
+            } else if path.starts_with(&format!("{prefix}/releases/tags/")) {
+                None
             } else if path.starts_with(&format!("{prefix}/releases")) {
-                Some(serde_json::to_vec(&serde_json::json!([release])).unwrap())
+                let listing = if listed { vec![release] } else { Vec::new() };
+                Some(serde_json::to_vec(&listing).unwrap())
             } else if path == format!("{prefix}/git/ref/tags/{tag}") {
                 Some(
                     serde_json::to_vec(&serde_json::json!({
@@ -443,6 +448,37 @@ async fn a_version_upstream_never_published_is_refused_with_its_name() {
 }
 
 #[tokio::test]
+async fn a_release_older_than_the_listing_installs_by_its_tag() {
+    let agent = b"agent".to_vec();
+    let sums = format!("{}  ct-agent-linux-amd64\n", sha256_hex(&agent));
+    let fixture = serve_with(
+        "v0.0.1",
+        vec![
+            ("ct-agent-linux-amd64".into(), agent.clone()),
+            ("SHA256SUMS".into(), sums.into_bytes()),
+        ],
+        None,
+        false,
+    )
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let github = client(root.path(), &fixture.base);
+    let receipt = install(
+        &github,
+        &spec("ct-agent-linux-amd64"),
+        Some("v0.0.1"),
+        &root.path().join("installs"),
+        &root.path().join("scratch"),
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(receipt.git_ref, "v0.0.1");
+    assert_eq!(std::fs::read(&receipt.executable).unwrap(), agent);
+}
+
+#[tokio::test]
 async fn an_asset_that_is_not_the_one_github_published_is_not_installed() {
     let agent = b"agent".to_vec();
     let sums = format!("{}  ct-agent-linux-amd64\n", sha256_hex(&agent));
@@ -454,6 +490,7 @@ async fn an_asset_that_is_not_the_one_github_published_is_not_installed() {
         ],
         // The same length, so only the digest can tell them apart.
         Some(("ct-agent-linux-amd64".into(), b"agenT".to_vec())),
+        true,
     )
     .await;
     let root = tempfile::tempdir().unwrap();

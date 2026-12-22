@@ -243,11 +243,25 @@ pub async fn install(
                 ))
             })?;
     }
+    let tagged;
     let release = match tag {
-        Some(tag) => releases
-            .iter()
-            .find(|release| release.tag_name == tag)
-            .ok_or_else(|| resolve(format!("{} has no release {tag}", spec.repo)))?,
+        Some(tag) => match releases.iter().find(|release| release.tag_name == tag) {
+            Some(release) => release,
+            // Older than the listing reaches.
+            None => {
+                tagged = github
+                    .release_tagged(&spec.repo, tag)
+                    .await
+                    .map_err(|error| {
+                        resolve(format!(
+                            "release {tag} of {} cannot be read: {error}",
+                            spec.repo
+                        ))
+                    })?
+                    .ok_or_else(|| resolve(format!("{} has no release {tag}", spec.repo)))?;
+                &tagged
+            }
+        },
         None if releases.is_empty() => {
             return Err(resolve(format!(
                 "{} has published no release yet",

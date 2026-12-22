@@ -48,7 +48,7 @@ import { modelsAPI } from '../api/models';
 import { categoryIcon } from './calm/kinds';
 import { formatGb } from './calm/format';
 import type { LibraryFilter } from './calm/navigation';
-import type { RuntimeInstallView } from './RuntimeInstallRow';
+import type { RuntimeInstallFailureView, RuntimeInstallView } from './RuntimeInstallRow';
 
 export type ModelWorkspaceMode = 'library' | 'maintenance' | 'discover';
 
@@ -76,8 +76,12 @@ export interface ModelManagerProps {
   onChooseExistingLibrary?: () => Promise<void> | void;
   /** Runtime installations in progress, listed with the downloads. */
   runtimeInstalls?: readonly RuntimeInstallView[];
+  /** Failed runtime install attempts, listed with the downloads until dismissed. */
+  runtimeInstallFailures?: readonly RuntimeInstallFailureView[];
   /** Opens a runtime's version manager, where its install's progress is. */
   onOpenRuntimeInstall?: (appId: string) => void;
+  /** Asks the backend to forget a failed attempt; resolves to the reason it did not. */
+  onDismissRuntimeInstallFailure?: (appId: string, startedAt: string) => Promise<string | null>;
   /** Why the runtime install list could not be read again, if it could not. */
   runtimeInstallsError?: string | null;
 }
@@ -132,7 +136,9 @@ export function ModelManager({
   activeVersion,
   onChooseExistingLibrary,
   runtimeInstalls = [],
+  runtimeInstallFailures = [],
   onOpenRuntimeInstall,
+  onDismissRuntimeInstallFailure,
   runtimeInstallsError = null,
 }: ModelWorkspaceProps) {
   const [showS3Import, setShowS3Import] = useState(false);
@@ -275,16 +281,20 @@ export function ModelManager({
   const downloadCount =
     visibleModels.filter((model) => model.isDownloading || model.provenance === 'activity').length +
     runtimeInstalls.length;
+  // A failed runtime install is listed in Downloads (with its reason) but is
+  // not a download in progress, so it shows the filter without counting.
+  const listedRuntimeFailureCount = onDismissRuntimeInstallFailure ? runtimeInstallFailures.length : 0;
   // Runtime installs do not depend on the library: the Downloads view lists
   // them while the library loads or a search matches no model.
-  const listsRuntimeInstalls = filter === 'downloads' && runtimeInstalls.length > 0;
+  const listsRuntimeInstalls = filter === 'downloads'
+    && runtimeInstalls.length + listedRuntimeFailureCount > 0;
   const filterGroups: LibraryFilterGroup[] = [
     {
       label: 'Show',
       options: [
         { filter: 'all', label: 'All', count: visibleModels.length, icon: <Layers className="i sm" aria-hidden="true" /> },
         { filter: 'running', label: 'Running', count: runningCount, icon: <span className="live" aria-hidden="true" /> },
-        ...(downloadCount > 0 || filter === 'downloads'
+        ...(downloadCount > 0 || listedRuntimeFailureCount > 0 || filter === 'downloads'
           ? [{ filter: 'downloads' as const, label: 'Downloading', count: downloadCount, icon: <Download className="i sm" aria-hidden="true" /> }]
           : []),
       ],
@@ -447,7 +457,9 @@ export function ModelManager({
             onChooseExistingLibrary={onChooseExistingLibrary ? chooseExistingLibrary : undefined}
             isChoosingExistingLibrary={isChoosingExistingLibrary}
             runtimeInstalls={runtimeInstalls}
+            runtimeInstallFailures={runtimeInstallFailures}
             onOpenRuntimeInstall={onOpenRuntimeInstall}
+            onDismissRuntimeInstallFailure={onDismissRuntimeInstallFailure}
             runtimeInstallsError={runtimeInstallsError}
           />
         )

@@ -155,11 +155,16 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
     qualified on live runs
     ([evidence](../../launcher-data/plugins/evidence/strata-linux-x86_64.json)).
     Windows, macOS and Linux ARM64 are qualified on Pumas's handling
-    verified in CI against a stub: package selection from a feed carrying
-    the release's exact asset names, the Control archive unpacked, the
-    engine installs through Control's launcher, and the serve process
-    started, health-checked, restarted and stopped through a stand-in
-    launcher. They have never run on real Strata or a GPU on that platform
+    verified in CI against a stub. On the Windows and macOS legs that is
+    package selection from a feed carrying the release's exact asset
+    names, the Control archive unpacked, the engine installs through
+    Control's launcher, and the serve process started, health-checked,
+    restarted and stopped through a stand-in launcher; a model's
+    preparation (scan and setup) is stubbed on macOS only, not on
+    Windows. No CI leg is an ARM64 host: Linux ARM64 has only its package
+    selection checked, on the other hosts, and shares the Linux code the
+    x86-64 runs exercise. None has ever run on real Strata or a GPU on that
+    platform
     ([Windows](../../launcher-data/plugins/evidence/strata-windows-x86_64.json),
     [macOS](../../launcher-data/plugins/evidence/strata-macos-aarch64.json),
     [Linux ARM64](../../launcher-data/plugins/evidence/strata-linux-aarch64.json)).

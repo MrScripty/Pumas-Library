@@ -373,7 +373,8 @@ pub fn host_refusal(host: &HostFacts) -> Option<String> {
                 .into(),
         ),
         Some("hip") => Some(format!(
-            "this host's AMD GPU ({}) would run Strata's HIP engines. {HIP_PLANNED}",
+            "Strata's AMD (HIP) engines are not offered for this host's AMD GPU ({}). \
+             {HIP_PLANNED}",
             host.amd_gfx.join(", ")
         )),
         Some(_) => None,

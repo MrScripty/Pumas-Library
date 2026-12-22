@@ -4656,7 +4656,7 @@ impl VersionInstaller {
     fn host_prefers_llama_cpp_gpu_asset() -> bool {
         std::path::Path::new("/proc/driver/nvidia/version").exists()
             || std::path::Path::new("/dev/nvidia0").exists()
-            || std::path::Path::new("/dev/kfd").exists()
+            || pumas_library::platform::amd_gpu::compute_device_present()
             || std::fs::read_dir("/dev/dri")
                 .map(|entries| {
                     entries

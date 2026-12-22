@@ -11,6 +11,12 @@
 /// The KFD topology's node folder.
 const KFD_NODES: &str = "/sys/class/kfd/kfd/topology/nodes";
 
+/// Whether the host has an AMD GPU compute device (`/dev/kfd`, the ROCm
+/// kernel driver's device), whatever its target. Linux only.
+pub fn compute_device_present() -> bool {
+    cfg!(target_os = "linux") && std::path::Path::new("/dev/kfd").exists()
+}
+
 /// The LLVM target of each AMD GPU of this host, in node order, read once per
 /// process (a new card needs a restart, as the NVIDIA facts do). Empty with no
 /// AMD GPU, or on a platform Pumas cannot read them on.

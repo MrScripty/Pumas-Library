@@ -212,7 +212,10 @@ fn hosts_strata_cannot_run_here_are_refused_with_the_reason() {
     };
     assert_eq!(
         host_refusal(&amd).unwrap(),
-        format!("this host's AMD GPU (gfx1100) would run Strata's HIP engines. {HIP_PLANNED}")
+        format!(
+            "Strata's AMD (HIP) engines are not offered for this host's AMD GPU (gfx1100). \
+             {HIP_PLANNED}"
+        )
     );
     let host = HostFacts {
         platform: None,
@@ -555,6 +558,21 @@ fn each_model_prepares_in_its_own_folder_with_strata_kept_private() {
         text(root.join("settings.json"))
     );
     assert!(Path::new(&environment["XDG_CONFIG_HOME"]).starts_with(root));
+    // Strata's Windows folders and UTF-8 mode, as its launcher sets it,
+    // there only.
+    for name in ["APPDATA", "LOCALAPPDATA"] {
+        assert_eq!(
+            environment
+                .get(name)
+                .is_some_and(|folder| Path::new(folder).starts_with(root)),
+            cfg!(windows),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        environment.get("PYTHONUTF8").map(String::as_str),
+        cfg!(windows).then_some("1")
+    );
     let preparing: BTreeMap<_, _> = home
         .preparation_environment(Path::new("/versions/v0.2.31"))
         .into_iter()

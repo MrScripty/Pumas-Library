@@ -16,7 +16,8 @@ One of the platforms Strata publishes packages for, with its GPU:
 | Windows x86-64 | NVIDIA (CUDA) | Pumas's handling verified in CI against a stub; never run on real Strata or a GPU on Windows ([evidence](../../launcher-data/plugins/evidence/strata-windows-x86_64.json)) |
 | macOS, Apple silicon | Metal | Pumas's handling verified in CI against a stub; never run on real Strata or a GPU on macOS ([evidence](../../launcher-data/plugins/evidence/strata-macos-aarch64.json)) |
 | Linux ARM64 | NVIDIA (CUDA, DGX Spark) | Pumas's handling verified in CI against a stub; never run on real Strata, a GPU or an ARM64 host ([evidence](../../launcher-data/plugins/evidence/strata-linux-aarch64.json)) |
-| Linux, Windows | AMD (HIP) | Planned: Pumas chooses the build for the card's target but refuses it, with the reason; ROCm support is deferred |
+| Linux | AMD (HIP) | Planned: Pumas chooses the build for the card's target but refuses it, with the reason; ROCm support is deferred |
+| Windows | AMD (HIP) | Not detected: Pumas reads AMD GPU targets on Linux only, so the host is refused as having no GPU Pumas finds |
 | Linux, Windows | Intel (SYCL) | Not chosen: Pumas does not detect Intel GPUs for Strata |
 
 - With an NVIDIA GPU, a driver at least as new as the engine packages need.

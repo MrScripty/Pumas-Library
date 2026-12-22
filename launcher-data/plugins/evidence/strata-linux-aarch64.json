@@ -16,9 +16,6 @@
     "strata_distribution::tests::linux_arm64_reads_its_own_feed_and_takes_its_newest_packages",
     "strata_distribution::tests::each_platform_starts_control_from_its_own_launcher",
     "strata_distribution::tests::hosts_strata_cannot_run_here_are_refused_with_the_reason",
-    "version_manager::installer::strata::tests::this_platforms_control_package_installs_each_engine_through_its_own_launcher",
-    "version_manager::installer::strata::tests::a_control_package_missing_its_python_or_a_failed_engine_install_is_refused_with_the_reason",
-    "runtime_profiles::process_owner::platform_tests::strata_profile_starts_through_its_launcher_listens_restarts_and_stops_its_whole_tree",
     "runtime_profiles::process_owner::platform_tests::platform_table_matches_the_plugin_manifests"
   ],
   "ci": {

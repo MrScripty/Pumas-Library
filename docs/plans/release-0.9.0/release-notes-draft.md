@@ -78,7 +78,10 @@ install through the version manager.
   ([#340](https://github.com/MrScripty/Pumas-Library/pull/340)). Any
   published Strata release can be installed, on Linux (x86-64 and ARM64)
   and Windows with an NVIDIA GPU, and on Apple silicon Macs with Metal
-  ([#385](https://github.com/MrScripty/Pumas-Library/pull/385)).
+  ([#385](https://github.com/MrScripty/Pumas-Library/pull/385)). It has
+  run live on Linux x86-64 only; elsewhere Pumas's handling is verified in
+  CI against a stub, never run on real Strata or a GPU (see Known
+  limitations).
 - **trellis.cpp** (new;
   [#229](https://github.com/MrScripty/Pumas-Library/pull/229)). It installs
   upstream's CUDA 13, CUDA 12, Vulkan and ROCm builds and serves TRELLIS.2
@@ -306,10 +309,13 @@ size and a **Remove prepared files** action
   installed.
 - **Strata** ([#385](https://github.com/MrScripty/Pumas-Library/pull/385)):
   - It has run live only on Linux x86-64 with an NVIDIA GPU.
-  - On Windows, macOS and Linux ARM64, Pumas's handling is verified in CI
-    against a stub. Strata has never run there on real Strata or a GPU.
-  - AMD (HIP) GPUs are refused with the reason: Pumas chooses their build,
-    but ROCm support is deferred. Intel (SYCL) GPUs are not detected.
+  - On Windows and macOS, Pumas's handling is verified in CI against a
+    stub. Strata has never run there on real Strata or a GPU.
+  - On Linux ARM64 only the package selection is checked; no CI host is
+    ARM64.
+  - AMD (HIP) GPUs on Linux are refused with the reason: Pumas chooses
+    their build, but ROCm support is deferred. Pumas does not detect AMD
+    GPUs on Windows, or Intel (SYCL) GPUs anywhere.
   - Loop adapters are not offered.
 - **Community Tokens on Windows and macOS.** The Windows connector is built
   and declared, but it is `planned`: sharing stays unavailable on Windows,

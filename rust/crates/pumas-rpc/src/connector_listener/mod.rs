@@ -127,7 +127,13 @@ pub(crate) struct ConnectorListenerConfig {
     pub(crate) connector_id: String,
     /// The per-launch key every request must present as a bearer token.
     pub(crate) key: Secret,
+    /// Picked models a profile serves now.
     pub(crate) shared_models: Vec<SharedModel>,
+    /// The aliases of picked models no profile serves now. A call naming one
+    /// is refused 503 `model_unavailable` (shared here, back once it is
+    /// served again), not 404 `model_not_shared`, which is for a name the
+    /// owner never picked. `/v1/models` does not list them.
+    pub(crate) unserved_aliases: BTreeSet<String>,
     /// The allowed endpoints; never empty.
     pub(crate) endpoints: BTreeSet<ConnectorEndpoint>,
     /// Whether requests may carry tool-calling fields.
@@ -164,6 +170,18 @@ impl ConnectorListenerConfig {
                 return Err(ConnectorListenerError::new(format!(
                     "the shared alias \"{}\" names more than one model",
                     model.alias
+                )));
+            }
+        }
+        for alias in &self.unserved_aliases {
+            if alias.trim().is_empty() {
+                return Err(ConnectorListenerError::new(
+                    "every picked model needs a non-empty alias",
+                ));
+            }
+            if aliases.contains(alias.as_str()) {
+                return Err(ConnectorListenerError::new(format!(
+                    "the shared alias \"{alias}\" is both served and not served"
                 )));
             }
         }

@@ -1353,18 +1353,9 @@ impl Actor {
         key: Secret,
     ) -> Result<ConnectorListenerHandle, String> {
         let deps = self.host.listener_deps()?;
-        ConnectorListener::open(
-            ConnectorListenerConfig {
-                connector_id: self.id.clone(),
-                key,
-                shared_models: effective.shared.clone(),
-                endpoints: effective.endpoints.clone(),
-                allow_tools: effective.allow_tools,
-            },
-            deps,
-        )
-        .await
-        .map_err(|error| error.reason().to_owned())
+        ConnectorListener::open(listener_config(&self.id, effective, key), deps)
+            .await
+            .map_err(|error| error.reason().to_owned())
     }
 
     async fn reconcile(&mut self) {
@@ -1398,17 +1389,12 @@ impl Actor {
             self.stop(StopMode::Drain { signalled: false });
             return;
         }
-        if run.effective.shared != effective.shared {
+        if run.effective.shared != effective.shared || run.effective.unserved != effective.unserved
+        {
             // The connector polls the listener's model list (Community
             // Tokens ADR 0030), so updating the listener is the whole change.
-            let update = run.listener.update(ConnectorListenerConfig {
-                connector_id: self.id.clone(),
-                key: run.key.clone(),
-                shared_models: effective.shared.clone(),
-                endpoints: effective.endpoints.clone(),
-                allow_tools: effective.allow_tools,
-            });
-            match update {
+            let config = listener_config(&self.id, &effective, run.key.clone());
+            match run.listener.update(config) {
                 Ok(()) => run.effective = effective,
                 Err(error) => {
                     self.last_error = Some((None, error.reason().to_owned(), now()));
@@ -1985,6 +1971,18 @@ impl Actor {
                 }
             }
         }
+    }
+}
+
+/// What a connector's listener serves for `effective`.
+fn listener_config(id: &str, effective: &Effective, key: Secret) -> ConnectorListenerConfig {
+    ConnectorListenerConfig {
+        connector_id: id.to_owned(),
+        key,
+        shared_models: effective.shared.clone(),
+        unserved_aliases: effective.unserved.clone(),
+        endpoints: effective.endpoints.clone(),
+        allow_tools: effective.allow_tools,
     }
 }
 

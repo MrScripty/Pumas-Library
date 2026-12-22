@@ -121,10 +121,12 @@ its clients are unchanged.
   by its shared alias, with `id`, `object`, `created`, `owned_by`, `engine`,
   `capabilities` (narrowed to the allowed endpoints) and `context_length`.
 - A body that fails to decode is 400 before admission and is not counted.
-  A model that is not shared or not served now, tool-calling fields
-  (`tools`, `tool_choice`, `functions`, `function_call`) unless the owner
-  allows tools, and `integrations` or `mcp_servers` are refused with a code
-  and a short reason that never names a local path, a library id or an
+  A model the owner did not pick (404 `model_not_shared`), a picked model no
+  profile serves now (503 `model_unavailable`: it comes back once served
+  again, and the connector withdraws it at its next rescan), tool-calling
+  fields (`tools`, `tool_choice`, `functions`, `function_call`) unless the
+  owner allows tools, and `integrations` or `mcp_servers` are refused with a
+  code and a short reason that never names a local path, a library id or an
   unshared model.
 - Admitted calls enter the same handlers as `/v1`, tagged with the
   connector's origin, in a lower admission class: they hold none of the `/v1`

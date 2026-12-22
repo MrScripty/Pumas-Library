@@ -20,6 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
 
+### Fixed
+
+- Connector listener: a call for a model the owner picked to share that no
+  profile serves now is refused 503 `model_unavailable`, with its reason,
+  instead of 404 `model_not_shared`. Until the connector's next rescan
+  withdraws the model (up to 30 s for Community Tokens), the network is told
+  the model is shared here but unavailable for now. 404 `model_not_shared`
+  stays for models the owner never picked.
+
 ## [0.9.0] - 2026-12-21
 
 ### Added

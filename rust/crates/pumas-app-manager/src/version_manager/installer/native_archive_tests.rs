@@ -19,11 +19,7 @@ fn host_ollama_asset() -> String {
 }
 
 fn ollama_binary_name() -> &'static str {
-    if cfg!(windows) {
-        "ollama.exe"
-    } else {
-        "ollama"
-    }
+    pumas_library::ollama_distribution::LAUNCH_BINARY_NAME
 }
 
 /// Build a gzip tarball of regular `(path, contents, mode)` files followed by
@@ -67,6 +63,16 @@ impl Drop for OllamaFixture {
 }
 
 async fn serve_ollama_release(archive: Vec<u8>, digest: Option<String>) -> OllamaFixture {
+    serve_ollama_asset(host_ollama_asset(), archive, digest).await
+}
+
+/// A loopback GitHub API and artifact origin for one release asset named
+/// `name`, published with `digest`.
+async fn serve_ollama_asset(
+    name: String,
+    archive: Vec<u8>,
+    digest: Option<String>,
+) -> OllamaFixture {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let archive_requests = Arc::new(AtomicUsize::new(0));
@@ -90,7 +96,7 @@ async fn serve_ollama_release(archive: Vec<u8>, digest: Option<String>) -> Ollam
                         "tag_name": TAG,
                         "assets": [{
                             "id": 4242,
-                            "name": host_ollama_asset(),
+                            "name": name,
                             "size": archive.len(),
                             "browser_download_url": download_url,
                             "digest": digest.as_ref().map(|digest| format!("sha256:{digest}")),
@@ -327,84 +333,6 @@ async fn ollama_cached_archive_is_reverified_by_hash() {
     assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), 0);
 }
 
-/// A loopback GitHub API and artifact origin serving `assets` of release
-/// `tag`, each with its publisher digest.
-async fn serve_ollama_assets(tag: &'static str, assets: Vec<(String, Vec<u8>)>) -> OllamaFixture {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let archive_requests = Arc::new(AtomicUsize::new(0));
-    let requests = archive_requests.clone();
-    let listed: Vec<_> = assets
-        .iter()
-        .enumerate()
-        .map(|(index, (name, bytes))| {
-            serde_json::json!({
-                "id": 5000 + index,
-                "name": name,
-                "size": bytes.len(),
-                "browser_download_url": format!("{base_url}/assets/{name}"),
-                "digest": format!("sha256:{}", sha256_hex(bytes)),
-            })
-        })
-        .collect();
-    let server = tokio::spawn(async move {
-        loop {
-            let Ok((mut stream, _)) = listener.accept().await else {
-                return;
-            };
-            let mut request = [0; 4096];
-            let read = stream.read(&mut request).await.unwrap_or(0);
-            let line = String::from_utf8_lossy(&request[..read])
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .to_owned();
-            let path = line
-                .split_whitespace()
-                .nth(1)
-                .unwrap_or_default()
-                .to_owned();
-            let body = if path == format!("/repos/ollama/ollama/releases/tags/{tag}") {
-                Some(
-                    serde_json::to_vec(&serde_json::json!({"tag_name": tag, "assets": listed}))
-                        .unwrap(),
-                )
-            } else {
-                path.strip_prefix("/assets/").and_then(|name| {
-                    requests.fetch_add(1, Ordering::SeqCst);
-                    assets
-                        .iter()
-                        .find(|(asset, _)| asset == name)
-                        .map(|(_, bytes)| bytes.clone())
-                })
-            };
-            let Some(body) = body else {
-                let _ = stream
-                    .write_all(
-                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
-                    )
-                    .await;
-                continue;
-            };
-            let _ = stream
-                .write_all(
-                    format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                        body.len()
-                    )
-                    .as_bytes(),
-                )
-                .await;
-            let _ = stream.write_all(&body).await;
-        }
-    });
-    OllamaFixture {
-        base_url,
-        archive_requests,
-        server,
-    }
-}
-
 /// The format upstream publishes this host's Ollama server in: zips on
 /// Windows, `.tar.zst` on Linux, `.tgz` on macOS.
 const HOST_OLLAMA_EXTENSION: &str = if cfg!(windows) {
@@ -486,16 +414,14 @@ async fn ollama_standard_archive_installs_the_server_at_the_launch_path() {
         (host_ollama_server_entry(), b"ollama server".as_slice()),
         ("lib/ollama/libggml-base.so", b"base runner"),
     ]);
-    let fixture = serve_ollama_assets(TAG, vec![(standard.clone(), archive.clone())]).await;
-    let release = GitHubRelease {
-        assets: vec![GitHubAsset {
-            name: standard.clone(),
-            size: archive.len() as u64,
-            download_url: format!("{}/assets/{standard}", fixture.base_url),
-            content_type: None,
-        }],
-        ..ollama_release(&fixture, archive.len() as u64)
-    };
+    let fixture = serve_ollama_asset(
+        standard.clone(),
+        archive.clone(),
+        Some(sha256_hex(&archive)),
+    )
+    .await;
+    let mut release = ollama_release(&fixture, archive.len() as u64);
+    release.assets[0].name = standard;
     let root = tempfile::tempdir().unwrap();
     let (installer, _) = ollama_installer(root.path(), &fixture.base_url);
     let (tx, rx) = mpsc::channel(1);

@@ -6,6 +6,9 @@
   "pull_request": 399,
   "ci": {
     "workflow": ".github/workflows/build.yml",
-    "job": "Native QA (windows-2025)"
+    "jobs": [
+      "Native QA (windows-2025, torch)",
+      "Native QA (windows-2025, default-features)"
+    ]
   }
 }

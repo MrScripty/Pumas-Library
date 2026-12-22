@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   launch, health and stop handling is verified in Windows CI against a stub;
   it has never been run on real Ollama or a GPU
   ([evidence/ollama-windows.json](launcher-data/plugins/evidence/ollama-windows.json)).
+  The CI runners are x64: arm64 is covered by the archive selection tests
+  only.
 
 - Failed runtime installs stay visible. Each version manager keeps its last
   failed install or repair attempt, with its reason, until another attempt

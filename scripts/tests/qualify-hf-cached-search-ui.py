@@ -198,7 +198,7 @@ def main():
             marker = row["modelCard"]["pumas_discovery"]
             observed = (marker["source"], marker["seen_with"], marker["visibility_observed"])
             check(observed == expected.get(row["repoId"], ("anonymous-hf-detail-cache", "anonymous", "public-ungated")) and marker["discovery_only"], "owner provenance missing: " + str(observed))
-            check(marker["source_url"].endswith("/models/" + row["repoId"]), "source changed")
+            check(marker["source_url"] == "https://huggingface.co/api/models/" + row["repoId"], "source changed")
             check(row["downloadOptions"] == [] and row["compatibleEngines"] == [], "cached record supplied download/readiness authority")
         check(browse["models"][1]["modelCard"]["pumas_discovery"]["freshness"] == "stale", "stale observation relabeled fresh")
         check(browse["models"][2]["modelCard"]["pumas_discovery"]["revision_observed"] is None, "missing revision fabricated")

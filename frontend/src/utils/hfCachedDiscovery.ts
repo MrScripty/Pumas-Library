@@ -32,11 +32,15 @@ export function presentSearchResults(models: RemoteModelInfo[], source: RemoteSe
     const validDate = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value));
     const recordSource = record['source'];
     const visibility = record['visibility_observed'];
-    // Absent on responses from before records were tagged; null when not recorded.
-    const seenWith = record['seen_with'] ?? null;
+    const seenWith = record['seen_with'];
+    // A detail record's source names how it was seen; only a search row
+    // written before tags existed has none (null).
+    const seenWithMatchesSource = recordSource === 'anonymous-hf-detail-cache' ? seenWith === 'anonymous'
+      : recordSource === 'authenticated-hf-detail-cache' ? seenWith === 'token'
+        : seenWith === null || SEEN_WITH.includes(seenWith as CachedDiscoverySeenWith);
     if (!SOURCES.includes(recordSource as CachedDiscoverySource) || record['discovery_only'] !== true
         || !VISIBILITIES.includes(visibility as CachedDiscoveryVisibility)
-        || (seenWith !== null && !SEEN_WITH.includes(seenWith as CachedDiscoverySeenWith))
+        || !seenWithMatchesSource
         || typeof record['source_url'] !== 'string' || record['source_url'].length > 2048
         || !validDate(record['observed_at'])
         || !['fresh', 'stale'].includes(record['freshness'] as string)

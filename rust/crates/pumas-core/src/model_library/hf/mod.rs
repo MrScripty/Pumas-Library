@@ -594,7 +594,7 @@ impl HuggingFaceClient {
         credentials: auth::HfCredentials,
     ) -> Result<Self> {
         let cache_dir = cache_dir.into();
-        std::fs::create_dir_all(&cache_dir)?;
+        create_private_cache_dir(&cache_dir)?;
 
         let client = Client::builder()
             .timeout(Duration::from_secs(30))
@@ -666,7 +666,7 @@ impl HuggingFaceClient {
     ) -> Result<Self> {
         let client = source.api_transport()?;
         let download_client = source.transport()?;
-        std::fs::create_dir_all(&cache_dir)?;
+        create_private_cache_dir(&cache_dir)?;
         // Unlike ordinary construction, this explicit fixture never invokes
         // an environment/disk credential loader. Its transport follows no redirect.
         let mut fixture = Self::from_transport(
@@ -996,6 +996,19 @@ impl HuggingFaceClient {
         self.cache_dir
             .join(format!("hf_{}_{}.json", safe_name, suffix))
     }
+}
+
+/// Create the cache directory readable by this user only. It holds details
+/// and trees learned with the user's token, which can describe private or
+/// gated repositories.
+fn create_private_cache_dir(cache_dir: &std::path::Path) -> Result<()> {
+    std::fs::create_dir_all(cache_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(cache_dir, std::fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 impl Drop for HuggingFaceClient {

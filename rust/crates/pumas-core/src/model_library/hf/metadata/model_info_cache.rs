@@ -292,13 +292,15 @@ fn cache_policy(headers: &header::HeaderMap, authenticated: bool) -> (bool, u64)
 }
 
 impl HuggingFaceClient {
-    /// Maximum complete anonymous model-detail observation files per cache directory.
+    /// Maximum complete model-detail observation files (anonymous and
+    /// token-seen together) per cache directory.
     pub const MODEL_DETAIL_CACHE_RECORD_LIMIT: usize = budget::RECORD_LIMIT;
-    /// Maximum logical bytes in complete anonymous model-detail observation files.
+    /// Maximum logical bytes in complete model-detail observation files,
+    /// anonymous and token-seen together.
     /// Atomic staging overhead and other HF cache families are accounted separately.
     pub const MODEL_DETAIL_CACHE_BYTE_LIMIT: u64 = budget::BYTE_LIMIT;
 
-    /// Read the anonymous detail cache's `(record_count, logical_bytes)` without HTTP.
+    /// Read the detail cache's `(record_count, logical_bytes)` without HTTP.
     /// Counts exact detail filenames only, including corrupt/future regular files.
     /// Nonregular entries and incomplete bounded scans return errors without cleanup.
     pub async fn model_detail_cache_usage(&self) -> Result<(usize, u64)> {
@@ -546,25 +548,14 @@ impl HuggingFaceClient {
         let url = format!("{}/models/{repo}", self.api_base_url());
         #[cfg(test)]
         metadata_fixture_live_gate(&cache_path(self, &url).with_extension("live-fixture")).await;
-        let mut request = self.client.get(&url);
-        let auth = self.auth_header_value().await;
-        let authenticated = auth.is_some();
-        if let Some(auth) = auth {
-            request = request.header(header::AUTHORIZATION, auth);
-        }
-        let response = request.send().await.map_err(|e| PumasError::Network {
-            message: format!("HuggingFace API request failed: {}", e),
-            cause: Some(e.to_string()),
-        })?;
+        let (response, authenticated) = self.send_model_info_request(&url).await?;
         if !response.status().is_success() {
-            return Err(PumasError::Network {
-                message: format!(
-                    "HuggingFace API returned {} for repo {}",
-                    response.status(),
-                    repo
-                ),
-                cause: None,
-            });
+            // The token no longer sees this repository, or it is gone: drop
+            // its token-seen record rather than keep listing it offline.
+            if authenticated && matches!(response.status().as_u16(), 401 | 403 | 404) {
+                self.discard_token_observation(&url).await;
+            }
+            return Err(super::model_info_status_error(response.status(), repo));
         }
         let (store, ttl) = cache_policy(response.headers(), authenticated);
         let store = authenticated && store && response.url().as_str() == url;
@@ -572,15 +563,11 @@ impl HuggingFaceClient {
             bounded_header(response.headers(), header::ETAG).filter(|value| valid_etag(value));
         let modified = bounded_header(response.headers(), header::LAST_MODIFIED)
             .filter(|value| DateTime::parse_from_rfc2822(value).is_ok());
-        let bytes = response.bytes().await.map_err(|e| PumasError::Network {
-            message: format!("HuggingFace API request failed: {}", e),
-            cause: Some(e.to_string()),
-        })?;
-        let parsed: HfModelInfoResponse =
-            serde_json::from_slice(&bytes).map_err(|e| PumasError::Json {
-                message: format!("Failed to parse HuggingFace response: {}", e),
-                source: None,
-            })?;
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(super::model_info_transport_error)?;
+        let parsed = super::parse_model_info(&bytes)?;
         let model = Self::convert_search_result(parsed.model);
         if model.repo_id != repo {
             return Err(invalid(
@@ -592,6 +579,16 @@ impl HuggingFaceClient {
                 .await;
         }
         Ok(model)
+    }
+
+    async fn discard_token_observation(&self, url: &str) {
+        let path = token_cache_path(self, url);
+        let Ok(slot) = refresh_slots().acquire(&path) else {
+            tracing::warn!("HuggingFace metadata cache invalidation admission unavailable");
+            return;
+        };
+        let guard = slot.lock_owned().await;
+        self.discard_metadata_observation(path, guard).await;
     }
 
     async fn save_token_observation(

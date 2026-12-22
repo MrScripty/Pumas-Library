@@ -69,11 +69,16 @@ download menu requests that repository's details.
   when the request is built: if the user signed out since the call began, the
   request goes out anonymously and nothing is recorded.
 - Anonymous lookups ignore token-seen records. A 401/403/404 on an anonymous
-  lookup deletes only the anonymous record.
+  lookup deletes only the anonymous record; a 401/403/404 on a lookup sent
+  with the token deletes only the token-seen record.
+- The HF cache directory is created owner-only (`0700` on Unix), since
+  token-seen records and trees can describe private or gated repositories.
 
 ## Budget
 
-- At most 256 records and 64 MiB of final-file bytes. A write evicts the
+- At most 256 records and 64 MiB of final-file bytes, shared by anonymous and
+  token-seen records, so a token-seen record can evict an anonymous one. An
+  older build cannot read token-seen records and never evicts them. A write evicts the
   oldest observations (by validation time, then filename) to fit; this is not
   access-order LRU, and reads never touch timestamps.
 - Records in an active cooldown and records that cannot be classified are
@@ -90,6 +95,8 @@ download menu requests that repository's details.
   source, and the repository rows (`repo_details`) of the search cache,
   `shared-resources/cache/search.sqlite`. For one repository an anonymous
   detail record wins over a token-seen one, and either wins over a search row.
+  The winner is chosen before the rules below: a record left out does not
+  fall back to a lesser record of the same repository.
 - Gated and private records stay listed after sign-out; the owner decided
   retention is acceptable (#376). Each row says how it was seen and what
   access it reported. Records with `disabled: true`, and detail bodies whose
@@ -107,10 +114,12 @@ download menu requests that repository's details.
   - `visibility_observed`: `public-ungated`, `gated`, `private` or `unknown`
     (search rows do not record visibility);
   - `source_url`, `observed_at`, `freshness` (`fresh`/`stale`), `fresh_until`,
-    optional `revision_observed` (always absent for search rows), and
+    `revision_observed` (`null` for search rows), and
     `discovery_only: true`.
   Download options are empty and compatibility hints are cleared. A search
-  row's freshness uses the search cache's 24-hour recheck threshold.
+  row's freshness uses the search cache's 24-hour recheck threshold. Search
+  rows record no endpoint, so their `source_url` uses the current HF API
+  source.
 - The desktop shows this as **Cached details (offline)** in Model Manager
   search, with source, how it was seen, observation time, freshness, revision
   and any non-public access on each row, and offers no download choices from
@@ -125,9 +134,12 @@ The same tag marks the other two caches, additively:
 - `search.sqlite`: `search_cache.seen_with` and `repo_details.seen_with`, a
   nullable `TEXT` column (`anonymous` or `token`) added to existing databases
   on open. Rows written earlier stay `NULL`. A search's tag is the access of
-  its own request, read once with the credential. A repository row takes the
-  tag of the search that last listed it; re-saving a cached search hit while
-  signed out keeps the row's tag, and while signed in tags it `token`.
+  its own request, read once with the credential; an untagged rewrite keeps a
+  row's tag. A repository row is tagged `token` when anything on it was
+  learned with the token (the search, or download details from a token-seen
+  tree or row), `anonymous` when all of it was learned anonymously, and
+  otherwise keeps its tag (a cached search hit, or details from an untagged
+  record).
 - Repository tree files (`hf_<repo>_files.json`): a `seen_with` field,
   ignored by readers that load a plain tree.
 

@@ -1,6 +1,6 @@
 //! Explicit offline browse/search of every Hugging Face record Pumas has kept:
 //! detail observations (anonymous and token-seen) and search-cache rows.
-use super::{budget, budget_slots, invalid, parse_body};
+use super::{budget, budget_slots, invalid, parse_body, Observation};
 use crate::{
     model_library::{types::HfSeenWith, CachedRepoDetails, HfSearchParams},
     models::HuggingFaceModel,
@@ -88,23 +88,25 @@ impl Filter {
 }
 
 fn freshness(observed_at: DateTime<Utc>, now: DateTime<Utc>, ttl_seconds: u64) -> &'static str {
-    if observed_at <= now && (now - observed_at).num_seconds() < ttl_seconds as i64 {
+    if observed_at <= now
+        && (now - observed_at).num_seconds() < i64::try_from(ttl_seconds).unwrap_or(i64::MAX)
+    {
         "fresh"
     } else {
         "stale"
     }
 }
 
-fn seen_with_value(seen_with: Option<HfSeenWith>) -> serde_json::Value {
-    seen_with.map_or(serde_json::Value::Null, |seen| seen.as_str().into())
+// A threshold too large to add gives no end time rather than a panic.
+fn fresh_until(observed_at: DateTime<Utc>, ttl_seconds: u64) -> Option<DateTime<Utc>> {
+    i64::try_from(ttl_seconds)
+        .ok()
+        .and_then(chrono::TimeDelta::try_seconds)
+        .and_then(|ttl| observed_at.checked_add_signed(ttl))
 }
 
-/// One discovery result. For one repository an anonymous detail record wins
-/// over a token-seen one, because it describes what everyone can see, and any
-/// detail record wins over a search row, which carries less.
-struct Found {
-    model: HuggingFaceModel,
-    anonymous_detail: bool,
+fn seen_with_value(seen_with: Option<HfSeenWith>) -> serde_json::Value {
+    seen_with.map_or(serde_json::Value::Null, |seen| seen.as_str().into())
 }
 
 impl super::HuggingFaceClient {
@@ -146,79 +148,106 @@ impl super::HuggingFaceClient {
         let guard = budget_slots().acquire(&root)?.lock_owned().await;
         self.store_lifetime
             .spawn_blocking(move || {
-                let _admission = guard;
                 let now = Utc::now();
-                let mut found: BTreeMap<String, Found> = BTreeMap::new();
+                // Pick each repository's record first (anonymous detail, then
+                // token detail, then search row) and only then apply the
+                // listing rules, so a record that is left out never falls
+                // back to a lesser record of the same repository.
+                let mut details: BTreeMap<String, Observation> = BTreeMap::new();
                 budget::visit_observations(&root, |observation| {
                     let Some(repo) = observation.url.strip_prefix(&source_prefix) else {
                         return Ok(());
                     };
-                    let (Some(body), Some(observed_at)) = (&observation.body, observation.validated_at) else {
-                        return Ok(());
-                    };
-                    // Typed fields reject duplicates instead of last-field-wins;
-                    // a body whose visibility cannot be read is not listed.
-                    let Ok(visibility) = serde_json::from_str::<Visibility>(body.get()) else {
-                        return Ok(());
-                    };
-                    if visibility.disabled == Some(true) {
+                    if observation.body.is_none() || observation.validated_at.is_none() {
                         return Ok(());
                     }
-                    let seen_with = observation.seen_with();
-                    if found.get(repo).is_some_and(|kept| kept.anonymous_detail) {
-                        return Ok(());
+                    let repo = repo.to_string();
+                    if details
+                        .get(&repo)
+                        .is_none_or(|kept| kept.seen_with() != HfSeenWith::Anonymous)
+                    {
+                        details.insert(repo, observation);
                     }
-                    let parsed = parse_body(body, repo)?;
-                    let tags = parsed.model.tags.join(" ");
-                    let mut model = Self::convert_search_result(parsed.model);
-                    if !filter.matches(&model, &tags) {
-                        return Ok(());
-                    }
-                    let source = match seen_with {
-                        HfSeenWith::Anonymous => "anonymous-hf-detail-cache",
-                        HfSeenWith::Token => "authenticated-hf-detail-cache",
-                    };
-                    model.model_card.get_or_insert_with(Default::default).insert(
-                        "pumas_discovery".into(),
-                        serde_json::json!({
-                            "source": source,
-                            "source_url": observation.url,
-                            "seen_with": seen_with.as_str(),
-                            "observed_at": observed_at,
-                            "freshness": freshness(observed_at, now, observation.ttl_seconds),
-                            "fresh_until": observed_at.checked_add_signed(chrono::TimeDelta::seconds(observation.ttl_seconds as i64)),
-                            "revision_observed": parsed.sha,
-                            "discovery_only": true,
-                            "visibility_observed": visibility.observed(),
-                        }),
-                    );
-                    model.compatible_engines.clear();
-                    // Conversion is shared; no tree hydration or inferred runtime grant.
-                    let anonymous_detail = seen_with == HfSeenWith::Anonymous;
-                    found.insert(model.repo_id.clone(), Found { model, anonymous_detail });
                     Ok(())
                 })?;
+                // The directory admission covers only the detail files.
+                drop(guard);
+                let mut found: BTreeMap<String, HuggingFaceModel> = BTreeMap::new();
+                for (repo, observation) in &details {
+                    if let Some(model) = detail_model(repo, observation, &filter, now)? {
+                        found.insert(model.repo_id.clone(), model);
+                    }
+                }
                 if let Some(cache) = search_cache {
                     let ttl_seconds = cache.get_config()?.last_modified_check_threshold;
                     for row in cache.list_repo_details()? {
-                        if found.contains_key(&row.repo_id) {
+                        if details.contains_key(&row.repo_id) || found.contains_key(&row.repo_id) {
                             continue;
                         }
-                        if let Some(model) = search_row_model(row, &source_prefix, &filter, now, ttl_seconds) {
-                            found.insert(model.repo_id.clone(), Found { model, anonymous_detail: false });
+                        if let Some(model) =
+                            search_row_model(row, &source_prefix, &filter, now, ttl_seconds)
+                        {
+                            found.insert(model.repo_id.clone(), model);
                         }
                     }
                 }
-                Ok(found
-                    .into_values()
-                    .map(|found| found.model)
-                    .skip(offset)
-                    .take(limit)
-                    .collect())
+                Ok(found.into_values().skip(offset).take(limit).collect())
             })
             .await
             .map_err(|_| invalid("HF detail discovery effect failed"))?
     }
+}
+
+/// Project a detail observation into the offline view, or `None` when it is
+/// not listed: a disabled repository, unreadable visibility, or no match.
+fn detail_model(
+    repo: &str,
+    observation: &Observation,
+    filter: &Filter,
+    now: DateTime<Utc>,
+) -> Result<Option<HuggingFaceModel>> {
+    let (Some(body), Some(observed_at)) = (&observation.body, observation.validated_at) else {
+        return Ok(None);
+    };
+    // Typed fields reject duplicates instead of last-field-wins; a body whose
+    // visibility cannot be read is not listed.
+    let Ok(visibility) = serde_json::from_str::<Visibility>(body.get()) else {
+        return Ok(None);
+    };
+    if visibility.disabled == Some(true) {
+        return Ok(None);
+    }
+    let parsed = parse_body(body, repo)?;
+    let tags = parsed.model.tags.join(" ");
+    let mut model = super::HuggingFaceClient::convert_search_result(parsed.model);
+    if !filter.matches(&model, &tags) {
+        return Ok(None);
+    }
+    let seen_with = observation.seen_with();
+    let source = match seen_with {
+        HfSeenWith::Anonymous => "anonymous-hf-detail-cache",
+        HfSeenWith::Token => "authenticated-hf-detail-cache",
+    };
+    model
+        .model_card
+        .get_or_insert_with(Default::default)
+        .insert(
+            "pumas_discovery".into(),
+            serde_json::json!({
+                "source": source,
+                "source_url": observation.url,
+                "seen_with": seen_with.as_str(),
+                "observed_at": observed_at,
+                "freshness": freshness(observed_at, now, observation.ttl_seconds),
+                "fresh_until": fresh_until(observed_at, observation.ttl_seconds),
+                "revision_observed": parsed.sha,
+                "discovery_only": true,
+                "visibility_observed": visibility.observed(),
+            }),
+        );
+    // Conversion is shared; no tree hydration or inferred runtime grant.
+    model.compatible_engines.clear();
+    Ok(Some(model))
 }
 
 /// Project a search-cache row into the offline view. Search rows record no
@@ -239,19 +268,22 @@ fn search_row_model(
     }
     model.download_options.clear();
     model.compatible_engines.clear();
-    model.model_card.get_or_insert_with(Default::default).insert(
-        "pumas_discovery".into(),
-        serde_json::json!({
-            "source": "hf-search-cache",
-            "source_url": format!("{source_prefix}{}", model.repo_id),
-            "seen_with": seen_with_value(seen_with),
-            "observed_at": observed_at,
-            "freshness": freshness(observed_at, now, ttl_seconds),
-            "fresh_until": observed_at.checked_add_signed(chrono::TimeDelta::seconds(ttl_seconds as i64)),
-            "revision_observed": null,
-            "discovery_only": true,
-            "visibility_observed": "unknown",
-        }),
-    );
+    model
+        .model_card
+        .get_or_insert_with(Default::default)
+        .insert(
+            "pumas_discovery".into(),
+            serde_json::json!({
+                "source": "hf-search-cache",
+                "source_url": format!("{source_prefix}{}", model.repo_id),
+                "seen_with": seen_with_value(seen_with),
+                "observed_at": observed_at,
+                "freshness": freshness(observed_at, now, ttl_seconds),
+                "fresh_until": fresh_until(observed_at, ttl_seconds),
+                "revision_observed": null,
+                "discovery_only": true,
+                "visibility_observed": "unknown",
+            }),
+        );
     Some(model)
 }

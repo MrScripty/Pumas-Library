@@ -41,7 +41,7 @@ const baseRemoteModel = (overrides: Partial<RemoteModelInfo> = {}): RemoteModelI
 
 function cachedModel(): RemoteModelInfo {
   return baseRemoteModel({ modelCard: { pumas_discovery: {
-    source: 'anonymous-hf-detail-cache', source_url: 'https://huggingface.co/api/models/acme/model-a',
+    source: 'anonymous-hf-detail-cache', seen_with: 'anonymous', source_url: 'https://huggingface.co/api/models/acme/model-a',
     observed_at: '2026-01-01T00:00:00Z', freshness: 'stale', fresh_until: '2026-01-02T00:00:00Z',
     revision_observed: 'a'.repeat(40), discovery_only: true, visibility_observed: 'public-ungated',
   } } });
@@ -191,8 +191,15 @@ describe('useRemoteModelSearch', () => {
     ]);
   });
 
-  it('rejects an unknown cached source or seen-with tag', async () => {
-    for (const discovery of [{ source: 'provider-spoof' }, { seen_with: 'someone-else' }]) {
+  it('rejects an unknown cached source or a seen-with tag that contradicts it', async () => {
+    for (const discovery of [
+      { source: 'provider-spoof' },
+      { seen_with: 'someone-else' },
+      { seen_with: undefined },
+      { source: 'anonymous-hf-detail-cache', seen_with: 'token' },
+      { source: 'anonymous-hf-detail-cache', seen_with: null },
+      { source: 'authenticated-hf-detail-cache', seen_with: 'anonymous' },
+    ]) {
       searchHfModelsMock.mockResolvedValue({ success: true, models: [baseRemoteModel({ modelCard: { pumas_discovery: {
         ...cachedModel().modelCard?.['pumas_discovery'] as Record<string, unknown>, ...discovery,
       } } })] });

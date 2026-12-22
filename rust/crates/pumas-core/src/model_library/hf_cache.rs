@@ -273,14 +273,24 @@ impl HfSearchCache {
                     source: Some(e),
                 })?;
             if !has_column {
-                conn.execute(
+                match conn.execute(
                     &format!("ALTER TABLE {table} ADD COLUMN seen_with TEXT"),
                     [],
-                )
-                .map_err(|e| PumasError::Database {
-                    message: format!("Failed to add seen_with to HF cache table {table}: {}", e),
-                    source: Some(e),
-                })?;
+                ) {
+                    Ok(_) => {}
+                    // Another process opening the same older database added
+                    // it between the check and the ALTER.
+                    Err(e) if e.to_string().contains("duplicate column name") => {}
+                    Err(e) => {
+                        return Err(PumasError::Database {
+                            message: format!(
+                                "Failed to add seen_with to HF cache table {table}: {}",
+                                e
+                            ),
+                            source: Some(e),
+                        })
+                    }
+                }
             }
         }
         Ok(())
@@ -593,7 +603,9 @@ impl HfSearchCache {
     /// Every cached repository record, for offline browsing.
     ///
     /// Read-only: unlike a search hit, this does not touch `last_accessed`,
-    /// so browsing the offline view does not reorder eviction.
+    /// so browsing the offline view does not reorder eviction. Download
+    /// options are not read (they come back empty): the offline view never
+    /// shows them, and they are most of each row.
     pub fn list_repo_details(&self) -> Result<Vec<CachedRepoDetails>> {
         let conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
@@ -603,7 +615,7 @@ impl HfSearchCache {
             .prepare(
                 r#"
                 SELECT repo_id, last_modified, name, developer, kind,
-                       formats, quants, download_options, url,
+                       formats, quants, NULL AS download_options, url,
                        downloads, total_size_bytes, cached_at, seen_with
                 FROM repo_details
                 ORDER BY repo_id
@@ -693,6 +705,8 @@ impl HfSearchCache {
     }
 
     /// Cache search results, tagged with how the search request was sent.
+    ///
+    /// `None` keeps the row's existing tag, as for repository details.
     pub fn cache_search_results_seen_with(
         &self,
         query: &str,
@@ -719,7 +733,11 @@ impl HfSearchCache {
             INSERT OR REPLACE INTO search_cache
             (query_normalized, kind, result_limit, result_offset, result_repo_ids, searched_at,
              seen_with)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6,
+                    COALESCE(?7, (SELECT seen_with FROM search_cache
+                                  WHERE query_normalized = ?1 AND kind IS ?2
+                                    AND result_limit = ?3 AND result_offset = ?4
+                                  LIMIT 1)))
             "#,
             params![
                 query_normalized,

@@ -682,6 +682,22 @@ async fn offline_view_lists_search_rows_and_details_seen_with_and_without_a_toke
         .map(|path| serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap())
         .unwrap();
     assert_eq!(tree["seen_with"], "token");
+
+    // A signed-out search whose download details come from that token-seen
+    // tree keeps acme/tiny's row token-seen instead of relabelling it.
+    api.search_hf_models_with_hydration("signed out again", None, 25, 25)
+        .await
+        .unwrap();
+    assert_eq!(
+        tags(
+            &db,
+            "SELECT repo_id, seen_with FROM repo_details ORDER BY repo_id"
+        ),
+        [
+            ("acme/other".to_owned(), Some("token".to_owned())),
+            ("acme/tiny".to_owned(), Some("token".to_owned())),
+        ]
+    );
     api.shutdown_downloads().await.unwrap();
 }
 

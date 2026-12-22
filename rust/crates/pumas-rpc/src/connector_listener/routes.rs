@@ -22,6 +22,9 @@ const TOOL_FIELDS: [&str; 4] = ["tools", "tool_choice", "functions", "function_c
 const INTEGRATION_FIELDS: [&str; 2] = ["integrations", "mcp_servers"];
 
 const BUSY: &str = "This box is busy; retry later.";
+/// A shared model no profile serves now.
+const UNSERVED: &str =
+    "That model is shared from this box but is not being served now; retry later or see /v1/models.";
 
 pub(super) fn router(shared: Arc<Shared>) -> Router {
     Router::new().fallback(handle).with_state(shared)
@@ -435,14 +438,26 @@ async fn shared_call(
             "The request must name a shared model.",
         );
     };
-    // The refusal never repeats the name: it could be anything a caller
-    // guessed, such as a local path.
+    // A picked model no profile serves now is refused for now (503), not
+    // as unknown (404): the owner shares it, and it returns once a profile
+    // serves it again. Neither refusal repeats the name: it could be
+    // anything a caller guessed, such as a local path.
+    let unserved = || {
+        refuse(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "model_unavailable",
+            UNSERVED,
+        )
+    };
     let Some(model) = config
         .shared_models
         .iter()
         .find(|model| model.alias == alias)
         .cloned()
     else {
+        if config.unserved_aliases.contains(&alias) {
+            return unserved();
+        }
         return refuse(
             StatusCode::NOT_FOUND,
             "model_not_shared",
@@ -459,11 +474,7 @@ async fn shared_call(
         .iter()
         .any(|entry| entry["id"].as_str() == Some(model.served_id.as_str()))
     {
-        return refuse(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "model_unavailable",
-            "That model is not being served now; see /v1/models.",
-        );
+        return unserved();
     }
     // Admission: lower priority than the owner. Nothing is admitted while
     // an owner generation is in flight, or after admission closed.

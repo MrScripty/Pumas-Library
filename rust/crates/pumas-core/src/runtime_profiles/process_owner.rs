@@ -203,6 +203,7 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
                 Provider::OnnxRuntime,
                 Provider::TrellisCpp,
                 Provider::LlamaCpp,
+                Provider::Basalt,
             ],
         ),
         "macos" => (
@@ -259,10 +260,6 @@ fn platform_plan(provider: crate::models::RuntimeProviderId, os: &str) -> Option
         (Provider::Ollama, "windows") => {
             "A managed Ollama is not planned there: run Ollama yourself and add it as an \
              external profile"
-        }
-        (Provider::Basalt, "windows") => {
-            "Basalt support on Windows is planned: Basalt publishes Windows x64 builds, which \
-             Pumas does not offer yet"
         }
         (Provider::Basalt, "macos") => {
             "Basalt is out of scope on macOS: Basalt publishes no macOS build"

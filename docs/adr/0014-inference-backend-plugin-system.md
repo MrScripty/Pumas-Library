@@ -760,10 +760,13 @@ Field rules:
     manifests as input and embeds none.
   - `pumas-rpc`, the composition root, embeds the manifests at build time
     and passes them in.
-  - `basalt.json` is embedded under the same condition as today's
-    `basalt_distribution::available()`: the `basalt` feature on a Linux
-    x86_64 build. That embedding replaces `available()` as the registration
-    switch, so other builds still list no Basalt provider.
+  - `basalt.json` is embedded under the same condition as
+    `basalt_distribution::available()`: the `basalt` feature (on a Linux
+    x86_64 build until
+    [#388](https://github.com/MrScripty/Pumas-Library/issues/388) made
+    Basalt cross-platform). That embedding replaces `available()` as the
+    registration switch, so builds without the feature list no Basalt
+    provider.
   - The library-only build passes no manifests and carries no launch
     templates. It still embeds the Torch worker files until phase 4
     removes `torch_sidecar.rs`'s table (section 9).

@@ -185,9 +185,11 @@ evidence in its PR; the release notes should list them.
   `planned`; sharing is qualified on Linux x86_64 only ([#365]).
 - **Intel Macs:** runtime builds for Intel Macs are no longer offered
   ([#323]).
-- **Basalt on Windows and macOS, trellis.cpp and Strata on macOS, Strata
-  on Windows:** not managed there; Pumas refuses their profiles. Basalt
-  publishes Windows builds, but Pumas has not qualified them.
+- **Basalt on macOS, trellis.cpp and Strata on macOS, Strata on Windows:**
+  not managed there; Pumas refuses their profiles. Basalt publishes no macOS
+  build. Basalt on Windows x64, Windows Arm64 and Linux Arm64 is verified in
+  CI against a stub only, and has never run on real Basalt or a Blackwell
+  GPU there ([#388](https://github.com/MrScripty/Pumas-Library/issues/388)).
 - **Ollama on Windows and on Intel Macs:** not managed there; Pumas refuses
   its profiles. Managed Ollama is offered on Apple Silicon Macs ([#343]),
   proven by macOS CI only (no Mac host).

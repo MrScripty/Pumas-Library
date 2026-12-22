@@ -256,6 +256,7 @@
 .calm .name { min-width: 0; text-align: left; }
 .calm .name .n1 { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .calm .name .n2 { display: block; color: var(--text-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.calm .name .n2.error { color: var(--error); }
 .calm button.name:hover .n1 { text-decoration: underline; text-underline-offset: 3px; }
 .calm .cell { color: var(--text-2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .calm .cell.fmt { font-weight: 600; font-size: 11.5px; letter-spacing: 0.03em; color: var(--text-3); }
@@ -294,8 +295,8 @@
 .calm .act {
   position: relative; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; color: var(--text-3);
 }
-.calm .act:hover:not(:disabled) { background: var(--shelf-2); color: var(--text); }
-.calm .act:disabled { opacity: 0.4; }
+.calm .act:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--shelf-2); color: var(--text); }
+.calm .act:disabled, .calm .act[aria-disabled="true"] { opacity: 0.4; }
 .calm .act.reveal { opacity: 0; }
 .calm .row:hover .act.reveal, .calm .row:focus-within .act.reveal, .calm .act.reveal:focus-visible { opacity: 1; }
 .calm .act.go { color: var(--text-2); border: 1px solid var(--rule); }

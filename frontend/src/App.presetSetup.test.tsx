@@ -140,7 +140,10 @@ vi.mock('./hooks/useModels', () => ({
 vi.mock('./hooks/useActiveModelDownload', () => ({
   useActiveModelDownload: () => ({ activeDownload: null, activeDownloadCount: 0, activeDownloadError: null }),
 }));
-vi.mock('./hooks/useRuntimeInstalls', () => ({ useRuntimeInstalls: () => ({ installs: [], error: null }) }));
+vi.mock('./hooks/useRuntimeInstalls', () => ({
+  useRuntimeInstalls: () => ({ installs: [], failures: [], error: null }),
+  dismissRuntimeInstallFailure: vi.fn(),
+}));
 vi.mock('./hooks/useAppImportDialog', () => ({
   useAppImportDialog: () => ({ importPaths: [], showImportDialog: false }),
 }));

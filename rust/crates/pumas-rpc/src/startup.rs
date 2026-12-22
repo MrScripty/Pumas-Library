@@ -139,6 +139,8 @@ pub(crate) async fn start(
     #[cfg(feature = "inference-plugins")]
     let mut managers = HashMap::new();
     #[cfg(feature = "inference-plugins")]
+    let plugins = crate::plugins::registry();
+    #[cfg(feature = "inference-plugins")]
     for app in crate::VERSION_MANAGED_APPS {
         // Native archives and Python runtime wheels download through the one
         // shared acquisition owner, so they resume after network loss.
@@ -160,6 +162,11 @@ pub(crate) async fn start(
             } else {
                 VersionManager::new(&root, *app).await
             };
+        // Messages name the runtime as its manifest does (`llama.cpp`).
+        let initialized = initialized.map(|manager| match plugins.resolve_app_id(app.as_str()) {
+            Some(manifest) => manager.with_display_name(manifest.display_name()),
+            None => manager,
+        });
         match initialized {
             Ok(manager) => {
                 managers.insert(app.as_str().to_owned(), manager);

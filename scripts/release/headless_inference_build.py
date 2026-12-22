@@ -134,7 +134,7 @@ def core_projection(rpc):
 def attribution_directory(repository):
     with (Path(repository) / "rust/Cargo.toml").open("rb") as stream:
         version = tomllib.load(stream)["workspace"]["package"]["version"]
-    require(package.matches(version, package.VERSION, 96), "v0.8 attribution version required")
+    require(package.matches(version, package.VERSION, 96), "attribution version required")
     return release_attribution.relative_directory("s3")
 
 

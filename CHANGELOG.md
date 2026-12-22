@@ -757,6 +757,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   with a Windows variant must declare. Sharing stays unavailable on Windows,
   with its reason, until a Windows host records its evidence. The source
   build now finds `git.exe` and `go.exe` on Windows.
+- The Community Tokens connector builds ct-agent from upstream
+  `economyofwisdom/communitytokens.org` at `main`, not from the fork's
+  integration branch. Its evidence records the tested commit, 6da5cb9 (the
+  agent of e7ce08f with its version raised to 0.1.13), which served real
+  llama.cpp completions from the library through a local gateway. Upstream
+  main's flags, event types, fields and 14 error codes are those the
+  manifest already used. The privacy notice now also names
+  the computer's name and its hardware (chip, memory, GPU, OS), which
+  ct-agent sends with every enrolment and start, so the notice is shown
+  again for acceptance. A connector's `totals` now include the running
+  session, which was counted only once sharing stopped. When ct-agent's run
+  or enrolment ends with an error line, such as `box_disabled`, that error
+  and its code are
+  what the status shows, not the last line it logged on standard error; a
+  retryable error stays shown while the connector restarts.
 
 ### Removed
 

@@ -50,7 +50,7 @@ fn the_community_tokens_manifest_decodes_into_typed_sections() {
     let source = &connector.release.sources[0];
     assert_eq!(source.kind, ReleaseSourceKind::GitSource);
     assert_eq!(source.installer, InstallerStrategy::SourceBuild);
-    assert_eq!(source.git_ref.as_deref(), Some("pumas/integration"));
+    assert_eq!(source.git_ref.as_deref(), Some("main"));
     let build = source.build.as_ref().unwrap();
     assert_eq!(build.tool, BuildTool::Go);
     assert_eq!(build.package, "./cmd/ct-agent");
@@ -92,7 +92,7 @@ fn the_community_tokens_manifest_decodes_into_typed_sections() {
         .unwrap();
     assert_eq!(windows.id, "windows-x86_64");
     assert_eq!(windows.qualification, Qualification::Planned);
-    assert_eq!(windows.source.as_deref(), Some("fork-dev"));
+    assert_eq!(windows.source.as_deref(), Some("upstream-main"));
     assert_eq!(
         connector
             .release

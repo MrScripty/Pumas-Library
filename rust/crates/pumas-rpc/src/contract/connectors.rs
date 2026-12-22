@@ -501,9 +501,9 @@ mod tests {
         );
         assert_eq!(
             ct["sources"],
-            serde_json::json!([{"id": "fork-dev", "kind": "development",
-                                "repo": "MrScripty/communitytokens.org",
-                                "git_ref": "pumas/integration"}])
+            serde_json::json!([{"id": "upstream-main", "kind": "development",
+                                "repo": "economyofwisdom/communitytokens.org",
+                                "git_ref": "main"}])
         );
         assert_eq!(ct["variants"].as_array().unwrap().len(), 4);
         let host = &ct["host"];

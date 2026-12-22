@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 const CONNECTOR: &str = "community-tokens";
-const COMMIT: &str = "9d9a464f5efd9b9c89a9ecb6fc82ffbf1cde50ee";
+const COMMIT: &str = "e7ce08f94bc1b3be1e319a2e05c90dae972a8365";
 
 /// Serves nothing; a call waits while a test holds `hold`.
 struct NoServing {
@@ -189,8 +189,8 @@ fn install_fake(connector_dir: &Path) {
     std::fs::write(
         dir.join("receipt.json"),
         serde_json::to_vec(&json!({
-            "source": "development", "repo": "MrScripty/communitytokens.org",
-            "ref": "pumas/integration", "commit": COMMIT, "go_version": "go1.27.5",
+            "source": "development", "repo": "economyofwisdom/communitytokens.org",
+            "ref": "main", "commit": COMMIT, "go_version": "go1.27.5",
             "go_mod_go": "1.27.0", "sha256": sha, "built_at": "2026-12-17T00:00:00Z",
             "executable": executable,
         }))
@@ -472,6 +472,9 @@ async fn enrols_shares_reports_events_lists_models_live_and_drains() {
         })
         .await;
     assert!(counted["last_error"]["message"].is_string());
+    // The enrolment's totals include the running session before its exit
+    // persists it: on the first session the two are the same.
+    assert_eq!(counted["totals"], counted["session"], "{counted:#}");
 
     // A served model appears: the listener lists it, with no restart and
     // no signal; the connector's poll picks it up.
@@ -609,6 +612,62 @@ async fn an_unexpected_exit_is_restarted_with_backoff() {
         .await;
 }
 
+/// A run that ends with an error line, then a non-zero exit, as ct-agent's
+/// JSON events do: the error line explains the exit, not the last line it
+/// logged on standard error.
+async fn run_error(code: &str) -> (Harness, Value) {
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    std::fs::write(harness.instance().join("run-error"), code).unwrap();
+    harness.share().await;
+    let ended = harness
+        .wait("the run's error", |status| {
+            status["last_error"]["code"] == code
+                && matches!(
+                    status["state"]["state"].as_str(),
+                    Some("failed" | "reconnecting")
+                )
+        })
+        .await;
+    (harness, ended)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_terminal_error_line_is_the_failure_shown() {
+    if !on_this_host() {
+        return;
+    }
+    let (harness, failed) = run_error("box_disabled").await;
+    assert_eq!(failed["state"]["state"], "failed", "{failed:#}");
+    assert_eq!(
+        failed["state"]["reason"], "box_disabled: the run ended with box_disabled",
+        "{failed:#}"
+    );
+    assert_eq!(
+        failed["last_error"]["message"], "the run ended with box_disabled",
+        "{failed:#}"
+    );
+    // Terminal: no restart.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(harness.read("run.count").trim(), "1");
+    assert_eq!(harness.status()["state"]["state"], "failed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retryable_error_line_stays_shown_while_it_restarts() {
+    if !on_this_host() {
+        return;
+    }
+    let (_harness, waiting) = run_error("gateway_unreachable").await;
+    assert_eq!(waiting["state"]["state"], "reconnecting", "{waiting:#}");
+    assert_eq!(
+        waiting["last_error"]["message"], "the run ended with gateway_unreachable",
+        "{waiting:#}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unsupported_event_version_stops_with_both_versions() {
     if !on_this_host() {
@@ -652,6 +711,16 @@ async fn a_failed_enrolment_shows_its_code_and_cancel_stops_it() {
         })
         .await;
     assert_eq!(failed["enrolment"]["code"], "confirm_timeout");
+    // The error line explains the failure, not the status line before it.
+    let failed = harness
+        .wait("the enrolment's error", |status| {
+            status["last_error"]["code"] == "confirm_timeout"
+        })
+        .await;
+    assert_eq!(
+        failed["last_error"]["message"], "nobody pressed Confirm",
+        "{failed:#}"
+    );
 
     std::fs::remove_file(harness.instance().join("enroll-fail")).unwrap();
     std::fs::write(harness.instance().join("hold-confirm"), "").unwrap();
@@ -1207,4 +1276,13 @@ async fn the_status_follows_shared_calls_in_flight() {
     harness
         .wait("no call in flight", |status| status["in_flight"] == 0)
         .await;
+    // The finished call counts in the enrolment's totals while sharing runs.
+    let counted = harness
+        .wait("the call counted", |status| {
+            status["session"]["calls"]
+                .as_array()
+                .is_some_and(|calls| !calls.is_empty())
+        })
+        .await;
+    assert_eq!(counted["totals"], counted["session"], "{counted:#}");
 }

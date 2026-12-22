@@ -677,10 +677,20 @@ class Gateway:
             self.command = [str(self.binary)]
             self.db = str(self.dir / "ct.db")
         self.secrets = {}
-        self.invite()
-        self.port, internal = free_port(), free_port()
+        self.port, self.internal = free_port(), free_port()
         self.origin = f"http://{DOMAIN}:{self.port}"
-        with self.log_path.open("wb") as log:
+        self.server = f"http://127.0.0.1:{self.port}"
+        # `admin` needs the database `serve` creates, and one process at a
+        # time opens it (WSL 1 does not share file locks between the
+        # processes it runs): serve once to create it, stop, make the
+        # invite, then serve for the run.
+        self.serve()
+        self.halt()
+        self.invite()
+        self.serve()
+
+    def serve(self):
+        with self.log_path.open("ab") as log:
             self.process = subprocess.Popen(
                 self.command
                 + [
@@ -690,7 +700,7 @@ class Gateway:
                     "--listen",
                     f"127.0.0.1:{self.port}",
                     "--internal-listen",
-                    f"127.0.0.1:{internal}",
+                    f"127.0.0.1:{self.internal}",
                     "--domain",
                     DOMAIN,
                     "--origin",
@@ -705,10 +715,24 @@ class Gateway:
         def answers():
             require(self.process.poll() is None, "ct-gateway exited", self.log_tail())
             # Any HTTP answer means it is listening.
-            return request_json(f"http://127.0.0.1:{self.port}/", timeout=5)[0] != 0
+            return request_json(f"{self.server}/", timeout=5)[0] != 0
 
         wait_until("ct-gateway answers", answers, seconds=60)
-        self.server = f"http://127.0.0.1:{self.port}"
+
+    def halt(self):
+        """Stop the serving gateway, keeping its database."""
+        if self.distro:
+            subprocess.run(
+                ["wsl.exe", "--terminate", self.distro], capture_output=True, timeout=120
+            )
+        if self.process.poll() is None:
+            self.process.terminate()
+        self.process.wait(timeout=60)
+        wait_until(
+            "ct-gateway stops listening",
+            lambda: request_json(f"{self.server}/", timeout=2)[0] == 0,
+            seconds=30,
+        )
 
     def wsl_distribution(self):
         """Import a WSL 1 distribution whose root holds only the gateway."""
@@ -763,9 +787,6 @@ class Gateway:
         return response.status, payload, {k.lower(): v for k, v in response.getheaders()}
 
     def invite(self):
-        """Make an invite before the gateway serves: one process at a time
-        opens the database (WSL 1's file locks are not shared across the
-        processes it runs)."""
         made = subprocess.run(
             self.command + ["admin", "--db", self.db, "invite", "pumas acceptance"],
             capture_output=True,

@@ -143,8 +143,10 @@ pub struct ModelRunOptions {
     pub trained_context_tokens: Option<u64>,
     pub memory: FreeMemoryObservation,
     /// The model's task the providers were matched on; when its state is
-    /// `unknown`, `runnable` reflects the artifact format only.
-    pub serving_task: ModelServingTask,
+    /// `unknown`, `runnable` reflects the artifact format only. Optional on
+    /// the wire so a client also reads replies from backends that predate it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving_task: Option<ModelServingTask>,
     /// One entry per registered provider, in registry order.
     pub providers: Vec<ProviderRunOption>,
 }
@@ -221,7 +223,7 @@ pub fn plan_model_run_options(
         estimate,
         trained_context_tokens: facts.trained_context_tokens,
         memory: facts.memory,
-        serving_task: facts.model_task.clone(),
+        serving_task: Some(facts.model_task.clone()),
         providers,
     }
 }
@@ -408,7 +410,10 @@ mod tests {
             let refusal = provider(&options, refused).refusal.as_ref().unwrap();
             assert_eq!(refusal.code, ModelServeErrorCode::UnsupportedTask);
         }
-        assert_eq!(options.serving_task.state, ModelTaskState::Known);
+        assert_eq!(
+            options.serving_task.as_ref().map(|task| task.state),
+            Some(ModelTaskState::Known)
+        );
     }
 
     #[test]
@@ -424,8 +429,12 @@ mod tests {
         let mut facts = facts(Some(ExecutableArtifactFormat::Gguf), Some(5 * GIB));
         facts.model_task = ModelServingTask::resolve("unknown", [None]);
         let options = plan_model_run_options(&facts, &ProviderRegistry::builtin());
-        assert_eq!(options.serving_task.state, ModelTaskState::Unknown);
-        assert!(options.serving_task.reason.contains("artifact format only"));
+        let task = options
+            .serving_task
+            .clone()
+            .expect("run options carry the task");
+        assert_eq!(task.state, ModelTaskState::Unknown);
+        assert!(task.reason.contains("artifact format only"));
         assert!(provider(&options, RuntimeProviderId::TrellisCpp).runnable);
         assert!(!provider(&options, RuntimeProviderId::OnnxRuntime).runnable);
     }

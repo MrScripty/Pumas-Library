@@ -225,6 +225,18 @@ test('model run options send the model id and reject malformed verdicts', async 
   assert.deepEqual(toPlainValue(await harness.api.get_model_run_options('llm/qwen')), valid);
   assert.equal(harness.invocations.at(-1)?.[1], 'get_model_run_options');
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { model_id: 'llm/qwen' });
+  // The task the engines were matched on is optional, so replies from
+  // backends that predate it still decode.
+  const withTask = { ...valid, options: { ...valid.options, serving_task: {
+    state: 'known', tasks: ['chat', 'completion'], category: 'llm', declared_task: 'text-generation',
+    reason: 'llm models (text-generation) need an engine that serves chat or completion',
+  } } };
+  harness.respondWith(withTask);
+  assert.deepEqual(toPlainValue(await harness.api.get_model_run_options('llm/qwen')), withTask);
+  harness.respondWith({ ...withTask, options: { ...withTask.options, serving_task: { ...withTask.options.serving_task, state: 'maybe' } } });
+  await assert.rejects(harness.api.get_model_run_options('llm/qwen'), {
+    name: 'DesktopContractError', status: 'invalid',
+  });
   // A draft run travels with the model id.
   const draft = { profile_id: 'llama-gpu', device_mode: 'gpu', context_size: 4096, parallel_requests: 2 };
   harness.respondWith(valid);

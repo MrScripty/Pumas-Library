@@ -28,8 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   validation and Hugging Face search results share it. Search results gain
   `runtimeProviders` (every engine's verdict, with the refusal when it cannot
   run the result) and `servingTask` (the task matched on, or why it is
-  unknown); run options gain `serving_task`. A model with no category and no
-  task a category covers is matched on format only, and the answer says so.
+  unknown); run options gain an optional `serving_task`. A model with no
+  category and no task a category covers is matched on format only, and the
+  answer says so.
   The Find models rows show the engines that run a result as engine marks,
   labelled as format matches when the task is unknown.
   `compatibleEngines` is deprecated and unchanged.

@@ -20,8 +20,9 @@ const APPS: [AppId; 6] = [
     AppId::TrellisCpp,
 ];
 
-/// Traversal, absolute, multi-component and empty forms, on every platform.
-const REFUSED_TAGS: [&str; 13] = [
+/// Traversal, absolute, multi-component and empty forms, and names Windows
+/// maps to a device, strips or reads as a stream, on every platform.
+const REFUSED_TAGS: [&str; 20] = [
     "../x",
     "..",
     ".",
@@ -35,6 +36,13 @@ const REFUSED_TAGS: [&str; 13] = [
     "a\\b",
     "C:\\x",
     "x\0y",
+    "CON",
+    "nul.txt",
+    "COM1",
+    "lpt9.zip",
+    "v1.0.",
+    "v1.0 ",
+    "a:b",
 ];
 
 /// Each path under `root` with its kind and size: enough to see a created,
@@ -144,8 +152,82 @@ async fn installer_dispatch_refuses_a_non_directory_tag_before_any_filesystem_ef
 }
 
 #[test]
+fn windows_reserved_names_are_refused_in_any_case_and_with_any_extension() {
+    for tag in [
+        "con",
+        "Prn",
+        "aux.tar.gz",
+        "NUL.",
+        "com0",
+        "Com9.zip",
+        "LPT1",
+        "lpt¹",
+        "COM³.x",
+        "con .txt",
+        "a:",
+        ":a",
+        "v1.0  ",
+        "v1. ",
+    ] {
+        let error = validate_version_tag(tag).unwrap_err();
+        assert_tag_refusal(error, AppId::LlamaCpp, tag);
+    }
+}
+
+#[test]
+fn each_refused_form_names_its_problem() {
+    for (tag, problem) in [
+        ("nul.txt", "reserved device name"),
+        ("COM1", "reserved device name"),
+        ("v1.0.", "trailing dot or space"),
+        ("v1.0 ", "trailing dot or space"),
+        ("ab:c", "alternate data stream"),
+        ("a:b", "alternate data stream"),
+        ("../x", "without separators"),
+    ] {
+        match validate_version_tag(tag).unwrap_err() {
+            PumasError::Validation { field, message } => {
+                assert_eq!(field, "tag");
+                assert!(message.contains(problem), "{tag:?}: {message}");
+            }
+            other => panic!("{tag:?} was not refused as a tag: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn names_that_only_resemble_reserved_names_remain_valid() {
+    for tag in [
+        "CONSOLE",
+        "COM10",
+        "LPT",
+        "con1",
+        "nul-x",
+        "xcon",
+        "aux_1.0",
+        "com1a.zip",
+    ] {
+        validate_version_tag(tag).unwrap();
+    }
+}
+
+#[test]
 fn release_tags_remain_valid() {
-    for tag in ["v0.5.1", "b1234+cpu", "v1.24.2+cpu", "v2.9.1", "1.0.0-rc.1"] {
+    // One of each shape the shipped runtimes' upstreams publish.
+    for tag in [
+        "v0.5.1",
+        "b1234+cpu",
+        "b7000",
+        "b1234+cuda-13",
+        "v1.24.2+cpu",
+        "v2.9.1",
+        "1.0.0-rc.1",
+        "master-445-860a78e",
+        "master-1257-9496c7b+cuda",
+        "2.14.0",
+        "1.0.0rc1",
+        "0.10.1.post1",
+    ] {
         validate_version_tag(tag).unwrap();
     }
 }

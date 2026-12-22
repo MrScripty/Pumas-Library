@@ -25,10 +25,13 @@ latest green `main` Build is
 failed only because GitHub gave one macOS job no runner. The owner settled
 the open decisions on 2026-12-18 (below) and put calm GUI M6 in scope.
 Qwen4 is proven live. All feature work has merged: sd.cpp ([#235], [#256])
-at `8193bca9`, and calm GUI M6 ([#356]) at `d8fbd0c8`.
+at `8193bca9`, and calm GUI M6 ([#356]) at `d8fbd0c8`. The rehearsal's
+Windows test fixes ([#354], [#358]) and the flaky download tests ([#362])
+merged by `2cb5d083`.
 
-**Exactly one next slice:** the final candidate rehearsal on `main` at
-`d8fbd0c8` or later (below), then the version bump and the owner's tag.
+**Exactly one next slice:** merge the version bump ([#360]) last, then run
+the final candidate rehearsal on that `main` and the release-artifact check,
+then the owner's tag.
 
 ## Owner decisions (2026-12-18)
 
@@ -62,14 +65,17 @@ Code:
 
 Release:
 
-- [ ] Merge [#358]: the second rehearsal on `ed358091`
+- [x] [#358] merged (`b78986b7`): the second rehearsal on `ed358091`
   ([50428124779](https://github.com/MrScripty/Pumas-Library/actions/runs/50428124779))
   got past the [#354] fix. It then failed in Rust release (windows-2025) on
   three more unix-only sd.cpp tests in `pumas-library`, which [#358] fixes;
-  every other job passed. Flaky HF download tests that can fail any run:
-  [#359].
+  every other job passed.
+- [x] [#362] merged (`2cb5d083`), closing [#359]: two `pinned_recovery_*`
+  download tests flaked because their fixture's repository tree named the
+  cache key (`repo@commit`), which the worker's pinned revalidation refuses
+  when it runs before the test's assertion.
 - [ ] Run the final candidate rehearsal (workflow_dispatch Build with
-  candidates) on `main` after calm GUI M6 ([#356]) and [#358] merged. The rehearsal on `8193bca9`
+  candidates) on `main` after [#360] merges. The rehearsal on `8193bca9`
   ([50387601771](https://github.com/MrScripty/Pumas-Library/actions/runs/50387601771),
   2026-12-18) passed every job, macOS included, except **Rust release
   (windows-2025)**. There, `image_layers_keep_the_server_and_honour_whiteouts`
@@ -77,10 +83,10 @@ Release:
   those off unix because the sd.cpp image build is Linux-only. [#354] runs the
   test on unix only. The run uploaded 14 of the 16 release files (both full
   Windows installers are missing) and assembled no candidate.
-- [ ] Bump the version to 0.9.0 (root, frontend, Electron and
+- [ ] Merge [#360], the version bump to 0.9.0 (root, frontend, Electron and
   `packages/desktop-contract` `package.json`, `rust/Cargo.toml`,
-  `rust/Cargo.lock`) and move CHANGELOG `[Unreleased]` to `[0.9.0]`; the
-  manifests still say `0.8.2` ([RELEASING.md](../../../RELEASING.md)).
+  `rust/Cargo.lock`, CHANGELOG `[Unreleased]` to `[0.9.0]`), as the last
+  merge before the final rehearsal ([RELEASING.md](../../../RELEASING.md)).
 - [ ] Release notes: draft in [release-notes-draft.md](release-notes-draft.md)
   ([#353]), drawn from CHANGELOG `[Unreleased]` and the known limitations
   below; the owner reviews it. Then tag; run the release-artifact check on the draft
@@ -191,7 +197,7 @@ evidence in its PR; the release notes should list them.
 
 ## Open pull requests in scope (2026-12-18)
 
-- Gating: [#358] (Windows sd.cpp test fixes). Release notes draft: [#353].
+- Gating: [#360] (version bump, merged last). Release notes draft: [#353].
 - Not for 0.9.0: [#357] (task-aware engines for search results and run
   options; issue).
 - Not for 0.9.0 as they stand: [#320] (ADR 0017 draft; its implementation
@@ -338,3 +344,5 @@ Merged since the 2026-12-09 refresh: [#240], [#250], [#251], [#252], [#269],
 [#357]: https://github.com/MrScripty/Pumas-Library/issues/357
 [#358]: https://github.com/MrScripty/Pumas-Library/pull/358
 [#359]: https://github.com/MrScripty/Pumas-Library/issues/359
+[#360]: https://github.com/MrScripty/Pumas-Library/pull/360
+[#362]: https://github.com/MrScripty/Pumas-Library/pull/362

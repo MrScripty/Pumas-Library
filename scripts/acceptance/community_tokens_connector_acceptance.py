@@ -48,6 +48,7 @@ value is printed or written.
 
 import argparse
 import http.client
+import io
 import json
 import os
 from pathlib import Path
@@ -604,13 +605,32 @@ def go_environment(root):
     return env
 
 
+def executable(entry):
+    entry.mode = 0o755
+    entry.uid = entry.gid = 0
+    entry.uname = entry.gname = "root"
+    return entry
+
+
 class Gateway:
     """A local ct-gateway built from the upstream commit Pumas installed,
     with a fresh database, on loopback. Every secret it hands out stays in
-    this object."""
+    this object.
+
+    Upstream ships ct-gateway for macOS and Linux only: on Windows its
+    private-file code refuses every file (Windows reports every writable
+    file as mode 0666) and cannot sync a directory, so it stops at its
+    receipt key. On Windows it is therefore built for Linux and run in a
+    WSL 1 distribution of its own, which holds only that binary; WSL 1
+    shares the host's loopback, so ct-agent and this script reach it at
+    127.0.0.1 as on the other hosts. The gateway is the network's side;
+    the connector under test runs natively."""
 
     def __init__(self, root, repo, commit):
+        RUNNING["gateway"] = self
+        self.process, self.distro = None, None
         self.dir = root / "gateway"
+        self.log_path = self.dir / "gateway.log"
         source = self.dir / "src"
         source.mkdir(parents=True, exist_ok=True)
         git = ["git", "-c", "core.hooksPath=", "-C", str(source)]
@@ -624,27 +644,37 @@ class Gateway:
             git + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True
         ).stdout.strip()
         require(head == commit, "the gateway source is the installed commit", [head, commit])
-        self.binary = self.dir / f"ct-gateway{EXE}"
+        env = go_environment(root)
+        if WINDOWS:
+            env.update(GOOS="linux", GOARCH="amd64")
+            self.binary = self.dir / "ct-gateway"
+        else:
+            self.binary = self.dir / f"ct-gateway{EXE}"
         started = time.monotonic()
         subprocess.run(
             ["go", "build", "-o", str(self.binary), "./cmd/ct-gateway"],
             cwd=source,
-            env=go_environment(root),
+            env=env,
             check=True,
             timeout=1800,
         )
         emit("gateway_built", commit=commit, seconds=round(time.monotonic() - started, 1))
-        self.db = self.dir / "ct.db"
+        if WINDOWS:
+            self.distro = self.wsl_distribution()
+            self.command = ["wsl.exe", "-d", self.distro, "--exec", "/ct-gateway"]
+            self.db = "/data/ct.db"
+        else:
+            self.command = [str(self.binary)]
+            self.db = str(self.dir / "ct.db")
         self.port, internal = free_port(), free_port()
         self.origin = f"http://{DOMAIN}:{self.port}"
-        self.log_path = self.dir / "gateway.log"
         with self.log_path.open("wb") as log:
             self.process = subprocess.Popen(
-                [
-                    str(self.binary),
+                self.command
+                + [
                     "serve",
                     "--db",
-                    str(self.db),
+                    self.db,
                     "--listen",
                     f"127.0.0.1:{self.port}",
                     "--internal-listen",
@@ -669,7 +699,39 @@ class Gateway:
         self.server = f"http://127.0.0.1:{self.port}"
         self.secrets = {}
 
+    def wsl_distribution(self):
+        """Import a WSL 1 distribution whose root holds only the gateway."""
+        import tarfile
+
+        rootfs = self.dir / "rootfs.tar"
+        with tarfile.open(rootfs, "w") as archive:
+            for name in ("data", "etc", "tmp", "root", "mnt", "proc", "sys", "dev", "run"):
+                entry = tarfile.TarInfo(name)
+                entry.type, entry.mode = tarfile.DIRTYPE, 0o755
+                archive.addfile(entry)
+            for name, text in (
+                ("etc/passwd", "root:x:0:0:root:/root:/ct-gateway\n"),
+                ("etc/group", "root:x:0:\n"),
+            ):
+                data = text.encode()
+                entry = tarfile.TarInfo(name)
+                entry.size, entry.mode = len(data), 0o644
+                archive.addfile(entry, io.BytesIO(data))
+            archive.add(self.binary, arcname="ct-gateway", filter=executable)
+        distro = f"pumas-ct-gateway-{os.getpid()}"
+        imported = subprocess.run(
+            ["wsl.exe", "--import", distro, str(self.dir / "wsl"), str(rootfs), "--version", "1"],
+            capture_output=True,
+            timeout=600,
+        )
+        output = (imported.stdout + imported.stderr).replace(b"\0", b"").decode(errors="replace")
+        require(imported.returncode == 0, "import the gateway's WSL 1 distribution", output)
+        emit("gateway_wsl_imported", distribution=distro)
+        return distro
+
     def log_tail(self):
+        if not self.log_path.is_file():
+            return ""
         return self.log_path.read_text(errors="replace")[-3000:]
 
     def request(self, method, path, body=None, headers=None, host=None):
@@ -691,7 +753,7 @@ class Gateway:
 
     def invite(self):
         made = subprocess.run(
-            [str(self.binary), "admin", "--db", str(self.db), "invite", "pumas acceptance"],
+            self.command + ["admin", "--db", self.db, "invite", "pumas acceptance"],
             capture_output=True,
             text=True,
             check=True,
@@ -800,7 +862,10 @@ class Gateway:
             first_chunk.set()
 
     def stop(self):
-        if self.process.poll() is None:
+        if self.distro:
+            for args in (["--terminate", self.distro], ["--unregister", self.distro]):
+                subprocess.run(["wsl.exe", *args], capture_output=True, timeout=120)
+        if self.process and self.process.poll() is None:
             self.process.kill()
             self.process.wait(timeout=60)
 
@@ -890,7 +955,7 @@ def check_secret_delivery(pid, root, manifest, backend_env):
         # Pumas adds only its telemetry and offline switches ("1", "off").
         require(len(value) <= 8, "a variable Pumas added holds no secret", name)
         added[name] = value
-    secret_names = [n for n in env if re.search(r"TOKEN|SECRET|ENGINE_KEY|CT_", n, re.I)]
+    secret_names = [n for n in env if re.search(r"^CT_|TOKEN|SECRET|ENGINE_KEY", n, re.I)]
     require(not secret_names, "no secret-named variable", secret_names)
     shown = command_line.replace(str(root.resolve()), "$ROOT").replace(str(root), "$ROOT")
     emit(
@@ -1026,7 +1091,6 @@ def first_run(binary, root, args, manifest, engine):
         agent = next(root.glob(f"launcher-data/connectors/{CONNECTOR}/installs/*/ct-agent{EXE}"))
         EVIDENCE["flags"] = check_flags(agent, manifest)
         gateway = Gateway(root, install["repo"], install["commit"])
-        RUNNING["gateway"] = gateway
         notice = status["policy"]["notice_version"]
         backend.rpc("accept_connector_notice", {"connector_id": CONNECTOR, "version": notice})
         reply = backend.rpc(

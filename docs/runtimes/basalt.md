@@ -33,7 +33,8 @@ What has run where:
 | Platform | Status |
 | --- | --- |
 | Linux x64 | Run on an RTX 5090 Laptop GPU: v0.10.0 installed by Pumas and serving Inkling 2 Mini. Older interfaces run with v0.5.6 and v0.5.7. |
-| Windows x64, Windows Arm64, Linux Arm64 | Pumas's handling verified in CI against a stub: archive selection, zip and executable handling, and the cuBLAS and Visual C++ refusals. Never run on real Basalt or a Blackwell GPU on this platform. |
+| Windows x64 | Pumas's handling verified in CI against a stub: archive selection, zip and executable handling, and the cuBLAS and Visual C++ refusals. Never run on real Basalt or a Blackwell GPU on this platform. |
+| Windows Arm64, Linux Arm64 | Pumas's handling verified in CI against a stub: archive selection, reading what the engine links, and the cuBLAS and Visual C++ refusals. The zip install runs in the x64 CI only. Never run on real Basalt or a Blackwell GPU on this platform. |
 | macOS | Out of scope: Basalt publishes no macOS build. |
 
 ## Install and serve

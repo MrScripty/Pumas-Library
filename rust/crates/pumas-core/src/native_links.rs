@@ -28,8 +28,6 @@ pub enum Links {
 /// The bound on one ELF section or PE table Pumas reads: these tables are a
 /// few KiB, so a larger declared one is malformed.
 const MAX_TABLE_BYTES: u64 = 16 * 1024 * 1024;
-/// The bound on ELF section headers.
-const MAX_ELF_SECTIONS: u64 = 4096;
 /// The PE format allows at most 96 sections.
 const MAX_PE_SECTIONS: usize = 96;
 /// The bound on PE import descriptors; one per imported DLL.
@@ -46,12 +44,6 @@ fn u16_at(bytes: &[u8], offset: usize) -> Option<u16> {
 fn u32_at(bytes: &[u8], offset: usize) -> Option<u32> {
     Some(u32::from_le_bytes(
         bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?,
-    ))
-}
-
-fn u64_at(bytes: &[u8], offset: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(
-        bytes.get(offset..offset.checked_add(8)?)?.try_into().ok()?,
     ))
 }
 
@@ -79,69 +71,15 @@ fn starts_with(file: &mut (impl Read + Seek), magic: &[u8]) -> bool {
     read_up_to(file, 0, magic.len() as u64).is_some_and(|head| head == magic)
 }
 
-/// The libraries (`DT_NEEDED`) an ELF file links, read from its dynamic
-/// section. Only 64-bit little-endian ELF is read; other ELF is malformed for
-/// this purpose. An ELF file without a dynamic section links nothing.
+/// The libraries (`DT_NEEDED`) an ELF file links, read by
+/// [`crate::native_elf::read`]. Only 64-bit little-endian ELF is read; other
+/// ELF, or ELF without section headers (a stripped file), is malformed for
+/// this purpose: what it links cannot be told, never "links nothing".
 pub fn elf_links(file: &mut (impl Read + Seek)) -> Links {
     if !starts_with(file, b"\x7fELF") {
         return Links::NotNative;
     }
-    elf_needed(file).map_or(Links::Malformed, Links::Libraries)
-}
-
-fn elf_needed(file: &mut (impl Read + Seek)) -> Option<Vec<String>> {
-    const SHT_DYNAMIC: u32 = 6;
-    const DT_NULL: u64 = 0;
-    const DT_NEEDED: u64 = 1;
-    let header = read_exact_at(file, 0, 64)?;
-    if header[4] != 2 || header[5] != 1 {
-        return None;
-    }
-    let section_offset = u64_at(&header, 0x28)?;
-    let entry_size = u64::from(u16_at(&header, 0x3a)?);
-    let count = u64::from(u16_at(&header, 0x3c)?);
-    // Without section headers (a stripped file) Pumas cannot find the
-    // dynamic section, so it cannot tell what the file links: unreadable,
-    // never "links nothing".
-    if count == 0 || entry_size < 64 || count > MAX_ELF_SECTIONS {
-        return None;
-    }
-    let table = read_exact_at(file, section_offset, entry_size.checked_mul(count)?)?;
-    let entry = usize::try_from(entry_size).ok()?;
-    // (type, offset, size, link) of section `index`.
-    let section = |index: usize| -> Option<(u32, u64, u64, u32)> {
-        let base = index.checked_mul(entry)?;
-        Some((
-            u32_at(&table, base.checked_add(4)?)?,
-            u64_at(&table, base.checked_add(0x18)?)?,
-            u64_at(&table, base.checked_add(0x20)?)?,
-            u32_at(&table, base.checked_add(0x28)?)?,
-        ))
-    };
-    let mut needed = Vec::new();
-    for index in 0..usize::try_from(count).ok()? {
-        let (kind, offset, size, link) = section(index)?;
-        if kind != SHT_DYNAMIC {
-            continue;
-        }
-        let (_, strings_offset, strings_size, _) = section(usize::try_from(link).ok()?)?;
-        let strings = read_exact_at(file, strings_offset, strings_size)?;
-        let dynamic = read_exact_at(file, offset, size)?;
-        for record in dynamic.chunks_exact(16) {
-            let tag = u64_at(record, 0)?;
-            if tag == DT_NULL {
-                break;
-            }
-            if tag != DT_NEEDED {
-                continue;
-            }
-            let start = usize::try_from(u64_at(record, 8)?).ok()?;
-            let tail = strings.get(start..)?;
-            let end = tail.iter().position(|byte| *byte == 0)?;
-            needed.push(String::from_utf8(tail[..end].to_vec()).ok()?);
-        }
-    }
-    Some(needed)
+    crate::native_elf::read(file).map_or(Links::Malformed, |facts| Links::Libraries(facts.needed))
 }
 
 /// The DLLs a PE file imports, from its import table and its delay-load
@@ -236,52 +174,11 @@ fn pe_imports(file: &mut (impl Read + Seek)) -> Option<Vec<String>> {
 /// Fixture native files for tests here and in the installers.
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures {
-    /// A minimal 64-bit little-endian ELF shared object whose dynamic section
-    /// needs `needed`, laid out as header, `.dynstr`, `.dynamic`, then the
-    /// section headers (null, `.dynstr`, `.dynamic`).
+    /// A minimal 64-bit little-endian ELF shared object whose dynamic
+    /// section needs `needed` (string table, then `.dynamic`, then the
+    /// section headers), from [`crate::native_elf::fixture::elf`].
     pub fn elf_needing(needed: &[&str]) -> Vec<u8> {
-        const SHT_STRTAB: u32 = 3;
-        const SHT_DYNAMIC: u32 = 6;
-        let mut strings = vec![0u8];
-        let mut dynamic = Vec::new();
-        for name in needed {
-            dynamic.extend_from_slice(&1u64.to_le_bytes());
-            dynamic.extend_from_slice(&(strings.len() as u64).to_le_bytes());
-            strings.extend_from_slice(name.as_bytes());
-            strings.push(0);
-        }
-        // DT_SONAME and DT_NULL: other tags are skipped, and the list ends at DT_NULL.
-        dynamic.extend_from_slice(&14u64.to_le_bytes());
-        dynamic.extend_from_slice(&0u64.to_le_bytes());
-        dynamic.extend_from_slice(&[0u8; 16]);
-        let strings_offset = 64u64;
-        let dynamic_offset = strings_offset + strings.len() as u64;
-        let sections_offset = dynamic_offset + dynamic.len() as u64;
-        let mut file = vec![0u8; 64];
-        file[..4].copy_from_slice(b"\x7fELF");
-        file[4] = 2; // 64-bit
-        file[5] = 1; // little-endian
-        file[6] = 1; // version
-        file[0x10..0x12].copy_from_slice(&3u16.to_le_bytes()); // ET_DYN
-        file[0x12..0x14].copy_from_slice(&62u16.to_le_bytes()); // x86-64
-        file[0x28..0x30].copy_from_slice(&sections_offset.to_le_bytes());
-        file[0x3a..0x3c].copy_from_slice(&64u16.to_le_bytes());
-        file[0x3c..0x3e].copy_from_slice(&3u16.to_le_bytes());
-        let (strings_len, dynamic_len) = (strings.len() as u64, dynamic.len() as u64);
-        file.extend(strings);
-        file.extend(dynamic);
-        let section = |kind: u32, offset: u64, size: u64, link: u32| {
-            let mut header = vec![0u8; 64];
-            header[4..8].copy_from_slice(&kind.to_le_bytes());
-            header[0x18..0x20].copy_from_slice(&offset.to_le_bytes());
-            header[0x20..0x28].copy_from_slice(&size.to_le_bytes());
-            header[0x28..0x2c].copy_from_slice(&link.to_le_bytes());
-            header
-        };
-        file.extend(section(0, 0, 0, 0));
-        file.extend(section(SHT_STRTAB, strings_offset, strings_len, 0));
-        file.extend(section(SHT_DYNAMIC, dynamic_offset, dynamic_len, 1));
-        file
+        crate::native_elf::fixture::elf(needed, &[], &[])
     }
 
     /// A minimal PE32+ image with one section that imports `imports` and

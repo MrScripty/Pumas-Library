@@ -258,8 +258,16 @@ fn has_elf_magic(file: &mut (impl Read + Seek)) -> bool {
 /// The directories the host's loader searches for its own system libraries
 /// when its cache names no copy.
 const HOST_LIBRARY_DIRS: [&str; 6] = [
-    "/lib/x86_64-linux-gnu",
-    "/usr/lib/x86_64-linux-gnu",
+    if cfg!(target_arch = "aarch64") {
+        "/lib/aarch64-linux-gnu"
+    } else {
+        "/lib/x86_64-linux-gnu"
+    },
+    if cfg!(target_arch = "aarch64") {
+        "/usr/lib/aarch64-linux-gnu"
+    } else {
+        "/usr/lib/x86_64-linux-gnu"
+    },
     "/lib64",
     "/usr/lib64",
     "/lib",
@@ -429,8 +437,8 @@ pub fn missing_host_versions(
 
 /// Minimal ELF64 files for tests: dynamic, version-need and version-definition
 /// sections over one string table.
-#[cfg(test)]
-pub(crate) mod fixture {
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixture {
     fn string(strings: &mut Vec<u8>, value: &str) -> u32 {
         let offset = strings.len() as u32;
         strings.extend_from_slice(value.as_bytes());
@@ -440,7 +448,7 @@ pub(crate) mod fixture {
 
     /// An ELF file needing `needed`, needing `needs` versions from each
     /// library, and defining `defs`.
-    pub(crate) fn elf(needed: &[&str], needs: &[(&str, &[&str])], defs: &[&str]) -> Vec<u8> {
+    pub fn elf(needed: &[&str], needs: &[(&str, &[&str])], defs: &[&str]) -> Vec<u8> {
         let mut strings = vec![0u8];
         let mut dynamic = Vec::new();
         for name in needed {

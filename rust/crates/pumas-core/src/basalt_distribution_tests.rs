@@ -224,6 +224,41 @@ fn a_projects_dependencies_are_written_for_pip_and_its_python_range_is_enforced(
         !ok && stderr.contains("no [project] dependencies"),
         "{stderr}"
     );
+    // Clauses compare as release numbers padded with zeros, so a short
+    // version means its .0 release.
+    let (major, minor) = {
+        let output = std::process::Command::new(&python)
+            .args(["-I", "-c", "import sys; print(*sys.version_info[:2])"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        let mut parts = text.split_whitespace().map(|p| p.parse::<u32>().unwrap());
+        (parts.next().unwrap(), parts.next().unwrap())
+    };
+    for (spec, holds) in [
+        (format!(">{major}.{}", minor - 1), true),
+        (format!("<={major}.{minor}.9999"), true),
+        (format!("=={major}.{minor}.*"), true),
+        (format!("!={major}.{minor}.*"), false),
+        (format!("!={major}.{}", minor + 1), true),
+        (format!(">{major}.{minor}.9999"), false),
+    ] {
+        let (ok, _, stderr) = run(&format!(
+            "[project]\nrequires-python = \"{spec}\"\ndependencies = []\n"
+        ));
+        assert_eq!(ok, holds, "{spec}: {stderr}");
+    }
+    // A dependency pip would read as an option or a second line is refused.
+    for bad in [
+        "--index-url=https://example.invalid",
+        "fastapi==1\\n--extra-index-url x",
+    ] {
+        let (ok, _, stderr) = run(&format!("[project]\ndependencies = [\"{bad}\"]\n"));
+        assert!(
+            !ok && stderr.contains("will not pass to pip"),
+            "{bad}: {stderr}"
+        );
+    }
 }
 
 /// `serve.server --help` of Basalt 0.5.6 (argparse), abridged.
@@ -346,6 +381,16 @@ fn a_missing_host_library_is_refused_with_what_to_install() {
     assert!(msvc.contains("latest-supported-vc-redist"), "{msvc}");
     assert!(!msvc.contains("cuBLAS"), "{msvc}");
 
+    // The CUDA runtime (releases up to 0.7) is not in the cuBLAS zip.
+    let cudart = missing_host_libraries_reason(
+        ArchivePlatform::WindowsX64,
+        engine,
+        &["cudart64_13.dll".into()],
+    )
+    .unwrap();
+    assert!(cudart.contains("cuda_cudart/windows-x86_64/"), "{cudart}");
+    assert!(!cudart.contains("libcublas"), "{cudart}");
+
     let linux = missing_host_libraries_reason(
         ArchivePlatform::LinuxArm64,
         Path::new("/opt/basalt/bin/basalt"),
@@ -386,6 +431,9 @@ fn a_windows_engines_libraries_are_found_beside_it() {
 #[cfg(windows)]
 #[tokio::test]
 async fn a_windows_launch_without_cublas_or_the_msvc_runtime_is_refused_with_what_to_install() {
+    if std::env::var_os("PUMAS_BASALT_CUDA_LIB_DIR").is_some() {
+        return;
+    }
     let root = tempfile::tempdir().unwrap();
     let version = root.path().join("v0.7.3");
     std::fs::create_dir_all(version.join("bin")).unwrap();
@@ -406,12 +454,10 @@ async fn a_windows_launch_without_cublas_or_the_msvc_runtime_is_refused_with_wha
         .to_string();
     assert!(error.contains("VCRUNTIME140_PUMAS_STUB.dll"), "{error}");
     assert!(error.contains("Visual C++ v14 Redistributable"), "{error}");
-    if !std::env::var_os("PATH")
-        .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-        .unwrap_or_default()
-        .iter()
-        .any(|dir| dir.join("cublas64_13.dll").is_file())
-    {
+    // Where the host has cuBLAS (a CUDA toolkit on PATH or in System32) the
+    // stub is refused for the Visual C++ runtime alone.
+    let search = host_library_dirs(ArchivePlatform::WindowsX64, &version.join(ENTRY), None);
+    if !host_library_found(ArchivePlatform::WindowsX64, &search, "cublas64_13.dll") {
         assert!(error.contains("cublas64_13.dll"), "{error}");
         assert!(error.contains("libcublas/windows-"), "{error}");
     }

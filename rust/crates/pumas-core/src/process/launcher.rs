@@ -378,14 +378,7 @@ impl BinaryLaunchConfig {
 #[cfg(feature = "onnx-runtime")]
 fn onnx_host_library_search_path(version_dir: &Path) -> Option<(String, String)> {
     let directory = crate::onnx_runtime_distribution::installed_cuda_library_dir(version_dir)?;
-    let (variable, separator) = crate::onnx_runtime_distribution::library_search_path_variable()?;
-    let mut value = directory.to_string_lossy().into_owned();
-    if variable == "PATH" {
-        if let Some(inherited) = std::env::var_os("PATH").filter(|value| !value.is_empty()) {
-            value.push(separator);
-            value.push_str(&inherited.to_string_lossy());
-        }
-    }
+    let (variable, value) = crate::cuda_libraries::library_search_path(&directory)?;
     Some((variable.to_string(), value))
 }
 

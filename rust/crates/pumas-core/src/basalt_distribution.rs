@@ -111,11 +111,12 @@ pub fn select_archive<'a>(
         .ok_or_else(|| {
             if assets.iter().any(|asset| asset.name.starts_with("basalt-")) {
                 format!(
-                    "Basalt {tag} publishes no {} archive ({name})",
+                    "Basalt {tag} publishes no {} archive ({name}); install a release that \
+                     publishes one",
                     platform.name()
                 )
             } else {
-                format!("Basalt {tag} publishes no release archives")
+                format!("Basalt {tag} publishes no release archives; install a later release")
             }
         })
 }
@@ -179,8 +180,11 @@ pub fn declared_python_requirements(root: &Path) -> Result<PythonRequirements, S
 /// Run as `python -I -c SCRIPT PYPROJECT OUT` with the interpreter that will
 /// build the server environment. It refuses an interpreter outside the
 /// project's `requires-python`, then writes the `[project].dependencies` to
-/// `OUT`, one requirement per line, for `pip install -r`. A refusal is its
-/// last line on standard error.
+/// `OUT`, one requirement per line, for `pip install -r`; an entry that pip
+/// would read as an option or a second line is refused. Version clauses
+/// compare as PEP 440 release numbers padded with zeros (`==3.12` is
+/// 3.12.0), and `==`/`!=` take a trailing `.*`. A refusal is its last line
+/// on standard error.
 pub const PYPROJECT_REQUIREMENTS_SCRIPT: &str = r#"
 import sys
 try:
@@ -203,12 +207,22 @@ for clause in [c.strip() for c in spec.split(",") if c.strip()]:
     if not op or not parts.replace(".", "").isdigit():
         sys.exit("This Basalt release declares requires-python %r, which Pumas cannot evaluate" % spec)
     want = tuple(int(p) for p in parts.split("."))
-    if not ops[op](have[:len(want)], want):
+    if wildcard:
+        held = (have[:len(want)] == want) == (op == "==")
+    else:
+        width = max(len(want), len(have))
+        held = ops[op](have + (0,) * (width - len(have)), want + (0,) * (width - len(want)))
+    if not held:
         sys.exit("This Basalt release needs Python %s; this interpreter is %s" % (
             spec, ".".join(map(str, have))))
 dependencies = project.get("dependencies")
 if not isinstance(dependencies, list) or not all(isinstance(d, str) for d in dependencies):
     sys.exit("This Basalt release's pyproject.toml declares no [project] dependencies list")
+for d in dependencies:
+    # One requirement per line for pip: never an option or a second line.
+    if not d.strip() or d.lstrip().startswith("-") or any(c in d for c in "\r\n\x00"):
+        sys.exit("This Basalt release's pyproject.toml declares a dependency Pumas will not "
+                 "pass to pip: %r" % d)
 with open(out, "w", encoding="utf-8") as file:
     file.writelines(d + "\n" for d in dependencies)
 "#;
@@ -360,18 +374,19 @@ pub fn missing_host_libraries_reason(
         .map(|name| name.to_ascii_lowercase())
         .collect();
     let mut reasons = Vec::new();
-    let msvc: Vec<&String> = missing
-        .iter()
-        .zip(&lower)
-        .filter(|(_, lower)| lower.starts_with("vcruntime") || lower.starts_with("msvcp"))
-        .map(|(name, _)| name)
-        .collect();
-    let cuda: Vec<&String> = missing
-        .iter()
-        .zip(&lower)
-        .filter(|(_, lower)| !(lower.starts_with("vcruntime") || lower.starts_with("msvcp")))
-        .map(|(name, _)| name)
-        .collect();
+    let is_msvc = |lower: &str| lower.starts_with("vcruntime") || lower.starts_with("msvcp");
+    let is_cublas = |lower: &str| lower.starts_with("cublas") || lower.starts_with("libcublas");
+    let pick = |keep: &dyn Fn(&str) -> bool| -> Vec<&String> {
+        missing
+            .iter()
+            .zip(&lower)
+            .filter(|(_, lower)| keep(lower))
+            .map(|(name, _)| name)
+            .collect()
+    };
+    let cublas = pick(&|lower| is_cublas(lower));
+    let runtime = pick(&|lower| !is_cublas(lower) && !is_msvc(lower));
+    let msvc = pick(&|lower| is_msvc(lower));
     let list = |names: &[&String]| {
         names
             .iter()
@@ -391,29 +406,48 @@ pub fn missing_host_libraries_reason(
             list(&msvc)
         ));
     }
-    if !cuda.is_empty() {
+    let folder = match platform {
+        ArchivePlatform::WindowsArm64 => "windows-arm64",
+        _ => "windows-x86_64",
+    };
+    if !cublas.is_empty() {
         reasons.push(if platform.is_windows() {
-            let folder = match platform {
-                ArchivePlatform::WindowsArm64 => ("windows-arm64", "arm64"),
-                _ => ("windows-x86_64", "x64"),
-            };
             format!(
-                "Basalt needs NVIDIA's CUDA 13 libraries {}, which Pumas does not install: \
+                "Basalt needs NVIDIA's CUDA 13 cuBLAS ({}), which Pumas does not install: \
                  download a CUDA 13 libcublas zip from \
-                 https://developer.download.nvidia.com/compute/cuda/redist/libcublas/{}/ and \
-                 copy bin\\{}\\cublas64_13.dll and cublasLt64_13.dll beside {} (or put \
-                 their folder on PATH), or install the CUDA 13 toolkit",
-                list(&cuda),
-                folder.0,
-                folder.1,
+                 https://developer.download.nvidia.com/compute/cuda/redist/libcublas/{folder}/ \
+                 and copy bin\\{arch}\\cublas64_13.dll and cublasLt64_13.dll beside {} (or \
+                 put their folder on PATH), or install the CUDA 13 toolkit",
+                list(&cublas),
                 engine.display()
             )
         } else {
             format!(
-                "Basalt needs NVIDIA's CUDA 13 libraries {}, which Pumas does not install: \
+                "Basalt needs NVIDIA's CUDA 13 cuBLAS ({}), which Pumas does not install: \
                  install CUDA 13's cuBLAS so the system loader finds it (ldconfig), or start \
                  Pumas with PUMAS_BASALT_CUDA_LIB_DIR set to the directory that holds it",
-                list(&cuda)
+                list(&cublas)
+            )
+        });
+    }
+    if !runtime.is_empty() {
+        reasons.push(if platform.is_windows() {
+            format!(
+                "this Basalt build links NVIDIA's CUDA runtime ({}), which Pumas does not \
+                 install: download the matching cuda_cudart zip from \
+                 https://developer.download.nvidia.com/compute/cuda/redist/cuda_cudart/{folder}/ \
+                 and copy the DLL from its bin folder beside {} (or put that folder on PATH), \
+                 or install the CUDA toolkit of that version",
+                list(&runtime),
+                engine.display()
+            )
+        } else {
+            format!(
+                "this Basalt build links NVIDIA's CUDA runtime ({}), which Pumas does not \
+                 install: install the CUDA toolkit of that version so the system loader finds \
+                 it (ldconfig), or start Pumas with PUMAS_BASALT_CUDA_LIB_DIR set to the \
+                 directory that holds it and cuBLAS",
+                list(&runtime)
             )
         });
     }
@@ -452,31 +486,18 @@ pub(crate) async fn prepare_launch(
         Some(path) => Some(cuda_library_dir(PathBuf::from(path)).await?),
         None => None,
     };
-    if let (Some(directory), Some((variable, _))) = (
-        &cuda_dir,
-        crate::cuda_libraries::library_search_path_variable(),
-    ) {
-        let directory = directory
-            .to_str()
-            .filter(|path| !path.contains(if cfg!(windows) { ';' } else { ':' }))
-            .ok_or_else(|| {
-                unavailable("Basalt CUDA library directory cannot be used as a single loader path")
-            })?;
-        let value = if variable == "PATH" {
-            let mut entries = vec![PathBuf::from(directory)];
-            entries.extend(
-                std::env::var_os("PATH")
-                    .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
-                    .unwrap_or_default(),
-            );
-            std::env::join_paths(entries)
-                .map_err(|_| unavailable("Basalt CUDA library directory cannot join PATH"))?
-                .to_string_lossy()
-                .into_owned()
-        } else {
-            directory.to_string()
-        };
-        config.env_vars.insert(variable.into(), value);
+    if let Some(directory) = &cuda_dir {
+        let separator = crate::cuda_libraries::library_search_path_variable()
+            .map_or(':', |(_, separator)| separator);
+        if directory.to_string_lossy().contains(separator) {
+            return Err(unavailable(
+                "PUMAS_BASALT_CUDA_LIB_DIR cannot be used as a loader path entry: it contains \
+                 the path separator; move cuBLAS to a directory without one",
+            ));
+        }
+        if let Some((variable, value)) = crate::cuda_libraries::library_search_path(directory) {
+            config.env_vars.insert(variable.into(), value);
+        }
     }
 
     // What the host must provide: the cuBLAS Basalt documents, and the CUDA
@@ -560,7 +581,7 @@ pub(crate) async fn prepare_launch(
     }
 
     if let Some(slots) = parallel_requests.filter(|slots| *slots > 1) {
-        let flags = declared_flags(config, &engine).await;
+        let flags = declared_flags(config, &engine).await.map_err(unavailable)?;
         config
             .extra_args
             .extend(flags.slot_args(slots).map_err(unavailable)?);
@@ -643,48 +664,66 @@ fn host_system_library(_name: &str) -> bool {
 }
 
 /// The flags the installed server declares in its help and, when that names
-/// no slot setting, the flags the engine lists. A release that answers
-/// neither declares none.
+/// no slot setting, the flags the engine lists, or why neither could be read.
+/// Both run in the launch's own environment.
 async fn declared_flags(
     config: &crate::process::BinaryLaunchConfig,
     engine: &Path,
-) -> DeclaredFlags {
+) -> Result<DeclaredFlags, String> {
     use std::{process::Stdio, time::Duration};
-    async fn output_of(mut command: std::process::Command) -> Option<String> {
+    let command = |program: &Path, args: &[&str]| {
+        let mut command = std::process::Command::new(program);
+        // The owned environment first: it clears the inherited one, so the
+        // launch's own variables go on after it.
         crate::platform::child_environment::apply_owned_child_environment(&mut command);
-        command.stdin(Stdio::null()).stderr(Stdio::null());
+        command
+            .envs(&config.env_vars)
+            .env("PYTHONNOUSERSITE", "1")
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .current_dir(&config.version_dir)
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    };
+    async fn output_of(command: std::process::Command, label: &str) -> Result<String, String> {
         let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
         let output = tokio::time::timeout(Duration::from_secs(30), command.output())
             .await
-            .ok()?
-            .ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
-    }
-    let mut flags = DeclaredFlags::default();
-    let mut server = std::process::Command::new(&config.binary_path);
-    server
-        .envs(&config.env_vars)
-        .env("PYTHONNOUSERSITE", "1")
-        .env("PYTHONDONTWRITEBYTECODE", "1")
-        .current_dir(&config.version_dir)
-        .args(["-B", "-m", "serve.server", "--help"]);
-    if let Some(help) = output_of(server).await {
-        flags.read(&help);
-    }
-    if !flags.declares("max-running") && !flags.declares("parallel") {
-        let mut list = std::process::Command::new(engine);
-        list.envs(&config.env_vars)
-            .current_dir(&config.version_dir)
-            .arg("--list-flags");
-        if let Some(listed) = output_of(list).await {
-            flags.read(&listed);
+            .map_err(|_| format!("{label} did not answer within 30 seconds"))?
+            .map_err(|error| format!("{label} could not run: {error}"))?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            Err(format!("{label} failed ({})", output.status))
         }
     }
-    flags
+    let mut flags = DeclaredFlags::default();
+    let help = output_of(
+        command(&config.binary_path, &["-B", "-m", "serve.server", "--help"]),
+        "The Basalt server's --help",
+    )
+    .await;
+    if let Ok(help) = &help {
+        flags.read(help);
+    }
+    if flags.declares("max-running") || flags.declares("parallel") {
+        return Ok(flags);
+    }
+    match output_of(command(engine, &["--list-flags"]), "basalt --list-flags").await {
+        Ok(listed) => {
+            flags.read(&listed);
+            Ok(flags)
+        }
+        // A release before 0.7 has no flag list; its help is what it declares.
+        Err(_) if help.is_ok() => Ok(flags),
+        Err(error) => Err(format!(
+            "Pumas could not read which settings this Basalt release accepts ({}; {error}); \
+             set Requests at Once to 1 or unset on this profile, or reinstall the release",
+            help.unwrap_err()
+        )),
+    }
 }
 
 fn device_unavailable(device: &str) -> crate::PumasError {

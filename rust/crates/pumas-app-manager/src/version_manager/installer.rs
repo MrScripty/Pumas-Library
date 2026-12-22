@@ -4908,14 +4908,27 @@ impl VersionInstaller {
         let declared = basalt::declared_python_requirements(stage)
             .map_err(|message| PumasError::InstallationFailed { message })?;
         let path = std::env::var_os("PATH");
-        let host_python = ["python3", "python"]
-            .into_iter()
-            .find_map(|name| {
+        // Windows installs Python as `python.exe`; its `python3.exe` on PATH is
+        // usually the Microsoft Store alias (WindowsApps), which is skipped.
+        let names: &[&str] = if cfg!(windows) {
+            &["python", "python3"]
+        } else {
+            &["python3", "python"]
+        };
+        let host_python = names
+            .iter()
+            .filter_map(|name| {
                 pumas_library::platform::host_program::locate_on_path(path.as_deref(), name)
             })
+            .find(|found| {
+                !found
+                    .components()
+                    .any(|part| part.as_os_str().eq_ignore_ascii_case("WindowsApps"))
+            })
             .ok_or_else(|| PumasError::InstallationFailed {
-                message: "Basalt's server needs Python 3 with venv on PATH (python3 or python); \
-                          install Python from https://www.python.org/downloads/ and retry"
+                message: "Basalt's server needs Python 3 with venv on PATH (python3 or python, \
+                          not the Microsoft Store alias); install Python from \
+                          https://www.python.org/downloads/ and retry"
                     .to_string(),
             })?;
         let environment = stage.join(".venv");

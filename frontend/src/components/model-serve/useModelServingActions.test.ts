@@ -152,7 +152,7 @@ describe('useModelServingActions', () => {
       const error = {
         code: 'unsupported_placement' as const,
         severity: 'non_critical' as const,
-        message: 'Unload all llama.cpp router models before changing model context size',
+        message: 'llama.cpp router is running this model with context 8192; unload it before serving it with context 4096, because applying a new context reloads the model',
       };
       let finishRequest!: () => void;
       getElectronAPIMock.mockReturnValue({

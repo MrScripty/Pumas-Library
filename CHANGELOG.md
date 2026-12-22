@@ -29,6 +29,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   only what was not saved yet; `totals` (which include the running
   session) count each call once.
 
+- A llama.cpp router profile serves each model with the context it asks
+  for while other models stay loaded. Pumas refused an explicit
+  `context_size` for a second model whenever any model was loaded ("Unload
+  all llama.cpp router models before changing model context size"), so the
+  second model took llama.cpp's default context, which `--fit` sizes to the
+  free memory. Each model's context is its own preset entry, and llama.cpp's
+  preset reload unloads only a running model whose entry changed, so the
+  only refusal left is for the same model already running at another
+  context. It names that context and says to unload the model first. On an
+  RTX 5090 with llama.cpp b12099, LFM3-1.7B and Qwen3-VL-2B at context 8192
+  each now use 5.3 GB of VRAM between them (measured 2026-12-22 with
+  `nvidia-smi` per process). Before, Qwen3-VL-2B was refused at 8192 and
+  loaded with a 153,600-token context in 19.8 GB, 21.3 GB in all.
+
 ## [0.9.0] - 2026-12-21
 
 ### Added

@@ -3,7 +3,7 @@
   "description": "Basalt on Linux x64 (ADR 0014): every published release listed through the shared version manager, v0.10.0 installed by Pumas's own runtime install (GitHub digest-verified archive, server environment from the archive's pyproject.toml), and the older interfaces of v0.5.6 and v0.5.7 driven by discovery, each serving Inkling 2 Mini NVFP4-DQ8 through Pumas's serving.",
   "plugin": "basalt",
   "variant": "linux-x86-64",
-  "pull_request": null,
+  "pull_request": 400,
   "source": {
     "kind": "github_release",
     "repo": "jesdga95/basalt",

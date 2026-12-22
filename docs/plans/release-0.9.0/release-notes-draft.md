@@ -82,7 +82,8 @@ install through the version manager.
   GGUF image-to-3D models on Linux and Windows.
 - **Basalt** (new;
   [guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/basalt.md),
-  [#173](https://github.com/MrScripty/Pumas-Library/pull/173)). It installs
+  [#173](https://github.com/MrScripty/Pumas-Library/pull/173),
+  [#400](https://github.com/MrScripty/Pumas-Library/pull/400)). It installs
   any published Basalt release, checked against its GitHub digest, and serves
   one `.basalt` pack per profile. It needs an NVIDIA Blackwell GPU and CUDA
   13's cuBLAS. It has run on Linux x64. On Windows x64, Windows Arm64 and

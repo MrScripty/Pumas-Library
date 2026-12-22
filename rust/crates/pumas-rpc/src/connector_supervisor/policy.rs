@@ -3,10 +3,10 @@
 
 use super::host::ServedModelFact;
 use crate::connector_listener::{ConnectorEndpoint, SharedModel};
-use pumas_library::connectors::process::{secret_fds, SecretPipe};
+use pumas_library::connectors::process::{ConnectorSignal, SecretPipes};
 use pumas_library::connectors::settings::{ConnectorSettings, PickedModel};
 use pumas_library::connectors::template::{render, TemplateValues};
-use pumas_library::plugins::connector::{CommandTemplate, ConnectorManifest};
+use pumas_library::plugins::connector::{CommandTemplate, ConnectorManifest, StopSignal};
 use pumas_library::secret_store::Secret;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -37,8 +37,8 @@ pub(super) struct Effective {
 impl Effective {
     /// The owner's choices in the connector's argv; a change needs a new
     /// launch. `--slots` is fixed at launch: model loads and unloads only
-    /// update the listener and send SIGHUP, and the listener enforces each
-    /// model's free slots live.
+    /// update the listener, which the connector polls for its model list,
+    /// and the listener enforces each model's free slots live.
     pub(super) fn launch_key(&self) -> (Vec<&'static str>, bool, bool) {
         (
             self.endpoints
@@ -203,23 +203,31 @@ pub(super) fn validate_endpoints(
     Ok(out.into_iter().collect())
 }
 
-/// The argv a command's secrets add, and the pipes that carry them. Secrets
-/// get descriptors from 3 in the order the command names them.
+/// The argv a command's secrets add, and the pipes that carry them, in the
+/// order the command names them. `{fd}` renders to where the child reads
+/// each one: a descriptor number from 3 (macOS and Linux) or the inherited
+/// read handle's value (Windows).
 pub(super) fn secret_delivery(
     manifest: &ConnectorManifest,
     command: &CommandTemplate,
     values: &BTreeMap<&str, Secret>,
-) -> Result<(Vec<String>, Vec<SecretPipe>), String> {
-    let fds = secret_fds(command.secrets.len());
-    let mut args = Vec::new();
-    let mut pipes = Vec::new();
-    for (id, fd) in command.secrets.iter().zip(fds) {
+) -> Result<(Vec<String>, SecretPipes), String> {
+    let mut delivered = Vec::with_capacity(command.secrets.len());
+    for id in &command.secrets {
         let secret = manifest
             .secret(id)
             .ok_or_else(|| format!("the manifest declares no secret {id:?}"))?;
         let value = values
             .get(id.as_str())
             .ok_or_else(|| format!("the secret {id:?} is not available for this command"))?;
+        delivered.push((secret, value.clone()));
+    }
+    let pipes = SecretPipes::new(delivered.iter().map(|(_, value)| value.clone()).collect())
+        .map_err(|error| {
+            format!("Pumas could not make the pipes for the connector's secrets: {error}")
+        })?;
+    let mut args = Vec::new();
+    for ((secret, _), fd) in delivered.iter().zip(pipes.child_numbers()) {
         args.extend(render(
             &secret.deliver.fd,
             &TemplateValues {
@@ -227,10 +235,6 @@ pub(super) fn secret_delivery(
                 ..Default::default()
             },
         )?);
-        pipes.push(SecretPipe {
-            fd,
-            value: value.clone(),
-        });
     }
     Ok((args, pipes))
 }
@@ -343,4 +347,60 @@ pub(super) fn model_eligibility(
             (id.to_owned(), reason)
         })
         .collect()
+}
+
+/// How a stop reaches the connector on a host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopDelivery {
+    /// Send this signal or console event.
+    Signal(ConnectorSignal),
+    /// End the connector's process tree at once.
+    Kill,
+}
+
+/// How `stop` reaches the connector: its signal on macOS and Linux, its
+/// console event on Windows. A stop that names no Windows event (an abort,
+/// which the manifest refuses one) ends the tree there, since Windows has no
+/// signal to send.
+pub(super) fn stop_delivery(stop: &StopSignal, windows: bool) -> StopDelivery {
+    if !windows {
+        return StopDelivery::Signal(stop.signal.into());
+    }
+    match stop.windows_event {
+        Some(event) => StopDelivery::Signal(event.into()),
+        None => StopDelivery::Kill,
+    }
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::*;
+
+    #[test]
+    fn a_drain_is_its_signal_off_windows_and_its_console_event_on_windows() {
+        let drain: StopSignal = serde_json::from_value(serde_json::json!({
+            "signal": "SIGTERM",
+            "windowsEvent": "CTRL_BREAK_EVENT"
+        }))
+        .unwrap();
+        assert_eq!(
+            stop_delivery(&drain, false),
+            StopDelivery::Signal(ConnectorSignal::Term)
+        );
+        assert_eq!(
+            stop_delivery(&drain, true),
+            StopDelivery::Signal(ConnectorSignal::CtrlBreak)
+        );
+    }
+
+    #[test]
+    fn an_abort_ends_the_tree_on_windows() {
+        let abort: StopSignal =
+            serde_json::from_value(serde_json::json!({"signal": "SIGINT"})).unwrap();
+        assert_eq!(
+            stop_delivery(&abort, false),
+            StopDelivery::Signal(ConnectorSignal::Int)
+        );
+        assert_eq!(stop_delivery(&abort, true), StopDelivery::Kill);
+    }
 }

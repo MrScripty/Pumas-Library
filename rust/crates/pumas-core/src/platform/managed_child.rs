@@ -200,7 +200,73 @@ impl ManagedChild {
         Self::spawn(command, custody)
     }
 
+    /// Windows: spawn like [`Self::spawn`], in a console process group of
+    /// its own (`CREATE_NEW_PROCESS_GROUP`), with `inherit` the handles the
+    /// child inherits beyond its standard streams.
+    ///
+    /// The group lets Pumas send the child `CTRL_BREAK_EVENT` alone; Pumas's
+    /// own console events do not reach it, and Ctrl-C is off in it. Each
+    /// handle in `inherit` is made inheritable only while the child is
+    /// created, under the lock every managed child's creation takes, so no
+    /// other managed child inherits it; it is not inheritable again before
+    /// this returns. A process started outside managed-child custody in that
+    /// window could still inherit it: Windows offers no stable Rust way to
+    /// name a child's exact handle list.
+    #[cfg(windows)]
+    pub fn spawn_in_process_group_inheriting(
+        command: &mut Command,
+        custody: Arc<ManagedChildCustodySlot>,
+        inherit: &[std::os::windows::io::BorrowedHandle<'_>],
+    ) -> io::Result<Self> {
+        use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
+        Self::spawn_windows(command, custody, CREATE_NEW_PROCESS_GROUP, inherit)
+    }
+
     pub fn spawn(command: &mut Command, custody: Arc<ManagedChildCustodySlot>) -> io::Result<Self> {
+        #[cfg(windows)]
+        {
+            Self::spawn_windows(command, custody, 0, &[])
+        }
+        #[cfg(not(windows))]
+        {
+            Self::spawn_owned(command, custody)
+        }
+    }
+
+    #[cfg(windows)]
+    fn spawn_windows(
+        command: &mut Command,
+        custody: Arc<ManagedChildCustodySlot>,
+        creation_flags: u32,
+        inherit: &[std::os::windows::io::BorrowedHandle<'_>],
+    ) -> io::Result<Self> {
+        if custody
+            .active
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "Custody slot already active",
+            ));
+        }
+        let result = windows::spawn(command, custody.clone(), creation_flags, inherit);
+        custody
+            .admission_complete
+            .store(true, std::sync::atomic::Ordering::Release);
+        if result.is_err() && !custody.is_cleanup_pending() {
+            custody
+                .active
+                .store(false, std::sync::atomic::Ordering::Release);
+        }
+        custody.changed.notify_waiters();
+        result
+    }
+
+    #[cfg(not(windows))]
+    fn spawn_owned(
+        command: &mut Command,
+        custody: Arc<ManagedChildCustodySlot>,
+    ) -> io::Result<Self> {
         if custody
             .active
             .swap(true, std::sync::atomic::Ordering::AcqRel)
@@ -247,20 +313,6 @@ impl ManagedChild {
                 #[cfg(target_os = "macos")]
                 parent_watch: None,
             })
-        }
-        #[cfg(windows)]
-        {
-            let result = windows::spawn(command, custody.clone());
-            custody
-                .admission_complete
-                .store(true, std::sync::atomic::Ordering::Release);
-            if result.is_err() && !custody.is_cleanup_pending() {
-                custody
-                    .active
-                    .store(false, std::sync::atomic::Ordering::Release);
-            }
-            custody.changed.notify_waiters();
-            result
         }
     }
 
@@ -736,8 +788,10 @@ fn macos_listener_attribution_requires_structured_listen_state() {
 mod windows {
     use super::*;
     use std::mem::{size_of, zeroed};
-    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-    use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
+    use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHandle};
+    use windows_sys::Win32::Foundation::{
+        SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
+    };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Thread32First, Thread32Next, TH32CS_SNAPTHREAD, THREADENTRY32,
     };
@@ -767,14 +821,59 @@ mod windows {
         Ok(count)
     }
 
+    /// Held while a managed child is created, so a handle another managed
+    /// child's creation marks inheritable reaches only that child.
+    static CREATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Handles marked inheritable for one child's creation; dropping it
+    /// clears the mark again.
+    struct InheritedForCreation<'a>(&'a [BorrowedHandle<'a>]);
+
+    impl<'a> InheritedForCreation<'a> {
+        #[allow(unsafe_code)]
+        fn mark(handles: &'a [BorrowedHandle<'a>]) -> io::Result<Self> {
+            for (marked, handle) in handles.iter().enumerate() {
+                // SAFETY: the BorrowedHandle keeps the handle open for the
+                // call; SetHandleInformation changes only its inherit flag.
+                if unsafe {
+                    SetHandleInformation(
+                        handle.as_raw_handle(),
+                        HANDLE_FLAG_INHERIT,
+                        HANDLE_FLAG_INHERIT,
+                    )
+                } == 0
+                {
+                    let error = io::Error::last_os_error();
+                    drop(Self(&handles[..marked]));
+                    return Err(error);
+                }
+            }
+            Ok(Self(handles))
+        }
+    }
+
+    impl Drop for InheritedForCreation<'_> {
+        #[allow(unsafe_code)]
+        fn drop(&mut self) {
+            for handle in self.0 {
+                // SAFETY: as in `mark`; clearing the flag cannot fail on a
+                // live handle, and a failure leaves only that handle
+                // inheritable until its owner closes it.
+                unsafe { SetHandleInformation(handle.as_raw_handle(), HANDLE_FLAG_INHERIT, 0) };
+            }
+        }
+    }
+
     #[allow(unsafe_code)]
     pub(super) fn spawn(
         command: &mut Command,
         custody: Arc<ManagedChildCustodySlot>,
+        creation_flags: u32,
+        inherit: &[BorrowedHandle<'_>],
     ) -> io::Result<ManagedChild> {
         use std::os::windows::process::CommandExt;
         // The child cannot execute or create descendants before Job admission.
-        command.creation_flags(CREATE_SUSPENDED);
+        command.creation_flags(CREATE_SUSPENDED | creation_flags);
         // SAFETY: null security attributes and a null name are documented
         // valid arguments; the call borrows no Rust memory.
         let raw_job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
@@ -801,7 +900,15 @@ mod windows {
         {
             return Err(io::Error::last_os_error());
         }
-        let mut child = command.spawn()?;
+        let mut child = {
+            let _creating = CREATION
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let marked = InheritedForCreation::mark(inherit)?;
+            let spawned = command.spawn();
+            drop(marked);
+            spawned?
+        };
         // SAFETY: both handles are live: `job` owns the Job and `child` owns
         // the suspended process handle for the duration of the call.
         if unsafe { AssignProcessToJobObject(raw_job, child.as_raw_handle()) } == 0 {

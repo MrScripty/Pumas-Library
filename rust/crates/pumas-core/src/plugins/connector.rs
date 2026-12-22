@@ -23,7 +23,7 @@ use serde::Deserialize;
 
 use super::manifest::{
     identity_violations, is_app_id, release_violations, variant_violations, Identity, License,
-    Maintainer, PluginKind, Release, StorageNames, Variant,
+    Maintainer, PluginKind, Qualification, Release, StorageNames, Variant, VariantOs,
 };
 use crate::providers::OpenAiGatewayEndpoint;
 
@@ -561,7 +561,25 @@ pub struct Stop {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct StopSignal {
+    /// The signal on macOS and Linux.
     pub signal: Signal,
+    /// The console control event a drain sends on Windows, which has no
+    /// signals. Pumas starts the connector in a console process group of its
+    /// own and sends the event to that group. Only `drain` takes one: on
+    /// Windows an abort ends the connector's process tree at once. A manifest
+    /// that offers a Windows variant must declare it on `drain`.
+    #[serde(default)]
+    pub windows_event: Option<ConsoleEvent>,
+}
+
+/// A console control event a connector handles on Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[non_exhaustive]
+pub enum ConsoleEvent {
+    /// `CTRL_BREAK_EVENT`: the one console event a program can send to a
+    /// process group of its own (Ctrl-C is off in such a group).
+    #[serde(rename = "CTRL_BREAK_EVENT")]
+    CtrlBreak,
 }
 
 /// A signal a connector handles. `SIGKILL` is not one: Pumas's process owner
@@ -717,6 +735,23 @@ impl ConnectorManifest {
         result_violations(&connector.results, &mut fail);
         if connector.stop.drain.signal == connector.stop.abort.signal {
             fail("stop.drain and stop.abort must be different signals".to_string());
+        }
+        if connector.stop.abort.windows_event.is_some() {
+            fail(
+                "stop.abort takes no windowsEvent: on Windows an abort ends the connector's \
+                 process tree at once"
+                    .to_string(),
+            );
+        }
+        let offers_windows = self.variants.iter().any(|variant| {
+            variant.os == VariantOs::Windows && variant.qualification != Qualification::OutOfScope
+        });
+        if offers_windows && connector.stop.drain.windows_event.is_none() {
+            fail(
+                "a connector with a Windows variant must declare stop.drain.windowsEvent, the \
+                 console event that drains it there"
+                    .to_string(),
+            );
         }
         reasons
     }

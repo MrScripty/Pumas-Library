@@ -1,7 +1,7 @@
 use super::*;
 use crate::plugins::manifest::{
     BuildTool, InstallerStrategy, ManifestError, PluginManifest, Qualification, ReleaseSourceKind,
-    SumDb,
+    SumDb, VariantOs,
 };
 
 const COMMUNITY_TOKENS: &str = include_str!(concat!(
@@ -77,13 +77,30 @@ fn the_community_tokens_manifest_decodes_into_typed_sections() {
         ConnectorEvent::Online
     );
     assert_eq!(section.stop.drain.signal, Signal::Term);
+    assert_eq!(
+        section.stop.drain.windows_event,
+        Some(ConsoleEvent::CtrlBreak)
+    );
+    assert_eq!(section.stop.abort.windows_event, None);
 
+    // Windows builds ct-agent.exe from the same source; it is listed and
+    // installable, and shares once a Windows host records its evidence.
     let windows = connector
         .variants
         .iter()
-        .find(|variant| variant.id == "windows")
+        .find(|variant| variant.os == VariantOs::Windows)
         .unwrap();
-    assert_eq!(windows.qualification, Qualification::OutOfScope);
+    assert_eq!(windows.id, "windows-x86_64");
+    assert_eq!(windows.qualification, Qualification::Planned);
+    assert_eq!(windows.source.as_deref(), Some("fork-dev"));
+    assert_eq!(
+        connector
+            .release
+            .entry
+            .get(&VariantOs::Windows)
+            .map(String::as_str),
+        Some("ct-agent.exe")
+    );
 }
 
 #[test]
@@ -343,6 +360,38 @@ fn endpoints_controls_events_results_and_stop_are_checked() {
         |value| value["connector"]["stop"]["abort"]["signal"] = "SIGKILL".into(),
         "unknown variant `SIGKILL`",
     );
+    refused(
+        |value| value["connector"]["stop"]["abort"]["windowsEvent"] = "CTRL_BREAK_EVENT".into(),
+        "stop.abort takes no windowsEvent",
+    );
+    refused(
+        |value| value["connector"]["stop"]["drain"]["windowsEvent"] = "CTRL_C_EVENT".into(),
+        "unknown variant `CTRL_C_EVENT`",
+    );
+    refused(
+        |value| {
+            value["connector"]["stop"]["drain"]
+                .as_object_mut()
+                .unwrap()
+                .remove("windowsEvent");
+        },
+        "must declare stop.drain.windowsEvent",
+    );
+    // A manifest whose Windows variant is out of scope needs no event.
+    let mut value = shipped();
+    value["connector"]["stop"]["drain"]
+        .as_object_mut()
+        .unwrap()
+        .remove("windowsEvent");
+    for variant in value["variants"].as_array_mut().unwrap() {
+        if variant["os"] == "windows" {
+            *variant = serde_json::json!({
+                "id": "windows", "os": "windows", "qualification": "out_of_scope",
+                "reason": "not offered"
+            });
+        }
+    }
+    decode(&value).unwrap();
     refused(
         |value| value["connector"]["network"]["discloses"] = serde_json::json!([]),
         "must name what the network's operator receives",

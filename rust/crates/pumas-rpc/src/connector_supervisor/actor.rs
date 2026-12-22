@@ -3,7 +3,7 @@
 
 use super::child::{self, ChildHandle, ChildMessage, ChildSpec};
 use super::host::{ConnectorHost, ServedModelFact};
-use super::policy::{self, Effective};
+use super::policy::{self, Effective, StopDelivery};
 use super::{Command, Request};
 use crate::connector_listener::{
     ConnectorListener, ConnectorListenerConfig, ConnectorListenerHandle, ListenerState, PauseReason,
@@ -18,7 +18,7 @@ use pumas_app_manager::source_build::{
     self, BuildStage, GoSourceSpec, HostTools, SourceBuildReceipt,
 };
 use pumas_library::connectors::events::{BoundedLine, DecodedLine, EventRecord, LineDecoder};
-use pumas_library::connectors::process::{self as connector_process, ConnectorSignal};
+use pumas_library::connectors::process as connector_process;
 use pumas_library::connectors::settings::{self, ConnectorSettings, Enrolment, NoticeAcceptance};
 use pumas_library::connectors::template::{render, TemplateValues};
 use pumas_library::connectors::{notice_version, restart_delay};
@@ -43,8 +43,9 @@ pub(super) enum Message {
     Shutdown(oneshot::Sender<()>),
 }
 
-/// How long an aborted connector has to exit before its group is killed.
-const ABORT_GRACE: Duration = Duration::from_secs(10);
+/// How long a connector sent its drain or abort has to exit before its
+/// process tree is killed. Shared calls have ended before a drain is sent.
+const STOP_GRACE: Duration = Duration::from_secs(10);
 /// How long the stale-instance scan waits for a leftover process.
 const STALE_GRACE: Duration = Duration::from_secs(5);
 
@@ -1370,7 +1371,8 @@ impl Actor {
             return;
         }
         if run.effective.shared != effective.shared {
-            // Listener first, so the re-read sees the new set.
+            // The connector polls the listener's model list (Community
+            // Tokens ADR 0030), so updating the listener is the whole change.
             let update = run.listener.update(ConnectorListenerConfig {
                 connector_id: self.id.clone(),
                 key: run.key.clone(),
@@ -1379,14 +1381,7 @@ impl Actor {
                 allow_tools: effective.allow_tools,
             });
             match update {
-                Ok(()) => {
-                    run.effective = effective;
-                    // While configuring, `run` has not started: it reads the
-                    // updated listener when it does.
-                    if matches!(run.phase, Phase::Running) && run.stopping.is_none() {
-                        run.child.signal(ConnectorSignal::Hup);
-                    }
-                }
+                Ok(()) => run.effective = effective,
                 Err(error) => {
                     self.last_error = Some((None, error.reason().to_owned(), now()));
                 }
@@ -1598,9 +1593,11 @@ impl Actor {
             StopMode::Abort => {
                 run.stopping = Some(StopMode::Abort);
                 run.aborted_in_flight = run.listener.in_flight();
-                let signal = self.manifest.connector.stop.abort.signal.into();
-                run.child.signal(signal);
-                run.kill_at = Some(Instant::now() + ABORT_GRACE);
+                match policy::stop_delivery(&self.manifest.connector.stop.abort, cfg!(windows)) {
+                    StopDelivery::Signal(signal) => run.child.signal(signal),
+                    StopDelivery::Kill => run.child.kill(),
+                }
+                run.kill_at = Some(Instant::now() + STOP_GRACE);
                 self.state = ConnectorState::Stopping {
                     waiting_on: vec!["the connector to exit".into()],
                 };
@@ -1608,17 +1605,21 @@ impl Actor {
         }
     }
 
-    /// Every shared call in flight ended: send the drain signal.
+    /// Every shared call in flight ended: send the drain signal (the
+    /// console event on Windows), and kill the tree if it has not exited
+    /// within [`STOP_GRACE`].
     fn signal_drain(&mut self) {
-        let signal = self.manifest.connector.stop.drain.signal.into();
+        let delivery = policy::stop_delivery(&self.manifest.connector.stop.drain, cfg!(windows));
         let Some(run) = self.run.as_mut() else {
             return;
         };
         run.stopping = Some(StopMode::Drain { signalled: true });
-        if matches!(run.phase, Phase::Running) {
-            run.child.signal(signal);
-        } else {
-            run.child.kill();
+        match delivery {
+            StopDelivery::Signal(signal) if matches!(run.phase, Phase::Running) => {
+                run.child.signal(signal);
+                run.kill_at = Some(Instant::now() + STOP_GRACE);
+            }
+            _ => run.child.kill(),
         }
         self.state = ConnectorState::Stopping {
             waiting_on: vec!["the connector to exit".into()],
@@ -1636,7 +1637,7 @@ impl Actor {
             Some(ChildMessage::SignalFailed { reason }) => {
                 self.last_error = Some((
                     None,
-                    format!("the connector could not be signalled (a model list change may not have reached it): {reason}"),
+                    format!("the connector could not be signalled, so it is killed if it has not exited when the stop bound passes: {reason}"),
                     now(),
                 ));
                 let _ = self.publish();
@@ -1835,7 +1836,7 @@ impl Actor {
                 StopMode::Abort => ("aborted".to_string(), run.aborted_in_flight == 0),
                 StopMode::Drain { .. } => match run.last_stopped.clone() {
                     Some((reason, _)) => {
-                        let complete = reason != "drain_timeout" && code == Some(0);
+                        let complete = code == Some(0);
                         (reason, complete)
                     }
                     None => ("drained".to_string(), code == Some(0)),
@@ -1885,8 +1886,9 @@ impl Actor {
         Some(message)
     }
 
-    /// Quit: drain the connector (no deadline, as the generation lifetime
-    /// sets none) and end any enrolment.
+    /// Quit: drain the connector's shared calls (no deadline, as the
+    /// generation lifetime sets none), send the drain, kill the tree if it
+    /// has not exited within [`STOP_GRACE`], and end any enrolment.
     async fn stop_everything(&mut self) {
         self.shutting_down = true;
         self.restart_at = None;
@@ -1912,7 +1914,15 @@ impl Actor {
                 self.signal_drain();
                 continue;
             }
-            let message = run.messages.recv().await;
+            let kill_at = run.kill_at;
+            let message = tokio::select! {
+                message = run.messages.recv() => message,
+                () = at(kill_at) => {
+                    run.kill_at = None;
+                    run.child.kill();
+                    continue;
+                }
+            };
             match message {
                 Some(ChildMessage::Exited { code, reason }) => self.on_exit(code, reason).await,
                 None => self.on_exit(None, None).await,

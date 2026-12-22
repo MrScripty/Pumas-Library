@@ -196,6 +196,9 @@ GROUPS = (
             # macOS a bound group ends with its supervisor, and its watcher
             # ends it once reparented even if the pipe is held open.
             f("platform::managed_child"),
+            # A connector's secrets on inherited pipe handles and its
+            # Ctrl-Break drain in a console process group of its own.
+            f("connectors::process::windows_tests", WINDOWS),
             # Binary profile launches through the API: llama.cpp spawns on
             # every host, and Windows and macOS refuse an unqualified provider
             # (Ollama) with the platform's reason.

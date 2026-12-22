@@ -128,12 +128,13 @@ pub struct HostTools {
 }
 
 impl HostTools {
-    /// Look `git` and `go` up on this process's `PATH`.
+    /// Look `git` and `go` up on this process's `PATH` (`git.exe` and
+    /// `go.exe` on Windows).
     pub fn detect() -> Self {
         let path = std::env::var_os("PATH").unwrap_or_default();
         let find = |name: &str| {
             std::env::split_paths(&path)
-                .map(|dir| dir.join(name))
+                .map(|dir| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
                 .find(|candidate| candidate.is_file())
         };
         Self {
@@ -365,6 +366,7 @@ impl Scratch {
             &root.join("gomodcache"),
             &root.join("gocache"),
             &root.join("out"),
+            &root.join("tmp"),
         ] {
             std::fs::create_dir_all(dir)
                 .map_err(|error| format!("{} cannot be created: {error}", dir.display()))?;
@@ -383,6 +385,18 @@ fn base_environment(command: &mut Command, tools: &HostTools, dirs: &Scratch) {
     command.env("HOME", &dirs.home);
     command.env("XDG_CONFIG_HOME", dirs.root.join("config"));
     command.env("LANG", "C");
+    // Windows: Go and Git find their profile and temporary files through
+    // these rather than HOME and TMPDIR, and the system's own directory
+    // through SystemRoot.
+    #[cfg(windows)]
+    {
+        command.env("USERPROFILE", &dirs.home);
+        command.env("TMP", dirs.root.join("tmp"));
+        command.env("TEMP", dirs.root.join("tmp"));
+        if let Some(value) = std::env::var_os("SystemRoot") {
+            command.env("SystemRoot", value);
+        }
+    }
     for name in PASSED_THROUGH {
         if let Some(value) = std::env::var_os(name) {
             command.env(name, value);

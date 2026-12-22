@@ -38,7 +38,8 @@
     "acquisitionConsumer": "connector.community-tokens",
     "entry": {
       "linux": "ct-agent",
-      "macos": "ct-agent"
+      "macos": "ct-agent",
+      "windows": "ct-agent.exe"
     }
   },
   "variants": [
@@ -67,10 +68,12 @@
       "reason": "Qualified once CI on Apple Silicon runners records its evidence"
     },
     {
-      "id": "windows",
+      "id": "windows-x86_64",
       "os": "windows",
-      "qualification": "out_of_scope",
-      "reason": "Community Tokens publishes no Windows ct-agent"
+      "arch": "x86_64",
+      "source": "fork-dev",
+      "qualification": "planned",
+      "reason": "Qualified once a Windows host records its evidence: ct-agent.exe built from this source, its secrets on inherited pipe handles, and a Ctrl-Break drain"
     }
   ],
   "connector": {
@@ -283,7 +286,8 @@
     },
     "stop": {
       "drain": {
-        "signal": "SIGTERM"
+        "signal": "SIGTERM",
+        "windowsEvent": "CTRL_BREAK_EVENT"
       },
       "abort": {
         "signal": "SIGINT"

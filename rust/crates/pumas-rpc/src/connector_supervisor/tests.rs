@@ -20,7 +20,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 const CONNECTOR: &str = "community-tokens";
-const COMMIT: &str = "e8fc53bf64fb5a7d65199a49ec67387edf5bc6d5";
+const COMMIT: &str = "9d9a464f5efd9b9c89a9ecb6fc82ffbf1cde50ee";
 
 /// Serves nothing; a call waits while a test holds `hold`.
 struct NoServing {

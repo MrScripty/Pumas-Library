@@ -7,7 +7,7 @@
     "kind": "git_source",
     "repo": "MrScripty/communitytokens.org",
     "ref": "pumas/integration",
-    "commit": "e8fc53bf64fb5a7d65199a49ec67387edf5bc6d5",
+    "commit": "9d9a464f5efd9b9c89a9ecb6fc82ffbf1cde50ee",
     "branches": [
       "live-model-list",
       "agent-json-output"
@@ -25,10 +25,10 @@
       "2026-12-21"
     ],
     "procedure": "A scratch pumas-rpc from this branch (scratch HOME/XDG/TMPDIR, PUMAS_REGISTRY_DB_PATH, launcher root, its own D-Bus session and gnome-keyring) installed the connector through install_connector, which built the shipped manifest's git_source with go1.27.5 on PATH. A model was served through an external Ollama profile pointed at a loopback stub engine. Against a local ct-gateway built from the same fork commit, on loopback: enrolment with an invite and the confirm code, sharing on, consumer calls through the gateway, a second model served while running, and sharing off",
-    "result": "built and installed (receipt below). Enrolled with the box token only in the scratch keychain; online with the token and engine key on descriptors 3 and 4; two calls completed through the gateway, ct-agent and the connector listener (12 prompt + 13 completion tokens each); the second model was shared by ct-agent's own rescan with no restart or signal; sharing off stopped as drained and complete in 0.3 s, and the gateway saw a normal closure"
+    "result": "built and installed (receipt below). Enrolled with the box token only in the scratch keychain; online with the token and engine key on descriptors 3 and 4; two calls completed through the gateway, ct-agent and the connector listener (12 prompt + 13 completion tokens each); the second model was shared by ct-agent's own rescan 30 s after it was served, with no restart or signal; sharing off stopped as drained and complete in 0.3 s, and the gateway saw a normal closure"
   },
   "flagsChecked": {
-    "against": "the built ct-agent's enroll, configure and run -h at e8fc53b",
+    "against": "the built ct-agent's enroll, configure and run -h at 9d9a464",
     "enroll": [
       "--server",
       "--engine",
@@ -71,10 +71,10 @@
     "source": "development",
     "repo": "MrScripty/communitytokens.org",
     "ref": "pumas/integration",
-    "commit": "e8fc53bf64fb5a7d65199a49ec67387edf5bc6d5",
+    "commit": "9d9a464f5efd9b9c89a9ecb6fc82ffbf1cde50ee",
     "go_version": "go1.27.5",
     "go_mod_go": "1.27.0",
-    "sha256": "0b00a4142d30540759640bca91b0a602ff43f2e5047a9dcffcb828d2753e5b2a",
-    "built_at": "2026-12-22T04:46:02Z"
+    "sha256": "195cdd03283c7e2b78f9a0160e5ee4259c3f1e9ada512e453ca4e2c40b0db96f",
+    "built_at": "2026-12-22T05:05:41Z"
   }
 }

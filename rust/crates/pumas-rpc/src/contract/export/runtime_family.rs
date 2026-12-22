@@ -23,9 +23,10 @@ use pumas_library::launcher::{LauncherUpdater, UpdateCheckResult};
 use pumas_library::models::{
     CommitInfo, DiskSpaceResponse, LaunchResponse, ModelServeError, ModelServeErrorCode,
     ModelServeValidationResponse, ModelServingConfig, OllamaModel, OllamaRunningModel,
-    ParserChoiceSource, ReleaseSize, RuntimeDeviceMode, RuntimeProfileConfig,
-    RuntimeProfileMutationResponse, RuntimeProviderId, ServeModelRequest, ServeModelResponse,
-    ServedModelStatus, ServedOutputParsing, ServingStatusSnapshot, UnserveModelResponse,
+    ParserChoiceSource, ParserUnavailableReason, ReleaseSize, RuntimeDeviceMode,
+    RuntimeProfileConfig, RuntimeProfileMutationResponse, RuntimeProviderId, ServeModelRequest,
+    ServeModelResponse, ServedModelStatus, ServedOutputParsing, ServingStatusSnapshot,
+    UnserveModelResponse,
 };
 use pumas_library::plugins::{ApiEndpoint, PanelSection};
 use serde_json::Value;

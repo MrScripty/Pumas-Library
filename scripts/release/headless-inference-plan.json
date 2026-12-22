@@ -2,7 +2,6 @@
   "schema_version": 1,
   "status": "draft_not_release_authorization",
   "variant": "headless-inference",
-  "version_line": "0.8",
   "rpc_features_required": ["inference-plugins", "s3"],
   "targets": [
     {"id": "linux-x86_64", "platform": "Linux_x86_64", "rust_target": "x86_64-unknown-linux-gnu", "host": "linux", "machine": "x86_64", "format": "tar.gz", "binary": "pumas-rpc", "runner": "ubuntu-24.04", "inference_distribution_qualification": "unavailable"},

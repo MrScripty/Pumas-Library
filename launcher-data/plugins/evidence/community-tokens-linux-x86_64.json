@@ -1,19 +1,16 @@
 {
   "id": "community-tokens-linux-x86_64",
-  "description": "The Community Tokens connector's linux-x86_64 variant (ADR 0017): ct-agent built from the fork's integration branch, with every flag the manifest's templates and controls use checked against that head. Pumas configures every launch against its connector listener and then runs without --engine, and sends SIGHUP when the shared models change.",
+  "description": "The Community Tokens connector's linux-x86_64 variant (ADR 0017): ct-agent built from the fork's integration branch, with every flag the manifest's templates and controls use checked against that head. Pumas configures every launch against its connector listener and then runs without --engine; ct-agent polls the listener's model list, and Pumas sends it only its drain and abort.",
   "plugin": "community-tokens",
   "variant": "linux-x86_64",
   "source": {
     "kind": "git_source",
     "repo": "MrScripty/communitytokens.org",
     "ref": "pumas/integration",
-    "commit": "5740cd49833ff95b155df7caed476ad4054d2e61",
+    "commit": "9d9a464f5efd9b9c89a9ecb6fc82ffbf1cde50ee",
     "branches": [
-      "supervisor-secrets",
-      "agent-json-output",
-      "per-model-engines",
-      "per-model-routing",
-      "live-model-list"
+      "live-model-list",
+      "agent-json-output"
     ]
   },
   "build": {
@@ -25,14 +22,13 @@
   },
   "tested": {
     "dates": [
-      "2026-12-16",
-      "2026-12-17"
+      "2026-12-21"
     ],
-    "procedure": "Pumas's source_build installer (pumas-app-manager real_build_of_the_shipped_connector_source) built the shipped manifest's git_source with go1.27.5 on PATH, in a scratch HOME/XDG/TMPDIR and install root; the fork's ./check.sh passed 7/7 stages on the same head",
-    "result": "built and installed; receipt below; run flags checked against the built binary's -h"
+    "procedure": "A scratch pumas-rpc from this branch (scratch HOME/XDG/TMPDIR, PUMAS_REGISTRY_DB_PATH, launcher root, its own D-Bus session and gnome-keyring) installed the connector through install_connector, which built the shipped manifest's git_source with go1.27.5 on PATH. A model was served through an external Ollama profile pointed at a loopback stub engine. Against a local ct-gateway built from the same fork commit, on loopback: enrolment with an invite and the confirm code, sharing on, consumer calls through the gateway, a second model served while running, and sharing off",
+    "result": "built and installed (receipt below). Enrolled with the box token only in the scratch keychain; online with the token and engine key on descriptors 3 and 4; two calls completed through the gateway, ct-agent and the connector listener (12 prompt + 13 completion tokens each); the second model was shared by ct-agent's own rescan 30 s after it was served, with no restart or signal; sharing off stopped as drained and complete in 0.3 s, and the gateway saw a normal closure"
   },
   "flagsChecked": {
-    "against": "cmd/ct-agent/main.go at 5740cd4",
+    "against": "the built ct-agent's enroll, configure and run -h at 9d9a464",
     "enroll": [
       "--server",
       "--engine",
@@ -67,7 +63,6 @@
       "--config"
     ],
     "signals": {
-      "SIGHUP": "re-read the engine's /v1/models, withdraw and return models, resend the card",
       "SIGTERM": "drain",
       "SIGINT": "abort"
     }
@@ -76,10 +71,10 @@
     "source": "development",
     "repo": "MrScripty/communitytokens.org",
     "ref": "pumas/integration",
-    "commit": "5740cd49833ff95b155df7caed476ad4054d2e61",
+    "commit": "9d9a464f5efd9b9c89a9ecb6fc82ffbf1cde50ee",
     "go_version": "go1.27.5",
     "go_mod_go": "1.27.0",
-    "sha256": "2ab72dd7cf4f8fc96d20321a56097e5c7d3f67093d110df49bdc8d9db28b6c2b",
-    "built_at": "2026-12-17T17:11:48Z"
+    "sha256": "195cdd03283c7e2b78f9a0160e5ee4259c3f1e9ada512e453ca4e2c40b0db96f",
+    "built_at": "2026-12-22T05:05:41Z"
   }
 }

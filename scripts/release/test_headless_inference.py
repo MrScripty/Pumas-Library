@@ -20,11 +20,11 @@ from unittest import mock
 import headless_inference as package
 
 
-def fixture(root, target="linux-x86_64"):
+def fixture(root, target="linux-x86_64", version="0.8.0-test"):
     definition = package.TARGETS[target]
     schema = package.canonical({"fixture": "controlled-contract-not-Pumas"})
     expected = {
-        "version": "0.8.0-test",
+        "version": version,
         "source_commit": "a" * 40,
         "source_tree": "b" * 40,
         "build_id": "controlled-fixture",

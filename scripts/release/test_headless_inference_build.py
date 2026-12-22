@@ -169,9 +169,34 @@ class BuildCandidateTests(unittest.TestCase):
             "runtimes are installed by Pumas, never packaged",
         )
 
-    def test_current_07_version_refuses_before_any_build(self):
+    def test_malformed_version_refuses_before_any_build(self):
+        for version in ("v0.9.0", "0.9", "00.9.0", "0.9.0+build"):
+            self.contract["expected"]["version"] = version
+            with self.assertRaisesRegex(ValueError, "candidate version required"):
+                self.produce()
+        self.assertFalse(self.built)
+
+    def test_a_later_release_line_builds_and_extracts(self):
+        # Source, contract, build records and the compiled build all at 0.9.0.
+        manifest = self.repository / "rust/Cargo.toml"
+        manifest.write_text(manifest.read_text().replace("0.8.0-test", "0.9.0"))
+        self.inputs, self.build, self.contract, self.schema, _ = fixture(self.root, version="0.9.0")
+        self.inputs["pumas-rpc"] = self.root / "pumas-rpc"
+        result = self.produce()
+        self.assertTrue(self.built)
+        manifest = package.extract_verified(
+            result["archive"], result["archive_sha256"], self.root / "extract-0.9.0"
+        )
+        self.assertEqual(manifest["version"], "0.9.0")
+        self.assertEqual(
+            Path(result["archive"]).name,
+            package.archive_filename("0.9.0", package.TARGETS["linux-x86_64"]),
+        )
+
+    def test_other_release_version_refuses_before_any_build(self):
+        # Any release line is accepted, but only the source's own version.
         self.contract["expected"]["version"] = "0.7.0"
-        with self.assertRaisesRegex(ValueError, "v0.8 candidate version required"):
+        with self.assertRaisesRegex(ValueError, "build/cohort identity mismatch"):
             self.produce()
         self.assertFalse(self.built)
 

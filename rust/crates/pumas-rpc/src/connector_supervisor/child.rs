@@ -10,7 +10,7 @@
 
 use pumas_library::connectors::events::{read_bounded_line, BoundedLine, MAX_LINE_BYTES};
 use pumas_library::connectors::process::{
-    send_signal, spawn_with_secret_pipes, ConnectorSignal, SecretPipe,
+    send_signal, spawn_with_secret_pipes, ConnectorSignal, SecretPipes,
 };
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -54,7 +54,7 @@ pub(crate) struct ChildSpec {
     pub(crate) program: PathBuf,
     pub(crate) args: Vec<String>,
     pub(crate) working_dir: PathBuf,
-    pub(crate) secrets: Vec<SecretPipe>,
+    pub(crate) secrets: SecretPipes,
 }
 
 /// The supervisor's handle on one process.
@@ -122,8 +122,7 @@ fn supervise(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let redactions: Vec<pumas_library::secret_store::Secret> =
-        spec.secrets.iter().map(|pipe| pipe.value.clone()).collect();
+    let redactions = spec.secrets.values();
     let mut child = match spawn_with_secret_pipes(&mut command, spec.secrets) {
         Ok(child) => child,
         Err(error) => {
@@ -302,11 +301,11 @@ mod signal_tests {
             program: "/bin/sleep".into(),
             args: vec!["30".into()],
             working_dir: dir,
-            secrets: Vec::new(),
+            secrets: SecretPipes::new(Vec::new()).expect("no pipes to make"),
         });
         // Sent at once, before the supervising thread has spawned it: the
         // signal waits in the queue and reaches the process once it exists.
-        handle.signal(ConnectorSignal::Hup);
+        handle.signal(ConnectorSignal::Term);
         let exited = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 match messages.recv().await {
@@ -317,7 +316,7 @@ mod signal_tests {
             }
         })
         .await
-        .expect("the queued SIGHUP ended sleep");
+        .expect("the queued SIGTERM ended sleep");
         assert_eq!(exited, None, "ended by the signal");
     }
 }

@@ -46,8 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   configures it against a fresh connector listener and key, then runs it with
   its secrets on pipes. Sharing starts once the notice is accepted, the box is
   enrolled and an endpoint is allowed, even before a picked model is loaded;
-  when models load or unload the listener is updated and the connector is
-  sent SIGHUP instead of a restart. Events are decoded and mapped to a closed
+  when models load or unload the listener is updated, and the connector polls
+  its model list instead of a restart. Events are decoded and mapped to a closed
   state set, terminal exits are not restarted, stop and quit drain shared
   calls, and usage totals persist as counts. The connector's standard error
   is logged with its secrets redacted, and its last line explains a failed
@@ -742,6 +742,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   shows the same progress bar, pause, resume or retry, and hold-to-cancel as
   a Library row. The search's refusals, a retry and the Hugging Face sign-in
   for a gated repository show under the row.
+- The Community Tokens connector follows the rebuilt ct-agent at the fork's
+  `pumas/integration` head (its ADRs 0030, 0031 and 0038). Pumas no longer
+  sends it SIGHUP when the shared models change: ct-agent polls the
+  connector listener's `/v1/models` itself. If a connector has not exited
+  10 seconds after its drain signal, Pumas now stops its process tree, as it
+  already did after an abort, and the stop reports `killed_at_stop_bound`.
+  The Windows variant is now real but `planned`: `ct-agent.exe`, built from
+  the same source, reads its secrets
+  from inherited pipe handles whose values `--token-fd` and
+  `--engine-key-fd` name, runs in a console process group of its own, and
+  drains on `CTRL_BREAK_EVENT`; an abort ends its process tree. Connector
+  manifests gain an optional `stop.drain.windowsEvent`, which a connector
+  with a Windows variant must declare. Sharing stays unavailable on Windows,
+  with its reason, until a Windows host records its evidence. The source
+  build now finds `git.exe` and `go.exe` on Windows.
 
 ### Removed
 

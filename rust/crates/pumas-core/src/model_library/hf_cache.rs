@@ -9,6 +9,7 @@
 //! See CACHING.md for detailed documentation.
 
 use crate::error::{PumasError, Result};
+use crate::model_library::types::HfSeenWith;
 use crate::models::{DownloadOption, HuggingFaceModel};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -86,6 +87,10 @@ pub struct CachedRepoDetails {
     pub total_size_bytes: Option<u64>,
     /// When this was cached.
     pub cached_at: chrono::DateTime<chrono::Utc>,
+    /// How the most recent write learned this record. `None` for a row
+    /// written before the tag was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_with: Option<HfSeenWith>,
 }
 
 type RepoDetailsRow = (
@@ -101,6 +106,7 @@ type RepoDetailsRow = (
     Option<i64>,
     Option<i64>,
     String,
+    Option<String>,
 );
 
 impl From<CachedRepoDetails> for HuggingFaceModel {
@@ -180,6 +186,7 @@ impl HfSearchCache {
         };
 
         cache.init_schema()?;
+        cache.add_seen_with_columns()?;
         cache.init_config()?;
         cache.invalidate_stale_extraction_cache()?;
 
@@ -244,6 +251,48 @@ impl HfSearchCache {
             source: Some(e),
         })?;
 
+        Ok(())
+    }
+
+    /// Add the nullable `seen_with` tag to both tables of an older database.
+    /// Additive: existing rows keep `NULL` (not recorded), and older builds,
+    /// which name their columns, keep working against the same file.
+    fn add_seen_with_columns(&self) -> Result<()> {
+        let conn = self.conn.lock().map_err(|e| PumasError::Database {
+            message: format!("Failed to lock database: {}", e),
+            source: None,
+        })?;
+        for table in ["search_cache", "repo_details"] {
+            let has_column = conn
+                .prepare(&format!(
+                    "SELECT 1 FROM pragma_table_info('{table}') WHERE name = 'seen_with'"
+                ))
+                .and_then(|mut statement| statement.exists([]))
+                .map_err(|e| PumasError::Database {
+                    message: format!("Failed to inspect HF cache table {table}: {}", e),
+                    source: Some(e),
+                })?;
+            if !has_column {
+                match conn.execute(
+                    &format!("ALTER TABLE {table} ADD COLUMN seen_with TEXT"),
+                    [],
+                ) {
+                    Ok(_) => {}
+                    // Another process opening the same older database added
+                    // it between the check and the ALTER.
+                    Err(e) if e.to_string().contains("duplicate column name") => {}
+                    Err(e) => {
+                        return Err(PumasError::Database {
+                            message: format!(
+                                "Failed to add seen_with to HF cache table {table}: {}",
+                                e
+                            ),
+                            source: Some(e),
+                        })
+                    }
+                }
+            }
+        }
         Ok(())
     }
 
@@ -524,27 +573,12 @@ impl HfSearchCache {
                 r#"
                 SELECT repo_id, last_modified, name, developer, kind,
                        formats, quants, download_options, url,
-                       downloads, total_size_bytes, cached_at
+                       downloads, total_size_bytes, cached_at, seen_with
                 FROM repo_details
                 WHERE repo_id = ?1
                 "#,
                 params![repo_id],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                        row.get(6)?,
-                        row.get(7)?,
-                        row.get(8)?,
-                        row.get(9)?,
-                        row.get(10)?,
-                        row.get(11)?,
-                    ))
-                },
+                repo_details_row,
             )
             .optional()
             .map_err(|e| PumasError::Database {
@@ -563,32 +597,49 @@ impl HfSearchCache {
             params![now, repo_id],
         );
 
-        let formats: Vec<String> = serde_json::from_str(&row.5).unwrap_or_default();
-        let quants: Vec<String> = serde_json::from_str(&row.6).unwrap_or_default();
-        let download_options: Vec<DownloadOption> = row
-            .7
-            .as_ref()
-            .and_then(|s| serde_json::from_str(s).ok())
-            .unwrap_or_default();
+        Ok(Some(repo_details_from_row(row)))
+    }
 
-        let cached_at = chrono::DateTime::parse_from_rfc3339(&row.11)
-            .map(|dt| dt.with_timezone(&chrono::Utc))
-            .unwrap_or_else(|_| chrono::Utc::now());
-
-        Ok(Some(CachedRepoDetails {
-            repo_id: row.0,
-            last_modified: row.1,
-            name: row.2,
-            developer: row.3,
-            kind: row.4,
-            formats,
-            quants,
-            download_options,
-            url: row.8,
-            downloads: row.9.map(|d| d as u64),
-            total_size_bytes: row.10.map(|s| s as u64),
-            cached_at,
-        }))
+    /// Every cached repository record without its download options, for
+    /// offline browsing.
+    ///
+    /// Read-only: unlike a search hit, this does not touch `last_accessed`,
+    /// so browsing the offline view does not reorder eviction. Download
+    /// options are not read (they come back empty): the offline view never
+    /// shows them, and they are most of each row.
+    pub fn list_repo_summaries(&self) -> Result<Vec<CachedRepoDetails>> {
+        let conn = self.conn.lock().map_err(|e| PumasError::Database {
+            message: format!("Failed to lock database: {}", e),
+            source: None,
+        })?;
+        let mut statement = conn
+            .prepare(
+                r#"
+                SELECT repo_id, last_modified, name, developer, kind,
+                       formats, quants, NULL AS download_options, url,
+                       downloads, total_size_bytes, cached_at, seen_with
+                FROM repo_details
+                ORDER BY repo_id
+                "#,
+            )
+            .map_err(|e| PumasError::Database {
+                message: format!("Failed to prepare repo details listing: {}", e),
+                source: Some(e),
+            })?;
+        let rows = statement
+            .query_map([], repo_details_row)
+            .map_err(|e| PumasError::Database {
+                message: format!("Failed to list repo details: {}", e),
+                source: Some(e),
+            })?;
+        rows.map(|row| {
+            row.map(repo_details_from_row)
+                .map_err(|e| PumasError::Database {
+                    message: format!("Failed to read repo details row: {}", e),
+                    source: Some(e),
+                })
+        })
+        .collect()
     }
 
     /// Get cached repo details if available.
@@ -642,7 +693,7 @@ impl HfSearchCache {
         }
     }
 
-    /// Cache search results.
+    /// Cache search results without recording how they were seen.
     pub fn cache_search_results(
         &self,
         query: &str,
@@ -650,6 +701,21 @@ impl HfSearchCache {
         limit: usize,
         offset: usize,
         repo_ids: &[String],
+    ) -> Result<()> {
+        self.cache_search_results_seen_with(query, kind, limit, offset, repo_ids, None)
+    }
+
+    /// Cache search results, tagged with how the search request was sent.
+    ///
+    /// `None` keeps the row's existing tag, as for repository details.
+    pub fn cache_search_results_seen_with(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        limit: usize,
+        offset: usize,
+        repo_ids: &[String],
+        seen_with: Option<HfSeenWith>,
     ) -> Result<()> {
         let query_normalized = Self::normalize_query(query);
         let repo_ids_json = serde_json::to_string(repo_ids).map_err(|e| PumasError::Json {
@@ -666,8 +732,13 @@ impl HfSearchCache {
         conn.execute(
             r#"
             INSERT OR REPLACE INTO search_cache
-            (query_normalized, kind, result_limit, result_offset, result_repo_ids, searched_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            (query_normalized, kind, result_limit, result_offset, result_repo_ids, searched_at,
+             seen_with)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6,
+                    COALESCE(?7, (SELECT seen_with FROM search_cache
+                                  WHERE query_normalized = ?1 AND kind IS ?2
+                                    AND result_limit = ?3 AND result_offset = ?4
+                                  LIMIT 1)))
             "#,
             params![
                 query_normalized,
@@ -675,7 +746,8 @@ impl HfSearchCache {
                 limit as i64,
                 offset as i64,
                 repo_ids_json,
-                now
+                now,
+                seen_with.map(HfSeenWith::as_str)
             ],
         )
         .map_err(|e| PumasError::Database {
@@ -697,11 +769,25 @@ impl HfSearchCache {
         self.cache_repo_details_with_options(model, &model.download_options)
     }
 
-    /// Cache repository details with explicit download options.
+    /// Cache repository details with explicit download options, keeping the
+    /// row's existing `seen_with` tag.
     pub fn cache_repo_details_with_options(
         &self,
         model: &HuggingFaceModel,
         download_options: &[DownloadOption],
+    ) -> Result<()> {
+        self.cache_repo_details_seen_with(model, download_options, None)
+    }
+
+    /// Cache repository details tagged with how they were learned.
+    ///
+    /// `None` keeps the row's existing tag: a rewrite that learned nothing
+    /// new from Hugging Face must not relabel a token-seen record.
+    pub fn cache_repo_details_seen_with(
+        &self,
+        model: &HuggingFaceModel,
+        download_options: &[DownloadOption],
+        seen_with: Option<HfSeenWith>,
     ) -> Result<()> {
         let formats_json = serde_json::to_string(&model.formats).unwrap_or_else(|_| "[]".into());
         let quants_json = serde_json::to_string(&model.quants).unwrap_or_else(|_| "[]".into());
@@ -731,8 +817,9 @@ impl HfSearchCache {
             INSERT OR REPLACE INTO repo_details
             (repo_id, last_modified, name, developer, kind, formats, quants,
              download_options, url, downloads, total_size_bytes,
-             cached_at, last_accessed, data_size_bytes)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             cached_at, last_accessed, data_size_bytes, seen_with)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14,
+                    COALESCE(?15, (SELECT seen_with FROM repo_details WHERE repo_id = ?1)))
             "#,
             params![
                 model.repo_id,
@@ -748,7 +835,8 @@ impl HfSearchCache {
                 model.total_size_bytes.map(|s| s as i64),
                 now,
                 now,
-                data_size as i64
+                data_size as i64,
+                seen_with.map(HfSeenWith::as_str)
             ],
         )
         .map_err(|e| PumasError::Database {
@@ -918,6 +1006,52 @@ impl HfSearchCache {
         debug!("Cleared all cache data");
 
         Ok(())
+    }
+}
+
+fn repo_details_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RepoDetailsRow> {
+    Ok((
+        row.get(0)?,
+        row.get(1)?,
+        row.get(2)?,
+        row.get(3)?,
+        row.get(4)?,
+        row.get(5)?,
+        row.get(6)?,
+        row.get(7)?,
+        row.get(8)?,
+        row.get(9)?,
+        row.get(10)?,
+        row.get(11)?,
+        row.get(12)?,
+    ))
+}
+
+fn repo_details_from_row(row: RepoDetailsRow) -> CachedRepoDetails {
+    let formats: Vec<String> = serde_json::from_str(&row.5).unwrap_or_default();
+    let quants: Vec<String> = serde_json::from_str(&row.6).unwrap_or_default();
+    let download_options: Vec<DownloadOption> = row
+        .7
+        .as_ref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .unwrap_or_default();
+    let cached_at = chrono::DateTime::parse_from_rfc3339(&row.11)
+        .map(|dt| dt.with_timezone(&chrono::Utc))
+        .unwrap_or_else(|_| chrono::Utc::now());
+    CachedRepoDetails {
+        repo_id: row.0,
+        last_modified: row.1,
+        name: row.2,
+        developer: row.3,
+        kind: row.4,
+        formats,
+        quants,
+        download_options,
+        url: row.8,
+        downloads: row.9.map(|d| d as u64),
+        total_size_bytes: row.10.map(|s| s as u64),
+        cached_at,
+        seen_with: row.12.as_deref().and_then(HfSeenWith::parse),
     }
 }
 

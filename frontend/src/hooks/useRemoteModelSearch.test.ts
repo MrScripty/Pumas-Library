@@ -171,6 +171,38 @@ describe('useRemoteModelSearch', () => {
     expect(getHfDownloadDetailsMock).not.toHaveBeenCalled();
   });
 
+  it('projects token-seen and search-cache records with how they were seen', async () => {
+    const tagged = (discovery: Record<string, unknown>) => baseRemoteModel({ modelCard: { pumas_discovery: {
+      ...cachedModel().modelCard?.['pumas_discovery'] as Record<string, unknown>, ...discovery,
+    } } });
+    searchHfModelsMock.mockResolvedValue({ success: true, models: [
+      tagged({ source: 'authenticated-hf-detail-cache', seen_with: 'token', visibility_observed: 'private' }),
+      tagged({ source: 'hf-search-cache', seen_with: null, visibility_observed: 'unknown', revision_observed: null }),
+    ] });
+    const { result } = renderHook(() => useRemoteModelSearch({ enabled: true, searchQuery: '', source: 'cached' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+    expect(result.current.results.map((model) => model.cachedDiscovery && {
+      source: model.cachedDiscovery.source,
+      seenWith: model.cachedDiscovery.seenWith,
+      visibilityObserved: model.cachedDiscovery.visibilityObserved,
+    })).toEqual([
+      { source: 'authenticated-hf-detail-cache', seenWith: 'token', visibilityObserved: 'private' },
+      { source: 'hf-search-cache', seenWith: null, visibilityObserved: 'unknown' },
+    ]);
+  });
+
+  it('rejects an unknown cached source or seen-with tag', async () => {
+    for (const discovery of [{ source: 'provider-spoof' }, { seen_with: 'someone-else' }]) {
+      searchHfModelsMock.mockResolvedValue({ success: true, models: [baseRemoteModel({ modelCard: { pumas_discovery: {
+        ...cachedModel().modelCard?.['pumas_discovery'] as Record<string, unknown>, ...discovery,
+      } } })] });
+      const { result, unmount } = renderHook(() => useRemoteModelSearch({ enabled: true, searchQuery: '', source: 'cached' }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(300); });
+      expect(result.current.error).toBe('Cached search returned incomplete provenance.');
+      unmount();
+    }
+  });
+
   it('cancels queued searches and hides results immediately when the source switches', async () => {
     searchHfModelsMock.mockResolvedValue({ success: true, models: [cachedModel()] });
     const { result, rerender } = renderHook((props: { source: RemoteSearchSource; searchQuery: string }) =>

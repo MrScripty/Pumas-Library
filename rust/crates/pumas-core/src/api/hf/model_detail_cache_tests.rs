@@ -153,7 +153,13 @@ impl Fixture {
             .unwrap()
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.path())
-            .find(|path| path.to_string_lossy().ends_with("_metadata_v1.json"))
+            // The anonymous record; a token-seen record carries `seen_with`.
+            .find(|path| {
+                path.to_string_lossy().ends_with("_metadata_v1.json")
+                    && !std::fs::read_to_string(path)
+                        .unwrap()
+                        .contains("\"seen_with\"")
+            })
             .unwrap()
     }
     fn expire(&self, root: &std::path::Path) {
@@ -549,4 +555,176 @@ async fn cleared_authentication_during_live_bypass_cannot_mutate_anonymous_cache
     assert_eq!(card(&lookup(&api, &path).await)["version"], 1);
     assert_eq!(fixture.details().len(), 2);
     api.shutdown_downloads().await.unwrap();
+}
+
+fn tags(db: &std::path::Path, sql: &str) -> Vec<(String, Option<String>)> {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let mut statement = conn.prepare(sql).unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(|row| row.unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn offline_view_lists_search_rows_and_details_seen_with_and_without_a_token() {
+    let fixture = Fixture::new().await;
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("shared-resources/cache/search.sqlite");
+    let cache = Arc::new(model_library::HfSearchCache::new(&db).unwrap());
+    let api = super::tests::recovery_api_fixture_with_search_cache(
+        root.path(),
+        Some(fixture.base.clone()),
+        Some(cache),
+    )
+    .await;
+    let client = api.primary().hf_client.as_ref().unwrap();
+    // Before anything is fetched the offline view is empty.
+    client.set_metadata_fixture_auth(None).await;
+    assert!(api
+        .search_hf_models("cache:", None, 100)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Signed in: a search lists acme/tiny and acme/other, the download menu
+    // fetches acme/tiny's tree, and a detail lookup fetches its details.
+    client
+        .set_metadata_fixture_auth(Some("owned-fixture-a".into()))
+        .await;
+    fixture.state.search_mode.store(1, Ordering::SeqCst);
+    api.search_hf_models_with_hydration("signed in", None, 25, 0)
+        .await
+        .unwrap();
+    api.get_hf_download_details("acme/tiny", &[]).await.unwrap();
+    client.get_model_info_cached("acme/tiny").await.unwrap();
+    // Signed out: another search sees acme/tiny anonymously.
+    client.set_metadata_fixture_auth(None).await;
+    fixture.state.search_mode.store(0, Ordering::SeqCst);
+    api.search_hf_models_with_hydration("signed out", None, 25, 0)
+        .await
+        .unwrap();
+    let requests = fixture.state.requests.lock().unwrap().len();
+
+    // Offline, after sign-out, both repositories are listed with their tags.
+    let found = api.search_hf_models("cache:", None, 100).await.unwrap();
+    let listed: Vec<_> = found
+        .iter()
+        .map(|model| {
+            let discovery = &model.model_card.as_ref().unwrap()["pumas_discovery"];
+            (
+                model.repo_id.as_str(),
+                discovery["source"].as_str().unwrap(),
+                discovery["seen_with"].as_str().unwrap(),
+                discovery["visibility_observed"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("acme/other", "hf-search-cache", "token", "unknown"),
+            (
+                "acme/tiny",
+                "authenticated-hf-detail-cache",
+                "token",
+                "unknown"
+            ),
+        ]
+    );
+    assert_eq!(
+        found[1].model_card.as_ref().unwrap()["context"],
+        "private-a"
+    );
+    for model in &found {
+        assert!(model.download_options.is_empty());
+        assert!(model.compatible_engines.is_empty());
+        assert_eq!(
+            model.model_card.as_ref().unwrap()["pumas_discovery"]["discovery_only"],
+            true
+        );
+    }
+    assert_eq!(
+        api.search_hf_models("cache:other", None, 100)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(fixture.state.requests.lock().unwrap().len(), requests);
+
+    // The stores record how each search and repository was seen.
+    assert_eq!(
+        tags(
+            &db,
+            "SELECT query_normalized, seen_with FROM search_cache ORDER BY query_normalized"
+        ),
+        [
+            ("signed in".to_owned(), Some("token".to_owned())),
+            ("signed out".to_owned(), Some("anonymous".to_owned())),
+        ]
+    );
+    assert_eq!(
+        tags(
+            &db,
+            "SELECT repo_id, seen_with FROM repo_details ORDER BY repo_id"
+        ),
+        [
+            ("acme/other".to_owned(), Some("token".to_owned())),
+            ("acme/tiny".to_owned(), Some("anonymous".to_owned())),
+        ]
+    );
+    let tree: serde_json::Value = std::fs::read_dir(root.path().join("cache"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().ends_with("_files.json"))
+        .map(|path| serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(tree["seen_with"], "token");
+    api.shutdown_downloads().await.unwrap();
+}
+
+#[tokio::test]
+async fn search_cache_rewrite_without_a_token_keeps_a_token_seen_tag() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = model_library::HfSearchCache::new(root.path().join("search.sqlite")).unwrap();
+    let model = models::HuggingFaceModel {
+        repo_id: "acme/gated".into(),
+        name: "gated".into(),
+        developer: "acme".into(),
+        kind: "text-generation".into(),
+        formats: vec![],
+        quants: vec![],
+        download_options: vec![],
+        url: String::new(),
+        release_date: None,
+        model_card: None,
+        license: None,
+        downloads: None,
+        total_size_bytes: None,
+        quant_sizes: None,
+        compatible_engines: vec![],
+        observed_at: None,
+        cached: false,
+    };
+    cache
+        .cache_repo_details_seen_with(&model, &[], Some(model_library::HfSeenWith::Token))
+        .unwrap();
+    cache.cache_repo_details(&model).unwrap();
+    assert_eq!(
+        cache
+            .get_repo_details("acme/gated")
+            .unwrap()
+            .unwrap()
+            .seen_with,
+        Some(model_library::HfSeenWith::Token)
+    );
+    cache
+        .cache_repo_details_seen_with(&model, &[], Some(model_library::HfSeenWith::Anonymous))
+        .unwrap();
+    assert_eq!(
+        cache.list_repo_details().unwrap()[0].seen_with,
+        Some(model_library::HfSeenWith::Anonymous)
+    );
 }

@@ -8,6 +8,7 @@ use super::types::{infer_pipeline_tag_from_config, HfSearchResult, HfSibling};
 use super::HuggingFaceClient;
 use crate::error::{PumasError, Result};
 use crate::model_library::sharding::group_weight_files;
+use crate::model_library::types::HfSeenWith;
 use crate::model_library::types::{HfSearchParams, HuggingFaceModel, RepoFileTree};
 use crate::model_library::HfSearchCache;
 use crate::models::{DownloadOption, FileGroup};
@@ -128,9 +129,17 @@ async fn cache_search_results_async(
     limit: usize,
     offset: usize,
     repo_ids: Vec<String>,
+    seen_with: HfSeenWith,
 ) -> Result<()> {
     tokio::task::spawn_blocking(move || {
-        cache.cache_search_results(&query, kind.as_deref(), limit, offset, &repo_ids)
+        cache.cache_search_results_seen_with(
+            &query,
+            kind.as_deref(),
+            limit,
+            offset,
+            &repo_ids,
+            Some(seen_with),
+        )
     })
     .await
     .map_err(|err| {
@@ -144,12 +153,13 @@ async fn cache_search_results_async(
 async fn cache_repo_details_async(
     cache: Arc<HfSearchCache>,
     model: HuggingFaceModel,
+    seen_with: Option<HfSeenWith>,
 ) -> Result<()> {
-    tokio::task::spawn_blocking(move || cache.cache_repo_details(&model))
-        .await
-        .map_err(|err| {
-            PumasError::Other(format!("Failed to join HF repo cache write task: {}", err))
-        })?
+    tokio::task::spawn_blocking(move || {
+        cache.cache_repo_details_seen_with(&model, &model.download_options, seen_with)
+    })
+    .await
+    .map_err(|err| PumasError::Other(format!("Failed to join HF repo cache write task: {}", err)))?
 }
 
 async fn needs_repo_refresh_async(
@@ -224,6 +234,9 @@ impl HuggingFaceClient {
                 );
                 // Re-enrich cached search hits so extraction fixes and cache
                 // migration heuristics can self-heal stale repo entries.
+                // A rewrite keeps each row's tag unless a token is set now:
+                // hydration may then have learned download details with it.
+                let rewrite_seen_with = self.auth_header_value().await.map(|_| HfSeenWith::Token);
                 let enriched = self
                     .enrich_models_with_download_options(
                         &models,
@@ -232,7 +245,10 @@ impl HuggingFaceClient {
                     .await;
 
                 for model in &enriched {
-                    if let Err(e) = cache_repo_details_async(cache.clone(), model.clone()).await {
+                    if let Err(e) =
+                        cache_repo_details_async(cache.clone(), model.clone(), rewrite_seen_with)
+                            .await
+                    {
                         warn!(
                             "Failed to refresh cached repo details for {}: {}",
                             model.repo_id, e
@@ -251,7 +267,7 @@ impl HuggingFaceClient {
         }
 
         // Cache miss - perform API search
-        let models = self.search_api(params).await?;
+        let (models, seen_with) = self.search_api_observed(params).await?;
 
         // Enrich models with download options from cache or API
         let enriched = self
@@ -267,6 +283,7 @@ impl HuggingFaceClient {
             limit,
             offset,
             repo_ids,
+            seen_with,
         )
         .await
         {
@@ -275,7 +292,9 @@ impl HuggingFaceClient {
 
         // Cache individual model details
         for model in &enriched {
-            if let Err(e) = cache_repo_details_async(cache.clone(), model.clone()).await {
+            if let Err(e) =
+                cache_repo_details_async(cache.clone(), model.clone(), Some(seen_with)).await
+            {
                 warn!("Failed to cache repo details for {}: {}", model.repo_id, e);
             }
         }
@@ -292,6 +311,15 @@ impl HuggingFaceClient {
         &self,
         params: &HfSearchParams,
     ) -> Result<Vec<HuggingFaceModel>> {
+        Ok(self.search_api_observed(params).await?.0)
+    }
+
+    /// Direct API search that also reports whether the request carried the
+    /// token. The credential is read once, so the tag matches the request.
+    async fn search_api_observed(
+        &self,
+        params: &HfSearchParams,
+    ) -> Result<(Vec<HuggingFaceModel>, HfSeenWith)> {
         let limit = params.limit.unwrap_or(20);
         let offset = params.offset.unwrap_or(0);
 
@@ -323,7 +351,9 @@ impl HuggingFaceClient {
 
         // Execute request
         let mut request = self.client.get(&url);
-        if let Some(auth) = self.auth_header_value().await {
+        let auth = self.auth_header_value().await;
+        let seen_with = HfSeenWith::from_auth(auth.as_ref());
+        if let Some(auth) = auth {
             request = request.header("Authorization", auth);
         }
 
@@ -355,7 +385,7 @@ impl HuggingFaceClient {
             })
             .collect();
 
-        Ok(models)
+        Ok((models, seen_with))
     }
 
     /// Enrich models with download options (file sizes) from cache or API.

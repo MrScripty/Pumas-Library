@@ -211,7 +211,7 @@ async fn public_new_query_and_browse_work_after_upstream_stop_and_preserve_prove
 }
 
 #[tokio::test]
-async fn public_browse_excludes_private_gated_unknown_disabled_and_duplicate_visibility() {
+async fn browse_lists_observed_visibility_and_excludes_disabled_and_malformed_visibility() {
     let variants = [
         ("public", "\"private\":false,\"gated\":false"),
         ("private", "\"private\":true,\"gated\":false"),
@@ -259,25 +259,39 @@ async fn public_browse_excludes_private_gated_unknown_disabled_and_duplicate_vis
     let before = snapshot(root.path());
     source.stop().await;
     let found = api.search_hf_models("cache:", None, 100).await.unwrap();
+    // Gated and private records stay listed, labelled with what was observed.
+    // Disabled repositories and bodies whose visibility cannot be read
+    // (wrong types, duplicate fields) are not listed.
     assert_eq!(
         found
             .iter()
-            .map(|model| model.repo_id.as_str())
+            .map(|model| (
+                model.repo_id.as_str(),
+                provenance(model)["visibility_observed"].as_str().unwrap()
+            ))
             .collect::<Vec<_>>(),
-        ["acme/public"]
+        [
+            ("acme/boolgated", "gated"),
+            ("acme/gated", "gated"),
+            ("acme/missing", "unknown"),
+            ("acme/missingprivate", "unknown"),
+            ("acme/null", "unknown"),
+            ("acme/private", "private"),
+            ("acme/public", "public-ungated"),
+        ]
     );
     assert_eq!(before, snapshot(root.path()));
     api.shutdown_downloads().await.unwrap();
 }
 
 #[tokio::test]
-async fn authenticated_details_never_enter_public_cache_browse_or_replace_anonymous_cards() {
+async fn signed_in_and_anonymous_details_both_appear_offline_and_stay_after_sign_out() {
     let mut source =
         LocalSource::new(records(&["acme/public", "acme/private"]), "max-age=3600").await;
     let root = tempfile::tempdir().unwrap();
     let api = source.api(root.path()).await;
     learn(&api, &["acme/public"]).await;
-    let before = snapshot(root.path());
+    let anonymous = std::fs::read(cache_path(root.path(), &source.base, "acme/public")).unwrap();
     let client = api.primary().hf_client.as_ref().unwrap();
     client
         .set_metadata_fixture_auth(Some("owned-local-fixture".into()))
@@ -287,16 +301,52 @@ async fn authenticated_details_never_enter_public_cache_browse_or_replace_anonym
         private.model_card.unwrap()["context"],
         "authenticated-private"
     );
-    assert_eq!(before, snapshot(root.path()));
-    source.stop().await;
-    let found = api.search_hf_models("cache:", None, 100).await.unwrap();
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].repo_id, "acme/public");
+    // A signed-in lookup of a repository already seen anonymously is
+    // recorded apart and never replaces the anonymous card.
+    client.get_model_info_cached("acme/public").await.unwrap();
     assert_eq!(
-        found[0].model_card.as_ref().unwrap()["context"],
-        "anonymous-public"
+        anonymous,
+        std::fs::read(cache_path(root.path(), &source.base, "acme/public")).unwrap()
     );
-    assert_eq!(source.count(), 2);
+    assert!(!cache_path(root.path(), &source.base, "acme/private").exists());
+    client.set_metadata_fixture_auth(None).await;
+    source.stop().await;
+    let before = snapshot(root.path());
+    let found = api.search_hf_models("cache:", None, 100).await.unwrap();
+    let listed: Vec<_> = found
+        .iter()
+        .map(|model| {
+            (
+                model.repo_id.as_str(),
+                provenance(model)["source"].as_str().unwrap(),
+                provenance(model)["seen_with"].as_str().unwrap(),
+                provenance(model)["visibility_observed"].as_str().unwrap(),
+                model.model_card.as_ref().unwrap()["context"]
+                    .as_str()
+                    .unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                "acme/private",
+                "authenticated-hf-detail-cache",
+                "token",
+                "private",
+                "authenticated-private"
+            ),
+            (
+                "acme/public",
+                "anonymous-hf-detail-cache",
+                "anonymous",
+                "public-ungated",
+                "anonymous-public"
+            ),
+        ]
+    );
+    assert_eq!(source.count(), 3);
     assert_eq!(before, snapshot(root.path()));
     api.shutdown_downloads().await.unwrap();
 }
@@ -468,11 +518,16 @@ async fn public_limits_and_native_pagination_and_filters_are_deterministic() {
         client.search_cached_model_details(&params).await.unwrap()[0].repo_id,
         "acme/Beta"
     );
+    // Paging past the retained rows returns none rather than an error.
     let params = model_library::HfSearchParams {
         offset: Some(257),
         ..Default::default()
     };
-    assert!(client.search_cached_model_details(&params).await.is_err());
+    assert!(client
+        .search_cached_model_details(&params)
+        .await
+        .unwrap()
+        .is_empty());
     api.shutdown_downloads().await.unwrap();
 }
 

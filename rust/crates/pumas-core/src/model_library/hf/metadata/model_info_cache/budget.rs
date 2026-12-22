@@ -6,7 +6,6 @@ use crate::{
 };
 use cap_std::fs::{Dir, OpenOptions};
 use chrono::{DateTime, Utc};
-use sha2::{Digest, Sha256};
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -37,11 +36,7 @@ fn owned_name(name: &str) -> bool {
 }
 
 fn known_observation(name: &str, observation: &Observation) -> bool {
-    let expected = format!(
-        "hf_{}_metadata_v1.json",
-        hex::encode(Sha256::digest(observation.url.as_bytes()))
-    );
-    if name != expected {
+    if name != super::observation_file_name(&observation.url, observation.seen_with()) {
         return false;
     }
     let Ok(url) = url::Url::parse(&observation.url) else {

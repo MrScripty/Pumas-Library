@@ -1,5 +1,15 @@
 import { APIError } from '../errors';
-import type { RemoteModelInfo, RemoteSearchSource } from '../types/apps';
+import type {
+  CachedDiscoverySeenWith,
+  CachedDiscoverySource,
+  CachedDiscoveryVisibility,
+  RemoteModelInfo,
+  RemoteSearchSource,
+} from '../types/apps';
+
+const SOURCES: readonly CachedDiscoverySource[] = ['anonymous-hf-detail-cache', 'authenticated-hf-detail-cache', 'hf-search-cache'];
+const VISIBILITIES: readonly CachedDiscoveryVisibility[] = ['public-ungated', 'gated', 'private', 'unknown'];
+const SEEN_WITH: readonly CachedDiscoverySeenWith[] = ['anonymous', 'token'];
 
 export function effectiveSearchSource(query: string, source: RemoteSearchSource): RemoteSearchSource {
   return source === 'cached' || query.trim().startsWith('cache:') ? 'cached' : 'huggingface';
@@ -20,8 +30,13 @@ export function presentSearchResults(models: RemoteModelInfo[], source: RemoteSe
     }
     const record = value as Record<string, unknown>;
     const validDate = (value: unknown): value is string => typeof value === 'string' && Number.isFinite(Date.parse(value));
-    if (record['source'] !== 'anonymous-hf-detail-cache' || record['discovery_only'] !== true
-        || record['visibility_observed'] !== 'public-ungated'
+    const recordSource = record['source'];
+    const visibility = record['visibility_observed'];
+    // Absent on responses from before records were tagged; null when not recorded.
+    const seenWith = record['seen_with'] ?? null;
+    if (!SOURCES.includes(recordSource as CachedDiscoverySource) || record['discovery_only'] !== true
+        || !VISIBILITIES.includes(visibility as CachedDiscoveryVisibility)
+        || (seenWith !== null && !SEEN_WITH.includes(seenWith as CachedDiscoverySeenWith))
         || typeof record['source_url'] !== 'string' || record['source_url'].length > 2048
         || !validDate(record['observed_at'])
         || !['fresh', 'stale'].includes(record['freshness'] as string)
@@ -37,6 +52,9 @@ export function presentSearchResults(models: RemoteModelInfo[], source: RemoteSe
       throw new APIError('Cached search returned an invalid source.', 'search_hf_models');
     }
     return { ...model, compatibleEngines: [], downloadOptions: [], cachedDiscovery: {
+      source: recordSource as CachedDiscoverySource,
+      seenWith: seenWith as CachedDiscoverySeenWith | null,
+      visibilityObserved: visibility as CachedDiscoveryVisibility,
       sourceUrl: record['source_url'],
       observedAt: record['observed_at'],
       freshness: record['freshness'] as 'fresh' | 'stale',

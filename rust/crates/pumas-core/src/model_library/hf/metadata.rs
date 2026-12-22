@@ -14,8 +14,8 @@ use crate::model_library::companion_files::is_git_blob_oid;
 use crate::model_library::hashing::compute_fast_hash;
 use crate::model_library::naming::extract_base_name;
 use crate::model_library::types::{
-    DownloadRequest, HfMetadataResult, HfSearchParams, HuggingFaceEvidence, HuggingFaceModel,
-    LfsFileInfo, RegularFileInfo, RepoFileTree, REPO_FILE_TREE_VERSION,
+    DownloadRequest, HfMetadataResult, HfSearchParams, HfSeenWith, HuggingFaceEvidence,
+    HuggingFaceModel, LfsFileInfo, RegularFileInfo, RepoFileTree, REPO_FILE_TREE_VERSION,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -312,7 +312,9 @@ impl HuggingFaceClient {
         );
 
         let mut request = self.client.get(&url);
-        if let Some(auth) = self.auth_header_value().await {
+        let auth = self.auth_header_value().await;
+        let seen_with = HfSeenWith::from_auth(auth.as_ref());
+        if let Some(auth) = auth {
             request = request.header("Authorization", auth);
         }
 
@@ -391,7 +393,8 @@ impl HuggingFaceClient {
         };
 
         // Cache the result
-        write_repo_file_tree_cache(cache_file, &tree, self.store_lifetime.clone()).await?;
+        write_repo_file_tree_cache(cache_file, &tree, seen_with, self.store_lifetime.clone())
+            .await?;
 
         Ok(tree)
     }
@@ -690,14 +693,27 @@ fn repo_file_tree_cache_is_corrupt(error: &PumasError) -> bool {
     }
 }
 
+/// The on-disk tree record: the tree plus how it was fetched. Readers that
+/// load a plain [`RepoFileTree`] ignore the additive `seen_with` field.
+#[derive(serde::Serialize)]
+struct StoredRepoFileTree {
+    #[serde(flatten)]
+    tree: RepoFileTree,
+    seen_with: HfSeenWith,
+}
+
 async fn write_repo_file_tree_cache(
     path: PathBuf,
     tree: &RepoFileTree,
+    seen_with: HfSeenWith,
     lifetime: crate::platform::store_lifetime::StoreLifetime,
 ) -> Result<()> {
-    let tree = tree.clone();
+    let stored = StoredRepoFileTree {
+        tree: tree.clone(),
+        seen_with,
+    };
     lifetime
-        .spawn_blocking(move || atomic_write_json(&path, &tree, false))
+        .spawn_blocking(move || atomic_write_json(&path, &stored, false))
         .await
         .map_err(|err| {
             PumasError::Other(format!(

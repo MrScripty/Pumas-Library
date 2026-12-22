@@ -8,9 +8,7 @@
 > When final, they move to `docs/release-notes-0.9.0.md` beside the
 > [0.8.2 notes](https://github.com/MrScripty/Pumas-Library/blob/main/docs/release-notes-0.8.2.md).
 
-![The Pumas Library 0.9.0 desktop app, with library models grouped by kind: language, vision-language, decision, image (including image-to-3D), video and speech models, one of them part-way through its download, in the dark theme](https://raw.githubusercontent.com/MrScripty/Pumas-Library/main/docs/images/pumas-0.9.0-library-dark.png)
-
-![The Pumas Library 0.9.0 desktop app, with library models grouped by kind: language, vision-language, decision, image (including image-to-3D), video and speech models, one of them part-way through its download, in the light theme](https://raw.githubusercontent.com/MrScripty/Pumas-Library/main/docs/images/pumas-0.9.0-library-light.png)
+![The Pumas Library 0.9.0 desktop app, split diagonally to show the dark theme on the left and the light theme on the right: the library lists language, vision-language, decision, image (including image-to-3D), video and speech models, one of them part-way through its download, with the run panel open on a llama.cpp model](https://raw.githubusercontent.com/MrScripty/Pumas-Library/main/docs/images/pumas-library-hero.jpg)
 
 Pumas Library 0.9.0 is the next minor release after 0.8.2. It brings speech,
 video and 3D, four new managed runtimes, a new desktop GUI, and a plugin

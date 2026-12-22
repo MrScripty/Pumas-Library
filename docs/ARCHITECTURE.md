@@ -204,7 +204,8 @@ runtimes are launched
 as managed processes is qualified per platform:
 
 - Linux launches all of them.
-- Windows launches Torch, ONNX Runtime, trellis.cpp, llama.cpp and Ollama.
+- Windows launches Torch, ONNX Runtime, trellis.cpp, llama.cpp, Basalt and
+  Ollama.
 - macOS launches Torch, ONNX Runtime, llama.cpp and Ollama.
 
 Any other launch is refused with a reason that lists the qualified runtimes

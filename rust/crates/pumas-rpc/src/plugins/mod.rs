@@ -34,7 +34,7 @@ pub(crate) fn embedded_manifests() -> Vec<ManifestSource<'static>> {
         manifest!("sd-cpp.json"),
         manifest!("strata.json"),
     ];
-    #[cfg(all(feature = "basalt", target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(feature = "basalt")]
     manifests.push(manifest!("basalt.json"));
     // Tier 1 servers (ADR 0014 section 4): the generic OpenAI-compatible
     // adapter, with no hand-written provider constructor.

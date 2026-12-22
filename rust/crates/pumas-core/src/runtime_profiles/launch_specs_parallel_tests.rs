@@ -97,7 +97,7 @@ fn a_dedicated_launch_settles_its_slots_with_its_model() {
 }
 
 #[test]
-fn basalt_passes_slots_only_when_the_preset_sets_them() {
+fn basalt_carries_the_preset_slots_for_the_launch_to_pass_as_its_release_declares() {
     let Some(spec) = spec_for(
         RuntimeProviderId::Basalt,
         RuntimeProviderMode::BasaltServe,
@@ -105,7 +105,6 @@ fn basalt_passes_slots_only_when_the_preset_sets_them() {
     ) else {
         return; // Basalt is not built into this registry.
     };
-    assert_eq!(after(&spec.extra_args, "--parallel"), None);
     assert_eq!(spec.parallel_requests, Some(1));
     let spec = spec_for(
         RuntimeProviderId::Basalt,
@@ -113,8 +112,18 @@ fn basalt_passes_slots_only_when_the_preset_sets_them() {
         Some(3),
     )
     .unwrap();
-    assert_eq!(after(&spec.extra_args, "--parallel"), Some("3"));
-    assert!(spec.extra_args.contains(&"--slot-full-context".to_string()));
+    assert_eq!(spec.parallel_requests, Some(3));
+    // The flag is added at launch in the installed release's form
+    // (`basalt_distribution::DeclaredFlags::slot_args`), and no `--gpu`: the
+    // profile's device visibility picks the card.
+    for flag in [
+        "--parallel",
+        "--max-running",
+        "--slot-full-context",
+        "--gpu",
+    ] {
+        assert!(!spec.extra_args.contains(&flag.to_string()), "{flag}");
+    }
 }
 
 #[test]

@@ -1,0 +1,22 @@
+{
+  "id": "basalt-windows-x86_64",
+  "description": "Basalt on Windows x64, an owner decision for v0.9.0 (Basalt runs cross-platform through the shared runtime management). Pumas's handling verified in CI against a stub: GitHub's windows-2025 runners build Pumas and run the tests below with stub archives and stub engines. No Basalt release was downloaded and no GPU was used. Never run on real Basalt or a Blackwell GPU on this platform.",
+  "plugin": "basalt",
+  "variant": "windows-x86-64",
+  "pull_request": 400,
+  "ci": {
+    "workflow": ".github/workflows/build.yml",
+    "jobs": "Native QA (windows-2025, default-features) and Native QA (windows-2025, torch)",
+    "runner": "windows-2025"
+  },
+  "verified": [
+    "basalt_distribution::tests (pumas-library): the archive chosen by OS and arch, every release listed with a reason where it has no archive, the server requirements the archive declares, the slot flag and range its help declares, and the cuBLAS and Visual C++ refusal reasons",
+    "native_links::tests (pumas-library): the libraries an ELF or PE file links, read from its headers",
+    "native_basalt_zips_install_the_engine_and_declare_the_server_requirements (pumas-app-manager): an upstream-shaped windows-x64 zip extracts with bin/basalt.exe at the version's entry and the server python at .venv/Scripts/python.exe",
+    "a_windows_launch_without_cublas_or_the_msvc_runtime_is_refused_with_what_to_install (pumas-library): a stub basalt.exe (a PE file importing a Visual C++ runtime DLL the host lacks) is refused before it runs, naming the Visual C++ v14 Redistributable and, where the runner has no cublas64_13.dll, NVIDIA's libcublas download"
+  ],
+  "unproven": [
+    "Real Basalt on Windows x64: no archive for this platform was installed, and no engine, server or model ran.",
+    "The exact cuBLAS and Visual C++ failures of a real engine on this platform; the refusals follow Basalt's documented requirements (docs/platforms.md of v0.10.0) and the engine's imports."
+  ]
+}

@@ -127,6 +127,15 @@ GROUPS = (
             # Upstream's exact Ollama archive names per host (Windows zips;
             # add-ons and installers never selected).
             f("ollama_distribution::tests"),
+            # Basalt on every platform it publishes: the archive by OS and
+            # arch, the server requirements its archive declares, the slot
+            # flags its help declares, and a launch refused before Basalt runs
+            # when the host lacks cuBLAS or the Visual C++ runtime the engine
+            # links (stub engines: a PE on Windows, an ELF on Linux).
+            f("basalt_distribution::tests"),
+            f("a_windows_launch_without_cublas_or_the_msvc_runtime", WINDOWS),
+            # Reading the libraries a native file links (ELF and PE).
+            f("native_links::tests"),
             # Library volumes (ADR 0013): filesystem facts (FAT, network,
             # read-only), the symbolic-link probe, links replacing files in
             # one rename (Windows file symbolic links), native libraries

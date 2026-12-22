@@ -1113,6 +1113,17 @@ async fn a_picked_model_no_longer_served_is_refused_for_now_not_as_unknown() {
     // Its profile stops serving it. Until the connector's next rescan
     // withdraws it, the network may still route a call here.
     harness.host.serve(&[]);
+    // The supervisor has updated the listener once it publishes that no
+    // picked model is served (it updates, then publishes): the refusal
+    // below is the listener's, not the window before the update.
+    harness
+        .wait("no picked model served", |status| {
+            status["shared_models_reason"].is_string()
+                && status["policy"]["served_models"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+        })
+        .await;
     harness.wait_listed(&[]).await;
     let (status, body) = harness.shared_chat("qwen3-8b").await;
     assert_eq!(status, 503, "{body}");

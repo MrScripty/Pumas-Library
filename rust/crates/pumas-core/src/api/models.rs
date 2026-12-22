@@ -166,18 +166,20 @@ async fn load_inference_snapshot(
     // A Transformers text model's surface depends on the chat template in
     // its own files, read as the launch reads them for its parsers.
     if let Some(models::InferenceSurface::TransformersText { .. }) = snapshot.surface {
-        let format = crate::providers::output_parsers::ModelFormat::read(&model_dir).await;
-        let thinking = match format.unreadable_templates() {
-            None => models::ChatTemplateThinking::from_template(&format.chat_template),
-            Some(err) if template == TemplateRead::BestEffort => {
-                tracing::warn!("Applying no saved thinking level to {model_id}: {err}");
+        let thinking = match transformers_template_thinking(&model_dir).await {
+            Ok(thinking) => thinking,
+            Err(files) if template == TemplateRead::BestEffort => {
+                tracing::warn!(
+                    "Applying no saved thinking level to {model_id}: its chat template \
+                     ({files}) could not be read"
+                );
                 models::ChatTemplateThinking::NONE
             }
-            Some(err) => {
+            Err(files) => {
                 return Err(PumasError::Validation {
                     field: "chat_template".into(),
                     message: format!(
-                        "The chat template of {} could not be read: {err}",
+                        "The chat template of {} could not be read ({files})",
                         model_dir.display()
                     ),
                 })
@@ -192,6 +194,75 @@ async fn load_inference_snapshot(
         .surface
         .filter(|surface| !surface.settings().is_empty());
     Ok(snapshot)
+}
+
+/// The thinking controls of a Transformers package's chat template, read
+/// as the launch reads it for its parsers, or the template files that could
+/// not be read. Every request reads them, so the result is kept per package
+/// and read again only when a template file's size or modification time
+/// changes.
+async fn transformers_template_thinking(
+    package: &std::path::Path,
+) -> std::result::Result<models::ChatTemplateThinking, String> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type Identity = Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)>;
+    type Read = std::result::Result<models::ChatTemplateThinking, String>;
+    static READ: OnceLock<Mutex<HashMap<std::path::PathBuf, (Identity, Read)>>> = OnceLock::new();
+
+    let identity = template_files_identity(package).await;
+    let cache = READ.get_or_init(Default::default);
+    if let Some((known, read)) = cache
+        .lock()
+        .ok()
+        .and_then(|read| read.get(package).cloned())
+    {
+        if known == identity {
+            return read;
+        }
+    }
+    let format = crate::providers::output_parsers::ModelFormat::read(package).await;
+    let read = match format.unreadable_templates() {
+        None => Ok(models::ChatTemplateThinking::from_template(
+            &format.chat_template,
+        )),
+        Some(files) => Err(files),
+    };
+    if let Ok(mut cached) = cache.lock() {
+        cached.insert(package.to_path_buf(), (identity, read.clone()));
+    }
+    read
+}
+
+/// The size and modification time of every file a package's chat template
+/// can come from, including the named templates in `chat_templates/`.
+async fn template_files_identity(
+    package: &std::path::Path,
+) -> Vec<(std::path::PathBuf, u64, Option<std::time::SystemTime>)> {
+    let mut paths: Vec<std::path::PathBuf> = [
+        "chat_template.jinja",
+        "chat_template.json",
+        "tokenizer_config.json",
+        "chat_templates",
+    ]
+    .iter()
+    .map(|name| package.join(name))
+    .collect();
+    if let Ok(mut entries) = fs::read_dir(package.join("chat_templates")).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            paths.push(entry.path());
+        }
+    }
+    paths.sort();
+    let mut identity = Vec::with_capacity(paths.len());
+    for path in paths {
+        let (len, modified) = match fs::metadata(&path).await {
+            Ok(metadata) => (metadata.len(), metadata.modified().ok()),
+            Err(_) => (0, None),
+        };
+        identity.push((path, len, modified));
+    }
+    identity
 }
 
 async fn load_effective_model_metadata(
@@ -253,7 +324,8 @@ pub(super) async fn load_inference_settings_view(
         // declare that no runtime receives them.
         let stored = metadata.inference_settings.as_deref();
         let mut settings = surface.read_stored(stored, metadata.inference_settings_revision);
-        settings.extend(surface.stored_for_other_apps(stored));
+        settings
+            .extend(surface.stored_for_other_apps(stored, metadata.inference_settings_revision));
         return Ok(models::InferenceSettingsView {
             settings,
             applied_by_pumas: true,
@@ -425,6 +497,10 @@ pub(super) async fn store_inference_settings_for_model(
                     !owned.contains(&entry.key)
                         && !removed.contains(&entry.key)
                         && !others.iter().any(|other| other.key == entry.key)
+                        // An import placeholder under a name the surface
+                        // does not use was never chosen; the view does not
+                        // list it, so a save does not keep it.
+                        && !placeholder(entry)
                 })
                 .cloned()
                 .collect();

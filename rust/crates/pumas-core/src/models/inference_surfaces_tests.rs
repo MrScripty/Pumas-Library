@@ -252,6 +252,69 @@ fn a_vllm_or_sglang_caller_choosing_thinking_or_length_itself_wins() {
 }
 
 #[test]
+fn transformers_settings_stop_where_vllm_and_sglang_refuse() {
+    let surface = InferenceSurface::TransformersText {
+        thinking: ChatTemplateThinking::NONE,
+    };
+    // vLLM refuses a temperature above 2; SGLang a repetition penalty above 2.
+    assert!(surface.takes_value("temperature", &json!(2.0)));
+    assert!(!surface.takes_value("temperature", &json!(2.5)));
+    assert!(surface.takes_value("repetition_penalty", &json!(2.0)));
+    assert!(!surface.takes_value("repetition_penalty", &json!(2.5)));
+    assert!(!surface.takes_value("repetition_penalty", &json!(0.0)));
+    // Basalt keeps its own range.
+    assert!(InferenceSurface::Basalt.takes_value("repetition_penalty", &json!(2.5)));
+}
+
+#[test]
+fn each_servers_own_thinking_fields_count_as_the_callers_choice() {
+    for (dialect, request) in [
+        (
+            GenerationDialect::Vllm,
+            json!({"thinking_token_budget": 128}),
+        ),
+        (
+            GenerationDialect::Vllm,
+            json!({"chat_template_kwargs": {"thinking": true}}),
+        ),
+        (GenerationDialect::Sglang, json!({"thinking": "enabled"})),
+        (
+            GenerationDialect::Sglang,
+            json!({"chat_template_kwargs": {"thinking": false}}),
+        ),
+    ] {
+        let body = merged(
+            dialect,
+            GenerationRoute::Chat,
+            &[(THINKING_KEY, json!("none"))],
+            request.clone(),
+        );
+        assert_eq!(body, request, "{dialect:?}");
+    }
+}
+
+#[test]
+fn an_import_placeholder_under_another_name_is_not_kept_for_other_apps() {
+    let surface = InferenceSurface::TransformersText {
+        thinking: ChatTemplateThinking::NONE,
+    };
+    let stored = saved(&[("repeat_penalty", json!(1.1))]);
+    // Before settings were applied, 1.1 was what import wrote everywhere.
+    assert!(surface
+        .stored_for_other_apps(Some(&stored), None)
+        .is_empty());
+    // A value someone chose, or one saved at the current revision, stays.
+    let chosen = saved(&[("repeat_penalty", json!(1.3))]);
+    assert_eq!(surface.stored_for_other_apps(Some(&chosen), None).len(), 1);
+    assert_eq!(
+        surface
+            .stored_for_other_apps(Some(&stored), Some(INFERENCE_SETTINGS_REVISION))
+            .len(),
+        1
+    );
+}
+
+#[test]
 fn sglang_receives_minus_one_for_a_saved_top_k_of_every_token() {
     let surface = InferenceSurface::TransformersText {
         thinking: ChatTemplateThinking::NONE,

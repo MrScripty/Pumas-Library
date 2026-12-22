@@ -335,16 +335,26 @@ impl InferenceSurface {
 
     /// Stored entries this surface does not list, kept for other apps: each
     /// declares that no runtime receives it, and has no blank meaning.
+    ///
+    /// An import placeholder (`revision` below the current one) for a
+    /// setting this surface names differently, such as the Repeat Penalty
+    /// the importer wrote on every text model, was never anyone's choice and
+    /// is not listed.
     pub fn stored_for_other_apps(
         self,
         stored: Option<&[InferenceParamSchema]>,
+        revision: Option<u32>,
     ) -> Vec<InferenceParamSchema> {
         let keys = self.keys();
         let mut seen = std::collections::BTreeSet::new();
         stored
             .unwrap_or_default()
             .iter()
-            .filter(|entry| !keys.contains(&entry.key.as_str()) && seen.insert(entry.key.clone()))
+            .filter(|entry| {
+                !keys.contains(&entry.key.as_str())
+                    && !self.is_import_placeholder(revision, &entry.key, &entry.default)
+                    && seen.insert(entry.key.clone())
+            })
             .map(|entry| InferenceParamSchema {
                 blank_means: None,
                 runtimes: Some(
@@ -678,9 +688,18 @@ fn explicit_aliases(dialect: GenerationDialect, key: &str) -> &'static [&'static
         ],
         (Ollama { .. }, THINKING_KEY) => &["reasoning.effort"],
         (Vllm | Sglang, "max_tokens") => &["max_completion_tokens"],
-        (Vllm | Sglang, THINKING_KEY) => &[
+        (Vllm, THINKING_KEY) => &[
+            "thinking_token_budget",
             "chat_template_kwargs.reasoning_effort",
             "chat_template_kwargs.enable_thinking",
+            "chat_template_kwargs.thinking",
+        ],
+        // SGLang also takes a top-level `thinking` toggle.
+        (Sglang, THINKING_KEY) => &[
+            "thinking",
+            "chat_template_kwargs.reasoning_effort",
+            "chat_template_kwargs.enable_thinking",
+            "chat_template_kwargs.thinking",
         ],
         _ => &[],
     }
@@ -749,6 +768,7 @@ fn spec(surface: InferenceSurface, key: &str) -> Spec {
         allowed: None,
     };
     let basalt = surface == InferenceSurface::Basalt;
+    let transformers = matches!(surface, InferenceSurface::TransformersText { .. });
     match key {
         THINKING_KEY => {
             let levels: Vec<Value> = match surface {
@@ -772,11 +792,12 @@ fn spec(surface: InferenceSurface, key: &str) -> Spec {
                 allowed: Some(levels),
             }
         }
+        // vLLM refuses a temperature above 2, as Basalt does.
         "temperature" => number(
             "Temperature",
             "Sampling temperature; higher is more varied",
             Some(0.0),
-            basalt.then_some(2.0),
+            (basalt || transformers).then_some(2.0),
         ),
         "top_p" => Spec {
             exclusive_min: true,
@@ -791,11 +812,7 @@ fn spec(surface: InferenceSurface, key: &str) -> Spec {
             "Top K",
             "Sample from the K most likely tokens",
             // -1 considers every token on Basalt, vLLM and SGLang.
-            if basalt || matches!(surface, InferenceSurface::TransformersText { .. }) {
-                -1.0
-            } else {
-                0.0
-            },
+            if basalt || transformers { -1.0 } else { 0.0 },
             f64::from(i32::MAX),
         ),
         "min_p" => number(
@@ -810,13 +827,14 @@ fn spec(surface: InferenceSurface, key: &str) -> Spec {
             Some(0.0),
             None,
         ),
+        // SGLang refuses a repetition penalty above 2.
         "repetition_penalty" => Spec {
             exclusive_min: true,
             ..number(
                 "Repetition Penalty",
                 "Penalty for repeating tokens, above 0; 1 is none",
                 Some(0.0),
-                None,
+                transformers.then_some(2.0),
             )
         },
         "presence_penalty" => number(

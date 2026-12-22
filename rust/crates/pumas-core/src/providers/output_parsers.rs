@@ -403,8 +403,11 @@ pub struct ModelFormat {
 /// The chat template's own file, as Transformers saves it.
 const CHAT_TEMPLATE_FILE: &str = "chat_template.jinja";
 /// The folder of named templates (`tool_use.jinja`, ...) Transformers saves
-/// beside [`CHAT_TEMPLATE_FILE`].
+/// beside [`CHAT_TEMPLATE_FILE`], and how a reason names it.
 const NAMED_TEMPLATES_DIR: &str = "chat_templates";
+const NAMED_TEMPLATES_LABEL: &str = "chat_templates/";
+/// The model's architecture metadata.
+const CONFIG_FILE: &str = "config.json";
 /// Files whose JSON holds `chat_template`: a string, or named templates,
 /// in the order Transformers falls back to them after
 /// [`CHAT_TEMPLATE_FILE`].
@@ -419,7 +422,7 @@ impl ModelFormat {
     /// does not choose the parser. A file that is missing shows nothing.
     pub async fn read(package: &Path) -> Self {
         let mut format = Self::default();
-        if let Some(config) = format.json(package, "config.json").await {
+        if let Some(config) = format.json(package, CONFIG_FILE).await {
             format.model_type = config
                 .get("model_type")
                 .and_then(Value::as_str)
@@ -436,14 +439,24 @@ impl ModelFormat {
                 })
                 .unwrap_or_default();
         }
-        if let Ok(template) = tokio::fs::read_to_string(package.join(CHAT_TEMPLATE_FILE)).await {
-            format.add_template(CHAT_TEMPLATE_FILE, &template);
+        match read_text(&package.join(CHAT_TEMPLATE_FILE)).await {
+            Ok(Some(template)) => format.add_template(CHAT_TEMPLATE_FILE, &template),
+            Ok(None) => {}
+            Err(()) => format.unreadable.push(CHAT_TEMPLATE_FILE),
         }
-        for template in named_templates(&package.join(NAMED_TEMPLATES_DIR)).await {
-            format.add_template("chat_templates/", &template);
+        match named_templates(&package.join(NAMED_TEMPLATES_DIR)).await {
+            Ok(templates) => {
+                for template in templates {
+                    format.add_template(NAMED_TEMPLATES_LABEL, &template);
+                }
+            }
+            Err(()) => format.unreadable.push(NAMED_TEMPLATES_LABEL),
         }
         for file in TEMPLATE_JSON_FILES {
-            if !format.chat_template.is_empty() {
+            // An earlier source that exists but cannot be read is the one
+            // the server renders: a later file's template stands for
+            // nothing.
+            if !format.chat_template.is_empty() || format.unreadable_templates().is_some() {
                 break;
             }
             let templates = match format.json(package, file).await {
@@ -458,19 +471,26 @@ impl ModelFormat {
     }
 
     /// Why a chat template may be missing: the template files that exist
-    /// but are not readable JSON, in words, or `None` when every one read.
+    /// but could not be read, named, or `None` when every one read.
     pub fn unreadable_templates(&self) -> Option<String> {
         let files: Vec<_> = self
             .unreadable
             .iter()
-            .filter(|file| TEMPLATE_JSON_FILES.contains(file))
+            .filter(|file| **file != CONFIG_FILE)
             .copied()
             .collect();
-        (!files.is_empty()).then(|| format!("{} is not readable JSON", files.join(", ")))
+        (!files.is_empty()).then(|| files.join(", "))
     }
 
     async fn json(&mut self, package: &Path, file: &'static str) -> Option<Value> {
-        let bytes = tokio::fs::read(package.join(file)).await.ok()?;
+        let bytes = match tokio::fs::read(package.join(file)).await {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => {
+                self.unreadable.push(file);
+                return None;
+            }
+        };
         match serde_json::from_slice(&bytes) {
             Ok(json) => Some(json),
             Err(_) => {
@@ -514,19 +534,32 @@ impl ModelFormat {
     fn unreadable_note(&self) -> String {
         match self.unreadable.as_slice() {
             [] => String::new(),
-            files => format!(" ({} is not readable JSON)", files.join(", ")),
+            files => format!(" ({} could not be read)", files.join(", ")),
         }
     }
 }
 
+/// A text file's contents: `None` when it does not exist, an error when it
+/// exists but cannot be read as UTF-8 text.
+async fn read_text(path: &Path) -> Result<Option<String>, ()> {
+    match tokio::fs::read_to_string(path).await {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
 /// The named templates (`*.jinja`) in a `chat_templates/` folder, in name
-/// order. A missing folder holds none.
-async fn named_templates(dir: &Path) -> Vec<String> {
-    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
-        return Vec::new();
+/// order. A missing folder holds none; one that exists but cannot be
+/// listed, or holds a template that cannot be read, is an error.
+async fn named_templates(dir: &Path) -> Result<Vec<String>, ()> {
+    let mut entries = match tokio::fs::read_dir(dir).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(()),
     };
     let mut paths = Vec::new();
-    while let Ok(Some(entry)) = entries.next_entry().await {
+    while let Some(entry) = entries.next_entry().await.map_err(|_| ())? {
         let path = entry.path();
         if path.extension().is_some_and(|ext| ext == "jinja") {
             paths.push(path);
@@ -535,11 +568,9 @@ async fn named_templates(dir: &Path) -> Vec<String> {
     paths.sort();
     let mut templates = Vec::new();
     for path in paths {
-        if let Ok(template) = tokio::fs::read_to_string(&path).await {
-            templates.push(template);
-        }
+        templates.extend(read_text(&path).await?);
     }
-    templates
+    Ok(templates)
 }
 
 /// The templates a `chat_template` value holds: one string, or Transformers'

@@ -368,6 +368,32 @@ async fn vllm_and_sglang_chat_receive_the_saved_thinking_and_sampling() {
 }
 
 #[tokio::test]
+async fn a_template_that_became_unreadable_still_gets_sampling_but_no_thinking() {
+    let (_temp_dir, state) = gateway_test_state().await;
+    saved_transformers_model(&state).await;
+    let directory = state
+        .api
+        .model_library()
+        .library_root()
+        .join("llm/test/thinker");
+    std::fs::write(directory.join("tokenizer_config.json"), "{not json").unwrap();
+    let mut served = loaded_status("llm/test/thinker", "text-profile", Some("thinker"));
+    served.provider = RuntimeProviderId::Vllm;
+    let mut body = json!({"model": "thinker", "messages": []});
+    apply_saved_settings(
+        &state,
+        &served,
+        OpenAiGatewayEndpoint::ChatCompletions,
+        &mut body,
+    )
+    .await
+    .unwrap();
+    assert!(body.get("chat_template_kwargs").is_none(), "{body}");
+    assert_eq!(body["temperature"], 0.6);
+    assert_eq!(body["max_tokens"], 256);
+}
+
+#[tokio::test]
 async fn an_unreadable_transformers_template_is_refused_by_the_editor_with_its_reason() {
     let (_temp_dir, state) = gateway_test_state().await;
     save_library_model(
@@ -389,7 +415,7 @@ async fn an_unreadable_transformers_template_is_refused_by_the_editor_with_its_r
         .unwrap_err()
         .to_string();
     assert!(
-        error.contains("could not be read: tokenizer_config.json is not readable JSON"),
+        error.contains("could not be read (tokenizer_config.json)"),
         "{error}"
     );
 }

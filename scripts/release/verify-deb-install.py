@@ -53,7 +53,8 @@ shutil.copyfile("/usr/share/icons/hicolor/index.theme", root / "icons/hicolor/in
 for name in ["opt", "log", "cache", "tmp"]:
     (root / name).mkdir(exist_ok=True)
 script = root / "verify.sh"
-script.write_text("""set -eu
+script.write_text(
+    """set -eu
 dpkg --install /tmp/candidate.deb
 dpkg-query -W -f='${Status} ${Version}\\n' pumas-library-electron
 test "$(readlink /etc/alternatives/pumas-library-electron)" = '/opt/Pumas Library/pumas-library-electron'
@@ -63,7 +64,9 @@ dpkg --remove pumas-library-electron
 test ! -e /etc/alternatives/pumas-library-electron
 test ! -e '/opt/Pumas Library/pumas-library-electron'
 echo 'Isolated Debian installation, alternatives, runtime identity and removal passed'
-""")
+""",
+    encoding="utf-8",
+)
 subprocess.run(["cp", str(package), str(root / "tmp/candidate.deb")], check=True)
 args = [
     "bwrap",

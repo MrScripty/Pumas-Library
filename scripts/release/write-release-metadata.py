@@ -30,8 +30,10 @@ def release_metadata_filenames(plan, version):
 
 def write_metadata(directory, build_id, source, repository=ROOT):
     directory, repository = Path(directory), Path(repository)
-    version = json.loads((repository / "package.json").read_text())["version"]
-    plan = json.loads((repository / "scripts/release/artifact-plan.json").read_text())
+    version = json.loads((repository / "package.json").read_text(encoding="utf-8"))["version"]
+    plan = json.loads(
+        (repository / "scripts/release/artifact-plan.json").read_text(encoding="utf-8")
+    )
     artifacts = {
         entry["filename"].replace("{version}", version): entry for entry in plan["artifacts"]
     }
@@ -119,7 +121,7 @@ def write_metadata(directory, build_id, source, repository=ROOT):
             "packages": packages,
             "relationships": relationships,
         }
-        with (directory / (filename + ".spdx.json")).open("x") as stream:
+        with (directory / (filename + ".spdx.json")).open("x", encoding="utf-8") as stream:
             stream.write(json.dumps(document, indent=2) + "\n")
     shutil.copyfile(repository / "LICENSE", directory / metadata_names["project-license"])
     combined_notices = b"\n\n".join(notices)
@@ -164,12 +166,14 @@ def write_metadata(directory, build_id, source, repository=ROOT):
             "runDetails": {"builder": {"id": source["builder"]}},
         },
     }
-    (directory / metadata_names["release-provenance"]).write_text(json.dumps(provenance) + "\n")
+    (directory / metadata_names["release-provenance"]).write_text(
+        json.dumps(provenance) + "\n", encoding="utf-8"
+    )
     final = sorted(p for p in directory.iterdir() if p.name != checksums_name)
     if any(p.is_symlink() or not p.is_file() for p in final):
         raise ValueError("final metadata inventory must contain regular files only")
     (directory / checksums_name).write_text(
-        "".join(f"{digest(path)}  {path.name}\n" for path in final)
+        "".join(f"{digest(path)}  {path.name}\n" for path in final), encoding="utf-8"
     )
 
 
@@ -180,7 +184,9 @@ def main():
     args = parser.parse_args()
 
     def git(*arguments):
-        return subprocess.check_output(["git", *arguments], cwd=ROOT, text=True).strip()
+        return subprocess.check_output(
+            ["git", *arguments], cwd=ROOT, text=True, encoding="utf-8"
+        ).strip()
 
     if git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError("candidate metadata requires unchanged tracked source inputs")

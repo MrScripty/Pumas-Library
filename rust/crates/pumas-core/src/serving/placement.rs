@@ -159,7 +159,7 @@ fn validate_llama_cpp_placement(
     // this model being served at another context blocks the change.
     if let Some(requested_context_size) = request.config.context_size {
         if let Some(current) = context.served_models.iter().find(|status| {
-            status.model_id == model_id
+            status.model_id.trim() == model_id
                 && status.provider == request.config.provider
                 && status.profile_id == request.config.profile_id
                 && served_model_reserves_gateway_alias(status)

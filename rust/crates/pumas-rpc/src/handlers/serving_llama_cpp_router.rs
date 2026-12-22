@@ -321,7 +321,8 @@ pub(super) async fn serve_llama_cpp_router_model(
         }
     };
     // Keep router exclusion until Loaded is visible: releasing it earlier would
-    // let another context operation observe no loaded model and reload the router.
+    // let another operation on this model observe it unloaded and rewrite its
+    // preset entry, which reloads it, or start before this load is published.
     if let Some(operation) = operation {
         operation.finish()?;
     }
@@ -515,15 +516,19 @@ fn ensure_router_context_change_allowed(
     profile_id: &pumas_library::models::RuntimeProfileId,
     model_id: &str,
 ) -> Result<(), String> {
-    if snapshot.served_models.iter().any(|model| {
-        model.model_id == model_id
+    if let Some(current) = snapshot.served_models.iter().find(|model| {
+        model.model_id.trim() == model_id.trim()
             && &model.profile_id == profile_id
             && model.load_state == ServedModelLoadState::Loaded
     }) {
-        return Err(
-            "Pumas already serves this model on the llama.cpp router profile; unload it before changing its context size, because applying a new context reloads the model"
-                .into(),
-        );
+        return Err(format!(
+            "Pumas already serves this model with {} on the llama.cpp router profile; unload it before changing its context size, because applying a new context reloads the model",
+            current
+                .context_size
+                .map_or("its default context".to_string(), |size| format!(
+                    "context {size}"
+                ))
+        ));
     }
     Ok(())
 }

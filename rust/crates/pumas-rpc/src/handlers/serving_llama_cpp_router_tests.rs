@@ -832,8 +832,16 @@ async fn router_context_change_is_blocked_only_by_the_same_published_model() {
     )
     .unwrap_err();
     assert!(
-        error.contains("unload it before changing its context size"),
+        error.contains("already serves this model with context 8192")
+            && error.contains("unload it before changing its context size"),
         "{error}"
+    );
+
+    // Published ids keep the request's padding; the router and validation trim it.
+    let padded = format!(" {} ", request.model_id);
+    assert!(
+        ensure_router_context_change_allowed(&snapshot, &request.config.profile_id, &padded)
+            .is_err()
     );
 }
 

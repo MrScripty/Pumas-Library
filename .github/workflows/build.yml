@@ -836,7 +836,8 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: community-tokens-windows-evidence
-          # Pumas's own logs, which the check finds free of any box token.
+          # Pumas's own logs. A passing run has checked them free of any box
+          # token; a failed run's are of a throwaway local gateway's box.
           path: |
             community-tokens-windows-evidence/
             ${{ runner.temp }}/ct-root/pumas-rpc-*.log

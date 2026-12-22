@@ -710,6 +710,7 @@ fn install(
         &spec.entry,
         commit,
         built,
+        None,
         |sha256, executable| SourceBuildReceipt {
             source: "development".into(),
             repo: spec.repo.clone(),
@@ -729,12 +730,14 @@ fn install(
 /// Install the executable at `from` as `install_root/<commit>/<entry>` with
 /// the receipt `receipt` makes from its SHA-256 and path, and make it the
 /// install that runs. The previous install stays current until the new one
-/// is whole.
+/// is whole. With `expected`, a staged copy whose SHA-256 differs is refused
+/// before anything is replaced.
 pub(crate) fn publish(
     install_root: &Path,
     entry: &str,
     commit: &str,
     from: &Path,
+    expected: Option<&str>,
     receipt: impl FnOnce(String, PathBuf) -> SourceBuildReceipt,
 ) -> Result<SourceBuildReceipt, String> {
     if !is_commit(commit) {
@@ -753,6 +756,13 @@ pub(crate) fn publish(
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).map_err(io)?;
     }
     let sha256 = sha256_file(&staged).map_err(io)?;
+    if let Some(expected) = expected.filter(|expected| *expected != sha256) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!(
+            "the staged {entry} has SHA-256 {sha256}, not the {expected} checked; it was not \
+             installed"
+        ));
+    }
     let receipt = receipt(sha256, dir.join(entry));
     let bytes = serde_json::to_vec_pretty(&receipt).map_err(|error| error.to_string())?;
     std::fs::write(staging.join(RECEIPT), bytes).map_err(io)?;

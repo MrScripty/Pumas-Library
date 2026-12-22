@@ -258,6 +258,16 @@ impl Drop for Fixture {
 }
 
 async fn serve(tag: &'static str, files: Vec<(String, Vec<u8>)>) -> Fixture {
+    serve_with(tag, files, None).await
+}
+
+/// [`serve`], downloading `tampered` (a name and content) in place of the
+/// file GitHub reports a digest for.
+async fn serve_with(
+    tag: &'static str,
+    files: Vec<(String, Vec<u8>)>,
+    tampered: Option<(String, Vec<u8>)>,
+) -> Fixture {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let files = Arc::new(files);
@@ -311,8 +321,9 @@ async fn serve(tag: &'static str, files: Vec<(String, Vec<u8>)>) -> Fixture {
                 )
             } else {
                 path.strip_prefix("/download/").and_then(|name| {
-                    files
+                    tampered
                         .iter()
+                        .chain(files.iter())
                         .find(|(file, _)| file == name)
                         .map(|(_, content)| content.clone())
                 })
@@ -429,4 +440,35 @@ async fn a_version_upstream_never_published_is_refused_with_its_name() {
     .unwrap_err();
     assert_eq!(error.stage, BuildStage::ResolveRef);
     assert_eq!(error.reason, format!("{REPO} has no release v9.9.9"));
+}
+
+#[tokio::test]
+async fn an_asset_that_is_not_the_one_github_published_is_not_installed() {
+    let agent = b"agent".to_vec();
+    let sums = format!("{}  ct-agent-linux-amd64\n", sha256_hex(&agent));
+    let fixture = serve_with(
+        "v0.1.0",
+        vec![
+            ("ct-agent-linux-amd64".into(), agent),
+            ("SHA256SUMS".into(), sums.into_bytes()),
+        ],
+        Some(("ct-agent-linux-amd64".into(), b"tampered".to_vec())),
+    )
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let github = client(root.path(), &fixture.base);
+    let installs = root.path().join("installs");
+    let error = install(
+        &github,
+        &spec("ct-agent-linux-amd64"),
+        Some("v0.1.0"),
+        &installs,
+        &root.path().join("scratch"),
+        &AtomicBool::new(false),
+        |_| {},
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.stage, BuildStage::Fetch);
+    assert_eq!(source_build::installed(&installs).unwrap(), None);
 }

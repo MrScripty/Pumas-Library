@@ -97,15 +97,21 @@ EVIDENCE: dict = {"host": sys.platform, "steps": []}
 RUNNING: dict = {}
 
 
+def redact(text):
+    """Text with every box-token-shaped value replaced: log tails and
+    failure details reach CI logs and artifacts."""
+    return TOKEN_VALUE.sub(b"ctt_<redacted>", text.encode()).decode()
+
+
 def emit(step, **fields):
     record = {"step": step, **fields}
     EVIDENCE["steps"].append(record)
-    print(json.dumps(record, default=str), flush=True)
+    print(redact(json.dumps(record, default=str)), flush=True)
 
 
 def require(condition, what, detail=None):
     if not condition:
-        raise RuntimeError(f"{what}: {json.dumps(detail, default=str)[:3000]}")
+        raise RuntimeError(redact(f"{what}: {json.dumps(detail, default=str)[:3000]}"))
 
 
 def wait_until(what, condition, seconds=60, every=0.25):
@@ -1408,7 +1414,7 @@ def main():
             emit("left_running", row=row)
         if args.evidence:
             args.evidence.parent.mkdir(parents=True, exist_ok=True)
-            args.evidence.write_text(json.dumps(EVIDENCE, indent=2, default=str))
+            args.evidence.write_text(redact(json.dumps(EVIDENCE, indent=2, default=str)))
 
 
 if __name__ == "__main__":

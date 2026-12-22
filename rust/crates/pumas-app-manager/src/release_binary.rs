@@ -271,7 +271,12 @@ pub async fn install(
         .map_err(|error| resolve(format!("the commit of {tag} cannot be read: {error}")))?
         .ok_or_else(|| resolve(format!("{} has no tag {tag}", spec.repo)))?;
     if let Ok(Some(current)) = source_build::installed(install_root) {
-        if current.source == "release" && current.git_ref == tag && current.commit == commit {
+        if current.source == "release"
+            && current.repo == spec.repo
+            && current.asset.as_deref() == Some(spec.asset.as_str())
+            && current.git_ref == tag
+            && current.commit == commit
+        {
             return Ok(current);
         }
     }
@@ -320,6 +325,7 @@ pub async fn install(
                 &spec.entry,
                 &commit,
                 &downloaded,
+                Some(&sha256),
                 |installed, executable| SourceBuildReceipt {
                     source: "release".into(),
                     repo: spec.repo.clone(),
@@ -336,17 +342,7 @@ pub async fn install(
             .map_err(|reason| fail(BuildStage::Install, reason))
         });
     let _ = std::fs::remove_dir_all(scratch);
-    let receipt = result?;
-    if receipt.sha256 != sha256 {
-        return Err(fail(
-            BuildStage::Install,
-            format!(
-                "the installed {} has SHA-256 {}, not the {sha256} checked",
-                spec.entry, receipt.sha256
-            ),
-        ));
-    }
-    Ok(receipt)
+    result
 }
 
 fn hex_lower(bytes: &[u8]) -> String {

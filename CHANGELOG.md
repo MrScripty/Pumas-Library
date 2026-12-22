@@ -31,7 +31,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   publishes for it and the release's `SHA256SUMS`. Upstream has published
   no release yet, so every release variant is `planned` with the reason
   "Waiting for upstream's first published ct-agent release". Once a release
-  is published, only its evidence needs adding.
+  is published, the platforms Pumas ships (Linux x86_64, Windows x86_64 and
+  macOS on Apple Silicon) need only its evidence; Linux and Windows arm64
+  also wait for a Pumas build.
 - A Build job, "Community Tokens connector E2E (windows-2025)", checks
   Pumas's side of the connector on Windows on every backend change: secrets
   on inherited pipe handles, the `CTRL_BREAK_EVENT` drain, the

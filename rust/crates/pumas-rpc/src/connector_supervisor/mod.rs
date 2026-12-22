@@ -165,7 +165,6 @@ impl ConnectorSupervisor {
             .map(|actor| actor.status.borrow().clone())
     }
 
-    /// Status changes from now on.
     /// The releases the host variant of `connector_id` can install, from
     /// the shared GitHub listing (its cache, refreshed when stale or when
     /// `force_refresh`).
@@ -259,6 +258,7 @@ impl ConnectorSupervisor {
         })
     }
 
+    /// Status changes from now on.
     pub(crate) fn subscribe(&self) -> broadcast::Receiver<ConnectorStatus> {
         self.updates.subscribe()
     }

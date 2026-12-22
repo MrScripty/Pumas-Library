@@ -310,8 +310,8 @@ size and a **Remove prepared files** action
   these variants wait, with the reason "Waiting for upstream's first
   published ct-agent release". Linux x86_64 shares meanwhile from a build of
   upstream `main`. Pumas's Windows side (secret handles, the Ctrl-Break
-  drain, the process tree) is already checked by a Windows CI end-to-end
-  check, so a release needs only its evidence
+  drain, the process tree) is checked by a Windows CI end-to-end check, so
+  on the platforms Pumas ships a release needs only its evidence
   ([#365](https://github.com/MrScripty/Pumas-Library/pull/365),
   [#380](https://github.com/MrScripty/Pumas-Library/pull/380)).
 - **Runtimes that Pumas does not manage on some platforms.** Pumas refuses

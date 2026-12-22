@@ -14,8 +14,8 @@ use crate::model_library::companion_files::is_git_blob_oid;
 use crate::model_library::hashing::compute_fast_hash;
 use crate::model_library::naming::extract_base_name;
 use crate::model_library::types::{
-    DownloadRequest, HfMetadataResult, HfSearchParams, HuggingFaceEvidence, HuggingFaceModel,
-    LfsFileInfo, RegularFileInfo, RepoFileTree, REPO_FILE_TREE_VERSION,
+    DownloadRequest, HfMetadataResult, HfSearchParams, HfSeenWith, HuggingFaceEvidence,
+    HuggingFaceModel, LfsFileInfo, RegularFileInfo, RepoFileTree, REPO_FILE_TREE_VERSION,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -147,31 +147,25 @@ impl HuggingFaceClient {
         repo_id: &str,
         url: String,
     ) -> Result<HfModelInfoResponse> {
-        let mut request = self.client.get(&url);
-        if let Some(auth) = self.auth_header_value().await {
+        let (response, _) = self.send_model_info_request(&url).await?;
+        if !response.status().is_success() {
+            return Err(model_info_status_error(response.status(), repo_id));
+        }
+        let bytes = response.bytes().await.map_err(model_info_transport_error)?;
+        parse_model_info(&bytes)
+    }
+
+    /// Send one model-info request, with the token when one is set. The
+    /// credential is read here, once, so the returned flag matches the request.
+    async fn send_model_info_request(&self, url: &str) -> Result<(reqwest::Response, bool)> {
+        let mut request = self.client.get(url);
+        let auth = self.auth_header_value().await;
+        let authenticated = auth.is_some();
+        if let Some(auth) = auth {
             request = request.header("Authorization", auth);
         }
-
-        let response = request.send().await.map_err(|e| PumasError::Network {
-            message: format!("HuggingFace API request failed: {}", e),
-            cause: Some(e.to_string()),
-        })?;
-
-        if !response.status().is_success() {
-            return Err(PumasError::Network {
-                message: format!(
-                    "HuggingFace API returned {} for repo {}",
-                    response.status(),
-                    repo_id
-                ),
-                cause: None,
-            });
-        }
-
-        response.json().await.map_err(|e| PumasError::Json {
-            message: format!("Failed to parse HuggingFace response: {}", e),
-            source: None,
-        })
+        let response = request.send().await.map_err(model_info_transport_error)?;
+        Ok((response, authenticated))
     }
 
     pub(crate) fn build_huggingface_evidence(
@@ -284,6 +278,19 @@ impl HuggingFaceClient {
         revision: &DownloadRevision,
         use_cache: bool,
     ) -> Result<RepoFileTree> {
+        self.repo_files_at_revision_observed(repo_id, revision, use_cache)
+            .await
+            .map(|(tree, _)| tree)
+    }
+
+    /// The tree and how it was seen: the stored tag on a cache hit (`None`
+    /// for a tree cached before tags existed), else how this request was sent.
+    pub(super) async fn repo_files_at_revision_observed(
+        &self,
+        repo_id: &str,
+        revision: &DownloadRevision,
+        use_cache: bool,
+    ) -> Result<(RepoFileTree, Option<HfSeenWith>)> {
         // The ID names both the cache file and the authenticated API path.
         validate_hf_repo_id(repo_id)?;
         // Check cache first
@@ -296,10 +303,10 @@ impl HuggingFaceClient {
         };
         if let Some(cached) = cached {
             // Reject entries from an older cache format (e.g. pre-recursive)
-            if cached.cache_version >= REPO_FILE_TREE_VERSION
+            if cached.tree.cache_version >= REPO_FILE_TREE_VERSION
                 && repo_file_tree_cache_is_fresh(&cache_file).await?
             {
-                return Ok(cached);
+                return Ok((cached.tree, cached.seen_with));
             }
         }
 
@@ -312,7 +319,9 @@ impl HuggingFaceClient {
         );
 
         let mut request = self.client.get(&url);
-        if let Some(auth) = self.auth_header_value().await {
+        let auth = self.auth_header_value().await;
+        let seen_with = HfSeenWith::from_auth(auth.as_ref());
+        if let Some(auth) = auth {
             request = request.header("Authorization", auth);
         }
 
@@ -391,9 +400,10 @@ impl HuggingFaceClient {
         };
 
         // Cache the result
-        write_repo_file_tree_cache(cache_file, &tree, self.store_lifetime.clone()).await?;
+        write_repo_file_tree_cache(cache_file, &tree, seen_with, self.store_lifetime.clone())
+            .await?;
 
-        Ok(tree)
+        Ok((tree, Some(seen_with)))
     }
 
     /// Look up model metadata by filename and optional file path.
@@ -599,6 +609,27 @@ impl HuggingFaceClient {
     }
 }
 
+fn model_info_transport_error(e: reqwest::Error) -> PumasError {
+    PumasError::Network {
+        message: format!("HuggingFace API request failed: {}", e),
+        cause: Some(e.to_string()),
+    }
+}
+
+fn model_info_status_error(status: reqwest::StatusCode, repo_id: &str) -> PumasError {
+    PumasError::Network {
+        message: format!("HuggingFace API returned {} for repo {}", status, repo_id),
+        cause: None,
+    }
+}
+
+fn parse_model_info(bytes: &[u8]) -> Result<HfModelInfoResponse> {
+    serde_json::from_slice(bytes).map_err(|e| PumasError::Json {
+        message: format!("Failed to parse HuggingFace response: {}", e),
+        source: None,
+    })
+}
+
 fn revision_cache_key(repo_id: &str, revision: &DownloadRevision) -> String {
     match revision.as_persisted() {
         Some(commit) => format!("{repo_id}@{commit}"),
@@ -656,7 +687,7 @@ fn validate_revision_selector(selector: &str) -> Result<&str> {
 /// Read a cached repository tree. The cache is advisory: an entry that is
 /// not a valid tree is reported and treated as a miss, so the caller refetches
 /// and overwrites it instead of failing the download.
-async fn read_repo_file_tree_cache(path: PathBuf) -> Result<Option<RepoFileTree>> {
+async fn read_repo_file_tree_cache(path: PathBuf) -> Result<Option<ReadRepoFileTree>> {
     let cache_path = path.clone();
     let read = tokio::task::spawn_blocking(move || atomic_read_json(&path))
         .await
@@ -690,14 +721,45 @@ fn repo_file_tree_cache_is_corrupt(error: &PumasError) -> bool {
     }
 }
 
+/// The on-disk tree record: the tree plus how it was fetched. Readers that
+/// load a plain [`RepoFileTree`] ignore the additive `seen_with` field.
+#[derive(serde::Serialize)]
+struct StoredRepoFileTree {
+    #[serde(flatten)]
+    tree: RepoFileTree,
+    seen_with: HfSeenWith,
+}
+
+/// A stored tree as read back; `seen_with` is absent on older trees.
+#[derive(serde::Deserialize)]
+struct ReadRepoFileTree {
+    #[serde(flatten)]
+    tree: RepoFileTree,
+    // Lenient: a tag value from a later build reads as not recorded instead
+    // of making the whole tree unreadable.
+    #[serde(default, deserialize_with = "lenient_seen_with")]
+    seen_with: Option<HfSeenWith>,
+}
+
+fn lenient_seen_with<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> std::result::Result<Option<HfSeenWith>, D::Error> {
+    let value = <Option<String> as serde::Deserialize>::deserialize(deserializer)?;
+    Ok(value.as_deref().and_then(HfSeenWith::parse))
+}
+
 async fn write_repo_file_tree_cache(
     path: PathBuf,
     tree: &RepoFileTree,
+    seen_with: HfSeenWith,
     lifetime: crate::platform::store_lifetime::StoreLifetime,
 ) -> Result<()> {
-    let tree = tree.clone();
+    let stored = StoredRepoFileTree {
+        tree: tree.clone(),
+        seen_with,
+    };
     lifetime
-        .spawn_blocking(move || atomic_write_json(&path, &tree, false))
+        .spawn_blocking(move || atomic_write_json(&path, &stored, false))
         .await
         .map_err(|err| {
             PumasError::Other(format!(
@@ -794,7 +856,8 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(repaired.regular_files, ["config.json"]);
+        assert_eq!(repaired.tree.regular_files, ["config.json"]);
+        assert_eq!(repaired.seen_with, Some(HfSeenWith::Anonymous));
     }
 
     #[tokio::test]

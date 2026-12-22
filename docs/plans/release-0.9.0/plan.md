@@ -29,9 +29,13 @@ at `8193bca9`, and calm GUI M6 ([#356]) at `d8fbd0c8`. The rehearsal's
 Windows test fixes ([#354], [#358]) and the flaky download tests ([#362])
 merged by `2cb5d083`.
 
-**Exactly one next slice:** merge the version bump ([#360]) last, then run
-the final candidate rehearsal on that `main` and the release-artifact check,
-then the owner's tag.
+The version bump ([#360]) merged at `8c279f42`. The Community Tokens
+upstream build ([#368]) merged after it at `dec7b1e6`; its CHANGELOG entry is
+already under `[0.9.0]` and it changes no version, so the bump still covers
+every change.
+
+**Exactly one next slice:** run the final candidate rehearsal on `main` and
+the release-artifact check, then the owner's tag.
 
 ## Owner decisions (2026-12-18)
 
@@ -75,7 +79,7 @@ Release:
   cache key (`repo@commit`), which the worker's pinned revalidation refuses
   when it runs before the test's assertion.
 - [ ] Run the final candidate rehearsal (workflow_dispatch Build with
-  candidates) on `main` after [#360] merges. The rehearsal on `8193bca9`
+  candidates) on `main` (after [#360] and [#368]). The rehearsal on `8193bca9`
   ([50387601771](https://github.com/MrScripty/Pumas-Library/actions/runs/50387601771),
   2026-12-18) passed every job, macOS included, except **Rust release
   (windows-2025)**. There, `image_layers_keep_the_server_and_honour_whiteouts`
@@ -83,10 +87,14 @@ Release:
   those off unix because the sd.cpp image build is Linux-only. [#354] runs the
   test on unix only. The run uploaded 14 of the 16 release files (both full
   Windows installers are missing) and assembled no candidate.
-- [ ] Merge [#360], the version bump to 0.9.0 (root, frontend, Electron and
+- [x] Merge [#360], the version bump to 0.9.0 (root, frontend, Electron and
   `packages/desktop-contract` `package.json`, `rust/Cargo.toml`,
-  `rust/Cargo.lock`, CHANGELOG `[Unreleased]` to `[0.9.0]`), as the last
-  merge before the final rehearsal ([RELEASING.md](../../../RELEASING.md)).
+  `rust/Cargo.lock`, CHANGELOG `[Unreleased]` to `[0.9.0]`)
+  ([RELEASING.md](../../../RELEASING.md)). Merged at `8c279f42`. [#368]
+  merged after it with its CHANGELOG entry under `[0.9.0]`. The rehearsal
+  started on `8c279f42`
+  ([51008863196](https://github.com/MrScripty/Pumas-Library/actions/runs/51008863196))
+  was cancelled because it did not include [#368].
 - [ ] Release notes: draft in [release-notes-draft.md](release-notes-draft.md)
   ([#353]), drawn from CHANGELOG `[Unreleased]` and the known limitations
   below; the owner reviews it. Then tag; run the release-artifact check on the draft
@@ -199,7 +207,8 @@ evidence in its PR; the release notes should list them.
 
 ## Open pull requests in scope (2026-12-18)
 
-- Gating: [#360] (version bump, merged last). Release notes draft: [#353].
+- Gating: none open. [#360] (version bump) and [#368] merged. Release notes
+  draft: [#353].
 - Not for 0.9.0: [#357] (task-aware engines for search results and run
   options; issue).
 - Not for 0.9.0 as they stand: [#320] (ADR 0017 draft; its implementation
@@ -349,3 +358,4 @@ Merged since the 2026-12-09 refresh: [#240], [#250], [#251], [#252], [#269],
 [#360]: https://github.com/MrScripty/Pumas-Library/pull/360
 [#362]: https://github.com/MrScripty/Pumas-Library/pull/362
 [#365]: https://github.com/MrScripty/Pumas-Library/pull/365
+[#368]: https://github.com/MrScripty/Pumas-Library/pull/368

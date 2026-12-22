@@ -72,6 +72,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the runtime as its plugin manifest does (`llama.cpp`, not `llama-cpp`)
   (#282).
 
+- Runtime version tags that Windows would not create as named are refused on
+  every platform, before any download, with the existing `tag` reason and a
+  clause naming the problem: reserved device names in any case and with any
+  extension (`CON`, `nul.txt`, `COM1`, `lpt9.zip`), names ending in a dot or
+  space (`v1.0.`, `v1.0 `), and `:` stream syntax (`a:b`). The check guards
+  every operation on a version's directory, not only installs. Current
+  release tags of the shipped runtimes still install (#270).
+
 - Sharing no longer starts by itself when Pumas starts. The connector's
   settings kept the sharing switch, so a Pumas restarted while sharing
   launched the connector again on its own. Sharing is now a choice for

@@ -103,7 +103,7 @@ struct InferenceSnapshot {
     surface: Option<models::InferenceSurface>,
 }
 
-/// What an unreadable GGUF chat template does to resolving a surface.
+/// What an unreadable chat template does to resolving a surface.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TemplateRead {
     /// The read fails with its reason: a schema or save must not offer or
@@ -120,7 +120,9 @@ async fn load_inference_snapshot(
     model_id: String,
     template: TemplateRead,
 ) -> Result<InferenceSnapshot> {
-    tokio::task::spawn_blocking(move || {
+    let (blocking_dir, blocking_id) = (model_dir.clone(), model_id.clone());
+    let mut snapshot = tokio::task::spawn_blocking(move || {
+        let (model_dir, model_id) = (blocking_dir, blocking_id);
         let metadata = library.load_metadata(&model_dir)?.unwrap_or_default();
         let primary = library.get_primary_model_file(&model_id);
         let file_format = primary
@@ -148,9 +150,6 @@ async fn load_inference_snapshot(
             };
             surface = models::inference_surface(&metadata, &file_format, thinking);
         }
-        // A surface with no settings (embedding, reranking, decision) applies
-        // nothing: its stored settings are for other apps, edited as such.
-        let surface = surface.filter(|surface| !surface.settings().is_empty());
         Ok(InferenceSnapshot {
             metadata,
             file_format,
@@ -163,7 +162,36 @@ async fn load_inference_snapshot(
             "Failed to join inference metadata snapshot task: {}",
             err
         ))
-    })?
+    })??;
+    // A Transformers text model's surface depends on the chat template in
+    // its own files, read as the launch reads them for its parsers.
+    if let Some(models::InferenceSurface::TransformersText { .. }) = snapshot.surface {
+        let format = crate::providers::output_parsers::ModelFormat::read(&model_dir).await;
+        let thinking = match format.unreadable_templates() {
+            None => models::ChatTemplateThinking::from_template(&format.chat_template),
+            Some(err) if template == TemplateRead::BestEffort => {
+                tracing::warn!("Applying no saved thinking level to {model_id}: {err}");
+                models::ChatTemplateThinking::NONE
+            }
+            Some(err) => {
+                return Err(PumasError::Validation {
+                    field: "chat_template".into(),
+                    message: format!(
+                        "The chat template of {} could not be read: {err}",
+                        model_dir.display()
+                    ),
+                })
+            }
+        };
+        snapshot.surface =
+            models::inference_surface(&snapshot.metadata, &snapshot.file_format, thinking);
+    }
+    // A surface with no settings (embedding, reranking, decision) applies
+    // nothing: its stored settings are for other apps, edited as such.
+    snapshot.surface = snapshot
+        .surface
+        .filter(|surface| !surface.settings().is_empty());
+    Ok(snapshot)
 }
 
 async fn load_effective_model_metadata(

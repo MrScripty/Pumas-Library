@@ -457,6 +457,18 @@ impl ModelFormat {
         format
     }
 
+    /// Why a chat template may be missing: the template files that exist
+    /// but are not readable JSON, in words, or `None` when every one read.
+    pub fn unreadable_templates(&self) -> Option<String> {
+        let files: Vec<_> = self
+            .unreadable
+            .iter()
+            .filter(|file| TEMPLATE_JSON_FILES.contains(file))
+            .copied()
+            .collect();
+        (!files.is_empty()).then(|| format!("{} is not readable JSON", files.join(", ")))
+    }
+
     async fn json(&mut self, package: &Path, file: &'static str) -> Option<Value> {
         let bytes = tokio::fs::read(package.join(file)).await.ok()?;
         match serde_json::from_slice(&bytes) {

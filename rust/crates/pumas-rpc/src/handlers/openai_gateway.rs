@@ -1457,7 +1457,11 @@ async fn apply_saved_settings(
     };
     if !matches!(
         served.provider,
-        RuntimeProviderId::Basalt | RuntimeProviderId::LlamaCpp | RuntimeProviderId::Ollama
+        RuntimeProviderId::Basalt
+            | RuntimeProviderId::LlamaCpp
+            | RuntimeProviderId::Ollama
+            | RuntimeProviderId::Vllm
+            | RuntimeProviderId::Sglang
     ) {
         return Ok(());
     }
@@ -1473,8 +1477,9 @@ async fn apply_saved_settings(
     {
         Ok(saved) => saved,
         // Basalt has always refused a request whose saved settings cannot
-        // be read. llama.cpp and Ollama served requests before they took
-        // saved settings; an unreadable record leaves them unchanged.
+        // be read. llama.cpp, Ollama, vLLM and SGLang served requests before
+        // they took saved settings; an unreadable record leaves them
+        // unchanged.
         Err(error) if served.provider != RuntimeProviderId::Basalt => {
             tracing::warn!("Sending no saved settings for {}: {error}", served.model_id);
             return Ok(());
@@ -1484,6 +1489,8 @@ async fn apply_saved_settings(
     let dialect = match served.provider {
         RuntimeProviderId::Basalt => GenerationDialect::Basalt,
         RuntimeProviderId::LlamaCpp => GenerationDialect::LlamaCpp,
+        RuntimeProviderId::Vllm => GenerationDialect::Vllm,
+        RuntimeProviderId::Sglang => GenerationDialect::Sglang,
         _ => GenerationDialect::Ollama {
             thinks: route == GenerationRoute::Chat
                 && body.as_object().is_some_and(|options| {

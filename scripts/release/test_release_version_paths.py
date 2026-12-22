@@ -23,11 +23,15 @@ class VersionPathsTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         self.version = "0.8.0-rc.1"
-        (self.root / "package.json").write_text(json.dumps({"version": self.version}))
+        (self.root / "package.json").write_text(
+            json.dumps({"version": self.version}), encoding="utf-8"
+        )
         self.notices = self.root / "build/release-attribution/default"
         self.notices.mkdir(parents=True)
-        (self.notices / "THIRD-PARTY-NOTICES.txt").write_text("candidate legal text")
-        (self.root / "LICENSE").write_text("project legal text")
+        (self.notices / "THIRD-PARTY-NOTICES.txt").write_text(
+            "candidate legal text", encoding="utf-8"
+        )
+        (self.root / "LICENSE").write_text("project legal text", encoding="utf-8")
         self.write_inventory()
 
     def write_inventory(self, **changes):
@@ -41,12 +45,12 @@ class VersionPathsTests(unittest.TestCase):
             "packages": [],
             **changes,
         }
-        (self.notices / "inventory.json").write_text(json.dumps(inventory))
+        (self.notices / "inventory.json").write_text(json.dumps(inventory), encoding="utf-8")
 
     def test_headless_archive_uses_source_version_and_refuses_relabel(self):
         producer = module("make-headless-archive")
         binary = self.root / "pumas-rpc"
-        binary.write_text("synthetic bytes, never executed")
+        binary.write_text("synthetic bytes, never executed", encoding="utf-8")
         output = self.root / "out"
         argv = [
             "make-headless-archive.py",
@@ -75,7 +79,7 @@ class VersionPathsTests(unittest.TestCase):
     def test_headless_archive_refuses_leftover_or_stale_notices(self):
         producer = module("make-headless-archive")
         binary = self.root / "pumas-rpc"
-        binary.write_text("synthetic bytes, never executed")
+        binary.write_text("synthetic bytes, never executed", encoding="utf-8")
         argv = ["make-headless-archive.py", "--binary", str(binary), "--os", "linux"]
         for label, change, message in (
             ("other-version", {"release_version": "0.7.0"}, "generated for 0.7.0"),
@@ -105,10 +109,12 @@ class VersionPathsTests(unittest.TestCase):
             ),
             (f"PumasLibrary_{self.version}_Setup_Linux_x86_64.deb", "deb/opt/Pumas Library"),
         ):
-            (output / name).write_text("synthetic artifact, never executed")
+            (output / name).write_text("synthetic artifact, never executed", encoding="utf-8")
             resources = extracted / relative / "resources"
             resources.mkdir(parents=True)
-            (resources / "THIRD-PARTY-NOTICES.txt").write_text("candidate legal text")
+            (resources / "THIRD-PARTY-NOTICES.txt").write_text(
+                "candidate legal text", encoding="utf-8"
+            )
         with (
             patch.object(metadata, "ROOT", self.root),
             patch.object(metadata.subprocess, "check_output", side_effect=["a" * 40, b""]),
@@ -116,7 +122,8 @@ class VersionPathsTests(unittest.TestCase):
             metadata.write_metadata(output, extracted)
         for path in output.glob("*.spdx.json"):
             self.assertEqual(
-                json.loads(path.read_text())["packages"][0]["versionInfo"], self.version
+                json.loads(path.read_text(encoding="utf-8"))["packages"][0]["versionInfo"],
+                self.version,
             )
         self.assertEqual(len(list(output.glob("*.spdx.json"))), 2)
         self.assertTrue((output / f"PumasLibrary_{self.version}_ThirdPartyNotices.txt").is_file())
@@ -125,7 +132,7 @@ class VersionPathsTests(unittest.TestCase):
         self.assertTrue(
             all(
                 self.version in item["name"]
-                for item in json.loads(provenance.read_text())["subject"]
+                for item in json.loads(provenance.read_text(encoding="utf-8"))["subject"]
             )
         )
         self.assertFalse(any("0.7.0" in path.name for path in output.iterdir()))

@@ -123,7 +123,7 @@ def check_release_manifest(repository):
 
 def attribution_binding(repository, directory=None):
     directory = repository / (ATTRIBUTION if directory is None else directory)
-    inventory = json.loads((directory / "inventory.json").read_text())
+    inventory = json.loads((directory / "inventory.json").read_text(encoding="utf-8"))
     require(
         inventory.get("rust_profile")
         == {
@@ -216,7 +216,7 @@ def fingerprints(binary, artifacts):
     ):
         matches = []
         for path in directory.glob(f"{crate}-*/{filename}.json"):
-            data = json.loads(path.read_text())
+            data = json.loads(path.read_text(encoding="utf-8"))
             if sorted(json.loads(data.get("features", "[]"))) == artifacts[owner]["features"]:
                 matches.append((path, data))
         # All candidates must exclude flags, even when an optional fingerprint
@@ -313,7 +313,7 @@ def build_provenance(repository, output, runner=subprocess.run, environment=None
     output.parent.mkdir(parents=True, exist_ok=True)
     # Child descriptors retain progress/failure evidence even if the session ends.
     # Provenance is emitted only after the build and all validation complete.
-    with log.open("x") as stdout, errors.open("x") as stderr:
+    with log.open("x", encoding="utf-8") as stdout, errors.open("x", encoding="utf-8") as stderr:
         completed = runner(
             COMMAND,
             cwd=repository,
@@ -324,7 +324,7 @@ def build_provenance(repository, output, runner=subprocess.run, environment=None
             text=True,
         )
     require(completed.returncode == 0, "Cargo build failed; diagnostics preserved")
-    artifacts = artifact_evidence(log.read_text(), repository)
+    artifacts = artifact_evidence(log.read_text(encoding="utf-8"), repository)
     binary = Path(artifacts["rpc"]["executable"])
     require(binary.is_file(), "reported production executable is missing")
     require(source_identity(repository, runner) == before, "source changed during build")
@@ -352,7 +352,7 @@ def build_provenance(repository, output, runner=subprocess.run, environment=None
         "evidence_sha256": {"cargo_jsonl": digest(log), "cargo_stderr": digest(errors)},
     }
     validate_provenance(record, binary, repository, before["head"], runner)
-    with output.open("x") as stream:
+    with output.open("x", encoding="utf-8") as stream:
         json.dump(record, stream, indent=2)
         stream.write("\n")
     return record

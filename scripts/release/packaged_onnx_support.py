@@ -411,7 +411,7 @@ def linux_parent_map(proc=Path("/proc")):
             continue
         try:
             # `pid (comm) state ppid ...`; comm may contain spaces and parentheses.
-            fields = (entry / "stat").read_text().rpartition(")")[2].split()
+            fields = (entry / "stat").read_text(encoding="utf-8").rpartition(")")[2].split()
         except (FileNotFoundError, ProcessLookupError, PermissionError):
             continue
         parents[int(entry.name)] = int(fields[1])
@@ -462,7 +462,7 @@ def is_runtime_library(path):
 def linux_mapped_runtimes(pid, proc=Path("/proc")):
     """ORT mappings of one process, each bound to its mapped device and inode."""
     mapped = set()
-    for line in (proc / str(pid) / "maps").read_text().splitlines():
+    for line in (proc / str(pid) / "maps").read_text(encoding="utf-8").splitlines():
         fields = line.split(maxsplit=5)
         if len(fields) < 6 or not is_runtime_library(fields[5]):
             continue

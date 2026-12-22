@@ -16,7 +16,7 @@ parser.add_argument("directory", type=Path)
 parser.add_argument("--variant", choices=("full", "no-inference"), default="full")
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[2]
-version = json.loads((root / "package.json").read_text())["version"]
+version = json.loads((root / "package.json").read_text(encoding="utf-8"))["version"]
 packages = args.directory.resolve()
 inference_disabled = args.variant == "no-inference"
 check_token = "linux-no-inference" if inference_disabled else "linux"

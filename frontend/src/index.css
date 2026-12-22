@@ -53,6 +53,7 @@
   --hue-ollama: 229 79% 81%;
   --hue-onnx_runtime: 282 52% 78%;
   --hue-torch: 20 78% 72%;
+  --hue-community-tokens: 103 62% 60%;
   --calm-hue-default: 216 18% 70%;
   color-scheme: dark;
 
@@ -128,6 +129,7 @@
   --hue-ollama: 230 51% 54%;
   --hue-onnx_runtime: 280 37% 50%;
   --hue-torch: 19 53% 49%;
+  --hue-community-tokens: 103 58% 30%;
   --calm-hue-default: 216 17% 34%;
   color-scheme: light;
 }

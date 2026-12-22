@@ -27,6 +27,9 @@ import { RuntimeProfileSettingsSection } from '../app-panels/sections/RuntimePro
 import { OllamaModelSection } from '../app-panels/sections/OllamaModelSection';
 import { Tooltip } from '../ui';
 import { EngineGlyph, hueStyle } from './EngineGlyph';
+import { Fact } from './Fact';
+import { NotInstalled } from './NotInstalled';
+import { PageHead } from './PageHead';
 import { engineMemory, engineStateText, type Engine } from './engines';
 import { formatGb, formatTokens } from './format';
 import { KindIcon } from './kinds';
@@ -187,11 +190,11 @@ export function EnginePage({
   if (engine.state === 'missing') {
     return (
       <div className="view" style={hue}>
-        <div className="empty">
-          <EngineGlyph provider={engine.provider} iconSrc={engine.iconSrc} label={engine.name} state="missing" />
-          <h1>{engine.name} is not installed</h1>
-          <p>{engine.description ?? 'Install a version to run models with this engine.'}</p>
-        </div>
+        <NotInstalled
+          glyph={<EngineGlyph provider={engine.provider} iconSrc={engine.iconSrc} label={engine.name} state="missing" />}
+          name={engine.name}
+          description={engine.description ?? 'Install a version to run models with this engine.'}
+        />
         <section className="section" aria-label={`${engine.name} versions`} style={{ maxWidth: 720, margin: '24px auto 0' }}>
           <VersionManagementPanel
             appDisplayName={engine.name}
@@ -228,22 +231,20 @@ export function EnginePage({
 
   return (
     <div className="view" style={hue}>
-      <div className="p-head">
-        <EngineGlyph
-          provider={engine.provider}
-          iconSrc={engine.iconSrc}
-          label={engine.name}
-          state={engine.state}
-          pip={engine.pip}
-        />
-        <div>
-          <h1>{engine.name}</h1>
-          <div className="state" role="status">
-            <i className={running ? 'on' : ''} aria-hidden="true" />
-            {engineStateText(engine)}
-          </div>
-        </div>
-        <div className="end">
+      <PageHead
+        glyph={
+          <EngineGlyph
+            provider={engine.provider}
+            iconSrc={engine.iconSrc}
+            label={engine.name}
+            state={engine.state}
+            pip={engine.pip}
+          />
+        }
+        title={engine.name}
+        on={running}
+        status={engineStateText(engine)}
+        actions={<>
           {(logPath || legacyProcess) && (
             <button type="button" className="btn" onClick={() => void openLog()}>
               <ScrollText className="i sm" aria-hidden="true" />
@@ -268,8 +269,8 @@ export function EnginePage({
               Start
             </button>
           )}
-        </div>
-      </div>
+        </>}
+      />
       {(lifecycleError || engine.lastError) && (
         <p className="message error" role="alert">
           {lifecycleError ?? engine.lastError}
@@ -277,70 +278,46 @@ export function EnginePage({
       )}
 
       <dl className="facts">
-        <div className="fact">
-          <dt>
-            <Bookmark className="i xs" aria-hidden="true" />
-            Version
-          </dt>
-          <dd>
-            {versions.isSupported ? versions.activeVersion ?? 'None active' : 'Not version managed'}
-            {updateAvailable && latest && (
-              <button type="button" className="btn quiet" style={{ height: 24, padding: '0 6px', color: 'var(--hue)' }} onClick={() => onShowVersionManager(true)}>
-                <CircleArrowUp className="i xs" aria-hidden="true" />
-                {latest}
-              </button>
-            )}
-          </dd>
-        </div>
-        <div className="fact">
-          <dt>
-            <Cable className="i xs" aria-hidden="true" />
-            Address for apps
-          </dt>
-          <dd>
-            {engine.endpointUrl ? (
-              <>
-                <span className="mono">{engine.endpointUrl}</span>
-                <Tooltip content="Copy">
-                  <button
-                    type="button"
-                    className="act"
-                    style={{ width: 26, height: 26 }}
-                    aria-label={`Copy ${engine.endpointUrl}`}
-                    onClick={() => onCopy(engine.endpointUrl ?? '', 'Address')}
-                  >
-                    <Copy className="i xs" aria-hidden="true" />
-                  </button>
-                </Tooltip>
-              </>
-            ) : (
-              <span className="note">Shown while running</span>
-            )}
-          </dd>
-        </div>
-        <div className="fact">
-          <dt>
-            <MemoryStick className="i xs" aria-hidden="true" />
-            Memory in use
-          </dt>
-          <dd>
-            {memory.vramBytes || memory.ramBytes
-              ? `${formatGb(memory.vramBytes)} GPU, ${formatGb(memory.ramBytes)} system`
-              : loaded.length
-                ? 'Not reported'
-                : 'None'}
-          </dd>
-        </div>
-        <div className="fact">
-          <dt>
-            <Settings2 className="i xs" aria-hidden="true" />
-            Runs
-          </dt>
-          <dd>
-            {engine.descriptor.artifact_formats.map((format) => format.toUpperCase()).join(', ') || 'No local files'}
-            {modes.length > 1 ? `, ${modes.length} modes` : ''}
-          </dd>
-        </div>
+        <Fact icon={<Bookmark className="i xs" aria-hidden="true" />} label="Version">
+          {versions.isSupported ? versions.activeVersion ?? 'None active' : 'Not version managed'}
+          {updateAvailable && latest && (
+            <button type="button" className="btn quiet" style={{ height: 24, padding: '0 6px', color: 'var(--hue)' }} onClick={() => onShowVersionManager(true)}>
+              <CircleArrowUp className="i xs" aria-hidden="true" />
+              {latest}
+            </button>
+          )}
+        </Fact>
+        <Fact icon={<Cable className="i xs" aria-hidden="true" />} label="Address for apps">
+          {engine.endpointUrl ? (
+            <>
+              <span className="mono">{engine.endpointUrl}</span>
+              <Tooltip content="Copy">
+                <button
+                  type="button"
+                  className="act"
+                  style={{ width: 26, height: 26 }}
+                  aria-label={`Copy ${engine.endpointUrl}`}
+                  onClick={() => onCopy(engine.endpointUrl ?? '', 'Address')}
+                >
+                  <Copy className="i xs" aria-hidden="true" />
+                </button>
+              </Tooltip>
+            </>
+          ) : (
+            <span className="note">Shown while running</span>
+          )}
+        </Fact>
+        <Fact icon={<MemoryStick className="i xs" aria-hidden="true" />} label="Memory in use">
+          {memory.vramBytes || memory.ramBytes
+            ? `${formatGb(memory.vramBytes)} GPU, ${formatGb(memory.ramBytes)} system`
+            : loaded.length
+              ? 'Not reported'
+              : 'None'}
+        </Fact>
+        <Fact icon={<Settings2 className="i xs" aria-hidden="true" />} label="Runs">
+          {engine.descriptor.artifact_formats.map((format) => format.toUpperCase()).join(', ') || 'No local files'}
+          {modes.length > 1 ? `, ${modes.length} modes` : ''}
+        </Fact>
       </dl>
 
       <section className="section" aria-labelledby="engine-loaded">

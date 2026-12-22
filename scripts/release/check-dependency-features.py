@@ -87,7 +87,7 @@ def check(s3=False):
                 command.append("--no-default-features")
             if fixture:
                 command.extend(["--features", "test-support"])
-            tree = subprocess.check_output(command, cwd=ROOT, text=True)
+            tree = subprocess.check_output(command, cwd=ROOT, text=True, encoding="utf-8")
             check_ort_features(tree, f"{target} {package}")
             names = set()
             for line in tree.splitlines():
@@ -142,7 +142,8 @@ def check(s3=False):
                 *selection,
             ]
             check_ort_features(
-                subprocess.check_output(command, cwd=ROOT, text=True), f"{target} {selection}"
+                subprocess.check_output(command, cwd=ROOT, text=True, encoding="utf-8"),
+                f"{target} {selection}",
             )
             print(f"{target} {selection}: ONNX no-download contract passed")
 
@@ -171,7 +172,7 @@ def check(s3=False):
                     ]
                     if headless:
                         command.append("--no-default-features")
-                    tree = subprocess.check_output(command, cwd=ROOT, text=True)
+                    tree = subprocess.check_output(command, cwd=ROOT, text=True, encoding="utf-8")
                     scope = f"{target} {package} s3=True headless={headless}"
                     check_ort_features(tree, scope)
                     names = {line.split()[0] for line in tree.splitlines() if line.strip()}

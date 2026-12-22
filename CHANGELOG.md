@@ -32,6 +32,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A llama.cpp router profile serves each model with the context it asks
+  for while other models stay loaded. Pumas refused an explicit
+  `context_size` for a second model whenever any model was loaded ("Unload
+  all llama.cpp router models before changing model context size"), so the
+  second model took llama.cpp's default context, which `--fit` sizes to the
+  free memory. Each model's context is its own preset entry, and llama.cpp's
+  preset reload unloads only a running model whose entry changed, so the
+  only refusal left is for the same model already running at another
+  context. It names that context and says to unload the model first. On an
+  RTX 5090 with llama.cpp b12099, LFM3-1.7B and Qwen3-VL-2B at context 8192
+  each now use 5.3 GB of VRAM between them (measured 2026-12-22 with
+  `nvidia-smi` per process). Before, Qwen3-VL-2B was refused at 8192 and
+  loaded with a 153,600-token context in 19.8 GB, 21.3 GB in all.
+
 - An ending runtime install is never missing from `list_runtime_installs`:
   the attempt's end (its settled progress and any failure) is recorded before
   it stops being reported as installing. Refusals of a second install name
@@ -803,6 +817,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and its code are
   what the status shows, not the last line it logged on standard error; a
   retryable error stays shown while the connector restarts.
+- Sharing shows a connector as an engine page, with much less text. Before
+  install it shows the same "not installed" block as an engine. Its build
+  uses the Downloads progress bar, with the stage in words and its step
+  (`install.step` and `install.steps`, new in the status). Once installed,
+  the header has the connector's mark, its state and Start or Stop. Below it
+  are the licence and source, and a facts strip: version (with Update,
+  provenance on hover), shared models, calls in flight, this session's
+  calls and the calls since enrolment. The sections follow: the notice (what the network sees, with the
+  full text behind a disclosure), enrolment, shared models and network
+  options. Enrolment shows the network's steps as a numbered list and the
+  confirmation code large. Network options show the calls taken at once
+  (`policy.slots`, new) and switch each request kind, tool calls and vouched
+  accounts. A connector manifest can name its mark (`presentation.image`,
+  `imageDark`) and a one-line credit. Community Tokens uses its own pixel
+  art logo, an unmodified copy under CC BY-NC-ND 4.0; its notice records
+  the file's SHA-256, and the release notices include it. Engine pages
+  share the header, the "not installed" block, the facts cells and the
+  progress bar with Sharing, and look the same as before.
 
 ### Removed
 

@@ -745,8 +745,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   sends it SIGHUP when the shared models change: ct-agent polls the
   connector listener's `/v1/models` itself. If a connector has not exited
   10 seconds after its drain signal, Pumas now stops its process tree, as it
-  already did after an abort, and the stop reports `killed_at_stop_bound`. The Windows variant is now real but
-  `planned`: `ct-agent.exe`, built from the same source, reads its secrets
+  already did after an abort, and the stop reports `killed_at_stop_bound`.
+  The Windows variant is now real but `planned`: `ct-agent.exe`, built from
+  the same source, reads its secrets
   from inherited pipe handles whose values `--token-fd` and
   `--engine-key-fd` name, runs in a console process group of its own, and
   drains on `CTRL_BREAK_EVENT`; an abort ends its process tree. Connector

@@ -28,7 +28,8 @@
 //!   on Windows. An abort sends the abort signal at once, or on Windows ends
 //!   the process tree. Either way, if the connector has not exited 10
 //!   seconds after, Pumas stops its tree (SIGTERM to the group, then SIGKILL;
-//!   on Windows the Job ends) and reports `killed_at_stop_bound`.
+//!   on Windows the Job ends); a drain stopped this way reports
+//!   `killed_at_stop_bound`.
 
 mod actor;
 mod child;

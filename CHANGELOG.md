@@ -20,6 +20,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
 
+- A GGUF text model served by Strata receives its saved settings, as on
+  llama.cpp. The Thinking Level reaches Strata's chat requests through the
+  chat template variables Strata reads (`chat_template_kwargs`:
+  `enable_thinking` false for Off, true for On, and `reasoning_effort` for
+  Low, Medium and High), and every sampling setting is sent as its own
+  field. A value the request states under any name Strata reads for it
+  (`reasoning_effort`, `reasoning.effort`, a thinking budget,
+  `max_completion_tokens`, `repetition_penalty`) wins. The settings editor
+  lists Strata beside llama.cpp and Ollama.
+
 - Failed runtime installs stay visible. Each version manager keeps its last
   failed install or repair attempt, with its reason, until another attempt
   starts or the user dismisses it; a cancelled attempt is not a failure.

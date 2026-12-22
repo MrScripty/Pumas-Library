@@ -26,8 +26,9 @@
 //!   then sends the drain: the manifest's signal on macOS and Linux, its
 //!   console event (`CTRL_BREAK_EVENT` to the connector's own process group)
 //!   on Windows. An abort sends the abort signal at once, or on Windows ends
-//!   the process tree. Either way the tree is killed if the connector has
-//!   not exited 10 seconds after.
+//!   the process tree. Either way, if the connector has not exited 10
+//!   seconds after, Pumas stops its tree (SIGTERM to the group, then SIGKILL;
+//!   on Windows the Job ends) and reports `killed_at_stop_bound`.
 
 mod actor;
 mod child;

@@ -437,15 +437,19 @@ mod windows_tests {
     }
 
     /// A console the fixture shares, as Pumas's backend has one its
-    /// children inherit.
+    /// children inherit. Made once for the test process, since tests run in
+    /// parallel and a process has at most one console.
     #[allow(unsafe_code)]
     fn ensure_console() {
-        let mut ids = [0u32; 1];
-        // SAFETY: the buffer and its length describe `ids`.
-        if unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 1) } == 0 {
-            // SAFETY: takes no arguments.
-            assert_ne!(unsafe { AllocConsole() }, 0, "no console for the test");
-        }
+        static CONSOLE: std::sync::Once = std::sync::Once::new();
+        CONSOLE.call_once(|| {
+            let mut ids = [0u32; 1];
+            // SAFETY: the buffer and its length describe `ids`.
+            if unsafe { GetConsoleProcessList(ids.as_mut_ptr(), 1) } == 0 {
+                // SAFETY: takes no arguments.
+                assert_ne!(unsafe { AllocConsole() }, 0, "no console for the test");
+            }
+        });
     }
 
     /// Start the fixture with two secrets and read its lines up to `ready`.

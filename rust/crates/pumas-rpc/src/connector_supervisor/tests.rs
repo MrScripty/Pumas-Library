@@ -1036,6 +1036,10 @@ async fn a_connector_that_ignores_its_drain_is_killed_when_the_stop_bound_passes
         })
         .await;
     assert_eq!(stopped["state"]["complete"], false, "{stopped:#}");
+    assert_eq!(
+        stopped["state"]["reason"], "killed_at_stop_bound",
+        "{stopped:#}"
+    );
     assert!(!harness.instance().join("connector.pid").exists());
 }
 

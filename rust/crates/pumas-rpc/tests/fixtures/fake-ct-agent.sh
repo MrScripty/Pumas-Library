@@ -11,7 +11,6 @@
 #   hold-configure   configure waits until a "configure-go" file appears
 #   enroll-fail      enroll fails with confirm_timeout
 #   already-serving  run stops at once with reason already_serving
-#   slow-drain       run takes a second to stop after the drain signal
 #   ignore-drain     run ignores the first drain signal (drain.ignored)
 #   crash            run exits 1 after connecting
 #   bad-version      run writes a line of protocol version 2
@@ -77,7 +76,7 @@ case "$command" in
     if [ -e ignore-drain ]; then
       trap 'echo 1 > drain.ignored; trap - TERM' TERM
     else
-      trap 'line shutting_down ",\"mode\":\"drain\",\"in_flight\":0"; [ -e slow-drain ] && sleep 1; line stopped ",\"box\":\"testbox\",\"reason\":\"drained\""; exit 0' TERM
+      trap 'line shutting_down ",\"mode\":\"drain\",\"in_flight\":0"; line stopped ",\"box\":\"testbox\",\"reason\":\"drained\""; exit 0' TERM
     fi
     trap 'line shutting_down ",\"mode\":\"abort\",\"in_flight\":0"; line stopped ",\"box\":\"testbox\",\"reason\":\"stopped\""; exit 0' INT
     line engine_detected ',"engine":{"name":"Pumas","url":"x"},"models":[],"capabilities":["chat"]'

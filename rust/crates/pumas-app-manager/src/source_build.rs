@@ -367,6 +367,7 @@ impl Scratch {
             &root.join("gocache"),
             &root.join("out"),
             &root.join("tmp"),
+            &root.join("no-hooks"),
         ] {
             std::fs::create_dir_all(dir)
                 .map_err(|error| format!("{} cannot be created: {error}", dir.display()))?;
@@ -405,12 +406,30 @@ fn base_environment(command: &mut Command, tools: &HostTools, dirs: &Scratch) {
     command.stdin(Stdio::null());
 }
 
+/// No global configuration and no hooks. On Windows Git reads `NUL` as the
+/// empty file, and hooks come from an empty scratch directory: a path under
+/// `/dev/null` would resolve to a folder on the current drive that any user
+/// may create.
+#[cfg(not(windows))]
+fn no_git_config_or_hooks(_dirs: &Scratch) -> (std::ffi::OsString, String) {
+    ("/dev/null".into(), "core.hooksPath=/dev/null".to_owned())
+}
+
+#[cfg(windows)]
+fn no_git_config_or_hooks(dirs: &Scratch) -> (std::ffi::OsString, String) {
+    (
+        "NUL".into(),
+        format!("core.hooksPath={}", dirs.root.join("no-hooks").display()),
+    )
+}
+
 fn git_command(git: &Path, tools: &HostTools, dirs: &Scratch) -> Command {
     let mut command = Command::new(git);
     base_environment(&mut command, tools, dirs);
+    let (global_config, hooks) = no_git_config_or_hooks(dirs);
     command
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_GLOBAL", global_config)
         .env("GIT_TERMINAL_PROMPT", "0")
         // https only, no redirects to another host, objects checked.
         .args([
@@ -423,8 +442,8 @@ fn git_command(git: &Path, tools: &HostTools, dirs: &Scratch) -> Command {
             "-c",
             "transfer.fsckObjects=true",
             "-c",
-            "core.hooksPath=/dev/null",
-        ]);
+        ])
+        .arg(hooks);
     command
 }
 

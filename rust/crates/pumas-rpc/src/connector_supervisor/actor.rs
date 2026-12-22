@@ -43,8 +43,10 @@ pub(super) enum Message {
     Shutdown(oneshot::Sender<()>),
 }
 
-/// How long a connector sent its drain or abort has to exit before its
-/// process tree is killed. Shared calls have ended before a drain is sent.
+/// How long a connector sent its drain or abort has to exit before Pumas
+/// stops its process tree (on macOS and Linux SIGTERM to the group, then
+/// SIGKILL; on Windows the Job ends). Shared calls have ended before a drain
+/// is sent.
 const STOP_GRACE: Duration = Duration::from_secs(10);
 /// How long the stale-instance scan waits for a leftover process.
 const STALE_GRACE: Duration = Duration::from_secs(5);
@@ -80,6 +82,8 @@ struct Run {
     relaunch: bool,
     aborted_in_flight: usize,
     kill_at: Option<Instant>,
+    /// Pumas stopped the tree because the stop bound passed.
+    killed_at_bound: bool,
     configured: bool,
     last_stopped: Option<(String, bool)>,
     last_error_code: Option<String>,
@@ -483,6 +487,7 @@ impl Actor {
                 Event::KillDue => {
                     if let Some(run) = self.run.as_mut() {
                         run.kill_at = None;
+                        run.killed_at_bound = true;
                         run.child.kill();
                     }
                 }
@@ -1485,6 +1490,7 @@ impl Actor {
             relaunch: false,
             aborted_in_flight: 0,
             kill_at: None,
+            killed_at_bound: false,
             configured: false,
             last_stopped: None,
             last_error_code: None,
@@ -1834,6 +1840,10 @@ impl Actor {
         } else if let Some(mode) = run.stopping {
             let (reason, complete) = match mode {
                 StopMode::Abort => ("aborted".to_string(), run.aborted_in_flight == 0),
+                // Pumas stopped it: whatever it wrote last, it did not drain.
+                StopMode::Drain { .. } if run.killed_at_bound => {
+                    ("killed_at_stop_bound".to_string(), false)
+                }
                 StopMode::Drain { .. } => match run.last_stopped.clone() {
                     Some((reason, _)) => {
                         let complete = code == Some(0);
@@ -1919,6 +1929,7 @@ impl Actor {
                 message = run.messages.recv() => message,
                 () = at(kill_at) => {
                     run.kill_at = None;
+                    run.killed_at_bound = true;
                     run.child.kill();
                     continue;
                 }

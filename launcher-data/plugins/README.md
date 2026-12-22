@@ -69,8 +69,8 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   `{fd}`. A command's `secrets` name declared secrets. Pumas runs
   `configure` against its connector listener before every `run`, so `run`
   names no engine; when the shared models change it updates only the
-  listener, whose `/v1/models` the connector polls. Pumas sends a connector
-  no signal but its drain and abort.
+  listener, whose `/v1/models` the connector polls; Pumas does not signal
+  it to reload.
 - `secrets` are `keychain` (stored in the OS keychain store, with the command
   and JSON pointer they are `obtain`ed from) or `per_launch` (generated for
   each launch). Each is delivered on its own pipe (`deliver.fd`), never on
@@ -88,7 +88,9 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   console process group of its own; a connector with a Windows variant that
   is not `out_of_scope` must declare it, and an abort may not, since a
   Windows abort ends the process tree. If a connector has not exited 10
-  seconds after its drain or abort, Pumas kills its process tree.
+  seconds after its drain or abort, Pumas stops its process tree (SIGTERM
+  to the group, then SIGKILL, on macOS and Linux; the Job ends on Windows),
+  and a drained stop reports `killed_at_stop_bound`.
 - A connector without published releases builds from a `git_source` (a
   github.com `repo` and `ref`, with `build.tool` `go`, a `package`, one
   `moduleProxy` and `sumdb: "off"`) with the `source_build` installer, and

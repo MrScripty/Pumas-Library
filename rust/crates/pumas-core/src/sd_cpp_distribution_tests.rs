@@ -214,8 +214,10 @@ fn the_recommended_build_follows_the_accelerator_on_windows_and_macos() {
 /// from; a build without a CUDA runtime (Metal, Vulkan, CPU) is not checked.
 #[test]
 fn a_cuda_build_without_a_fitting_driver_is_refused_with_the_reason() {
-    use crate::platform::nvidia_driver::NVIDIA_DRIVER_DOWNLOAD_URL;
     use crate::trellis_cpp_distribution::driver_refusal;
+    // The caller passes where the driver comes from; the platform's own link is
+    // behind the `nvidia-driver` feature, which inference-disabled builds lack.
+    const NVIDIA_DRIVER_DOWNLOAD_URL: &str = "https://driver.example/";
     // The Windows `+cuda12` layout: upstream's runtime zip beside the server.
     let windows = tempfile::tempdir().unwrap();
     for file in ["sd-server.exe", "cudart64_12.dll", "cublas64_12.dll"] {

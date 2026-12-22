@@ -262,7 +262,7 @@ GROUPS = (
                 UNIX,
             ),
             # The sd-server serve path against a loopback stand-in: it reads
-            # the recipe and capabilities with the launch key, and refuses a
+            # the recipe and capabilities with a bearer key, and refuses a
             # declaration the recipe does not fit with the reason.
             f("handlers::serving_sd_cpp::tests"),
             f("sd_cpp_runtime::tests"),

@@ -115,10 +115,7 @@ class VersionPathsTests(unittest.TestCase):
             (resources / "THIRD-PARTY-NOTICES.txt").write_text(
                 "candidate legal text", encoding="utf-8"
             )
-        with (
-            patch.object(metadata, "ROOT", self.root),
-            patch.object(metadata.subprocess, "check_output", side_effect=["a" * 40, b""]),
-        ):
+        with patch.object(metadata, "ROOT", self.root):
             metadata.write_metadata(output, extracted)
         for path in output.glob("*.spdx.json"):
             self.assertEqual(
@@ -127,12 +124,13 @@ class VersionPathsTests(unittest.TestCase):
             )
         self.assertEqual(len(list(output.glob("*.spdx.json"))), 2)
         self.assertTrue((output / f"PumasLibrary_{self.version}_ThirdPartyNotices.txt").is_file())
-        provenance = output / f"PumasLibrary_{self.version}_Provenance.jsonl"
-        self.assertTrue(provenance.is_file())
+        # The release carries no provenance statement.
+        self.assertFalse(list(output.glob("*.jsonl")))
+        checksums = output / f"PumasLibrary_{self.version}_Checksums_SHA256.txt"
         self.assertTrue(
             all(
-                self.version in item["name"]
-                for item in json.loads(provenance.read_text(encoding="utf-8"))["subject"]
+                self.version in line.split("  ", 1)[1]
+                for line in checksums.read_text(encoding="utf-8").splitlines()
             )
         )
         self.assertFalse(any("0.7.0" in path.name for path in output.iterdir()))

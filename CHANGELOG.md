@@ -20,6 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
 
+### Removed
+
+- The release no longer carries the unsigned in-toto provenance file
+  (`PumasLibrary_<version>_Provenance.jsonl`), and CI no longer generates or
+  checks it. A release now has 35 assets: the sixteen downloads, one SPDX
+  SBOM per download, the third-party notices, `LICENSE.txt` and the SHA-256
+  checksums. The release-artifact check
+  (`check-artifacts.mjs … release-assets`) no longer takes a source commit
+  and refuses one with a reason; the Build and Draft release workflows still
+  bind the candidate to the built commit.
+
 ## [0.9.0] - 2026-12-21
 
 ### Added

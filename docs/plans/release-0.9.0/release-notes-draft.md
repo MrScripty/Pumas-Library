@@ -342,11 +342,11 @@ The release also carries:
 
 - `PumasLibrary_0.9.0_Checksums_SHA256.txt`, the SHA-256 of every other file;
 - `PumasLibrary_0.9.0_ThirdPartyNotices.txt`;
-- `PumasLibrary_0.9.0_Provenance.jsonl`;
 - `LICENSE.txt`;
 - one `.spdx.json` inventory per download.
 
-That makes 36 assets in all.
+That makes 35 assets in all. The release no longer carries a provenance
+(`_Provenance.jsonl`) file.
 
 The full list of changes is in the
 [changelog](https://github.com/MrScripty/Pumas-Library/blob/main/CHANGELOG.md).

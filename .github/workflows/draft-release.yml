@@ -67,7 +67,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.workflow_run.head_branch }}
-        # Build verified the candidate (SBOMs, provenance, checksums) before
+        # Build verified the candidate (SBOMs, checksums) before
         # uploading it. The draft must hold exactly those bytes, by GitHub's
         # own SHA-256 of each stored asset, and nothing stale. A draft has no
         # tag URL, so it is found in the release listing.

@@ -168,7 +168,9 @@ export function useRemoteModelSearch({
     const repoId = model.repoId;
     const existing = inFlightHydrationsRef.current.get(repoId);
     if (existing) {
-      return existing;
+      // A request already in flight may predate the finished download: ask
+      // again once it settles.
+      return refresh ? existing.then(() => loadModelDetails(model, true)) : existing;
     }
 
     const generation = generationRef.current;
@@ -230,6 +232,10 @@ export function useRemoteModelSearch({
           repoId,
           error: hydrateError instanceof Error ? hydrateError.message : hydrateError,
         });
+        // A failed background refresh keeps the choices the row already has.
+        if (refresh && hasExactDownloadDetails(latest)) {
+          return;
+        }
         setHydrationErrors(prev => ({ ...prev, [repoId]: hydrateError instanceof Error
           ? hydrateError.message : 'Download details are unavailable.' }));
       } finally {

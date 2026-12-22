@@ -134,6 +134,51 @@ describe('useRemoteModelSearch hydration', () => {
     expect(result.current.results[0]?.downloadOptions).toEqual([held]);
   });
 
+  it('keeps the loaded choices when a background refresh fails', async () => {
+    const { result } = await renderResults([baseRemoteModel()]);
+    await act(async () => {
+      await result.current.hydrateModelDetails(requireRemoteModel(result.current.results[0]));
+    });
+    const loaded = result.current.results[0]?.downloadOptions;
+    getHfDownloadDetailsMock.mockRejectedValueOnce(new Error('offline'));
+    await act(async () => {
+      result.current.refreshDownloadDetails(['acme/model-a']);
+      await vi.runAllTimersAsync();
+    });
+    expect(getHfDownloadDetailsMock).toHaveBeenCalledTimes(2);
+    expect(result.current.results[0]?.downloadOptions).toEqual(loaded);
+    expect(result.current.hydrationErrors['acme/model-a']).toBeUndefined();
+  });
+
+  it('asks again after a details request that was already in flight', async () => {
+    const pending = createDeferred<GetHFDownloadDetailsResponse>();
+    getHfDownloadDetailsMock.mockReturnValueOnce(pending.promise);
+    const { result } = await renderResults([baseRemoteModel()]);
+    let first: Promise<void> | undefined;
+    act(() => {
+      first = result.current.hydrateModelDetails(requireRemoteModel(result.current.results[0]));
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const held = { quant: 'Q4_K_M', sizeBytes: 4096, libraryModelIds: ['llm/acme/model-a'] };
+    getHfDownloadDetailsMock.mockResolvedValueOnce({
+      success: true,
+      details: { repoId: 'acme/model-a', downloadOptions: [held], totalSizeBytes: 4096 },
+    });
+    await act(async () => {
+      result.current.refreshDownloadDetails(['acme/model-a']);
+      pending.resolve({
+        success: true,
+        details: { repoId: 'acme/model-a', downloadOptions: [{ quant: 'Q4_K_M', sizeBytes: 4096 }], totalSizeBytes: 4096 },
+      });
+      await first;
+      await vi.runAllTimersAsync();
+    });
+    expect(getHfDownloadDetailsMock).toHaveBeenCalledTimes(2);
+    expect(result.current.results[0]?.downloadOptions).toEqual([held]);
+  });
+
   it('refuses details for another repository without applying them to either row', async () => {
     const original = baseRemoteModel({ downloadOptions: [{ quant: 'Q4_K_M', sizeBytes: null }], totalSizeBytes: null });
     const other = baseRemoteModel({ repoId: 'other/model-a' });

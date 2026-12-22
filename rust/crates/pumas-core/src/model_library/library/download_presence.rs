@@ -3,9 +3,9 @@
 //! A choice is held when a complete library model downloaded from the same
 //! repository recorded files that include it: every file of a file-group
 //! choice, or a weight whose name carries a quant choice's quant as a whole
-//! token (the token search groups choices by, so `Q6_K_L` never holds `Q6_K`). Search results and download details
-//! carry the answer on each choice, so a client never matches repository ids
-//! itself.
+//! token (the token search groups choices by, so `Q6_K_L` never holds
+//! `Q6_K`). Search results and download details carry the answer on each
+//! choice, so a client never matches repository ids itself.
 
 use serde_json::Value;
 

@@ -567,7 +567,9 @@ async fn capabilities_are_selected_semantic_truthful_and_audio_fails_before_wire
 }
 #[tokio::test]
 async fn capabilities_and_served_models_report_the_servings_output_parsers() {
-    use pumas_library::models::{ParserChoiceSource, ServedOutputParsers, ServedOutputParsing};
+    use pumas_library::models::{
+        ParserChoiceSource, ParserUnavailableReason, ServedOutputParsers, ServedOutputParsing,
+    };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (_root, state) = fixture(&endpoint, Some("text->text")).await;
@@ -601,18 +603,21 @@ async fn capabilities_and_served_models_report_the_servings_output_parsers() {
                 "hermes",
                 ParserChoiceSource::Model,
             )),
-            reasoning: Some(ServedOutputParsing::unavailable(unavailable)),
+            reasoning: Some(ServedOutputParsing::unavailable(
+                ParserUnavailableReason::NoMatchingRule,
+                unavailable,
+            )),
         },
     )
     .await;
     let caps = capabilities(state.clone()).await;
     assert_eq!(
         caps["tool_calls"],
-        json!({"available": true, "parser": "hermes", "chosen_by": "model"})
+        json!({"state": "available", "parser": "hermes", "chosen_by": "model"})
     );
     assert_eq!(
         caps["reasoning"],
-        json!({"available": false, "reason": unavailable})
+        json!({"state": "unavailable", "reason": "no_matching_rule", "detail": unavailable})
     );
     let served = json_body(handle_served_models(State(state.clone())).await).await;
     assert_eq!(served["models"][0]["tool_calls"], caps["tool_calls"]);

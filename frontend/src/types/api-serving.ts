@@ -112,12 +112,13 @@ export interface ServedModelStatus {
  * and what chose it, or why it parses none. Reported for runtimes where Pumas
  * chooses the parser (vLLM, SGLang).
  */
-export interface ServedOutputParsing {
-  available: boolean;
-  parser?: string | null;
-  chosen_by?: 'model' | 'preset' | null;
-  reason?: string | null;
-}
+export type ServedOutputParsing =
+  | { state: 'available'; parser: string; chosen_by: 'model' | 'preset' }
+  | {
+      state: 'unavailable';
+      reason: 'no_matching_rule' | 'preset_off' | 'not_declared';
+      detail: string;
+    };
 
 export interface ServingStatusSnapshot {
   schema_version: number;

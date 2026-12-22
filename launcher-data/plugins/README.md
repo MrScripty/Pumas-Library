@@ -70,7 +70,8 @@ Python environment. It needs no adapter code; see
   least one fact the model must have: `modelTypes` or `architectures` from
   its `config.json`, or `chatTemplateContains`, text its chat template must
   contain. Every fact a rule names must hold, and the first rule that
-  matches wins. Parser names are ASCII letters, digits, `_`, `.` and `-`.
+  matches wins. Parser names are ASCII letters, digits, `_`, `.` and `-`,
+  at most 64 characters: each becomes a preset choice id.
   Each kind becomes a preset option (`tool_call_parser`,
   `reasoning_parser`), so `placement.presetOptions` may not use those ids.
 - `placement.controls.<control>.args` renders the control's value

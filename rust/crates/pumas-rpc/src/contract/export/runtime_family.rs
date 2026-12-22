@@ -321,6 +321,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             ParserChoiceSource::Model,
         )),
         reasoning: Some(ServedOutputParsing::unavailable(
+            ParserUnavailableReason::NoMatchingRule,
             "the model's chat template (tokenizer_config.json) and config.json (model_type \"example\") match none of the plugin's reasoning parser rules",
         )),
     };

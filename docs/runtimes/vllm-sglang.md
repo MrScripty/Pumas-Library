@@ -121,8 +121,15 @@ passes the parser of the first rule that matches.
 | Hermes JSON in `<tool_call>`, as in Qwen2.5, Qwen3 and Hermes | `hermes` | `qwen` for Qwen models, `hermes` otherwise |
 | Mistral (`[TOOL_CALLS]`) | `mistral` | `mistral` |
 | Llama 3.x JSON calls | `llama3_json` | `llama3` |
+| gpt-oss reasoning (`model_type` `gpt_oss`) | `openai_gptoss` | `gpt-oss` |
 | Thinking in `<think>` with an `enable_thinking` switch, as in Qwen3 | `qwen3` | `qwen3` |
-| Other thinking in `<think>` | `deepseek_r1` | `deepseek-r1` |
+| `<think>` on DeepSeek V3 weights (`model_type` `deepseek_v3`), as in DeepSeek-V3.1 | `deepseek_v3` | `deepseek-v3` |
+| `<think>` on Qwen2 or Llama weights, as in the DeepSeek-R1 distills and QwQ | `deepseek_r1` | `deepseek-r1` |
+
+No rule takes `<think>` alone as a thinking format. A template can mention it
+only to strip past thinking, and the R1 parsers treat everything before
+`</think>` as thinking, so a model with thinking off would answer only in the
+reasoning field.
 
 The parsers follow each server's own recipes and parser lists, at the
 releases Pumas resolves (vLLM
@@ -149,13 +156,15 @@ for example `v0.35.0+cuda`. It also names the device of the build serving the
 model (`cuda` or `cpu`).
 
 `/v1/models`, `/v1/served-models` and `/v1/capabilities` report, per
-serving, `tool_calls` and `reasoning`. Each holds `available`, the `parser`,
-and `chosen_by` (`model` when the rules chose it, `preset` when the preset
-did), or `available: false` and the `reason`. For example:
+serving, `tool_calls` and `reasoning`, tagged by `state` as capability
+availability is. `available` holds the `parser` and `chosen_by` (`model`
+when the rules chose it, `preset` when the preset did). `unavailable` holds
+a `reason` code (`no_matching_rule`, `preset_off` or `not_declared`) and the
+`detail` in words. For example:
 
 ```json
-"tool_calls": {"available": true, "parser": "hermes", "chosen_by": "model"},
-"reasoning": {"available": true, "parser": "qwen3", "chosen_by": "model"}
+"tool_calls": {"state": "available", "parser": "hermes", "chosen_by": "model"},
+"reasoning": {"state": "unavailable", "reason": "preset_off", "detail": "the serving preset turns the reasoning parser off (Reasoning parser option)"}
 ```
 
 Runtimes for which Pumas chooses no parser, such as llama.cpp, do not report

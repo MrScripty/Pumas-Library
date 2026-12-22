@@ -779,9 +779,7 @@ async fn prepare_openai_server_launch(
         if let Some(outcome) = outcome {
             tracing::info!(
                 model_id,
-                available = outcome.available,
-                parser = outcome.parser.as_deref().unwrap_or_default(),
-                reason = outcome.reason.as_deref().unwrap_or_default(),
+                ?outcome,
                 "{}: {kind} parser for {model_id}",
                 behavior.display_name,
             );

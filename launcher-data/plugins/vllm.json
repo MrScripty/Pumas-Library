@@ -81,8 +81,10 @@
       "reasoning": {
         "args": ["--reasoning-parser", "{value}"],
         "rules": [
+          {"parser": "openai_gptoss", "modelTypes": ["gpt_oss"]},
           {"parser": "qwen3", "chatTemplateContains": ["<think>", "enable_thinking"]},
-          {"parser": "deepseek_r1", "chatTemplateContains": ["<think>"]}
+          {"parser": "deepseek_v3", "modelTypes": ["deepseek_v3"], "chatTemplateContains": ["<think>"]},
+          {"parser": "deepseek_r1", "modelTypes": ["qwen2", "llama"], "chatTemplateContains": ["<think>"]}
         ]
       },
       "memoryFraction": {

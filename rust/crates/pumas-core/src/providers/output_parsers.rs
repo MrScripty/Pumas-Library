@@ -20,8 +20,11 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::models::{ParserChoiceSource, ServedOutputParsing};
-use crate::providers::preset_options::{PresetOption, PresetOptionChoice, PresetOptionKind};
+use crate::models::{ParserChoiceSource, ParserUnavailableReason, ServedOutputParsing};
+use crate::plugins::manifest::placeholders_only;
+use crate::providers::preset_options::{
+    PresetOption, PresetOptionChoice, PresetOptionKind, MAX_PRESET_ID_LEN,
+};
 
 /// The placeholder for a parser's name in its arguments.
 pub const PARSER_PLACEHOLDER: &str = "{value}";
@@ -87,10 +90,13 @@ impl ParserKind {
     /// The serving outcome when `server`'s plugin declares no parsers of
     /// this kind.
     pub fn undeclared(self, server: &str) -> ServedOutputParsing {
-        ServedOutputParsing::unavailable(format!(
-            "the {server} plugin declares no {}s, so {server} runs without one",
-            self.noun()
-        ))
+        ServedOutputParsing::unavailable(
+            ParserUnavailableReason::NotDeclared,
+            format!(
+                "the {server} plugin declares no {}s, so {server} runs without one",
+                self.noun()
+            ),
+        )
     }
 }
 
@@ -246,9 +252,9 @@ impl ParserSelection {
         model: &ModelFormat,
         preset_choice: Option<&str>,
     ) -> ParserChoice {
-        let none = |reason: String| ParserChoice {
+        let none = |reason: ParserUnavailableReason, detail: String| ParserChoice {
             args: Vec::new(),
-            outcome: ServedOutputParsing::unavailable(reason),
+            outcome: ServedOutputParsing::unavailable(reason, detail),
         };
         match preset_choice.unwrap_or(AUTOMATIC_CHOICE) {
             AUTOMATIC_CHOICE => match self.matching(model) {
@@ -256,20 +262,26 @@ impl ParserSelection {
                     args: self.args_for(parser),
                     outcome: ServedOutputParsing::selected(parser, ParserChoiceSource::Model),
                 },
-                None => none(format!(
-                    "{} match none of the {server} plugin's {} rules, so {server} runs \
+                None => none(
+                    ParserUnavailableReason::NoMatchingRule,
+                    format!(
+                        "{} match none of the {server} plugin's {} rules, so {server} runs \
                      without one; choose one in the preset's {} option{}",
-                    model.describe(),
-                    kind.noun(),
-                    kind.label(),
-                    model.unreadable_note()
-                )),
+                        model.describe(),
+                        kind.noun(),
+                        kind.label(),
+                        model.unreadable_note()
+                    ),
+                ),
             },
-            OFF_CHOICE => none(format!(
-                "the serving preset turns the {} off ({} option)",
-                kind.noun(),
-                kind.label()
-            )),
+            OFF_CHOICE => none(
+                ParserUnavailableReason::PresetOff,
+                format!(
+                    "the serving preset turns the {} off ({} option)",
+                    kind.noun(),
+                    kind.label()
+                ),
+            ),
             chosen => match self
                 .parsers()
                 .into_iter()
@@ -279,11 +291,15 @@ impl ParserSelection {
                     args: Vec::new(),
                     outcome: ServedOutputParsing::selected(parser, ParserChoiceSource::Preset),
                 },
-                None => none(format!(
-                    "the serving preset chooses {chosen:?}, which is none of the {server} \
-                     plugin's {}s",
-                    kind.noun()
-                )),
+                // Refused before launch; kept so the outcome stays truthful.
+                None => none(
+                    ParserUnavailableReason::NotDeclared,
+                    format!(
+                        "the serving preset chooses {chosen:?}, which is none of the {server} \
+                         plugin's {}s",
+                        kind.noun()
+                    ),
+                ),
             },
         }
     }
@@ -291,10 +307,8 @@ impl ParserSelection {
     /// Why this declaration is malformed, through `fail`.
     pub fn violations(&self, kind: ParserKind, fail: &mut impl FnMut(String)) {
         let field = format!("worker.launch.{}", kind.manifest_field());
-        let only_value = |arg: &str| {
-            let rest = arg.replace(PARSER_PLACEHOLDER, "");
-            !rest.contains('{') && !rest.contains('}') && !arg.trim().is_empty()
-        };
+        let only_value =
+            |arg: &str| !arg.trim().is_empty() && placeholders_only(arg, &[PARSER_PLACEHOLDER]);
         if !self.args.iter().any(|arg| arg.contains(PARSER_PLACEHOLDER))
             || !self.args.iter().all(|arg| only_value(arg))
         {
@@ -329,10 +343,12 @@ impl ParserSelection {
                 && parser
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
-                && parser.len() <= 64;
+                && parser.len() <= MAX_PRESET_ID_LEN;
             if !name_ok {
                 fail(format!(
-                    "{field} parser {parser:?} must be ASCII letters, digits, '_', '-' and '.'"
+                    "{field} parser {parser:?} must be ASCII letters, digits, '_', '-' and \
+                     '.', and at most {MAX_PRESET_ID_LEN} characters, the length of the preset \
+                     choice id it becomes"
                 ));
             }
             let id = preset_choice_id(parser);
@@ -386,14 +402,18 @@ pub struct ModelFormat {
 
 /// The chat template's own file, as Transformers saves it.
 const CHAT_TEMPLATE_FILE: &str = "chat_template.jinja";
-/// Files whose JSON holds `chat_template`: a string, or named templates.
-const TEMPLATE_JSON_FILES: [&str; 2] = ["tokenizer_config.json", "chat_template.json"];
+/// Files whose JSON holds `chat_template`: a string, or named templates,
+/// in the order Transformers falls back to them after
+/// [`CHAT_TEMPLATE_FILE`].
+const TEMPLATE_JSON_FILES: [&str; 2] = ["chat_template.json", "tokenizer_config.json"];
 
 impl ModelFormat {
     /// Read the model's format from its package directory: `config.json`,
-    /// and every chat template Transformers reads (`chat_template.jinja`,
-    /// and `chat_template` in `tokenizer_config.json` or
-    /// `chat_template.json`). A file that is missing shows nothing.
+    /// and the chat template the server renders. That is the first of
+    /// `chat_template.jinja`, then `chat_template` in `chat_template.json`
+    /// or `tokenizer_config.json` that holds one, so a stale template left
+    /// in a later file does not choose the parser. A file that is missing
+    /// shows nothing.
     pub async fn read(package: &Path) -> Self {
         let mut format = Self::default();
         if let Some(config) = format.json(package, "config.json").await {
@@ -417,6 +437,9 @@ impl ModelFormat {
             format.add_template(CHAT_TEMPLATE_FILE, &template);
         }
         for file in TEMPLATE_JSON_FILES {
+            if !format.chat_template.is_empty() {
+                break;
+            }
             let templates = match format.json(package, file).await {
                 Some(json) => templates_in(json.get("chat_template")),
                 None => Vec::new(),

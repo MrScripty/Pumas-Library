@@ -199,11 +199,14 @@ impl ManifestPresetOption {
     }
 }
 
+/// The longest option or choice id a preset stores.
+pub(crate) const MAX_PRESET_ID_LEN: usize = 64;
+
 fn is_option_id(value: &str) -> bool {
     let mut chars = value.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
-        && value.len() <= 64
+        && value.len() <= MAX_PRESET_ID_LEN
 }
 
 /// What a preset's option values add to its launch.

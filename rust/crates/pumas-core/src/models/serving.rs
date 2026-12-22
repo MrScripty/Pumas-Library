@@ -343,44 +343,59 @@ pub struct ServedModelStatus {
 
 /// Whether a serving's server parses one kind of model output (tool calls,
 /// reasoning) into its OpenAI fields: the parser it runs and what chose it,
-/// or why it runs none.
+/// or why it runs none. Tagged by `state`, as capability availability is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub struct ServedOutputParsing {
-    pub available: bool,
-    /// The server's own name for the parser it runs (`hermes`), when
-    /// available.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parser: Option<String>,
-    /// What chose the parser, when available.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub chosen_by: Option<ParserChoiceSource>,
-    /// Why the server runs no parser, when unavailable.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ServedOutputParsing {
+    Available {
+        /// The server's own name for the parser it runs (`hermes`).
+        parser: String,
+        /// What chose the parser.
+        chosen_by: ParserChoiceSource,
+    },
+    Unavailable {
+        /// Why the server runs no parser; callers branch on this.
+        reason: ParserUnavailableReason,
+        /// The reason in words, for people: what was read and what to do.
+        detail: String,
+    },
 }
 
 impl ServedOutputParsing {
     /// The server runs `parser`, chosen by `chosen_by`.
     pub fn selected(parser: impl Into<String>, chosen_by: ParserChoiceSource) -> Self {
-        Self {
-            available: true,
-            parser: Some(parser.into()),
-            chosen_by: Some(chosen_by),
-            reason: None,
+        Self::Available {
+            parser: parser.into(),
+            chosen_by,
         }
     }
 
-    /// The server runs no parser, for `reason`.
-    pub fn unavailable(reason: impl Into<String>) -> Self {
-        Self {
-            available: false,
-            parser: None,
-            chosen_by: None,
-            reason: Some(reason.into()),
+    /// The server runs no parser, for `reason`, explained by `detail`.
+    pub fn unavailable(reason: ParserUnavailableReason, detail: impl Into<String>) -> Self {
+        Self::Unavailable {
+            reason,
+            detail: detail.into(),
         }
     }
+
+    /// Whether the server runs a parser.
+    pub fn available(&self) -> bool {
+        matches!(self, Self::Available { .. })
+    }
+}
+
+/// Why a serving's server runs no parser of one kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ParserUnavailableReason {
+    /// The plugin's rules match nothing in the model's files.
+    NoMatchingRule,
+    /// The serving preset turns the parser off.
+    PresetOff,
+    /// The plugin declares no parsers of this kind.
+    NotDeclared,
 }
 
 /// What chose the parser a serving runs.

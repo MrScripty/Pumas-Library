@@ -1628,13 +1628,7 @@ impl InferenceBackendManifest {
                     .to_string(),
             );
         }
-        let template_ok = |template: &str, allowed: &[&str]| {
-            let mut rest = template.to_string();
-            for placeholder in allowed {
-                rest = rest.replace(placeholder, "");
-            }
-            !rest.contains('{') && !rest.contains('}')
-        };
+        let template_ok = placeholders_only;
         let module_ok = !launch.python_module.is_empty()
             && launch.python_module.split('.').all(|part| {
                 part.chars()
@@ -2398,6 +2392,15 @@ pub(super) fn is_path_component(value: &str) -> bool {
         && value.len() <= 128
         && !value.contains(['/', '\\', '\0', ':'])
         && value.trim() == value
+}
+
+/// Whether `template` holds no placeholder but the `allowed` ones.
+pub(crate) fn placeholders_only(template: &str, allowed: &[&str]) -> bool {
+    let mut rest = template.to_string();
+    for placeholder in allowed {
+        rest = rest.replace(placeholder, "");
+    }
+    !rest.contains('{') && !rest.contains('}')
 }
 
 #[cfg(test)]

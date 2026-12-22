@@ -17,7 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   launch, readiness and serving mechanism, with usage statistics off.
   SGLang needs the host's CUDA compiler (`nvcc`): without it, its install and
   launch are refused with a reason naming it; Pumas never installs the
-  toolkit. `/v1/models` reports their engine, version and device. See
+  toolkit. `/v1/models` reports their engine, version and device. Both
+  serve OpenAI tool calls and separate the model's thinking: each launch
+  passes the tool-call and reasoning parsers that the model's own
+  `config.json` and chat template call for, chosen by rules in the plugin
+  manifests. A model that matches no rule is served without a parser, with
+  the reason. `/v1/models`, `/v1/served-models` and `/v1/capabilities`
+  report each serving's `tool_calls` and `reasoning`. A preset can choose a
+  parser or turn one off. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
 
 ### Fixed
@@ -35,13 +42,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   each now use 5.3 GB of VRAM between them (measured 2026-12-22 with
   `nvidia-smi` per process). Before, Qwen3-VL-2B was refused at 8192 and
   loaded with a 153,600-token context in 19.8 GB, 21.3 GB in all.
-- vLLM and SGLang now serve OpenAI tool calls. Each launch passes the
-  tool-call and reasoning parsers that the model's own `config.json` and
-  chat template call for, chosen by rules in the plugin manifests. A model
-  that matches no rule is served without a parser, with the reason.
-  `/v1/models`, `/v1/served-models` and `/v1/capabilities` report each
-  serving's `tool_calls` and `reasoning`. A preset can choose a parser or
-  turn one off.
 
 ## [0.9.0] - 2026-12-21
 

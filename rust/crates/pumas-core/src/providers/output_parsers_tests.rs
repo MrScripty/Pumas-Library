@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use super::*;
-use crate::models::{ParserChoiceSource, ServedOutputParsing};
+use crate::models::{ParserChoiceSource, ParserUnavailableReason, ServedOutputParsing};
 use crate::providers::openai_server::OpenAiServerLaunch;
 use crate::providers::preset_options::PresetOptionKind;
 
@@ -122,6 +122,40 @@ fn hermes() -> Fixture {
         ))
 }
 
+/// DeepSeek-V3.1: thinking in `<think>`, off unless the `thinking`
+/// variable turns it on; its prompt ends with `</think>` otherwise.
+fn deepseek_v3() -> Fixture {
+    Fixture::new(serde_json::json!({"model_type": "deepseek_v3", "architectures": ["DeepseekV3ForCausalLM"]}))
+        .tokenizer_template(
+            "{%- if thinking %}{{'<｜Assistant｜><think>'}}{%- else %}{{'<｜Assistant｜></think>'}}{%- endif %}",
+        )
+}
+
+/// A DeepSeek-R1 distill (Qwen2 weights): the template opens `<think>`.
+fn r1_distill() -> Fixture {
+    Fixture::new(serde_json::json!({"model_type": "qwen2", "architectures": ["Qwen2ForCausalLM"]}))
+        .tokenizer_template(
+            "{% if add_generation_prompt %}{{'<｜Assistant｜><think>\\n'}}{% endif %}",
+        )
+}
+
+/// gpt-oss: Harmony format, recognised by its model type.
+fn gpt_oss() -> Fixture {
+    Fixture::new(
+        serde_json::json!({"model_type": "gpt_oss", "architectures": ["GptOssForCausalLM"]}),
+    )
+    .tokenizer_template("{{- '<|start|>assistant<|channel|>analysis<|message|>' }}")
+}
+
+/// A family whose template only mentions `<think>`, to strip it from past
+/// turns: no rule takes the text alone as a thinking format.
+fn mentions_think() -> Fixture {
+    Fixture::new(
+        serde_json::json!({"model_type": "gemma3", "architectures": ["Gemma3ForCausalLM"]}),
+    )
+    .tokenizer_template("{%- set content = message['content'].split('</think>')[-1] %}")
+}
+
 /// Tiny Aya (Cohere2): a chat template with no tool-call or thinking markup.
 pub(crate) fn unknown_family() -> Fixture {
     Fixture::new(
@@ -150,6 +184,10 @@ async fn each_family_selects_the_parser_its_own_files_show_on_vllm() {
         (llama3(), Some("llama3_json"), None),
         (mistral(), Some("mistral"), None),
         (hermes(), Some("hermes"), None),
+        (deepseek_v3(), None, Some("deepseek_v3")),
+        (r1_distill(), None, Some("deepseek_r1")),
+        (gpt_oss(), Some("openai"), Some("openai_gptoss")),
+        (mentions_think(), None, None),
         (unknown_family(), None, None),
     ] {
         let format = fixture.format().await;
@@ -178,6 +216,10 @@ async fn sglang_names_the_same_formats_with_its_own_parsers() {
         // A Llama fine-tune with Hermes markup is not Qwen: SGLang's own
         // Hermes parser reads it.
         (hermes(), Some("hermes"), None),
+        (deepseek_v3(), None, Some("deepseek-v3")),
+        (r1_distill(), None, Some("deepseek-r1")),
+        (gpt_oss(), Some("gpt-oss"), Some("gpt-oss")),
+        (mentions_think(), None, None),
         (unknown_family(), None, None),
     ] {
         let format = fixture.format().await;
@@ -239,28 +281,21 @@ async fn an_unknown_family_serves_without_parsers_and_says_why() {
     let format = unknown_family().format().await;
     let (args, parsers) = vllm.output_parsers("vLLM", &format, &BTreeMap::new());
     assert!(args.is_empty(), "{args:?}");
-    let tool_calls = parsers.tool_calls.unwrap();
-    assert!(!tool_calls.available);
-    assert_eq!(tool_calls.parser, None);
     assert_eq!(
-        tool_calls.reason.as_deref(),
-        Some(
+        parsers.tool_calls,
+        Some(ServedOutputParsing::unavailable(
+            ParserUnavailableReason::NoMatchingRule,
             "the model's chat template (tokenizer_config.json) and config.json (model_type \
              \"cohere2\", architectures [\"Cohere2ForCausalLM\"]) match none of the vLLM \
              plugin's tool-call parser rules, so vLLM runs without one; choose one in the \
              preset's Tool-call parser option"
-        )
+        ))
     );
-    let reasoning = parsers.reasoning.unwrap();
-    assert!(!reasoning.available);
-    assert!(
-        reasoning
-            .reason
-            .as_deref()
-            .unwrap()
-            .contains("reasoning parser rules"),
-        "{reasoning:?}"
-    );
+    let Some(ServedOutputParsing::Unavailable { reason, detail }) = parsers.reasoning else {
+        panic!("{:?}", parsers.reasoning);
+    };
+    assert_eq!(reason, ParserUnavailableReason::NoMatchingRule);
+    assert!(detail.contains("reasoning parser rules"), "{detail}");
 }
 
 #[tokio::test]
@@ -274,7 +309,9 @@ async fn a_model_without_a_chat_template_or_readable_metadata_says_so() {
     let format = fixture.format().await;
     assert_eq!(format.unreadable, ["tokenizer_config.json"]);
     let (_, parsers) = launch("vllm").output_parsers("vLLM", &format, &BTreeMap::new());
-    let reason = parsers.tool_calls.unwrap().reason.unwrap();
+    let Some(ServedOutputParsing::Unavailable { detail: reason, .. }) = parsers.tool_calls else {
+        panic!("{:?}", parsers.tool_calls);
+    };
     assert!(
         reason.starts_with(
             "the model has no chat template and config.json (model_type \"gpt2\") match none"
@@ -284,6 +321,24 @@ async fn a_model_without_a_chat_template_or_readable_metadata_says_so() {
     assert!(
         reason.ends_with("(tokenizer_config.json is not readable JSON)"),
         "{reason}"
+    );
+}
+
+#[tokio::test]
+async fn the_template_the_server_renders_chooses_not_a_stale_one_in_a_later_file() {
+    // `chat_template.jinja` is what Transformers renders; a template left in
+    // `tokenizer_config.json` is not read.
+    let fixture = unknown_family().jinja_template("{{ messages }}");
+    std::fs::write(
+        fixture.dir.path().join("tokenizer_config.json"),
+        serde_json::json!({"chat_template": "<tool_call>"}).to_string(),
+    )
+    .unwrap();
+    let format = fixture.format().await;
+    assert_eq!(format.template_files, ["chat_template.jinja"]);
+    assert_eq!(
+        chosen(&launch("vllm"), ParserKind::ToolCalls, &format),
+        None
     );
 }
 
@@ -311,6 +366,7 @@ async fn a_preset_choice_overrides_the_model_and_off_serves_without() {
     assert_eq!(
         parsers.reasoning,
         Some(ServedOutputParsing::unavailable(
+            ParserUnavailableReason::PresetOff,
             "the serving preset turns the reasoning parser off (Reasoning parser option)"
         ))
     );

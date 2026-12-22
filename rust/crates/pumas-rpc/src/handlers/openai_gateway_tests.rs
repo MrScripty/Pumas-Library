@@ -1359,7 +1359,7 @@ fn an_id_served_by_several_profiles_states_only_what_they_share() {
 
 #[test]
 fn a_model_entry_reports_its_servings_output_parsers_when_they_are_shared() {
-    use pumas_library::models::{ParserChoiceSource, ServedOutputParsing};
+    use pumas_library::models::{ParserChoiceSource, ParserUnavailableReason, ServedOutputParsing};
     let mut model = loaded_status("chat", "vllm", None);
     model.provider = RuntimeProviderId::Vllm;
     // Pumas chose no parser: the entry states nothing about them.
@@ -1372,18 +1372,20 @@ fn a_model_entry_reports_its_servings_output_parsers_when_they_are_shared() {
         ParserChoiceSource::Preset,
     ));
     model.reasoning = Some(ServedOutputParsing::unavailable(
+        ParserUnavailableReason::PresetOff,
         "the serving preset turns the reasoning parser off (Reasoning parser option)",
     ));
     let entry = openai_model_entry_with(model.clone(), None, None);
     assert_eq!(
         entry["tool_calls"],
-        json!({"available": true, "parser": "qwen3_coder", "chosen_by": "preset"})
+        json!({"state": "available", "parser": "qwen3_coder", "chosen_by": "preset"})
     );
     assert_eq!(
         entry["reasoning"],
         json!({
-            "available": false,
-            "reason": "the serving preset turns the reasoning parser off (Reasoning parser option)"
+            "state": "unavailable",
+            "reason": "preset_off",
+            "detail": "the serving preset turns the reasoning parser off (Reasoning parser option)"
         })
     );
 
@@ -1402,7 +1404,7 @@ fn a_model_entry_reports_its_servings_output_parsers_when_they_are_shared() {
     assert_eq!(entries.len(), 1);
     assert!(entries[0].get("tool_calls").is_none(), "{}", entries[0]);
     // The reasoning outcome is the same on both, so it stays.
-    assert_eq!(entries[0]["reasoning"]["available"], false);
+    assert_eq!(entries[0]["reasoning"]["state"], "unavailable");
 }
 
 #[test]

@@ -3,7 +3,10 @@
 Status: Proposed (2026-12-18). Target: v0.10.0. It records the owner's
 decisions of 2026-12-18 and the owner's two corrections of the same day
 (providers are peers; Anthropic publishes a price list)
-([Owner decisions](#owner-decisions-2026-12-18)).
+([Owner decisions](#owner-decisions-2026-12-18)), and the owner's direction
+of 2026-12-22: local Ollama inference is removed in v0.10.0 and Ollama
+becomes a cloud provider, Ollama Cloud
+([Owner decisions 2026-12-22](#owner-decisions-2026-12-22)).
 Nothing in it is implemented, and it does not authorize implementation in
 0.9.0. It adds a third plugin kind to the plugin system of
 [ADR 0014](https://github.com/MrScripty/Pumas-Library/blob/main/docs/adr/0014-inference-backend-plugin-system.md),
@@ -17,8 +20,8 @@ kind, listener, supervisor and sharing view are already on `main`.
 ## Summary
 
 **Decision.** Pumas can describe and call models that run at a cloud
-provider, such as OpenAI, Anthropic, Google Gemini or OpenRouter, through
-the same discovery and request contracts it uses for local models. Providers
+provider, such as OpenAI, Anthropic, Google Gemini, OpenRouter or Ollama
+Cloud, through the same discovery and request contracts it uses for local models. Providers
 are peers: none is privileged, and none is reached through another by
 default. A **remote provider** is a new
 plugin kind, `remote_provider`. Every model, local or remote, is reached
@@ -33,16 +36,17 @@ over a limit.
 | Invariant | Pumas owns the description and access contract for every model, and claims ownership only of bytes in the Pumas library | 1 |
 | Execution location | A property of a serving (`local` or `remote`), not a model category; modalities and capabilities are described the same way for both | 2 |
 | Plugin kind | `remote_provider`, beside `inference_backend` and `connector`. It reuses the adapter tiers, the capability projection, the pipeline stages and the ADR 0016 secret store, and has no `release`, installer, `worker` or `placement` sections | 3 |
-| API families | One adapter per API family, not per provider: OpenAI-compatible (Tier 1: OpenAI, OpenRouter and other OpenAI-compatible APIs), Anthropic Messages (Tier 3) and Gemini (Tier 3). OpenAI, Anthropic and OpenRouter ship together, and Gemini with them if its adapter fits | 3 |
+| API families | One adapter per API family, not per provider: OpenAI-compatible (Tier 1: OpenAI, OpenRouter, Ollama Cloud and other OpenAI-compatible APIs), Anthropic Messages (Tier 3) and Gemini (Tier 3). OpenAI, Anthropic, OpenRouter and Ollama Cloud ship together, and Gemini with them if its adapter fits | 3 |
 | Remote catalog | Separate from the library index, refreshed per provider with a recorded `observed_at`, merged into `/v1/models`, `/v1/served-models` and `/v1/capabilities` with `execution_location` and `provider` explicit | 4 |
 | Identity | Remote ids carry the provider (`openrouter:anthropic/claude-x`, `anthropic:claude-x`) and are never merged with each other or with library ids | 4 |
 | Availability | Remote states are `reachable`, `missing_credential`, `rate_limited` and `provider_error`, never "loaded" | 4 |
-| Pricing | From the source the manifest declares: a field of the provider's catalog API (OpenRouter) or the provider's published price list (Anthropic, OpenAI, Gemini), refreshed and stamped with `source` and `observed_at`. Pumas holds no hand-maintained price table; an owner-entered price is only an override or a fallback | 5 |
+| Pricing | From the source the manifest declares: a field of the provider's catalog API (OpenRouter) or the provider's published price list (Anthropic, OpenAI, Gemini, Ollama Cloud), refreshed and stamped with `source` and `observed_at`. Pumas holds no hand-maintained price table; an owner-entered price is only an override or a fallback | 5 |
 | Access policy | One policy over principals and models, with a decision API and refusals that carry reasons. It replaces the connector's own model picks and eligibility | 6 |
 | Metering and budgets | A usage record per request; owner-set budgets per provider and per principal over a period; reservation against the request's upper bound before the call | 7 |
 | Attribution | Every request is tied to the connection that made it; reports break usage down by principal | 8 |
 | Privacy | Remote execution is marked in the API and the GUI; nothing is sent beyond the request itself | 9 |
 | Boundary | Pumas reports what is reachable and what it can do, and enforces access and spend. Pantograph or the client chooses | 10 |
+| Local Ollama | Local Ollama inference is removed in v0.10.0; llama.cpp serves local GGUF models. The Ollama plugin carries over as the Ollama Cloud remote provider, proposed under a new id, `ollama-cloud`. Migration moves Ollama servings to llama.cpp and deletes nothing in the library | 11 |
 
 ## Relationships and affected boundaries
 
@@ -78,7 +82,8 @@ over a limit.
   [external profiles](https://github.com/MrScripty/Pumas-Library/blob/main/docs/adr/0014-inference-backend-plugin-system.md#3-native-engine-access)
   of ADR 0014 section 3 are a different thing: they serve library models on
   an engine the user runs, and a remote provider serves models whose bytes
-  Pumas does not hold.
+  Pumas does not hold. The `ollama` inference backend, one of ADR 0014's
+  built-in plugins, is removed in v0.10.0 (section 11).
 - **[ADR 0015](https://github.com/MrScripty/Pumas-Library/blob/main/docs/adr/0015-accelerators-and-memory-topology.md)
   (accelerators).** Unchanged. A remote model has no device, memory pool,
   placement or fit estimate. Its entries omit `device`.
@@ -118,7 +123,7 @@ over a limit.
 | --- | --- |
 | `pumas-core` | [`plugins/manifest.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-core/src/plugins/manifest.rs) (`PluginKind::RemoteProvider` and its section); the plugin registry; [`secret_store.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-core/src/secret_store.rs) (two kinds); a remote catalog store (new); the access policy and its persisted grants (new); the usage ledger and budgets (new); the connector settings' model picks, migrated to grants |
 | `pumas-rpc` | [`handlers/openai_gateway.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/handlers/openai_gateway.rs) (`/v1/models` and the proxy); [`handlers/model_operations.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/handlers/model_operations.rs) (`/v1/served-models`, `/v1/capabilities`, admission); [`connector_listener/`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/connector_listener/mod.rs) and [`connector_supervisor/policy.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/connector_supervisor/policy.rs) (decisions from the policy); [`contract/connector_status.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-rpc/src/contract/connector_status.rs) (unchanged shape); the Tier 1 adapter's remote transport; the API family modules `plugins/anthropic_messages/` and `plugins/gemini/` (Tier 3, new); the price list readers; additive JSON-RPC methods; the desktop contract export |
-| Other | `launcher-data/plugins/openai.json`, `anthropic.json`, `openrouter.json` and `gemini.json`; the Electron allowlist; the frontend's provider, access, usage and budget views |
+| Other | `launcher-data/plugins/openai.json`, `anthropic.json`, `openrouter.json`, `ollama-cloud.json` and `gemini.json`; the removal of the local Ollama backend, inventoried in [#378](https://github.com/MrScripty/Pumas-Library/issues/378); the Electron allowlist; the frontend's provider, access, usage and budget views |
 | Contracts | [model-operations-v1.md](https://github.com/MrScripty/Pumas-Library/blob/main/docs/contracts/model-operations-v1.md) (additive fields and codes); [generation-lifetime.md](https://github.com/MrScripty/Pumas-Library/blob/main/docs/contracts/generation-lifetime.md) (applies to remote calls unchanged) |
 
 ## Context
@@ -154,6 +159,7 @@ A cloud model breaks each of these assumptions:
   | Anthropic | [Models API](https://platform.claude.com/docs/en/api/models/list): `display_name`, `capabilities`, `max_input_tokens`, `max_tokens`, `lifecycle`, `line`; no price | The published [pricing page](https://platform.claude.com/docs/en/about-claude/pricing), also served as [Markdown](https://platform.claude.com/docs/en/about-claude/pricing.md): USD per million tokens for base input, 5-minute and 1-hour cache writes, cache hits and output, with modifiers (batch, fast mode, `inference_geo`, long-context tiers, web search per 1,000 searches) |
   | Google Gemini | [`GET /v1beta/models`](https://aistudio.google.com/api-reference/models): `displayName`, `inputTokenLimit`, `outputTokenLimit`, `supportedGenerationMethods`; no price | The published [pricing page](https://aistudio.google.com/docs/pricing), USD per 1M tokens, by tier and prompt length |
   | OpenRouter | [`GET /api/v1/models`](https://openrouter.ai/docs/api-reference/list-available-models): 475 models, each with modalities, context length and per-unit prices | In the catalog itself; each response's `usage.cost` |
+  | Ollama Cloud (read 2026-12-22) | [`GET https://ollama.com/v1/models`](https://docs.ollama.com/api/openai-models) (the OpenAI shape: `id`, `object`, `created`, `owned_by`) or the native [`GET https://ollama.com/api/tags`](https://docs.ollama.com/cloud/models) (name, size, digest, family, parameter size, quantization); no modalities, context or price in either. Capabilities and context are in the native [`/api/show`](https://docs.ollama.com/api-reference/show-model-details), which the docs show only against a local server | The published [pricing page](https://ollama.com/pricing), USD per million tokens for input, cached input and output, with separate off-peak rows. No per-request cost; [`GET /api/usage`](https://docs.ollama.com/api/cloud-usage) reports `usage_usd` only per hour or day, per model, after the fact |
 
   Anthropic's [Usage and Cost API](https://platform.claude.com/docs/en/manage-claude/usage-cost-api)
   reports an organization's cost per day, after the fact, with an Admin API
@@ -240,7 +246,7 @@ and compiled in like every other manifest (ADR 0014 section 9).
 
 | Section | Fields |
 | --- | --- |
-| Identity | As ADR 0014: `manifestVersion`, `id` (`openai`, `anthropic`, `gemini`, `openrouter`), `providerId`, `displayName`, `description`, `icon`, `maintainer` |
+| Identity | As ADR 0014: `manifestVersion`, `id` (`openai`, `anthropic`, `gemini`, `openrouter`, `ollama-cloud`), `providerId`, `displayName`, `description`, `icon`, `maintainer` |
 | `remote` | `baseUrl` (the API's HTTPS origin); `terms` and `privacyPolicy` (links shown in the notice); `credential` (`header` and `scheme`, such as `Authorization: Bearer`, `x-api-key` or `x-goog-api-key`, and an optional read-only `env` variable); `headers` (fixed request headers, such as `anthropic-version`); `catalog` (below); `pricing` (below); `availabilityProbe` (an authenticated read, usually the catalog itself); `dataControls` (below); `priceCap` (below); `currency` (the unit prices and reported costs are in) |
 | `adapter` | ADR 0014's section: `tier` (`openai_compatible` or `custom`), `family` (`openai_compatible`, `anthropic_messages` or `gemini`), `tasks`, `endpoints`, and `custom` for Tier 3. `pumas_protocol` is invalid for this kind |
 | `pipeline` | ADR 0014's section unchanged: `settings`, `thinking`, `reasoningField`, `usage` (now with `cost`), `errors` |
@@ -294,7 +300,7 @@ with ADR 0016's wording and the variable keeps working.
 
 **Providers are peers.** The `remote_provider` kind and its adapters are
 the product, not any one provider. OpenAI, Anthropic, Google Gemini,
-OpenRouter and other OpenAI-compatible APIs are each a manifest of the same
+OpenRouter, Ollama Cloud and other OpenAI-compatible APIs are each a manifest of the same
 kind, each with its own credential, catalog, prices and ids. None is reached
 through another by default: a Claude model is reached directly as
 `anthropic:<id>`, and through OpenRouter only as a separate model,
@@ -305,9 +311,42 @@ family, and every provider that speaks it reuses that adapter:
 
 | API family | Adapter | Providers | Why |
 | --- | --- | --- | --- |
-| OpenAI-compatible | Tier 1, ADR 0014's generic adapter, manifest only | OpenAI; OpenRouter; other OpenAI-compatible APIs | Chat, completions, embeddings and images on the OpenAI paths, which Tier 1 already forwards. A provider differs only in data: its origin, catalog pointers, price source, usage and cost pointers and error map |
+| OpenAI-compatible | Tier 1, ADR 0014's generic adapter, manifest only | OpenAI; OpenRouter; Ollama Cloud; other OpenAI-compatible APIs | Chat, completions, embeddings and images on the OpenAI paths, which Tier 1 already forwards. A provider differs only in data: its origin, catalog pointers, price source, usage and cost pointers and error map |
 | Anthropic Messages | Tier 3, `pumas-rpc/src/plugins/anthropic_messages/` | Anthropic | The native [Messages API](https://platform.claude.com/docs/en/api/messages) has its own request, stream and usage shapes. Anthropic's OpenAI compatibility layer is documented as "primarily intended to test and compare model capabilities" and drops prompt caching, file and audio input and the thinking output ([OpenAI SDK compatibility](https://platform.claude.com/docs/en/cli-sdks-libraries/libraries/openai-sdk)), so it is not used |
 | Gemini | Tier 3, `pumas-rpc/src/plugins/gemini/` | Google Gemini | The native [`generateContent`](https://aistudio.google.com/api-reference/generate-content) API. Gemini's [OpenAI-compatible endpoint](https://aistudio.google.com/docs/openai) is described as beta ("still in beta while we extend feature support") and lacks some native features, so it is not the family adapter |
+
+**Ollama Cloud is Tier 1.** Read on 2026-12-22, Ollama's
+[API introduction](https://docs.ollama.com/api/introduction) gives three
+base URLs for direct cloud access: the native API at
+`https://ollama.com/api`, an OpenAI-compatible API at
+`https://ollama.com/v1`, and an Anthropic-compatible one at
+`https://ollama.com`. All three take an
+[API key](https://docs.ollama.com/api/authentication) as
+`Authorization: Bearer` (the Anthropic one also takes `x-api-key`). Its
+[OpenAI compatibility](https://docs.ollama.com/api/openai-compatibility)
+page says this about `https://ollama.com/v1` with a key:
+
+- `/v1/chat/completions` supports streaming, tools, vision (base64 images
+  only), JSON mode, reasoning control and `stream_options.include_usage`;
+- `/v1/completions` and a stateless `/v1/responses` are there too;
+- `/v1/models` lists the cloud catalog.
+
+That covers the chat path Tier 1 already forwards. What it lacks is
+documented: `tool_choice`, image URLs, logprobs, `n`, stateful Responses and
+custom tool-call replay are unsupported, and
+[cloud models](https://docs.ollama.com/cloud) do not support structured
+outputs. Ollama-native fields (`think`, `format`, `keep_alive`,
+`options.num_ctx`) have no place on that path, and none needs one:
+- reasoning is set through `reasoning_effort`;
+- the context and residency are the provider's;
+- a structured-output request is refused by the provider with its reason.
+
+So Ollama Cloud is a manifest of the OpenAI-compatible family, with no
+module of its own. The native API stays unused, as Anthropic's and Gemini's
+OpenAI layers are unused for the opposite reason. The documented
+`/v1/embeddings` is for a local server only, so the manifest declares
+`chat` and `completion` and not `embedding`. Its `credential.env` is
+`OLLAMA_API_KEY`, the variable Ollama's docs use.
 
 A Tier 3 family adapter is one module implementing the request parts of ADR
 0014's `ServingAdapter` (`execute`, `cancel`, `describe`) plus the `catalog`
@@ -323,7 +362,17 @@ to `missing_credential` ("the provider rejected the credential"), 402 to
 `provider_error` with the reason that the account has insufficient credits,
 429 to `rate_limited`, and 403 for moderation or guardrails to
 `provider_failure` with the provider's reason. Each other manifest declares
-its own map the same way.
+its own map the same way. Ollama Cloud's map follows its
+[errors](https://docs.ollama.com/api/errors) page:
+
+- 401 to `missing_credential`;
+- 402 (a model that needs paid usage, credits used up, or a failed payment)
+  to `provider_error` with that reason;
+- 403 (cloud disabled, account suspended) to `provider_failure`;
+- 404 to an unknown model;
+- 410 to the entry's `lifecycle` `retired`;
+- 429 to `rate_limited`, with `Retry-After` when sent;
+- 502 and 503 to `provider_error`.
 
 ### 4. The remote catalog, identity and availability
 
@@ -344,13 +393,17 @@ Anthropic. They are two models with two ids, prices, policies and usage
 records, even when the provider declares the same `model_family` or
 `weights_repo`, and even when the weights are also in the local library.
 Pumas never merges them and never routes a request for one to the other.
+A provider's own model id may contain `:` (Ollama Cloud's `gemma4:31b`);
+the id splits at the first `:`, because provider ids never contain one, so
+`ollama-cloud:gemma4:31b` is that model.
 `model_family` is optional, comes only from the catalog, and is for display
 and grouping by clients. It is not the library's `family` field (the
 architecture), and it identifies nothing.
 
 Library ids cannot collide: their segments never contain `:`
 ([`naming.rs`](https://github.com/MrScripty/Pumas-Library/blob/main/rust/crates/pumas-core/src/model_library/naming.rs)
-removes it). Served aliases can (Ollama names such as `qwen3:8b`), so an
+removes it). Served aliases can (Ollama-style names such as `qwen3:8b`,
+which servings migrated from local Ollama keep, section 11), so an
 alias that begins with a registered provider id and `:` is refused when it
 is set, with that reason, and the registry refuses a provider id that equals
 a storage bucket name.
@@ -418,7 +471,13 @@ including the owner.
   (read as its [Markdown](https://platform.claude.com/docs/en/about-claude/pricing.md)),
   OpenAI's [pricing page](https://developers.openai.com/api/docs/pricing) and
   Gemini's [pricing page](https://aistudio.google.com/docs/pricing) are of
-  this kind. The manifest declares the URL, the section and table to read,
+  this kind, and so is Ollama Cloud's
+  [pricing page](https://ollama.com/pricing), whose model pricing table gives
+  USD per million tokens for input, cached input and output by model name.
+  Rows are named by model, sometimes with a size tag (`gpt-oss:120b`) and
+  sometimes without (`gemma4`, where the catalog id is `gemma4:31b`). The
+  proposed join is the exact id first, then the id without its tag. A row
+  that joins no entry, or more than one, gives no price, with the reason. The manifest declares the URL, the section and table to read,
   which column holds which unit, the scale (`$ / MTok` is per million
   tokens), the currency, and how a row joins a catalog entry. Anthropic's
   rows are named by display name ("Claude Opus 5.5"), which joins on the
@@ -433,8 +492,9 @@ are decimal strings, so no precision is lost), with `observed_at` and
 `source` (the URL, and the section or catalog field). `condition` keeps a
 tier or modifier the source states, such as a higher price for prompts over
 a stated length, a batch discount, a fast-mode price, a data-residency
-multiplier (Anthropic's `inference_geo: "us"`, 1.1x) or a per-search price
-for a server tool.
+multiplier (Anthropic's `inference_geo: "us"`, 1.1x), a per-search price
+for a server tool, or a time window (Ollama Cloud's "(Off-Peak)" rows,
+which apply "outside 12:00–18:00 UTC on weekdays and all day on weekends").
 
 **Pumas never holds a hand-maintained price table**, in code, manifests or
 fixtures shipped as data. A manifest says where prices are and how to read
@@ -455,8 +515,8 @@ the entry and in every cost computed from it.
 
 **Optional.** A model with no price from any source has no `pricing`, and
 section 7 says what a cost budget does then. With the sources above,
-OpenAI, Anthropic, Gemini and OpenRouter models are all priced, so cost
-budgets work for each of them in the same way.
+OpenAI, Anthropic, Gemini, OpenRouter and Ollama Cloud models are all
+priced, so cost budgets work for each of them in the same way.
 
 ### 6. One access policy
 
@@ -607,7 +667,9 @@ requests cannot together pass a limit:
   what the request asks for or allows (a server tool it enables); where
   prices are tiered by prompt length, the highest tier the bound reaches
   applies, and a modifier the request selects (Anthropic's
-  `inference_geo: "us"`, fast mode) is applied;
+  `inference_geo: "us"`, fast mode) is applied; a time-windowed price
+  (Ollama Cloud's off-peak rows) is not relied on, so the reservation takes
+  the higher, peak price (open question 15);
 - where the manifest declares `remote.priceCap`, Pumas sets it to the prices
   the reservation used, so the provider cannot charge more per unit than was
   reserved (for OpenRouter, whose upstream prices vary by route).
@@ -625,7 +687,7 @@ a unit or modifier its source gives no price for. A usage-unit budget can
 still admit it. This is how "cost cannot go over" holds: a call is never sent
 unless its worst case fits. It works the same way for every provider: with
 the price sources of section 5, a dollar budget covers Anthropic, OpenAI,
-Gemini and OpenRouter alike.
+Gemini, OpenRouter and Ollama Cloud alike.
 
 **Settlement after the call.** When the response ends with usage, the record
 takes the reported cost, or the cost computed from the reported usage and
@@ -639,9 +701,26 @@ charged more than its catalog said) is recorded as it is, counted against the
 budget, and shown as an overrun with both figures. The next requests see the
 smaller remainder.
 
+Ollama Cloud reports no cost per response, only tokens:
+
+- the native API's `prompt_eval_count`, `prompt_eval_cached_count` and
+  `eval_count` ([usage](https://docs.ollama.com/api/usage));
+- on `/v1`, OpenAI's `usage`, with `stream_options.include_usage` when
+  streaming.
+
+Its cost is therefore `computed`. Its
+[`GET /api/usage`](https://docs.ollama.com/api/cloud-usage) gives
+`usage_usd` only per hour or day and per model, is limited to 10 requests a
+minute, and lags ("new usage may take time to appear"). It is not a
+per-request cost lookup, so the manifest declares none. Unsettled Ollama
+Cloud records stay charged.
+
 **Provider-side limits** (an OpenRouter key's credit limit, an Anthropic
-workspace limit) are a second guard, not the first. Where the provider's API
-reports them, the provider view shows them. Pumas does not rely on them.
+workspace limit, Ollama Cloud's included and purchased credits from
+[`GET /api/balance`](https://docs.ollama.com/api/balance) and its plan's
+concurrency, where requests over the limit queue and a full queue refuses)
+are a second guard, not the first. Where the provider's API reports them,
+the provider view shows them. Pumas does not rely on them.
 
 ### 8. Attribution
 
@@ -708,12 +787,90 @@ use. Pumas enforces only access (section 6) and spend (section 7).
 - A provider's own routing (OpenRouter's choice of upstream, or its `auto`
   router) is the provider's behaviour behind one id, reported as such.
 
+### 11. Local Ollama is removed; Ollama becomes a cloud provider
+
+**Direction (owner, 2026-12-22).** Pumas drops local Ollama inference in
+v0.10.0. llama.cpp serves local GGUF models. The Ollama plugin carries over
+as a remote provider for [Ollama Cloud](https://docs.ollama.com/cloud), a
+Tier 1 peer of the other providers (section 3). Everything on `main` that
+depends on local Ollama, the removal order and the consumer check are in
+[#378](https://github.com/MrScripty/Pumas-Library/issues/378).
+
+**Announced in v0.9.0 (owner, 2026-12-22).** The v0.9.0 release notes and the
+CHANGELOG say that local Ollama inference is dropped in v0.10.0 and that
+from then on Ollama is supported for cloud models only.
+
+**What is removed:**
+
+- the `ollama` `inference_backend` manifest;
+- its installer, release listing and legacy process lifecycle;
+- its serving adapter and model registration (the blob upload of library
+  GGUFs into Ollama's store);
+- the gateway's Ollama dialect and the `ollama-default` seed profile;
+- the GUI's Ollama sections.
+
+The `ollama_*`, `launch_ollama`, `stop_ollama` and `is_ollama_running`
+methods and the `ollama_running` status field stay in the contract. They
+refuse with a reason naming the removal, and `ollama_running` is `false`. The
+contract stays additive, and a later contract revision drops them.
+
+**The plugin id: proposed `ollama-cloud`, with the display name "Ollama".**
+The owner's direction is that the plugin id carries over. Taking the same
+id, `ollama`, for a `remote_provider` would confuse the state of existing
+installs:
+
+- **State keyed by `ollama` means local.** On an upgraded install, `ollama`
+  keys the runtime profiles (`provider: "ollama"`, `ollama-default`),
+  `seeded_default_providers`, served-model rows, the version metadata, the
+  `ollama-versions` directory and the plugin's enabled flag. Under the same
+  id, the registry would have to read every one of them as possibly local
+  and possibly remote, by the release that wrote it. The migration could not
+  tell an old local serving from a new cloud entry.
+- **A discovery value would change meaning.** `provider: "ollama"` on a
+  `/v1/served-models` entry names a local runtime today, and consumers'
+  fixtures use it that way. The additive rule allows new values, not a new
+  meaning for an old one.
+- **One id, one kind.** The registry keys plugins by id. `ollama` stays
+  known as a retired `inference_backend` id for one release, so that old
+  state is recognized and refused with its reason. It cannot also be the
+  live remote provider.
+
+A new id avoids all three. What carries over is the plugin as the owner sees
+it: the name "Ollama", its icon, its place in the GUI. The id is open
+question 12. If the owner keeps `ollama`, the migration has to rewrite every
+persisted `ollama` reference to a retired-local marker before the remote
+provider is registered.
+
+**Migration. Nothing in the library is deleted.**
+
+- **A served model moves to llama.cpp.** Every model Ollama served is a
+  library GGUF Pumas registered into Ollama, so the library still holds it.
+  For each served (model, `ollama` profile) pair, Pumas proposes a llama.cpp
+  serving of the same library GGUF, with:
+  - the same device mode, context size and saved settings;
+  - the same gateway alias, so a client calling `qwen3:8b` keeps working.
+- **What cannot move says why.** Without llama.cpp installed, the entry says
+  so and the GUI offers the install. A model llama.cpp cannot serve stays
+  unserved with the reason.
+- **Old profiles are kept as records.** An `ollama` profile, managed or
+  external, can no longer start, and starting it is refused with the reason.
+- **Ollama's own files are not the library.** Ollama's store holds Ollama's
+  copies of the registered GGUFs, and Pumas never deletes it. Pumas's own
+  `ollama-versions` directory holds binaries Pumas downloaded; Pumas reports
+  its size and removes it only when the owner asks. An Ollama that Pumas
+  launched is stopped on the first v0.10.0 start, and a user's own
+  `ollama serve` is never touched.
+
+Whether this is automatic or proposed, and what happens to the old profiles
+and files, are open questions 13 and 14.
+
 ## Phases for v0.10.0
 
 The work lands on `main` phase by phase. No remote request can be sent before
 phase R4, so metering and budgets ship with the first remote call. Providers
-ship as peers: OpenAI, Anthropic and OpenRouter reach discovery together in
-R3 and requests together in R4, and Gemini with them if its adapter fits. If
+ship as peers: OpenAI, Anthropic, OpenRouter and Ollama Cloud reach
+discovery together in R3 and requests together in R4, and Gemini with them if
+its adapter fits. If
 the Gemini adapter is not ready when R4's exit criteria are met, it ships in
 the next release that it is ready for, not in R5.
 
@@ -722,9 +879,10 @@ the next release that it is ready for, not in R5.
 | R0 | This ADR accepted; ADR 0014 and ADR 0017 accepted | Status Accepted |
 | R1. Access policy | Principals, grants, the decision function on every route, `access_denied`; endpoint keys and their secret kind; connector picks migrated to grants with `policy.models` projected; the access JSON-RPC methods and GUI view | `/v1` fixtures without a key are unchanged; a keyed request sees only its grants and is refused with reasons; a revoked key gets 401; the connector listener's behaviour and `get_connector_status` are unchanged on the existing fixtures; a test build's in-memory store holds the keys |
 | R2. Usage ledger | A record per request on every route; connector totals as ledger queries; `get_usage_report`; the usage view | Records for completed, failed, cancelled, refused and `unknown` local calls; connector totals equal the earlier counters on the same fixtures; no record holds content |
-| R3. Remote providers, discovery only | The `remote_provider` kind and its registry checks; the provider credential kind; the catalog store and refresh; both price sources (`catalog` and `price_list`) and owner prices; availability states; merged discovery fields; the provider notice; the catalog and price list parts of the Anthropic Messages and Gemini family adapters; the OpenAI, Anthropic, OpenRouter and Gemini manifests | Against fixture servers for each provider's model list, price list and error shapes: entries appear only when granted, with `observed_at`, `source` and `pricing` for every provider; a price list whose table or row cannot be read gives its reason and keeps the last prices with their age; a missing credential, 429 with a retry time, and a failed refresh give their states; an alias with a provider prefix is refused; only `baseUrl` and the price list URL are contacted |
-| R4. Remote requests, metered and bounded | The Tier 1 remote transport (OpenAI, OpenRouter); the Anthropic Messages adapter's requests; the Gemini adapter's requests if it fits; cost in the usage stage; budgets, reservation, settlement, `budget_exceeded`; OpenRouter's `max_price`; the budget view | For each of OpenAI, Anthropic and OpenRouter (and Gemini when included), on fixtures: a chat request is answered and metered; concurrent requests cannot together pass a dollar limit; a request whose bound does not fit is refused before any call; a request whose price cannot be read under a cost budget is refused with the reason; a broken stream stays charged and `unsettled`; provider-reported and computed costs carry their sources. Live runs are the owner's, on the owner's keys and desktop |
+| R3. Remote providers, discovery only | The `remote_provider` kind and its registry checks; the provider credential kind; the catalog store and refresh; both price sources (`catalog` and `price_list`) and owner prices; availability states; merged discovery fields; the provider notice; the catalog and price list parts of the Anthropic Messages and Gemini family adapters; the OpenAI, Anthropic, OpenRouter, Ollama Cloud and Gemini manifests | Against fixture servers for each provider's model list, price list and error shapes: entries appear only when granted, with `observed_at`, `source` and `pricing` for every provider; a price list whose table or row cannot be read gives its reason and keeps the last prices with their age; a missing credential, 429 with a retry time, and a failed refresh give their states; an alias with a provider prefix is refused; only `baseUrl` and the price list URL are contacted |
+| R4. Remote requests, metered and bounded | The Tier 1 remote transport (OpenAI, OpenRouter, Ollama Cloud); the Anthropic Messages adapter's requests; the Gemini adapter's requests if it fits; cost in the usage stage; budgets, reservation, settlement, `budget_exceeded`; OpenRouter's `max_price`; the budget view | For each of OpenAI, Anthropic, OpenRouter and Ollama Cloud (and Gemini when included), on fixtures: a chat request is answered and metered; concurrent requests cannot together pass a dollar limit; a request whose bound does not fit is refused before any call; a request whose price cannot be read under a cost budget is refused with the reason; a broken stream stays charged and `unsettled`; provider-reported and computed costs carry their sources. Live runs are the owner's, on the owner's keys and desktop |
 | R5. Sharing remote models | Remote models granted to a connector, with the notice change | A connector fixture shares a remote model only under a budget covering its principal, and its usage is reported under that principal |
+| O1. Local Ollama removed (section 11) | The new default seed (no `ollama-default`); the upgrade migration and its proposals; removal of the Ollama serving adapter, gateway dialect, provider behaviour, launch and process code, installer, release listing and `ollama` `inference_backend` manifest; the `ollama_*` RPCs and `ollama_running` kept as refusals with reasons; the GUI's Ollama sections; docs. Order and inventory in [#378](https://github.com/MrScripty/Pumas-Library/issues/378). It does not depend on R0–R5 and lands before the v0.10.0 tag. The Ollama Cloud manifest is not part of it; it ships in R3 and R4 with the other providers | On an upgrade fixture with an `ollama` profile and two servings: each serving gets a llama.cpp proposal with the same alias, context and settings, or a reason; no library file, row or `ollama-versions` file is deleted; a start of the old profile and every `ollama_*` call are refused with the reason; a recorded Pumas-launched Ollama is stopped and no other process is; a fresh install has no `ollama-default` profile |
 
 Agent test runs stay headless, with a scratch home and an in-memory secret
 store, and never spend on a real provider account.
@@ -846,7 +1004,10 @@ store, and never spend on a real provider account.
   read from its catalog or price list, which includes OpenAI, Anthropic,
   Gemini and OpenRouter.
 - Adding a provider that speaks a known API family is one manifest. A new API
-  family is one Tier 3 module.
+  family is one Tier 3 module. Ollama Cloud is one manifest.
+- Pumas no longer runs Ollama locally. Local GGUF models are served by
+  llama.cpp, and models that Ollama served move to llama.cpp under their
+  aliases, with nothing in the library deleted (section 11).
 
 ## Owner decisions (2026-12-18)
 
@@ -896,6 +1057,15 @@ Corrections (2026-12-18):
     Anthropic Messages, and Gemini. Direct Anthropic ships with OpenRouter
     and OpenAI in phase R4, and Gemini with them if its adapter fits.
 
+## Owner decisions (2026-12-22)
+
+13. **Ollama becomes a cloud provider.** The Ollama plugin becomes a remote
+    provider for Ollama Cloud, and Pumas drops local Ollama inference in
+    v0.10.0. llama.cpp covers local GGUF serving (section 11).
+14. **Announced in v0.9.0.** The v0.9.0 release notes and the CHANGELOG
+    announce that local Ollama inference is dropped in v0.10.0, and that from
+    then on Ollama is supported for cloud models only (Ollama Cloud).
+
 ## Open questions for the owner
 
 1. **The owner's own budget.** Non-owner principals need a budget to use a
@@ -936,3 +1106,26 @@ Corrections (2026-12-18):
     source the provider publishes (as prices are read from its price list),
     or should such entries stay without them, so a cost budget refuses them
     until the owner states a context window?
+12. **The Ollama plugin id.** The direction is that the Ollama plugin id
+    carries over. Proposed: a new id, `ollama-cloud`, with the display name
+    "Ollama", because `ollama` keys local state in every existing install
+    and names a local runtime in discovery today (section 11). Or keep
+    `ollama`, with a migration that first rewrites every persisted `ollama`
+    reference?
+13. **Migrating Ollama-served models.** Should the llama.cpp servings that
+    replace Ollama's be created automatically on upgrade, or proposed for the
+    owner to accept (proposed)? Once a model's servings have moved, should
+    its old `ollama` profiles be removed, or kept as refused records until
+    the owner deletes them?
+14. **An install that has Ollama installed.** Pumas stops an Ollama it
+    launched and never deletes Ollama's store. Should Pumas offer to remove
+    its own `ollama-versions` directory (proposed: an owner action, shown
+    with its size), and should it say where Ollama's store is and how large
+    it is? A user who ran their own Ollama as an external profile loses that
+    profile. Is a notice that names the removal enough?
+15. **Time-windowed prices.** Ollama Cloud prices some models lower off-peak,
+    a window stated in prose on its pricing page. Ollama does not document
+    whether a request is charged by its start or end time, and gives no
+    per-request cost. Proposed: reserve and compute at the peak price, which
+    can overstate the cost and never understates it. Or read the window and
+    use the off-peak price for a request admitted and finished inside it?

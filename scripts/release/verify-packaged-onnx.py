@@ -44,14 +44,16 @@ def copy_fixture(fixture, root):
 
 def wait_for_port(process, log_path):
     for _ in range(450):
-        text = log_path.read_text()
+        text = log_path.read_text(encoding="utf-8")
         match = re.search(r"RPC_PORT=(\d+)", text)
         if match:
             return int(match[1])
         if process.poll() is not None:
             raise RuntimeError(f"packaged RPC exited before announcing its port:\n{text}")
         time.sleep(0.1)
-    raise RuntimeError(f"packaged RPC did not announce its port:\n{log_path.read_text()}")
+    raise RuntimeError(
+        f"packaged RPC did not announce its port:\n{log_path.read_text(encoding='utf-8')}"
+    )
 
 
 def clients(base):
@@ -97,7 +99,7 @@ def main(binary, fixture):
         model = copy_fixture(fixture, root)
         fixture_hashes = {path.name: sha256(path) for path in model.iterdir() if path.is_file()}
         log_path = root / "rpc.log"
-        with log_path.open("w+") as log:
+        with log_path.open("w+", encoding="utf-8") as log:
             process = subprocess.Popen(
                 [str(binary), "--launcher-root", str(root), "--port", "0"],
                 stdout=log,

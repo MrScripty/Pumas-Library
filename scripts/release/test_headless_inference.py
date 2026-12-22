@@ -65,9 +65,9 @@ def fixture(root, target="linux-x86_64"):
     binary = root / "binary"
     binary.write_bytes(b"controlled-binary-not-a-Pumas-release")
     license_file = root / "license"
-    license_file.write_text("controlled project license fixture\n")
+    license_file.write_text("controlled project license fixture\n", encoding="utf-8")
     notices = root / "notices"
-    notices.write_text("controlled notice fixture\n")
+    notices.write_text("controlled notice fixture\n", encoding="utf-8")
     build = {
         "target": definition["rust_target"],
         "host": definition["rust_target"],
@@ -209,12 +209,14 @@ class ArchiveTests(unittest.TestCase):
         )
         invalid = list(command)
         invalid[invalid.index("--build-record-sha256") + 1] = "0" * 64
-        refused = subprocess.run(invalid, cwd=self.root, capture_output=True, text=True, timeout=10)
+        refused = subprocess.run(
+            invalid, cwd=self.root, capture_output=True, text=True, timeout=10, encoding="utf-8"
+        )
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("trusted metadata hash mismatch", refused.stderr)
         self.assertFalse(output.exists())
         assembled = subprocess.run(
-            command, cwd=self.root, capture_output=True, text=True, timeout=10
+            command, cwd=self.root, capture_output=True, text=True, timeout=10, encoding="utf-8"
         )
         self.assertEqual(assembled.returncode, 0, assembled.stderr)
         report = json.loads(assembled.stdout)
@@ -392,7 +394,9 @@ class ArchiveTests(unittest.TestCase):
                 root = self.root / target
                 root.mkdir()
                 inputs, build, contract, schema, output = fixture(root, target)
-                (root / "credentials-not-an-input").write_text("must never be copied")
+                (root / "credentials-not-an-input").write_text(
+                    "must never be copied", encoding="utf-8"
+                )
                 manifest, digest = package.assemble(inputs, build, contract, schema, output)
                 extracted = root / "consumer"
                 observed = package.extract_verified(output, digest, extracted)
@@ -449,7 +453,7 @@ class ArchiveTests(unittest.TestCase):
 
     def test_trusted_hash_and_archive_hash_mismatch_before_execution(self):
         path = self.root / "record.json"
-        path.write_text('{"schema_version":1}')
+        path.write_text('{"schema_version":1}', encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "trusted metadata hash mismatch"):
             package.read_pinned_json(path, "0" * 64)
         self.assertEqual(
@@ -495,11 +499,11 @@ class ArchiveTests(unittest.TestCase):
     def test_checksum_collision_and_invalid_schema_refused(self):
         inputs, build, contract, schema, output = fixture(self.root)
         checksum = output.with_name(output.name + ".sha256")
-        checksum.write_text("existing trusted checksum")
+        checksum.write_text("existing trusted checksum", encoding="utf-8")
         with self.assertRaisesRegex(ValueError, "overwrite archive checksum"):
             package.assemble(inputs, build, contract, schema, output)
         self.assertFalse(output.exists())
-        self.assertEqual(checksum.read_text(), "existing trusted checksum")
+        self.assertEqual(checksum.read_text(encoding="utf-8"), "existing trusted checksum")
         checksum.unlink()
         with self.assertRaises(json.JSONDecodeError):
             package.assemble(inputs, build, contract, b"invalid schema", output)
@@ -942,7 +946,7 @@ class OwnerContractTests(unittest.TestCase):
 class ReleasePlanAgreementTests(unittest.TestCase):
     def test_archive_names_match_the_release_artifact_plan(self):
         artifact_plan = json.loads(
-            (package.ROOT / "scripts/release/artifact-plan.json").read_text()
+            (package.ROOT / "scripts/release/artifact-plan.json").read_text(encoding="utf-8")
         )
         declared = {
             entry["target"].removeprefix("headless-inference-"): entry["filename"]

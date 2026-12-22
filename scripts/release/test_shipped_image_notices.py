@@ -1,6 +1,5 @@
 """The notices beside the desktop's third-party marks join the release notices."""
 
-import ast
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -23,8 +22,10 @@ class ShippedImageNoticeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             public = Path(tmp)
             (public / "mark.png").write_bytes(b"png bytes")
-            (public / "mark.LICENSE.txt").write_text(notice_for("mark.png", b"png bytes"))
-            (public / "plain.svg").write_text("<svg/>")
+            (public / "mark.LICENSE.txt").write_text(
+                notice_for("mark.png", b"png bytes"), encoding="utf-8"
+            )
+            (public / "plain.svg").write_text("<svg/>", encoding="utf-8")
             [(notice, images, text)] = notices.shipped_image_notices(public)
             self.assertEqual(notice.name, "mark.LICENSE.txt")
             self.assertEqual(images, [public / "mark.png"])
@@ -36,7 +37,7 @@ class ShippedImageNoticeTests(unittest.TestCase):
             (public / "mark.png").unlink()
             with self.assertRaisesRegex(ValueError, "not shipped"):
                 notices.shipped_image_notices(public)
-            (public / "mark.LICENSE.txt").write_text("No digest here\n")
+            (public / "mark.LICENSE.txt").write_text("No digest here\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "records no image digest"):
                 notices.shipped_image_notices(public)
 
@@ -50,24 +51,8 @@ class ShippedImageNoticeTests(unittest.TestCase):
             )
             [(_, _, text)] = notices.shipped_image_notices(public)
             self.assertIn(credit, text)
-        # Every text read and write in the generator names UTF-8, so the ©
-        # survives a platform whose default encoding is not UTF-8 (Windows).
-        tree = ast.parse(Path(notices.__file__).read_text(encoding="utf-8"))
-        calls = [
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr in ("read_text", "write_text", "check_output")
-        ]
-        self.assertTrue(calls)
-        for call in calls:
-            encodings = [
-                keyword.value.value
-                for keyword in call.keywords
-                if keyword.arg == "encoding" and isinstance(keyword.value, ast.Constant)
-            ]
-            self.assertEqual(encodings, ["utf-8"], f"line {call.lineno}")
+        # test_text_io_encoding keeps every text read and write in the generator
+        # on UTF-8, so the © survives a platform whose default encoding is not.
 
     def test_the_shipped_marks_match_their_notices(self):
         found = {

@@ -26,7 +26,8 @@ class BuildCandidateTests(unittest.TestCase):
         (self.repository / "rust").mkdir(parents=True)
         (self.repository / "rust/Cargo.toml").write_text(
             '[workspace.package]\nversion = "0.8.0-test"\n'
-            '[profile.release]\nlto = true\ncodegen-units = 1\nstrip = "debuginfo"\n'
+            '[profile.release]\nlto = true\ncodegen-units = 1\nstrip = "debuginfo"\n',
+            encoding="utf-8",
         )
         self.inputs, self.build, self.contract, self.schema, _ = fixture(self.root)
         binary = self.root / "pumas-rpc"
@@ -144,7 +145,8 @@ class BuildCandidateTests(unittest.TestCase):
             package.production_build_commands(subject.TARGETS["linux-x86_64"]["rust_target"]),
         )
         self.assertNotIn(
-            "default", json.loads((self.output / "build-record.json").read_text())["features"]
+            "default",
+            json.loads((self.output / "build-record.json").read_text(encoding="utf-8"))["features"],
         )
         self.assertEqual(package.sha256(result["archive"]), result["archive_sha256"])
         manifest = package.extract_verified(
@@ -198,7 +200,7 @@ class BuildCandidateTests(unittest.TestCase):
             if command[:2] == ["cargo", "build"]:
                 cargo_home.mkdir()
                 (cargo_home / "config.toml").write_text(
-                    "[profile.release]\nlto = false\ncodegen-units = 16\n"
+                    "[profile.release]\nlto = false\ncodegen-units = 16\n", encoding="utf-8"
                 )
             return original_runner(command, **options)
 
@@ -213,7 +215,9 @@ class BuildCandidateTests(unittest.TestCase):
 
     def test_current_source_version_cannot_be_relabelled_by_08_contract(self):
         manifest = self.repository / "rust/Cargo.toml"
-        manifest.write_text(manifest.read_text().replace("0.8.0-test", "0.7.0"))
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8").replace("0.8.0-test", "0.7.0"), encoding="utf-8"
+        )
         with self.assertRaisesRegex(ValueError, "source package version mismatch"):
             self.produce()
         self.assertFalse(self.built)
@@ -277,6 +281,7 @@ class BuildCandidateTests(unittest.TestCase):
                 check=True,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
             ).stdout.strip()
 
         git("init")
@@ -295,7 +300,10 @@ class BuildCandidateTests(unittest.TestCase):
         shutil.copytree(self.repository, observed, ignore=shutil.ignore_patterns(".git"))
         git("config", "core.worktree", str(observed))
         manifest = self.repository / "rust/Cargo.toml"
-        manifest.write_text(manifest.read_text() + "\n# Changed actual build input\n")
+        manifest.write_text(
+            manifest.read_text(encoding="utf-8") + "\n# Changed actual build input\n",
+            encoding="utf-8",
+        )
         self.assertEqual(git("status", "--porcelain"), "")
         self.assertEqual(Path(git("rev-parse", "--show-toplevel")), observed)
         original_runner = self.runner
@@ -332,7 +340,7 @@ class BuildCandidateTests(unittest.TestCase):
         cargo_home = self.repository / "relative-cargo-home"
         cargo_home.mkdir()
         (cargo_home / "config.toml").write_text(
-            "[profile.release]\nlto = false\ncodegen-units = 16\n"
+            "[profile.release]\nlto = false\ncodegen-units = 16\n", encoding="utf-8"
         )
         original_runner = self.runner
 
@@ -407,7 +415,7 @@ class RealGitRootTests(unittest.TestCase):
         self.git("init")
         self.git("config", "user.name", "MrScripty")
         self.git("config", "user.email", "TheEnvironmentGuy@protonmail.com")
-        (self.repository / "tracked-input").write_text("Controlled Git fixture\n")
+        (self.repository / "tracked-input").write_text("Controlled Git fixture\n", encoding="utf-8")
         self.git("add", ".")
         self.git("commit", "-m", "Controlled Git identity fixture")
         self.expected = {

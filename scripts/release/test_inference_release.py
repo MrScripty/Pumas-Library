@@ -159,7 +159,7 @@ class ReleaseTests(unittest.TestCase):
             repository = Path(tmp)
             (repository / "rust").mkdir()
             (repository / "rust/Cargo.toml").write_text(
-                '[workspace.package]\nversion="0.8.0-rc.1"\n'
+                '[workspace.package]\nversion="0.8.0-rc.1"\n', encoding="utf-8"
             )
             with patch.object(
                 ci.build, "source_identity", return_value={"head": "a" * 40, "tree": "b" * 40}
@@ -224,6 +224,7 @@ class ReleaseTests(unittest.TestCase):
                 [sys.executable, "-I", "-c", "import os,json;print(json.dumps(dict(os.environ)))"],
                 env=environment,
                 text=True,
+                encoding="utf-8",
             )
             observed = json.loads(output)
             self.assertFalse(any("ambient" in value for value in observed.values()))
@@ -234,14 +235,16 @@ class ReleaseTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             repository = Path(tmp)
             (repository / "rust").mkdir()
-            (repository / "rust/Cargo.toml").write_text('[workspace.package]\nversion="0.7.0"\n')
+            (repository / "rust/Cargo.toml").write_text(
+                '[workspace.package]\nversion="0.7.0"\n', encoding="utf-8"
+            )
             with patch.object(
                 ci.build, "source_identity", return_value={"head": "a" * 40, "tree": "b" * 40}
             ):
                 with self.assertRaisesRegex(ValueError, "v0.8"):
                     ci.contract_for(repository, "linux-x86_64", b"{}", "test")
                 (repository / "rust/Cargo.toml").write_text(
-                    '[workspace.package]\nversion="0.8.0"\n'
+                    '[workspace.package]\nversion="0.8.0"\n', encoding="utf-8"
                 )
                 contract = ci.contract_for(repository, "linux-x86_64", b"{}", "test")
                 self.assertEqual(
@@ -536,7 +539,7 @@ class InstalledRuntimeTests(unittest.TestCase):
                 "self": "ignored",
             }.items():
                 (proc / pid).mkdir()
-                (proc / pid / "stat").write_text(text)
+                (proc / pid / "stat").write_text(text, encoding="utf-8")
             self.assertEqual(support.linux_parent_map(proc), {10: 1, 11: 10})
 
     @unittest.skipUnless(sys.platform == "linux", "Linux /proc mapping contract")
@@ -554,10 +557,13 @@ class InstalledRuntimeTests(unittest.TestCase):
             maps.write_text(
                 f"0000-1000 r-xp 0 {device} {stat.st_ino} {library}\n"
                 f"1000-2000 r-xp 0 {device} {other.stat().st_ino} {other}\n"
-                "2000-3000 rw-p 0 00:00 0\n"
+                "2000-3000 rw-p 0 00:00 0\n",
+                encoding="utf-8",
             )
             self.assertEqual(support.linux_mapped_runtimes(7, root), {library})
-            maps.write_text(f"0000-1000 r-xp 0 {device} {stat.st_ino + 1} {library}\n")
+            maps.write_text(
+                f"0000-1000 r-xp 0 {device} {stat.st_ino + 1} {library}\n", encoding="utf-8"
+            )
             with self.assertRaisesRegex(ValueError, "identity changed"):
                 support.linux_mapped_runtimes(7, root)
 

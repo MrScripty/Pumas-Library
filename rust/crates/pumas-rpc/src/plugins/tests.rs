@@ -298,8 +298,18 @@ fn get_runtime_providers_carries_each_plugins_labels_and_engine_image() {
             "basalt_serve=Serve",
         ));
     }
-    expected.push(row("vllm", "vLLM", Some("vllm-icon.svg"), "vllm_serve=Serve"));
-    expected.push(row("sglang", "SGLang", Some("sglang-icon.svg"), "sglang_serve=Serve"));
+    expected.push(row(
+        "vllm",
+        "vLLM",
+        Some("vllm-icon.svg"),
+        "vllm_serve=Serve",
+    ));
+    expected.push(row(
+        "sglang",
+        "SGLang",
+        Some("sglang-icon.svg"),
+        "sglang_serve=Serve",
+    ));
     assert_eq!(presented, expected);
 }
 

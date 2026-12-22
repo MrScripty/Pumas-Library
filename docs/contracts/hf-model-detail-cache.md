@@ -126,9 +126,11 @@ download menu requests that repository's details.
   long it runs; with no estimate, a cache within the bound is left as it is.
   The estimate belongs to one search-cache handle; a new handle for the same
   root (an API rebuilt in the same process) starts without one. Writes by
-  other processes are not seen here and are enforced by those processes, so
-  several Pumas processes sharing one cache can together pass the bound by
-  up to each one's sixteenth until one of them measures.
+  other processes are not seen here and are enforced by those processes.
+  Each process's room is the bound less the total at its own last
+  measurement, so N Pumas processes sharing one cache can together store up
+  to about N times the bound until their next measurements see each other's
+  records.
 - A search key's `kind` is nullable, and SQLite keeps NULLs distinct in a
   primary key, so earlier builds stored a new row each time a search with no
   kind was repeated (673 such rows on the owner's install). A write now
@@ -141,7 +143,10 @@ download menu requests that repository's details.
   detail record in an active rate-limit cooldown keeps its backoff, and a
   detail-named file this build cannot admit (corrupt, foreign, another
   version) is left untouched: both still count against the bound, and the
-  oldest other records go instead.
+  oldest other records go instead. If such records alone are over the
+  bound, the rest are evicted and the excess they hold is left out of the
+  running estimate, so later writes get the usual room instead of each
+  measuring again.
 - Bound 0 is refused with a reason. When a new bound is saved but eviction
   fails, the settings carry `eviction_error` and the next write tries again;
   if the stores cannot even be measured, the error itself says the size was

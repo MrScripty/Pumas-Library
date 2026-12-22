@@ -43,7 +43,8 @@ export function HfCacheSizePanel() {
 
   const apply = useCallback((next: HfCacheSettings) => {
     setSettings(next);
-    setDraftGb(String(Math.round((next.max_bytes / BYTES_PER_GB) * 100) / 100));
+    // Exact, so saving an untouched field keeps the bound to the byte.
+    setDraftGb(String(next.max_bytes / BYTES_PER_GB));
   }, []);
 
   const refresh = useCallback(async () => {

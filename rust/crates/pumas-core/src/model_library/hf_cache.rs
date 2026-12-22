@@ -947,7 +947,12 @@ impl HfSearchCache {
         // primary key, so `INSERT OR REPLACE` alone would add a second row
         // for a search with no kind. Replace every row for the key instead,
         // keeping the newest row's tag when this write has none.
-        let tx = conn.transaction().map_err(database_error)?;
+        // Immediate: the write lock is taken up front, waiting out the busy
+        // timeout, rather than upgraded after the first read (which SQLite
+        // refuses at once when another connection is writing).
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(database_error)?;
         let key_bytes = |tx: &rusqlite::Transaction<'_>| {
             tx.query_row(
                 &format!(
@@ -1078,10 +1083,13 @@ impl HfSearchCache {
         })?;
         // One transaction: the sizes before and after are this write's, and
         // a failure records no growth for a write that did not happen.
-        let tx = conn.transaction().map_err(|e| PumasError::Database {
-            message: format!("Failed to cache repo details: {}", e),
-            source: Some(e),
-        })?;
+        // Immediate, as for searches: take the write lock up front.
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| PumasError::Database {
+                message: format!("Failed to cache repo details: {}", e),
+                source: Some(e),
+            })?;
         let row_bytes = |tx: &rusqlite::Transaction<'_>| {
             tx.query_row(
                 &format!(

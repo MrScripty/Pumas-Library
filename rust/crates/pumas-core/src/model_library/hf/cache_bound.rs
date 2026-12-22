@@ -346,6 +346,10 @@ fn apply(
         .iter()
         .fold(0_u64, |total, record| total.saturating_add(record.bytes));
     let mut root = None;
+    // The target of an eviction actually attempted.
+    let attempted = evict
+        .filter(|evict| total > evict.over)
+        .map(|evict| evict.to);
     let victims = match evict {
         Some(Evict { over, to: target }) if total > over => {
             let dir = match crate::platform::capability_fs::open_directory(cache_dir) {
@@ -431,9 +435,18 @@ fn apply(
         .search
         .saturating_add(usage.tree)
         .saturating_add(usage.detail);
+    // Still over the target after evicting: only records the bound may not
+    // remove (detail records in a cooldown, unreadable files) are left over
+    // it. Leave that excess out of the estimate, so the writes that follow
+    // get the same room as after any eviction and measure again only once
+    // they have used it, not on every write.
+    let stuck = attempted.map_or(0, |target| used_bytes.saturating_sub(target));
     record_measurement(
         cache_dir,
-        usage.tree.saturating_add(usage.detail),
+        usage
+            .tree
+            .saturating_add(usage.detail)
+            .saturating_sub(stuck),
         usage.search,
         search_grown,
         search.map(HfSearchCache::handle_id),
@@ -1129,17 +1142,23 @@ mod tests {
             search(index, &ids);
             stores.client.enforce_cache_bound(0).await;
         }
+        // A rewrite counts only what it added (timestamps vary by a few
+        // bytes), not the whole row again.
+        let grown = stores.search.grown_bytes();
         search(3, &ids);
+        assert!(stores.search.grown_bytes() - grown < 64);
         stores
             .search
             .cache_repo_details(&model("acme/repo-0000"))
             .unwrap();
+        let grown = stores.search.grown_bytes();
         stores
             .search
             .cache_repo_details(&model("acme/repo-0000"))
             .unwrap();
-        // A repeated search hit touches the row; rewrites count no growth.
+        // A repeated search hit touches the row.
         stores.search.get_repo_details("acme/repo-0000").unwrap();
+        assert!(stores.search.grown_bytes() - grown < 64);
         stores.client.enforce_cache_bound(0).await;
         assert_eq!(stores.search.row_scans(), scans);
         assert_eq!(stores.client.cache_measurements(), 1);
@@ -1168,5 +1187,38 @@ mod tests {
         assert_eq!(stores.client.cache_measurements(), 5);
         let after = stores.client.cache_bound().await.unwrap();
         assert!(after.used_bytes <= after.max_bytes, "{after:?}");
+    }
+
+    #[tokio::test]
+    async fn records_the_bound_may_not_remove_do_not_make_every_write_measure() {
+        let stores = stores();
+        // A detail-named file this build cannot admit, which the bound may
+        // not remove, alone larger than the bound.
+        let detail = stores
+            .cache_dir
+            .join(format!("hf_{}_metadata_v1.json", "a".repeat(64)));
+        let mut body = br#"{"version":999,"pad":""#.to_vec();
+        body.extend(vec![b'x'; 4000]);
+        body.extend(br#""}"#);
+        std::fs::write(&detail, body).unwrap();
+        let protected = std::fs::metadata(&detail).unwrap().len();
+        let schema = stores.search.store_bytes().unwrap();
+        stores
+            .client
+            .set_cache_max_bytes(schema + protected / 2)
+            .await
+            .unwrap();
+        assert!(detail.exists());
+        let measured = stores.client.cache_measurements();
+        // Small writes after it: the record stays and nothing re-measures.
+        for index in 0..5 {
+            let tree = stores
+                .cache_dir
+                .join(format!("hf_acme_small{index}_files.json"));
+            write_aged(&tree, 1, 0);
+            stores.client.enforce_cache_bound(1).await;
+        }
+        assert!(detail.exists());
+        assert!(stores.client.cache_measurements() <= measured + 1);
     }
 }

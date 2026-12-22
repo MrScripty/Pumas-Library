@@ -61,6 +61,19 @@ describe('HfCacheSizePanel', () => {
     expect(screen.getByText('990.0 MB of 1.00 GB')).toBeInTheDocument();
   });
 
+  it('saves a size with more than two decimals unchanged, again and again', async () => {
+    const exact = { ...settings, max_bytes: 1_234_567_891 };
+    getSettings.mockResolvedValue({ success: true, settings: exact });
+    setSettings.mockResolvedValue({ success: true, settings: exact });
+    await open();
+    expect(screen.getByLabelText('Cache size (GB)')).toHaveValue(1.234567891);
+    for (const _ of [1, 2]) {
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      await waitFor(() => expect(setSettings).toHaveBeenLastCalledWith(1_234_567_891));
+    }
+    expect(setSettings).toHaveBeenCalledTimes(2);
+  });
+
   it('shows the backend refusal reason unchanged', async () => {
     getSettings.mockResolvedValue({ success: true, settings });
     setSettings.mockResolvedValue({ success: false, error: 'The cache size must be at least 1 byte.' });

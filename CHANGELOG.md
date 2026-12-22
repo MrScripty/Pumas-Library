@@ -20,14 +20,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   toolkit. `/v1/models` reports their engine, version and device. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
 
+- Failed runtime installs stay visible. Each version manager keeps its last
+  failed install or repair attempt, with its reason, until another attempt
+  starts or the user dismisses it; a cancelled attempt is not a failure.
+  `list_runtime_installs` reports these in a new `failures` array (additive),
+  and the new `dismiss_runtime_install_failure {app_id, started_at}` RPC
+  clears one, with a reason when nothing matched. Downloads › Runtimes lists
+  each failed attempt with the backend's reason and a Dismiss control, also
+  after a reload or when the failure happened while another view was open
+  (#282).
+
 ### Fixed
 
-- Connector usage survives a killed Pumas. A sharing session's usage was
-  saved only when the connector exited, so a Pumas killed mid-session lost
-  that session's calls and tokens. The running launch's counts are now
-  saved to the connector's settings as each call ends, and the exit adds
-  only what was not saved yet; `totals` (which include the running
-  session) count each call once.
+- Connector listener: a call for a model the owner picked to share that no
+  profile serves now is refused 503 `model_unavailable`, with its reason,
+  instead of 404 `model_not_shared`. Until the connector's next rescan
+  withdraws the model (up to 30 s for Community Tokens), the network is told
+  the model is shared here but unavailable for now. 404 `model_not_shared`
+  stays for models the owner never picked.
 
 - A llama.cpp router profile serves each model with the context it asks
   for while other models stay loaded. Pumas refused an explicit
@@ -42,6 +52,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   each now use 5.3 GB of VRAM between them (measured 2026-12-22 with
   `nvidia-smi` per process). Before, Qwen3-VL-2B was refused at 8192 and
   loaded with a 153,600-token context in 19.8 GB, 21.3 GB in all.
+- Find models' **Cached details (offline)** now lists every repository Pumas
+  has seen, not only anonymous file-lookup details. It also reads the search
+  cache's repository rows in `search.sqlite`, and details fetched while signed
+  in to Hugging Face are kept in their own record next to the anonymous one.
+  Gated and private records stay listed after sign-out. Each row shows how it
+  was seen (anonymously, with your Hugging Face token, or not recorded) and
+  the access it reported. On an install with 1,710 cached repositories and no
+  anonymous details, the view went from 0 results to all of them.
+- The Hugging Face caches record how each record was seen. `search.sqlite`
+  gains a nullable `seen_with` column (`anonymous` or `token`) on its search
+  and repository tables, repository tree files gain a `seen_with` field, and
+  token-seen detail records carry `"seen_with": "token"`. Older rows stay
+  untagged, and anonymous detail records keep their existing format.
+
+- Connector usage survives a killed Pumas. A sharing session's usage was
+  saved only when the connector exited, so a Pumas killed mid-session lost
+  that session's calls and tokens. The running launch's counts are now
+  saved to the connector's settings as each call ends, and the exit adds
+  only what was not saved yet; `totals` (which include the running
+  session) count each call once.
+
+- An ending runtime install is never missing from `list_runtime_installs`:
+  the attempt's end (its settled progress and any failure) is recorded before
+  it stops being reported as installing. Refusals of a second install name
+  the runtime as its plugin manifest does (`llama.cpp`, not `llama-cpp`)
+  (#282).
 
 ## [0.9.0] - 2026-12-21
 

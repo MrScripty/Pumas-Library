@@ -15,6 +15,7 @@ fn observation(client: &HuggingFaceClient, repo: &str, age: i64) -> Observation 
         ),
         ttl_seconds: REPO_CACHE_TTL_SECS,
         blocked_until: None,
+        seen_with: None,
     }
 }
 

@@ -358,6 +358,26 @@ impl Harness {
             .collect()
     }
 
+    /// A shared chat call for `model` at the running connector's listener:
+    /// its status and error code.
+    async fn shared_chat(&self, model: &str) -> (u16, Value) {
+        let listener = self.status()["listener"].as_str().unwrap().to_owned();
+        let secrets = self.read("run.secrets");
+        let key = secrets.lines().nth(1).unwrap().to_owned();
+        let response = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("{listener}/v1/chat/completions"))
+            .bearer_auth(key)
+            .json(&json!({"model": model, "messages": []}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
     /// Wait until the listener lists `models`.
     async fn wait_listed(&self, models: &[&str]) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
@@ -1074,6 +1094,45 @@ async fn sharing_starts_with_no_model_served_and_picks_one_up_when_it_loads() {
     let loaded = harness.status();
     assert!(loaded["policy"].get("slots").is_none(), "{loaded:#}");
     harness.assert_no_unexpected_signal();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_picked_model_no_longer_served_is_refused_for_now_not_as_unknown() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    harness.share().await;
+    harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    harness.wait_listed(&["qwen3-8b"]).await;
+    // Its profile stops serving it. Until the connector's next rescan
+    // withdraws it, the network may still route a call here.
+    harness.host.serve(&[]);
+    // The supervisor has updated the listener once it publishes that no
+    // picked model is served (it updates, then publishes): the refusal
+    // below is the listener's, not the window before the update.
+    harness
+        .wait("no picked model served", |status| {
+            status["shared_models_reason"].is_string()
+                && status["policy"]["served_models"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+        })
+        .await;
+    harness.wait_listed(&[]).await;
+    let (status, body) = harness.shared_chat("qwen3-8b").await;
+    assert_eq!(status, 503, "{body}");
+    assert_eq!(body["error"]["code"], "model_unavailable", "{body}");
+    // A model the owner never picked is not offered at all.
+    let (status, body) = harness.shared_chat("llama-3").await;
+    assert_eq!(status, 404, "{body}");
+    assert_eq!(body["error"]["code"], "model_not_shared", "{body}");
+    assert_eq!(harness.read("run.count").trim(), "1", "not restarted");
 }
 
 #[tokio::test(flavor = "multi_thread")]

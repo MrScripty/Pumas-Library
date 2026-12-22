@@ -83,7 +83,18 @@ export interface ModelCategory {
 
 export type RemoteSearchSource = 'huggingface' | 'cached';
 
+/** Which local store an offline record came from. */
+export type CachedDiscoverySource = 'anonymous-hf-detail-cache' | 'authenticated-hf-detail-cache' | 'hf-search-cache';
+/** Access the record reported when it was observed; search rows do not record it. */
+export type CachedDiscoveryVisibility = 'public-ungated' | 'gated' | 'private' | 'unknown';
+/** Whether the request that learned the record carried the user's Hugging Face token. */
+export type CachedDiscoverySeenWith = 'anonymous' | 'token';
+
 export interface CachedDiscoveryPresentation {
+  source: CachedDiscoverySource;
+  /** `null` when the record predates tagging. */
+  seenWith: CachedDiscoverySeenWith | null;
+  visibilityObserved: CachedDiscoveryVisibility;
   sourceUrl: string;
   observedAt: string;
   freshness: 'fresh' | 'stale';

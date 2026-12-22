@@ -12,7 +12,12 @@ import { modelCategoryLabel } from '../utils/modelCategories';
 import { projectServingState, type ModelServingState } from './modelServingState';
 import { LocalModelRow, type RowEngineInfo } from './LocalModelRow';
 import { LocalModelsEmptyState } from './LocalModelsEmptyState';
-import { RuntimeInstallRow, type RuntimeInstallView } from './RuntimeInstallRow';
+import {
+  RuntimeInstallFailureRow,
+  RuntimeInstallRow,
+  type RuntimeInstallFailureView,
+  type RuntimeInstallView,
+} from './RuntimeInstallRow';
 import { ModelMetadataModal } from './ModelMetadataModal';
 import { modelLocation, useLibraryVolumes } from '../hooks/useLibraryVolumes';
 import type { LibraryFilter } from './calm/navigation';
@@ -21,6 +26,7 @@ const EMPTY_SERVED: ServedModelStatus[] = [];
 const EMPTY_ROUTER_PROFILES: RouterProfileSyncStatus[] = [];
 const KNOWN_EMPTY: ServingControlObservation = { kind: 'known', rows: [] };
 const NO_RUNTIME_INSTALLS: readonly RuntimeInstallView[] = [];
+const NO_RUNTIME_INSTALL_FAILURES: readonly RuntimeInstallFailureView[] = [];
 const providerAsName = (provider: string): RowEngineInfo => ({ name: provider, iconSrc: '' });
 
 interface LibraryGroup {
@@ -98,8 +104,12 @@ interface LocalModelsListProps {
   isChoosingExistingLibrary?: boolean;
   /** Runtime installations in progress; the Downloads filter lists them first. */
   runtimeInstalls?: readonly RuntimeInstallView[];
+  /** Failed runtime install attempts; listed with the installs until dismissed. */
+  runtimeInstallFailures?: readonly RuntimeInstallFailureView[];
   /** Opens a runtime's version manager, where its install's progress is. */
   onOpenRuntimeInstall?: (appId: string) => void;
+  /** Asks the backend to forget a failed attempt; resolves to the reason it did not. */
+  onDismissRuntimeInstallFailure?: (appId: string, startedAt: string) => Promise<string | null>;
   /** Why the runtime install list could not be read again, if it could not. */
   runtimeInstallsError?: string | null;
 }
@@ -138,7 +148,9 @@ export function LocalModelsList({
   onChooseExistingLibrary,
   isChoosingExistingLibrary = false,
   runtimeInstalls = NO_RUNTIME_INSTALLS,
+  runtimeInstallFailures = NO_RUNTIME_INSTALL_FAILURES,
   onOpenRuntimeInstall,
+  onDismissRuntimeInstallFailure,
   runtimeInstallsError = null,
 }: LocalModelsListProps) {
   const serving = useMemo(
@@ -175,8 +187,13 @@ export function LocalModelsList({
   );
 
   const listedRuntimeInstalls = filter === 'downloads' ? runtimeInstalls : NO_RUNTIME_INSTALLS;
+  // A failure is dismissed through the backend; without that path it is not listed.
+  const listedRuntimeFailures = filter === 'downloads' && onDismissRuntimeInstallFailure
+    ? runtimeInstallFailures
+    : NO_RUNTIME_INSTALL_FAILURES;
+  const runtimeRowCount = listedRuntimeInstalls.length + listedRuntimeFailures.length;
 
-  if (groups.length === 0 && listedRuntimeInstalls.length === 0) {
+  if (groups.length === 0 && runtimeRowCount === 0) {
     if (filter === 'running') {
       return <>{profileNotices}<p className="note">Nothing is running. Use the run button on a model to start it.</p></>;
     }
@@ -203,15 +220,19 @@ export function LocalModelsList({
     <>
       {profileNotices}
       <div className="lib-list">
-      {listedRuntimeInstalls.length > 0 && (
+      {runtimeRowCount > 0 && (
         <section className="lib-group" aria-labelledby="group-runtime-installs">
           <h2 className="lib-group-h" id="group-runtime-installs">
-            Runtimes <span className="n">{listedRuntimeInstalls.length}</span>
+            Runtimes <span className="n">{runtimeRowCount}</span>
           </h2>
           <ul className="rows">
             {listedRuntimeInstalls.map((install) => (
               <RuntimeInstallRow key={install.appId} install={install} onOpen={onOpenRuntimeInstall}
                 stale={runtimeInstallsError} />
+            ))}
+            {onDismissRuntimeInstallFailure && listedRuntimeFailures.map((failure) => (
+              <RuntimeInstallFailureRow key={`failure:${failure.appId}:${failure.startedAt}`} failure={failure}
+                onOpen={onOpenRuntimeInstall} onDismiss={onDismissRuntimeInstallFailure} stale={runtimeInstallsError} />
             ))}
           </ul>
         </section>

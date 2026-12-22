@@ -214,7 +214,7 @@ pub async fn get_installation_progress(
 pub async fn list_runtime_installs(
     state: &AppState,
 ) -> pumas_library::Result<crate::contract::RuntimeInstallsOutcome> {
-    use crate::contract::{RuntimeInstall, RuntimeInstallsOutcome};
+    use crate::contract::{RuntimeInstall, RuntimeInstallFailure, RuntimeInstallsOutcome};
     let managers: Vec<(String, pumas_app_manager::VersionManager)> = state
         .version_managers
         .read()
@@ -223,14 +223,42 @@ pub async fn list_runtime_installs(
         .map(|(app_id, manager)| (app_id.clone(), manager.clone()))
         .collect();
     let mut installs = Vec::new();
+    let mut failures = Vec::new();
     for (app_id, manager) in managers {
-        let Some(tag) = manager.get_installing_tag().await else {
-            continue;
-        };
-        let progress = manager.get_installation_progress().await;
-        installs.extend(RuntimeInstall::new(app_id, tag, progress));
+        // One read per manager: an attempt that is ending is listed either
+        // as running or as failed, never as neither.
+        let status = manager.install_status().await;
+        if let Some(failure) = status.last_failure {
+            failures.push(RuntimeInstallFailure::new(
+                app_id.clone(),
+                failure.tag,
+                failure.started_at,
+                failure.error,
+            ));
+        }
+        if let Some(tag) = status.installing_tag {
+            installs.extend(RuntimeInstall::new(app_id, tag, status.progress));
+        }
     }
-    Ok(RuntimeInstallsOutcome::new(installs))
+    Ok(RuntimeInstallsOutcome::new(installs, failures))
+}
+
+/// Forget the failed attempt of `app_id` that started at `started_at`, so
+/// `list_runtime_installs` no longer reports it. A failure that is not kept
+/// (replaced by a later attempt, or already dismissed) is reported with a
+/// reason rather than as an error.
+pub async fn dismiss_runtime_install_failure(
+    state: &AppState,
+    app_id: &str,
+    started_at: &str,
+) -> pumas_library::Result<crate::contract::DismissRuntimeInstallFailureOutcome> {
+    use crate::contract::DismissRuntimeInstallFailureOutcome;
+    let manager = require_version_manager(state, app_id).await?;
+    Ok(if manager.dismiss_install_failure(started_at).await {
+        DismissRuntimeInstallFailureOutcome::dismissed()
+    } else {
+        DismissRuntimeInstallFailureOutcome::not_kept(manager.display_name(), started_at)
+    })
 }
 
 pub async fn validate_installations(

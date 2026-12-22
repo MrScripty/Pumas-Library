@@ -32,8 +32,8 @@ import { useLauncherUpdates } from './hooks/useLauncherUpdates';
 import { useModelPreferences } from './hooks/useModelPreferences';
 import { useRuntimeProfiles } from './hooks/useRuntimeProfiles';
 import { useRuntimeProviders } from './hooks/useRuntimeProviders';
-import { useRuntimeInstalls } from './hooks/useRuntimeInstalls';
-import type { RuntimeInstallView } from './components/RuntimeInstallRow';
+import { dismissRuntimeInstallFailure, useRuntimeInstalls } from './hooks/useRuntimeInstalls';
+import type { RuntimeInstallFailureView, RuntimeInstallView } from './components/RuntimeInstallRow';
 import { useSelectedAppVersions } from './hooks/useSelectedAppVersions';
 import { useServingStatus } from './hooks/useServingStatus';
 import type { AppIconState } from './types/apps';
@@ -104,7 +104,7 @@ export default function InferencePluginsApp() {
   const runtimeProfiles = useRuntimeProfiles();
   const servingStatus = useServingStatus();
   const { providers } = useRuntimeProviders();
-  const { installs: runtimeInstalls, error: runtimeInstallsError } = useRuntimeInstalls();
+  const { installs: runtimeInstalls, failures: runtimeInstallFailures, error: runtimeInstallsError } = useRuntimeInstalls();
 
   const selectedProvider = view.kind === 'engine' ? view.provider : null;
   const selectedAppId = selectedProvider
@@ -169,15 +169,23 @@ export default function InferencePluginsApp() {
   );
   const engineByProvider = useMemo(() => new Map(engines.map((engine) => [engine.provider, engine])), [engines]);
   const engineNames = useMemo(() => new Map(engines.map((engine) => [engine.provider, engine.name])), [engines]);
-  // Runtime installs the backend reports, named by the engine that opens them.
+  // Runtime installs and failed attempts the backend reports, named by the
+  // engine that opens them.
+  const engineNamesFor = useCallback(
+    (appId: string) => {
+      const provider = providers?.find((candidate) => candidate.app_id === appId)?.provider ?? null;
+      const engine = provider ? engineByProvider.get(provider) : undefined;
+      return { provider, name: engine?.name ?? appId };
+    },
+    [engineByProvider, providers]
+  );
   const runtimeInstallViews = useMemo<RuntimeInstallView[]>(
-    () =>
-      runtimeInstalls.map((install) => {
-        const provider = providers?.find((candidate) => candidate.app_id === install.appId)?.provider ?? null;
-        const engine = provider ? engineByProvider.get(provider) : undefined;
-        return { ...install, provider, name: engine?.name ?? install.appId };
-      }),
-    [engineByProvider, providers, runtimeInstalls]
+    () => runtimeInstalls.map((install) => ({ ...install, ...engineNamesFor(install.appId) })),
+    [engineNamesFor, runtimeInstalls]
+  );
+  const runtimeInstallFailureViews = useMemo<RuntimeInstallFailureView[]>(
+    () => runtimeInstallFailures.map((failure) => ({ ...failure, ...engineNamesFor(failure.appId) })),
+    [engineNamesFor, runtimeInstallFailures]
   );
   const openRuntimeInstall = useCallback(
     (appId: string) => {
@@ -437,7 +445,9 @@ export default function InferencePluginsApp() {
             activeVersion={appVersions.activeVersion}
             onChooseExistingLibrary={chooseLibraryRoot}
             runtimeInstalls={runtimeInstallViews}
+            runtimeInstallFailures={runtimeInstallFailureViews}
             onOpenRuntimeInstall={openRuntimeInstall}
+            onDismissRuntimeInstallFailure={dismissRuntimeInstallFailure}
             runtimeInstallsError={runtimeInstallsError}
           />
         )}

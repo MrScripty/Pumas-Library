@@ -142,31 +142,39 @@ pub(crate) async fn start(
     let plugins = crate::plugins::registry();
     #[cfg(feature = "inference-plugins")]
     for app in crate::VERSION_MANAGED_APPS {
+        // Messages name the runtime as its manifest does (`llama.cpp`), those
+        // of the recovery a manager runs while it is created included.
+        let display_name = plugins
+            .resolve_app_id(app.as_str())
+            .map_or(app.as_str(), |manifest| manifest.display_name());
+        let with_acquisition = || {
+            VersionManager::new_named_with_acquisition(
+                &root,
+                *app,
+                api.acquisition().clone(),
+                display_name,
+            )
+        };
         // Native archives and Python runtime wheels download through the one
         // shared acquisition owner, so they resume after network loss.
         let initialized =
             if app.uses_native_archive_installer() || *app == pumas_app_manager::AppId::Torch {
-                VersionManager::new_with_acquisition(&root, *app, api.acquisition().clone()).await
+                with_acquisition().await
             } else if app.uses_python_server_installer() {
                 // A Tier 1 server's builds come from its plugin manifest.
                 match crate::plugins::openai_server_spec(app.as_str()) {
-                    Some(spec) => {
-                        VersionManager::new_with_acquisition(&root, *app, api.acquisition().clone())
-                            .await
-                            .map(|manager| manager.with_python_server_spec(spec))
-                    }
+                    Some(spec) => with_acquisition()
+                        .await
+                        .map(|manager| manager.with_python_server_spec(spec)),
                     None => Err(pumas_library::PumasError::Config {
                         message: format!("{app} has no Tier 1 server manifest in this build"),
                     }),
                 }
             } else {
-                VersionManager::new(&root, *app).await
+                VersionManager::new(&root, *app)
+                    .await
+                    .map(|manager| manager.with_display_name(display_name))
             };
-        // Messages name the runtime as its manifest does (`llama.cpp`).
-        let initialized = initialized.map(|manager| match plugins.resolve_app_id(app.as_str()) {
-            Some(manifest) => manager.with_display_name(manifest.display_name()),
-            None => manager,
-        });
         match initialized {
             Ok(manager) => {
                 managers.insert(app.as_str().to_owned(), manager);

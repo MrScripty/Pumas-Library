@@ -363,16 +363,6 @@ pub(super) struct StagedPythonRuntime {
     pub(super) python_version: Option<String>,
 }
 
-/// The name logs and refusals give a managed Python runtime.
-pub(super) fn runtime_label(app: AppId) -> &'static str {
-    match app {
-        AppId::Torch => "Torch",
-        AppId::Vllm => "vLLM",
-        AppId::Sglang => "SGLang",
-        other => other.as_str(),
-    }
-}
-
 /// Whether `tag` names an installed version of the managed Python runtime
 /// `app`: a stable release for Torch, a stable release and one of its builds
 /// for a Tier 1 Python server.
@@ -2120,7 +2110,7 @@ impl VersionInstaller {
         )
         .map_err(|error| format!("the wheel HTTP client could not be created: {error}"))?;
         Ok(super::torch_wheels::TorchWheelAcquisition {
-            label: runtime_label(self.app_id),
+            label: self.display_name.clone(),
             consumer,
             root,
             lease: std::sync::Arc::new(staging._lock.clone()),
@@ -2141,7 +2131,7 @@ impl VersionInstaller {
 
     /// Record why some wheels keep pip's download, which cannot resume.
     pub(super) fn note_torch_pip_downloads(&self, log_path: &Path, reason: &str) {
-        let name = runtime_label(self.app_id);
+        let name = &self.display_name;
         warn!(%reason, "{name} wheels download through pip without resume");
         let note = format!(
             "Pumas shared download unavailable ({reason}); pip downloads these wheels and \
@@ -2824,7 +2814,7 @@ impl VersionInstaller {
             &mpsc::Sender<ProgressUpdate>,
         ) -> Result<StagedPythonRuntime>,
     ) -> Result<()> {
-        let name = runtime_label(self.app_id);
+        let name = &self.display_name;
         let versions_dir = self.versions_dir();
         fs::create_dir_all(&versions_dir)
             .await

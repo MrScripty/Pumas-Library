@@ -578,12 +578,10 @@ impl VersionInstaller {
         release: &GitHubRelease,
         progress_tx: mpsc::Sender<ProgressUpdate>,
     ) -> Result<()> {
-        let _attempt = self.torch_attempt_lock.try_lock().map_err(|_| {
-            failed(format!(
-                "{} installation already active",
-                torch::runtime_label(self.app_id)
-            ))
-        })?;
+        let _attempt = self
+            .torch_attempt_lock
+            .try_lock()
+            .map_err(|_| failed(format!("{} installation already active", self.display_name)))?;
         self.torch_control.start();
         let result = self
             .install_python_server_runtime_inner(tag, release, progress_tx)
@@ -598,7 +596,7 @@ impl VersionInstaller {
         release: &GitHubRelease,
         progress_tx: mpsc::Sender<ProgressUpdate>,
     ) -> Result<()> {
-        let name = torch::runtime_label(self.app_id);
+        let name = &self.display_name;
         let spec = self
             .python_server
             .clone()
@@ -714,7 +712,7 @@ impl VersionInstaller {
         log_path: &Path,
         progress_tx: &mpsc::Sender<ProgressUpdate>,
     ) -> Result<torch::StagedPythonRuntime> {
-        let name = torch::runtime_label(self.app_id);
+        let name = &self.display_name;
         let python_root = self.launcher_root.join("launcher-data/managed-python");
         let minors = super::super::torch_alternatives::managed_torch_candidate_minors(
             &python_root,
@@ -948,7 +946,7 @@ impl VersionInstaller {
                 return Ok((None, local_files));
             }
         };
-        let name = torch::runtime_label(self.app_id);
+        let name = &self.display_name;
         self.announce_torch_wheel_download(
             progress_tx,
             &format!("Downloading {} verified {name} wheels", wheels.len()),
@@ -1012,7 +1010,7 @@ impl VersionInstaller {
                 return Ok((wheel.clone(), None));
             }
         };
-        let name = torch::runtime_label(self.app_id);
+        let name = &self.display_name;
         self.announce_torch_wheel_download(
             progress_tx,
             &format!("Downloading the verified {name} release wheel"),

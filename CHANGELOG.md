@@ -160,6 +160,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Installer messages shared by several runtimes take the runtime's name from
+  its plugin manifest, as the version manager's already do, instead of from
+  two tables in the code. No message reads differently
+  ([#386](https://github.com/MrScripty/Pumas-Library/issues/386)).
 - Hugging Face cache results no longer expire after 24 hours, or at any age.
   A saved search, file list or model detail is reused until the size limit
   removes it, you refresh it, or a newer search shows the repository changed.

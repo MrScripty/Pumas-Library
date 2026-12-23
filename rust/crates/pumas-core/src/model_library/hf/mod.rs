@@ -17,6 +17,7 @@
 mod acquisition_source;
 mod auth;
 mod bundles;
+pub(crate) mod cache_bound;
 mod companion_backfill;
 mod companions;
 mod download;
@@ -1057,18 +1058,9 @@ impl WebSource for HuggingFaceClient {
     }
 
     fn is_cache_fresh(&self, key: &str) -> bool {
-        let cache_path = self.get_cache_path(key, "files");
-        if !cache_path.exists() {
-            return false;
-        }
-
-        // Check if cache is within TTL
-        std::fs::metadata(&cache_path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.elapsed().ok())
-            .map(|elapsed| elapsed.as_secs() < REPO_CACHE_TTL_SECS)
-            .unwrap_or(false)
+        // Cached trees do not expire by age; they are reused until the HF
+        // cache size bound evicts them.
+        self.get_cache_path(key, "files").exists()
     }
 
     async fn on_network_restored(&self) {

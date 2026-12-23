@@ -1147,6 +1147,7 @@ test('model-import, search, download-start and conversion requests match the Rus
     lookup_hf_metadata_for_bundle_directory: contract.decodeBundleDirectoryParams,
     detect_sharded_sets: contract.decodeDetectShardedSetsParams,
     search_hf_models: contract.decodeSearchHfModelsParams,
+    set_hf_cache_settings: contract.decodeSetHfCacheSettingsParams,
     start_model_download_from_hf: contract.decodeDownloadModelFromHfParams,
     start_model_conversion: contract.decodeStartModelConversionParams,
     cancel_model_conversion: contract.decodeConversionIdParams,

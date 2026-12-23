@@ -5,8 +5,8 @@ use super::shared::parse_params;
 use crate::connector_supervisor::{Command, ConnectorSupervisor};
 use crate::contract::{
     AcceptConnectorNoticeParams, ConnectorCommandOutcome, ConnectorIdParams,
-    ConnectorStatusOutcome, ConnectorStatusParams, SetConnectorPolicyParams,
-    SetConnectorSharingParams, StartConnectorEnrollmentParams,
+    ConnectorStatusOutcome, ConnectorStatusParams, ConnectorVersionsParams, InstallConnectorParams,
+    SetConnectorPolicyParams, SetConnectorSharingParams, StartConnectorEnrollmentParams,
 };
 use crate::server::AppState;
 use axum::extract::State;
@@ -74,8 +74,30 @@ pub(crate) async fn install_connector(
     state: &AppState,
     params: &Value,
 ) -> pumas_library::Result<Value> {
-    let params: ConnectorIdParams = parse_params("install_connector", params)?;
-    run(state, &params.connector_id, Command::Install).await
+    let params: InstallConnectorParams = parse_params("install_connector", params)?;
+    run(
+        state,
+        &params.connector_id,
+        Command::Install {
+            version: params.version,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn list_connector_versions(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: ConnectorVersionsParams = parse_params("list_connector_versions", params)?;
+    match supervisor(state) {
+        Ok(supervisor) => Ok(serde_json::to_value(
+            supervisor
+                .versions(&params.connector_id, params.force_refresh)
+                .await,
+        )?),
+        Err(refusal) => answer(*refusal),
+    }
 }
 
 pub(crate) async fn start_connector_enrollment(

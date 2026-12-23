@@ -41,6 +41,12 @@ export function useRemoteModelSearch({
   const hydratedRepoIdsRef = useRef<Set<string>>(new Set());
   const hydrationContextRef = useRef<string | null>(null);
   const inFlightHydrationsRef = useRef<Map<string, Promise<void>>>(new Map());
+  // An explicit refresh asks the backend to fetch the search again instead
+  // of reusing its cached result; cached results never expire by age.
+  const [refreshCount, setRefreshCount] = useState(0);
+  // The query a refresh was asked for: a query edited meanwhile is an
+  // ordinary search, not a refresh.
+  const refreshRequestedRef = useRef<string | null>(null);
   const selectedSource = effectiveSearchSource(searchQuery, source);
   const requestContext = JSON.stringify([enabled, selectedSource, searchQuery.trim()]);
   const visibleResults = resultContext === requestContext ? results : EMPTY_RESULTS;
@@ -112,7 +118,11 @@ export function useRemoteModelSearch({
           ? `cache:${trimmedQuery}` : trimmedQuery;
         // Discovery may reuse local details, but must not fetch a tree/config
         // for each result. A selected menu requests its details separately.
-        const result = await api.search_hf_models(query, null, 25, 0);
+        const refresh = refreshRequestedRef.current === trimmedQuery && selectedSource !== 'cached';
+        refreshRequestedRef.current = null;
+        const result = refresh
+          ? await api.search_hf_models(query, null, 25, 0, true)
+          : await api.search_hf_models(query, null, 25, 0);
         if (!isActive || generation !== generationRef.current) {
           return;
         }
@@ -149,7 +159,16 @@ export function useRemoteModelSearch({
       isActive = false;
       clearTimeout(handle);
     };
-  }, [enabled, searchQuery, debounceMs, selectedSource, requestContext]);
+  }, [enabled, searchQuery, debounceMs, selectedSource, requestContext, refreshCount]);
+
+  // The offline view (including a typed `cache:` query) sends nothing
+  // upstream, so it has nothing to refresh.
+  const canRefresh = enabled && selectedSource !== 'cached' && searchQuery.trim() !== '';
+  const refresh = useCallback(() => {
+    if (!canRefresh) return;
+    refreshRequestedRef.current = searchQuery.trim();
+    setRefreshCount((count) => count + 1);
+  }, [canRefresh, searchQuery]);
 
   // `refresh` asks the backend again for a result whose details are already
   // loaded, so its "already in your library" marks follow a finished download.
@@ -278,5 +297,7 @@ export function useRemoteModelSearch({
     hydrationErrors,
     hydrateModelDetails,
     refreshDownloadDetails,
+    refresh,
+    canRefresh,
   };
 }

@@ -184,12 +184,13 @@ fn failure(message: impl Into<String>) -> PumasError {
 /// On top of that, each runtime is qualified per platform:
 ///
 /// - Linux qualifies every binary runtime.
-/// - Windows qualifies Torch, ONNX Runtime, trellis.cpp, llama.cpp, Basalt
-///   and Ollama. Their whole lifecycle rests on the Job: start, listener
-///   attribution from the Job's TCP table, and stop and restart by
-///   terminating the Job (which also ends Ollama's runner processes).
-/// - macOS (Apple Silicon) qualifies Torch, ONNX Runtime, llama.cpp and
-///   Ollama.
+/// - Windows qualifies Torch, ONNX Runtime, trellis.cpp, llama.cpp, Basalt,
+///   Ollama and stable-diffusion.cpp. Their whole lifecycle rests on the Job:
+///   start, listener attribution from the Job's TCP table, and stop and
+///   restart by terminating the Job (which also ends Ollama's runner
+///   processes).
+/// - macOS (Apple Silicon) qualifies Torch, ONNX Runtime, llama.cpp, Ollama
+///   and stable-diffusion.cpp.
 ///
 /// A refusal names the supported runtimes. It also says whether the refused
 /// runtime is planned for that platform or out of scope there, and why. The
@@ -208,6 +209,7 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
                 Provider::LlamaCpp,
                 Provider::Basalt,
                 Provider::Ollama,
+                Provider::SdCpp,
             ],
         ),
         "macos" => (
@@ -217,6 +219,7 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
                 Provider::OnnxRuntime,
                 Provider::LlamaCpp,
                 Provider::Ollama,
+                Provider::SdCpp,
             ],
         ),
         other => (other, &[]),
@@ -263,14 +266,6 @@ fn platform_plan(provider: crate::models::RuntimeProviderId, os: &str) -> Option
     Some(match (provider, os) {
         (Provider::Basalt, "macos") => {
             "Basalt is out of scope on macOS: Basalt publishes no macOS build"
-        }
-        (Provider::SdCpp, "windows") => {
-            "stable-diffusion.cpp on Windows is implemented from upstream's published asset \
-             names but has not run on Windows yet"
-        }
-        (Provider::SdCpp, "macos") => {
-            "stable-diffusion.cpp on macOS is implemented from upstream's published asset \
-             names but has not run on macOS yet"
         }
         (Provider::TrellisCpp, "macos") => {
             "trellis.cpp is out of scope on macOS: trellis.cpp publishes no macOS build"

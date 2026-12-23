@@ -366,3 +366,197 @@ async fn registry_documents_are_checked_against_their_descriptor() {
         body
     );
 }
+
+/// A zip of `entries`, each holding a few bytes, laid out as upstream packs
+/// them (its CI zips the build's `bin` directory flat).
+fn upstream_zip(dir: &Path, name: &str, entries: &[&str]) -> File {
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    let path = dir.join(name);
+    let mut writer = ZipWriter::new(File::create(&path).unwrap());
+    for entry in entries {
+        writer
+            .start_file(*entry, SimpleFileOptions::default().unix_permissions(0o644))
+            .unwrap();
+        writer.write_all(b"MZ fixture").unwrap();
+    }
+    writer.finish().unwrap();
+    File::open(path).unwrap()
+}
+
+/// This host's upstream build: its zips, in the order Pumas extracts them,
+/// and the build they are. Windows installs the CUDA 12 zip and upstream's
+/// separate CUDA runtime zip; macOS the Metal zip; Linux the CPU zip. The
+/// archives hold upstream's file names, not its binaries.
+fn this_hosts_build(dir: &Path) -> (Vec<File>, distribution::SdBuild) {
+    if cfg!(windows) {
+        let build = upstream_zip(
+            dir,
+            "sd-master-9c4cbc6-bin-win-cuda12-x64.zip",
+            &[
+                "sd-cli.exe",
+                "sd-server.exe",
+                "stable-diffusion.dll",
+                "ggml.dll",
+                "ggml-base.dll",
+                "ggml-cpu.dll",
+                "ggml-cuda.dll",
+                "ggml.txt",
+                "stable-diffusion.cpp.txt",
+                "cutlass.txt",
+                "start-server.bat",
+                "start-server.sh",
+            ],
+        );
+        let runtime = upstream_zip(
+            dir,
+            distribution::WINDOWS_CUDA_RUNTIME_ASSET,
+            &["cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll"],
+        );
+        (vec![build, runtime], distribution::SdBuild::Cuda12)
+    } else if cfg!(target_os = "macos") {
+        let build = upstream_zip(
+            dir,
+            "sd-master-9c4cbc6-bin-Darwin-macOS-26.7.3-arm64.zip",
+            &[
+                "sd-cli",
+                "sd-server",
+                "ggml.txt",
+                "stable-diffusion.cpp.txt",
+                "start-server.sh",
+                "start-server.bat",
+            ],
+        );
+        (vec![build], distribution::SdBuild::Metal)
+    } else {
+        let build = upstream_zip(
+            dir,
+            "sd-master-9c4cbc6-bin-Linux-Ubuntu-24.04-x86_64.zip",
+            &[
+                "sd-cli",
+                "sd-server",
+                "ggml.txt",
+                "start-server.sh",
+                "start-server.bat",
+            ],
+        );
+        (vec![build], distribution::SdBuild::Cpu)
+    }
+}
+
+/// Upstream's zips for this host extract with the server at the version
+/// root under the name Pumas launches (`sd-server.exe` on Windows), runnable,
+/// beside its libraries; the Windows CUDA 12 build carries the CUDA runtime
+/// its driver check reads.
+#[test]
+fn this_hosts_upstream_zips_install_the_server_where_pumas_launches_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let stage = dir.path().join("stage");
+    std::fs::create_dir(&stage).unwrap();
+    let (files, build) = this_hosts_build(dir.path());
+    extract(SdCppSet::Archives, build, None, files, &stage).unwrap();
+    let server = stage.join(distribution::entry_relative_path());
+    assert_eq!(
+        distribution::entry_relative_path(),
+        if cfg!(windows) {
+            "sd-server.exe"
+        } else {
+            "sd-server"
+        }
+    );
+    assert!(server.is_file(), "{}", server.display());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&server).unwrap().permissions().mode();
+        assert_eq!(mode & 0o111, 0o111, "{mode:o}");
+    }
+    if cfg!(windows) {
+        for beside in ["stable-diffusion.dll", "ggml-cuda.dll", "cudart64_12.dll"] {
+            assert!(stage.join(beside).is_file(), "{beside}");
+        }
+        assert_eq!(distribution::installed_cuda_major(&stage), Some(12));
+    } else {
+        assert_eq!(distribution::installed_cuda_major(&stage), None);
+    }
+}
+
+/// A build without the server (an archive of only the CLI, as releases
+/// before `sd-server` shipped) is refused with the reason, naming the file
+/// Pumas looked for.
+#[test]
+fn a_zip_without_the_server_is_refused_with_the_name_it_lacks() {
+    let dir = tempfile::tempdir().unwrap();
+    let stage = dir.path().join("stage");
+    std::fs::create_dir(&stage).unwrap();
+    let cli = if cfg!(windows) { "sd.exe" } else { "sd" };
+    let zip = upstream_zip(
+        dir.path(),
+        "sd-master-1a2b3c4-bin-cli.zip",
+        &[cli, "ggml.txt"],
+    );
+    let refusal = extract(
+        SdCppSet::Archives,
+        distribution::SdBuild::Cpu,
+        None,
+        vec![zip],
+        &stage,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        refusal.contains(&format!(
+            "has no {}; it is not a server build",
+            distribution::entry_relative_path()
+        )),
+        "{refusal}"
+    );
+}
+
+/// A tag that names no build, or names a build its release does not publish
+/// for this host, is refused with the reason before anything downloads.
+#[test]
+fn a_tag_without_a_build_or_this_hosts_archive_is_refused_with_the_reason() {
+    if distribution::host_unavailable_reason().is_none() {
+        let refusal = build_of("master-1283-9c4cbc6").unwrap_err().to_string();
+        assert!(refusal.contains("does not name a build"), "{refusal}");
+    }
+    let assets: Vec<pumas_library::network::GitHubAsset> = [
+        "sd-master-9c4cbc6-bin-win-cuda12-x64.zip",
+        "sd-master-9c4cbc6-bin-Darwin-macOS-26.7.3-arm64.zip",
+        "sd-master-9c4cbc6-bin-Linux-Ubuntu-24.04-x86_64.zip",
+    ]
+    .into_iter()
+    .map(|name| pumas_library::network::GitHubAsset {
+        name: name.into(),
+        size: 1,
+        download_url: format!("https://example.invalid/{name}"),
+        content_type: None,
+    })
+    .collect();
+    let refusal = archive_names(
+        "master-1283-9c4cbc6+vulkan",
+        distribution::SdBuild::Vulkan,
+        &assets,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        refusal.contains("publishes no Vulkan archive for"),
+        "{refusal}"
+    );
+    if cfg!(windows) {
+        // The CUDA 12 build is its zip and upstream's CUDA runtime zip.
+        assert_eq!(
+            archive_names(
+                "master-1283-9c4cbc6+cuda12",
+                distribution::SdBuild::Cuda12,
+                &assets
+            )
+            .unwrap(),
+            [
+                "sd-master-9c4cbc6-bin-win-cuda12-x64.zip",
+                distribution::WINDOWS_CUDA_RUNTIME_ASSET
+            ]
+        );
+    }
+}

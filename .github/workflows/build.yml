@@ -1473,9 +1473,9 @@ jobs:
       - name: Describe every final candidate artifact and metadata byte
         run: python scripts/release/write-release-metadata.py release-candidate --build-id "github-${{ github.run_id }}-${{ github.run_attempt }}"
       # The release-artifact check: exactly the plan's assets, an SBOM bound to
-      # each artifact's bytes, provenance for this commit, and full checksums.
+      # each artifact's bytes, and full checksums.
       - name: Verify the candidate carries every planned release asset
-        run: node scripts/release/check-artifacts.mjs release-candidate release-assets "${{ github.sha }}"
+        run: node scripts/release/check-artifacts.mjs release-candidate release-assets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-candidate

@@ -82,10 +82,10 @@ test('manual candidate dispatch is opt-in, source-pinned and cannot publish', ()
   assert.match(workflow, /permissions:\n  contents: read/);
   assert.doesNotMatch(workflow, /contents: write|gh release|git tag|git push|create-release|publish: always/);
   assert.match(job('release-candidate'), /write-release-metadata.py release-candidate --build-id/);
-  // The candidate passes the release-artifact check (SBOMs, provenance,
-  // checksums) for its own commit after its metadata is written.
+  // The candidate passes the release-artifact check (SBOMs, checksums)
+  // after its metadata is written.
   const candidate = job('release-candidate');
-  const assetCheck = 'check-artifacts.mjs release-candidate release-assets "${{ github.sha }}"';
+  const assetCheck = 'check-artifacts.mjs release-candidate release-assets\n';
   assert.ok(candidate.includes(assetCheck));
   assert.ok(candidate.indexOf('write-release-metadata.py') < candidate.indexOf(assetCheck));
   assert.ok(candidate.indexOf(assetCheck) < candidate.indexOf('name: release-candidate\n'));

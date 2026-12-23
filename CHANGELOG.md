@@ -159,6 +159,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   source build of upstream `main` once the release variant is qualified.
   Until then Linux x86_64 keeps sharing from the source build.
 
+### Removed
+
+- The release no longer carries the unsigned in-toto provenance file
+  (`PumasLibrary_<version>_Provenance.jsonl`), and CI no longer generates or
+  checks it. A release now has 35 assets: the sixteen downloads, one SPDX
+  SBOM per download, the third-party notices, `LICENSE.txt` and the SHA-256
+  checksums. The release-artifact check
+  (`check-artifacts.mjs … release-assets`) no longer takes a source commit
+  and refuses one with a reason; the Draft release workflow still checks
+  that the tag names the built commit.
+
 ### Fixed
 
 - Run options no longer list trellis.cpp, stable-diffusion.cpp or other

@@ -5,7 +5,6 @@ import argparse
 import datetime
 import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -28,7 +27,7 @@ def release_metadata_filenames(plan, version):
     }
 
 
-def write_metadata(directory, build_id, source, repository=ROOT):
+def write_metadata(directory, build_id, repository=ROOT):
     directory, repository = Path(directory), Path(repository)
     version = json.loads((repository / "package.json").read_text(encoding="utf-8"))["version"]
     plan = json.loads(
@@ -48,8 +47,8 @@ def write_metadata(directory, build_id, source, repository=ROOT):
         path = directory / name
         if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
             raise ValueError("metadata requires regular nonempty final artifacts")
-    # The attribution generated for this build from the same checkout; record
-    # its digests in provenance instead of committing the generated files.
+    # The attribution generated for this build from the same checkout; the
+    # generated files are attached, never committed.
     inventories, notices = {}, []
     for profile in release_attribution.PROFILES:
         inventory, text = release_attribution.load_current(repository, profile)
@@ -59,10 +58,8 @@ def write_metadata(directory, build_id, source, repository=ROOT):
     # llama.cpp and Torch on request, so SBOMs list none and the collected
     # notices already describe them as downloaded, not bundled.
     created = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    subjects = []
     for filename, artifact in sorted(artifacts.items()):
         sha = digest(directory / filename)
-        subjects.append({"name": filename, "digest": {"sha256": sha}})
         profile = "s3" if artifact.get("variant") == "headless-inference" else "default"
         packages = [
             {
@@ -124,51 +121,7 @@ def write_metadata(directory, build_id, source, repository=ROOT):
         with (directory / (filename + ".spdx.json")).open("x", encoding="utf-8") as stream:
             stream.write(json.dumps(document, indent=2) + "\n")
     shutil.copyfile(repository / "LICENSE", directory / metadata_names["project-license"])
-    combined_notices = b"\n\n".join(notices)
-    (directory / metadata_names["third-party-notices"]).write_bytes(combined_notices)
-    provenance = {
-        "_type": "https://in-toto.io/Statement/v1",
-        "subject": subjects,
-        "predicateType": "https://slsa.dev/provenance/v1",
-        "predicate": {
-            "buildDefinition": {
-                "buildType": "https://github.com/MrScripty/Pumas-Library/candidate-assembly/v1",
-                "externalParameters": {"build_id": build_id, "version": version},
-                "internalParameters": {
-                    "unsigned": True,
-                    "qualification": "unverified_candidate",
-                    "assurance": "self-reported assembly; no SLSA level or model/license acceptance claimed",
-                    "source_tree": source["tree"],
-                    "artifact_plan_sha256": digest(
-                        repository / "scripts/release/artifact-plan.json"
-                    ),
-                    "rust_lock_sha256": digest(repository / "rust/Cargo.lock"),
-                    "pnpm_lock_sha256": digest(repository / "pnpm-lock.yaml"),
-                    "attribution_input_profiles": {
-                        profile: {
-                            "input_sha256": inventory["input_sha256"],
-                            "notices_sha256": inventory["notices_sha256"],
-                        }
-                        for profile, inventory in inventories.items()
-                    },
-                    "third_party_notices": {
-                        "filename": metadata_names["third-party-notices"],
-                        "sha256": hashlib.sha256(combined_notices).hexdigest(),
-                    },
-                },
-                "resolvedDependencies": [
-                    {
-                        "uri": "git+https://github.com/MrScripty/Pumas-Library",
-                        "digest": {"gitCommit": source["head"]},
-                    }
-                ],
-            },
-            "runDetails": {"builder": {"id": source["builder"]}},
-        },
-    }
-    (directory / metadata_names["release-provenance"]).write_text(
-        json.dumps(provenance) + "\n", encoding="utf-8"
-    )
+    (directory / metadata_names["third-party-notices"]).write_bytes(b"\n\n".join(notices))
     final = sorted(p for p in directory.iterdir() if p.name != checksums_name)
     if any(p.is_symlink() or not p.is_file() for p in final):
         raise ValueError("final metadata inventory must contain regular files only")
@@ -190,13 +143,7 @@ def main():
 
     if git("status", "--porcelain", "--untracked-files=no"):
         raise ValueError("candidate metadata requires unchanged tracked source inputs")
-    source = {
-        "head": git("rev-parse", "HEAD"),
-        "tree": git("rev-parse", "HEAD^{tree}"),
-        "builder": "https://github.com/"
-        + os.environ.get("GITHUB_WORKFLOW_REF", "MrScripty/Pumas-Library/local-candidate-assembly"),
-    }
-    write_metadata(args.directory, args.build_id, source)
+    write_metadata(args.directory, args.build_id)
 
 
 if __name__ == "__main__":

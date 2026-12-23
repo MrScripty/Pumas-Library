@@ -284,8 +284,10 @@ and macOS ARM64 archives through `headless_inference_ci.py` and the existing
 strict `headless_inference_build.py` producer. Candidate assembly requires all
 three in addition to the thirteen existing assets. A missing or failed native
 job blocks the combined candidate. No workflow step publishes a release.
-Pull requests and ordinary (non-candidate) manual runs also run the bounded Linux-only
-`review-inference-linux` job on the existing `ubuntu-24.04` runner. It checks out
+Pushes to `main`, ordinary (non-candidate) manual runs, and pull requests that
+change an input of the candidate or carry the `ci:package` label
+([Pull request job selection](docs/DEVELOPMENT.md#pull-request-job-selection))
+also run the bounded Linux-only `review-inference-linux` job on the existing `ubuntu-24.04` runner. It checks out
 the exact PR head (or manual run SHA), uses the same strict release producer,
 extracts the archive, and compares authenticated core/RPC startup identities.
 Review archives and diagnostic evidence are retained for seven days under

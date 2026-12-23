@@ -70,8 +70,8 @@ request admission.
 
 The cross-platform real-process regression observes complete acknowledgement,
 all applicable SSE end-of-body results, and successful process exit without any
-OS signal. It and the owned-transport unit regressions run on native Linux,
-macOS and Windows CI (`torch-quality` job). These deterministic local-process tests do not qualify a distributed
+OS signal. It and the owned-transport unit regressions run on native Linux
+(`rust-quality` and `headless` jobs), macOS and Windows (`torch-quality` job) CI. These deterministic local-process tests do not qualify a distributed
 cluster, packaged Electron, or real model execution.
 
 ## Shared acquisition integration

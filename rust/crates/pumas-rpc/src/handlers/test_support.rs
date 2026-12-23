@@ -69,7 +69,10 @@ pub(crate) async fn build_test_app_state_with_hf(launcher_root: &Path) -> AppSta
     build_test_app_state_with_api(launcher_root, api).await
 }
 
-pub(crate) async fn build_test_app_state_with_api(launcher_root: &Path, api: PumasApi) -> AppState {
+pub(crate) async fn build_test_app_state_with_api(
+    #[cfg_attr(not(feature = "inference-plugins"), allow(unused_variables))] launcher_root: &Path,
+    api: PumasApi,
+) -> AppState {
     #[cfg(not(feature = "inference-plugins"))]
     {
         AppState {

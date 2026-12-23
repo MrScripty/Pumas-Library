@@ -316,6 +316,7 @@
         "engine_address",
         "token_refused",
         "box_disabled",
+        "unsupported_version",
         "confirm_timeout",
         "locked",
         "stopped"

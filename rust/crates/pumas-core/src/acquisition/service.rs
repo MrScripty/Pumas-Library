@@ -3922,9 +3922,10 @@ mod tests {
             let _ = stop_tx.take().unwrap().send(());
         }
         if result.is_none() {
-            result = tokio::time::timeout(Duration::from_secs(1), &mut transfer)
-                .await
-                .ok();
+            // Real time, for real disk flushes: a slow disk needs over a second.
+            // Every mode's 30 s budget has more than `guard` left if it was
+            // wrongly restarted, so a transfer that ignores it still fails here.
+            result = tokio::time::timeout(guard, &mut transfer).await.ok();
         }
         let finished_in_budget = result.is_some();
         if result.is_none() {

@@ -3923,8 +3923,8 @@ mod tests {
         }
         if result.is_none() {
             // Real time, for real disk flushes: a slow disk needs over a second.
-            // Every mode's 30 s budget has more than `guard` left if it was
-            // wrongly restarted, so a transfer that ignores it still fails here.
+            // Where the budget has expired, one that was ignored or wrongly
+            // restarted outlasts `guard`, so the test still fails here.
             result = tokio::time::timeout(guard, &mut transfer).await.ok();
         }
         let finished_in_budget = result.is_some();

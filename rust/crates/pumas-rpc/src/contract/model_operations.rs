@@ -826,6 +826,16 @@ pub struct CapabilitiesResponse {
     /// Modalities the served model accepts and produces, from its runtime.
     pub modalities: ModalitySet,
     pub capabilities: Vec<CapabilityDescriptor>,
+    /// Whether the serving's server turns the model's tool-call markup into
+    /// OpenAI `tool_calls`, with the parser it runs or why it runs none.
+    /// Present for runtimes where Pumas chooses the parser (vLLM, SGLang).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<pumas_library::models::ServedOutputParsing>,
+    /// Whether the serving's server returns the model's thinking apart from
+    /// its answer, with the parser it runs or why it runs none. Present for
+    /// runtimes where Pumas chooses the parser (vLLM, SGLang).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<pumas_library::models::ServedOutputParsing>,
 }
 /// The license terms the library records for a model's files. Pumas downloads
 /// weights for a caller and does not redistribute them; the terms are the
@@ -878,6 +888,16 @@ pub struct ServedModelEntry {
     /// Modalities the served model accepts and produces, from its runtime.
     pub modalities: ModalitySet,
     pub capabilities: Vec<CapabilityDescriptor>,
+    /// Whether the serving's server turns the model's tool-call markup into
+    /// OpenAI `tool_calls`, with the parser it runs or why it runs none.
+    /// Present for runtimes where Pumas chooses the parser (vLLM, SGLang).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<pumas_library::models::ServedOutputParsing>,
+    /// Whether the serving's server returns the model's thinking apart from
+    /// its answer, with the parser it runs or why it runs none. Present for
+    /// runtimes where Pumas chooses the parser (vLLM, SGLang).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<pumas_library::models::ServedOutputParsing>,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Serialize)]

@@ -162,6 +162,7 @@ struct Harness {
     _dir: tempfile::TempDir,
     dir: PathBuf,
     supervisor: ConnectorSupervisor,
+    secrets: pumas_library::secret_store::SecretStore,
     memory: Arc<MemorySecrets>,
     host: Arc<FakeHost>,
 }
@@ -215,11 +216,27 @@ fn start(install: bool) -> Harness {
     }
     let (secrets, memory) = pumas_library::secret_store::SecretStore::in_memory();
     let host = FakeHost::new();
-    let supervisor = ConnectorSupervisor::start(
+    let supervisor = supervise(&root, &secrets, &host);
+    Harness {
+        _dir: dir,
+        dir: root.join(CONNECTOR),
+        supervisor,
+        secrets,
+        memory,
+        host,
+    }
+}
+
+fn supervise(
+    root: &Path,
+    secrets: &pumas_library::secret_store::SecretStore,
+    host: &Arc<FakeHost>,
+) -> ConnectorSupervisor {
+    ConnectorSupervisor::start(
         SupervisorConfig {
-            connectors_dir: root.clone(),
+            connectors_dir: root.to_owned(),
             registry: Arc::new(crate::plugins::registry()),
-            secrets,
+            secrets: secrets.clone(),
             tools: HostTools {
                 git: None,
                 go: None,
@@ -227,17 +244,20 @@ fn start(install: bool) -> Harness {
             },
         },
         host.clone(),
-    );
-    Harness {
-        _dir: dir,
-        dir: root.join(CONNECTOR),
-        supervisor,
-        memory,
-        host,
-    }
+    )
 }
 
 impl Harness {
+    /// Quit Pumas and start it again on the same settings, keychain and
+    /// host, as after a restart.
+    async fn restart(&mut self) {
+        tokio::time::timeout(Duration::from_secs(30), self.supervisor.shutdown())
+            .await
+            .expect("the supervisor stops");
+        let root = self.dir.parent().unwrap().to_owned();
+        self.supervisor = supervise(&root, &self.secrets, &self.host);
+    }
+
     fn instance(&self) -> PathBuf {
         self.dir.join("instance")
     }
@@ -619,6 +639,12 @@ async fn an_unexpected_exit_is_restarted_with_backoff() {
         .unwrap_or_default();
     assert!(message.contains("giving up"), "{waiting}");
     assert!(message.contains("[redacted]"), "{message}");
+    // The state says why it restarts.
+    assert_eq!(
+        waiting["state"]["reason"].as_str(),
+        Some(message),
+        "{waiting}"
+    );
     for secret in harness
         .read("run.secrets")
         .lines()
@@ -689,6 +715,87 @@ async fn a_retryable_error_line_stays_shown_while_it_restarts() {
     assert_eq!(
         waiting["last_error"]["message"], "the run ended with gateway_unreachable",
         "{waiting:#}"
+    );
+    assert_eq!(
+        waiting["state"]["reason"], "the run ended with gateway_unreachable",
+        "{waiting:#}"
+    );
+    assert!(
+        waiting["state"].get("token_refused").is_none(),
+        "{waiting:#}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_box_token_fails_with_the_owners_action() {
+    if !on_this_host() {
+        return;
+    }
+    let (harness, failed) = run_error("token_refused").await;
+    assert_eq!(failed["state"]["state"], "failed", "{failed:#}");
+    assert_eq!(failed["state"]["token_refused"], true, "{failed:#}");
+    let reason = failed["state"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("no longer accepts this box's token")
+            && reason.contains("remove the enrolment and enrol again"),
+        "{reason}"
+    );
+    // The connector's own code and words stay in the last error.
+    assert_eq!(failed["last_error"]["code"], "token_refused", "{failed:#}");
+    assert_eq!(
+        failed["last_error"]["message"], "the run ended with token_refused",
+        "{failed:#}"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(harness.read("run.count").trim(), "1", "not restarted");
+}
+
+/// A run that reports `disconnected` and keeps reconnecting.
+async fn disconnected(reason: &str, token_refused: bool) -> Value {
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    std::fs::write(harness.instance().join("disconnect"), reason).unwrap();
+    if token_refused {
+        std::fs::write(harness.instance().join("disconnect-token"), "").unwrap();
+    }
+    harness.share().await;
+    harness
+        .wait("reconnecting", |status| {
+            status["state"]["state"] == "reconnecting"
+        })
+        .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reconnecting_carries_the_connectors_reason() {
+    if !on_this_host() {
+        return;
+    }
+    let waiting = disconnected("box switched off by the gateway steward", false).await;
+    assert_eq!(
+        waiting["state"],
+        json!({
+            "state": "reconnecting",
+            "retry_in_ms": 1000,
+            "reason": "box switched off by the gateway steward",
+        }),
+        "{waiting:#}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reconnecting_after_a_refused_token_says_to_enrol_again() {
+    if !on_this_host() {
+        return;
+    }
+    let waiting = disconnected("the gateway refused the box token", true).await;
+    assert_eq!(waiting["state"]["token_refused"], true, "{waiting:#}");
+    let reason = waiting["state"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("remove the enrolment and enrol again"),
+        "{reason}"
     );
 }
 
@@ -1042,6 +1149,60 @@ async fn off_names_every_missing_condition() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn sharing_does_not_start_by_itself_after_a_restart() {
+    if !on_this_host() {
+        return;
+    }
+    let mut harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    harness.share().await;
+    harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    assert_eq!(harness.read("run.count").trim(), "1");
+
+    // Pumas quits while sharing and starts again: everything sharing needs
+    // is still set up, but it stays off until the owner turns it on.
+    harness.restart().await;
+    // The first status, before the first reconcile, is `off` with nothing
+    // missing; wait for what the reconcile decides.
+    let off = harness
+        .wait("the first reconcile after the restart", |status| {
+            status["state"]["state"] != "off"
+                || status["state"]["missing"]
+                    .as_array()
+                    .is_some_and(|missing| !missing.is_empty())
+        })
+        .await;
+    assert_eq!(off["state"]["state"], "off", "{off:#}");
+    assert_eq!(
+        off["state"]["missing"],
+        json!([{"code": "sharing_off", "reason": "sharing is off"}]),
+        "{off:#}"
+    );
+    assert_eq!(off["policy"]["sharing"], false, "{off:#}");
+    assert_eq!(off["enrolment"]["state"], "enrolled", "{off:#}");
+    assert_eq!(
+        off["policy"]["picked_models"][0]["model_id"],
+        "llm/qwen/qwen3-8b"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(harness.read("run.count").trim(), "1", "no process started");
+    assert!(!harness.instance().join("connector.pid").exists());
+
+    // The owner turns it on: it launches.
+    harness.share().await;
+    harness
+        .wait("online again", |status| {
+            status["state"]["state"] == "online"
+        })
+        .await;
+    assert_eq!(harness.read("run.count").trim(), "2");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_unknown_connector_is_refused_with_the_list() {
     let harness = start(false);
     let outcome = serde_json::to_value(
@@ -1377,4 +1538,171 @@ async fn the_status_follows_shared_calls_in_flight() {
         })
         .await;
     assert_eq!(counted["totals"], counted["session"], "{counted:#}");
+}
+
+/// The usage totals in the connector's settings file: what a killed Pumas
+/// finds when it starts again.
+fn saved_usage(harness: &Harness) -> Value {
+    let settings: Value =
+        serde_json::from_slice(&std::fs::read(harness.dir.join("settings.json")).unwrap()).unwrap();
+    settings["usage"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn usage_is_saved_as_calls_end_and_counted_once_when_sharing_stops() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    harness.share().await;
+    let online = harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    let url = online["listener"].as_str().unwrap().to_owned();
+    let key = harness
+        .read("run.secrets")
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let call = |model: &'static str| {
+        client
+            .post(format!("{url}/v1/chat/completions"))
+            .bearer_auth(&key)
+            .json(&json!({"model": model, "messages": []}))
+            .send()
+    };
+    let status = call("qwen3-8b").await.unwrap().status();
+    assert!(status.is_success(), "{status}");
+    // A call the listener refuses never enters flight, and the connector
+    // reports nothing for it: it is saved all the same.
+    let status = call("never-picked").await.unwrap().status();
+    assert_eq!(status, 404);
+
+    // While sharing still runs, the settings file already holds the call
+    // that ended, the listener's refusal and the call the connector
+    // refused (the fake reports one at start): a Pumas killed now keeps
+    // them.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let saved = loop {
+        let saved = saved_usage(&harness);
+        if saved["calls"]["chat:completed"] == 1
+            && saved["calls"]["chat:refused"] == 1
+            && saved["refused_by_connector"]["chat"] == 1
+        {
+            break saved;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the running session's usage was not saved: {saved:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    // The status is published after the save, so wait for the one that
+    // shows the same calls. The totals count them once: the saved sums are
+    // not added to again.
+    let running = harness
+        .wait("the saved calls in the status", |status| {
+            let count = |outcome: &str| {
+                status["totals"]["calls"].as_array().and_then(|calls| {
+                    calls
+                        .iter()
+                        .find(|call| call["outcome"] == outcome)
+                        .map(|call| call["count"].clone())
+                })
+            };
+            count("completed") == Some(json!(1))
+                && count("refused") == Some(json!(1))
+                && status["totals"]["refused_by_connector"][0]["count"] == 1
+        })
+        .await;
+    assert_eq!(running["state"]["state"], "online", "{running:#}");
+    assert_eq!(running["totals"], running["session"], "{running:#}");
+
+    // A clean stop adds only what no checkpoint saved: nothing here.
+    let outcome = harness
+        .command(Command::SetSharing {
+            enabled: false,
+            abort: false,
+        })
+        .await;
+    assert_eq!(outcome["success"], true);
+    let stopped = harness
+        .wait("stopped", |status| status["state"]["state"] == "stopped")
+        .await;
+    assert_eq!(saved_usage(&harness), saved, "counted once");
+    assert_eq!(stopped["totals"], running["totals"], "{stopped:#}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_usage_save_that_failed_is_tried_again_on_the_next_event() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    harness.share().await;
+    let online = harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    let url = online["listener"].as_str().unwrap().to_owned();
+    let key = harness
+        .read("run.secrets")
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_owned();
+    // The settings file cannot be replaced while its temporary path is a
+    // directory, so the checkpoint for this call fails.
+    let blocker = harness.dir.join("settings.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    let status = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{url}/v1/chat/completions"))
+        .bearer_auth(key)
+        .json(&json!({"model": "qwen3-8b", "messages": []}))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert!(status.is_success(), "{status}");
+    harness
+        .wait("the failed save", |status| {
+            status["session"]["calls"]
+                .as_array()
+                .is_some_and(|calls| !calls.is_empty())
+                && status["last_error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("cannot be saved"))
+        })
+        .await;
+    assert!(saved_usage(&harness)["calls"]["chat:completed"].is_null());
+    // The disk recovers. The next event, which counts nothing new, saves
+    // the call, once.
+    std::fs::remove_dir(&blocker).unwrap();
+    harness
+        .host
+        .serve(&["llm/qwen/qwen3-8b", "llm/other/second"]);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let saved = saved_usage(&harness);
+        if saved["calls"]["chat:completed"] == 1 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the failed save was not tried again: {saved:#}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let running = harness.status();
+    assert_eq!(running["totals"], running["session"], "{running:#}");
 }

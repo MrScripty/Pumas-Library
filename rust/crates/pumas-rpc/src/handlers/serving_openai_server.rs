@@ -5,8 +5,10 @@
 //! managed Python environment, as the plugin's manifest declares it. The
 //! model is ready when the server answers its health path and its OpenAI
 //! model list names the model's alias (the library model id). Chat and
-//! completions go through the gateway to the server's own endpoints. No code
-//! here names a plugin.
+//! completions go through the gateway to the server's own endpoints. The
+//! served-model record carries the tool-call and reasoning parsers the
+//! launch chose for the model, or why it runs none. No code here names a
+//! plugin.
 
 use std::time::Duration;
 
@@ -199,6 +201,13 @@ async fn serve_openai_server_model(
         }
         launch => launch,
     };
+    // What the launch chose for the model's tool calls and reasoning, for
+    // the served-model record.
+    let parsers = launch
+        .as_ref()
+        .ok()
+        .and_then(|receipt| receipt.output_parsers.clone())
+        .unwrap_or_default();
     let owned = match owned_server::owned_from_launch(state, &request, &name, launch).await? {
         Ok(owned) => owned,
         Err(response) => return Ok(response),
@@ -235,12 +244,14 @@ async fn serve_openai_server_model(
             .await;
         }
     };
-    let status = owned_server::loaded_status(
+    let mut status = owned_server::loaded_status(
         &request,
         request.config.provider,
         &owned,
         facts.context_size.or(request.config.context_size),
     );
+    status.tool_calls = parsers.tool_calls;
+    status.reasoning = parsers.reasoning;
     owned_server::publish_loaded(state, operation, status, &owned).await
 }
 

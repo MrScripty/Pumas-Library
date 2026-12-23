@@ -187,6 +187,8 @@ pub(super) async fn serve_trellis_model(
         memory_bytes: None,
         loaded_at: None,
         last_error: None,
+        tool_calls: None,
+        reasoning: None,
     };
     let mut snapshot = match state
         .api

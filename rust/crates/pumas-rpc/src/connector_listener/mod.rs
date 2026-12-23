@@ -399,6 +399,12 @@ impl ConnectorListenerHandle {
         self.shared.in_flight.subscribe()
     }
 
+    /// Watch the shared calls recorded (each finished or refused call
+    /// changes it), so usage can be persisted as each call ends.
+    pub(crate) fn watch_usage(&self) -> watch::Receiver<u64> {
+        self.shared.usage.watch()
+    }
+
     /// Resolves once no shared call is in flight. Callers bound the wait.
     pub(crate) async fn drained(&self) {
         let mut in_flight = self.shared.in_flight.subscribe();

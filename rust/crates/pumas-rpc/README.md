@@ -171,8 +171,10 @@ read the status it publishes.
   that, the token is kept for this session only and the status says so.
 - **Sharing** starts when it is on, the notice is accepted, the box is
   enrolled and an endpoint is allowed, even with no picked model served yet
-  (`shared_models_reason` says so). Every launch opens a listener with a new
-  key, runs `configure` against it, then `run` (which takes no `--engine`).
+  (`shared_models_reason` says so). It is off whenever Pumas starts, even if
+  it was on when Pumas quit; the switch is not kept. Every launch opens a
+  listener with a new key, runs `configure` against it, then `run` (which
+  takes no `--engine`).
   Secrets travel on their own pipes. When the shared models being served
   change, the listener is updated in place and the connector picks the
   change up from its own poll of `/v1/models`; it is not signalled or
@@ -180,7 +182,11 @@ read the status it publishes.
 - **Events** are bounded lines decoded at the boundary; an unsupported
   version stops the instance with both versions. Exits the manifest calls
   terminal (and `already_serving`) are not restarted; others restart with
-  backoff and jitter.
+  backoff and jitter. `reconnecting` carries its `reason`: the connector's
+  (such as the network's operator switching the box off) or why the process
+  exited. A refused box token sets `token_refused` on `reconnecting` or
+  `failed`, whose reason tells the owner to remove the enrolment and enrol
+  again; `last_error` keeps the connector's own code and words.
 - **Stop** closes listener admission, waits for shared calls, then sends the
   drain signal; quitting Pumas drains. The stale-instance scan stops a
   connector a crashed Pumas left running.
@@ -190,6 +196,9 @@ read the status it publishes.
   redacted; when it exits non-zero, its last such line is in `last_error`.
 - Settings and usage totals (counts only) live in
   `<launcher data>/connectors/<id>/settings.json`; the token never does.
+  The running launch's usage is saved as each call ends (and when it
+  exits), so a Pumas that is killed keeps it; `totals` are the saved sums
+  plus what is not saved yet, so nothing is counted twice.
   Status changes stream on `/events/connector-updates` (`connector-update`).
 
 ## Explicit S3 model import

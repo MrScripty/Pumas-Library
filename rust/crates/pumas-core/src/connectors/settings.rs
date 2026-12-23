@@ -2,10 +2,11 @@
 //! and 5).
 //!
 //! One JSON file per connector, `<launcher data>/connectors/<id>/settings.json`.
-//! It holds the owner's decisions (the accepted notice, the sharing switch,
-//! the picked models, allowed endpoints and controls), the enrolment's
-//! public facts (server, box, keychain account) and usage totals as counts.
-//! It never holds a secret: the box token lives only in the secret store.
+//! It holds the owner's decisions (the accepted notice, the picked models,
+//! allowed endpoints and controls), the enrolment's public facts (server,
+//! box, keychain account) and usage totals as counts. It never holds a
+//! secret: the box token lives only in the secret store. The sharing switch
+//! is not kept: sharing never starts by itself when Pumas starts.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -21,7 +22,10 @@ pub struct ConnectorSettings {
     /// The notice the owner accepted; `None` until then.
     #[serde(default)]
     pub notice: Option<NoticeAcceptance>,
-    #[serde(default)]
+    /// This session's sharing switch. It is never saved, and a value an
+    /// older Pumas saved is dropped at load: after a restart sharing stays
+    /// off until the owner turns it on.
+    #[serde(default, skip_serializing)]
     pub sharing: bool,
     /// The models the owner picked, by library model id, with the name the
     /// network sees.
@@ -104,6 +108,37 @@ impl UsageTotals {
         self.tokens_in = self.tokens_in.saturating_add(other.tokens_in);
         self.tokens_out = self.tokens_out.saturating_add(other.tokens_out);
     }
+
+    /// What `self` counted since `earlier`, an earlier reading of the same
+    /// counters (which only grow): each count less its earlier value, with
+    /// counts that did not change left out.
+    pub fn since(&self, earlier: &UsageTotals) -> UsageTotals {
+        fn grown(
+            now: &BTreeMap<String, u64>,
+            then: &BTreeMap<String, u64>,
+        ) -> BTreeMap<String, u64> {
+            now.iter()
+                .filter_map(|(key, count)| {
+                    let grown = count.saturating_sub(then.get(key).copied().unwrap_or(0));
+                    (grown > 0).then(|| (key.clone(), grown))
+                })
+                .collect()
+        }
+        UsageTotals {
+            calls: grown(&self.calls, &earlier.calls),
+            refused_by_connector: grown(&self.refused_by_connector, &earlier.refused_by_connector),
+            tokens_in: self.tokens_in.saturating_sub(earlier.tokens_in),
+            tokens_out: self.tokens_out.saturating_sub(earlier.tokens_out),
+        }
+    }
+
+    /// Whether nothing is counted.
+    pub fn is_empty(&self) -> bool {
+        self.calls.is_empty()
+            && self.refused_by_connector.is_empty()
+            && self.tokens_in == 0
+            && self.tokens_out == 0
+    }
 }
 
 /// Where a connector's settings live.
@@ -130,7 +165,10 @@ pub fn load(connector_dir: &Path) -> Result<ConnectorSettings, String> {
                     settings.version
                 ));
             }
-            Ok(settings)
+            Ok(ConnectorSettings {
+                sharing: false,
+                ..settings
+            })
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ConnectorSettings {
             version: SETTINGS_VERSION,
@@ -166,10 +204,46 @@ mod tests {
         let mut settings = load(dir.path()).unwrap();
         assert_eq!(settings.version, SETTINGS_VERSION);
         assert!(!settings.sharing);
-        settings.sharing = true;
+        settings.picked_models.push(PickedModel {
+            model_id: "llm/qwen".into(),
+            alias: "qwen".into(),
+        });
         settings.usage.calls.insert("chat:completed".into(), 2);
         save(dir.path(), &settings).unwrap();
         assert_eq!(load(dir.path()).unwrap(), settings);
+    }
+
+    #[test]
+    fn usage_since_an_earlier_reading_is_what_grew_and_adds_back_to_the_whole() {
+        let mut earlier = UsageTotals::default();
+        earlier.calls.insert("chat:completed".into(), 2);
+        earlier.calls.insert("chat:refused".into(), 1);
+        earlier.tokens_in = 10;
+        earlier.tokens_out = 40;
+        let mut now = earlier.clone();
+        *now.calls.get_mut("chat:completed").unwrap() += 3;
+        now.calls.insert("images:completed".into(), 1);
+        now.refused_by_connector.insert("chat".into(), 2);
+        now.tokens_in = 25;
+        now.tokens_out = 90;
+        let grown = now.since(&earlier);
+        assert_eq!(
+            grown.calls,
+            BTreeMap::from([
+                ("chat:completed".to_owned(), 3),
+                ("images:completed".to_owned(), 1)
+            ])
+        );
+        assert_eq!(
+            grown.refused_by_connector,
+            BTreeMap::from([("chat".to_owned(), 2)])
+        );
+        assert_eq!((grown.tokens_in, grown.tokens_out), (15, 50));
+        let mut whole = earlier.clone();
+        whole.add(&grown);
+        assert_eq!(whole, now);
+        assert!(now.since(&now).is_empty());
+        assert!(!grown.is_empty());
     }
 
     #[test]
@@ -177,5 +251,29 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(settings_path(dir.path()), b"{").unwrap();
         assert!(load(dir.path()).unwrap_err().contains("do not decode"));
+    }
+
+    #[test]
+    fn the_sharing_switch_is_not_kept_across_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = load(dir.path()).unwrap();
+        settings.sharing = true;
+        settings.allowed_endpoints.push("chat".into());
+        save(dir.path(), &settings).unwrap();
+        let saved = std::fs::read_to_string(settings_path(dir.path())).unwrap();
+        assert!(!saved.contains("\"sharing\""), "{saved}");
+        let loaded = load(dir.path()).unwrap();
+        assert!(!loaded.sharing);
+        assert_eq!(loaded.allowed_endpoints, ["chat"]);
+        // A file an older Pumas saved with sharing on still loads, with
+        // sharing off and everything else kept.
+        std::fs::write(
+            settings_path(dir.path()),
+            br#"{"version":1,"sharing":true,"allowed_endpoints":["chat"]}"#,
+        )
+        .unwrap();
+        let older = load(dir.path()).unwrap();
+        assert!(!older.sharing);
+        assert_eq!(older.allowed_endpoints, ["chat"]);
     }
 }

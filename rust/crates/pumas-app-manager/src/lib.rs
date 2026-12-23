@@ -12,6 +12,7 @@
 pub mod api_proxy;
 pub mod ollama_client;
 mod provider_http;
+pub mod release_binary;
 pub mod source_build;
 pub mod torch_client;
 pub mod version_manager;

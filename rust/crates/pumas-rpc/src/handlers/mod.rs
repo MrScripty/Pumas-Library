@@ -2118,6 +2118,8 @@ async fn dispatch_method(
         // Model Library
         "import_model" => boxed(|| models::import_model(state, params)).await,
         "search_hf_models" => boxed(|| models::search_hf_models(state, params)).await,
+        "get_hf_cache_settings" => boxed(|| models::get_hf_cache_settings(state)).await,
+        "set_hf_cache_settings" => boxed(|| models::set_hf_cache_settings(state, params)).await,
         "get_related_models" => boxed(|| models::get_related_models(state, params)).await,
         "import_batch" => boxed(|| models::import_batch(state, params)).await,
         "import_external_diffusers_directory" => {
@@ -2271,6 +2273,10 @@ async fn dispatch_method(
         "get_connector_status" => boxed(|| connectors::get_connector_status(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "install_connector" => boxed(|| connectors::install_connector(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "list_connector_versions" => {
+            boxed(|| connectors::list_connector_versions(state, params)).await
+        }
         #[cfg(feature = "inference-plugins")]
         "start_connector_enrollment" => {
             boxed(|| connectors::start_connector_enrollment(state, params)).await

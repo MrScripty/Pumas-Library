@@ -1,5 +1,26 @@
-//! Facts about upstream Ollama release archives that the release listing and
-//! the installer share.
+//! Facts about upstream Ollama release archives that the release listing, the
+//! installer and the launcher share.
+//!
+//! - **Archives.** Each `ollama/ollama` release publishes one standard server
+//!   archive per platform (`ollama-linux-amd64.tar.zst`,
+//!   `ollama-windows-amd64.zip`, `ollama-windows-arm64.zip`,
+//!   `ollama-darwin.tgz`). The standard archive carries the CPU runner and the
+//!   GPU runners upstream builds by default: CUDA and Vulkan on Linux and
+//!   Windows x64, Metal on macOS.
+//! - **Add-ons.** Upstream also publishes optional archives that are
+//!   extracted over the standard one ([Windows] and [Linux] install guides):
+//!   `-rocm` (AMD GPUs), `-mlx` (the MLX engine for safetensors models, on
+//!   NVIDIA CUDA) and `-jetpack6` (Jetson). Pumas installs the standard
+//!   archive only and never selects an add-on, an installer
+//!   (`OllamaSetup.exe`, `install.ps1`) or an app bundle.
+//! - **Launch binary.** Pumas launches `ollama serve` from the version
+//!   directory's root (`ollama`, or `ollama.exe` on Windows); upstream finds
+//!   its runners in `lib/ollama` beside it.
+//!
+//! [Windows]: https://github.com/ollama/ollama/blob/main/docs/windows.mdx
+//! [Linux]: https://github.com/ollama/ollama/blob/main/docs/linux.mdx
+
+use std::path::{Path, PathBuf};
 
 use crate::models::GitHubAsset;
 
@@ -38,23 +59,53 @@ pub fn archive_names(os: &str, arch: &str) -> Result<Vec<String>, &'static str> 
     if let Some(reason) = crate::platform::runtime_host_refusal_for(os, arch) {
         return Err(reason);
     }
-    let arch = match arch {
-        "x86_64" => "amd64",
-        "aarch64" => "arm64",
-        other => other,
-    };
+    let arch = upstream_arch(arch);
     let stems = match os {
         "macos" => vec![format!("ollama-darwin-{arch}"), "ollama-darwin".to_owned()],
         other => vec![format!("ollama-{other}-{arch}")],
     };
-    Ok(stems
+    Ok(with_archive_extensions(&stems))
+}
+
+/// Upstream's spelling of a `std::env::consts::ARCH` value.
+fn upstream_arch(arch: &str) -> &str {
+    match arch {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    }
+}
+
+fn with_archive_extensions(stems: &[String]) -> Vec<String> {
+    stems
         .iter()
         .flat_map(|stem| {
             ARCHIVE_EXTENSIONS
                 .iter()
                 .map(move |extension| format!("{stem}.{extension}"))
         })
-        .collect())
+        .collect()
+}
+
+/// The file name of the `ollama serve` executable on this host.
+pub const LAUNCH_BINARY_NAME: &str = if cfg!(windows) {
+    "ollama.exe"
+} else {
+    "ollama"
+};
+
+/// The `ollama serve` executable of an installed version: at the version
+/// directory's root, where the installer places it, or in `bin/` for a
+/// version installed before the installer moved it there.
+pub fn launch_binary(version_dir: &Path) -> PathBuf {
+    let name = LAUNCH_BINARY_NAME;
+    let root = version_dir.join(name);
+    let nested = version_dir.join("bin").join(name);
+    if !root.exists() && nested.exists() {
+        nested
+    } else {
+        root
+    }
 }
 
 /// The release asset that is the standard Ollama archive for `os`/`arch`,
@@ -97,6 +148,9 @@ mod tests {
         let json = match tag {
             // Current naming: universal `ollama-darwin.tgz` plus the app bundles.
             "v0.40.23" => include_str!("../tests/fixtures/ollama_releases/v0.40.23.json"),
+            // Current release when Windows was qualified: the amd64 and
+            // arm64 Windows zips beside the ROCm and MLX add-ons.
+            "v0.40.25" => include_str!("../tests/fixtures/ollama_releases/v0.40.25.json"),
             // First release with the `.tgz` archive.
             "v0.5.8" => include_str!("../tests/fixtures/ollama_releases/v0.5.8.json"),
             // Previous naming: a bare `ollama-darwin` binary, not an archive.
@@ -195,5 +249,64 @@ mod tests {
             select_archive(&assets, "linux", "x86_64").map(|asset| asset.name.as_str()),
             Ok("ollama-linux-amd64.tgz")
         );
+    }
+
+    /// Upstream's exact v0.40.25 Windows zips, by arch.
+    #[test]
+    fn windows_builds_use_upstreams_exact_zip_names() {
+        let release = recorded("v0.40.25");
+        assert_eq!(
+            selected(&release, "windows", "x86_64"),
+            Some("ollama-windows-amd64.zip")
+        );
+        assert_eq!(
+            selected(&release, "windows", "aarch64"),
+            Some("ollama-windows-arm64.zip")
+        );
+    }
+
+    /// The add-ons (`-rocm`, `-mlx`, `-jetpack6`), the installers and the app
+    /// bundles are never the selected archive.
+    #[test]
+    fn add_ons_and_installers_are_never_selected() {
+        let release = recorded("v0.40.25");
+        for (os, arch) in [
+            ("windows", "x86_64"),
+            ("windows", "aarch64"),
+            ("linux", "x86_64"),
+            ("linux", "aarch64"),
+            ("macos", "aarch64"),
+        ] {
+            let name = selected(&release, os, arch).unwrap();
+            assert!(
+                ["rocm", "mlx", "jetpack"]
+                    .iter()
+                    .all(|addon| !name.contains(addon))
+                    && !name.ends_with(".exe")
+                    && !name.ends_with(".ps1"),
+                "{os}-{arch}: {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_launch_binary_is_at_the_version_root() {
+        let name = if cfg!(windows) {
+            "ollama.exe"
+        } else {
+            "ollama"
+        };
+        let root = tempfile::tempdir().unwrap();
+        // A fresh install and a missing binary both name the root path.
+        assert_eq!(launch_binary(root.path()), root.path().join(name));
+        // A version installed before the move keeps its bin/ binary.
+        std::fs::create_dir_all(root.path().join("bin")).unwrap();
+        std::fs::write(root.path().join("bin").join(name), b"x").unwrap();
+        assert_eq!(
+            launch_binary(root.path()),
+            root.path().join("bin").join(name)
+        );
+        std::fs::write(root.path().join(name), b"x").unwrap();
+        assert_eq!(launch_binary(root.path()), root.path().join(name));
     }
 }

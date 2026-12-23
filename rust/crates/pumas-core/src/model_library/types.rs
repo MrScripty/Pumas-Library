@@ -717,6 +717,10 @@ pub struct HfSearchParams {
     /// Filter by format (gguf, safetensors)
     #[serde(default)]
     pub format: Option<String>,
+    /// Ask Hugging Face again instead of reusing a cached result for this
+    /// search: an explicit user refresh. Cached results never expire by age.
+    #[serde(default)]
+    pub refresh: bool,
 }
 
 /// LFS file information from HuggingFace.
@@ -755,6 +759,34 @@ pub struct RegularFileInfo {
 /// valid for downloads and recovery, which need only names and LFS hashes.
 /// Consumers that need those details refetch when they are missing.
 pub const REPO_FILE_TREE_VERSION: u32 = 2;
+
+/// The one size bound over the Hugging Face cache stores and what each
+/// holds (#376). Bytes are file lengths for trees and detail records, and
+/// the search database's used pages for the search cache.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HfCacheBound {
+    /// The bound over all stores together, in bytes.
+    pub max_bytes: u64,
+    /// The bound a new install starts with.
+    pub default_max_bytes: u64,
+    /// What all stores hold together.
+    pub used_bytes: u64,
+    /// Search and repository rows in `search.sqlite`.
+    pub search_cache_bytes: u64,
+    /// Repository tree files.
+    pub repo_tree_bytes: u64,
+    /// Model-detail records, anonymous and token-seen.
+    pub model_detail_bytes: u64,
+    /// Records this call evicted to fit the bound.
+    pub evicted_records: usize,
+    /// Whether the bound can be changed (it is kept with the search cache).
+    pub max_bytes_settable: bool,
+    /// Why the bound cannot be changed, when it cannot.
+    pub max_bytes_unsettable_reason: Option<String>,
+    /// Set when a new bound was saved but the records over it could not be
+    /// removed yet; the next write tries again.
+    pub eviction_error: Option<String>,
+}
 
 /// Repository file tree from HuggingFace.
 #[derive(Debug, Clone, Serialize, Deserialize)]

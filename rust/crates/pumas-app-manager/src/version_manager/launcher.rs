@@ -92,7 +92,7 @@ impl VersionLauncher {
         log_file: &PathBuf,
         extra_args: Option<Vec<String>>,
     ) -> Result<LaunchResult> {
-        let ollama_bin = version_path.join("ollama");
+        let ollama_bin = pumas_library::ollama_distribution::launch_binary(version_path);
 
         if !path_exists(&ollama_bin).await? {
             return Ok(LaunchResult {

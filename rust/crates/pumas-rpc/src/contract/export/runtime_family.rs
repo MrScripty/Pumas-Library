@@ -22,9 +22,10 @@ use super::super::{
 use pumas_library::launcher::{LauncherUpdater, UpdateCheckResult};
 use pumas_library::models::{
     CommitInfo, DiskSpaceResponse, LaunchResponse, ModelServeError, ModelServeErrorCode,
-    ModelServeValidationResponse, ModelServingConfig, OllamaModel, OllamaRunningModel, ReleaseSize,
-    RuntimeDeviceMode, RuntimeProfileConfig, RuntimeProfileMutationResponse, RuntimeProviderId,
-    ServeModelRequest, ServeModelResponse, ServedModelStatus, ServingStatusSnapshot,
+    ModelServeValidationResponse, ModelServingConfig, OllamaModel, OllamaRunningModel,
+    ParserChoiceSource, ParserUnavailableReason, ReleaseSize, RuntimeDeviceMode,
+    RuntimeProfileConfig, RuntimeProfileMutationResponse, RuntimeProviderId, ServeModelRequest,
+    ServeModelResponse, ServedModelStatus, ServedOutputParsing, ServingStatusSnapshot,
     UnserveModelResponse,
 };
 use pumas_library::plugins::{ApiEndpoint, PanelSection};
@@ -316,6 +317,14 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             }],
         },
         capabilities: vec![descriptor],
+        tool_calls: Some(ServedOutputParsing::selected(
+            "hermes",
+            ParserChoiceSource::Model,
+        )),
+        reasoning: Some(ServedOutputParsing::unavailable(
+            ParserUnavailableReason::NoMatchingRule,
+            "the model's chat template (tokenizer_config.json) and config.json (model_type \"example\") match none of the plugin's reasoning parser rules",
+        )),
     };
 
     Ok(serde_json::json!({

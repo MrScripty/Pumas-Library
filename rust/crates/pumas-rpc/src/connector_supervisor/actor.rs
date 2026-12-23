@@ -50,6 +50,9 @@ pub(super) enum Message {
 const STOP_GRACE: Duration = Duration::from_secs(10);
 /// How long the stale-instance scan waits for a leftover process.
 const STALE_GRACE: Duration = Duration::from_secs(5);
+/// What a refused box token needs: the owner's action, in Pumas's terms
+/// (the connector's own wording names its own commands).
+const TOKEN_REFUSED: &str = "the network no longer accepts this box's token; remove the enrolment and enrol again with a new enrolment code";
 
 enum Phase {
     /// `configure` runs; `run` follows when it succeeds.
@@ -70,6 +73,8 @@ struct Run {
     listener: ConnectorListenerHandle,
     /// The listener's in-flight count; each change republishes the status.
     in_flight: watch::Receiver<usize>,
+    /// The listener's recorded calls; each change checkpoints usage.
+    usage: watch::Receiver<u64>,
     key: Secret,
     effective: Effective,
     child: ChildHandle,
@@ -92,6 +97,9 @@ struct Run {
     /// The last error line the connector wrote (code, message, time): it
     /// explains the exit that follows it.
     reported_error: Option<(Option<String>, String, String)>,
+    /// What this launch's listener had counted when its usage was last
+    /// added to the persisted totals (see `Actor::checkpoint_usage`).
+    persisted: settings::UsageTotals,
 }
 
 struct Enrol {
@@ -122,6 +130,7 @@ enum Event {
     KillDue,
     Drained,
     InFlight,
+    Usage,
 }
 
 enum InstallMessage {
@@ -167,6 +176,9 @@ pub(super) struct Actor {
     session: settings::UsageTotals,
     /// Connector-refused calls not yet added to the persisted totals.
     pending_refused: BTreeMap<String, u64>,
+    /// The last save failed: the settings in memory (usage included) are
+    /// newer than the file, so the next checkpoint saves them again.
+    unsaved: bool,
     shutting_down: bool,
     /// The last stop's result (`stopped`) is shown until the next start or
     /// policy change, not replaced by `off` (ADR 0017 section 5: an
@@ -234,6 +246,7 @@ pub(super) fn spawn(
         reconciled: None,
         session: Default::default(),
         pending_refused: BTreeMap::new(),
+        unsaved: false,
         shutting_down: false,
         keep_stopped: false,
         unknown_events: 0,
@@ -437,14 +450,20 @@ impl Actor {
                     Some(StopMode::Drain { signalled: false })
                 );
                 let kill_at = self.run.as_ref().and_then(|run| run.kill_at);
-                let (run_messages, listener, in_flight) = match self.run.as_mut() {
+                let (run_messages, listener, in_flight, usage) = match self.run.as_mut() {
                     Some(Run {
                         messages,
                         listener,
                         in_flight,
+                        usage,
                         ..
-                    }) => (Some(messages), Some(&*listener), Some(in_flight)),
-                    None => (None, None, None),
+                    }) => (
+                        Some(messages),
+                        Some(&*listener),
+                        Some(in_flight),
+                        Some(usage),
+                    ),
+                    None => (None, None, None, None),
                 };
                 let enrol_messages = self.enrol.as_mut().map(|enrol| &mut enrol.messages);
                 let install_messages = self.install_messages.as_mut();
@@ -484,6 +503,15 @@ impl Actor {
                             std::future::pending::<()>().await;
                         }
                     } => Event::InFlight,
+                    () = async {
+                        let changed = match usage {
+                            Some(usage) => usage.changed().await.is_ok(),
+                            None => false,
+                        };
+                        if !changed {
+                            std::future::pending::<()>().await;
+                        }
+                    } => Event::Usage,
                 }
             };
             match event {
@@ -523,9 +551,12 @@ impl Actor {
                     }
                 }
                 Event::Drained => self.signal_drain(),
-                // Only the published count changes.
+                // The published count changes.
                 Event::InFlight => {}
+                // A call was recorded: the checkpoint below saves it.
+                Event::Usage => {}
             }
+            self.checkpoint_usage();
             self.reconcile().await;
             self.publish();
         }
@@ -618,9 +649,9 @@ impl Actor {
         let mut listener = None;
         let mut in_flight = 0;
         let mut session = self.session.clone();
-        // The enrolment's totals include the running launch, which is
-        // persisted only when it exits: the persisted sums plus what exit
-        // will add, so the figure never jumps when sharing stops.
+        // The enrolment's totals include the running launch: the persisted
+        // sums plus what the next checkpoint or the exit will add, so the
+        // figure never jumps when sharing stops.
         let mut totals = self.settings.usage.clone();
         for (endpoint, count) in &self.pending_refused {
             *totals
@@ -633,7 +664,9 @@ impl Actor {
             listener = Some(run.listener.url());
             in_flight = status.in_flight as u64;
             add_listener_usage(&mut session, &status);
-            add_listener_usage(&mut totals, &status);
+            let mut counted = settings::UsageTotals::default();
+            add_listener_usage(&mut counted, &status);
+            totals.add(&counted.since(&run.persisted));
             if matches!(state, ConnectorState::Online) {
                 if let ListenerState::Paused {
                     reason: PauseReason::OwnerActive,
@@ -768,7 +801,35 @@ impl Actor {
     }
 
     fn save(&mut self) -> Result<(), String> {
-        settings::save(&self.dir, &self.settings)
+        let saved = settings::save(&self.dir, &self.settings);
+        self.unsaved = saved.is_err();
+        saved
+    }
+
+    /// Persist what the running launch counted since its last checkpoint
+    /// (finished shared calls, tokens, and calls the connector refused), so
+    /// a Pumas that is killed keeps the usage of the session it was in. It
+    /// runs after every event the actor handles and saves only when a count
+    /// changed. The listener signals each call it records (`Event::Usage`),
+    /// and the connector reports each call it refuses, so every call is
+    /// saved as it ends. A save that failed is tried again on the next
+    /// event, with nothing added twice: the counts are already in memory.
+    fn checkpoint_usage(&mut self) {
+        let Some(run) = self.run.as_mut() else {
+            return;
+        };
+        let mut counted = settings::UsageTotals::default();
+        add_listener_usage(&mut counted, &run.listener.status());
+        let mut grown = counted.since(&run.persisted);
+        if grown.is_empty() && self.pending_refused.is_empty() && !self.unsaved {
+            return;
+        }
+        grown.refused_by_connector = std::mem::take(&mut self.pending_refused);
+        self.settings.usage.add(&grown);
+        run.persisted = counted;
+        if let Err(error) = self.save() {
+            self.last_error = Some((None, error, now()));
+        }
     }
 
     async fn refresh_served(&mut self) {
@@ -1517,6 +1578,7 @@ impl Actor {
         self.run = Some(Run {
             phase: Phase::Configuring { token },
             in_flight: listener.watch_in_flight(),
+            usage: listener.watch_usage(),
             listener,
             key,
             effective,
@@ -1533,6 +1595,7 @@ impl Actor {
             configured: false,
             last_stopped: None,
             reported_error: None,
+            persisted: Default::default(),
         });
     }
 
@@ -1602,9 +1665,14 @@ impl Actor {
         let reason = redact(&reason);
         self.held = Some(reason.clone());
         self.last_error = Some((None, reason.clone(), now()));
-        self.state = ConnectorState::Failed { reason };
+        self.state = ConnectorState::Failed {
+            reason,
+            token_refused: false,
+        };
     }
 
+    /// Restart after a delay. `reason`, when given, is the last error; the
+    /// state shows the last error as why it restarts.
     fn schedule_restart(&mut self, reason: Option<String>) {
         if let Some(reason) = reason {
             self.last_error = Some((None, redact(&reason), now()));
@@ -1614,6 +1682,11 @@ impl Actor {
         self.restart_at = Some(Instant::now() + delay);
         self.state = ConnectorState::Reconnecting {
             retry_in_ms: Some(delay.as_millis() as u64),
+            reason: self
+                .last_error
+                .as_ref()
+                .map(|(_, message, _)| message.clone()),
+            token_refused: false,
         };
     }
 
@@ -1774,6 +1847,12 @@ impl Actor {
             ConnectorEvent::Reconnecting if !stopping => {
                 self.state = ConnectorState::Reconnecting {
                     retry_in_ms: record.retry_in_ms,
+                    reason: if record.token_refused {
+                        Some(TOKEN_REFUSED.to_owned())
+                    } else {
+                        record.reason.as_deref().map(redact)
+                    },
+                    token_refused: record.token_refused,
                 };
             }
             ConnectorEvent::EngineDetected => {
@@ -1869,11 +1948,13 @@ impl Actor {
             return;
         }
         // Each listener counts its own launch; the session and the
-        // persisted totals keep the sums.
+        // persisted totals keep the sums. Checkpoints persisted part of it
+        // already, so only what they did not is added.
         let status = run.listener.status();
         add_listener_usage(&mut self.session, &status);
-        let mut totals = settings::UsageTotals::default();
-        add_listener_usage(&mut totals, &status);
+        let mut counted = settings::UsageTotals::default();
+        add_listener_usage(&mut counted, &status);
+        let mut totals = counted.since(&run.persisted);
         totals.refused_by_connector = std::mem::take(&mut self.pending_refused);
         self.settings.usage.add(&totals);
         let _ = run.listener.shutdown().await;
@@ -1881,11 +1962,10 @@ impl Actor {
         if let Err(error) = self.save() {
             self.last_error = Some((None, error, now()));
         }
-        let terminal_codes = &self.manifest.connector.results.terminal;
-        let error_terminal = reported
-            .as_ref()
-            .and_then(|(code, _, _)| code.as_ref())
-            .is_some_and(|code| terminal_codes.contains(code));
+        let results = &self.manifest.connector.results;
+        let reported_code = reported.as_ref().and_then(|(code, _, _)| code.as_ref());
+        let error_terminal = reported_code.is_some_and(|code| results.terminal.contains(code));
+        let token_refused = reported_code.is_some_and(|code| results.token_refused.contains(code));
         if let Some(failure) = run.stop_failure.take() {
             self.hold_failed(failure);
         } else if let Some(mode) = run.stopping {
@@ -1916,16 +1996,25 @@ impl Actor {
             };
         } else if let Some((code_name, message, time)) = reported.clone().filter(|_| error_terminal)
         {
-            self.hold_failed(format!(
-                "{}: {message}",
-                code_name.as_deref().unwrap_or_default()
-            ));
-            // The error keeps the code the connector gave it.
+            if token_refused {
+                // The owner's action, not the connector's own commands.
+                self.hold_failed(TOKEN_REFUSED.to_owned());
+                if let ConnectorState::Failed { token_refused, .. } = &mut self.state {
+                    *token_refused = true;
+                }
+            } else {
+                self.hold_failed(format!(
+                    "{}: {message}",
+                    code_name.as_deref().unwrap_or_default()
+                ));
+            }
+            // The error keeps the code and words the connector gave it.
             self.last_error = Some((code_name, message, time));
         } else if let Some(reported) = reported {
-            // A retryable error stays shown while the restart waits.
-            self.schedule_restart(None);
+            // A retryable error stays shown, and says why, while the
+            // restart waits.
             self.last_error = Some(reported);
+            self.schedule_restart(None);
         } else {
             self.schedule_restart(Some(reason.unwrap_or_else(|| match code {
                 Some(code) => format!("the connector exited with code {code}"),

@@ -133,6 +133,8 @@ fn runtime_launch(root: &Path, address: std::net::SocketAddr, runtime: Runtime) 
         device: Default::default(),
         automatic_placement: true,
         host_slots: Vec::new(),
+        preset_choices: Default::default(),
+        output_parsers: None,
     };
     let config = BinaryLaunchConfig {
         tag: "fixture+cpu".into(),

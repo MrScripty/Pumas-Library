@@ -17,8 +17,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   launch, readiness and serving mechanism, with usage statistics off.
   SGLang needs the host's CUDA compiler (`nvcc`): without it, its install and
   launch are refused with a reason naming it; Pumas never installs the
-  toolkit. `/v1/models` reports their engine, version and device. See
+  toolkit. `/v1/models` reports their engine, version and device. Both
+  serve OpenAI tool calls and separate the model's thinking: each launch
+  passes the tool-call and reasoning parsers that the model's own
+  `config.json` and chat template call for, chosen by rules in the plugin
+  manifests. A model that matches no rule is served without a parser, with
+  the reason. `/v1/models`, `/v1/served-models` and `/v1/capabilities`
+  report each serving's `tool_calls` and `reasoning`. A preset can choose a
+  parser or turn one off. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
+
+- One size limit for the Hugging Face caches, about 2 GB by default, that you
+  can change under Library maintenance, **Hugging Face cache**. Saved
+  searches, repository file lists and model details count against it
+  together, and when it is reached the oldest saved results are removed
+  first. It replaces the search cache's 4 GiB limit, the unlimited file lists
+  and the 256-record / 64 MiB limit on model details. Lowering it removes the
+  oldest results at once and shrinks the search database file; an install
+  still on the old 4 GiB default moves to the new default once. A model
+  detail held back by a Hugging Face rate limit keeps its wait time.
+- **Refresh** in Find models searches Hugging Face again instead of reusing
+  the saved result (`search_hf_models` takes `refresh: true`).
+
 - Basalt version management: every published Basalt release is listed and
   any of them installs through the shared version manager, with no version
   pinned. A release without an archive for the host stays listed with the
@@ -67,8 +87,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   after a reload or when the failure happened while another view was open
   (#282).
 
+- The engine rail and the engine lists show the vLLM and SGLang marks instead
+  of their monograms. Each SVG records its source revision, licence or usage
+  terms, and what was changed.
+
+### Changed
+
+- Hugging Face cache results no longer expire after 24 hours, or at any age.
+  A saved search, file list or model detail is reused until the size limit
+  removes it, you refresh it, or a newer search shows the repository changed.
+  Offline records report `freshness: "fresh"` with no end time.
+
 ### Fixed
 
+- Connector status says why it is reconnecting. `reconnecting` gains
+  `reason`: the connector's own (Community Tokens' `disconnected` reason,
+  such as "box switched off by the gateway steward"), or why Pumas restarts
+  it after an exit. A refused box token is told apart: `reconnecting` and
+  `failed` gain `token_refused`, with a reason that tells the owner to
+  remove the enrolment and enrol again. The connector manifest's
+  `reconnecting` mapping may name `reason` and `tokenRefused`, and
+  `results.tokenRefused` lists the terminal codes that mean a refused token;
+  the Community Tokens manifest maps them. The Sharing view shows the
+  reason.
 - Ollama runtime profiles launch the server from the version root, where the
   installer places it, instead of a `bin/ollama` path the installer no longer
   writes.
@@ -80,6 +121,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the model is shared here but unavailable for now. 404 `model_not_shared`
   stays for models the owner never picked.
 
+- Repeating a Hugging Face search with no kind filter no longer adds another
+  copy of its saved result to `search.sqlite`; existing copies are reduced to
+  the newest when the cache opens.
 - A llama.cpp router profile serves each model with the context it asks
   for while other models stay loaded. Pumas refused an explicit
   `context_size` for a second model whenever any model was loaded ("Unload
@@ -107,6 +151,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   token-seen detail records carry `"seen_with": "token"`. Older rows stay
   untagged, and anonymous detail records keep their existing format.
 
+- Connector usage survives a killed Pumas. A sharing session's usage was
+  saved only when the connector exited, so a Pumas killed mid-session lost
+  that session's calls and tokens. The running launch's counts are now
+  saved to the connector's settings as each call ends, and the exit adds
+  only what was not saved yet; `totals` (which include the running
+  session) count each call once.
+
 - An ending runtime install is never missing from `list_runtime_installs`:
   the attempt's end (its settled progress and any failure) is recorded before
   it stops being reported as installing. Refusals of a second install name
@@ -120,6 +171,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   space (`v1.0.`, `v1.0 `), and `:` stream syntax (`a:b`). The check guards
   every operation on a version's directory, not only installs. Current
   release tags of the shipped runtimes still install (#270).
+
+- Sharing no longer starts by itself when Pumas starts. The connector's
+  settings kept the sharing switch, so a Pumas restarted while sharing
+  launched the connector again on its own. Sharing is now a choice for
+  the session: after a restart it is off (`sharing_off`) until the owner
+  turns it on, and the picked models, endpoints, enrolment and accepted
+  notice are kept. A settings file an older Pumas saved with sharing on
+  still loads, with sharing off.
 
 ## [0.9.0] - 2026-12-21
 

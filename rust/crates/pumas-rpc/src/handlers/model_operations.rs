@@ -125,6 +125,8 @@ pub async fn handle_capabilities(
             license,
             modalities,
             capabilities,
+            tool_calls: served.tool_calls.clone(),
+            reasoning: served.reasoning.clone(),
         },
     )))
     .into_response()
@@ -225,6 +227,8 @@ pub async fn handle_served_models(State(state): State<Arc<AppState>>) -> Respons
                 license,
                 modalities,
                 capabilities,
+                tool_calls: model.tool_calls.clone(),
+                reasoning: model.reasoning.clone(),
             },
         )
         .collect();

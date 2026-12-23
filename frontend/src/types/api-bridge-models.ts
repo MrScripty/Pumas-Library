@@ -1,5 +1,6 @@
 import type { DownloadLocationReport, DownloadResolutionRequest } from '@pumas/desktop-contract';
 import type { RefetchModelMetadataOutcome } from '@pumas/desktop-contract';
+import type { HfCacheSettingsOutcome } from '@pumas/desktop-contract';
 import type { LibraryVolumesOutcome, ModelMoveRequestOutcome, RegisterLibraryVolumeOutcome, UnregisterLibraryVolumeOutcome } from '@pumas/desktop-contract';
 import type { S3TransferRetryParams, S3TransferRetryState, S3PersistedImportsWire, S3DiscoveryParams, S3AuthenticatedDiscoveryParams, S3DiscoveryOutcome } from '@pumas/desktop-contract';
 import type { S3BundleImportParams, S3AuthenticatedBundleImportParams, S3BundleImportObservation, S3ImportParams, S3AuthenticatedImportParams, S3ImportOutcome, S3ImportCancelOutcome } from '@pumas/desktop-contract';
@@ -78,8 +79,11 @@ export interface DesktopBridgeModelAPI {
     query: string,
     kind?: string | null,
     limit?: number,
-    hydrateLimit?: number
+    hydrateLimit?: number,
+    refresh?: boolean
   ): Promise<SearchHFModelsResponse>;
+  get_hf_cache_settings(): Promise<HfCacheSettingsOutcome>;
+  set_hf_cache_settings(maxBytes: number): Promise<HfCacheSettingsOutcome>;
   get_hf_download_details(
     repoId: string,
     quants?: string[] | null

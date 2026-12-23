@@ -13,6 +13,7 @@ import { LibraryCompanionBackfillPanel } from './LibraryCompanionBackfillPanel';
 import { SourceLookupPanel } from './SourceLookupPanel';
 import { S3SavedSourcesPanel } from './S3SavedSourcesPanel';
 import { GeneratedArtifactsPanel } from './GeneratedArtifactsPanel';
+import { HfCacheSizePanel } from './HfCacheSizePanel';
 
 interface LibraryMaintenanceViewProps {
   /** The page is on screen. It stays mounted while hidden so panel runs keep going. */
@@ -44,7 +45,7 @@ export function LibraryMaintenanceView({ isShown, activeVersion, onModelsImporte
           </button>
           <h1 ref={headingRef} tabIndex={-1}>Library maintenance</h1>
           <div className="sub">
-            Links into engine folders, library volumes, migration reports, model card backfill, source lookups, saved S3 sources and generated files.
+            Links into engine folders, library volumes, migration reports, model card backfill, source lookups, saved S3 sources, generated files and the Hugging Face cache.
           </div>
         </div>
       </div>
@@ -59,6 +60,7 @@ export function LibraryMaintenanceView({ isShown, activeVersion, onModelsImporte
           <SourceLookupPanel onChanged={onModelsImported} />
           <S3SavedSourcesPanel onImported={onModelsImported} />
           <GeneratedArtifactsPanel />
+          <HfCacheSizePanel />
         </div>
       </div>
     </>

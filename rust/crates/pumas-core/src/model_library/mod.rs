@@ -113,7 +113,9 @@ pub use hf::{
     AuxFilesCompleteCallback, AuxFilesCompleteInfo, DownloadCompletionCallback,
     DownloadCompletionInfo, HfAuthStatus, HfLegacyTokenFile, HuggingFaceClient,
 };
-pub use hf_cache::{CacheStats, CachedRepoDetails, HfCacheConfig, HfSearchCache};
+pub use hf_cache::{
+    CacheStats, CachedRepoDetails, HfCacheConfig, HfSearchCache, HF_CACHE_DEFAULT_MAX_BYTES,
+};
 pub use identifier::{extract_gguf_metadata, identify_model_type, ModelTypeInfo};
 #[cfg(feature = "s3")]
 pub(crate) use importer::DownloadHints;

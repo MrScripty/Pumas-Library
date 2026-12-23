@@ -360,7 +360,7 @@ export function FindModelRow({
       {model.cachedDiscovery && (
         <div className="row-extra cached" aria-label="Cached discovery observation">
           <p className="h">
-            {model.cachedDiscovery.freshness === 'stale' ? 'Cached observation · stale' : 'Cached observation · within TTL at search'}
+            {model.cachedDiscovery.freshness === 'stale' ? 'Cached observation · stale' : 'Cached observation · kept until the cache size limit removes it'}
           </p>
           <p className="wrap">Source: {model.cachedDiscovery.sourceUrl}</p>
           <p>Seen: {SEEN_WITH_LABEL[model.cachedDiscovery.seenWith ?? 'unrecorded']}</p>

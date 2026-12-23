@@ -3,9 +3,7 @@
 //! Handles direct model info lookups, repository file tree retrieval,
 //! metadata lookup by filename/hash, and candidate verification.
 
-use super::types::{
-    infer_pipeline_tag_from_config, HfFileEntry, HfSearchResult, HF_HUB_BASE, REPO_CACHE_TTL_SECS,
-};
+use super::types::{infer_pipeline_tag_from_config, HfFileEntry, HfSearchResult, HF_HUB_BASE};
 use super::HuggingFaceClient;
 use crate::error::{PumasError, Result};
 use crate::metadata::{atomic_read_json, atomic_write_json};
@@ -21,6 +19,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 mod model_info_cache;
+#[cfg(test)]
+pub(super) use model_info_cache::seed_test_detail_record;
+pub(super) use model_info_cache::{detail_file_evictable, is_detail_file_name};
 
 #[derive(serde::Deserialize)]
 struct HfModelInfoResponse {
@@ -248,7 +249,8 @@ impl HuggingFaceClient {
 
     /// Get repository file tree with LFS information.
     ///
-    /// Results are cached for 24 hours.
+    /// Results are reused until the HF cache size bound evicts them, or a
+    /// search reports the repository changed.
     pub async fn get_repo_files(&self, repo_id: &str) -> Result<RepoFileTree> {
         self.get_repo_files_at_revision(repo_id, &DownloadRevision::legacy_main())
             .await
@@ -278,18 +280,21 @@ impl HuggingFaceClient {
         revision: &DownloadRevision,
         use_cache: bool,
     ) -> Result<RepoFileTree> {
-        self.repo_files_at_revision_observed(repo_id, revision, use_cache)
+        self.repo_files_at_revision_observed(repo_id, revision, use_cache, None)
             .await
             .map(|(tree, _)| tree)
     }
 
     /// The tree and how it was seen: the stored tag on a cache hit (`None`
     /// for a tree cached before tags existed), else how this request was sent.
+    /// `changed_at` is when the caller saw the repository last change; a
+    /// cached tree from before then is fetched again.
     pub(super) async fn repo_files_at_revision_observed(
         &self,
         repo_id: &str,
         revision: &DownloadRevision,
         use_cache: bool,
+        changed_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<(RepoFileTree, Option<HfSeenWith>)> {
         // The ID names both the cache file and the authenticated API path.
         validate_hf_repo_id(repo_id)?;
@@ -303,8 +308,14 @@ impl HuggingFaceClient {
         };
         if let Some(cached) = cached {
             // Reject entries from an older cache format (e.g. pre-recursive)
+            // Reused until evicted, whatever its age. A branch tree is
+            // fetched again once a search saw the repository change after
+            // it was cached; a tree at a commit cannot change.
             if cached.tree.cache_version >= REPO_FILE_TREE_VERSION
-                && repo_file_tree_cache_is_fresh(&cache_file).await?
+                && !(revision.as_persisted().is_none()
+                    && self
+                        .tree_changed_upstream(repo_id, &cached.tree, changed_at)
+                        .await)
             {
                 return Ok((cached.tree, cached.seen_with));
             }
@@ -400,10 +411,49 @@ impl HuggingFaceClient {
         };
 
         // Cache the result
-        write_repo_file_tree_cache(cache_file, &tree, seen_with, self.store_lifetime.clone())
-            .await?;
+        // As the bound counts files: regular files only, links not followed.
+        // An eviction between the two reads leaves the estimate low by at
+        // most the old tree until the next measurement corrects it.
+        let file_len = |path: PathBuf| async move {
+            tokio::fs::symlink_metadata(&path)
+                .await
+                .ok()
+                .filter(std::fs::Metadata::is_file)
+                .map_or(0, |metadata| metadata.len())
+        };
+        let replaced = file_len(cache_file.clone()).await;
+        write_repo_file_tree_cache(
+            cache_file.clone(),
+            &tree,
+            seen_with,
+            self.store_lifetime.clone(),
+        )
+        .await?;
+        // How much the files grew, as the bound measures them: a refetch
+        // replaces the earlier tree.
+        let grown = file_len(cache_file).await.saturating_sub(replaced);
+        self.enforce_cache_bound(grown).await;
 
         Ok((tree, Some(seen_with)))
+    }
+
+    /// Whether `repo_id` changed after `tree` was cached, as the caller saw
+    /// (`changed_at`) or a search recorded. A tree with no readable cache
+    /// time counts as changed.
+    async fn tree_changed_upstream(
+        &self,
+        repo_id: &str,
+        tree: &RepoFileTree,
+        changed_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> bool {
+        match chrono::DateTime::parse_from_rfc3339(&tree.cached_at) {
+            Ok(at) => {
+                let at = at.with_timezone(&chrono::Utc);
+                changed_at.is_some_and(|changed| changed > at)
+                    || self.changed_upstream_since(repo_id, at).await
+            }
+            Err(_) => true,
+        }
     }
 
     /// Look up model metadata by filename and optional file path.
@@ -769,21 +819,6 @@ async fn write_repo_file_tree_cache(
         })?
 }
 
-async fn repo_file_tree_cache_is_fresh(path: &Path) -> Result<bool> {
-    let metadata = match tokio::fs::metadata(path).await {
-        Ok(metadata) => metadata,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(err) => return Err(PumasError::io_with_path(err, path)),
-    };
-
-    Ok(metadata
-        .modified()
-        .ok()
-        .and_then(|modified| modified.elapsed().ok())
-        .map(|elapsed| elapsed.as_secs() < REPO_CACHE_TTL_SECS)
-        .unwrap_or(false))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -818,6 +853,84 @@ mod tests {
             request
         });
         (base_url, server)
+    }
+
+    fn upstream_row(
+        repo: &str,
+        last_modified: chrono::DateTime<chrono::Utc>,
+    ) -> crate::models::HuggingFaceModel {
+        crate::models::HuggingFaceModel {
+            repo_id: repo.into(),
+            name: repo.into(),
+            developer: "acme".into(),
+            kind: "text-generation".into(),
+            formats: vec![],
+            quants: vec![],
+            download_options: vec![],
+            url: String::new(),
+            release_date: Some(last_modified.to_rfc3339()),
+            model_card: None,
+            license: None,
+            downloads: None,
+            total_size_bytes: None,
+            quant_sizes: None,
+            compatible_engines: vec![],
+            observed_at: None,
+            cached: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_cached_branch_tree_is_reused_at_any_age_until_a_search_saw_a_change() {
+        let (base_url, server) = serve_once(
+            "200 OK",
+            r#"[{"type":"file","path":"config.json"}]"#.to_string(),
+        )
+        .await;
+        let temp = TempDir::new().unwrap();
+        let search = std::sync::Arc::new(
+            crate::model_library::HfSearchCache::new(temp.path().join("search.sqlite")).unwrap(),
+        );
+        let mut client = HuggingFaceClient::new(temp.path().join("hf")).unwrap();
+        client.set_test_download_base_url(base_url);
+        client.set_search_cache(search.clone());
+        client.get_repo_files("acme/model").await.unwrap();
+        server.await.unwrap();
+        // The fixture answered once and is gone: any further request fails.
+        let cache_file = client.get_cache_path(
+            &revision_cache_key("acme/model", &DownloadRevision::legacy_main()),
+            "files",
+        );
+        let mut stored: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&cache_file).unwrap()).unwrap();
+        stored["cached_at"] = (chrono::Utc::now() - chrono::TimeDelta::days(30))
+            .to_rfc3339()
+            .into();
+        std::fs::write(&cache_file, serde_json::to_vec(&stored).unwrap()).unwrap();
+        // A month old, and a search saw a change from before it was cached.
+        search
+            .cache_repo_details(&upstream_row(
+                "acme/model",
+                chrono::Utc::now() - chrono::TimeDelta::days(31),
+            ))
+            .unwrap();
+        assert_eq!(
+            client
+                .get_repo_files("acme/model")
+                .await
+                .unwrap()
+                .regular_files,
+            ["config.json"]
+        );
+        // A search saw a change after it was cached: fetched again (and the
+        // gone fixture makes that fail).
+        search
+            .cache_repo_details(&upstream_row(
+                "acme/model",
+                chrono::Utc::now() - chrono::TimeDelta::days(1),
+            ))
+            .unwrap();
+        assert!(client.get_repo_files("acme/model").await.is_err());
     }
 
     #[tokio::test]

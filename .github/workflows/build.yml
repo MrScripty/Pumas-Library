@@ -675,6 +675,43 @@ jobs:
           cargo test --locked --manifest-path rust/Cargo.toml -p pumas-app-manager --lib -- --ignored --exact version_manager::installer::native_archive_tests::trellis_cpp_current_release_installs_from_the_real_listing --nocapture | tee "$RUNNER_TEMP/trellis-live.log"
           grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/trellis-live.log"
 
+  # Basalt publishes Linux and Windows Arm64 archives. These legs run Pumas's
+  # Basalt handling on Arm64 hosts against stubs (no Basalt download, no GPU):
+  # the archive chosen by OS and arch, the declared server requirements and
+  # slot flags, and a launch refused with what to install when the host lacks
+  # cuBLAS or the Visual C++ runtime.
+  basalt-arm64:
+    name: Basalt Arm64 stub checks (${{ matrix.os }})
+    needs: [changes, lint-workflows]
+    if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install repository Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust -> target
+          key: basalt-arm64-${{ runner.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Every filter must run tests on this host: require passes, not a match
+      # of nothing.
+      - name: Test Basalt handling and native link reading
+        shell: bash
+        run: |
+          set -euo pipefail
+          for filter in basalt_distribution::tests native_links::tests; do
+            cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --lib -- "$filter" | tee "$RUNNER_TEMP/$(echo "$filter" | tr ':' '_').log"
+            grep -Eq "test result: ok\. [1-9][0-9]* passed" "$RUNNER_TEMP/$(echo "$filter" | tr ':' '_').log"
+          done
+
   torch-native-e2e:
     name: Torch native RPC E2E (${{ matrix.os }})
     needs: lint-workflows
@@ -773,6 +810,74 @@ jobs:
         with:
           name: llama-cpp-native-${{ runner.os }}
           path: llama-cpp-native-evidence/
+          if-no-files-found: ignore
+
+  # Pumas's side of the Community Tokens connector on Windows, through a
+  # real pumas-rpc: ct-agent.exe built as a test fixture by Pumas's own
+  # connector install from upstream main with the runner's Go and git, a
+  # local ct-gateway built from the same commit (run in WSL 1: upstream
+  # ships the gateway for Linux and macOS only), and a stub engine behind Pumas's gateway (a GGUF header only: no
+  # model is downloaded). It enrols with a confirmation code, shares, makes a
+  # chat and a streamed call, drains on Ctrl-Break during a stream, restarts
+  # Pumas and aborts, and checks that the secrets reach ct-agent only on the
+  # pipe handles its command line names. The box token is kept in the
+  # runner's Credential Manager, the OS store, and removed at the end. The
+  # result is recorded in
+  # launcher-data/plugins/evidence/community-tokens-windows-x86_64-connector.json.
+  community-tokens-windows-e2e:
+    name: Community Tokens connector E2E (windows-2025)
+    needs: [changes, lint-workflows]
+    if: needs.changes.outputs.rust == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install repository Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust -> target
+          key: community-tokens-windows-e2e
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version-file: scripts/release/acceptance.python-version
+      # Pumas builds ct-agent with the Go on PATH and never installs one; the
+      # current stable release meets upstream's go.mod floor, which the build
+      # checks.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          check-latest: true
+          cache: false
+      # The shipped Windows variants install upstream's published ct-agent
+      # releases, and wait for the first one. To check Pumas's side (secret
+      # handles, Ctrl-Break, the Job), the manifest this job builds gets a
+      # CI-only variant that builds ct-agent.exe from upstream main through
+      # Pumas's source install, as a test fixture. It is never committed.
+      - name: Add the source-build fixture variant to this checkout's manifest
+        run: python scripts/acceptance/community_tokens_connector_acceptance.py --add-source-fixture-variant
+      - name: Build native RPC for the connector acceptance
+        run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc
+      - name: Accept the Community Tokens connector end to end (Windows)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python scripts/acceptance/community_tokens_connector_acceptance.py \
+            rust/target/debug/pumas-rpc "$RUNNER_TEMP/ct-root" \
+            --evidence community-tokens-windows-evidence/evidence.json
+      - name: Upload the connector acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: community-tokens-windows-evidence
+          # Pumas's own logs. A passing run has checked them free of any box
+          # token; a failed run's are of a throwaway local gateway's box.
+          path: |
+            community-tokens-windows-evidence/
+            ${{ runner.temp }}/ct-root/pumas-rpc-*.log
           if-no-files-found: ignore
 
   build-rust:

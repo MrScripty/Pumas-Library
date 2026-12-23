@@ -301,8 +301,8 @@ generated notices are never committed under `docs/`.
 **`rust`: is any code path outside the frontend workspaces?** The frontend
 workspaces are `frontend/`, `electron/` and `packages/desktop-contract/`. A
 pull request whose code paths are all inside them skips `rust-quality`,
-`headless`, `torch-quality`, `llama-cpp-native-e2e` and
-`review-inference-linux`. It still runs `release-attribution`,
+`headless`, `torch-quality`, `llama-cpp-native-e2e`,
+`community-tokens-windows-e2e` and `review-inference-linux`. It still runs `release-attribution`,
 `dependency-audit` and `build-frontend` (which builds the Rust contract
 export). Root manifests such as `package.json` and `pnpm-lock.yaml` are not
 frontend-only, so they run everything. A Rust-only pull request still runs

@@ -1012,22 +1012,11 @@ impl VersionState {
         // Required files/directories for a complete installation
         let required = match self.app_id {
             AppId::Ollama => {
-                // Ollama binary could be at root or in bin/ subdirectory (from tar extraction)
-                // Check both locations - if either exists, consider it complete
-                let bin_path = version_path.join("bin").join("ollama");
-                let root_path = version_path.join("ollama");
-                if fs::try_exists(&bin_path)
-                    .await
-                    .map_err(|e| PumasError::Io {
-                        message: format!("Failed to check binary path: {}", e),
-                        path: Some(bin_path.clone()),
-                        source: Some(e),
-                    })?
-                {
-                    vec![bin_path]
-                } else {
-                    vec![root_path]
-                }
+                // The launch binary: at the root (`ollama.exe` on Windows), or
+                // in bin/ for a version installed before the installer moved it.
+                vec![pumas_library::ollama_distribution::launch_binary(
+                    version_path,
+                )]
             }
             AppId::LlamaCpp => {
                 let binary_name = if cfg!(windows) {

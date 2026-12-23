@@ -158,8 +158,17 @@ its clients are unchanged.
 settings, listener and process; the JSON-RPC methods send it commands and
 read the status it publishes.
 
-- **Install** (`install_connector`) builds a `git_source` with the
-  `source_build` installer in `pumas-app-manager`: the declared ref is
+- **Install** (`install_connector`) installs the host variant: the first
+  qualified variant that targets the host, in manifest order. A
+  `github_release` variant uses the `release_binary` installer in
+  `pumas-app-manager`: it lists the releases with the shared GitHub client,
+  takes the requested `version` (or the newest full release, else the
+  newest prerelease), downloads the variant's `asset`, and installs it only
+  when its SHA-256 matches GitHub's digest for it and the source's
+  `checksums` file. `list_connector_versions` returns every release,
+  prereleases included, each with the reason it cannot install here. Both
+  installers write the same receipt and layout. A `git_source` variant
+  builds with the `source_build` installer: the declared ref is
   listed at its head, that commit is fetched and verified, the host's Go is
   checked against `go.mod`'s `go` line (never installed), and the build runs
   with `GOTOOLCHAIN=local`, the declared module proxy only, `GOSUMDB=off` and
@@ -171,8 +180,10 @@ read the status it publishes.
   that, the token is kept for this session only and the status says so.
 - **Sharing** starts when it is on, the notice is accepted, the box is
   enrolled and an endpoint is allowed, even with no picked model served yet
-  (`shared_models_reason` says so). Every launch opens a listener with a new
-  key, runs `configure` against it, then `run` (which takes no `--engine`).
+  (`shared_models_reason` says so). It is off whenever Pumas starts, even if
+  it was on when Pumas quit; the switch is not kept. Every launch opens a
+  listener with a new key, runs `configure` against it, then `run` (which
+  takes no `--engine`).
   Secrets travel on their own pipes. When the shared models being served
   change, the listener is updated in place and the connector picks the
   change up from its own poll of `/v1/models`; it is not signalled or
@@ -180,7 +191,11 @@ read the status it publishes.
 - **Events** are bounded lines decoded at the boundary; an unsupported
   version stops the instance with both versions. Exits the manifest calls
   terminal (and `already_serving`) are not restarted; others restart with
-  backoff and jitter.
+  backoff and jitter. `reconnecting` carries its `reason`: the connector's
+  (such as the network's operator switching the box off) or why the process
+  exited. A refused box token sets `token_refused` on `reconnecting` or
+  `failed`, whose reason tells the owner to remove the enrolment and enrol
+  again; `last_error` keeps the connector's own code and words.
 - **Stop** closes listener admission, waits for shared calls, then sends the
   drain signal; quitting Pumas drains. The stale-instance scan stops a
   connector a crashed Pumas left running.
@@ -190,6 +205,9 @@ read the status it publishes.
   redacted; when it exits non-zero, its last such line is in `last_error`.
 - Settings and usage totals (counts only) live in
   `<launcher data>/connectors/<id>/settings.json`; the token never does.
+  The running launch's usage is saved as each call ends (and when it
+  exits), so a Pumas that is killed keeps it; `totals` are the saved sums
+  plus what is not saved yet, so nothing is counted twice.
   Status changes stream on `/events/connector-updates` (`connector-update`).
 
 ## Explicit S3 model import

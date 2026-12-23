@@ -4,7 +4,7 @@ Share one local model library across your applications, without keeping duplicat
 
 Pumas Library combines a reusable Rust backend with an optional desktop app. Search Hugging Face, resume downloads, import existing files, and keep model metadata and runtime requirements alongside the files they describe. Applications can embed the Rust API or connect to the local HTTP/JSON-RPC server.
 
-![Pumas Library](https://github.com/user-attachments/assets/be18cffc-b4fe-418b-a3b4-034ee0b35060)
+![The Pumas Library desktop app, split diagonally to show the dark theme on the left and the light theme on the right: the library lists language, vision-language, decision, image (including image-to-3D), video and speech models, one of them part-way through its download, with the run panel open on a llama.cpp model](docs/images/pumas-library-hero.jpg)
 
 ## Run the desktop app
 
@@ -24,7 +24,7 @@ Your library root contains `launcher-data/` and `shared-resources/`; models live
 
 ## Serve a Basalt model
 
-For Linux x64 with an NVIDIA Blackwell GPU, see [Managed Basalt setup](docs/runtimes/basalt.md) for installing the runtime, importing Inkling 2 Mini, and setting per-model generation defaults.
+For an NVIDIA Blackwell GPU on Linux or Windows, see [Managed Basalt setup](docs/runtimes/basalt.md) for installing the runtime, importing Inkling 2 Mini, and setting per-model generation defaults.
 
 ## Run just the backend
 

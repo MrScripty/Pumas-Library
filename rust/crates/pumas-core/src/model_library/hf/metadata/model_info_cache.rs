@@ -1,8 +1,9 @@
 //! Persistent, advisory model-detail observations. Never revision admission.
 //! Reuses the HF file-cache directory and existing atomic publication primitive.
-use super::{validate_hf_repo_id, HfModelInfoResponse, HuggingFaceClient, REPO_CACHE_TTL_SECS};
+use super::{validate_hf_repo_id, HfModelInfoResponse, HuggingFaceClient};
 #[cfg(test)]
 use crate::metadata::atomic_write_json;
+use crate::model_library::hf::types::REPO_CACHE_TTL_SECS;
 use crate::{model_library::types::HfSeenWith, models::HuggingFaceModel, PumasError, Result};
 use chrono::{DateTime, Utc};
 use reqwest::{header, StatusCode};
@@ -25,6 +26,10 @@ const MAX_REFRESH_PARTICIPANTS: usize = 32;
 
 mod budget;
 mod local_discovery;
+
+pub(in crate::model_library::hf) use budget::{
+    evictable as detail_file_evictable, owned_name as is_detail_file_name,
+};
 
 // A narrow registry for anonymous observation refreshes. Weak entries cannot
 // retain a client, payload, credential or physical store lifetime. The bound
@@ -292,17 +297,44 @@ fn cache_policy(headers: &header::HeaderMap, authenticated: bool) -> (bool, u64)
 }
 
 impl HuggingFaceClient {
-    /// Maximum complete model-detail observation files (anonymous and
-    /// token-seen together) per cache directory.
-    pub const MODEL_DETAIL_CACHE_RECORD_LIMIT: usize = budget::RECORD_LIMIT;
-    /// Maximum logical bytes in complete model-detail observation files,
-    /// anonymous and token-seen together.
-    /// Atomic staging overhead and other HF cache families are accounted separately.
-    pub const MODEL_DETAIL_CACHE_BYTE_LIMIT: u64 = budget::BYTE_LIMIT;
+    /// The former detail-record count limit. Detail records now share one
+    /// size bound with the other HF cache stores and have no limit of their own.
+    #[deprecated(note = "detail records share the HF cache size bound; see `cache_bound`")]
+    pub const MODEL_DETAIL_CACHE_RECORD_LIMIT: usize = 256;
+    /// The former detail-record byte limit; see `MODEL_DETAIL_CACHE_RECORD_LIMIT`.
+    #[deprecated(note = "detail records share the HF cache size bound; see `cache_bound`")]
+    pub const MODEL_DETAIL_CACHE_BYTE_LIMIT: u64 = 64 * 1024 * 1024;
+
+    /// The directory admission detail writes hold; the size bound holds it
+    /// too while it evicts.
+    pub(in crate::model_library::hf) async fn lock_model_detail_dir(
+        &self,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        Ok(budget_slots().acquire(&self.cache_dir)?.lock_owned().await)
+    }
+
+    /// Whether the search cache reports `repo` changed on Hugging Face after
+    /// `at`. A record learned before that is not reused. `false` without a
+    /// search cache or a readable answer.
+    pub(in crate::model_library::hf) async fn changed_upstream_since(
+        &self,
+        repo: &str,
+        at: DateTime<Utc>,
+    ) -> bool {
+        let Some(cache) = self.search_cache.clone() else {
+            return false;
+        };
+        let repo = repo.to_string();
+        tokio::task::spawn_blocking(move || cache.changed_upstream_since(&repo, at))
+            .await
+            .ok()
+            .and_then(|changed| changed.ok())
+            .unwrap_or(false)
+    }
 
     /// Read the detail cache's `(record_count, logical_bytes)` without HTTP.
     /// Counts exact detail filenames only, including corrupt/future regular files.
-    /// Nonregular entries and incomplete bounded scans return errors without cleanup.
+    /// Nonregular entries return errors without cleanup.
     pub async fn model_detail_cache_usage(&self) -> Result<(usize, u64)> {
         let slot = budget_slots().acquire(&self.cache_dir)?;
         let guard = slot.lock_owned().await;
@@ -378,13 +410,14 @@ impl HuggingFaceClient {
                 cached.seen_with() == HfSeenWith::Anonymous && valid_observation(cached, &url, repo)
             });
         let now = Utc::now();
+        // Reused until evicted, whatever its age, unless the caller forces a
+        // refresh or a later search saw the repository change.
+        let reusable = match cached.as_ref().and_then(|cached| cached.validated_at) {
+            Some(at) if !force_refresh && at <= now => !self.changed_upstream_since(repo, at).await,
+            _ => false,
+        };
         if let Some(cached) = &cached {
-            if !force_refresh
-                && cached.validated_at.is_some_and(|at| {
-                    at <= now
-                        && now.signed_duration_since(at).num_seconds() < cached.ttl_seconds as i64
-                })
-            {
+            if reusable {
                 if let Some(body) = &cached.body {
                     return Ok(Self::convert_search_result(parse_body(body, repo)?.model));
                 }
@@ -704,10 +737,21 @@ impl HuggingFaceClient {
                 let _budget_admission = budget_guard;
                 #[cfg(test)]
                 metadata_fixture_effect_gate(&path);
-                budget::publish(&path, &observation)
+                // How much the files grew, as the bound measures them: a
+                // revalidation replaces the earlier record.
+                let len = |path: &std::path::Path| {
+                    std::fs::symlink_metadata(path)
+                        .ok()
+                        .filter(std::fs::Metadata::is_file)
+                        .map_or(0, |metadata| metadata.len())
+                };
+                let replaced = len(&path);
+                budget::publish(&path, &observation).map(|()| len(&path).saturating_sub(replaced))
             })
             .await;
-        if !matches!(result, Ok(Ok(()))) {
+        if let Ok(Ok(written)) = result {
+            self.enforce_cache_bound(written).await;
+        } else {
             tracing::warn!(
                 "HuggingFace metadata cache write unavailable; live metadata remains usable"
             );
@@ -811,6 +855,34 @@ async fn metadata_fixture_live_gate(path: &std::path::Path) {
     }
 }
 
+/// Write an admitted anonymous detail record for `repo` into the client's
+/// cache, validated now, for tests outside this module.
+#[cfg(test)]
+pub(in crate::model_library::hf) fn seed_test_detail_record(
+    client: &HuggingFaceClient,
+    repo: &str,
+) -> PathBuf {
+    let url = format!("{}/models/{repo}", client.api_base_url());
+    let body = format!(
+        r#"{{"modelId":"{repo}","sha":"{}","downloads":1,"pipeline_tag":"text-generation","tags":["safetensors"]}}"#,
+        "a".repeat(40)
+    );
+    let observation = Observation {
+        version: 1,
+        url: url.clone(),
+        body: Some(RawValue::from_string(body).unwrap()),
+        etag: Some("\"seed\"".into()),
+        last_modified: None,
+        validated_at: Some(Utc::now()),
+        ttl_seconds: REPO_CACHE_TTL_SECS,
+        blocked_until: None,
+        seen_with: None,
+    };
+    let path = cache_path(client, &url);
+    atomic_write_json(&path, &observation, false).unwrap();
+    path
+}
+
 #[cfg(test)]
 mod tests {
     mod budget_tests;
@@ -892,6 +964,8 @@ mod tests {
             serde_json::from_slice(&std::fs::read(self.path(client, "acme/model")).unwrap())
                 .unwrap()
         }
+        /// Age the record by two days. Age alone never expires it; the
+        /// tests then refresh explicitly.
         fn expire(&self, client: &HuggingFaceClient) {
             let mut cached = self.observation(client);
             cached.validated_at = Some(Utc::now() - chrono::TimeDelta::days(2));
@@ -927,6 +1001,106 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_aged_detail_is_reused_without_http_until_an_explicit_refresh() {
+        let fixture = Fixture::new(vec![
+            (
+                "200 OK",
+                "ETag: \"a\"\r\nCache-Control: max-age=60\r\n",
+                body("acme/model", 'a', 12),
+            ),
+            ("304 Not Modified", "ETag: \"a\"\r\n", String::new()),
+        ])
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        let client = fixture.client(root.path()).await;
+        client.get_model_info_cached("acme/model").await.unwrap();
+        // Two days old, past both its max-age and the former 24-hour TTL.
+        fixture.expire(&client);
+        for _ in 0..3 {
+            assert_eq!(
+                client
+                    .get_model_info_cached("acme/model")
+                    .await
+                    .unwrap()
+                    .downloads,
+                Some(12)
+            );
+        }
+        assert_eq!(fixture.count(), 1);
+        assert_eq!(
+            client.get_model_info("acme/model").await.unwrap().downloads,
+            Some(12)
+        );
+        assert_eq!(fixture.count(), 2);
+        assert!(fixture.request(1).contains("if-none-match: \"a\"\r\n"));
+    }
+
+    fn upstream_row(
+        repo: &str,
+        last_modified: chrono::DateTime<Utc>,
+    ) -> crate::models::HuggingFaceModel {
+        crate::models::HuggingFaceModel {
+            repo_id: repo.into(),
+            name: repo.into(),
+            developer: "acme".into(),
+            kind: "text-generation".into(),
+            formats: vec![],
+            quants: vec![],
+            download_options: vec![],
+            url: String::new(),
+            release_date: Some(last_modified.to_rfc3339()),
+            model_card: None,
+            license: None,
+            downloads: None,
+            total_size_bytes: None,
+            quant_sizes: None,
+            compatible_engines: vec![],
+            observed_at: None,
+            cached: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_detail_is_revalidated_only_when_a_search_saw_a_later_change() {
+        let fixture = Fixture::new(vec![
+            ("200 OK", "ETag: \"a\"\r\n", body("acme/model", 'a', 12)),
+            ("304 Not Modified", "ETag: \"a\"\r\n", String::new()),
+        ])
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        let search = Arc::new(
+            crate::model_library::HfSearchCache::new(root.path().join("search.sqlite")).unwrap(),
+        );
+        let mut client = fixture.client(root.path()).await;
+        client.set_search_cache(search.clone());
+        client.get_model_info_cached("acme/model").await.unwrap();
+        fixture.expire(&client);
+        // Changed before the record was validated: reused, no request.
+        search
+            .cache_repo_details(&upstream_row(
+                "acme/model",
+                Utc::now() - chrono::TimeDelta::days(3),
+            ))
+            .unwrap();
+        client.get_model_info_cached("acme/model").await.unwrap();
+        assert_eq!(fixture.count(), 1);
+        // Changed after it: revalidated with its validator.
+        search
+            .cache_repo_details(&upstream_row(
+                "acme/model",
+                Utc::now() - chrono::TimeDelta::days(1),
+            ))
+            .unwrap();
+        client.get_model_info_cached("acme/model").await.unwrap();
+        assert_eq!(fixture.count(), 2);
+        assert!(fixture.request(1).contains("if-none-match: \"a\"\r\n"));
+        // The 304 refreshed the validation time, so the same change does not
+        // trigger again.
+        client.get_model_info_cached("acme/model").await.unwrap();
+        assert_eq!(fixture.count(), 2);
+    }
+
+    #[tokio::test]
     async fn etag_304_revalidates_exact_body_and_200_replaces_it() {
         let fixture = Fixture::new(vec![
             ("200 OK", "ETag: \"a\"\r\n", body("acme/model", 'a', 12)),
@@ -939,11 +1113,7 @@ mod tests {
         client.get_model_info_cached("acme/model").await.unwrap();
         fixture.expire(&client);
         assert_eq!(
-            client
-                .get_model_info_cached("acme/model")
-                .await
-                .unwrap()
-                .downloads,
+            client.get_model_info("acme/model").await.unwrap().downloads,
             Some(12)
         );
         assert!(fixture.request(1).contains("if-none-match: \"a\"\r\n"));
@@ -954,11 +1124,7 @@ mod tests {
         );
         fixture.expire(&client);
         assert_eq!(
-            client
-                .get_model_info_cached("acme/model")
-                .await
-                .unwrap()
-                .downloads,
+            client.get_model_info("acme/model").await.unwrap().downloads,
             Some(42)
         );
         assert!(fixture.request(2).contains("if-none-match: w/\"a\"\r\n"));
@@ -976,15 +1142,15 @@ mod tests {
         .await;
         let root = tempfile::tempdir().unwrap();
         let client = fixture.client(root.path()).await;
-        for _ in 0..3 {
-            assert_eq!(
-                client
-                    .get_model_info_cached("acme/model")
-                    .await
-                    .unwrap()
-                    .downloads,
-                Some(1)
-            );
+        // no-cache does not expire the record: a cached lookup reuses it, and
+        // each explicit refresh revalidates with the stored validator.
+        for refresh in [false, false, true, true] {
+            let model = if refresh {
+                client.get_model_info("acme/model").await
+            } else {
+                client.get_model_info_cached("acme/model").await
+            };
+            assert_eq!(model.unwrap().downloads, Some(1));
         }
         assert_eq!(fixture.count(), 3);
         assert!(fixture
@@ -1048,7 +1214,7 @@ mod tests {
             let client = fixture.client(root.path()).await;
             client.get_model_info_cached("acme/model").await.unwrap();
             fixture.expire(&client);
-            assert!(client.get_model_info_cached("acme/model").await.is_err());
+            assert!(client.get_model_info("acme/model").await.is_err());
             if status.starts_with("500") {
                 assert!(
                     fixture.observation(&client).validated_at.unwrap()
@@ -1058,6 +1224,47 @@ mod tests {
                 assert!(!fixture.path(&client, "acme/model").exists());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn the_size_bound_keeps_cooldown_and_unreadable_records_and_evicts_the_rest() {
+        let fixture = Fixture::new(vec![
+            ("429 Too Many Requests", "Retry-After: 600\r\n", "{}".into()),
+            ("200 OK", "", body("other/model", 'b', 2)),
+        ])
+        .await;
+        let root = tempfile::tempdir().unwrap();
+        let mut client = fixture.client(root.path()).await;
+        client.set_search_cache(Arc::new(
+            crate::model_library::HfSearchCache::new(root.path().join("search.sqlite")).unwrap(),
+        ));
+        assert!(client.get_model_info_cached("acme/model").await.is_err());
+        client.get_model_info_cached("other/model").await.unwrap();
+        let cooldown = fixture.path(&client, "acme/model");
+        let ordinary = fixture.path(&client, "other/model");
+        // A detail-named file this build cannot read (another version).
+        let unreadable = root
+            .path()
+            .join(format!("hf_{}_metadata_v1.json", "e".repeat(64)));
+        std::fs::write(&unreadable, br#"{"version":999}"#).unwrap();
+        assert!(cooldown.exists() && ordinary.exists());
+
+        let bound = client.set_cache_max_bytes(1).await.unwrap();
+        // The cooldown keeps its backoff and the unknown file is untouched;
+        // both still count. The ordinary record goes.
+        assert!(cooldown.exists() && unreadable.exists());
+        assert!(!ordinary.exists());
+        assert_eq!(bound.evicted_records, 1);
+        assert_eq!(
+            bound.model_detail_bytes,
+            std::fs::metadata(&cooldown).unwrap().len()
+                + std::fs::metadata(&unreadable).unwrap().len()
+        );
+        assert!(matches!(
+            client.get_model_info_cached("acme/model").await,
+            Err(PumasError::RateLimited { .. })
+        ));
+        assert_eq!(fixture.count(), 2);
     }
 
     #[tokio::test]
@@ -1349,7 +1556,7 @@ mod tests {
             client.get_model_info_cached("acme/model").await.unwrap();
             fixture.expire(&client);
             let before = std::fs::read(fixture.path(&client, "acme/model")).unwrap();
-            assert!(client.get_model_info_cached("acme/model").await.is_err());
+            assert!(client.get_model_info("acme/model").await.is_err());
             assert_eq!(
                 before,
                 std::fs::read(fixture.path(&client, "acme/model")).unwrap()
@@ -1436,8 +1643,9 @@ mod tests {
             let client = fixture.client(root.path()).await;
             client.get_model_info_cached("acme/model").await.unwrap();
             assert_eq!(fixture.observation(&client).ttl_seconds, 0);
+            // Stored, and reused until evicted whatever its TTL.
             client.get_model_info_cached("acme/model").await.unwrap();
-            assert_eq!(fixture.count(), 2);
+            assert_eq!(fixture.count(), 1);
         }
         let mut headers = header::HeaderMap::new();
         headers.insert(

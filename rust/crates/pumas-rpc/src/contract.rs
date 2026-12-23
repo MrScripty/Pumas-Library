@@ -1310,6 +1310,75 @@ impl SuccessOutcome {
     }
 }
 
+/// The one size bound over the Hugging Face caches and what each store holds.
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct HfCacheSettingsWire {
+    /// The bound over all stores together, in bytes.
+    max_bytes: u64,
+    /// The bound a new install starts with.
+    default_max_bytes: u64,
+    /// What all stores hold together, in bytes.
+    used_bytes: u64,
+    search_cache_bytes: u64,
+    repo_tree_bytes: u64,
+    model_detail_bytes: u64,
+    /// Records this call evicted to fit the bound.
+    evicted_records: u64,
+    /// Whether the bound can be changed.
+    max_bytes_settable: bool,
+    /// Why the bound cannot be changed, when it cannot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_bytes_unsettable_reason: Option<String>,
+    /// A new bound was saved but the records over it could not be removed
+    /// yet; the next write tries again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    eviction_error: Option<String>,
+}
+
+/// `get_hf_cache_settings` and `set_hf_cache_settings` result. A refused or
+/// failed call has no `settings` and names the public reason.
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct HfCacheSettingsOutcome {
+    success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings: Option<HfCacheSettingsWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
+    error: Option<String>,
+}
+
+impl HfCacheSettingsOutcome {
+    pub(crate) fn from_result(
+        result: pumas_library::Result<pumas_library::model_library::HfCacheBound>,
+    ) -> Self {
+        match result {
+            Ok(bound) => Self {
+                success: true,
+                settings: Some(HfCacheSettingsWire {
+                    max_bytes: bound.max_bytes,
+                    default_max_bytes: bound.default_max_bytes,
+                    used_bytes: bound.used_bytes,
+                    search_cache_bytes: bound.search_cache_bytes,
+                    repo_tree_bytes: bound.repo_tree_bytes,
+                    model_detail_bytes: bound.model_detail_bytes,
+                    evicted_records: u64::try_from(bound.evicted_records).unwrap_or(u64::MAX),
+                    max_bytes_settable: bound.max_bytes_settable,
+                    max_bytes_unsettable_reason: bound.max_bytes_unsettable_reason,
+                    eviction_error: bound.eviction_error,
+                }),
+                error: None,
+            },
+            Err(error) => Self {
+                success: false,
+                settings: None,
+                error: Some(PublicError::from(&error).message.into_owned()),
+            },
+        }
+    }
+}
+
 /// `search_hf_models` result. A failed search keeps `models` empty and names
 /// the public reason.
 #[derive(Serialize)]
@@ -3874,7 +3943,8 @@ mod inference_settings_tests {
                     "applied": false,
                     "refusal": "not_accepted_by_runtime",
                     "note": "Ollama's OpenAI-compatible endpoint, which Pumas uses, has no field for this setting"
-                }
+                },
+                {"provider": "strata", "applied": true}
             ])
         );
     }

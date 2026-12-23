@@ -77,6 +77,25 @@ impl ProviderBehavior {
             launch_kinds.push(ProviderLaunchKind::ExternalOnly);
         }
         let messages = manifest.messages();
+        let openai_server = match serving_adapter_kind {
+            ProviderServingAdapterKind::OpenAiCompatible => manifest.openai_server_spec(),
+            _ => None,
+        };
+        // The manifest's own options, then one per kind of parser a Tier 1
+        // server declares, so a preset can choose the parser or none.
+        let mut preset_options = manifest
+            .placement
+            .preset_options
+            .iter()
+            .map(|option| {
+                option.resolve().map_err(|reason| {
+                    format!("plugin {plugin} cannot be served by this Pumas: {reason}")
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        if let Some(spec) = &openai_server {
+            preset_options.extend(spec.launch.parser_preset_options(&manifest.display_name));
+        }
         Ok(Self {
             provider,
             display_name: manifest.display_name.clone(),
@@ -112,20 +131,8 @@ impl ProviderBehavior {
                 .any(|mode| mode.launch_on_serve),
             supports_default_profile_fallback: manifest.access.default_profile_fallback,
             keeps_prepared_files: keeps_prepared_files(manifest, serving_adapter_kind)?,
-            preset_options: manifest
-                .placement
-                .preset_options
-                .iter()
-                .map(|option| {
-                    option.resolve().map_err(|reason| {
-                        format!("plugin {plugin} cannot be served by this Pumas: {reason}")
-                    })
-                })
-                .collect::<Result<_, _>>()?,
-            openai_server: match serving_adapter_kind {
-                ProviderServingAdapterKind::OpenAiCompatible => manifest.openai_server_spec(),
-                _ => None,
-            },
+            preset_options,
+            openai_server,
         })
     }
 }

@@ -24,11 +24,7 @@ fn fixture(name: &str) -> serde_json::Value {
     serde_json::from_str(&text).unwrap()
 }
 
-const BASALT_EMBEDDED: bool = cfg!(all(
-    feature = "basalt",
-    target_os = "linux",
-    target_arch = "x86_64"
-));
+const BASALT_EMBEDDED: bool = cfg!(feature = "basalt");
 
 #[test]
 fn every_shipped_manifest_decodes_and_is_embedded_where_its_build_allows() {
@@ -153,6 +149,8 @@ fn each_manifest_projects_the_provider_behavior_pumas_had_before_manifests() {
 fn get_runtime_providers_is_unchanged_when_projected_from_the_registry() {
     // `get_runtime_providers.json` was captured from main before manifests
     // (every runtime installed, no device narrowing) on a build with Basalt.
+    // Basalt's slot range is since the installed release's (no fixed
+    // maximum), with its description.
     // The descriptor fields ADR 0014 and the installed-build device default
     // add, and the serving tasks added for video and speech, are additive:
     // with them removed, the output is byte-for-byte what main returned.
@@ -298,8 +296,18 @@ fn get_runtime_providers_carries_each_plugins_labels_and_engine_image() {
             "basalt_serve=Serve",
         ));
     }
-    expected.push(row("vllm", "vLLM", None, "vllm_serve=Serve"));
-    expected.push(row("sglang", "SGLang", None, "sglang_serve=Serve"));
+    expected.push(row(
+        "vllm",
+        "vLLM",
+        Some("vllm-icon.svg"),
+        "vllm_serve=Serve",
+    ));
+    expected.push(row(
+        "sglang",
+        "SGLang",
+        Some("sglang-icon.svg"),
+        "sglang_serve=Serve",
+    ));
     assert_eq!(presented, expected);
 }
 
@@ -504,12 +512,27 @@ fn the_community_tokens_connector_is_never_an_inference_backend() {
 
 #[test]
 fn the_community_tokens_evidence_records_the_tested_upstream_commit() {
-    let path = plugins_dir().join("evidence/community-tokens-linux-x86_64.json");
-    let record: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let manifest = registry();
     let connector = manifest.connector("community-tokens").unwrap();
     let source = &connector.release.sources[0];
+    // Linux x86_64's qualified source build, and the Windows CI fixture
+    // that is evidence for Pumas's Windows connector support.
+    for (record, variant) in [
+        ("linux-x86_64", "linux-x86_64"),
+        ("windows-x86_64-connector", "windows-x86_64-ci-fixture"),
+    ] {
+        let path = plugins_dir().join(format!("evidence/community-tokens-{record}.json"));
+        let record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(record["variant"], variant);
+        tested_upstream_commit(&record, source);
+    }
+}
+
+fn tested_upstream_commit(
+    record: &serde_json::Value,
+    source: &pumas_library::plugins::manifest::ReleaseSource,
+) {
     assert_eq!(record["plugin"], "community-tokens");
     assert_eq!(record["source"]["repo"], serde_json::json!(source.repo));
     assert_eq!(record["source"]["ref"], serde_json::json!(source.git_ref));

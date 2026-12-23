@@ -111,8 +111,8 @@ pub struct InferenceSurfaceFacts<'a> {
 pub enum InferenceSurface {
     /// A Basalt pack served by Basalt.
     Basalt,
-    /// A GGUF text or vision-language model chat-served by llama.cpp or
-    /// Ollama.
+    /// A GGUF text or vision-language model chat-served by llama.cpp,
+    /// Ollama or Strata.
     GgufText { thinking: ChatTemplateThinking },
     /// A GGUF model served for embeddings, reranking or decisions: no
     /// generation settings apply.
@@ -150,7 +150,11 @@ impl InferenceSurface {
     fn providers(self) -> &'static [RuntimeProviderId] {
         match self {
             Self::Basalt => &[RuntimeProviderId::Basalt],
-            Self::GgufText { .. } => &[RuntimeProviderId::LlamaCpp, RuntimeProviderId::Ollama],
+            Self::GgufText { .. } => &[
+                RuntimeProviderId::LlamaCpp,
+                RuntimeProviderId::Ollama,
+                RuntimeProviderId::Strata,
+            ],
             Self::GgufWithoutSampling => &[],
             Self::TorchImage | Self::TorchVideo => &[RuntimeProviderId::Torch],
         }
@@ -426,6 +430,9 @@ pub enum GenerationDialect {
     Ollama {
         thinks: bool,
     },
+    /// Strata's OpenAI-compatible server, which reads the llama.cpp and
+    /// vLLM `chat_template_kwargs` convention for thinking.
+    Strata,
 }
 
 /// The OpenAI-compatible route a generation request uses.
@@ -441,13 +448,14 @@ impl GenerationDialect {
             Self::Basalt => RuntimeProviderId::Basalt,
             Self::LlamaCpp => RuntimeProviderId::LlamaCpp,
             Self::Ollama { .. } => RuntimeProviderId::Ollama,
+            Self::Strata => RuntimeProviderId::Strata,
         }
     }
 
     fn surface(self) -> InferenceSurface {
         match self {
             Self::Basalt => InferenceSurface::Basalt,
-            Self::LlamaCpp | Self::Ollama { .. } => InferenceSurface::GgufText {
+            Self::LlamaCpp | Self::Ollama { .. } | Self::Strata => InferenceSurface::GgufText {
                 thinking: ChatTemplateThinking::UNREAD,
             },
         }
@@ -500,7 +508,8 @@ pub fn apply_saved_generation_settings(
 enum Projection {
     /// A top-level request field with the setting's own name.
     Field,
-    /// llama.cpp chat template variables `enable_thinking`/`reasoning_effort`.
+    /// The chat template variables `enable_thinking`/`reasoning_effort`, as
+    /// llama.cpp and Strata read them.
     ChatTemplateKwargs,
     /// Ollama's OpenAI-compatible `reasoning_effort`.
     OllamaReasoningEffort,
@@ -550,13 +559,13 @@ const OLLAMA_NO_FIELD: &str =
     "Ollama's OpenAI-compatible endpoint, which Pumas uses, has no field for this setting";
 
 fn projection(surface: InferenceSurface, key: &str, provider: RuntimeProviderId) -> Projection {
-    use RuntimeProviderId::{Basalt, LlamaCpp, Ollama, Torch};
+    use RuntimeProviderId::{Basalt, LlamaCpp, Ollama, Strata, Torch};
     if !surface.keys().contains(&key) {
         return Projection::Absent;
     }
     match (surface, provider, key) {
         (InferenceSurface::Basalt, Basalt, _) => Projection::Field,
-        (InferenceSurface::GgufText { .. }, LlamaCpp, THINKING_KEY) => {
+        (InferenceSurface::GgufText { .. }, LlamaCpp | Strata, THINKING_KEY) => {
             Projection::ChatTemplateKwargs
         }
         (InferenceSurface::GgufText { .. }, Ollama, THINKING_KEY) => {
@@ -565,7 +574,7 @@ fn projection(surface: InferenceSurface, key: &str, provider: RuntimeProviderId)
         (InferenceSurface::GgufText { .. }, Ollama, "top_k" | "min_p" | "repeat_penalty") => {
             Projection::NotAccepted(OLLAMA_NO_FIELD)
         }
-        (InferenceSurface::GgufText { .. }, LlamaCpp | Ollama, _) => Projection::Field,
+        (InferenceSurface::GgufText { .. }, LlamaCpp | Ollama | Strata, _) => Projection::Field,
         (InferenceSurface::TorchImage | InferenceSurface::TorchVideo, Torch, _) => {
             Projection::Typed
         }
@@ -592,7 +601,7 @@ fn is_explicit(dialect: GenerationDialect, body: &Map<String, Value>, key: &str)
 
 /// Other request names a dialect's runtime reads for a setting.
 fn explicit_aliases(dialect: GenerationDialect, key: &str) -> &'static [&'static str] {
-    use GenerationDialect::{Basalt, LlamaCpp, Ollama};
+    use GenerationDialect::{Basalt, LlamaCpp, Ollama, Strata};
     match (dialect, key) {
         (Basalt, "max_tokens") => &["max_completion_tokens"],
         (Basalt, THINKING_KEY) => &[
@@ -615,11 +624,23 @@ fn explicit_aliases(dialect: GenerationDialect, key: &str) -> &'static [&'static
             "chat_template_kwargs.enable_thinking",
         ],
         (Ollama { .. }, THINKING_KEY) => &["reasoning.effort"],
+        (Strata, "max_tokens") => &["max_completion_tokens"],
+        (Strata, "repeat_penalty") => &["repetition_penalty"],
+        (Strata, THINKING_KEY) => &[
+            "reasoning.effort",
+            "reasoning_budget_tokens",
+            "thinking_token_budget",
+            "thinking_budget",
+            "thinking_budget_tokens",
+            "chat_template_kwargs.enable_thinking",
+            "chat_template_kwargs.reasoning_effort",
+            "chat_template_kwargs.thinking_mode",
+        ],
         _ => &[],
     }
 }
 
-/// Add a saved thinking level to llama.cpp's chat template variables,
+/// Add a saved thinking level to the chat template variables,
 /// keeping any variables the request already sets.
 fn insert_template_thinking(body: &mut Map<String, Value>, level: &Value) {
     let kwargs = body

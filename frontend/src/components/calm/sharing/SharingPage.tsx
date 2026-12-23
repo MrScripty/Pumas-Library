@@ -326,12 +326,20 @@ function LiveFacts({ descriptor, status, busy, run }: {
   const shared = status.policy.served_models.flatMap((model) => (model.shared_as ? [model.shared_as] : []));
   const provenance =
     install.state === 'installed'
-      ? [
-          `${install.source === 'development' ? 'Development build' : install.source} of ${install.repo}`,
-          `Commit ${install.commit} on ${install.git_ref}`,
-          `Built ${formatTime(install.built_at)} with Go ${install.go_version}`,
-          `SHA-256 ${install.sha256}`,
-        ].join('. ')
+      ? (install.source === 'release'
+          ? [
+              `Release ${install.git_ref} of ${install.repo}`,
+              `Commit ${install.commit}`,
+              `Installed ${formatTime(install.built_at)}`,
+              `SHA-256 ${install.sha256}`,
+            ]
+          : [
+              `${install.source === 'development' ? 'Development build' : install.source} of ${install.repo}`,
+              `Commit ${install.commit} on ${install.git_ref}`,
+              `Built ${formatTime(install.built_at)} with Go ${install.go_version}`,
+              `SHA-256 ${install.sha256}`,
+            ]
+        ).join('. ')
       : null;
   const commit = install.state === 'installed' ? install.commit : install.state === 'not_installed' ? null : install.installed_commit ?? null;
   const calls = callTotal(status.session);

@@ -160,6 +160,8 @@ evidence in its PR; the release notes should list them.
 - **Prepared files:** show and remove a model's prepared files [#340].
 - **Ollama on macOS:** upstream's darwin archive on Apple Silicon [#336];
   managed Ollama offered on Apple Silicon Macs [#343].
+- **Ollama on Windows:** managed Ollama offered on Windows (upstream's
+  standard zips); verified in Windows CI against a stub only [#399].
 - **Work labels:** runtime-neutral generation work labels [#338];
   `mesh_generation` in the `/v1/models` labels [#342].
 - Also: library volumes ([ADR 0013](../../adr/0013-library-volumes.md),
@@ -184,17 +186,24 @@ evidence in its PR; the release notes should list them.
   Windows, Apple silicon macOS and Linux ARM64 are verified in CI against a
   stub, never run on real Strata or a GPU there
   ([#385](https://github.com/MrScripty/Pumas-Library/pull/385)).
-- **Community Tokens on Windows and macOS:** both connector variants are
-  `planned`; sharing is qualified on Linux x86_64 only ([#365]).
+- **Community Tokens on Windows, macOS and Linux arm64:** ct-agent installs
+  from upstream's published releases, and every release variant is
+  `planned` until upstream publishes its first release. Linux x86_64 shares
+  from a source build of upstream `main` meanwhile. Pumas's Windows side is
+  checked by the Windows CI job `community-tokens-windows-e2e` ([#365],
+  [#380]).
 - **Intel Macs:** runtime builds for Intel Macs are no longer offered
   ([#323]).
 - **Basalt and trellis.cpp on macOS:** not managed there; Pumas refuses
   their profiles. Neither publishes a macOS build. Basalt on Windows x64,
   Windows Arm64 and Linux Arm64 is verified in CI against a stub only, and
   has never run on real Basalt or a Blackwell GPU there ([#388](https://github.com/MrScripty/Pumas-Library/issues/388)).
-- **Ollama on Windows and on Intel Macs:** not managed there; Pumas refuses
-  its profiles. Managed Ollama is offered on Apple Silicon Macs ([#343]),
-  proven by macOS CI only (no Mac host).
+- **Ollama on Intel Macs:** not managed there; Pumas refuses its profiles.
+  Managed Ollama is offered on Apple Silicon Macs ([#343]), proven by macOS
+  CI only (no Mac host).
+- **Ollama on Windows** ([#399]): Pumas's install, launch, health and stop
+  handling verified in Windows CI against a stub; never run on real Ollama or
+  a GPU. Upstream's ROCm and MLX add-ons are not offered.
 - **Import A2b:** a truncated file has been resumed live only at 1 MB (owner
   accepted, 2026-12-18).
 - **stable-diffusion.cpp:** LTX-2.5 video and MiniMax-H3-Image ship without a
@@ -363,3 +372,5 @@ Merged since the 2026-12-09 refresh: [#240], [#250], [#251], [#252], [#269],
 [#362]: https://github.com/MrScripty/Pumas-Library/pull/362
 [#365]: https://github.com/MrScripty/Pumas-Library/pull/365
 [#368]: https://github.com/MrScripty/Pumas-Library/pull/368
+[#399]: https://github.com/MrScripty/Pumas-Library/pull/399
+[#380]: https://github.com/MrScripty/Pumas-Library/pull/380

@@ -810,6 +810,8 @@ async fn router_context_change_is_blocked_only_by_the_same_published_model() {
         memory_bytes: None,
         loaded_at: None,
         last_error: None,
+        tool_calls: None,
+        reasoning: None,
     };
 
     let snapshot = serving

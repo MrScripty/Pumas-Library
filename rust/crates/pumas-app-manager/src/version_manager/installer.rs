@@ -4717,7 +4717,8 @@ impl VersionInstaller {
     /// - Linux: ollama-linux-amd64.tar.zst (Zstandard compressed tar, current format)
     /// - Linux (legacy): ollama-linux-amd64.tgz (gzip compressed tar)
     /// - macOS: ollama-darwin.tgz (universal; older releases: ollama-darwin-arm64)
-    /// - Windows: ollama-windows-amd64.zip (containing ollama.exe)
+    /// - Windows: ollama-windows-amd64.zip or ollama-windows-arm64.zip
+    ///   (ollama.exe beside lib/ollama)
     fn extract_ollama_binary_from(
         archive: File,
         version_dir: &Path,
@@ -5238,12 +5239,8 @@ impl VersionInstaller {
     /// `symlink_metadata` and must be a non-empty regular file: a link would
     /// let `set_permissions`, which follows links, act on another file.
     fn finalize_ollama_binary(version_dir: &Path) -> Result<()> {
-        let binary_name = if cfg!(windows) {
-            "ollama.exe"
-        } else {
-            "ollama"
-        };
-        let final_path = version_dir.join(binary_name);
+        // The root path is where `ollama_distribution::launch_binary` looks.
+        let final_path = version_dir.join(pumas_library::ollama_distribution::LAUNCH_BINARY_NAME);
 
         match std::fs::symlink_metadata(&final_path) {
             Ok(_) => {}

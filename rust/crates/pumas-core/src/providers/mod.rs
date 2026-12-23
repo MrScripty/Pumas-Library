@@ -5,6 +5,7 @@ use std::{collections::HashMap, path::Path};
 use serde::{Deserialize, Serialize};
 
 pub mod openai_server;
+pub mod output_parsers;
 pub mod preset_options;
 
 use crate::models::{

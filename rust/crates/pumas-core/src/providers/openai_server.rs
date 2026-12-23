@@ -16,6 +16,9 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::models::RuntimeDeviceMode;
+use crate::models::ServedOutputParsers;
+use crate::providers::output_parsers::{ModelFormat, ParserKind, ParserSelection};
+use crate::providers::preset_options::PresetOption;
 
 /// Placeholders an argument template may use.
 pub const TEMPLATE_PLACEHOLDERS: &[&str] = &["{model_dir}", "{alias}", "{host}", "{port}"];
@@ -78,6 +81,73 @@ pub struct OpenAiServerLaunch {
     /// The OpenAI model list whose `data[].id` names the served alias once
     /// the model is loaded.
     pub models_path: String,
+    /// How the server is told its tool-call parser, and which parser each
+    /// model's format needs. Without one it serves no tool calls.
+    #[serde(default)]
+    pub tool_calls: Option<ParserSelection>,
+    /// How the server is told its reasoning parser, and which parser each
+    /// model's format needs. Without one it returns thinking in the answer.
+    #[serde(default)]
+    pub reasoning: Option<ParserSelection>,
+}
+
+impl OpenAiServerLaunch {
+    /// The declaration of `kind`'s parsers, when the plugin has one.
+    pub fn parsers(&self, kind: ParserKind) -> Option<&ParserSelection> {
+        match kind {
+            ParserKind::ToolCalls => self.tool_calls.as_ref(),
+            ParserKind::Reasoning => self.reasoning.as_ref(),
+        }
+    }
+
+    /// The arguments a launch of a model in `format` adds for its output
+    /// parsers, and what the serving reports for each kind. A kind the
+    /// preset chose (`preset_choices`, by option id) is passed by the
+    /// preset option's own arguments; a kind the plugin does not declare is
+    /// reported unavailable with that reason.
+    pub fn output_parsers(
+        &self,
+        server: &str,
+        format: &ModelFormat,
+        preset_choices: &BTreeMap<String, String>,
+    ) -> (Vec<String>, ServedOutputParsers) {
+        let mut args = Vec::new();
+        let mut parsers = ServedOutputParsers::default();
+        for kind in ParserKind::ALL {
+            let outcome = match self.parsers(kind) {
+                Some(declared) => {
+                    let choice = declared.choose(
+                        kind,
+                        server,
+                        format,
+                        preset_choices
+                            .get(kind.preset_option_id())
+                            .map(String::as_str),
+                    );
+                    args.extend(choice.args);
+                    choice.outcome
+                }
+                None => kind.undeclared(server),
+            };
+            match kind {
+                ParserKind::ToolCalls => parsers.tool_calls = Some(outcome),
+                ParserKind::Reasoning => parsers.reasoning = Some(outcome),
+            }
+        }
+        (args, parsers)
+    }
+
+    /// The preset options the server's declared parsers project to, one per
+    /// kind it declares.
+    pub fn parser_preset_options(&self, server: &str) -> Vec<PresetOption> {
+        ParserKind::ALL
+            .into_iter()
+            .filter_map(|kind| {
+                self.parsers(kind)
+                    .map(|parsers| parsers.preset_option(kind, server))
+            })
+            .collect()
+    }
 }
 
 /// The memory-fraction argument of a server and the headroom it leaves.
@@ -567,6 +637,8 @@ mod tests {
             env: BTreeMap::new(),
             health_path: "/health".into(),
             models_path: "/v1/models".into(),
+            tool_calls: None,
+            reasoning: None,
         };
         let values = LaunchValues {
             model_dir: "/library/llm/a b",

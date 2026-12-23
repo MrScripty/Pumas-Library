@@ -101,7 +101,24 @@ export interface ServedModelStatus {
   memory_bytes?: number | null;
   loaded_at?: string | null;
   last_error?: ModelServeError | null;
+  /** Whether the server returns the model's tool calls as OpenAI `tool_calls`. */
+  tool_calls?: ServedOutputParsing | null;
+  /** Whether the server returns the model's thinking apart from its answer. */
+  reasoning?: ServedOutputParsing | null;
 }
+
+/**
+ * Whether a serving's server parses one kind of model output, with the parser
+ * and what chose it, or why it parses none. Reported for runtimes where Pumas
+ * chooses the parser (vLLM, SGLang).
+ */
+export type ServedOutputParsing =
+  | { state: 'available'; parser: string; chosen_by: 'model' | 'preset' }
+  | {
+      state: 'unavailable';
+      reason: 'no_matching_rule' | 'preset_off' | 'not_declared';
+      detail: string;
+    };
 
 export interface ServingStatusSnapshot {
   schema_version: number;

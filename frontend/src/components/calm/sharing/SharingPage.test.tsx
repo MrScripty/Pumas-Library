@@ -480,6 +480,9 @@ describe('SharingPage: sharing and live status', () => {
     expect(screen.getByTestId('connector-shared-models-reason')).toHaveTextContent('No picked model is being served now.');
     push(status({ state: { state: 'reconnecting', retry_in_ms: 4000 } }));
     expect(screen.getByTestId('connector-state')).toHaveTextContent('Next try in 4 s');
+    // The backend's reason shows before the next try.
+    push(status({ state: { state: 'reconnecting', retry_in_ms: 1000, reason: 'box switched off by the gateway steward' } }));
+    expect(screen.getByTestId('connector-state-reason')).toHaveTextContent('box switched off by the gateway steward. Next try in 1 s');
   });
 
   it('keeps a streamed status that arrives while the snapshot is loading', async () => {

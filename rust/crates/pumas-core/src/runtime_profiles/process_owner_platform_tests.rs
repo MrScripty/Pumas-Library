@@ -1,11 +1,13 @@
 //! The managed-process lifecycle of trellis.cpp, llama.cpp (dedicated and
-//! router), Ollama and stable-diffusion.cpp profiles on each platform.
+//! router), Ollama, stable-diffusion.cpp and Strata profiles on each platform.
 //!
 //! The test executable stands in for `trellis-server`, `llama-server`,
-//! `ollama serve` and `sd-server`: it starts a descendant, listens on the profile's endpoint,
-//! prints a ready line and answers every request (`/health`) with `ok`. The owner must launch it,
-//! attribute the listener to it, and on stop leave neither it nor its
-//! descendant running; a restart (stop, then launch again) owns a new process.
+//! `ollama serve`, `sd-server` and `strata serve` (started through Strata's
+//! own launcher, as Control's is): it starts a descendant, listens on the
+//! profile's endpoint, prints a ready line and answers every request
+//! (`/health`) with `ok`. The owner must launch it, attribute the listener to
+//! it, and on stop leave neither it nor its descendant running; a restart
+//! (stop, then launch again) owns a new process.
 //! On a platform that does not qualify the runtime the launch is refused with
 //! the reason.
 
@@ -321,6 +323,7 @@ fn each_platform_names_the_managed_runtimes_it_qualifies() {
         Provider::Basalt,
         Provider::TrellisCpp,
         Provider::SdCpp,
+        Provider::Strata,
     ];
     assert!(all
         .iter()

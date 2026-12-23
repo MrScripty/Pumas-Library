@@ -119,12 +119,12 @@ GROUPS = (
             # passes it, and refuses a path outside them.
             f("runtime_profiles::launch_specs::torch_tests::torch_model_roots_admit"),
             f("runtime_profiles::launch_specs::torch_tests::joined_model_roots"),
-            # trellis.cpp, llama.cpp (dedicated and router) and Strata (through
-            # its own launcher) profiles'
-            # process trees start, own their listener, restart and stop with
-            # nothing left running (Unix process groups, Windows Jobs); a
-            # router commits a preset edit through its owning worker, and
-            # refuses one once its server has exited; macOS refuses
+            # trellis.cpp, llama.cpp (dedicated and router), Ollama,
+            # stable-diffusion.cpp and Strata (through its own launcher)
+            # profiles' process trees start, own their listener, restart and
+            # stop with nothing left running (Unix process groups, Windows
+            # Jobs); a router commits a preset edit through its owning worker,
+            # and refuses one once its server has exited; macOS refuses
             # trellis.cpp with the reason.
             f("runtime_profiles::process_owner::platform_tests::"),
             # A router preset replaced by rename (NTFS creation-time

@@ -55,7 +55,18 @@ class MatchingTests(unittest.TestCase):
             if "s3_acquisition::" in nq.active_filters(group, "Windows")
         ]
         self.assertEqual(len(groups), 1)
-        self.assertIn("s3", groups[0].features)
+        self.assertIn("s3", groups[0].features[-1].split(","))
+
+    def test_each_shard_builds_each_package_with_one_feature_set(self):
+        # A second feature set recompiles the package and everything above it.
+        for shard in nq.SHARDS:
+            for package in {group.package for group in nq.GROUPS if group.shard == shard}:
+                features = {
+                    group.features
+                    for group in nq.GROUPS
+                    if group.shard == shard and group.package == package
+                }
+                self.assertEqual(len(features), 1, f"{package} in {shard}")
 
     def test_every_shard_runs_something_on_every_host(self):
         for shard in nq.SHARDS:
@@ -101,6 +112,19 @@ class RunGroupTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as failed:
                 nq.run_group(self.group, "Linux")
         self.assertIn("Listing tests failed", str(failed.exception))
+
+    def test_the_all_shard_runs_every_group_and_one_shard_only_its_own(self):
+        for shard, expected in (
+            ("all", list(nq.GROUPS)),
+            ("torch", [group for group in nq.GROUPS if group.shard == "torch"]),
+        ):
+            with (
+                patch.object(nq, "run_group") as run,
+                patch.object(nq, "host_name", return_value="macOS"),
+                patch.object(sys, "argv", ["native_qualification.py", "--shard", shard]),
+            ):
+                nq.main()
+            self.assertEqual([call.args[0] for call in run.call_args_list], expected, shard)
 
 
 if __name__ == "__main__":

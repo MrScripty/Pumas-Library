@@ -3,6 +3,10 @@
 //! This binary provides a JSON-RPC 2.0 server that wraps the pumas-core library
 //! for communication with the Electron main process.
 
+// Without the plugins, shared wire types and helpers lose their only users.
+// The default build still reports anything truly unused.
+#![cfg_attr(not(feature = "inference-plugins"), allow(dead_code, unused_imports))]
+
 #[cfg(feature = "inference-plugins")]
 mod artifacts;
 mod catalog_projection;

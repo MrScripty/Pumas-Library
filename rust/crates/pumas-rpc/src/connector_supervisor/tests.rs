@@ -706,6 +706,24 @@ async fn a_terminal_error_line_is_the_failure_shown() {
     assert_eq!(harness.status()["state"]["state"], "failed");
 }
 
+/// The network requires a newer connector: starting the same one again
+/// cannot help, so it stops and says why.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_connector_too_old_for_the_network_is_not_restarted() {
+    if !on_this_host() {
+        return;
+    }
+    let (harness, failed) = run_error("unsupported_version").await;
+    assert_eq!(failed["state"]["state"], "failed", "{failed:#}");
+    assert_eq!(
+        failed["state"]["reason"], "unsupported_version: the run ended with unsupported_version",
+        "{failed:#}"
+    );
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(harness.read("run.count").trim(), "1", "not restarted");
+    assert_eq!(harness.status()["state"]["state"], "failed");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retryable_error_line_stays_shown_while_it_restarts() {
     if !on_this_host() {

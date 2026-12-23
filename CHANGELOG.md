@@ -184,6 +184,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Community Tokens: when the network refuses ct-agent as too old
+  (`unsupported_version`, reported by ct-agent 0.1.16 and later), sharing
+  stops and shows the network's message. Pumas used to start the same
+  ct-agent again and again.
 - Run options no longer list trellis.cpp, stable-diffusion.cpp or other
   engines that do not serve a model's task as runnable, and serving refuses
   them with `unsupported_task` and a reason naming the engine's tasks; for

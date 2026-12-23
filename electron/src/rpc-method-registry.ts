@@ -84,6 +84,7 @@ import {
   decodeGithubCacheStatusOutcome,
   decodeGitHubTokenOutcome,
   decodeHfAuthOutcome,
+  decodeHfCacheSettingsOutcome,
   decodeHfDownloadDetailsOutcome,
   decodeHfMetadataLookupOutcome,
   decodeHfModelSearchOutcome,
@@ -174,6 +175,7 @@ import {
   decodeS3TransferRetryState,
   decodeSearchCatalogParams,
   decodeSearchHfModelsParams,
+  decodeSetHfCacheSettingsParams,
   decodeSelectedVersionOutcome,
   decodeServeModelParams,
   decodeServeModelResponse,
@@ -425,6 +427,8 @@ export const RPC_METHOD_CONTRACTS = {
 
   // Hugging Face
   search_hf_models: contract(decodeSearchHfModelsParams, decodeHfModelSearchOutcome),
+  get_hf_cache_settings: contract(decodeEmptyParams, decodeHfCacheSettingsOutcome),
+  set_hf_cache_settings: contract(decodeSetHfCacheSettingsParams, decodeHfCacheSettingsOutcome),
   get_hf_download_details: contract(decodeGetHfDownloadDetailsParams, decodeHfDownloadDetailsOutcome),
   set_hf_token: contract(nonBlank(decodeSetHfTokenParams, 'token'), decodeSuccessOutcome),
   clear_hf_token: contract(decodeEmptyParams, decodeSuccessOutcome),

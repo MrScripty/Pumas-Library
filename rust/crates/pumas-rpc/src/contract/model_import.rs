@@ -103,6 +103,19 @@ pub(crate) struct SearchHfModelsParams {
     pub limit: Option<usize>,
     #[serde(default, alias = "hydrateLimit")]
     pub hydrate_limit: Option<usize>,
+    /// Ask Hugging Face again instead of reusing a cached result (an explicit
+    /// user refresh). Cached results never expire by age.
+    #[serde(default)]
+    pub refresh: Option<bool>,
+}
+
+/// `set_hf_cache_settings` request: the size bound over the Hugging Face
+/// caches together, in bytes. 0 is refused with a reason.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct SetHfCacheSettingsParams {
+    pub max_bytes: u64,
 }
 
 /// `import_batch` result: one result per requested import.
@@ -896,6 +909,16 @@ fn request_probes() -> Vec<Value> {
             json!({"query": "llama", "kind": null, "limit": 5, "hydrate_limit": 0}),
         ),
         legacy::<SearchHfModelsParams>("search_hf_models", json!({"query": "llama", "limit": -1})),
+        legacy::<SearchHfModelsParams>(
+            "search_hf_models",
+            json!({"query": "llama", "limit": 5, "refresh": true}),
+        ),
+        legacy::<SetHfCacheSettingsParams>(
+            "set_hf_cache_settings",
+            json!({"max_bytes": 2_000_000_000_u64}),
+        ),
+        legacy::<SetHfCacheSettingsParams>("set_hf_cache_settings", json!({"max_bytes": -1})),
+        legacy::<SetHfCacheSettingsParams>("set_hf_cache_settings", json!({})),
         command(
             "start_model_download_from_hf",
             json!({"repo_id": "example/model", "family": "llama", "official_name": "Example",

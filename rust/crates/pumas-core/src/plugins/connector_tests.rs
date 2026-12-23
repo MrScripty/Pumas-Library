@@ -478,6 +478,25 @@ fn endpoints_controls_events_results_and_stop_are_checked() {
         "maps to reconnecting, which carries no `outcome`",
     );
     refused(
+        |value| {
+            value["connector"]["events"]["map"]["disconnected"]["terminalReasons"] =
+                serde_json::json!(["box_off"])
+        },
+        "maps to reconnecting, which carries no `terminalReasons`",
+    );
+    refused(
+        |value| value["connector"]["events"]["map"]["disconnected"]["tokenRefused"] = "t".into(),
+        "must be a JSON pointer",
+    );
+    refused(
+        |value| value["connector"]["events"]["map"]["call"]["tokenRefused"] = "/t".into(),
+        "maps to call, which carries no `tokenRefused`",
+    );
+    refused(
+        |value| value["connector"]["results"]["tokenRefused"] = serde_json::json!(["internal"]),
+        "tokenRefused code \"internal\" must be terminal",
+    );
+    refused(
         |value| value["connector"]["events"]["map"]["call"]["outcome"] = "outcome".into(),
         "must be a JSON pointer",
     );

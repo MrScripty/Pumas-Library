@@ -438,10 +438,14 @@ const electronAPI = {
     query: string,
     kind?: string | null,
     limit?: number,
-    hydrateLimit?: number
+    hydrateLimit?: number,
+    refresh?: boolean
   ) =>
     apiCall('search_hf_models',
-      withoutUndefined({ query, kind, limit, hydrate_limit: hydrateLimit })),
+      withoutUndefined({ query, kind, limit, hydrate_limit: hydrateLimit, refresh })),
+  get_hf_cache_settings: () => apiCall('get_hf_cache_settings', {}),
+  set_hf_cache_settings: (maxBytes: number) =>
+    apiCall('set_hf_cache_settings', { max_bytes: maxBytes }),
   get_hf_download_details: async (repoId: string, quants?: string[] | null) => {
     const params = requireDecoded(decodeGetHfDownloadDetailsParams({
       repo_id: repoId, ...(quants === undefined ? {} : { quants }),

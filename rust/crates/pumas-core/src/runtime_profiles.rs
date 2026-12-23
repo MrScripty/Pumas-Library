@@ -784,6 +784,12 @@ pub struct RuntimeProfileLaunchSpec {
     /// memory; the automatic placement leaves them out of what it fits in
     /// GPU memory.
     pub host_slots: Vec<String>,
+    /// The value each of the preset's choice options takes, by option id
+    /// (`preset_options`).
+    pub preset_choices: std::collections::BTreeMap<String, String>,
+    /// The output parsers a Tier 1 server launch chose for its model, set
+    /// while the launch is prepared.
+    pub output_parsers: Option<crate::models::ServedOutputParsers>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

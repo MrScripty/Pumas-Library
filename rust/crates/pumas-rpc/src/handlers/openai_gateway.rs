@@ -810,7 +810,7 @@ fn keep_facts_every_profile_shares(entry: &mut Value, other: &Value) {
             engine.remove("version");
         }
     }
-    for key in ["context_length", "device"] {
+    for key in ["context_length", "device", "tool_calls", "reasoning"] {
         if entry.get(key) != other.get(key) {
             entry.remove(key);
         }
@@ -1457,7 +1457,10 @@ async fn apply_saved_settings(
     };
     if !matches!(
         served.provider,
-        RuntimeProviderId::Basalt | RuntimeProviderId::LlamaCpp | RuntimeProviderId::Ollama
+        RuntimeProviderId::Basalt
+            | RuntimeProviderId::LlamaCpp
+            | RuntimeProviderId::Ollama
+            | RuntimeProviderId::Strata
     ) {
         return Ok(());
     }
@@ -1473,8 +1476,8 @@ async fn apply_saved_settings(
     {
         Ok(saved) => saved,
         // Basalt has always refused a request whose saved settings cannot
-        // be read. llama.cpp and Ollama served requests before they took
-        // saved settings; an unreadable record leaves them unchanged.
+        // be read. llama.cpp, Ollama and Strata served requests before they
+        // took saved settings; an unreadable record leaves them unchanged.
         Err(error) if served.provider != RuntimeProviderId::Basalt => {
             tracing::warn!("Sending no saved settings for {}: {error}", served.model_id);
             return Ok(());
@@ -1484,13 +1487,16 @@ async fn apply_saved_settings(
     let dialect = match served.provider {
         RuntimeProviderId::Basalt => GenerationDialect::Basalt,
         RuntimeProviderId::LlamaCpp => GenerationDialect::LlamaCpp,
-        _ => GenerationDialect::Ollama {
+        RuntimeProviderId::Strata => GenerationDialect::Strata,
+        RuntimeProviderId::Ollama => GenerationDialect::Ollama {
             thinks: route == GenerationRoute::Chat
                 && body.as_object().is_some_and(|options| {
                     pumas_library::models::ollama_thinking_effort_pending(&saved, options)
                 })
                 && ollama_reports_thinking(state, served, body).await,
         },
+        // Checked above: no other runtime takes saved generation settings.
+        _ => return Ok(()),
     };
     if let Some(options) = body.as_object_mut() {
         pumas_library::models::apply_saved_generation_settings(dialect, route, &saved, options);
@@ -1628,7 +1634,11 @@ const ENGINE_FIELD_MAX_BYTES: usize = 64;
 ///   endpoint name, by its model-operations name, such as `text_embedding`,
 ///   `rerank`, `video_generation` or `mesh_generation`;
 /// - `context_length`: the context window, in tokens, the serving was
-///   launched with (`context_tokens` in `/v1/served-models`).
+///   launched with (`context_tokens` in `/v1/served-models`);
+/// - `tool_calls` and `reasoning`: whether the serving's server parses the
+///   model's tool calls and thinking into their OpenAI fields, with the
+///   parser and what chose it, or why it parses none. Present for runtimes
+///   where Pumas chooses the parser (vLLM, SGLang).
 fn openai_model_entry_with(
     model: ServedModelStatus,
     torch_work: Option<TorchWork>,
@@ -1686,6 +1696,12 @@ fn openai_model_entry_with(
     }
     if let Some(device) = facts.and_then(|facts| facts.device) {
         entry["device"] = json!(device);
+    }
+    if let Some(tool_calls) = &model.tool_calls {
+        entry["tool_calls"] = json!(tool_calls);
+    }
+    if let Some(reasoning) = &model.reasoning {
+        entry["reasoning"] = json!(reasoning);
     }
     entry
 }

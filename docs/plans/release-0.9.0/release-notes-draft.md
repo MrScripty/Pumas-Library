@@ -8,6 +8,8 @@
 > When final, they move to `docs/release-notes-0.9.0.md` beside the
 > [0.8.2 notes](https://github.com/MrScripty/Pumas-Library/blob/main/docs/release-notes-0.8.2.md).
 
+![The Pumas Library 0.9.0 desktop app, split diagonally to show the dark theme on the left and the light theme on the right: the library lists language, vision-language, decision, image (including image-to-3D), video and speech models, one of them part-way through its download, with the run panel open on a llama.cpp model](https://raw.githubusercontent.com/MrScripty/Pumas-Library/main/docs/images/pumas-library-hero.jpg)
+
 Pumas Library 0.9.0 is the next minor release after 0.8.2. It brings speech,
 video and 3D, four new managed runtimes, a new desktop GUI, and a plugin
 system that describes every runtime. Pumas can now also share compute through
@@ -82,9 +84,13 @@ install through the version manager.
   GGUF image-to-3D models on Linux and Windows.
 - **Basalt** (new;
   [guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/basalt.md),
-  [#173](https://github.com/MrScripty/Pumas-Library/pull/173)). It installs
-  a publisher-verified Basalt 0.5 release and serves one `.basalt` pack per
-  profile. It needs Linux x64 with an NVIDIA Blackwell GPU and CUDA 13.
+  [#173](https://github.com/MrScripty/Pumas-Library/pull/173),
+  [#400](https://github.com/MrScripty/Pumas-Library/pull/400)). It installs
+  any published Basalt release, checked against its GitHub digest, and serves
+  one `.basalt` pack per profile. It needs an NVIDIA Blackwell GPU and CUDA
+  13's cuBLAS. It has run on Linux x64. On Windows x64, Windows Arm64 and
+  Linux Arm64, Pumas's handling is verified in CI against a stub, but it has
+  never run on real Basalt or a Blackwell GPU there.
 - **llama.cpp on Windows and macOS**
   ([#269](https://github.com/MrScripty/Pumas-Library/pull/269),
   [report](https://github.com/MrScripty/Pumas-Library/blob/main/docs/plans/release-0.9.0/reports/llama-cpp-windows-macos.md)).
@@ -115,6 +121,10 @@ install through the version manager.
 - **Ollama on Apple Silicon Macs**
   ([#336](https://github.com/MrScripty/Pumas-Library/pull/336),
   [#343](https://github.com/MrScripty/Pumas-Library/pull/343)).
+- **Ollama on Windows**
+  ([#399](https://github.com/MrScripty/Pumas-Library/pull/399)). Managed
+  Ollama is offered on Windows x64 and arm64: upstream's standard zip for
+  each architecture (on x64 with NVIDIA CUDA, Vulkan and CPU runners).
 - **Parallel requests**
   ([guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/parallel-requests.md),
   [#298](https://github.com/MrScripty/Pumas-Library/pull/298)). Pumas sets and
@@ -316,13 +326,18 @@ size and a **Remove prepared files** action
   [#380](https://github.com/MrScripty/Pumas-Library/pull/380)).
 - **Runtimes that Pumas does not manage on some platforms.** Pumas refuses
   these profiles, with the reason:
-  - Basalt on Windows and macOS. Basalt publishes Windows builds, but Pumas
-    has not qualified them.
+  - Basalt on macOS. Basalt publishes no macOS build.
   - trellis.cpp on macOS.
   - Strata on Windows and macOS.
-  - Ollama on Windows and on Intel Macs.
+  - Ollama on Intel Macs.
 - **Managed Ollama on Apple Silicon** is proven only by macOS CI. No Mac
   host was available.
+- **Managed Ollama on Windows**
+  ([#399](https://github.com/MrScripty/Pumas-Library/pull/399)). Pumas's
+  install, launch, health and stop handling is verified in Windows CI against
+  a stub; it has never been run on real Ollama or a GPU. The CI runners are
+  x64: arm64 is covered by the archive selection tests only. Upstream's ROCm
+  and MLX add-ons are not offered.
 - **Intel Macs.** Runtime builds are no longer offered.
 - **Import resume.** A truncated file has been resumed live only at 1 MB.
   Larger resumes are covered by simulated tests.

@@ -19,11 +19,7 @@ fn host_ollama_asset() -> String {
 }
 
 fn ollama_binary_name() -> &'static str {
-    if cfg!(windows) {
-        "ollama.exe"
-    } else {
-        "ollama"
-    }
+    pumas_library::ollama_distribution::LAUNCH_BINARY_NAME
 }
 
 /// Build a gzip tarball of regular `(path, contents, mode)` files followed by
@@ -67,6 +63,16 @@ impl Drop for OllamaFixture {
 }
 
 async fn serve_ollama_release(archive: Vec<u8>, digest: Option<String>) -> OllamaFixture {
+    serve_ollama_asset(host_ollama_asset(), archive, digest).await
+}
+
+/// A loopback GitHub API and artifact origin for one release asset named
+/// `name`, published with `digest`.
+async fn serve_ollama_asset(
+    name: String,
+    archive: Vec<u8>,
+    digest: Option<String>,
+) -> OllamaFixture {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let archive_requests = Arc::new(AtomicUsize::new(0));
@@ -90,7 +96,7 @@ async fn serve_ollama_release(archive: Vec<u8>, digest: Option<String>) -> Ollam
                         "tag_name": TAG,
                         "assets": [{
                             "id": 4242,
-                            "name": host_ollama_asset(),
+                            "name": name,
                             "size": archive.len(),
                             "browser_download_url": download_url,
                             "digest": digest.as_ref().map(|digest| format!("sha256:{digest}")),
@@ -325,6 +331,108 @@ async fn ollama_cached_archive_is_reverified_by_hash() {
         .await
         .unwrap();
     assert_eq!(fixture.archive_requests.load(Ordering::SeqCst), 0);
+}
+
+/// The format upstream publishes this host's Ollama server in: zips on
+/// Windows, `.tar.zst` on Linux, `.tgz` on macOS.
+const HOST_OLLAMA_EXTENSION: &str = if cfg!(windows) {
+    "zip"
+} else if cfg!(target_os = "linux") {
+    "tar.zst"
+} else {
+    "tgz"
+};
+
+/// Upstream's name for this host's standard archive, from the shared naming
+/// rule.
+fn host_ollama_archive_name() -> String {
+    pumas_library::ollama_distribution::archive_names(std::env::consts::OS, std::env::consts::ARCH)
+        .unwrap()
+        .into_iter()
+        .find(|name| name.ends_with(&format!(".{HOST_OLLAMA_EXTENSION}")))
+        .unwrap()
+}
+
+/// Where upstream's standard archive keeps the server on this host:
+/// `ollama.exe` at the root on Windows, `bin/ollama` in the Linux tarball,
+/// `ollama` at the root of the macOS archive.
+fn host_ollama_server_entry() -> &'static str {
+    if cfg!(windows) {
+        "ollama.exe"
+    } else if cfg!(target_os = "linux") {
+        "bin/ollama"
+    } else {
+        "ollama"
+    }
+}
+
+/// An archive in this host's upstream format holding `files`.
+fn host_ollama_archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+    match HOST_OLLAMA_EXTENSION {
+        "zip" => {
+            use zip::{write::SimpleFileOptions, ZipWriter};
+            let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+            for (path, contents) in files {
+                writer
+                    .start_file(*path, SimpleFileOptions::default())
+                    .unwrap();
+                writer.write_all(contents).unwrap();
+            }
+            writer.finish().unwrap().into_inner()
+        }
+        "tar.zst" => {
+            let mut builder = tar::Builder::new(zstd::Encoder::new(Vec::new(), 0).unwrap());
+            for (path, contents) in files {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(contents.len() as u64);
+                header.set_mode(0o755);
+                header.set_entry_type(tar::EntryType::Regular);
+                header.set_cksum();
+                builder.append_data(&mut header, path, *contents).unwrap();
+            }
+            builder.into_inner().unwrap().finish().unwrap()
+        }
+        _ => {
+            let entries: Vec<(&str, &[u8], u32)> = files
+                .iter()
+                .map(|(path, contents)| (*path, *contents, 0o755))
+                .collect();
+            tarball(&entries, &[])
+        }
+    }
+}
+
+/// This host's standard archive, in upstream's format and layout (a zip with
+/// `ollama.exe` at its root on Windows, a `.tar.zst` with `bin/ollama` on
+/// Linux), installs under the release's tag, verified by its publisher
+/// digest, with the server at the launch path beside `lib/ollama`.
+#[tokio::test]
+async fn ollama_standard_archive_installs_the_server_at_the_launch_path() {
+    let standard = host_ollama_archive_name();
+    let server = pumas_library::ollama_distribution::LAUNCH_BINARY_NAME;
+    let archive = host_ollama_archive(&[
+        (host_ollama_server_entry(), b"ollama server".as_slice()),
+        ("lib/ollama/libggml-base.so", b"base runner"),
+    ]);
+    let fixture = serve_ollama_asset(
+        standard.clone(),
+        archive.clone(),
+        Some(sha256_hex(&archive)),
+    )
+    .await;
+    let mut release = ollama_release(&fixture, archive.len() as u64);
+    release.assets[0].name = standard;
+    let root = tempfile::tempdir().unwrap();
+    let (installer, _) = ollama_installer(root.path(), &fixture.base_url);
+    let (tx, rx) = mpsc::channel(1);
+    drop(rx);
+    installer.install_version(TAG, &release, tx).await.unwrap();
+    let version = root.path().join("ollama-versions").join(TAG);
+    assert_eq!(
+        std::fs::read(version.join(server)).unwrap(),
+        b"ollama server"
+    );
+    assert!(version.join("lib/ollama/libggml-base.so").is_file());
 }
 
 #[cfg(unix)]
@@ -618,6 +726,78 @@ fn trellis_cpp_windows_zips_install_the_server_beside_its_dlls() {
             "{asset}"
         );
     }
+}
+
+/// A Basalt release zip, as upstream publishes it for Windows x64 and Arm64
+/// (one top directory `basalt-<tag>-<platform>`, the engine under `bin`, no
+/// Python environment), installs with the engine at this platform's entry
+/// and the server requirements the archive declares. Run on every host: the
+/// format follows the asset's name, the engine's file name the host's.
+#[test]
+fn native_basalt_zips_install_the_engine_and_declare_the_server_requirements() {
+    use pumas_library::basalt_distribution::{self as basalt, PythonRequirements};
+    use zip::{write::SimpleFileOptions, ZipWriter};
+    if cfg!(windows) {
+        assert_eq!(
+            NativeRuntime::Basalt.entry_relative_path(),
+            "bin/basalt.exe"
+        );
+        assert_eq!(basalt::SERVER_PYTHON, ".venv/Scripts/python.exe");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for asset in [
+        "basalt-v0.10.0-windows-x64.zip",
+        "basalt-v0.10.0-windows-arm64.zip",
+    ] {
+        let path = dir.path().join(asset);
+        let top = asset.trim_end_matches(".zip");
+        let mut writer = ZipWriter::new(File::create(&path).unwrap());
+        for (entry, contents) in [
+            (basalt::ENTRY, &b"MZ stub engine"[..]),
+            ("serve/server.py", b"print('stub')\n"),
+            (
+                basalt::PYPROJECT_FILE,
+                b"[project]\nrequires-python = \">=3.12,<3.15\"\ndependencies = []\n",
+            ),
+        ] {
+            writer
+                .start_file(format!("{top}/{entry}"), SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(contents).unwrap();
+        }
+        writer.finish().unwrap();
+        let stage = dir.path().join(format!("{asset}.stage"));
+        std::fs::create_dir(&stage).unwrap();
+        VersionInstaller::extract_native_archive_from(
+            NativeRuntime::Basalt,
+            File::open(&path).unwrap(),
+            &stage,
+            asset,
+        )
+        .unwrap();
+        assert!(stage.join(basalt::ENTRY).is_file(), "{asset}");
+        assert!(stage.join("serve/server.py").is_file(), "{asset}");
+        assert_eq!(
+            basalt::declared_python_requirements(&stage).unwrap(),
+            PythonRequirements::Project(stage.join(basalt::PYPROJECT_FILE)),
+            "{asset}"
+        );
+    }
+    // A format no runtime extracts is refused with the runtime's name.
+    let stage = dir.path().join("unknown.stage");
+    std::fs::create_dir(&stage).unwrap();
+    let error = VersionInstaller::extract_native_archive_from(
+        NativeRuntime::Basalt,
+        File::open(dir.path().join("basalt-v0.10.0-windows-x64.zip")).unwrap(),
+        &stage,
+        "basalt-v0.10.0-windows-x64.7z",
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("Unsupported Basalt archive format"),
+        "{error}"
+    );
 }
 
 /// Live: the current trellis.cpp releases as GitHub lists them now (no tag is

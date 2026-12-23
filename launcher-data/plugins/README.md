@@ -63,6 +63,17 @@ Python environment. It needs no adapter code; see
   `memoryFraction` (`args` with `{value}`, and the `headroom` kept free on a
   GPU, and optionally on the CPU, as a `fraction` below 1 and `bytes`,
   whichever is larger).
+- `worker.launch.toolCalls` and `worker.launch.reasoning` (optional) declare
+  the server's output parsers. Each gives the `args` that pass a parser
+  (`{value}` and nothing else), ordered `rules`, and `otherParsers`: names a
+  preset may choose that no rule selects. A rule names its `parser` and at
+  least one fact the model must have: `modelTypes` or `architectures` from
+  its `config.json`, or `chatTemplateContains`, text its chat template must
+  contain. Every fact a rule names must hold, and the first rule that
+  matches wins. Parser names are ASCII letters, digits, `_`, `.` and `-`,
+  at most 64 characters: each becomes a preset choice id.
+  Each kind becomes a preset option (`tool_call_parser`,
+  `reasoning_parser`), so `placement.presetOptions` may not use those ids.
 - `placement.controls.<control>.args` renders the control's value
   (`{value}`), for example `--max-model-len {value}`.
 - `release.builds` lists the builds a release installs as, each with an `id`
@@ -132,8 +143,13 @@ list and the engine choices leave it out, and `get_connectors` lists it.
 - `controls` (`concurrency` with its `max`, `allowTools`, `vouchedOnly`) emit
   arguments. A switch is off unless it declares `"default": true`.
 - `events` map the connector's JSON-lines event types to Pumas's closed event
-  set; each Pumas event carries only its own fields. `results` lists which
-  error codes need the user and which may be retried; `stop` names the drain
+  set; each Pumas event carries only its own fields. `reconnecting` may carry
+  the connector's `reason` (why the connection ended, shown in the status)
+  and `tokenRefused` (a boolean that is true when the network refused the
+  box token). `results` lists which error codes need the user and which may
+  be retried, and `tokenRefused` the terminal codes that mean the network
+  refused the box token; for those the status tells the owner to remove the
+  enrolment and enrol again. `stop` names the drain
   and abort signals. `stop.drain.windowsEvent` (only `CTRL_BREAK_EVENT`)
   is the console event that drains it on Windows, where it runs in a
   console process group of its own; a connector with a Windows variant that

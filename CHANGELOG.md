@@ -53,6 +53,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   verified in CI against a stub; it has never run on real Basalt or a
   Blackwell GPU there. See [docs/runtimes/basalt.md](docs/runtimes/basalt.md).
 
+- Managed Ollama on Windows (x64 and arm64)
+  ([#399](https://github.com/MrScripty/Pumas-Library/pull/399)). Its versions
+  are offered there and its profiles launch as managed processes in a
+  kill-on-close Job, as `ollama.exe serve` with `OLLAMA_HOST` set and an
+  inherited `OLLAMA_MODELS` passed through. Each release is offered as
+  upstream's standard zip for the host's architecture (on x64 it carries the
+  NVIDIA CUDA, Vulkan and CPU runners), verified by its publisher digest;
+  upstream's add-on zips (ROCm, MLX) are not offered. Pumas's install,
+  launch, health and stop handling is verified in Windows CI against a stub;
+  it has never been run on real Ollama or a GPU
+  ([evidence/ollama-windows.json](launcher-data/plugins/evidence/ollama-windows.json)).
+  The CI runners are x64: arm64 is covered by the archive selection tests
+  only.
+
 - A GGUF text model served by Strata receives its saved settings, as on
   llama.cpp. The Thinking Level reaches Strata's chat requests through the
   chat template variables Strata reads (`chat_template_kwargs`:
@@ -96,6 +110,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `results.tokenRefused` lists the terminal codes that mean a refused token;
   the Community Tokens manifest maps them. The Sharing view shows the
   reason.
+- Ollama runtime profiles launch the server from the version root, where the
+  installer places it, instead of a `bin/ollama` path the installer no longer
+  writes.
 
 - Connector listener: a call for a model the owner picked to share that no
   profile serves now is refused 503 `model_unavailable`, with its reason,

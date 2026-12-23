@@ -403,6 +403,8 @@ mod tests {
             memory_bytes: None,
             loaded_at: None,
             last_error: None,
+            tool_calls: None,
+            reasoning: None,
         }
     }
 

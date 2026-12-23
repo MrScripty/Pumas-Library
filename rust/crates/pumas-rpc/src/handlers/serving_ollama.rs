@@ -141,6 +141,8 @@ pub(super) async fn serve_ollama_model(
         memory_bytes,
         loaded_at: None,
         last_error: None,
+        tool_calls: None,
+        reasoning: None,
     };
     let mut snapshot = state
         .api

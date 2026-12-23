@@ -115,6 +115,8 @@ pub(super) fn decode(
                 .for_profile(spec.profile_id.clone())
                 .for_provider(RuntimeProviderId::LlamaCpp)
             }),
+            tool_calls: None,
+            reasoning: None,
         });
     }
     if paths.keys().any(|id| !seen.contains(id)) {

@@ -760,6 +760,14 @@ pub struct WorkerLaunch {
     /// at launch, and the headroom it leaves.
     #[serde(default)]
     pub memory_fraction: Option<WorkerMemoryFraction>,
+    /// How the server is told its tool-call parser, and the rules that pick
+    /// one from a model's chat template and `config.json`.
+    #[serde(default)]
+    pub tool_calls: Option<crate::providers::output_parsers::ParserSelection>,
+    /// How the server is told its reasoning parser, and the rules that pick
+    /// one from a model's chat template and `config.json`.
+    #[serde(default)]
+    pub reasoning: Option<crate::providers::output_parsers::ParserSelection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -1581,6 +1589,8 @@ impl InferenceBackendManifest {
                 env: launch.env.clone(),
                 health_path: launch.readiness.health.clone(),
                 models_path: launch.readiness.models.clone(),
+                tool_calls: launch.tool_calls.clone(),
+                reasoning: launch.reasoning.clone(),
             },
             builds,
         })
@@ -1618,13 +1628,7 @@ impl InferenceBackendManifest {
                     .to_string(),
             );
         }
-        let template_ok = |template: &str, allowed: &[&str]| {
-            let mut rest = template.to_string();
-            for placeholder in allowed {
-                rest = rest.replace(placeholder, "");
-            }
-            !rest.contains('{') && !rest.contains('}')
-        };
+        let template_ok = placeholders_only;
         let module_ok = !launch.python_module.is_empty()
             && launch.python_module.split('.').all(|part| {
                 part.chars()
@@ -1711,6 +1715,27 @@ impl InferenceBackendManifest {
                          0 and below 1"
                     ));
                 }
+            }
+        }
+        for kind in crate::providers::output_parsers::ParserKind::ALL {
+            let parsers = match kind {
+                crate::providers::output_parsers::ParserKind::ToolCalls => &launch.tool_calls,
+                crate::providers::output_parsers::ParserKind::Reasoning => &launch.reasoning,
+            };
+            let Some(parsers) = parsers else { continue };
+            parsers.violations(kind, fail);
+            let option = kind.preset_option_id();
+            if self
+                .placement
+                .preset_options
+                .iter()
+                .any(|declared| declared.id == option)
+            {
+                fail(format!(
+                    "placement.presetOptions declares {option:?}, which worker.launch.{} \
+                     projects to",
+                    kind.manifest_field()
+                ));
             }
         }
         for (control, spec) in &self.placement.controls {
@@ -2367,6 +2392,15 @@ pub(super) fn is_path_component(value: &str) -> bool {
         && value.len() <= 128
         && !value.contains(['/', '\\', '\0', ':'])
         && value.trim() == value
+}
+
+/// Whether `template` holds no placeholder but the `allowed` ones.
+pub(crate) fn placeholders_only(template: &str, allowed: &[&str]) -> bool {
+    let mut rest = template.to_string();
+    for placeholder in allowed {
+        rest = rest.replace(placeholder, "");
+    }
+    !rest.contains('{') && !rest.contains('}')
 }
 
 #[cfg(test)]

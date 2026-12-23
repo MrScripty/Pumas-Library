@@ -1681,7 +1681,16 @@ async fn a_usage_save_that_failed_is_tried_again_on_the_next_event() {
     // The settings file cannot be replaced while its temporary path is a
     // directory, so the checkpoint for this call fails.
     let blocker = harness.dir.join("settings.json.tmp");
-    std::fs::create_dir(&blocker).unwrap();
+    // A save that is running now has a file there until it renames it.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while let Err(error) = std::fs::create_dir(&blocker) {
+        assert!(
+            error.kind() == std::io::ErrorKind::AlreadyExists
+                && tokio::time::Instant::now() < deadline,
+            "the temporary path cannot be blocked: {error}"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     let status = reqwest::Client::builder()
         .no_proxy()
         .build()

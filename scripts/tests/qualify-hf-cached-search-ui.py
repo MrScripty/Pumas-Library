@@ -200,7 +200,8 @@ def main():
             check(observed == expected.get(row["repoId"], ("anonymous-hf-detail-cache", "anonymous", "public-ungated")) and marker["discovery_only"], "owner provenance missing: " + str(observed))
             check(marker["source_url"] == "https://huggingface.co/api/models/" + row["repoId"], "source changed")
             check(row["downloadOptions"] == [] and row["compatibleEngines"] == [], "cached record supplied download/readiness authority")
-        check(browse["models"][1]["modelCard"]["pumas_discovery"]["freshness"] == "stale", "stale observation relabeled fresh")
+        # Nothing expires by age: every retained record is reused until evicted (#376).
+        check(all(row["modelCard"]["pumas_discovery"]["freshness"] == "fresh" and row["modelCard"]["pumas_discovery"]["fresh_until"] is None for row in browse["models"]), "retained observation labelled as expiring")
         check(browse["models"][2]["modelCard"]["pumas_discovery"]["revision_observed"] is None, "missing revision fabricated")
         results["browse"] = browse
         results["filtered"] = rpc(base, "search_hf_models", {"query": "cache:BETA multilingual", "limit": 25, "hydrate_limit": 0})

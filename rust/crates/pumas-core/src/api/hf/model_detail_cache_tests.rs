@@ -253,15 +253,23 @@ async fn public_lookup_reuses_full_detail_after_restart_without_publishing_a_mod
 }
 
 #[tokio::test]
-async fn public_lookup_revalidates_stale_detail_and_explicit_refetch_stays_live() {
+async fn public_lookup_reuses_an_aged_detail_and_explicit_refetch_revalidates() {
     let fixture = Fixture::new().await;
     let root = tempfile::tempdir().unwrap();
     let path = local_file(root.path());
     let api = fixture.api(root.path()).await;
     lookup(&api, &path).await;
+    // Age never expires a detail record: it is reused until evicted.
     fixture.expire(root.path());
-    fixture.set_reply("304 Not Modified", 1);
     assert_eq!(card(&lookup(&api, &path).await)["version"], 1);
+    assert_eq!(fixture.details().len(), 1);
+    // An explicit refetch asks again, with the stored validator.
+    fixture.set_reply("304 Not Modified", 1);
+    let revalidated = api
+        .refetch_metadata_from_hf("download:acme/tiny")
+        .await
+        .unwrap();
+    assert_eq!(revalidated.model_card.unwrap()["version"], 1);
     assert!(fixture.details()[1]
         .to_ascii_lowercase()
         .contains("if-none-match: \"v1\""));
@@ -277,7 +285,7 @@ async fn public_lookup_revalidates_stale_detail_and_explicit_refetch_stays_live(
 }
 
 #[tokio::test]
-async fn public_lookup_does_not_return_stale_detail_after_failed_refresh() {
+async fn a_failed_explicit_refetch_leaves_the_retained_detail_unchanged() {
     let fixture = Fixture::new().await;
     let root = tempfile::tempdir().unwrap();
     let path = local_file(root.path());
@@ -287,37 +295,41 @@ async fn public_lookup_does_not_return_stale_detail_after_failed_refresh() {
     let cache = fixture.cache_file(root.path());
     let before = std::fs::read(&cache).unwrap();
     fixture.set_reply("503 Service Unavailable", 1);
-    assert!(matches!(
-        api.lookup_hf_metadata_for_file(&path).await,
-        Err(PumasError::Network { .. })
-    ));
-    assert_eq!(before, std::fs::read(cache).unwrap());
+    assert!(api
+        .refetch_metadata_from_hf("download:acme/tiny")
+        .await
+        .is_err());
+    assert_eq!(before, std::fs::read(&cache).unwrap());
+    assert_eq!(card(&lookup(&api, &path).await)["version"], 1);
+    assert_eq!(fixture.details().len(), 2);
     api.shutdown_downloads().await.unwrap();
 }
 
 #[tokio::test]
-async fn public_lookup_obeys_persistent_detail_cooldown() {
+async fn an_explicit_refetch_obeys_the_persistent_detail_cooldown() {
     let fixture = Fixture::new().await;
     let root = tempfile::tempdir().unwrap();
     let path = local_file(root.path());
     let api = fixture.api(root.path()).await;
     lookup(&api, &path).await;
-    fixture.expire(root.path());
     fixture.set_reply("429 Too Many Requests", 1);
     for _ in 0..2 {
-        assert!(matches!(
-            api.lookup_hf_metadata_for_file(&path).await,
-            Err(PumasError::RateLimited { .. })
-        ));
+        assert!(api
+            .refetch_metadata_from_hf("download:acme/tiny")
+            .await
+            .is_err());
     }
     assert_eq!(fixture.details().len(), 2);
     api.shutdown_downloads().await.unwrap();
     drop(api);
     let reopened = fixture.api(root.path()).await;
-    assert!(matches!(
-        reopened.lookup_hf_metadata_for_file(&path).await,
-        Err(PumasError::RateLimited { .. })
-    ));
+    assert!(reopened
+        .refetch_metadata_from_hf("download:acme/tiny")
+        .await
+        .is_err());
+    assert_eq!(fixture.details().len(), 2);
+    // The retained detail is still reused meanwhile.
+    assert_eq!(card(&lookup(&reopened, &path).await)["version"], 1);
     assert_eq!(fixture.details().len(), 2);
     reopened.shutdown_downloads().await.unwrap();
 }
@@ -698,6 +710,64 @@ async fn offline_view_lists_search_rows_and_details_seen_with_and_without_a_toke
             ("acme/tiny".to_owned(), Some("token".to_owned())),
         ]
     );
+    api.shutdown_downloads().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_cached_search_is_reused_whatever_its_age_until_an_explicit_refresh() {
+    let fixture = Fixture::new().await;
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("shared-resources/cache/search.sqlite");
+    let cache = Arc::new(model_library::HfSearchCache::new(&db).unwrap());
+    let api = super::tests::recovery_api_fixture_with_search_cache(
+        root.path(),
+        Some(fixture.base.clone()),
+        Some(cache),
+    )
+    .await;
+    let client = api.primary().hf_client.as_ref().unwrap();
+    client.set_metadata_fixture_auth(None).await;
+    fixture.state.search_mode.store(1, Ordering::SeqCst);
+    let first = api
+        .search_hf_models_with_hydration("tiny", None, 25, 0)
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 2);
+    assert_eq!(fixture.searches(), 1);
+    // A year later, by its recorded times, the search is still reused.
+    let year_ago = (chrono::Utc::now() - chrono::TimeDelta::days(365)).to_rfc3339();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute("UPDATE search_cache SET searched_at = ?1", [&year_ago])
+        .unwrap();
+    conn.execute("UPDATE repo_details SET cached_at = ?1", [&year_ago])
+        .unwrap();
+    let reused = api
+        .search_hf_models_with_hydration("tiny", None, 25, 0)
+        .await
+        .unwrap();
+    assert_eq!(reused.len(), 2);
+    assert!(reused.iter().all(|model| model.cached));
+    assert_eq!(fixture.searches(), 1);
+    // An explicit refresh asks Hugging Face again and replaces the result.
+    fixture.state.search_mode.store(0, Ordering::SeqCst);
+    let refreshed = api
+        .search_hf_models_with_options("tiny", None, 25, 0, true)
+        .await
+        .unwrap();
+    assert_eq!(fixture.searches(), 2);
+    assert_eq!(
+        refreshed
+            .iter()
+            .map(|m| m.repo_id.as_str())
+            .collect::<Vec<_>>(),
+        ["acme/tiny"]
+    );
+    let after = api
+        .search_hf_models_with_hydration("tiny", None, 25, 0)
+        .await
+        .unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(fixture.searches(), 2);
     api.shutdown_downloads().await.unwrap();
 }
 

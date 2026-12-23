@@ -1462,6 +1462,7 @@ async fn apply_saved_settings(
             | RuntimeProviderId::Ollama
             | RuntimeProviderId::Vllm
             | RuntimeProviderId::Sglang
+            | RuntimeProviderId::Strata
     ) {
         return Ok(());
     }
@@ -1477,9 +1478,9 @@ async fn apply_saved_settings(
     {
         Ok(saved) => saved,
         // Basalt has always refused a request whose saved settings cannot
-        // be read. llama.cpp, Ollama, vLLM and SGLang served requests before
-        // they took saved settings; an unreadable record leaves them
-        // unchanged.
+        // be read. llama.cpp, Ollama, Strata, vLLM and SGLang served
+        // requests before they took saved settings; an unreadable record
+        // leaves them unchanged.
         Err(error) if served.provider != RuntimeProviderId::Basalt => {
             tracing::warn!("Sending no saved settings for {}: {error}", served.model_id);
             return Ok(());
@@ -1491,13 +1492,16 @@ async fn apply_saved_settings(
         RuntimeProviderId::LlamaCpp => GenerationDialect::LlamaCpp,
         RuntimeProviderId::Vllm => GenerationDialect::Vllm,
         RuntimeProviderId::Sglang => GenerationDialect::Sglang,
-        _ => GenerationDialect::Ollama {
+        RuntimeProviderId::Strata => GenerationDialect::Strata,
+        RuntimeProviderId::Ollama => GenerationDialect::Ollama {
             thinks: route == GenerationRoute::Chat
                 && body.as_object().is_some_and(|options| {
                     pumas_library::models::ollama_thinking_effort_pending(&saved, options)
                 })
                 && ollama_reports_thinking(state, served, body).await,
         },
+        // Checked above: no other runtime takes saved generation settings.
+        _ => return Ok(()),
     };
     if let Some(options) = body.as_object_mut() {
         pumas_library::models::apply_saved_generation_settings(dialect, route, &saved, options);

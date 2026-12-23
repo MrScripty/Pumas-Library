@@ -16,6 +16,8 @@
 #   run-error        run logs a call on stderr, writes an error line with the code
 #                    the file holds, and exits 1
 #   bad-version      run writes a line of protocol version 2
+#   disconnect       run reports a disconnect with the reason the file holds
+#                    (token_refused when disconnect-token exists too), then waits
 # Test fixture only: arguments come from the supervisor under test.
 set -u
 command=$1
@@ -86,6 +88,11 @@ case "$command" in
     line connected ',"box":"testbox","api":"x","models":[]'
     line call ',"endpoint":"/v1/chat/completions","outcome":"refused","status":403,"duration_ms":1,"surprise":true'
     echo "not json"
+    if [ -e disconnect ]; then
+      refused=false
+      [ -e disconnect-token ] && refused=true
+      line disconnected ",\"reason\":\"$(cat disconnect)\",\"was_connected\":true,\"token_refused\":$refused,\"retry_in_ms\":1000"
+    fi
     if [ -e run-error ]; then
       echo "00:00:01 request 1 done: 200, 12 prompt + 3 completion tokens, 0.2 s" >&2
       code=$(cat run-error)

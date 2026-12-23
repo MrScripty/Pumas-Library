@@ -14,8 +14,7 @@ use crate::models::{
 };
 use crate::providers::{ProviderBehavior, ProviderRegistry};
 use crate::serving::parallel_requests::{
-    basalt_slot_args, inherited_ollama_slots, llama_cpp_slot_args, AGENT_CLIENT_SLOTS,
-    OLLAMA_NUM_PARALLEL_ENV,
+    inherited_ollama_slots, llama_cpp_slot_args, AGENT_CLIENT_SLOTS, OLLAMA_NUM_PARALLEL_ENV,
 };
 use crate::{PumasError, Result};
 
@@ -413,19 +412,12 @@ fn profile_runtime_extra_args(
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::BasaltServe,
         ) => {
+            // No `--gpu`: the profile's device visibility selects the card
+            // (see `basalt_distribution::prepare_launch`). The slot flags are
+            // added at launch in the form the installed release declares.
             let mut args = vec!["-B".into(), "-m".into(), "serve.server".into()];
             args.extend(runtime_listener_args(endpoint_url, port)?);
-            args.extend([
-                "--gpu".into(),
-                "auto".into(),
-                "--vision".into(),
-                "dynamic".into(),
-            ]);
-            // Unset keeps Basalt's own default of one slot and passes nothing,
-            // so a Basalt without `--parallel` still starts.
-            if let Some(slots) = profile.scheduler.parallel_requests {
-                args.extend(basalt_slot_args(slots));
-            }
+            args.extend(["--vision".into(), "dynamic".into()]);
             Ok(args)
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(

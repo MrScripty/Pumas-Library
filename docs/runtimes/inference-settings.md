@@ -10,6 +10,7 @@ To edit a model's settings, Ctrl+click the model name and open **Inference**. Ea
 | --- | --- | --- |
 | GGUF text or vision-language model | llama.cpp | Thinking Level, temperature, top P, top K, min P, repeat penalty, presence penalty, frequency penalty, seed, maximum output tokens |
 | GGUF text or vision-language model | Ollama | Thinking Level, temperature, top P, presence penalty, frequency penalty, seed, maximum output tokens |
+| GGUF text or vision-language model | Strata | Thinking Level, temperature, top P, top K, min P, repeat penalty, presence penalty, frequency penalty, seed, maximum output tokens |
 | Transformers (safetensors) text or vision-language model | vLLM, SGLang | Thinking Level, temperature (at most 2), top P, top K, min P, repetition penalty (at most 2), presence penalty, frequency penalty, seed, maximum output tokens |
 | Basalt pack | Basalt | Thinking Level, temperature, top P, top K, min P, repetition penalty, presence penalty, frequency penalty, seed, maximum output tokens |
 | Diffusers text-to-image | Torch | Inference steps, guidance scale, seed |
@@ -33,13 +34,15 @@ Pumas offers a Thinking Level only for a model whose chat template reads `enable
 - With `reasoning_effort`, the choices are Low, Medium and High.
 - With both, the choices are Off, Low, Medium and High.
 
-| Level | llama.cpp, vLLM, SGLang (chat) | Ollama (chat) |
+| Level | llama.cpp, Strata, vLLM, SGLang (chat) | Ollama (chat) |
 | --- | --- | --- |
 | Off | `chat_template_kwargs.enable_thinking: false` | `reasoning_effort: "none"` |
 | On | `chat_template_kwargs.enable_thinking: true` | Not sent; the model's own default applies |
 | Low, Medium, High | `chat_template_kwargs.enable_thinking: true` plus `chat_template_kwargs.reasoning_effort` | `reasoning_effort` at that level |
 
 A request that states its own thinking wins on every runtime: `reasoning_effort` or the template's own variables, and also `thinking_token_budget` on vLLM, and `thinking` or a `reasoning` object (`effort`, `enabled`) on SGLang.
+
+Strata reads On as "think at the template's own default", so its configured default level does not override a saved On. A request's own level wins under every name Strata reads for it: `reasoning_effort`, `reasoning.effort`, a thinking budget (`reasoning_budget_tokens`, `thinking_token_budget`, `thinking_budget`, `thinking_budget_tokens`) and the `chat_template_kwargs` variables. Likewise `max_completion_tokens` wins over the saved maximum output tokens, and `repetition_penalty` over the saved repeat penalty.
 
 Pumas sends the Thinking Level on chat requests only. Raw completions have no chat template. Ollama has no plain "on" value, and some Ollama versions refuse an effort level for a model without effort levels, so Pumas does not send On to Ollama. Ollama also refuses a thinking effort for a model it does not report as thinking. So for Low, Medium or High, Pumas asks Ollama for the model's capabilities and sends the level only when they include `thinking`, unless the request states its own level. An older Ollama (such as 0.15) may still refuse an effort level for a thinking model whose Ollama renderer takes none; that request fails with Ollama's 400 and its reason. Choosing On or Off for that model avoids it.
 

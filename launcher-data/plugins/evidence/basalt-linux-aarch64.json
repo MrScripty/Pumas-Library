@@ -1,0 +1,21 @@
+{
+  "id": "basalt-linux-aarch64",
+  "description": "Basalt on Linux Arm64, an owner decision for v0.9.0 (Basalt runs cross-platform through the shared runtime management). Pumas's handling verified in CI against a stub: GitHub's ubuntu-24.04-arm runners build Pumas and run the tests below with stub archives and stub engines. No Basalt release was downloaded and no GPU was used. Never run on real Basalt or a Blackwell GPU on this platform.",
+  "plugin": "basalt",
+  "variant": "linux-aarch64",
+  "pull_request": 400,
+  "ci": {
+    "workflow": ".github/workflows/build.yml",
+    "jobs": "Basalt Arm64 stub checks (ubuntu-24.04-arm)",
+    "runner": "ubuntu-24.04-arm"
+  },
+  "verified": [
+    "basalt_distribution::tests (pumas-library): the archive chosen by OS and arch, every release listed with a reason where it has no archive, the server requirements the archive declares, the slot flag and range its help declares, and the cuBLAS and Visual C++ refusal reasons",
+    "native_links::tests (pumas-library): the libraries an ELF or PE file links, read from its headers",
+    "a_linux_launch_without_its_cuda_libraries_is_refused_with_what_to_install (pumas-library), on an Arm64 Linux runner: a stub engine (an ELF file linking a cuBLAS the host lacks) is refused before it runs, naming PUMAS_BASALT_CUDA_LIB_DIR"
+  ],
+  "unproven": [
+    "Real Basalt on Linux Arm64: no archive for this platform was installed, and no engine, server or model ran.",
+    "The exact cuBLAS and Visual C++ failures of a real engine on this platform; the refusals follow Basalt's documented requirements (docs/platforms.md of v0.10.0) and the engine's imports."
+  ]
+}

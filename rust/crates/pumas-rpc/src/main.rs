@@ -62,7 +62,7 @@ const VERSION_MANAGED_APPS: &[AppId] = &[
     AppId::TrellisCpp,
     AppId::SdCpp,
     AppId::Strata,
-    #[cfg(all(feature = "basalt", target_os = "linux", target_arch = "x86_64"))]
+    #[cfg(feature = "basalt")]
     AppId::Basalt,
     AppId::Vllm,
     AppId::Sglang,
@@ -588,7 +588,7 @@ mod tests {
                 AppId::TrellisCpp,
                 AppId::SdCpp,
                 AppId::Strata,
-                #[cfg(all(feature = "basalt", target_os = "linux", target_arch = "x86_64"))]
+                #[cfg(feature = "basalt")]
                 AppId::Basalt,
                 AppId::Vllm,
                 AppId::Sglang,

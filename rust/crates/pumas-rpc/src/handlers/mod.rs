@@ -1448,6 +1448,12 @@ async fn dispatch_admitted_command(
             .await
             .map(RpcOutcome::RuntimeInstalls),
         #[cfg(feature = "inference-plugins")]
+        RpcCommand::DismissRuntimeInstallFailure { app_id, started_at } => {
+            boxed(|| versions::dismiss_runtime_install_failure(state, &app_id, &started_at))
+                .await
+                .map(RpcOutcome::RuntimeInstallFailureDismissed)
+        }
+        #[cfg(feature = "inference-plugins")]
         RpcCommand::GetModelRunOptions { model_id, draft } => {
             boxed(|| state.api.get_model_run_options_for_draft(&model_id, draft))
                 .await
@@ -3055,7 +3061,8 @@ mod tests {
             }))
             .unwrap(),
         );
-        let response = handle_rpc(State(Arc::new(state)), request)
+        let state = Arc::new(state);
+        let response = handle_rpc(State(state.clone()), request)
             .await
             .into_response();
         assert_eq!(response.status(), StatusCode::OK);
@@ -3066,10 +3073,53 @@ mod tests {
         #[cfg(feature = "inference-plugins")]
         assert_eq!(
             wire,
-            json!({"jsonrpc":"2.0","id":"installs","result":{"success":true,"installs":[]}})
+            json!({"jsonrpc":"2.0","id":"installs","result":{
+                "success":true,"installs":[],"failures":[],
+            }})
         );
         #[cfg(not(feature = "inference-plugins"))]
         assert_eq!(wire["error"]["code"], -32601);
+
+        // Dismissing a failure the manager does not keep says why.
+        let call = |params: Value| {
+            let state = state.clone();
+            async move {
+                let request = Bytes::from(
+                    serde_json::to_vec(&json!({
+                        "jsonrpc":"2.0","id":"dismiss",
+                        "method":"dismiss_runtime_install_failure","params":params,
+                    }))
+                    .unwrap(),
+                );
+                let response = handle_rpc(State(state), request).await.into_response();
+                let body = axum::body::to_bytes(response.into_body(), 65_536)
+                    .await
+                    .unwrap();
+                serde_json::from_slice::<Value>(&body).unwrap()
+            }
+        };
+        let not_kept =
+            call(json!({"app_id":"torch","started_at":"2026-12-22T10:00:00+00:00"})).await;
+        #[cfg(feature = "inference-plugins")]
+        {
+            let result = &not_kept["result"];
+            assert_eq!(result["success"], true);
+            assert_eq!(result["dismissed"], false);
+            assert!(result["reason"]
+                .as_str()
+                .unwrap()
+                .contains("keeps no failed install that started at 2026-12-22T10:00:00+00:00"));
+            // An incomplete or unknown-field request is refused as invalid.
+            for params in [
+                json!({"app_id":"torch"}),
+                json!({"app_id":"torch","started_at":""}),
+                json!({"app_id":"torch","started_at":"x","extra":1}),
+            ] {
+                assert_eq!(call(params).await["error"]["code"], -32602);
+            }
+        }
+        #[cfg(not(feature = "inference-plugins"))]
+        assert_eq!(not_kept["error"]["code"], -32601);
     }
 
     #[tokio::test]

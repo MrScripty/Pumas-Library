@@ -675,6 +675,43 @@ jobs:
           cargo test --locked --manifest-path rust/Cargo.toml -p pumas-app-manager --lib -- --ignored --exact version_manager::installer::native_archive_tests::trellis_cpp_current_release_installs_from_the_real_listing --nocapture | tee "$RUNNER_TEMP/trellis-live.log"
           grep -q "test result: ok. 1 passed" "$RUNNER_TEMP/trellis-live.log"
 
+  # Basalt publishes Linux and Windows Arm64 archives. These legs run Pumas's
+  # Basalt handling on Arm64 hosts against stubs (no Basalt download, no GPU):
+  # the archive chosen by OS and arch, the declared server requirements and
+  # slot flags, and a launch refused with what to install when the host lacks
+  # cuBLAS or the Visual C++ runtime.
+  basalt-arm64:
+    name: Basalt Arm64 stub checks (${{ matrix.os }})
+    needs: [changes, lint-workflows]
+    if: needs.changes.outputs.rust == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install repository Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust -> target
+          key: basalt-arm64-${{ runner.os }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Every filter must run tests on this host: require passes, not a match
+      # of nothing.
+      - name: Test Basalt handling and native link reading
+        shell: bash
+        run: |
+          set -euo pipefail
+          for filter in basalt_distribution::tests native_links::tests; do
+            cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --lib -- "$filter" | tee "$RUNNER_TEMP/$(echo "$filter" | tr ':' '_').log"
+            grep -Eq "test result: ok\. [1-9][0-9]* passed" "$RUNNER_TEMP/$(echo "$filter" | tr ':' '_').log"
+          done
+
   torch-native-e2e:
     name: Torch native RPC E2E (${{ matrix.os }})
     needs: lint-workflows

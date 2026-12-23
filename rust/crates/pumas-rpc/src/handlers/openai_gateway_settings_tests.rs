@@ -190,6 +190,76 @@ async fn llama_cpp_completions_receive_sampling_without_thinking() {
     assert_eq!(body["n_predict"], 4);
 }
 
+/// The body the gateway sends to Strata for `request`, after merging the
+/// model's saved settings. Strata runs only as a Pumas-owned process, which
+/// the proxy checks before it forwards, so this drives the gateway's merge
+/// step for the served Strata model directly; the forward that follows is
+/// the same for every runtime (see the llama.cpp tests above).
+async fn strata_body(state: &AppState, request: Value) -> Value {
+    let mut served = loaded_status("llm/test/thinker", "strata-profile", Some("thinker"));
+    served.provider = RuntimeProviderId::Strata;
+    served.endpoint_url = Some(RuntimeEndpointUrl::parse("http://127.0.0.1:9").unwrap());
+    let mut body = request;
+    apply_saved_settings(
+        state,
+        &served,
+        OpenAiGatewayEndpoint::ChatCompletions,
+        &mut body,
+    )
+    .await
+    .unwrap();
+    body
+}
+
+#[tokio::test]
+async fn strata_chat_receives_saved_sampling_and_template_thinking() {
+    let (_temp_dir, state) = gateway_test_state().await;
+    saved_text_model(&state).await;
+    let body = strata_body(
+        &state,
+        json!({"model": "llm/test/thinker", "messages": [], "max_completion_tokens": 32}),
+    )
+    .await;
+    assert_eq!(
+        body,
+        json!({
+            "model": "llm/test/thinker",
+            "messages": [],
+            // Stated by the request under the name Strata reads first: it
+            // wins over the saved 256.
+            "max_completion_tokens": 32,
+            "chat_template_kwargs": {"enable_thinking": true, "reasoning_effort": "high"},
+            "temperature": 0.3,
+            "top_k": 20,
+            "min_p": 0.05,
+            "repeat_penalty": 1.15,
+            "presence_penalty": 0.5,
+            "seed": 11
+        })
+    );
+}
+
+#[tokio::test]
+async fn strata_chat_receives_saved_thinking_off_and_a_stated_level_wins() {
+    let (_temp_dir, state) = gateway_test_state().await;
+    saved_text_model(&state).await;
+    save_settings(
+        &state,
+        "llm/test/thinker",
+        &[("reasoning_effort", json!("none"))],
+    )
+    .await;
+    let body = strata_body(&state, json!({"messages": []})).await;
+    assert_eq!(
+        body["chat_template_kwargs"],
+        json!({"enable_thinking": false})
+    );
+    assert!(body.get("reasoning_effort").is_none(), "{body}");
+    let body = strata_body(&state, json!({"messages": [], "reasoning_effort": "low"})).await;
+    assert!(body.get("chat_template_kwargs").is_none(), "{body}");
+    assert_eq!(body["reasoning_effort"], "low");
+}
+
 #[tokio::test]
 async fn ollama_chat_receives_only_the_fields_its_openai_endpoint_takes() {
     let body = sent_body(

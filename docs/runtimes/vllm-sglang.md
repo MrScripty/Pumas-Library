@@ -151,6 +151,34 @@ Each kind also becomes a preset option, **Tool-call parser** and
 above), Off, and each parser the manifest names. A preset can pick a parser
 for a model no rule matches, or turn one off.
 
+## Saved settings
+
+A Transformers (safetensors) text or vision-language model has a settings
+surface that both servers apply: Thinking Level, temperature, Top P, Top K,
+Min P, repetition, presence and frequency penalties, seed and maximum output
+tokens. As on every runtime, a value the request states itself wins, and a
+blank leaves the model's own default.
+
+Thinking Level is offered only when the model's own chat template has
+thinking controls. Pumas reads the template from the model's files as a
+launch does for its parsers. A template that reads `enable_thinking` offers
+Off and On; one that reads `reasoning_effort` offers Low, Medium and High.
+Pumas sends the level on chat requests in `chat_template_kwargs`, which both
+servers pass to the model's template: `enable_thinking`, and
+`reasoning_effort` for a level. See vLLM's
+[reasoning outputs](https://github.com/vllm-project/vllm/blob/v0.35.0/docs/features/reasoning_outputs.md)
+and the `chat_template_kwargs` field of its
+[chat request](https://github.com/vllm-project/vllm/blob/v0.35.0/vllm/entrypoints/openai/chat_completion/protocol.py),
+and SGLang's
+[OpenAI API guide](https://github.com/sgl-project/sglang/blob/v1.0.1/docs/docs/basic_usage/openai_api_completions.mdx)
+and its
+[chat request](https://github.com/sgl-project/sglang/blob/v1.0.1/python/sglang/srt/entrypoints/openai/protocol.py).
+Completions take no chat template, so they get no thinking level.
+
+A Top K of 0 is sent to SGLang as -1: SGLang takes -1, not 0, for every
+token
+([`sampling_params.py`](https://github.com/sgl-project/sglang/blob/v1.0.1/python/sglang/srt/sampling/sampling_params.py)).
+
 ## What a served model reports
 
 `/v1/models` names the engine (`vLLM` or `SGLang`) and its installed version,
@@ -191,11 +219,5 @@ these fields.
   downloaded, and so is a launch, with the reason naming `nvcc` and the CUDA
   toolkit. Pumas does not install the toolkit; like the driver, it is the
   host's.
-- Saved generation settings are not sent to either server. Pumas applies
-  saved settings to GGUF models (llama.cpp, Ollama), Basalt packs, and the
-  image and video pipelines Torch serves. The
-  Transformers models these servers load have no settings surface for any
-  runtime yet: their saved settings are stored for other apps, as for every
-  runtime that serves them.
 - A dependency that pip reports without a SHA-256, such as a direct-URL
   wheel, refuses the install and names the artifact.

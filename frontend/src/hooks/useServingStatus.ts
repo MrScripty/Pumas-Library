@@ -37,6 +37,7 @@ const ERROR_CODES = new Set<ModelServeErrorCode>([
   'provider_load_failed',
   'missing_runtime',
   'invalid_format',
+  'unsupported_task',
   'endpoint_unavailable',
   'duplicate_model_alias',
   'ambiguous_model_routing',

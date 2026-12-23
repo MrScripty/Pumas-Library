@@ -20,6 +20,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = "rust/Cargo.toml"
+# Hosted CI runs Windows and macOS only: scripts/rust/check.sh and the headless
+# job run every one of these tests on Linux, where this stays a local check.
 HOSTS = ("Linux", "Windows", "macOS")
 ALL = HOSTS
 UNIX = ("Linux", "macOS")
@@ -251,7 +253,9 @@ GROUPS = (
             # API's watcher to stop while another test was reading a directory.
             f("s3_acquisition::", WINDOWS),
         ),
-        features=("--no-default-features", "--features", "s3"),
+        # One feature set for this shard's library, shared with its
+        # acquisition joins step: another one compiles the library again.
+        features=("--no-default-features", "--features", "s3,hf-client"),
     ),
     Group(
         "inference-disabled",
@@ -259,7 +263,7 @@ GROUPS = (
         "pumas-library",
         TESTS,
         (f("retained_location"),),
-        features=("--no-default-features",),
+        features=("--no-default-features", "--features", "s3,hf-client"),
     ),
     Group(
         "default-features",
@@ -284,6 +288,8 @@ GROUPS = (
             f("handlers::serving_sd_cpp::tests"),
             f("sd_cpp_runtime::tests"),
         ),
+        # As the shutdown step before it builds this package.
+        features=("--features", "test-support"),
     ),
     Group(
         "inference-disabled",
@@ -291,11 +297,14 @@ GROUPS = (
         "pumas-rpc",
         TESTS,
         (f("http_transport::tests"),),
-        features=("--no-default-features",),
+        # As the shutdown step before it builds this package.
+        features=("--no-default-features", "--features", "test-support"),
     ),
 )
 
 SHARDS = tuple(dict.fromkeys(group.shard for group in GROUPS))
+# Every shard in one job, for a host whose runners are scarce.
+ALL_SHARDS = "all"
 
 
 def host_name(system=None):
@@ -357,7 +366,7 @@ def run_group(group, host):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--shard", choices=SHARDS, required=True)
+    parser.add_argument("--shard", choices=(*SHARDS, ALL_SHARDS), required=True)
     args = parser.parse_args()
     host = host_name()
     if host not in HOSTS:
@@ -365,7 +374,7 @@ def main():
     # A CI run is long: run every group and report every failure together.
     failures = []
     for group in GROUPS:
-        if group.shard == args.shard:
+        if args.shard in (group.shard, ALL_SHARDS):
             try:
                 run_group(group, host)
             except SystemExit as failure:

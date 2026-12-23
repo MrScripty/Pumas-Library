@@ -1047,6 +1047,18 @@ test('update-stream payloads made by Rust decode exactly and stay closed', () =>
     models: [{...model, extra: true}]}).status, 'invalid');
   assert.equal(contract.decodeHfModelSearchOutcome({...fixtures.hf_model_search,
     models: [{...model, modelCard: {...model.modelCard, anything: [1, 'two']}}]}).status, 'valid');
+  // The engine answer: chat engines run a text GGUF, the 3D engine refuses its task.
+  assert.deepEqual(model.runtimeProviders.filter((entry) => entry.runnable).map((entry) => entry.provider),
+    ['ollama', 'llama_cpp']);
+  const trellis = model.runtimeProviders.find((entry) => entry.provider === 'trellis_cpp');
+  assert.equal(trellis.refusal.code, 'unsupported_task');
+  assert.equal(model.servingTask.state, 'known');
+  assert.deepEqual(model.downloadOptions[0].libraryModelIds, ['llm/example/model-q4_k_m']);
+  for (const patch of [{runnable: 'yes'}, {provider: 'warp'}, {extra: true}]) {
+    const runtimeProviders = [{...model.runtimeProviders[0], ...patch}];
+    assert.equal(contract.decodeHfModelSearchOutcome({...fixtures.hf_model_search,
+      models: [{...model, runtimeProviders}]}).status, 'invalid');
+  }
   const snapshot = fixtures.runtime_profiles_snapshot.snapshot;
   assert.equal(contract.decodeRuntimeProfilesSnapshotResponse({...fixtures.runtime_profiles_snapshot,
     snapshot: {...snapshot, profiles: [{...snapshot.profiles[0], provider: 'unknown'}]}}).status, 'invalid');

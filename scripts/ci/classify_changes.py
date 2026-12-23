@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Decide which Build jobs a run needs from the paths a pull request changes.
 
-Three answers go to $GITHUB_OUTPUT, each `true` or `false`:
+Five answers go to $GITHUB_OUTPUT, each `true` or `false`:
 
 - `code`: any changed path is not documentation. A docs-only pull request
   (every path under `docs/` or a Markdown file) skips every heavy job.
@@ -14,8 +14,15 @@ Three answers go to $GITHUB_OUTPUT, each `true` or `false`:
   the workflows, the Rust toolchain file, the platform layer
   `rust/crates/pumas-core/src/platform/`, or a file whose name says macOS or
   Darwin. Pushes to main, tags and manual dispatches always run them.
+- `package`: the optimized Linux inference candidate is built and run. Pull
+  requests skip it unless they carry the `ci:package` label or change what it
+  checks: the release scripts, workflows, toolchain, Cargo manifests or
+  lockfile, build identity, owner discovery or ONNX Runtime.
+- `arm64`: the Basalt Arm64 legs run. Pull requests skip them unless they carry
+  the `ci:arm64` label or change Basalt, native link reading, the platform
+  layer, the workflows or the Rust toolchain file.
 
-Every trigger other than a pull request gets `true` for all three without
+Every trigger other than a pull request gets `true` for all five without
 diffing, so pushes to main, version tags and candidate dispatches run what
 they always ran.
 
@@ -49,6 +56,27 @@ MACOS_LABEL = "ci:macos"
 # Paths whose changes can break only on macOS without a macOS-named file.
 MACOS_PATHS = (".github/workflows/", "rust-toolchain.toml", "rust/crates/pumas-core/src/platform/")
 MACOS_NAME_MARKERS = ("macos", "darwin")
+# The same for the optimized Linux inference candidate (review-inference-linux).
+PACKAGE_LABEL = "ci:package"
+PACKAGE_PATHS = (
+    ".github/workflows/",
+    "scripts/release/",
+    "rust-toolchain.toml",
+    "LICENSE",
+    "rust/crates/pumas-core/src/discovery/",
+    "rust/crates/pumas-rpc/src/discovery",
+)
+PACKAGE_NAMES = ("Cargo.toml", "Cargo.lock", "build.rs", "build_info.rs")
+PACKAGE_MARKER = "onnx"
+# The same for the Basalt Arm64 stub checks (basalt-arm64).
+ARM64_LABEL = "ci:arm64"
+ARM64_PATHS = (
+    ".github/workflows/",
+    "rust-toolchain.toml",
+    "rust/crates/pumas-core/src/native_",
+    "rust/crates/pumas-core/src/platform/",
+)
+ARM64_MARKER = "basalt"
 PULL_REQUEST_EVENT = "pull_request"
 
 
@@ -57,6 +85,8 @@ class Scope:
     code: bool
     rust: bool
     macos: bool
+    package: bool
+    arm64: bool
     reasons: tuple
 
 
@@ -91,34 +121,57 @@ def macos_reason(path):
     return None
 
 
+def package_reason(path):
+    """Return why a code path needs the inference candidate, or None."""
+    if path.startswith(PACKAGE_PATHS) or PurePosixPath(path).name in PACKAGE_NAMES:
+        return f"{path} is an input of the inference candidate"
+    if PACKAGE_MARKER in path.lower():
+        return f"{path} is named for ONNX Runtime"
+    return None
+
+
+def arm64_reason(path):
+    """Return why a code path needs the Arm64 legs, or None."""
+    if path.startswith(ARM64_PATHS):
+        return f"{path} is an Arm64-sensitive path"
+    if ARM64_MARKER in path.lower():
+        return f"{path} is named for Basalt"
+    return None
+
+
+def selected(name, label, reason_for, paths, labels):
+    """Whether an optional leg runs for these paths and labels, and why."""
+    if label in labels:
+        return True, f"the pull request carries the {label} label"
+    why = next((why for path in paths if (why := reason_for(path)) is not None), None)
+    if why is not None:
+        return True, why
+    return False, f"no {name}-sensitive path changed and no {label} label, so {name} skips"
+
+
 def classify_paths(paths, labels=()):
     if not paths:
         reason = "the pull request changes no paths, so it is not provably docs-only"
-        return Scope(True, True, MACOS_LABEL in labels, (reason,))
+        optional = (label in labels for label in (MACOS_LABEL, PACKAGE_LABEL, ARM64_LABEL))
+        return Scope(True, True, *optional, (reason,))
     code_paths = [(path, reason) for path in paths if (reason := code_reason(path)) is not None]
     if not code_paths:
         reason = f"all {len(paths)} changed paths are documentation"
-        return Scope(False, False, False, (reason,))
+        return Scope(False, False, False, False, False, (reason,))
     reasons = [code_paths[0][1]]
     backend = next((path for path, _ in code_paths if not is_frontend(path)), None)
     if backend is None:
         reasons.append("every code path is in a frontend workspace, so the Rust jobs skip")
     else:
         reasons.append(f"{backend} is outside the frontend workspaces, so the Rust jobs run")
-    macos = MACOS_LABEL in labels
-    if macos:
-        reasons.append(f"the pull request carries the {MACOS_LABEL} label")
-    else:
-        macos_why = next(
-            (why for path, _ in code_paths if (why := macos_reason(path)) is not None), None
-        )
-        macos = macos_why is not None
-        reasons.append(
-            macos_why
-            if macos
-            else f"no macOS-sensitive path changed and no {MACOS_LABEL} label, so macOS skips"
-        )
-    return Scope(True, backend is not None, macos, tuple(reasons))
+    code = [path for path, _ in code_paths]
+    # No frontend path can affect these two, whatever its name.
+    backend_code = [path for path in code if not is_frontend(path)]
+    package, package_why = selected("package", PACKAGE_LABEL, package_reason, backend_code, labels)
+    arm64, arm64_why = selected("Arm64", ARM64_LABEL, arm64_reason, backend_code, labels)
+    macos, macos_why = selected("macOS", MACOS_LABEL, macos_reason, code, labels)
+    reasons += [package_why, arm64_why, macos_why]
+    return Scope(True, backend is not None, macos, package, arm64, tuple(reasons))
 
 
 def git(*args):
@@ -143,7 +196,8 @@ def changed_paths(base, head):
 
 def classify(event, base, head, labels=()):
     if event != PULL_REQUEST_EVENT:
-        return Scope(True, True, True, (f"{event or 'unknown'} runs always use the full matrix",))
+        reason = f"{event or 'unknown'} runs always use the full matrix"
+        return Scope(True, True, True, True, True, (reason,))
     if not base or not head:
         raise RuntimeError("a pull_request run needs both --base and --head commits")
     return classify_paths(changed_paths(base, head), labels)
@@ -173,7 +227,10 @@ def main(argv=None):
     except RuntimeError as error:
         print(f"::error title=Cannot classify changed paths::{error}", file=sys.stderr)
         return 1
-    outputs = f"code={flag(scope.code)}\nrust={flag(scope.rust)}\nmacos={flag(scope.macos)}\n"
+    outputs = "".join(
+        f"{name}={flag(getattr(scope, name))}\n"
+        for name in ("code", "rust", "macos", "package", "arm64")
+    )
     print(outputs, end="")
     for reason in scope.reasons:
         print(f"- {reason}")
@@ -182,7 +239,16 @@ def main(argv=None):
     elif not scope.rust:
         title = "frontend jobs only"
     else:
-        title = "full matrix" if scope.macos else "full matrix without macOS"
+        skipped = [
+            name
+            for name, runs in (
+                ("macOS", scope.macos),
+                ("the inference candidate", scope.package),
+                ("Arm64", scope.arm64),
+            )
+            if not runs
+        ]
+        title = "full matrix" + (f" without {', '.join(skipped)}" if skipped else "")
     append(os.environ.get("GITHUB_OUTPUT"), outputs)
     summary = "".join(f"- {reason}.\n" for reason in scope.reasons)
     append(os.environ.get("GITHUB_STEP_SUMMARY"), f"**Build scope: {title}.**\n\n{summary}")

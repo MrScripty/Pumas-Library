@@ -3,6 +3,9 @@
 //! Each file was its own executable that linked the whole backend; one
 //! executable links it once.
 
+// Without the plugins, the fixtures of the tests that need them are unused.
+#![cfg_attr(not(feature = "inference-plugins"), allow(dead_code))]
+
 mod hf_cached_search_tests;
 mod integration_tests;
 mod intent_integration_tests;

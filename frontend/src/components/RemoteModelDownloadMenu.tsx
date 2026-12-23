@@ -12,6 +12,11 @@ function companionSizeLabel(bytes: number | null | undefined): string {
     : '';
 }
 
+/** Marks a choice the backend says the library already holds. */
+function heldLabel(option: DownloadOption): string {
+  return (option.libraryModelIds?.length ?? 0) > 0 ? ' · in your library' : '';
+}
+
 interface RemoteModelDownloadMenuProps {
   downloadOptions: DownloadOption[];
   hasExactDetails: boolean;
@@ -90,6 +95,7 @@ export function RemoteModelDownloadMenu({
                     ? formatDownloadSize(option.sizeBytes)
                     : ''}
                   {companionSizeLabel(option.companionSizeBytes)}
+                  {heldLabel(option)}
                 </span>
               </label>
             );
@@ -141,6 +147,7 @@ export function RemoteModelDownloadMenu({
               {typeof option.sizeBytes === 'number' && option.sizeBytes > 0
                 ? ` (${formatDownloadSize(option.sizeBytes)}${companionSizeLabel(option.companionSizeBytes)})`
                 : ' (Unknown)'}
+              {heldLabel(option)}
             </button>
           ))}
           <button

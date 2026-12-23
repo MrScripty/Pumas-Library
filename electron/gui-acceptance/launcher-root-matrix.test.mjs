@@ -28,6 +28,33 @@ after(() => {
   scratch?.dispose();
 });
 
+/** Every place and engine stays reachable when the rail is longer than the window. */
+async function assertRailFitsSmallWindows(run, page) {
+  const rail = page.getByRole('navigation', { name: 'Places' });
+  const resize = (width, height) => run.application.evaluate(({ BrowserWindow }, size) => {
+    BrowserWindow.getAllWindows()[0].setContentSize(size.width, size.height);
+  }, { width, height });
+  const original = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+
+  for (const [width, height] of [[800, 480], [480, 640]]) {
+    await resize(width, height);
+    await page.waitForFunction((size) => window.innerWidth === size.width && window.innerHeight === size.height, { width, height });
+    await rail.getByRole('separator').waitFor();
+    // A click scrolls its target into view and fails if something covers it.
+    const lastEngine = rail.getByRole('button').last();
+    await lastEngine.click();
+    assert.equal(await lastEngine.getAttribute('aria-current'), 'page', `the last engine opens at ${width}x${height}`);
+    const [railBox, engineBox] = [await rail.boundingBox(), await lastEngine.boundingBox()];
+    assert.ok(engineBox.y + engineBox.height <= railBox.y + railBox.height + 1,
+      `the last engine stays inside the rail at ${width}x${height}`);
+    await rail.getByRole('button', { name: 'Library' }).click();
+    await page.getByRole('heading', { name: 'Library', level: 1, exact: true }).waitFor();
+  }
+
+  await resize(original.width, original.height);
+  await page.waitForFunction((size) => window.innerWidth === size.width && window.innerHeight === size.height, original);
+}
+
 describe(`launcher-root matrix (${inputs.variant} renderer)`, () => {
   test('ready: the library is revealed only after its committed frame, and a link opens the system browser', async () => {
     const root = createLibraryRoot(scratch.path('ready-library'));
@@ -43,6 +70,7 @@ describe(`launcher-root matrix (${inputs.variant} renderer)`, () => {
       const engineSeparator = page.getByRole('navigation', { name: 'Places' }).getByRole('separator');
       if (inputs.variant === 'default') {
         await engineSeparator.waitFor();
+        await assertRailFitsSmallWindows(run, page);
       } else {
         await page.getByRole('navigation', { name: 'Places' }).waitFor();
         assert.equal(await engineSeparator.count(), 0, 'the library-only renderer shows inference engines');

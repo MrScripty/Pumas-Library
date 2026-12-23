@@ -207,6 +207,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The side rail scrolls when the window is too short for every engine. The
+  engine icons used to run over the memory bar, and the last ones could not
+  be reached. In a narrow window, Library and the other places stay
+  reachable too.
 - Community Tokens: when the network refuses ct-agent as too old
   (`unsupported_version`, reported by ct-agent 0.1.16 and later), sharing
   stops and shows the network's message. Pumas used to start the same

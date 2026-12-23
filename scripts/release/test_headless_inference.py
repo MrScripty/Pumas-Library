@@ -505,9 +505,52 @@ class ArchiveTests(unittest.TestCase):
         self.assertFalse(output.exists())
         self.assertEqual(checksum.read_text(encoding="utf-8"), "existing trusted checksum")
         checksum.unlink()
+        with self.assertRaisesRegex(ValueError, "schema/cohort mismatch"):
+            package.assemble(inputs, build, contract, b"invalid schema", output)
+        self.assertFalse(output.exists())
+        contract["expected"]["schema_sha256"] = hashlib.sha256(b"invalid schema").hexdigest()
         with self.assertRaises(json.JSONDecodeError):
             package.assemble(inputs, build, contract, b"invalid schema", output)
         self.assertFalse(output.exists())
+
+    def test_schema_larger_than_small_metadata_is_bounded_by_its_digest(self):
+        # The protocol schema grows with the RPC contract; it passed 1 MiB in 0.9.0.
+        inputs, build, contract, _, output = fixture(self.root)
+        schema = package.canonical(
+            {"schemas": {f"Type{index}": {"description": "x" * 64} for index in range(20000)}}
+        )
+        self.assertGreater(len(schema), package.MAX_MANIFEST)
+        contract["expected"]["schema_sha256"] = hashlib.sha256(schema).hexdigest()
+        schema_path = self.root / "large-schema.json"
+        schema_path.write_bytes(schema)
+        self.assertEqual(
+            package.schema_bytes(schema_path, contract["expected"]["schema_sha256"]), schema
+        )
+        _, digest = package.assemble(inputs, build, contract, schema, output)
+        destination = self.root / "large-schema-extract"
+        package.extract_verified(output, digest, destination)
+        self.assertEqual((destination / "protocol-schema.json").read_bytes(), schema)
+        with self.assertRaisesRegex(ValueError, "metadata exceeds bounded size"):
+            package.decode(schema)
+
+    def test_unpinned_schema_file_is_refused_before_it_is_held(self):
+        _, _, contract, schema, _ = fixture(self.root)
+        schema_path = self.root / "schema.json"
+        schema_path.write_bytes(schema + b" ")
+        held = []
+        real_open = Path.open
+
+        def watch(path, *args, **kwargs):
+            stream = real_open(path, *args, **kwargs)
+            held.append(path)
+            return stream
+
+        with mock.patch.object(Path, "open", watch):
+            with self.assertRaisesRegex(ValueError, "schema/cohort mismatch"):
+                package.schema_bytes(schema_path, contract["expected"]["schema_sha256"])
+        self.assertEqual(held, [schema_path], "only the hashing pass opened the file")
+        with self.assertRaisesRegex(ValueError, "trusted schema hash is required"):
+            package.schema_bytes(schema_path, "")
 
     def test_member_count_and_provisional_projection_refused(self):
         archive = self.root / "too-many.tar.gz"

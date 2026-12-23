@@ -223,11 +223,50 @@ def unique_object(pairs):
 
 def decode(data):
     require(len(data) <= MAX_MANIFEST, "metadata exceeds bounded size")
+    return decode_json(data)
 
+
+def decode_json(data):
     def reject_constant(value):
         raise ValueError(f"nonfinite JSON number: {value}")
 
     return json.loads(data, object_pairs_hook=unique_object, parse_constant=reject_constant)
+
+
+def decode_schema(data, expected_sha256):
+    """Decode the protocol schema the compatibility contract pins by digest.
+
+    The schema is not small metadata: it describes every RPC and grows with
+    the contract, so `MAX_MANIFEST` does not bound it. The contract's digest
+    does, within the package bound every payload member already shares.
+    """
+    require(HEX64.fullmatch(expected_sha256 or ""), "trusted schema hash is required")
+    require(len(data) <= MAX_PACKAGE, "schema exceeds bounded package size")
+    require(hashlib.sha256(data).hexdigest() == expected_sha256, "schema/cohort mismatch")
+    return decode_json(data)
+
+
+def schema_bytes(path, expected_sha256):
+    """Read the protocol schema at `path`, pinned by the contract's digest.
+
+    The file is hashed as it streams, before any of it is held, so a file
+    that does not match is refused without being read into memory.
+    """
+    path = Path(path)
+    require(not path.is_symlink() and path.is_file(), "schema must be a regular file")
+    require(HEX64.fullmatch(expected_sha256 or ""), "trusted schema hash is required")
+    digest, size = hashlib.sha256(), 0
+    with path.open("rb") as stream:
+        while chunk := stream.read(65536):
+            size += len(chunk)
+            require(size <= MAX_PACKAGE, "schema exceeds bounded package size")
+            digest.update(chunk)
+    require(digest.hexdigest() == expected_sha256, "schema/cohort mismatch")
+    with path.open("rb") as stream:
+        data = stream.read(size + 1)
+    require(len(data) == size, "schema changed while it was read")
+    decode_schema(data, expected_sha256)
+    return data
 
 
 def metadata_bytes(path):
@@ -406,7 +445,7 @@ def assemble(inputs, build_record, contract, schema, output):
         not output.resolve().is_relative_to(ROOT),
         "generated archives must stay outside the source checkout",
     )
-    decode(schema)
+    decode_schema(schema, validate_contract(contract)["schema_sha256"])
     exact_fields(build_record, BUILD_KEYS, "build record")
     target = next(
         (item for item in TARGETS.values() if item["rust_target"] == build_record["target"]), None
@@ -509,12 +548,8 @@ def preflight_tar(source):
                 0 <= member.size <= MAX_PACKAGE and total <= MAX_PACKAGE + 2 * MAX_MANIFEST,
                 "archive payload exceeds bounded size",
             )
-            if member.name in {
-                "manifest.json",
-                "SHA256SUMS",
-                "build-record.json",
-                "protocol-schema.json",
-            }:
+            # The schema is bounded by its declared size and the contract's digest.
+            if member.name in {"manifest.json", "SHA256SUMS", "build-record.json"}:
                 require(member.size <= MAX_MANIFEST, "metadata exceeds bounded size")
             remaining = (member.size + 511) // 512 * 512
             while remaining:
@@ -581,7 +616,8 @@ def extract_verified(archive_path, expected_sha256, destination):
                 0 <= size <= MAX_PACKAGE and declared_total <= MAX_PACKAGE + 2 * MAX_MANIFEST,
                 "archive payload exceeds bounded size",
             )
-            if name in {"manifest.json", "SHA256SUMS", "build-record.json", "protocol-schema.json"}:
+            # The schema is bounded by its declared size and the contract's digest.
+            if name in {"manifest.json", "SHA256SUMS", "build-record.json"}:
                 require(size <= MAX_MANIFEST, "metadata exceeds bounded size")
             entries[name] = (member, size)
         require(
@@ -640,7 +676,11 @@ def extract_verified(archive_path, expected_sha256, destination):
                 == canonical(manifest["build"]),
                 "embedded build record mismatch",
             )
-            decode(metadata_bytes(destination / "protocol-schema.json"))
+            # Extraction held it to its declared size and checked its digest.
+            decode_schema(
+                (destination / "protocol-schema.json").read_bytes(),
+                manifest["compatibility"]["expected"]["schema_sha256"],
+            )
             (destination / target["binary"]).chmod(0o755)
         except Exception:
             shutil.rmtree(destination)
@@ -817,9 +857,8 @@ def main():
     if args.command == "assemble":
         build_record = read_pinned_json(args.build_record, args.build_record_sha256)
         inputs = decode(metadata_bytes(args.inputs))
-        manifest, digest = assemble(
-            inputs, build_record, contract, metadata_bytes(args.schema), args.output
-        )
+        schema = schema_bytes(args.schema, contract["expected"]["schema_sha256"])
+        manifest, digest = assemble(inputs, build_record, contract, schema, args.output)
         print(json.dumps({"archive_sha256": digest, "qualification": manifest["qualification"]}))
     else:
         manifest = extract_verified(args.archive, args.sha256, args.destination)

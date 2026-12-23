@@ -30,9 +30,18 @@ fn paths() -> InstallPaths {
     }
 }
 
+/// Arguments as text, with `/` between path parts on every system: Windows
+/// joins them with `\`, and pip and venv accept either.
 fn strings(args: &[OsString]) -> Vec<String> {
     args.iter()
-        .map(|arg| arg.to_string_lossy().into_owned())
+        .map(|arg| {
+            let text = arg.to_string_lossy().into_owned();
+            if cfg!(windows) {
+                text.replace('\\', "/")
+            } else {
+                text
+            }
+        })
         .collect()
 }
 

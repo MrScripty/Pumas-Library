@@ -352,8 +352,15 @@ label lookup fails, `changes` fails and so does the run; it does not fall back
 to either answer. The job summary states the chosen scope and why.
 
 A new push to a pull request cancels that pull request's running Build
-(`concurrency` keyed on the workflow and pull request number). Pushes to
-`main`, tags and dispatches each get their own group and are never cancelled.
+(`concurrency` keyed on the workflow and pull request number). Tags and
+dispatches each get their own group and are never cancelled.
+
+Pushes to `main` share one group. A running `main` build is never stopped, but
+of the builds waiting behind it GitHub keeps only the newest and marks the
+others *cancelled*. The newest contains every merge before it, so all merged
+code is still tested. A failure can therefore come from any merge since the last
+completed `main` build; to find which, dispatch the Build workflow on a branch
+at the commit in question.
 
 ### Pending Higher-Fidelity Claims
 

@@ -60,6 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   after a reload or when the failure happened while another view was open
   (#282).
 
+- The engine rail and the engine lists show the vLLM and SGLang marks instead
+  of their monograms. Each SVG records its source revision, licence or usage
+  terms, and what was changed.
+
 ### Fixed
 
 - Connector status says why it is reconnecting. `reconnecting` gains

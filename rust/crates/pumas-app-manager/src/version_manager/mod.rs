@@ -737,7 +737,27 @@ impl VersionManager {
         app_id: AppId,
         acquisition: Arc<AcquisitionService>,
     ) -> Result<Self> {
-        Self::new_with_acquisition_client(launcher_root.into(), app_id, acquisition, None).await
+        Self::new_with_acquisition_client(launcher_root.into(), app_id, acquisition, None, None)
+            .await
+    }
+
+    /// [`Self::new_with_acquisition`], naming the runtime as its plugin
+    /// manifest does from the start, so a refusal by the recovery it runs
+    /// already uses that name (see [`Self::with_display_name`]).
+    pub async fn new_named_with_acquisition(
+        launcher_root: impl Into<PathBuf>,
+        app_id: AppId,
+        acquisition: Arc<AcquisitionService>,
+        display_name: &str,
+    ) -> Result<Self> {
+        Self::new_with_acquisition_client(
+            launcher_root.into(),
+            app_id,
+            acquisition,
+            None,
+            Some(display_name),
+        )
+        .await
     }
 
     async fn new_with_acquisition_client(
@@ -745,6 +765,7 @@ impl VersionManager {
         app_id: AppId,
         acquisition: Arc<AcquisitionService>,
         configured_client: Option<Arc<GitHubClient>>,
+        display_name: Option<&str>,
     ) -> Result<Self> {
         let runtime = if installer::wheel_consumer(app_id).is_some() {
             None
@@ -759,6 +780,9 @@ impl VersionManager {
         };
         let mut manager =
             Self::new_with_github_client(launcher_root, app_id, configured_client).await?;
+        if let Some(display_name) = display_name {
+            manager = manager.with_display_name(display_name);
+        }
         let Some(runtime) = runtime else {
             // Wheel workspaces of managed Python runtimes recover lazily: the
             // next install releases a use left by an interrupted one, and
@@ -791,6 +815,7 @@ impl VersionManager {
             manager.progress_tracker.clone(),
             manager.cancel_flag.clone(),
         )
+        .with_display_name(manager.display_name.clone())
         .with_acquisition_consumer(manager.acquisition_consumer.clone())
         .with_github_client(manager.github_client.clone());
         if let Err(error) = installer
@@ -835,6 +860,7 @@ impl VersionManager {
             AppId::LlamaCpp,
             acquisition,
             Some(Arc::new(client)),
+            None,
         )
         .await
     }
@@ -1455,11 +1481,11 @@ impl VersionManager {
         // multi-component tag before release lookup, admission or any write.
         validate_version_tag(tag)?;
         if self.app_id.uses_native_archive_installer() && self.acquisition_consumer.is_none() {
-            let runtime = installer::NativeRuntime::for_app(self.app_id)?;
+            installer::NativeRuntime::for_app(self.app_id)?;
             return Err(PumasError::Config {
                 message: format!(
                     "{} installation requires the shared artifact acquisition service",
-                    runtime.display_name()
+                    self.display_name
                 ),
             });
         }
@@ -1569,6 +1595,7 @@ impl VersionManager {
             self.progress_tracker.clone(),
             self.cancel_flag.clone(),
         )
+        .with_display_name(self.display_name.clone())
         .with_torch_control(self.torch_control.clone())
         .with_torch_cleanup(self.torch_cleanup.clone())
         .with_shutdown_flag(self.torch_shutting_down.clone())
@@ -1885,6 +1912,7 @@ impl VersionManager {
             self.progress_tracker.clone(),
             self.cancel_flag.clone(),
         )
+        .with_display_name(self.display_name.clone())
         .with_shutdown_flag(self.torch_shutting_down.clone())
         .with_cuda_repair_consumer(self.cuda_repair_consumer.clone())
         .with_cuda_availability(self.cuda_availability.clone())
@@ -4600,6 +4628,32 @@ mod tests {
         drop(manager);
         drop(acquisition);
 
+        // Recovery runs while the manager is created, and its refusal already
+        // names the runtime as the given manifest name does.
+        let aside = root.path().join("published-aside");
+        std::fs::rename(&destination, &aside).unwrap();
+        std::fs::write(&destination, b"not a directory").unwrap();
+        let named_acquisition = open_acquisition();
+        let error = match VersionManager::new_named_with_acquisition(
+            root.path(),
+            AppId::LlamaCpp,
+            named_acquisition.clone(),
+            "Renamed Runtime",
+        )
+        .await
+        {
+            Ok(_) => panic!("a file at the destination must refuse recovery"),
+            Err(error) => error.to_string(),
+        };
+        assert!(
+            error.contains("Retained Renamed Runtime destination is not a directory"),
+            "{error}"
+        );
+        assert!(named_acquisition.shutdown().await.is_err());
+        drop(named_acquisition);
+        std::fs::remove_file(&destination).unwrap();
+        std::fs::rename(&aside, &destination).unwrap();
+
         // Alter only this fixture's receipt-bound launcher, preserving its inode.
         std::fs::write(&launcher, b"").unwrap();
         let altered = snapshot(&destination);
@@ -5201,10 +5255,11 @@ mod tests {
         // The source server is joined and closed. Neither reopen is allowed to
         // replace this acquisition/receipt or mutate retained bytes to make progress.
         let blocked_acquisition = open_acquisition();
-        let error = match VersionManager::new_with_acquisition(
+        let error = match VersionManager::new_named_with_acquisition(
             root.path(),
             AppId::LlamaCpp,
             blocked_acquisition.clone(),
+            "llama.cpp",
         )
         .await
         {
@@ -8005,7 +8060,8 @@ mod tests {
         let temp_dir = TempDir::new().unwrap();
         let manager = VersionManager::new(temp_dir.path(), AppId::OnnxRuntime)
             .await
-            .unwrap();
+            .unwrap()
+            .with_display_name("ONNX Runtime");
         assert!(manager.versions_dir().ends_with("onnx-runtime-versions"));
 
         let error = manager.install_version("v1.24.2+cpu").await.unwrap_err();

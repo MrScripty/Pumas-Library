@@ -178,3 +178,68 @@ async fn refusals_name_the_runtime_as_its_manifest_does() {
     );
     assert!(!refusal.contains("llama-cpp"), "{refusal}");
 }
+
+/// A manifest name that no table in the code could supply.
+const MANIFEST_NAME: &str = "Renamed Runtime";
+
+#[tokio::test]
+async fn native_archive_installs_name_the_runtime_as_its_manifest_does() {
+    let root = TempDir::new().unwrap();
+    let manager = VersionManager::new(root.path(), AppId::LlamaCpp)
+        .await
+        .unwrap()
+        .with_display_name(MANIFEST_NAME);
+    let refusal = manager
+        .install_version("b1234+cpu")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refusal.contains("Renamed Runtime installation requires the shared artifact"),
+        "{refusal}"
+    );
+
+    let installer = VersionInstaller::new(
+        root.path().to_path_buf(),
+        AppId::LlamaCpp,
+        manager.metadata_manager.clone(),
+        manager.progress_tracker.clone(),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .with_display_name(MANIFEST_NAME);
+    let release = VersionManager::torch_release_for_install("v2.14.0").unwrap();
+    let (tx, _rx) = mpsc::channel(8);
+    let refusal = installer
+        .install_version("b1234+cpu", &release, tx)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        refusal.contains("Renamed Runtime requires shared acquisition"),
+        "{refusal}"
+    );
+}
+
+#[tokio::test]
+async fn python_runtime_installs_name_the_runtime_as_its_manifest_does() {
+    let root = TempDir::new().unwrap();
+    let manager = VersionManager::new(root.path(), AppId::Torch)
+        .await
+        .unwrap()
+        .with_display_name(MANIFEST_NAME);
+    // Staging succeeds, but a cancel wins the race to publication: the
+    // installer's own refusal, not the manager's, ends the attempt.
+    let control = manager.torch_control.clone();
+    let manager = manager.with_torch_stage_override(move |staging| {
+        let runtime = staging.join("runtime");
+        std::fs::create_dir_all(&runtime).map_err(PumasError::from)?;
+        assert!(control.request_cancel());
+        Ok(runtime)
+    });
+    let message = run_to_end(&manager, "v2.14.0").await;
+    assert!(
+        message.contains("Renamed Runtime installation was cancelled before publication"),
+        "{message}"
+    );
+    manager.shutdown_installations().await.unwrap();
+}

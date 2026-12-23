@@ -6,7 +6,6 @@ use crate::{
     models::HuggingFaceModel,
     Result,
 };
-use chrono::{DateTime, Utc};
 use std::collections::BTreeMap;
 
 #[derive(serde::Deserialize)]
@@ -87,23 +86,9 @@ impl Filter {
     }
 }
 
-fn freshness(observed_at: DateTime<Utc>, now: DateTime<Utc>, ttl_seconds: u64) -> &'static str {
-    if observed_at <= now
-        && (now - observed_at).num_seconds() < i64::try_from(ttl_seconds).unwrap_or(i64::MAX)
-    {
-        "fresh"
-    } else {
-        "stale"
-    }
-}
-
-// A threshold too large to add gives no end time rather than a panic.
-fn fresh_until(observed_at: DateTime<Utc>, ttl_seconds: u64) -> Option<DateTime<Utc>> {
-    i64::try_from(ttl_seconds)
-        .ok()
-        .and_then(chrono::TimeDelta::try_seconds)
-        .and_then(|ttl| observed_at.checked_add_signed(ttl))
-}
+/// Every retained record is reused until the size bound evicts it, so a
+/// listed record is always fresh and has no end time.
+const FRESHNESS: &str = "fresh";
 
 fn seen_with_value(seen_with: Option<HfSeenWith>) -> serde_json::Value {
     seen_with.map_or(serde_json::Value::Null, |seen| seen.as_str().into())
@@ -148,12 +133,16 @@ impl super::HuggingFaceClient {
         let guard = budget_slots().acquire(&root)?.lock_owned().await;
         self.store_lifetime
             .spawn_blocking(move || {
-                let now = Utc::now();
                 // Pick each repository's record first (anonymous detail, then
                 // token detail, then search row) and only then apply the
                 // listing rules, so a record that is left out never falls
                 // back to a lesser record of the same repository.
-                let mut details: BTreeMap<String, Observation> = BTreeMap::new();
+                // Each record is projected while it is read, so only the
+                // listing entry (not the response body) is held per
+                // repository. A record's own error surfaces only if it is
+                // the one chosen.
+                type Projected = Result<Option<HuggingFaceModel>>;
+                let mut details: BTreeMap<String, (HfSeenWith, Projected)> = BTreeMap::new();
                 budget::visit_observations(&root, |observation| {
                     let Some(repo) = observation.url.strip_prefix(&source_prefix) else {
                         return Ok(());
@@ -161,32 +150,32 @@ impl super::HuggingFaceClient {
                     if observation.body.is_none() || observation.validated_at.is_none() {
                         return Ok(());
                     }
-                    let repo = repo.to_string();
+                    let seen_with = observation.seen_with();
                     if details
-                        .get(&repo)
-                        .is_none_or(|kept| kept.seen_with() != HfSeenWith::Anonymous)
+                        .get(repo)
+                        .is_none_or(|(kept, _)| *kept != HfSeenWith::Anonymous)
                     {
-                        details.insert(repo, observation);
+                        let projected = detail_model(repo, &observation, &filter);
+                        details.insert(repo.to_string(), (seen_with, projected));
                     }
                     Ok(())
                 })?;
                 // The directory admission covers only the detail files.
                 drop(guard);
                 let mut found: BTreeMap<String, HuggingFaceModel> = BTreeMap::new();
-                for (repo, observation) in &details {
-                    if let Some(model) = detail_model(repo, observation, &filter, now)? {
+                let mut chosen = std::collections::BTreeSet::new();
+                for (repo, (_, projected)) in details {
+                    if let Some(model) = projected? {
                         found.insert(model.repo_id.clone(), model);
                     }
+                    chosen.insert(repo);
                 }
                 if let Some(cache) = search_cache {
-                    let ttl_seconds = cache.get_config()?.last_modified_check_threshold;
                     for row in cache.list_repo_summaries()? {
-                        if details.contains_key(&row.repo_id) || found.contains_key(&row.repo_id) {
+                        if chosen.contains(&row.repo_id) || found.contains_key(&row.repo_id) {
                             continue;
                         }
-                        if let Some(model) =
-                            search_row_model(row, &source_prefix, &filter, now, ttl_seconds)
-                        {
+                        if let Some(model) = search_row_model(row, &source_prefix, &filter) {
                             found.insert(model.repo_id.clone(), model);
                         }
                     }
@@ -204,7 +193,6 @@ fn detail_model(
     repo: &str,
     observation: &Observation,
     filter: &Filter,
-    now: DateTime<Utc>,
 ) -> Result<Option<HuggingFaceModel>> {
     let (Some(body), Some(observed_at)) = (&observation.body, observation.validated_at) else {
         return Ok(None);
@@ -238,8 +226,8 @@ fn detail_model(
                 "source_url": observation.url,
                 "seen_with": seen_with.as_str(),
                 "observed_at": observed_at,
-                "freshness": freshness(observed_at, now, observation.ttl_seconds),
-                "fresh_until": fresh_until(observed_at, observation.ttl_seconds),
+                "freshness": FRESHNESS,
+                "fresh_until": null,
                 "revision_observed": parsed.sha,
                 "discovery_only": true,
                 "visibility_observed": visibility.observed(),
@@ -256,8 +244,6 @@ fn search_row_model(
     row: CachedRepoDetails,
     source_prefix: &str,
     filter: &Filter,
-    now: DateTime<Utc>,
-    ttl_seconds: u64,
 ) -> Option<HuggingFaceModel> {
     super::validate_hf_repo_id(&row.repo_id).ok()?;
     let observed_at = row.cached_at;
@@ -278,8 +264,8 @@ fn search_row_model(
                 "source_url": format!("{source_prefix}{}", model.repo_id),
                 "seen_with": seen_with_value(seen_with),
                 "observed_at": observed_at,
-                "freshness": freshness(observed_at, now, ttl_seconds),
-                "fresh_until": fresh_until(observed_at, ttl_seconds),
+                "freshness": FRESHNESS,
+                "fresh_until": null,
                 "revision_observed": null,
                 "discovery_only": true,
                 "visibility_observed": "unknown",

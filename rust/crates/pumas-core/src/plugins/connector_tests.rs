@@ -83,16 +83,48 @@ fn the_community_tokens_manifest_decodes_into_typed_sections() {
     );
     assert_eq!(section.stop.abort.windows_event, None);
 
-    // Windows builds ct-agent.exe from the same source; it is listed and
-    // installable, and shares once a Windows host records its evidence.
-    let windows = connector
+    // Every platform installs upstream's published ct-agent; each waits,
+    // with its reason, until a release is published and its evidence
+    // recorded. Linux x86_64 builds from upstream main meanwhile.
+    let release = &connector.release.sources[1];
+    assert_eq!(release.kind, ReleaseSourceKind::GithubRelease);
+    assert_eq!(release.installer, InstallerStrategy::ReleaseBinary);
+    assert_eq!(
+        release.repo.as_deref(),
+        Some("economyofwisdom/communitytokens.org")
+    );
+    assert_eq!(release.checksums.as_deref(), Some("SHA256SUMS"));
+    for variant in connector
         .variants
         .iter()
-        .find(|variant| variant.os == VariantOs::Windows)
-        .unwrap();
-    assert_eq!(windows.id, "windows-x86_64");
-    assert_eq!(windows.qualification, Qualification::Planned);
-    assert_eq!(windows.source.as_deref(), Some("upstream-main"));
+        .filter(|variant| variant.source.as_deref() == Some(release.id.as_str()))
+    {
+        assert_eq!(
+            variant.qualification,
+            Qualification::Planned,
+            "{}",
+            variant.id
+        );
+        assert!(
+            variant
+                .reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("published")),
+            "{}",
+            variant.id
+        );
+    }
+    let linux = |arch| crate::plugins::manifest::variant_for(&connector.variants, "linux", arch);
+    assert_eq!(linux("x86_64").unwrap().id, "linux-x86_64");
+    assert_eq!(
+        linux("x86_64").unwrap().source.as_deref(),
+        Some("upstream-main")
+    );
+    assert_eq!(linux("aarch64").unwrap().id, "linux-aarch64-release");
+    let windows =
+        crate::plugins::manifest::variant_for(&connector.variants, "windows", "x86_64").unwrap();
+    assert_eq!(windows.id, "windows-x86_64-release");
+    assert_eq!(windows.asset.as_deref(), Some("ct-agent-windows-amd64.exe"));
     assert_eq!(
         connector
             .release
@@ -511,15 +543,45 @@ fn endpoints_controls_events_results_and_stop_are_checked() {
         .as_object_mut()
         .unwrap()
         .remove("windowsEvent");
-    for variant in value["variants"].as_array_mut().unwrap() {
-        if variant["os"] == "windows" {
-            *variant = serde_json::json!({
-                "id": "windows", "os": "windows", "qualification": "out_of_scope",
-                "reason": "not offered"
-            });
-        }
-    }
+    let variants = value["variants"].as_array_mut().unwrap();
+    variants.retain(|variant| variant["os"] != "windows");
+    variants.push(serde_json::json!({
+        "id": "windows", "os": "windows", "qualification": "out_of_scope",
+        "reason": "not offered"
+    }));
     decode(&value).unwrap();
+    // A release_binary source names its checksum file, and each variant it
+    // installs names its asset.
+    refused(
+        |value| {
+            value["release"]["sources"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("checksums");
+        },
+        "needs the file name of its checksum asset",
+    );
+    refused(
+        |value| {
+            value["variants"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("asset");
+        },
+        "installs from a release_binary source and must name its asset",
+    );
+    refused(
+        |value| value["variants"][0]["asset"] = "dist/ct-agent".into(),
+        "must be one plain file name",
+    );
+    refused(
+        |value| value["variants"][1]["asset"] = "ct-agent".into(),
+        "names an asset, which only a release_binary source installs",
+    );
+    refused(
+        |value| value["release"]["sources"][0]["checksums"] = "SHA256SUMS".into(),
+        "only the release_binary installer reads",
+    );
     refused(
         |value| value["connector"]["network"]["discloses"] = serde_json::json!([]),
         "must name what the network's operator receives",

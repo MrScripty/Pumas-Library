@@ -271,6 +271,10 @@ pub(crate) struct ConnectorVariant {
     /// The release source the variant installs from.
     #[serde(skip_serializing_if = "Option::is_none")]
     source: Option<String>,
+    /// The release asset a release variant installs (upstream's file name
+    /// for its platform).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    asset: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -419,6 +423,7 @@ fn variant(variant: &Variant) -> ConnectorVariant {
         reason: variant.reason.clone(),
         evidence: variant.evidence.clone(),
         source: variant.source.clone(),
+        asset: variant.asset.clone(),
     }
 }
 
@@ -531,9 +536,14 @@ mod tests {
             ct["sources"],
             serde_json::json!([{"id": "upstream-main", "kind": "development",
                                 "repo": "economyofwisdom/communitytokens.org",
-                                "git_ref": "main"}])
+                                "git_ref": "main"},
+                               {"id": "upstream-release", "kind": "release",
+                                "repo": "economyofwisdom/communitytokens.org"}])
         );
-        assert_eq!(ct["variants"].as_array().unwrap().len(), 4);
+        let variants = ct["variants"].as_array().unwrap();
+        assert_eq!(variants.len(), 6);
+        assert_eq!(variants[0]["asset"], "ct-agent-linux-amd64");
+        assert!(variants[1].get("asset").is_none());
         let host = &ct["host"];
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
             assert_eq!(

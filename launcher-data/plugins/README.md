@@ -164,6 +164,18 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   declares Go in `release.buildTools` with its floor read from the fetched
   `go.mod`'s `go` line, never written in the manifest. No other tool or host
   is accepted.
+- A connector with published releases installs from a `github_release`
+  source with the `release_binary` installer. The source names the
+  release's checksum file (`checksums`, such as `SHA256SUMS`), and each
+  variant that installs from it names its `asset`, upstream's file name for
+  that platform. An asset is installed only when its SHA-256 matches the
+  digest GitHub publishes for it and the checksum file's line for it. Every
+  release is listed, prereleases included (`list_connector_versions`), and
+  any of them installs (`install_connector` with a `version`).
+- Several variants may target one host. Pumas uses the first `qualified`
+  one, in manifest order, else the first; a connector lists its release
+  variant before a source-build fallback, so the release takes over once
+  its evidence qualifies it.
 
 ## Changing a manifest
 

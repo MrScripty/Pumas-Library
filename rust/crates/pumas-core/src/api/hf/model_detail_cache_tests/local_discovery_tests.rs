@@ -162,8 +162,12 @@ async fn public_new_query_and_browse_work_after_upstream_stop_and_preserve_prove
         found.iter().map(|m| m.repo_id.as_str()).collect::<Vec<_>>(),
         ["acme/Alpha", "acme/Beta"]
     );
-    assert_eq!(provenance(&found[0])["freshness"], "fresh");
-    assert_eq!(provenance(&found[1])["freshness"], "stale");
+    // Nothing expires by age: a two-day-old record is as fresh as a new one
+    // and has no end time.
+    for model in &found {
+        assert_eq!(provenance(model)["freshness"], "fresh");
+        assert!(provenance(model)["fresh_until"].is_null());
+    }
     for model in &found {
         let evidence = provenance(model);
         assert_eq!(evidence["source"], "anonymous-hf-detail-cache");
@@ -172,7 +176,7 @@ async fn public_new_query_and_browse_work_after_upstream_stop_and_preserve_prove
             format!("{}/models/{}", source.base, model.repo_id)
         );
         assert!(evidence["observed_at"].as_str().is_some());
-        assert!(evidence["fresh_until"].as_str().is_some());
+        assert!(evidence["fresh_until"].is_null());
         assert_eq!(evidence["revision_observed"], "a".repeat(40));
         assert_eq!(evidence["discovery_only"], true);
         assert_eq!(evidence["visibility_observed"], "public-ungated");
@@ -572,7 +576,8 @@ async fn public_limits_and_native_pagination_and_filters_are_deterministic() {
         .await
         .unwrap();
     assert_eq!(gamma[0].repo_id, "acme/Gamma");
-    assert_eq!(provenance(&gamma[0])["freshness"], "stale");
+    // A no-cache record is retained and reused like any other.
+    assert_eq!(provenance(&gamma[0])["freshness"], "fresh");
     assert!(provenance(&gamma[0])["revision_observed"].is_null());
     assert!(api
         .search_hf_models("cache:", None, 0)
@@ -613,29 +618,21 @@ async fn public_limits_and_native_pagination_and_filters_are_deterministic() {
 }
 
 #[tokio::test]
-async fn public_discovery_refuses_incomplete_and_over_record_inventory() {
+async fn public_discovery_reads_past_the_former_record_and_scan_limits() {
+    // Detail records share the HF cache size bound and have no count or scan
+    // limit of their own: unreadable records, many other files and an
+    // oversized record are skipped, not refused.
     let mut source = LocalSource::new(records(&["acme/public"]), "max-age=3600").await;
     let root = tempfile::tempdir().unwrap();
     let api = source.api(root.path()).await;
     learn(&api, &["acme/public"]).await;
     source.stop().await;
-    for index in 0..256 {
+    for index in 0..300 {
         std::fs::write(
             root.path()
                 .join("cache")
                 .join(format!("hf_{index:064x}_metadata_v1.json")),
             b"{}",
-        )
-        .unwrap();
-    }
-    let before = snapshot(root.path());
-    assert!(api.search_hf_models("cache:", None, 100).await.is_err());
-    assert_eq!(before, snapshot(root.path()));
-    for index in 0..256 {
-        std::fs::remove_file(
-            root.path()
-                .join("cache")
-                .join(format!("hf_{index:064x}_metadata_v1.json")),
         )
         .unwrap();
     }
@@ -646,28 +643,24 @@ async fn public_discovery_refuses_incomplete_and_over_record_inventory() {
         )
         .unwrap();
     }
-    assert!(api.search_hf_models("cache:", None, 100).await.is_err());
-    assert_eq!(
-        std::fs::read_dir(root.path().join("cache"))
-            .unwrap()
-            .count(),
-        4097
-    );
-    for index in 0..4096 {
-        std::fs::remove_file(root.path().join("cache").join(format!("foreign-{index}"))).unwrap();
-    }
     let oversized = root
         .path()
         .join("cache")
         .join(format!("hf_{}_metadata_v1.json", "f".repeat(64)));
-    let file = std::fs::File::create(&oversized).unwrap();
-    file.set_len(model_library::HuggingFaceClient::MODEL_DETAIL_CACHE_BYTE_LIMIT)
+    std::fs::File::create(&oversized)
+        .unwrap()
+        .set_len(8 * 1024 * 1024)
         .unwrap();
-    assert!(api.search_hf_models("cache:", None, 100).await.is_err());
+    let before = snapshot(root.path());
+    let found = api.search_hf_models("cache:", None, 100).await.unwrap();
     assert_eq!(
-        std::fs::metadata(oversized).unwrap().len(),
-        model_library::HuggingFaceClient::MODEL_DETAIL_CACHE_BYTE_LIMIT
+        found
+            .iter()
+            .map(|model| model.repo_id.as_str())
+            .collect::<Vec<_>>(),
+        ["acme/public"]
     );
+    assert_eq!(before, snapshot(root.path()));
     api.shutdown_downloads().await.unwrap();
 }
 

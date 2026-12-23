@@ -115,7 +115,7 @@
     "controls": {"context_size": {"args": ["--max-model-len", "{value}"]}}
   },
 
-  "presentation": {"sidebarPriority": 26, "enabledByDefault": true},
+  "presentation": {"sidebarPriority": 26, "enabledByDefault": true, "engineImage": "vllm-icon.svg"},
 
   "legacy": {
     "githubRepo": "vllm-project/vllm",

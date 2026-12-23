@@ -114,7 +114,9 @@ pub(crate) enum ConnectorInstall {
         installed_commit: Option<String>,
     },
     Installed {
-        /// Always `development` for a build from a repository ref.
+        /// `development` for a build from a repository ref, `release` for a
+        /// published release (`git_ref` is then its tag and `go_version`
+        /// empty).
         source: String,
         repo: String,
         git_ref: String,
@@ -543,6 +545,52 @@ impl ConnectorCommandOutcome {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ConnectorIdParams {
     pub(crate) connector_id: String,
+}
+
+/// `install_connector`: install the host variant's build. A variant that
+/// installs from releases takes the release `version` (a tag); without one
+/// it installs the newest full release, else the newest prerelease.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct InstallConnectorParams {
+    pub(crate) connector_id: String,
+    #[serde(default)]
+    pub(crate) version: Option<String>,
+}
+
+/// `list_connector_versions`: the releases the host variant can install.
+#[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ConnectorVersionsParams {
+    pub(crate) connector_id: String,
+    /// Ask GitHub again rather than answer from the cached listing.
+    #[serde(default)]
+    pub(crate) force_refresh: bool,
+}
+
+/// The answer of `list_connector_versions`: the listing, or a refusal with
+/// its reason.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) enum ConnectorVersionsOutcome {
+    Listed(ConnectorVersionsListing),
+    Refused(Box<ConnectorCommandOutcome>),
+}
+
+/// Every published release, prereleases included, newest first. A release
+/// this host cannot install carries its `unavailable_reason`.
+#[derive(Debug, Clone, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ConnectorVersionsListing {
+    pub(crate) success: bool,
+    pub(crate) versions: Vec<pumas_library::models::VersionReleaseInfo>,
+    /// Why the host variant is not offered (it is `planned`), or why it has
+    /// no versions to choose (it builds from source); null when its
+    /// releases install here.
+    pub(crate) reason: Option<String>,
 }
 
 /// `get_connector_status`: one connector, or all when absent.

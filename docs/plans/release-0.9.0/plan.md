@@ -183,8 +183,12 @@ evidence in its PR; the release notes should list them.
   hardware is available. The Vulkan, ROCm and SYCL builds are listed but
   were not run.
 - **Strata:** serves on Linux with an NVIDIA GPU only ([#236]).
-- **Community Tokens on Windows and macOS:** both connector variants are
-  `planned`; sharing is qualified on Linux x86_64 only ([#365]).
+- **Community Tokens on Windows, macOS and Linux arm64:** ct-agent installs
+  from upstream's published releases, and every release variant is
+  `planned` until upstream publishes its first release. Linux x86_64 shares
+  from a source build of upstream `main` meanwhile. Pumas's Windows side is
+  checked by the Windows CI job `community-tokens-windows-e2e` ([#365],
+  [#380]).
 - **Intel Macs:** runtime builds for Intel Macs are no longer offered
   ([#323]).
 - **Basalt on macOS, trellis.cpp and Strata on macOS, Strata on Windows:**
@@ -367,3 +371,4 @@ Merged since the 2026-12-09 refresh: [#240], [#250], [#251], [#252], [#269],
 [#365]: https://github.com/MrScripty/Pumas-Library/pull/365
 [#368]: https://github.com/MrScripty/Pumas-Library/pull/368
 [#399]: https://github.com/MrScripty/Pumas-Library/pull/399
+[#380]: https://github.com/MrScripty/Pumas-Library/pull/380

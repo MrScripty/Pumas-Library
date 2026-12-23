@@ -512,12 +512,27 @@ fn the_community_tokens_connector_is_never_an_inference_backend() {
 
 #[test]
 fn the_community_tokens_evidence_records_the_tested_upstream_commit() {
-    let path = plugins_dir().join("evidence/community-tokens-linux-x86_64.json");
-    let record: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
     let manifest = registry();
     let connector = manifest.connector("community-tokens").unwrap();
     let source = &connector.release.sources[0];
+    // Linux x86_64's qualified source build, and the Windows CI fixture
+    // that is evidence for Pumas's Windows connector support.
+    for (record, variant) in [
+        ("linux-x86_64", "linux-x86_64"),
+        ("windows-x86_64-connector", "windows-x86_64-ci-fixture"),
+    ] {
+        let path = plugins_dir().join(format!("evidence/community-tokens-{record}.json"));
+        let record: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        assert_eq!(record["variant"], variant);
+        tested_upstream_commit(&record, source);
+    }
+}
+
+fn tested_upstream_commit(
+    record: &serde_json::Value,
+    source: &pumas_library::plugins::manifest::ReleaseSource,
+) {
     assert_eq!(record["plugin"], "community-tokens");
     assert_eq!(record["source"]["repo"], serde_json::json!(source.repo));
     assert_eq!(record["source"]["ref"], serde_json::json!(source.git_ref));

@@ -2274,6 +2274,10 @@ async fn dispatch_method(
         #[cfg(feature = "inference-plugins")]
         "install_connector" => boxed(|| connectors::install_connector(state, params)).await,
         #[cfg(feature = "inference-plugins")]
+        "list_connector_versions" => {
+            boxed(|| connectors::list_connector_versions(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
         "start_connector_enrollment" => {
             boxed(|| connectors::start_connector_enrollment(state, params)).await
         }

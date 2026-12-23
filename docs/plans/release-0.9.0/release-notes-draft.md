@@ -312,12 +312,18 @@ size and a **Remove prepared files** action
   with reasons, but has not yet generated an image with the Nunchaku extra
   installed.
 - **Strata.** It serves on Linux with an NVIDIA GPU only.
-- **Community Tokens on Windows and macOS.** The Windows connector is built
-  and declared, but it is `planned`: sharing stays unavailable on Windows,
-  with its reason, until a Windows host records its evidence. The macOS
-  variant is also `planned`, until Apple Silicon CI records its evidence.
-  Sharing is qualified on Linux x86_64 only
-  ([#365](https://github.com/MrScripty/Pumas-Library/pull/365)).
+- **Community Tokens on Windows, macOS and Linux arm64.** Pumas installs
+  ct-agent from upstream's published GitHub releases on Linux, Windows and
+  macOS (Apple Silicon), on x86_64 and arm64. It lists every release,
+  installs any of them, and checks each against GitHub's digest and the
+  release's `SHA256SUMS`. Upstream has not published a release yet, so
+  these variants wait, with the reason "Waiting for upstream's first
+  published ct-agent release". Linux x86_64 shares meanwhile from a build of
+  upstream `main`. Pumas's Windows side (secret handles, the Ctrl-Break
+  drain, the process tree) is checked by a Windows CI end-to-end check, so
+  on the platforms Pumas ships a release needs only its evidence
+  ([#365](https://github.com/MrScripty/Pumas-Library/pull/365),
+  [#380](https://github.com/MrScripty/Pumas-Library/pull/380)).
 - **Runtimes that Pumas does not manage on some platforms.** Pumas refuses
   these profiles, with the reason:
   - Basalt on macOS. Basalt publishes no macOS build.

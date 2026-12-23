@@ -26,6 +26,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   report each serving's `tool_calls` and `reasoning`. A preset can choose a
   parser or turn one off. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
+- Community Tokens can install ct-agent from upstream's published GitHub
+  releases on Linux, Windows and macOS (Apple Silicon), on x86_64 and arm64,
+  through a new `release_binary` installer. It lists every release,
+  prereleases included, with the shared GitHub client and its cache
+  (`list_connector_versions`). It installs any release (`install_connector`
+  takes an optional `version`; without one it takes the newest full
+  release, else the newest prerelease). It picks upstream's asset for the
+  host (`ct-agent-linux-amd64`, `ct-agent-windows-arm64.exe` and so on) and
+  installs it only when its SHA-256 matches both the digest GitHub
+  publishes for it and the release's `SHA256SUMS`. Upstream has published
+  no release yet, so every release variant is `planned` with the reason
+  "Waiting for upstream's first published ct-agent release". Once a release
+  is published, the platforms Pumas ships (Linux x86_64, Windows x86_64 and
+  macOS on Apple Silicon) need only its evidence; Linux and Windows arm64
+  also wait for a Pumas build.
+- A Build job, "Community Tokens connector E2E (windows-2025)", checks
+  Pumas's side of the connector on Windows on every backend change: secrets
+  on inherited pipe handles, the `CTRL_BREAK_EVENT` drain, the
+  kill-on-close Job and the process group. As a test fixture, the job adds a
+  CI-only variant that builds `ct-agent.exe` from upstream `main`. A local
+  `ct-gateway` from the same commit runs in WSL 1, and a stub engine stands
+  behind Pumas's gateway, so no model is downloaded. The connector enrols
+  with a confirmation code, shares, serves a chat call and a streamed call,
+  drains during a stream, comes back after a restart with its box token from
+  Credential Manager, and ends its process tree on an abort. Its secrets
+  never appear in its argv or environment. The record is
+  [`evidence/community-tokens-windows-x86_64-connector.json`](launcher-data/plugins/evidence/community-tokens-windows-x86_64-connector.json);
+  it is evidence for Pumas's Windows support, not for a release variant.
 
 - One size limit for the Hugging Face caches, about 2 GB by default, that you
   can change under Library maintenance, **Hugging Face cache**. Saved
@@ -97,6 +125,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   A saved search, file list or model detail is reused until the size limit
   removes it, you refresh it, or a newer search shows the repository changed.
   Offline records report `freshness: "fresh"` with no end time.
+
+- When several variants of a plugin target the host, Pumas uses the first
+  qualified one, in manifest order. Community Tokens lists its release
+  variant first, so a release install takes over from the Linux x86_64
+  source build of upstream `main` once the release variant is qualified.
+  Until then Linux x86_64 keeps sharing from the source build.
 
 ### Fixed
 

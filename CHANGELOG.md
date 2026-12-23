@@ -137,8 +137,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   (Metal). Pumas picks each platform's Control archive and engine packages
   from the release's feed, starts Control from its own launcher there, and
   keeps Strata's Windows folders inside Pumas's state. Only Linux x86-64 has
-  run live; Windows, macOS and Linux ARM64 are Pumas's handling verified in
-  CI against a stub, never run on real Strata or a GPU there. AMD GPUs are
+  run live. On Windows and macOS, Pumas's handling is verified in CI against
+  a stub; on Linux ARM64 only the package selection is checked, as no CI
+  host is ARM64. None has run on real Strata or a GPU there. AMD GPUs are
   detected on Linux and their HIP build chosen, but refused with the reason
   until ROCm support lands
   ([ADR 0012](https://github.com/MrScripty/Pumas-Library/blob/main/docs/adr/0012-strata-runtime.md),

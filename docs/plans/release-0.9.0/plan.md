@@ -183,8 +183,9 @@ evidence in its PR; the release notes should list them.
   hardware is available. The Vulkan, ROCm and SYCL builds are listed but
   were not run.
 - **Strata:** run live on Linux x86-64 with an NVIDIA GPU only ([#236]);
-  Windows, Apple silicon macOS and Linux ARM64 are verified in CI against a
-  stub, never run on real Strata or a GPU there
+  Windows and Apple silicon macOS are verified in CI against a stub, and
+  Linux ARM64 has only its package selection checked (no ARM64 CI host);
+  none has run on real Strata or a GPU there
   ([#385](https://github.com/MrScripty/Pumas-Library/pull/385)).
 - **Community Tokens on Windows, macOS and Linux arm64:** ct-agent installs
   from upstream's published releases, and every release variant is

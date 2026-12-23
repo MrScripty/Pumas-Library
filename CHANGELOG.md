@@ -26,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   report each serving's `tool_calls` and `reasoning`. A preset can choose a
   parser or turn one off. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
+- vLLM and SGLang apply a model's saved settings, including its Thinking
+  Level. Transformers text models have a settings surface: the Thinking
+  Level is offered when the model's own chat template has thinking controls
+  and reaches the template through `chat_template_kwargs` on chat requests,
+  and the sampling settings are sent as each server's own fields. The
+  editor shows them as applied for both servers.
 - Community Tokens can install ct-agent from upstream's published GitHub
   releases on Linux, Windows and macOS (Apple Silicon), on x86_64 and arm64,
   through a new `release_binary` installer. It lists every release,

@@ -102,7 +102,8 @@ pub struct InferenceSurfaceFacts<'a> {
     pub subtype: Option<&'a str>,
     /// The model's primary task (`text-to-image`, ...), when classified.
     pub task: Option<&'a str>,
-    /// Thinking controls of a GGUF chat template, when read.
+    /// Thinking controls of the model's chat template (in a GGUF, or in a
+    /// Transformers package's own files), when read.
     pub thinking: ChatTemplateThinking,
 }
 
@@ -117,6 +118,9 @@ pub enum InferenceSurface {
     /// A GGUF model served for embeddings, reranking or decisions: no
     /// generation settings apply.
     GgufWithoutSampling,
+    /// A Transformers (safetensors) text or vision-language model
+    /// chat-served by vLLM or SGLang.
+    TransformersText { thinking: ChatTemplateThinking },
     /// A diffusers text-to-image pipeline served by Torch.
     TorchImage,
     /// A diffusers video pipeline served by Torch.
@@ -138,6 +142,11 @@ impl InferenceSurface {
             // Torch serves diffusers packages; GGUF diffusion belongs to
             // other runtimes, which apply no saved settings.
             ("gguf", _) => None,
+            ("safetensors", "llm" | "vlm") if facts.subtype != Some("dllm") => {
+                Some(Self::TransformersText {
+                    thinking: facts.thinking,
+                })
+            }
             (_, "diffusion") if task == Some("text-to-image") => Some(Self::TorchImage),
             (_, "video") if matches!(task, Some("text-to-video" | "image-to-video")) => {
                 Some(Self::TorchVideo)
@@ -156,6 +165,7 @@ impl InferenceSurface {
                 RuntimeProviderId::Strata,
             ],
             Self::GgufWithoutSampling => &[],
+            Self::TransformersText { .. } => &[RuntimeProviderId::Vllm, RuntimeProviderId::Sglang],
             Self::TorchImage | Self::TorchVideo => &[RuntimeProviderId::Torch],
         }
     }
@@ -193,6 +203,24 @@ impl InferenceSurface {
                 keys
             }
             Self::GgufWithoutSampling => Vec::new(),
+            Self::TransformersText { thinking } => {
+                let mut keys = Vec::new();
+                if !thinking.levels().is_empty() {
+                    keys.push(THINKING_KEY);
+                }
+                keys.extend([
+                    "temperature",
+                    "top_p",
+                    "top_k",
+                    "min_p",
+                    "repetition_penalty",
+                    "presence_penalty",
+                    "frequency_penalty",
+                    "seed",
+                    "max_tokens",
+                ]);
+                keys
+            }
             Self::TorchImage => vec!["num_inference_steps", "guidance_scale", "seed"],
             Self::TorchVideo => vec!["num_inference_steps", "guidance_scale", "seed", "fps"],
         }
@@ -301,23 +329,36 @@ impl InferenceSurface {
     pub fn is_import_placeholder(self, revision: Option<u32>, key: &str, value: &Value) -> bool {
         matches!(
             self,
-            Self::GgufText { .. } | Self::TorchImage | Self::TorchVideo
+            Self::GgufText { .. }
+                | Self::TransformersText { .. }
+                | Self::TorchImage
+                | Self::TorchVideo
         ) && revision.is_none_or(|revision| revision < INFERENCE_SETTINGS_REVISION)
             && is_legacy_placeholder(key, value)
     }
 
     /// Stored entries this surface does not list, kept for other apps: each
     /// declares that no runtime receives it, and has no blank meaning.
+    ///
+    /// An import placeholder (`revision` below the current one) for a
+    /// setting this surface names differently, such as the Repeat Penalty
+    /// the importer wrote on every text model, was never anyone's choice and
+    /// is not listed.
     pub fn stored_for_other_apps(
         self,
         stored: Option<&[InferenceParamSchema]>,
+        revision: Option<u32>,
     ) -> Vec<InferenceParamSchema> {
         let keys = self.keys();
         let mut seen = std::collections::BTreeSet::new();
         stored
             .unwrap_or_default()
             .iter()
-            .filter(|entry| !keys.contains(&entry.key.as_str()) && seen.insert(entry.key.clone()))
+            .filter(|entry| {
+                !keys.contains(&entry.key.as_str())
+                    && !self.is_import_placeholder(revision, &entry.key, &entry.default)
+                    && seen.insert(entry.key.clone())
+            })
             .map(|entry| InferenceParamSchema {
                 blank_means: None,
                 runtimes: Some(
@@ -338,10 +379,12 @@ impl InferenceSurface {
 
     /// Why this surface refuses a setting it does not offer for this model,
     /// when the setting is one Pumas applies elsewhere: a Thinking Level on
-    /// a GGUF model whose chat template has no thinking controls.
+    /// a model whose chat template has no thinking controls.
     pub fn withheld(self, key: &str) -> Option<&'static str> {
         match self {
-            Self::GgufText { thinking } if key == THINKING_KEY && thinking.levels().is_empty() => {
+            Self::GgufText { thinking } | Self::TransformersText { thinking }
+                if key == THINKING_KEY && thinking.levels().is_empty() =>
+            {
                 Some("this model's chat template has no thinking controls")
             }
             _ => None,
@@ -430,6 +473,8 @@ pub enum GenerationDialect {
     Ollama {
         thinks: bool,
     },
+    Vllm,
+    Sglang,
     /// Strata's OpenAI-compatible server, which reads the llama.cpp and
     /// vLLM `chat_template_kwargs` convention for thinking.
     Strata,
@@ -448,6 +493,8 @@ impl GenerationDialect {
             Self::Basalt => RuntimeProviderId::Basalt,
             Self::LlamaCpp => RuntimeProviderId::LlamaCpp,
             Self::Ollama { .. } => RuntimeProviderId::Ollama,
+            Self::Vllm => RuntimeProviderId::Vllm,
+            Self::Sglang => RuntimeProviderId::Sglang,
             Self::Strata => RuntimeProviderId::Strata,
         }
     }
@@ -456,6 +503,9 @@ impl GenerationDialect {
         match self {
             Self::Basalt => InferenceSurface::Basalt,
             Self::LlamaCpp | Self::Ollama { .. } | Self::Strata => InferenceSurface::GgufText {
+                thinking: ChatTemplateThinking::UNREAD,
+            },
+            Self::Vllm | Self::Sglang => InferenceSurface::TransformersText {
                 thinking: ChatTemplateThinking::UNREAD,
             },
         }
@@ -483,6 +533,13 @@ pub fn apply_saved_generation_settings(
             Projection::Field => {
                 body.insert(entry.key.clone(), entry.default.clone());
             }
+            Projection::TopKAllAsMinusOne => {
+                let value = match entry.default.as_i64() {
+                    Some(0) => json!(-1),
+                    _ => entry.default.clone(),
+                };
+                body.insert(entry.key.clone(), value);
+            }
             Projection::ChatTemplateKwargs if route == GenerationRoute::Chat => {
                 insert_template_thinking(body, &entry.default);
             }
@@ -508,11 +565,14 @@ pub fn apply_saved_generation_settings(
 enum Projection {
     /// A top-level request field with the setting's own name.
     Field,
-    /// The chat template variables `enable_thinking`/`reasoning_effort`, as
-    /// llama.cpp and Strata read them.
+    /// The chat template variables `enable_thinking`/`reasoning_effort`,
+    /// passed in `chat_template_kwargs` (llama.cpp, Strata, vLLM, SGLang).
     ChatTemplateKwargs,
     /// Ollama's OpenAI-compatible `reasoning_effort`.
     OllamaReasoningEffort,
+    /// A top-level `top_k` for a runtime that takes -1, not 0, for every
+    /// token.
+    TopKAllAsMinusOne,
     /// A typed field of the runtime's own request.
     Typed,
     /// The runtime's API has no field for it.
@@ -533,6 +593,9 @@ impl Projection {
             Self::Field | Self::Typed => applied(None),
             Self::ChatTemplateKwargs => applied(Some(
                 "Chat requests only, through the chat template's thinking variables",
+            )),
+            Self::TopKAllAsMinusOne => applied(Some(
+                "0 is sent as -1, this runtime's value for every token",
             )),
             Self::OllamaReasoningEffort => applied(Some(
                 "Chat requests only, as reasoning_effort. On is not sent, since Ollama has no plain on value; the model's own default applies. Low, Medium and High are sent only when Ollama reports the model can think",
@@ -559,7 +622,7 @@ const OLLAMA_NO_FIELD: &str =
     "Ollama's OpenAI-compatible endpoint, which Pumas uses, has no field for this setting";
 
 fn projection(surface: InferenceSurface, key: &str, provider: RuntimeProviderId) -> Projection {
-    use RuntimeProviderId::{Basalt, LlamaCpp, Ollama, Strata, Torch};
+    use RuntimeProviderId::{Basalt, LlamaCpp, Ollama, Sglang, Strata, Torch, Vllm};
     if !surface.keys().contains(&key) {
         return Projection::Absent;
     }
@@ -575,6 +638,14 @@ fn projection(surface: InferenceSurface, key: &str, provider: RuntimeProviderId)
             Projection::NotAccepted(OLLAMA_NO_FIELD)
         }
         (InferenceSurface::GgufText { .. }, LlamaCpp | Ollama | Strata, _) => Projection::Field,
+        // Both pass `chat_template_kwargs` to the model's chat template.
+        (InferenceSurface::TransformersText { .. }, Vllm | Sglang, THINKING_KEY) => {
+            Projection::ChatTemplateKwargs
+        }
+        (InferenceSurface::TransformersText { .. }, Sglang, "top_k") => {
+            Projection::TopKAllAsMinusOne
+        }
+        (InferenceSurface::TransformersText { .. }, Vllm | Sglang, _) => Projection::Field,
         (InferenceSurface::TorchImage | InferenceSurface::TorchVideo, Torch, _) => {
             Projection::Typed
         }
@@ -601,7 +672,7 @@ fn is_explicit(dialect: GenerationDialect, body: &Map<String, Value>, key: &str)
 
 /// Other request names a dialect's runtime reads for a setting.
 fn explicit_aliases(dialect: GenerationDialect, key: &str) -> &'static [&'static str] {
-    use GenerationDialect::{Basalt, LlamaCpp, Ollama, Strata};
+    use GenerationDialect::{Basalt, LlamaCpp, Ollama, Sglang, Strata, Vllm};
     match (dialect, key) {
         (Basalt, "max_tokens") => &["max_completion_tokens"],
         (Basalt, THINKING_KEY) => &[
@@ -624,6 +695,25 @@ fn explicit_aliases(dialect: GenerationDialect, key: &str) -> &'static [&'static
             "chat_template_kwargs.enable_thinking",
         ],
         (Ollama { .. }, THINKING_KEY) => &["reasoning.effort"],
+        (Vllm | Sglang, "max_tokens") => &["max_completion_tokens"],
+        (Vllm, THINKING_KEY) => &[
+            "thinking_token_budget",
+            "chat_template_kwargs.reasoning_effort",
+            "chat_template_kwargs.enable_thinking",
+            "chat_template_kwargs.thinking",
+        ],
+        // SGLang also takes a top-level `thinking` toggle and a `reasoning`
+        // object (`effort` or `reasoning_effort`, `enabled` or `enable`).
+        (Sglang, THINKING_KEY) => &[
+            "thinking",
+            "reasoning.effort",
+            "reasoning.reasoning_effort",
+            "reasoning.enabled",
+            "reasoning.enable",
+            "chat_template_kwargs.reasoning_effort",
+            "chat_template_kwargs.enable_thinking",
+            "chat_template_kwargs.thinking",
+        ],
         (Strata, "max_tokens") => &["max_completion_tokens"],
         (Strata, "repeat_penalty") => &["repetition_penalty"],
         (Strata, THINKING_KEY) => &[
@@ -640,7 +730,8 @@ fn explicit_aliases(dialect: GenerationDialect, key: &str) -> &'static [&'static
     }
 }
 
-/// Add a saved thinking level to the chat template variables,
+/// Add a saved thinking level to the chat template variables a runtime
+/// passes to the model's template (llama.cpp, Strata, vLLM, SGLang),
 /// keeping any variables the request already sets.
 fn insert_template_thinking(body: &mut Map<String, Value>, level: &Value) {
     let kwargs = body
@@ -651,7 +742,7 @@ fn insert_template_thinking(body: &mut Map<String, Value>, level: &Value) {
         *kwargs = Value::Object(Map::new());
     }
     // A request whose template variables are not an object is malformed;
-    // llama.cpp refuses it with its own reason.
+    // the runtime refuses it with its own reason.
     let Some(kwargs) = kwargs.as_object_mut() else {
         return;
     };
@@ -702,10 +793,12 @@ fn spec(surface: InferenceSurface, key: &str) -> Spec {
         allowed: None,
     };
     let basalt = surface == InferenceSurface::Basalt;
+    let transformers = matches!(surface, InferenceSurface::TransformersText { .. });
     match key {
         THINKING_KEY => {
             let levels: Vec<Value> = match surface {
-                InferenceSurface::GgufText { thinking } => thinking
+                InferenceSurface::GgufText { thinking }
+                | InferenceSurface::TransformersText { thinking } => thinking
                     .levels()
                     .into_iter()
                     .map(|(value, label)| json!({"value": value, "label": label}))
@@ -724,11 +817,12 @@ fn spec(surface: InferenceSurface, key: &str) -> Spec {
                 allowed: Some(levels),
             }
         }
+        // vLLM refuses a temperature above 2, as Basalt does.
         "temperature" => number(
             "Temperature",
             "Sampling temperature; higher is more varied",
             Some(0.0),
-            basalt.then_some(2.0),
+            (basalt || transformers).then_some(2.0),
         ),
         "top_p" => Spec {
             exclusive_min: true,
@@ -742,7 +836,8 @@ fn spec(surface: InferenceSurface, key: &str) -> Spec {
         "top_k" => integer(
             "Top K",
             "Sample from the K most likely tokens",
-            if basalt { -1.0 } else { 0.0 },
+            // -1 considers every token on Basalt, vLLM and SGLang.
+            if basalt || transformers { -1.0 } else { 0.0 },
             f64::from(i32::MAX),
         ),
         "min_p" => number(
@@ -757,13 +852,14 @@ fn spec(surface: InferenceSurface, key: &str) -> Spec {
             Some(0.0),
             None,
         ),
+        // SGLang refuses a repetition penalty above 2.
         "repetition_penalty" => Spec {
             exclusive_min: true,
             ..number(
                 "Repetition Penalty",
                 "Penalty for repeating tokens, above 0; 1 is none",
                 Some(0.0),
-                None,
+                transformers.then_some(2.0),
             )
         },
         "presence_penalty" => number(

@@ -331,7 +331,7 @@ async fn a_model_without_a_chat_template_or_readable_metadata_says_so() {
         "{reason}"
     );
     assert!(
-        reason.ends_with("(tokenizer_config.json is not readable JSON)"),
+        reason.contains("(tokenizer_config.json could not be read: not valid JSON ("),
         "{reason}"
     );
 }
@@ -380,6 +380,29 @@ async fn a_named_tool_use_template_in_additional_chat_templates_chooses_the_pars
     assert_eq!(
         chosen(&launch("vllm"), ParserKind::ToolCalls, &format).as_deref(),
         Some("hermes")
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_template_file_is_reported_and_no_later_one_stands_in() {
+    // A `chat_template.jinja` that is not UTF-8 text exists but cannot be
+    // read: the stale template in `tokenizer_config.json` is not used.
+    let fixture = qwen3();
+    std::fs::write(
+        fixture.dir.path().join("chat_template.jinja"),
+        [0xff, 0xfe, 0x00],
+    )
+    .unwrap();
+    let format = fixture.format().await;
+    assert!(format.chat_template.is_empty(), "{}", format.chat_template);
+    assert_eq!(format.unreadable, ["chat_template.jinja"]);
+    assert_eq!(
+        format.unreadable_templates().as_deref(),
+        Some("chat_template.jinja: not UTF-8 text")
+    );
+    assert_eq!(
+        chosen(&launch("vllm"), ParserKind::ToolCalls, &format),
+        None
     );
 }
 

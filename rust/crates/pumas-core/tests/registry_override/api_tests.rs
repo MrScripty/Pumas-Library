@@ -1145,13 +1145,15 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
 async fn settings_kept_for_other_apps_are_never_applied() {
     let temp_dir = create_test_env();
     let _registry = registry_test_guard(temp_dir.path());
-    let model_id = "llm/test/safetensors-llm";
+    // A pickle checkpoint: no runtime Pumas serves it with applies saved
+    // settings.
+    let model_id = "llm/test/pickle-llm";
     let model_dir = temp_dir
         .path()
         .join("shared-resources/models")
         .join(model_id);
     std::fs::create_dir_all(&model_dir).unwrap();
-    std::fs::write(model_dir.join("model.safetensors"), b"test").unwrap();
+    std::fs::write(model_dir.join("model.bin"), b"test").unwrap();
     std::fs::write(
         model_dir.join("metadata.json"),
         serde_json::to_string_pretty(&serde_json::json!({

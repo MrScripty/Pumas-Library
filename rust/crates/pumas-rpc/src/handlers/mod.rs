@@ -3635,8 +3635,8 @@ mod tests {
         let model_id = "llm/fixture/Exact Model";
         let model_dir = state.api.model_library().library_root().join(model_id);
         std::fs::create_dir_all(&model_dir).unwrap();
-        // A safetensors text model: Pumas keeps its settings for other apps.
-        std::fs::write(model_dir.join("weights.safetensors"), b"fixture").unwrap();
+        // A pickle text checkpoint: Pumas keeps its settings for other apps.
+        std::fs::write(model_dir.join("weights.bin"), b"fixture").unwrap();
         let settings = vec![pumas_library::models::InferenceParamSchema {
             key: "temperature".into(),
             label: "Temperature".into(),

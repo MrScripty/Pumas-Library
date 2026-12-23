@@ -100,11 +100,262 @@ fn surfaces_follow_declared_format_type_and_task() {
         InferenceSurface::for_model(&facts("gguf", "diffusion", Some("text-to-image"))),
         None
     );
+    assert!(InferenceSurface::GgufWithoutSampling.settings().is_empty());
+}
+
+#[test]
+fn transformers_text_models_take_the_surface_vllm_and_sglang_serve() {
+    for model_type in ["llm", "vlm"] {
+        assert_eq!(
+            InferenceSurface::for_model(&facts("safetensors", model_type, None)),
+            Some(InferenceSurface::TransformersText {
+                thinking: ChatTemplateThinking::NONE
+            })
+        );
+    }
     assert_eq!(
-        InferenceSurface::for_model(&facts("safetensors", "llm", None)),
+        InferenceSurface::for_model(&InferenceSurfaceFacts {
+            subtype: Some("dllm"),
+            ..facts("safetensors", "llm", None)
+        }),
         None
     );
-    assert!(InferenceSurface::GgufWithoutSampling.settings().is_empty());
+    let qwen3 = InferenceSurface::TransformersText {
+        thinking: ChatTemplateThinking::from_template(
+            "{%- if enable_thinking is defined and enable_thinking is false %}<think>",
+        ),
+    };
+    assert_eq!(thinking_values(qwen3), vec![json!("none"), json!("on")]);
+    let settings = qwen3.settings();
+    assert_eq!(
+        keys(&settings),
+        [
+            THINKING_KEY,
+            "temperature",
+            "top_p",
+            "top_k",
+            "min_p",
+            "repetition_penalty",
+            "presence_penalty",
+            "frequency_penalty",
+            "seed",
+            "max_tokens"
+        ]
+    );
+    // Every setting is declared applied on both servers, so the editor
+    // shows it as applied.
+    for entry in &settings {
+        for provider in [RuntimeProviderId::Vllm, RuntimeProviderId::Sglang] {
+            assert!(
+                runtime(entry, provider).applied,
+                "{} on {provider:?}",
+                entry.key
+            );
+        }
+        assert_eq!(entry.runtimes.as_ref().unwrap().len(), 2);
+    }
+    let thinking = settings
+        .iter()
+        .find(|entry| entry.key == THINKING_KEY)
+        .unwrap();
+    assert_eq!(
+        runtime(thinking, RuntimeProviderId::Vllm).note.as_deref(),
+        Some("Chat requests only, through the chat template's thinking variables")
+    );
+    // A template without thinking controls has no Thinking Level, and says
+    // why one is refused.
+    let plain = InferenceSurface::TransformersText {
+        thinking: ChatTemplateThinking::from_template("{{ messages }}"),
+    };
+    assert!(!keys(&plain.settings()).contains(&THINKING_KEY));
+    assert_eq!(
+        plain.withheld(THINKING_KEY),
+        Some("this model's chat template has no thinking controls")
+    );
+}
+
+#[test]
+fn vllm_and_sglang_receive_thinking_through_the_chat_template_on_chat_only() {
+    for dialect in [GenerationDialect::Vllm, GenerationDialect::Sglang] {
+        let body = merged(
+            dialect,
+            GenerationRoute::Chat,
+            &[
+                (THINKING_KEY, json!("none")),
+                ("temperature", json!(0.6)),
+                ("repetition_penalty", json!(1.05)),
+                ("max_tokens", json!(128)),
+            ],
+            json!({"model": "m", "messages": [], "chat_template_kwargs": {"keep": 1}}),
+        );
+        assert_eq!(
+            body,
+            json!({
+                "model": "m",
+                "messages": [],
+                "chat_template_kwargs": {"keep": 1, "enable_thinking": false},
+                "temperature": 0.6,
+                "repetition_penalty": 1.05,
+                "max_tokens": 128
+            }),
+            "{dialect:?}"
+        );
+        let effort = merged(
+            dialect,
+            GenerationRoute::Chat,
+            &[(THINKING_KEY, json!("high"))],
+            json!({"messages": []}),
+        );
+        assert_eq!(
+            effort["chat_template_kwargs"],
+            json!({"enable_thinking": true, "reasoning_effort": "high"})
+        );
+        // Completions have no chat template: thinking is not sent.
+        let completion = merged(
+            dialect,
+            GenerationRoute::Completion,
+            &[(THINKING_KEY, json!("on")), ("seed", json!(7))],
+            json!({"prompt": "hi"}),
+        );
+        assert_eq!(
+            completion,
+            json!({"prompt": "hi", "seed": 7}),
+            "{dialect:?}"
+        );
+    }
+}
+
+#[test]
+fn a_vllm_or_sglang_caller_choosing_thinking_or_length_itself_wins() {
+    for dialect in [GenerationDialect::Vllm, GenerationDialect::Sglang] {
+        for request in [
+            json!({"reasoning_effort": "low"}),
+            json!({"chat_template_kwargs": {"enable_thinking": true}}),
+            json!({"chat_template_kwargs": {"reasoning_effort": "medium"}}),
+        ] {
+            let body = merged(
+                dialect,
+                GenerationRoute::Chat,
+                &[(THINKING_KEY, json!("none"))],
+                request.clone(),
+            );
+            assert_eq!(body, request, "{dialect:?}");
+        }
+        let body = merged(
+            dialect,
+            GenerationRoute::Chat,
+            &[("max_tokens", json!(64))],
+            json!({"max_completion_tokens": 32}),
+        );
+        assert_eq!(body, json!({"max_completion_tokens": 32}));
+    }
+}
+
+#[test]
+fn transformers_settings_stop_where_vllm_and_sglang_refuse() {
+    let surface = InferenceSurface::TransformersText {
+        thinking: ChatTemplateThinking::NONE,
+    };
+    // vLLM refuses a temperature above 2; SGLang a repetition penalty above 2.
+    assert!(surface.takes_value("temperature", &json!(2.0)));
+    assert!(!surface.takes_value("temperature", &json!(2.5)));
+    assert!(surface.takes_value("repetition_penalty", &json!(2.0)));
+    assert!(!surface.takes_value("repetition_penalty", &json!(2.5)));
+    assert!(!surface.takes_value("repetition_penalty", &json!(0.0)));
+    // Basalt keeps its own range.
+    assert!(InferenceSurface::Basalt.takes_value("repetition_penalty", &json!(2.5)));
+}
+
+#[test]
+fn each_servers_own_thinking_fields_count_as_the_callers_choice() {
+    for (dialect, request) in [
+        (
+            GenerationDialect::Vllm,
+            json!({"thinking_token_budget": 128}),
+        ),
+        (
+            GenerationDialect::Vllm,
+            json!({"chat_template_kwargs": {"thinking": true}}),
+        ),
+        (GenerationDialect::Sglang, json!({"thinking": "enabled"})),
+        (
+            GenerationDialect::Sglang,
+            json!({"reasoning": {"effort": "none"}}),
+        ),
+        (
+            GenerationDialect::Sglang,
+            json!({"reasoning": {"reasoning_effort": "low"}}),
+        ),
+        (
+            GenerationDialect::Sglang,
+            json!({"reasoning": {"enabled": true}}),
+        ),
+        (
+            GenerationDialect::Sglang,
+            json!({"reasoning": {"enable": "yes"}}),
+        ),
+        (
+            GenerationDialect::Sglang,
+            json!({"chat_template_kwargs": {"thinking": false}}),
+        ),
+    ] {
+        let body = merged(
+            dialect,
+            GenerationRoute::Chat,
+            &[(THINKING_KEY, json!("none"))],
+            request.clone(),
+        );
+        assert_eq!(body, request, "{dialect:?}");
+    }
+}
+
+#[test]
+fn an_import_placeholder_under_another_name_is_not_kept_for_other_apps() {
+    let surface = InferenceSurface::TransformersText {
+        thinking: ChatTemplateThinking::NONE,
+    };
+    let stored = saved(&[("repeat_penalty", json!(1.1))]);
+    // Before settings were applied, 1.1 was what import wrote everywhere.
+    assert!(surface
+        .stored_for_other_apps(Some(&stored), None)
+        .is_empty());
+    // A value someone chose, or one saved at the current revision, stays.
+    let chosen = saved(&[("repeat_penalty", json!(1.3))]);
+    assert_eq!(surface.stored_for_other_apps(Some(&chosen), None).len(), 1);
+    assert_eq!(
+        surface
+            .stored_for_other_apps(Some(&stored), Some(INFERENCE_SETTINGS_REVISION))
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn sglang_receives_minus_one_for_a_saved_top_k_of_every_token() {
+    let surface = InferenceSurface::TransformersText {
+        thinking: ChatTemplateThinking::NONE,
+    };
+    assert!(surface.takes_value("top_k", &json!(-1)));
+    assert!(!surface.takes_value("top_k", &json!(-2)));
+    for (dialect, sent) in [
+        (GenerationDialect::Vllm, json!(0)),
+        (GenerationDialect::Sglang, json!(-1)),
+    ] {
+        let body = merged(
+            dialect,
+            GenerationRoute::Chat,
+            &[("top_k", json!(0))],
+            json!({}),
+        );
+        assert_eq!(body["top_k"], sent, "{dialect:?}");
+    }
+    let body = merged(
+        GenerationDialect::Sglang,
+        GenerationRoute::Chat,
+        &[("top_k", json!(20))],
+        json!({}),
+    );
+    assert_eq!(body["top_k"], 20);
 }
 
 #[test]

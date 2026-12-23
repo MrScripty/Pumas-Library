@@ -386,6 +386,7 @@ async fn select_models(
             hydrate_limit: Some(0),
             offset: Some(offset),
             format: None,
+            refresh: false,
         };
 
         let mut models = hf_client.search(&params).await?;

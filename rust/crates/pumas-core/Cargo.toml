@@ -161,6 +161,12 @@ path = "tests/integration/main.rs"
 name = "registry_override"
 path = "tests/registry_override/main.rs"
 
+# Managed Ollama through the profile launch path with a stand-in server; its
+# own executable, because the stand-in is this test binary run as `ollama`.
+[[test]]
+name = "ollama_managed_stub"
+path = "tests/ollama_managed_stub.rs"
+
 # A focused harness that includes production source files directly.
 [[test]]
 name = "physical_store_lifetime"

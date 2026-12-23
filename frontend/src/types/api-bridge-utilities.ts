@@ -7,6 +7,7 @@ import type {
 } from '@pumas/desktop-contract';
 import type {
   ConnectorCommandResponse,
+  ConnectorVersionsResponse,
   GetConnectorStatusResponse,
   GetConnectorsResponse,
   GetPluginsResponse,
@@ -74,8 +75,10 @@ export interface DesktopBridgeUtilityAPI {
   get_connectors(): Promise<GetConnectorsResponse>;
   /** Each connector's status, or one connector's */
   get_connector_status(connectorId?: string): Promise<GetConnectorStatusResponse>;
-  /** Build and install the connector from its development source */
-  install_connector(connectorId: string): Promise<ConnectorCommandResponse>;
+  /** Install the host variant's build: a published release (`version`, or the newest), or a build from its development source */
+  install_connector(connectorId: string, version?: string): Promise<ConnectorCommandResponse>;
+  /** Every published release of the connector, with why one cannot install here */
+  list_connector_versions(connectorId: string, forceRefresh?: boolean): Promise<ConnectorVersionsResponse>;
   /** Enrol this box with the one-time code its network issues (and a server where allowed) */
   start_connector_enrollment(
     connectorId: string,

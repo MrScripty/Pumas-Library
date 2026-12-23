@@ -24,6 +24,13 @@
           "moduleProxy": "https://proxy.golang.org",
           "sumdb": "off"
         }
+      },
+      {
+        "id": "upstream-release",
+        "kind": "github_release",
+        "installer": "release_binary",
+        "repo": "economyofwisdom/communitytokens.org",
+        "checksums": "SHA256SUMS"
       }
     ],
     "buildTools": [
@@ -44,6 +51,15 @@
   },
   "variants": [
     {
+      "id": "linux-x86_64-release",
+      "os": "linux",
+      "arch": "x86_64",
+      "source": "upstream-release",
+      "asset": "ct-agent-linux-amd64",
+      "qualification": "planned",
+      "reason": "Waiting for upstream's first published ct-agent release"
+    },
+    {
       "id": "linux-x86_64",
       "os": "linux",
       "arch": "x86_64",
@@ -52,28 +68,40 @@
       "evidence": "community-tokens-linux-x86_64"
     },
     {
-      "id": "linux-aarch64",
+      "id": "linux-aarch64-release",
       "os": "linux",
       "arch": "aarch64",
-      "source": "upstream-main",
+      "source": "upstream-release",
+      "asset": "ct-agent-linux-arm64",
       "qualification": "planned",
-      "reason": "Pumas ships no Linux aarch64 build yet"
+      "reason": "Pumas ships no Linux aarch64 build yet, and upstream has published no ct-agent release"
     },
     {
-      "id": "macos-arm64",
+      "id": "macos-aarch64-release",
       "os": "macos",
       "arch": "aarch64",
-      "source": "upstream-main",
+      "source": "upstream-release",
+      "asset": "ct-agent-darwin-arm64",
       "qualification": "planned",
-      "reason": "Qualified once CI on Apple Silicon runners records its evidence"
+      "reason": "Waiting for upstream's first published ct-agent release"
     },
     {
-      "id": "windows-x86_64",
+      "id": "windows-x86_64-release",
       "os": "windows",
       "arch": "x86_64",
-      "source": "upstream-main",
+      "source": "upstream-release",
+      "asset": "ct-agent-windows-amd64.exe",
       "qualification": "planned",
-      "reason": "Qualified once a Windows host records its evidence: ct-agent.exe built from this source, its secrets on inherited pipe handles, and a Ctrl-Break drain"
+      "reason": "Waiting for upstream's first published ct-agent release"
+    },
+    {
+      "id": "windows-aarch64-release",
+      "os": "windows",
+      "arch": "aarch64",
+      "source": "upstream-release",
+      "asset": "ct-agent-windows-arm64.exe",
+      "qualification": "planned",
+      "reason": "Pumas ships no Windows arm64 build yet, and upstream has published no ct-agent release"
     }
   ],
   "presentation": {

@@ -1022,6 +1022,8 @@ async fn publish_torch_slot(
         memory_bytes: slot.gpu_memory_bytes.or(slot.ram_memory_bytes),
         loaded_at: None,
         last_error: None,
+        tool_calls: None,
+        reasoning: None,
     };
     let mut snapshot = match state
         .api

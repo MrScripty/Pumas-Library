@@ -137,6 +137,9 @@ GROUPS = (
             f("sd_cpp_distribution::tests"),
             f("runtime_profiles::launch_specs::sd_serve_tests"),
             f("api::state_runtime_profiles::tests::sd_cpp_"),
+            # Upstream's exact Ollama archive names per host (Windows zips;
+            # add-ons and installers never selected).
+            f("ollama_distribution::tests"),
             # Basalt on every platform it publishes: the archive by OS and
             # arch, the server requirements its archive declares, the slot
             # flags its help declares, and a launch refused before Basalt runs
@@ -221,12 +224,17 @@ GROUPS = (
             # A connector's secrets on inherited pipe handles and its
             # Ctrl-Break drain in a console process group of its own.
             f("connectors::process::windows_tests", WINDOWS),
-            # Binary profile launches through the API: llama.cpp spawns on
-            # every host, and Windows and macOS refuse an unqualified provider
-            # (Ollama) with the platform's reason.
+            # Binary profile launches through the API: llama.cpp and Ollama
+            # spawn on every host (a missing binary fails the spawn with the
+            # profile's reason).
             f("api_tests::test_launch_runtime_profile_reports_profile_scoped_failure"),
             f("api_tests::test_launch_llama_cpp_router_profile_reports_profile_scoped_failure"),
             f("api_tests::test_launch_llama_cpp_dedicated_profile_requires_model_binding"),
+            # A stand-in `ollama serve` (ollama.exe on Windows) launched
+            # through the profile API: command line, OLLAMA_HOST, the
+            # inherited OLLAMA_MODELS, health and API answers, and a stop
+            # that ends it and its runner. Never upstream's Ollama.
+            f("managed_ollama_launches_answers_and_stops_with_its_whole_tree"),
         ),
         test_args=("--nocapture",),
     ),

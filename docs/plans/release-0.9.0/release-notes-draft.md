@@ -8,6 +8,8 @@
 > When final, they move to `docs/release-notes-0.9.0.md` beside the
 > [0.8.2 notes](https://github.com/MrScripty/Pumas-Library/blob/main/docs/release-notes-0.8.2.md).
 
+![The Pumas Library 0.9.0 desktop app, split diagonally to show the dark theme on the left and the light theme on the right: the library lists language, vision-language, decision, image (including image-to-3D), video and speech models, one of them part-way through its download, with the run panel open on a llama.cpp model](https://raw.githubusercontent.com/MrScripty/Pumas-Library/main/docs/images/pumas-library-hero.jpg)
+
 Pumas Library 0.9.0 is the next minor release after 0.8.2. It brings speech,
 video and 3D, four new managed runtimes, a new desktop GUI, and a plugin
 system that describes every runtime. Pumas can now also share compute through
@@ -124,6 +126,10 @@ install through the version manager.
 - **Ollama on Apple Silicon Macs**
   ([#336](https://github.com/MrScripty/Pumas-Library/pull/336),
   [#343](https://github.com/MrScripty/Pumas-Library/pull/343)).
+- **Ollama on Windows**
+  ([#399](https://github.com/MrScripty/Pumas-Library/pull/399)). Managed
+  Ollama is offered on Windows x64 and arm64: upstream's standard zip for
+  each architecture (on x64 with NVIDIA CUDA, Vulkan and CPU runners).
 - **Parallel requests**
   ([guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/parallel-requests.md),
   [#298](https://github.com/MrScripty/Pumas-Library/pull/298)). Pumas sets and
@@ -319,20 +325,32 @@ size and a **Remove prepared files** action
   with reasons, but has not yet generated an image with the Nunchaku extra
   installed.
 - **Strata.** It serves on Linux with an NVIDIA GPU only.
-- **Community Tokens on Windows and macOS.** The Windows connector is built
-  and declared, but it is `planned`: sharing stays unavailable on Windows,
-  with its reason, until a Windows host records its evidence. The macOS
-  variant is also `planned`, until Apple Silicon CI records its evidence.
-  Sharing is qualified on Linux x86_64 only
-  ([#365](https://github.com/MrScripty/Pumas-Library/pull/365)).
+- **Community Tokens on Windows, macOS and Linux arm64.** Pumas installs
+  ct-agent from upstream's published GitHub releases on Linux, Windows and
+  macOS (Apple Silicon), on x86_64 and arm64. It lists every release,
+  installs any of them, and checks each against GitHub's digest and the
+  release's `SHA256SUMS`. Upstream has not published a release yet, so
+  these variants wait, with the reason "Waiting for upstream's first
+  published ct-agent release". Linux x86_64 shares meanwhile from a build of
+  upstream `main`. Pumas's Windows side (secret handles, the Ctrl-Break
+  drain, the process tree) is checked by a Windows CI end-to-end check, so
+  on the platforms Pumas ships a release needs only its evidence
+  ([#365](https://github.com/MrScripty/Pumas-Library/pull/365),
+  [#380](https://github.com/MrScripty/Pumas-Library/pull/380)).
 - **Runtimes that Pumas does not manage on some platforms.** Pumas refuses
   these profiles, with the reason:
   - Basalt on macOS. Basalt publishes no macOS build.
   - trellis.cpp on macOS.
   - Strata on Windows and macOS.
-  - Ollama on Windows and on Intel Macs.
+  - Ollama on Intel Macs.
 - **Managed Ollama on Apple Silicon** is proven only by macOS CI. No Mac
   host was available.
+- **Managed Ollama on Windows**
+  ([#399](https://github.com/MrScripty/Pumas-Library/pull/399)). Pumas's
+  install, launch, health and stop handling is verified in Windows CI against
+  a stub; it has never been run on real Ollama or a GPU. The CI runners are
+  x64: arm64 is covered by the archive selection tests only. Upstream's ROCm
+  and MLX add-ons are not offered.
 - **Intel Macs.** Runtime builds are no longer offered.
 - **Import resume.** A truncated file has been resumed live only at 1 MB.
   Larger resumes are covered by simulated tests.

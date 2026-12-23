@@ -79,6 +79,8 @@ fn loaded_status(request: &ServeModelRequest) -> pumas_library::models::ServedMo
         memory_bytes: None,
         loaded_at: None,
         last_error: None,
+        tool_calls: None,
+        reasoning: None,
     }
 }
 

@@ -23,8 +23,8 @@
   "variants": [
     {"id": "linux", "os": "linux", "qualification": "qualified",
      "evidence": "legacy-platform-qualification"},
-    {"id": "windows", "os": "windows", "qualification": "out_of_scope",
-     "reason": "A managed Ollama is not planned there: run Ollama yourself and add it as an external profile"},
+    {"id": "windows", "os": "windows", "qualification": "qualified",
+     "evidence": "ollama-windows"},
     {"id": "macos", "os": "macos", "arch": "aarch64", "qualification": "qualified",
      "evidence": "ollama-macos-aarch64"}
   ],

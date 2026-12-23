@@ -17,8 +17,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   launch, readiness and serving mechanism, with usage statistics off.
   SGLang needs the host's CUDA compiler (`nvcc`): without it, its install and
   launch are refused with a reason naming it; Pumas never installs the
-  toolkit. `/v1/models` reports their engine, version and device. See
+  toolkit. `/v1/models` reports their engine, version and device. Both
+  serve OpenAI tool calls and separate the model's thinking: each launch
+  passes the tool-call and reasoning parsers that the model's own
+  `config.json` and chat template call for, chosen by rules in the plugin
+  manifests. A model that matches no rule is served without a parser, with
+  the reason. `/v1/models`, `/v1/served-models` and `/v1/capabilities`
+  report each serving's `tool_calls` and `reasoning`. A preset can choose a
+  parser or turn one off. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
+- Community Tokens can install ct-agent from upstream's published GitHub
+  releases on Linux, Windows and macOS (Apple Silicon), on x86_64 and arm64,
+  through a new `release_binary` installer. It lists every release,
+  prereleases included, with the shared GitHub client and its cache
+  (`list_connector_versions`). It installs any release (`install_connector`
+  takes an optional `version`; without one it takes the newest full
+  release, else the newest prerelease). It picks upstream's asset for the
+  host (`ct-agent-linux-amd64`, `ct-agent-windows-arm64.exe` and so on) and
+  installs it only when its SHA-256 matches both the digest GitHub
+  publishes for it and the release's `SHA256SUMS`. Upstream has published
+  no release yet, so every release variant is `planned` with the reason
+  "Waiting for upstream's first published ct-agent release". Once a release
+  is published, the platforms Pumas ships (Linux x86_64, Windows x86_64 and
+  macOS on Apple Silicon) need only its evidence; Linux and Windows arm64
+  also wait for a Pumas build.
+- A Build job, "Community Tokens connector E2E (windows-2025)", checks
+  Pumas's side of the connector on Windows on every backend change: secrets
+  on inherited pipe handles, the `CTRL_BREAK_EVENT` drain, the
+  kill-on-close Job and the process group. As a test fixture, the job adds a
+  CI-only variant that builds `ct-agent.exe` from upstream `main`. A local
+  `ct-gateway` from the same commit runs in WSL 1, and a stub engine stands
+  behind Pumas's gateway, so no model is downloaded. The connector enrols
+  with a confirmation code, shares, serves a chat call and a streamed call,
+  drains during a stream, comes back after a restart with its box token from
+  Credential Manager, and ends its process tree on an abort. Its secrets
+  never appear in its argv or environment. The record is
+  [`evidence/community-tokens-windows-x86_64-connector.json`](launcher-data/plugins/evidence/community-tokens-windows-x86_64-connector.json);
+  it is evidence for Pumas's Windows support, not for a release variant.
+
+- One size limit for the Hugging Face caches, about 2 GB by default, that you
+  can change under Library maintenance, **Hugging Face cache**. Saved
+  searches, repository file lists and model details count against it
+  together, and when it is reached the oldest saved results are removed
+  first. It replaces the search cache's 4 GiB limit, the unlimited file lists
+  and the 256-record / 64 MiB limit on model details. Lowering it removes the
+  oldest results at once and shrinks the search database file; an install
+  still on the old 4 GiB default moves to the new default once. A model
+  detail held back by a Hugging Face rate limit keeps its wait time.
+- **Refresh** in Find models searches Hugging Face again instead of reusing
+  the saved result (`search_hf_models` takes `refresh: true`).
 
 - stable-diffusion.cpp installs and launches on Windows x64 and Apple
   silicon macOS. Its Windows and macOS variants are qualified by owner
@@ -46,6 +93,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   verified in CI against a stub; it has never run on real Basalt or a
   Blackwell GPU there. See [docs/runtimes/basalt.md](docs/runtimes/basalt.md).
 
+- Managed Ollama on Windows (x64 and arm64)
+  ([#399](https://github.com/MrScripty/Pumas-Library/pull/399)). Its versions
+  are offered there and its profiles launch as managed processes in a
+  kill-on-close Job, as `ollama.exe serve` with `OLLAMA_HOST` set and an
+  inherited `OLLAMA_MODELS` passed through. Each release is offered as
+  upstream's standard zip for the host's architecture (on x64 it carries the
+  NVIDIA CUDA, Vulkan and CPU runners), verified by its publisher digest;
+  upstream's add-on zips (ROCm, MLX) are not offered. Pumas's install,
+  launch, health and stop handling is verified in Windows CI against a stub;
+  it has never been run on real Ollama or a GPU
+  ([evidence/ollama-windows.json](launcher-data/plugins/evidence/ollama-windows.json)).
+  The CI runners are x64: arm64 is covered by the archive selection tests
+  only.
+
 - A GGUF text model served by Strata receives its saved settings, as on
   llama.cpp. The Thinking Level reaches Strata's chat requests through the
   chat template variables Strata reads (`chat_template_kwargs`:
@@ -66,6 +127,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   after a reload or when the failure happened while another view was open
   (#282).
 
+- The engine rail and the engine lists show the vLLM and SGLang marks instead
+  of their monograms. Each SVG records its source revision, licence or usage
+  terms, and what was changed.
+
+### Changed
+
+- Hugging Face cache results no longer expire after 24 hours, or at any age.
+  A saved search, file list or model detail is reused until the size limit
+  removes it, you refresh it, or a newer search shows the repository changed.
+  Offline records report `freshness: "fresh"` with no end time.
+
+- When several variants of a plugin target the host, Pumas uses the first
+  qualified one, in manifest order. Community Tokens lists its release
+  variant first, so a release install takes over from the Linux x86_64
+  source build of upstream `main` once the release variant is qualified.
+  Until then Linux x86_64 keeps sharing from the source build.
+
 ### Fixed
 
 - Connector status says why it is reconnecting. `reconnecting` gains
@@ -78,6 +156,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `results.tokenRefused` lists the terminal codes that mean a refused token;
   the Community Tokens manifest maps them. The Sharing view shows the
   reason.
+- Ollama runtime profiles launch the server from the version root, where the
+  installer places it, instead of a `bin/ollama` path the installer no longer
+  writes.
 
 - Connector listener: a call for a model the owner picked to share that no
   profile serves now is refused 503 `model_unavailable`, with its reason,
@@ -86,6 +167,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the model is shared here but unavailable for now. 404 `model_not_shared`
   stays for models the owner never picked.
 
+- Repeating a Hugging Face search with no kind filter no longer adds another
+  copy of its saved result to `search.sqlite`; existing copies are reduced to
+  the newest when the cache opens.
 - A llama.cpp router profile serves each model with the context it asks
   for while other models stay loaded. Pumas refused an explicit
   `context_size` for a second model whenever any model was loaded ("Unload

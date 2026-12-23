@@ -75,6 +75,17 @@ pub(super) async fn search_hf_models_with_hydration(
     limit: usize,
     hydrate_limit: usize,
 ) -> std::result::Result<Vec<models::HuggingFaceModel>, PumasError> {
+    search_hf_models_with_options(primary, query, kind, limit, hydrate_limit, false).await
+}
+
+pub(super) async fn search_hf_models_with_options(
+    primary: &PrimaryState,
+    query: &str,
+    kind: Option<&str>,
+    limit: usize,
+    hydrate_limit: usize,
+    refresh: bool,
+) -> std::result::Result<Vec<models::HuggingFaceModel>, PumasError> {
     let client = require_hf_client(primary)?;
     // Explicit local discovery through the existing search caller. Ordinary HF
     // search and all acquisition identity checks keep their existing live path.
@@ -93,6 +104,7 @@ pub(super) async fn search_hf_models_with_hydration(
         kind: kind.map(String::from),
         limit: Some(limit),
         hydrate_limit: Some(hydrate_limit.min(limit)),
+        refresh,
         ..Default::default()
     };
     client.search(&params).await

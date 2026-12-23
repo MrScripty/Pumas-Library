@@ -108,7 +108,8 @@ pub(super) async fn launch_runtime_profile_with_receipt(
                 .await?,
         );
     }
-    primary
+    let output_parsers = spec.output_parsers.clone();
+    let mut receipt = primary
         .runtime_profile_service
         .process_owner
         .launch_observed(
@@ -130,7 +131,9 @@ pub(super) async fn launch_runtime_profile_with_receipt(
                 },
             ),
         )
-        .await
+        .await?;
+    receipt.output_parsers = output_parsers;
+    Ok(receipt)
 }
 
 #[cfg(feature = "onnx-runtime")]
@@ -738,6 +741,27 @@ async fn prepare_openai_server_launch(
     let mut args = spec
         .launch
         .context_args(overrides.and_then(|overrides| overrides.context_size));
+    // The parsers the model's own format needs, read from its package at
+    // every launch, unless the preset chose them.
+    let format = crate::providers::output_parsers::ModelFormat::read(&package).await;
+    let (parser_args, parsers) =
+        spec.launch
+            .output_parsers(&behavior.display_name, &format, &launch_spec.preset_choices);
+    for (kind, outcome) in [
+        ("tool calls", &parsers.tool_calls),
+        ("reasoning", &parsers.reasoning),
+    ] {
+        if let Some(outcome) = outcome {
+            tracing::info!(
+                model_id,
+                ?outcome,
+                "{}: {kind} parser for {model_id}",
+                behavior.display_name,
+            );
+        }
+    }
+    args.extend(parser_args);
+    launch_spec.output_parsers = Some(parsers);
     if let Some(fraction) = &spec.launch.memory_fraction {
         if let Some(headroom) = fraction.headroom_for(build.device) {
             let reading = match build.device {
@@ -1742,6 +1766,8 @@ mod tests {
             device: Default::default(),
             automatic_placement: true,
             host_slots: Vec::new(),
+            preset_choices: Default::default(),
+            output_parsers: None,
         };
 
         apply_llama_cpp_launch_overrides(
@@ -1956,6 +1982,8 @@ mod tests {
             device: Default::default(),
             automatic_placement: true,
             host_slots: Vec::new(),
+            preset_choices: Default::default(),
+            output_parsers: None,
         };
 
         apply_llama_cpp_launch_overrides(
@@ -2012,6 +2040,8 @@ mod tests {
             device: Default::default(),
             automatic_placement: true,
             host_slots: Vec::new(),
+            preset_choices: Default::default(),
+            output_parsers: None,
         };
 
         apply_llama_cpp_launch_overrides(

@@ -1,0 +1,94 @@
+{
+  "id": "community-tokens-windows-x86_64-connector",
+  "description": "Pumas's side of the Community Tokens connector on Windows x86_64 (ADR 0017): secrets on inherited handles, the console Ctrl-Break drain, the kill-on-close Job and the process group, checked end to end on a GitHub windows-2025 runner by scripts/acceptance/community_tokens_connector_acceptance.py in the Build job \"Community Tokens connector E2E (windows-2025)\". As a test fixture, CI builds ct-agent.exe from upstream main through Pumas's source install, under a CI-only variant (windows-x86_64-ci-fixture) the job adds to the manifest it builds. This is evidence for Pumas's Windows connector support, not for a binary variant: the shipped Windows variants install upstream's published releases and wait for its first one.",
+  "plugin": "community-tokens",
+  "variant": "windows-x86_64-ci-fixture",
+  "source": {
+    "kind": "git_source",
+    "repo": "economyofwisdom/communitytokens.org",
+    "ref": "main",
+    "commit": "6da5cb9b770f6fd0ebea81ffc986226ce43c0f17"
+  },
+  "ci": {
+    "workflow": ".github/workflows/build.yml",
+    "job": "community-tokens-windows-e2e",
+    "runner": "windows-2025",
+    "run": "https://github.com/MrScripty/Pumas-Library/actions/runs/51107526208/job/157849603594",
+    "notes": "The job passed on a466b107; the run as a whole was cancelled after it, superseded by the push that recorded this evidence.",
+    "pull_request": "https://github.com/MrScripty/Pumas-Library/pull/380",
+    "pumas_commit": "a466b10766d3b3c5b2d0543fb036d6f52796b9be"
+  },
+  "build": {
+    "tool": "go",
+    "go_version": "go1.27.5 windows/amd64",
+    "go_mod_go": "1.27.0",
+    "by": "Pumas's connector install (source_build), GOTOOLCHAIN=local, -trimpath"
+  },
+  "tested": {
+    "date": "2026-12-22",
+    "procedure": [
+      "install ct-agent.exe through install_connector (fixture variant windows-x86_64-ci-fixture, source upstream-main) in 29.1 s",
+      "check every manifest flag against ct-agent.exe enroll/configure/run -h",
+      "build ct-gateway from the same commit and run it in a WSL 1 distribution of its own on loopback",
+      "serve a stub engine (GGUF header only, no model download) on an external Ollama-shaped profile",
+      "enrol with an invite and the confirmation code Pumas shows",
+      "share; read ct-agent's command line and environment from its PEB",
+      "chat call and an 8-chunk streamed call through the gateway",
+      "turn sharing off during a 40-chunk stream (drain)",
+      "restart Pumas, share again with the box token from Credential Manager",
+      "abort during a stream",
+      "remove the enrolment and scan every file under the scratch root for a box token"
+    ],
+    "result": {
+      "enrolled_seconds": 2.14,
+      "box_token": "Credential Manager entry community-tokens:http://127.0.0.1:<port>:pumasbox.pumas-library.connector-token (112 bytes); removed with the enrolment",
+      "online_seconds": 0.23,
+      "secret_delivery": "argv carries only --token-fd 1744 --engine-key-fd 1716 (inherited pipe handles) and non-secret values; no token in argv or the environment; Pumas adds only DIFFUSERS_DISABLE_REMOTE_CODE, DO_NOT_TRACK, HF_HUB_DISABLE_TELEMETRY, HF_HUB_OFFLINE, ORT_DISABLE_TELEMETRY, USE_HUB_KERNELS",
+      "chat": "200 in 0.062 s",
+      "stream": "8 chunks, finish stop, usage reported",
+      "drain": "CTRL_BREAK_EVENT; stopped {reason: drained, complete: true} after 4.21 s; the 40-chunk stream completed",
+      "restart": "sharing off, no picked model served; online again in 0.24 s with the token from Credential Manager",
+      "abort": "stopped {reason: aborted, complete: false} after 0.03 s; the process tree ended after 0.69 s; the stream was cut",
+      "files": "no box token in any file under the scratch root"
+    }
+  },
+  "flagsChecked": {
+    "enroll": [
+      "--allow-endpoints",
+      "--config",
+      "--engine",
+      "--engine-key-fd",
+      "--json",
+      "--model",
+      "--no-save-token",
+      "--server"
+    ],
+    "configure": [
+      "--allow-endpoints",
+      "--config",
+      "--engine",
+      "--engine-key-fd",
+      "--json",
+      "--model"
+    ],
+    "run": [
+      "--allow-endpoints",
+      "--allow-tools",
+      "--config",
+      "--engine-key-fd",
+      "--events",
+      "--slots",
+      "--token-fd",
+      "--vouched-only"
+    ]
+  },
+  "receipt": {
+    "source": "development",
+    "repo": "economyofwisdom/communitytokens.org",
+    "ref": "main",
+    "commit": "6da5cb9b770f6fd0ebea81ffc986226ce43c0f17",
+    "go_version": "go1.27.5",
+    "sha256": "c47e4d2f68cb1c173fa92801ccbae2fbdb0703646c997c4d54f22345ab5ec6e0",
+    "built_at": "2026-12-22T17:28:02.822854800+00:00"
+  }
+}

@@ -550,6 +550,21 @@ test('pull requests skip the macOS native legs; every other trigger runs them', 
   }
 });
 
-test('superseded pull request runs are cancelled; main, tag and dispatch runs never are', () => {
-  assert.match(workflow, /^concurrency:\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}\n  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
+test('only pull request runs are stopped; waiting main builds collapse; tags and dispatches stand alone', () => {
+  const block = workflow.match(/^concurrency:\n  group: \$\{\{ github\.workflow \}\}-\$\{\{ (.*) \}\}\n  cancel-in-progress: \$\{\{ (.*) \}\}$/m);
+  assert.ok(block);
+  // These expressions mean the same in JavaScript as in GitHub's language.
+  const evaluate = (expression, github) => Function('github', `return ${expression.replaceAll('pull_request.number', 'pull_request?.number')}`)(github);
+  const run = (event_name, ref, number) => ({
+    event_name, ref, run_id: 7, event: number ? { pull_request: { number } } : {},
+  });
+  for (const [github, group, stops] of [
+    [run('pull_request', 'refs/pull/12/merge', 12), 12, true],
+    [run('push', 'refs/heads/main'), 'main', false],
+    [run('push', 'refs/tags/v1.0.0'), 7, false],
+    [run('workflow_dispatch', 'refs/heads/main'), 7, false],
+  ]) {
+    assert.equal(evaluate(block[1], github), group, `${github.event_name} ${github.ref}`);
+    assert.equal(evaluate(block[2], github), stops, `${github.event_name} ${github.ref}`);
+  }
 });

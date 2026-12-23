@@ -45,7 +45,8 @@ async function assertRailFitsSmallWindows(run, page) {
     await lastEngine.click();
     assert.equal(await lastEngine.getAttribute('aria-current'), 'page', `the last engine opens at ${width}x${height}`);
     const [railBox, engineBox] = [await rail.boundingBox(), await lastEngine.boundingBox()];
-    assert.ok(engineBox.y + engineBox.height <= railBox.y + railBox.height + 1,
+    assert.ok(engineBox.x + engineBox.width <= railBox.x + railBox.width + 1
+      && engineBox.y + engineBox.height <= railBox.y + railBox.height + 1,
       `the last engine stays inside the rail at ${width}x${height}`);
     await rail.getByRole('button', { name: 'Library' }).click();
     await page.getByRole('heading', { name: 'Library', level: 1, exact: true }).waitFor();

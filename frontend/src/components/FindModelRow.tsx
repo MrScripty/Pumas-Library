@@ -1,11 +1,13 @@
 /**
  * One Hugging Face search result in the calm Find models view: kind, name,
  * developer, formats, quantizations, size, downloads, update date, the engines
- * the backend says load its formats, and one button per download choice. A download in progress shows the
- * same progress, pause, resume and hold-to-cancel controls as a Library row.
+ * the backend says run it (its task and formats), and one button per download
+ * choice, marked when the library already holds it. A download in progress
+ * shows the same progress, pause, resume and hold-to-cancel controls as a
+ * Library row.
  */
 
-import { ChevronDown, Cpu, Download, ExternalLink, KeyRound, Pause, Play, Plus, UserRound } from 'lucide-react';
+import { Check, ChevronDown, Download, ExternalLink, KeyRound, Pause, Play, Plus, UserRound } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import type { RemoteModelInfo } from '../types/apps';
 import type { DownloadStatus } from '../hooks/modelDownloadState';
@@ -27,7 +29,10 @@ import {
   type RemoteDownloadOption,
 } from './RemoteModelListItemState';
 import { DownloadProgress, type DownloadPhase } from './calm/DownloadProgress';
+import { EngineIcon } from './calm/EngineIcon';
+import { hueStyle } from './calm/EngineGlyph';
 import { RowAct } from './calm/RowAct';
+import type { RowEngineInfo } from './LocalModelRow';
 
 /**
  * Up to this many single-file choices show as their own buttons, as in the
@@ -74,6 +79,8 @@ export interface FindModelRowProps {
   onOpenUrl: (url: string) => void;
   onSearchDeveloper?: ((developer: string) => void) | undefined;
   onHfAuthClick?: (() => void) | undefined;
+  /** How an engine is drawn, as on Library rows; names come from the backend. */
+  engineInfo?: ((provider: string) => RowEngineInfo) | undefined;
 }
 
 /** "4.1 GB", "1.20-8.50 GB", or null when no size is known yet. */
@@ -111,6 +118,11 @@ function choiceLabel(option: RemoteDownloadOption): string {
   return `Download ${option.quant}, ${size ?? 'size unknown'}${companion}`;
 }
 
+/** The library already holds this choice (the backend's answer, never a repository match here). */
+function isHeld(option: RemoteDownloadOption): boolean {
+  return (option.libraryModelIds?.length ?? 0) > 0;
+}
+
 function downloadPhase(flags: RemoteDownloadFlags): DownloadPhase | null {
   if (flags.isQueued) return 'queued';
   if (flags.isDownloading) return 'active';
@@ -143,6 +155,7 @@ export function FindModelRow({
   onOpenUrl,
   onSearchDeveloper,
   onHfAuthClick,
+  engineInfo,
 }: FindModelRowProps) {
   const flags = getRemoteDownloadFlags(downloadStatus);
   const phase = downloadPhase(flags);
@@ -169,6 +182,10 @@ export function FindModelRow({
     ((!hasExactDetails && Boolean(onHydrateModelDetails)) || hasExactDetails || downloadOptions.length > 0);
   const sizeText = isCached ? 'Download details require online check' : sizeRangeText(model);
   const formats = model.formats.length ? model.formats.map((format) => format.toUpperCase()).join(', ') : 'Unknown format';
+  const engines = (model.runtimeProviders ?? []).filter((provider) => provider.runnable);
+  const engineNames = engines.map((provider) => provider.display_name || provider.provider).join(', ');
+  // The backend could not read the result's task, so these engines only load its format.
+  const formatOnly = model.servingTask?.state === 'unknown';
 
   const openMenu = (triggerProps: PopoverTriggerProps) => (event: MouseEvent<HTMLButtonElement>) => {
     triggerProps.onClick(event);
@@ -181,6 +198,16 @@ export function FindModelRow({
     <>
       {inlineChoices.map((option) => {
         const size = optionSize(option);
+        if (isHeld(option)) {
+          return (
+            <Tooltip key={option.quant} content="Already in your library">
+              <span className="qbtn have" aria-label={`${option.quant}, already in your library`}>
+                <Check className="i xs" aria-hidden="true" />
+                {option.quant}
+              </span>
+            </Tooltip>
+          );
+        }
         const label = choiceLabel(option);
         return (
           <Tooltip key={option.quant} content={label}>
@@ -304,10 +331,19 @@ export function FindModelRow({
             </span>
           )}
           {model.releaseDate && <span>Updated {formatReleaseDate(model.releaseDate)}</span>}
-          {(model.compatibleEngines?.length ?? 0) > 0 && (
-            <span title="Engines that load these formats">
-              <Cpu className="i xs" aria-hidden="true" />
-              {model.compatibleEngines?.join(', ')}
+          {engines.length > 0 && (
+            <span className="engines-meta" title={model.servingTask?.reason ?? 'Engines that run it'}>
+              {formatOnly && <span aria-hidden="true">Loads its format:</span>}
+              <span className="sr">{formatOnly ? 'Loads its format, task unknown:' : 'Runs on'} {engineNames}</span>
+              {engines.map((provider) => {
+                const iconSrc = engineInfo?.(provider.provider).iconSrc;
+                return (
+                  <span key={provider.provider} className="emeta" style={hueStyle(provider.provider)} aria-hidden="true">
+                    {iconSrc && <EngineIcon src={iconSrc} />}
+                    {provider.display_name || provider.provider}
+                  </span>
+                );
+              })}
             </span>
           )}
         </span>

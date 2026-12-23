@@ -1,5 +1,6 @@
 import type { GitHubTokenOutcome, HfAuthOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
+import type { ModelServingTask, RuntimeProviderMatch } from './apps';
 import type {
   DownloadListOutcome, DownloadStartedOutcome, DownloadStatusOutcome, HfDownloadDetailsOutcome, InferenceSettingsOutcome, ModelDownloadSnapshotOutcome as DesktopModelDownloadSnapshotOutcome, ModelDownloadUpdateOutcome as DesktopModelDownloadUpdateOutcome, ModelsOutcome, PartialDownloadOutcome, UpdateInferenceSettingsOutcome, UpdateModelNotesOutcome, ModelCategoryOutcome,
 } from '@pumas/desktop-contract';
@@ -68,6 +69,7 @@ export interface HuggingFaceModel {
     selectedArtifactId?: string | null;
     artifactId?: string | null;
     sizeBytes?: number | null;
+    libraryModelIds?: readonly string[] | null;
   }>;
   url: string;
   releaseDate?: string;
@@ -76,8 +78,11 @@ export interface HuggingFaceModel {
   downloads?: number | null;
   totalSizeBytes?: number | null;
   quantSizes?: Record<string, number>;
-  /** Compatible inference engines based on model formats */
+  /** Deprecated: a fixed format-to-engine table; read `runtimeProviders`. */
   compatibleEngines?: string[];
+  /** Every registered engine's backend answer for this repository. */
+  runtimeProviders?: RuntimeProviderMatch[];
+  servingTask?: ModelServingTask | null;
   /** When HuggingFace was observed (RFC 3339): the original search time for a cached result. */
   observedAt?: string;
   /** True when the result came from the local search cache rather than a live fetch. */

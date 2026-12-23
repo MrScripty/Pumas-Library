@@ -30,6 +30,15 @@ fn quant_token_regex() -> Option<&'static regex::Regex> {
     .as_ref()
 }
 
+/// The quant a weight file's name carries, as search groups download choices
+/// by it (`Q6_K_L`, never its prefix `Q6_K`).
+pub(crate) fn file_quant_token(filename: &str) -> Option<&str> {
+    quant_token_regex()?
+        .captures(filename)?
+        .get(1)
+        .map(|quant| quant.as_str())
+}
+
 fn quant_tag_regex() -> Option<&'static regex::Regex> {
     static RE: OnceLock<Option<regex::Regex>> = OnceLock::new();
     RE.get_or_init(|| {
@@ -620,6 +629,7 @@ impl HuggingFaceClient {
                                 label: group.label,
                             }),
                             companion_size_bytes: None,
+                            library_model_ids: None,
                         })
                         .collect::<Vec<_>>();
                 }
@@ -630,6 +640,7 @@ impl HuggingFaceClient {
                     size_bytes: Some(size_bytes),
                     file_group: None,
                     companion_size_bytes: None,
+                    library_model_ids: None,
                 }]
             })
             .collect()
@@ -660,6 +671,7 @@ impl HuggingFaceClient {
                         label: g.label,
                     }),
                     companion_size_bytes: None,
+                    library_model_ids: None,
                 }
             })
             .collect()
@@ -730,6 +742,8 @@ impl HuggingFaceClient {
             total_size_bytes: None,
             quant_sizes: None,
             compatible_engines,
+            runtime_providers: Vec::new(),
+            serving_task: None,
             observed_at: None,
             cached: false,
         }
@@ -1116,12 +1130,14 @@ mod tests {
                 size_bytes: Some(22_016_023_168),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
             DownloadOption {
                 quant: "Q6_K".to_string(),
                 size_bytes: Some(28_852_861_568),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
         ];
 
@@ -1142,12 +1158,14 @@ mod tests {
                 size_bytes: Some(22_016_023_168),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
             DownloadOption {
                 quant: "Q6_K".to_string(),
                 size_bytes: Some(28_852_861_568),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
         ];
 
@@ -1164,12 +1182,14 @@ mod tests {
                 size_bytes: Some(22_016_023_168),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
             DownloadOption {
                 quant: "Q6_K".to_string(),
                 size_bytes: Some(28_852_861_568),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
         ];
 
@@ -1267,6 +1287,8 @@ mod tests {
             total_size_bytes: None,
             quant_sizes: None,
             compatible_engines: vec!["ollama".to_string()],
+            runtime_providers: Vec::new(),
+            serving_task: None,
             observed_at: None,
             cached: false,
         };
@@ -1277,6 +1299,7 @@ mod tests {
             size_bytes: Some(42),
             file_group: None,
             companion_size_bytes: None,
+            library_model_ids: None,
         }];
         cached.total_size_bytes = Some(42);
         cache.cache_repo_details(&cached).unwrap();

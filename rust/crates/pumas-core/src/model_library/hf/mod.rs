@@ -26,6 +26,7 @@ mod lifecycle;
 mod metadata;
 mod package_selection;
 mod search;
+pub(crate) use search::file_quant_token;
 mod st_package;
 mod transfer_rate;
 mod types;

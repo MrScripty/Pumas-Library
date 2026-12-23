@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{COMPONENTS_DIR, COMPONENTS_RUNTIME, LAUNCHER, PYTHON, SETUP_ENTRY};
+use crate::cuda_libraries::join_relative;
 
 /// Files kept in a profile's runtime directory.
 pub const RUN_CONFIG_FILE: &str = "strata-run.json";
@@ -127,7 +128,7 @@ impl StrataHome {
     fn private_environment(&self, version_dir: &Path) -> Vec<(String, String)> {
         let path = |path: PathBuf| path.to_string_lossy().into_owned();
         let home = |name: &str| path(self.root.join("home").join(name));
-        vec![
+        let mut environment = vec![
             ("PYTHONNOUSERSITE".into(), "1".into()),
             ("PYTHONDONTWRITEBYTECODE".into(), "1".into()),
             // The installed version runs, not a newer Control it would hand
@@ -149,7 +150,18 @@ impl StrataHome {
             ("XDG_DATA_HOME".into(), home("data")),
             ("XDG_STATE_HOME".into(), home("state")),
             ("XDG_CACHE_HOME".into(), home("cache")),
-        ]
+        ];
+        if cfg!(windows) {
+            // Strata keeps its per-user state in %APPDATA%\Strata and
+            // %LOCALAPPDATA%\Strata on Windows (`strata_control/paths.py`),
+            // and its launcher runs Python in UTF-8 mode (`bin/strata.cmd`).
+            environment.extend([
+                ("APPDATA".into(), home("appdata")),
+                ("LOCALAPPDATA".into(), home("localappdata")),
+                ("PYTHONUTF8".into(), "1".into()),
+            ]);
+        }
+        environment
     }
 }
 
@@ -1603,7 +1615,7 @@ pub async fn prepare_model(
     let scan_output = data_dir.join(SCAN_PENDING_FILE);
     let status = run_strata(
         version_dir,
-        &version_dir.join(LAUNCHER),
+        &join_relative(version_dir, LAUNCHER),
         model_home.model_environment(version_dir, &data_dir),
         vec![
             "scan".into(),
@@ -1696,7 +1708,7 @@ pub async fn prepare_model(
     let setup_output = data_dir.join(SETUP_OUTPUT_FILE);
     let status = run_strata(
         version_dir,
-        &version_dir.join(PYTHON),
+        &join_relative(version_dir, PYTHON),
         setup_environment,
         setup,
         &setup_output,

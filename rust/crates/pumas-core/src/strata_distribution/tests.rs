@@ -76,6 +76,7 @@ fn rtx_5090() -> HostFacts {
         platform: Some("linux-x86_64"),
         cuda_archs: vec!["sm_120".into()],
         nvidia_driver: Some("595.84".into()),
+        amd_gfx: Vec::new(),
     }
 }
 
@@ -184,16 +185,38 @@ fn hosts_strata_cannot_run_here_are_refused_with_the_reason() {
     host.cuda_archs.clear();
     let refusal = select(&feed(), &host).unwrap_err();
     assert!(
-        refusal.contains("NVIDIA driver reports no device"),
+        refusal.contains("NVIDIA driver reports no device, and no AMD GPU is listed"),
         "{refusal}"
     );
-    let host = HostFacts {
-        platform: Some("windows-x86_64"),
+    // Windows and macOS are refused only for what their host lacks.
+    for platform in ["windows-x86_64", "linux-aarch64"] {
+        let host = HostFacts {
+            platform: Some(platform),
+            ..rtx_5090()
+        };
+        assert_eq!(host_refusal(&host), None, "{platform}");
+    }
+    let mac = HostFacts {
+        platform: Some("macos-arm64"),
+        cuda_archs: Vec::new(),
+        nvidia_driver: None,
+        amd_gfx: Vec::new(),
+    };
+    assert_eq!(host_refusal(&mac), None);
+    // An AMD GPU is chosen for, but not offered yet.
+    let amd = HostFacts {
+        cuda_archs: Vec::new(),
+        nvidia_driver: None,
+        amd_gfx: vec!["gfx1100".into()],
         ..rtx_5090()
     };
-    assert!(host_refusal(&host)
-        .unwrap()
-        .contains("launches Strata only on Linux"));
+    assert_eq!(
+        host_refusal(&amd).unwrap(),
+        format!(
+            "Strata's AMD (HIP) engines are not offered for this host's AMD GPU (gfx1100). \
+             {HIP_PLANNED}"
+        )
+    );
     let host = HostFacts {
         platform: None,
         ..rtx_5090()
@@ -535,6 +558,21 @@ fn each_model_prepares_in_its_own_folder_with_strata_kept_private() {
         text(root.join("settings.json"))
     );
     assert!(Path::new(&environment["XDG_CONFIG_HOME"]).starts_with(root));
+    // Strata's Windows folders and UTF-8 mode, as its launcher sets it,
+    // there only.
+    for name in ["APPDATA", "LOCALAPPDATA"] {
+        assert_eq!(
+            environment
+                .get(name)
+                .is_some_and(|folder| Path::new(folder).starts_with(root)),
+            cfg!(windows),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        environment.get("PYTHONUTF8").map(String::as_str),
+        cfg!(windows).then_some("1")
+    );
     let preparing: BTreeMap<_, _> = home
         .preparation_environment(Path::new("/versions/v0.2.31"))
         .into_iter()
@@ -1486,4 +1524,383 @@ fn the_stop_reason_reads_only_the_end_of_a_long_log() {
         stop_reason(runtime.path()).as_deref(),
         Some("engine: out of memory")
     );
+}
+
+// ------------------------------------------------- every platform's packages
+
+/// A package as Strata v0.2.38's feeds publish it, with its exact asset name
+/// (`<component>-<version>-<platform>-<backend>[-<variant>].tar.gz`).
+fn published(
+    platform: &str,
+    backend: &str,
+    variant: &str,
+    shape: Option<&str>,
+    version: &str,
+    archs: &[&str],
+    driver: Option<&str>,
+) -> serde_json::Value {
+    let name = match shape {
+        Some(shape) => format!("strata-{}", shape.replace('_', "-")),
+        None => "strata-engine".into(),
+    };
+    let suffix = if variant.is_empty() {
+        String::new()
+    } else {
+        format!("-{variant}")
+    };
+    let mut package = serde_json::json!({
+        "version": version, "platform": platform, "backend": backend, "variant": variant,
+        "archs": archs, "min_driver": driver.map_or_else(
+            || serde_json::json!({}), |driver| serde_json::json!({"nvidia": driver})),
+        "min_runtime": null, "build_id": "x", "format": "tar.gz",
+        "url": format!("https://github.com/Niko1221/Strata/releases/download/v0.2.34/{name}-{version}-{platform}-{backend}{suffix}.tar.gz"),
+        "size": 10, "sha256": "a".repeat(64), "manifest_sha256": "b".repeat(64),
+        "installed_bytes": 20, "notes": ""
+    });
+    if let Some(shape) = shape {
+        package["shape"] = shape.into();
+    }
+    package
+}
+
+fn control(platform: &str, format: &str) -> serde_json::Value {
+    serde_json::json!({
+        "platform": platform, "format": format,
+        "url": format!("strata-control-0.1.90-{platform}.{format}"),
+        "size": 1, "sha256": "c".repeat(64), "installed_bytes": 1, "entry": "strata.py"
+    })
+}
+
+fn release_feed(
+    controls: Vec<serde_json::Value>,
+    engines: Vec<serde_json::Value>,
+    shapes: Vec<serde_json::Value>,
+) -> Feed {
+    Feed::parse(
+        serde_json::json!({
+            "schema_version": 1, "feed": "strata", "channel": "stable", "sequence": 164,
+            "generated_at": "2026-12-20T00:00:00Z", "expires_at": null, "app": {},
+            "control": {"version": "0.1.90", "packages": controls},
+            "engine": {"packages": engines},
+            "shape_engines": {"packages": shapes},
+            "drafters": {}, "dsv41": {}
+        })
+        .to_string()
+        .as_bytes(),
+    )
+    .unwrap()
+}
+
+/// `strata-feed.json` of v0.2.38, trimmed to Windows, macOS and the Linux
+/// HIP builds.
+fn v0_2_38_feed() -> Feed {
+    let older = [
+        "sm_60",
+        "sm_61",
+        "sm_70",
+        "sm_75",
+        "sm_80",
+        "sm_86",
+        "sm_120",
+        "sm_89",
+        "compute_89",
+    ];
+    let blackwell = ["sm_75", "sm_86", "sm_89", "sm_120", "compute_120"];
+    let rdna3 = ["gfx1100", "gfx1101", "gfx1102", "gfx1151"];
+    let every_amd = [
+        "gfx1030", "gfx1031", "gfx1032", "gfx1100", "gfx1101", "gfx1102", "gfx1150", "gfx1151",
+        "gfx1200", "gfx1201",
+    ];
+    let win = "windows-x86_64";
+    release_feed(
+        vec![
+            control("linux-x86_64", "tar.gz"),
+            control("macos-arm64", "tar.gz"),
+            control(win, "zip"),
+        ],
+        vec![
+            published(
+                win,
+                "cuda",
+                "cuda12",
+                None,
+                "0.1.84",
+                &older,
+                Some("576.02"),
+            ),
+            published(
+                win,
+                "cuda",
+                "cuda13",
+                None,
+                "0.1.84",
+                &blackwell,
+                Some("580.65"),
+            ),
+            published(win, "hip", "rdna3", None, "0.1.84", &rdna3, None),
+            published(
+                win,
+                "hip",
+                "rx9070",
+                None,
+                "0.1.84",
+                &["gfx1200", "gfx1201"],
+                None,
+            ),
+            published(win, "sycl", "", None, "0.1.84", &["bmg-g31"], None),
+            published(
+                "linux-x86_64",
+                "hip",
+                "halo",
+                None,
+                "0.1.84",
+                &["gfx1151"],
+                None,
+            ),
+            published(
+                "linux-x86_64",
+                "hip",
+                "rx7900",
+                None,
+                "0.1.84",
+                &["gfx1100", "gfx1101", "gfx1102"],
+                None,
+            ),
+            published(
+                "macos-arm64",
+                "metal",
+                "",
+                None,
+                "0.1.90",
+                &["apple-gpu"],
+                None,
+            ),
+        ],
+        vec![
+            published(
+                win,
+                "cuda",
+                "cuda13",
+                Some("hy4"),
+                "0.1.83",
+                &blackwell,
+                Some("580.65"),
+            ),
+            published(
+                win,
+                "hip",
+                "rdna3",
+                Some("hy4"),
+                "0.1.83",
+                &["gfx1100", "gfx1101", "gfx1102", "gfx1103"],
+                None,
+            ),
+            published(
+                win,
+                "hip",
+                "strix",
+                Some("hy4"),
+                "0.1.83",
+                &["gfx1151"],
+                None,
+            ),
+            published(win, "hip", "", Some("glimmer"), "0.1.90", &every_amd, None),
+            published(
+                "macos-arm64",
+                "metal",
+                "",
+                Some("hy4"),
+                "0.1.83",
+                &["apple-gpu"],
+                None,
+            ),
+        ],
+    )
+}
+
+fn names(selection: &Selection) -> Vec<&str> {
+    selection
+        .engines
+        .iter()
+        .map(|package| package.url.rsplit('/').next().unwrap())
+        .collect()
+}
+
+#[test]
+fn windows_with_an_nvidia_card_takes_the_windows_cuda_packages() {
+    let host = HostFacts {
+        platform: Some("windows-x86_64"),
+        ..rtx_5090()
+    };
+    assert_eq!(feed_asset("windows-x86_64"), FEED_ASSET);
+    let selection = select(&v0_2_38_feed(), &host).unwrap();
+    assert_eq!(
+        selection.control.url,
+        "strata-control-0.1.90-windows-x86_64.zip"
+    );
+    assert_eq!(selection.control.format, "zip");
+    assert_eq!(
+        names(&selection),
+        [
+            "strata-engine-0.1.84-windows-x86_64-cuda-cuda13.tar.gz",
+            "strata-hy4-0.1.83-windows-x86_64-cuda-cuda13.tar.gz",
+        ]
+    );
+    // Windows's HIP glimmer engine is no CUDA engine: skipped, with why.
+    assert_eq!(selection.skipped.len(), 1);
+    assert!(selection.skipped[0].1[0].contains("is a hip engine; this host runs cuda"));
+    // An older driver takes CUDA 12, as on Linux.
+    let host = HostFacts {
+        nvidia_driver: Some("577.00".into()),
+        ..host
+    };
+    assert_eq!(
+        names(&select(&v0_2_38_feed(), &host).unwrap())[0],
+        "strata-engine-0.1.84-windows-x86_64-cuda-cuda12.tar.gz"
+    );
+}
+
+#[test]
+fn apple_silicon_takes_the_metal_packages_with_no_gpu_driver() {
+    let host = HostFacts {
+        platform: Some("macos-arm64"),
+        cuda_archs: Vec::new(),
+        nvidia_driver: None,
+        amd_gfx: Vec::new(),
+    };
+    let selection = select(&v0_2_38_feed(), &host).unwrap();
+    assert_eq!(
+        selection.control.url,
+        "strata-control-0.1.90-macos-arm64.tar.gz"
+    );
+    assert_eq!(
+        names(&selection),
+        [
+            "strata-engine-0.1.90-macos-arm64-metal.tar.gz",
+            "strata-hy4-0.1.83-macos-arm64-metal.tar.gz",
+        ]
+    );
+}
+
+#[test]
+fn linux_arm64_reads_its_own_feed_and_takes_its_newest_packages() {
+    assert_eq!(
+        feed_asset("linux-aarch64"),
+        "strata-feed-linux-aarch64.json"
+    );
+    let spark = ["sm_121", "compute_121"];
+    let arm = "linux-aarch64";
+    // `strata-feed-linux-aarch64.json` of v0.2.38, trimmed.
+    let feed = release_feed(
+        vec![control(arm, "tar.gz")],
+        vec![published(
+            arm,
+            "cuda",
+            "cuda13",
+            None,
+            "0.1.83",
+            &spark,
+            Some("580.65"),
+        )],
+        vec![
+            published(
+                arm,
+                "cuda",
+                "cuda13",
+                Some("q4_lite"),
+                "0.1.79",
+                &spark,
+                Some("580.65"),
+            ),
+            published(
+                arm,
+                "cuda",
+                "cuda13",
+                Some("q4_lite"),
+                "0.1.89",
+                &spark,
+                Some("580.65"),
+            ),
+        ],
+    );
+    let host = HostFacts {
+        platform: Some(arm),
+        cuda_archs: vec!["sm_121".into()],
+        nvidia_driver: Some("580.95".into()),
+        amd_gfx: Vec::new(),
+    };
+    let selection = select(&feed, &host).unwrap();
+    assert_eq!(
+        selection.control.url,
+        "strata-control-0.1.90-linux-aarch64.tar.gz"
+    );
+    assert_eq!(
+        names(&selection),
+        [
+            "strata-engine-0.1.83-linux-aarch64-cuda-cuda13.tar.gz",
+            "strata-q4-lite-0.1.89-linux-aarch64-cuda-cuda13.tar.gz",
+        ]
+    );
+}
+
+#[test]
+fn amd_cards_are_chosen_the_build_for_their_target_but_not_offered_yet() {
+    let linux = HostFacts {
+        platform: Some("linux-x86_64"),
+        cuda_archs: Vec::new(),
+        nvidia_driver: None,
+        amd_gfx: vec!["gfx1100".into()],
+    };
+    let refusal = select(&v0_2_38_feed(), &linux).unwrap_err();
+    assert!(refusal.ends_with(HIP_PLANNED), "{refusal}");
+    assert_eq!(
+        names(&choose(&v0_2_38_feed(), &linux).unwrap()),
+        ["strata-engine-0.1.84-linux-x86_64-hip-rx7900.tar.gz"]
+    );
+    // Strix Halo on Windows: the RDNA3 engine, the Strix hy4 build (the
+    // RDNA3 one has no gfx1151 code) and the one HIP glimmer build.
+    let halo = HostFacts {
+        platform: Some("windows-x86_64"),
+        amd_gfx: vec!["gfx1151".into()],
+        ..linux.clone()
+    };
+    assert_eq!(
+        names(&choose(&v0_2_38_feed(), &halo).unwrap()),
+        [
+            "strata-engine-0.1.84-windows-x86_64-hip-rdna3.tar.gz",
+            "strata-glimmer-0.1.90-windows-x86_64-hip.tar.gz",
+            "strata-hy4-0.1.83-windows-x86_64-hip-strix.tar.gz",
+        ]
+    );
+    // A card no build has code for is refused with every reason.
+    let mi50 = HostFacts {
+        amd_gfx: vec!["gfx906".into()],
+        ..linux
+    };
+    let refusal = choose(&v0_2_38_feed(), &mi50).unwrap_err();
+    assert!(
+        refusal.contains("has code for gfx1100, gfx1101, gfx1102; this host's GPU is gfx906"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn each_platform_starts_control_from_its_own_launcher() {
+    let parts = |relative| {
+        crate::cuda_libraries::join_relative(Path::new("v"), relative)
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(parts(WINDOWS_LAUNCHER), ["v", "bin", "strata.cmd"]);
+    assert_eq!(parts(WINDOWS_PYTHON), ["v", "python", "python.exe"]);
+    assert_eq!(parts(UNIX_LAUNCHER), ["v", "bin", "strata"]);
+    assert_eq!(parts(UNIX_PYTHON), ["v", "python", "bin", "python3"]);
+    let (launcher, python) = if cfg!(windows) {
+        (WINDOWS_LAUNCHER, WINDOWS_PYTHON)
+    } else {
+        (UNIX_LAUNCHER, UNIX_PYTHON)
+    };
+    assert_eq!((LAUNCHER, PYTHON), (launcher, python));
+    assert!(REQUIRED_FILES.contains(&LAUNCHER) && REQUIRED_FILES.contains(&PYTHON));
 }

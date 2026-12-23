@@ -182,7 +182,11 @@ evidence in its PR; the release notes should list them.
   (L6). The owner accepted both as known limitations on 2026-12-18; no such
   hardware is available. The Vulkan, ROCm and SYCL builds are listed but
   were not run.
-- **Strata:** serves on Linux with an NVIDIA GPU only ([#236]).
+- **Strata:** run live on Linux x86-64 with an NVIDIA GPU only ([#236]);
+  Windows and Apple silicon macOS are verified in CI against a stub, and
+  Linux ARM64 has only its package selection checked (no ARM64 CI host);
+  none has run on real Strata or a GPU there
+  ([#385](https://github.com/MrScripty/Pumas-Library/pull/385)).
 - **Community Tokens on Windows, macOS and Linux arm64:** ct-agent installs
   from upstream's published releases, and every release variant is
   `planned` until upstream publishes its first release. Linux x86_64 shares
@@ -191,11 +195,10 @@ evidence in its PR; the release notes should list them.
   [#380]).
 - **Intel Macs:** runtime builds for Intel Macs are no longer offered
   ([#323]).
-- **Basalt on macOS, trellis.cpp and Strata on macOS, Strata on Windows:**
-  not managed there; Pumas refuses their profiles. Basalt publishes no macOS
-  build. Basalt on Windows x64, Windows Arm64 and Linux Arm64 is verified in
-  CI against a stub only, and has never run on real Basalt or a Blackwell
-  GPU there ([#388](https://github.com/MrScripty/Pumas-Library/issues/388)).
+- **Basalt and trellis.cpp on macOS:** not managed there; Pumas refuses
+  their profiles. Neither publishes a macOS build. Basalt on Windows x64,
+  Windows Arm64 and Linux Arm64 is verified in CI against a stub only, and
+  has never run on real Basalt or a Blackwell GPU there ([#388](https://github.com/MrScripty/Pumas-Library/issues/388)).
 - **Ollama on Intel Macs:** not managed there; Pumas refuses its profiles.
   Managed Ollama is offered on Apple Silicon Macs ([#343]), proven by macOS
   CI only (no Mac host).

@@ -205,9 +205,9 @@ as managed processes is qualified per platform:
 
 - Linux launches all of them.
 - Windows launches Torch, ONNX Runtime, trellis.cpp, llama.cpp, Basalt,
-  Ollama and stable-diffusion.cpp.
-- macOS launches Torch, ONNX Runtime, llama.cpp, Ollama and
-  stable-diffusion.cpp.
+  Ollama, stable-diffusion.cpp and Strata.
+- macOS launches Torch, ONNX Runtime, llama.cpp, Ollama, stable-diffusion.cpp
+  and Strata.
 
 Any other launch is refused with a reason that lists the qualified runtimes
 and says whether the refused one is planned for that platform or out of scope

@@ -8,26 +8,38 @@ on the SSD. The decisions are in [ADR 0012](../adr/0012-strata-runtime.md).
 
 ## Host requirements
 
-- Linux with an NVIDIA GPU (tested on x86-64; Strata also publishes ARM64
-  Linux packages, which Pumas selects the same way), and an NVIDIA driver at least
-  as new as the engine packages need (driver 580.65 for the CUDA 13 builds,
-  575.51 for the CUDA 12 builds of current releases). The driver belongs to
-  the operating system; Pumas does not install it.
-- Strata also publishes Windows, macOS, AMD (ROCm) and Intel (SYCL) packages.
-  Pumas does not launch those yet; the versions list says why.
+One of the platforms Strata publishes packages for, with its GPU:
+
+| Platform | GPU | Status in Pumas |
+| --- | --- | --- |
+| Linux x86-64 | NVIDIA (CUDA) | Run live on an RTX 5090 ([evidence](../../launcher-data/plugins/evidence/strata-linux-x86_64.json)) |
+| Windows x86-64 | NVIDIA (CUDA) | Pumas's handling verified in CI against a stub; never run on real Strata or a GPU on Windows ([evidence](../../launcher-data/plugins/evidence/strata-windows-x86_64.json)) |
+| macOS, Apple silicon | Metal | Pumas's handling verified in CI against a stub; never run on real Strata or a GPU on macOS ([evidence](../../launcher-data/plugins/evidence/strata-macos-aarch64.json)) |
+| Linux ARM64 | NVIDIA (CUDA, DGX Spark) | Pumas's handling verified in CI against a stub; never run on real Strata, a GPU or an ARM64 host ([evidence](../../launcher-data/plugins/evidence/strata-linux-aarch64.json)) |
+| Linux | AMD (HIP) | Planned: Pumas chooses the build for the card's target but refuses it, with the reason; ROCm support is deferred |
+| Windows | AMD (HIP) | Not detected: Pumas reads AMD GPU targets on Linux only, so the host is refused as having no GPU Pumas finds |
+| Linux, Windows | Intel (SYCL) | Not chosen: Pumas does not detect Intel GPUs for Strata |
+
+- With an NVIDIA GPU, a driver at least as new as the engine packages need.
+  For v0.2.38 that is 580.65 for the CUDA 13 builds, and 575.51 on Linux or
+  576.02 on Windows for the CUDA 12 builds. The driver belongs to the
+  operating system; Pumas does not install it.
+- A host Pumas finds no usable GPU on is refused before any download; the
+  versions list says why.
 
 ## Install a version
 
 1. Open **Strata** in the sidebar. The versions list shows Strata's GitHub
-   releases (`v0.2.31`, ...).
+   releases, newest first (`v0.2.38`, ...).
 2. Install one. Pumas reads the release's update feed and downloads the
    headless Control package (Strata's terminal: its CLI, setup, server and a
    private Python) and every engine package that fits this computer's GPU
    and driver. For each package, GitHub's published SHA-256 and size must
    match the feed's, and the download is verified against them. Strata's own
-   `components install-file` then checks each engine's signature and files
-   and test-starts it. Nothing is compiled. With v0.2.31 on an RTX 50-series
-   GPU this is about 2.46 GB.
+   `components install-file` (run through `bin/strata`, or `bin\strata.cmd`
+   on Windows) then checks each engine's signature and files and
+   test-starts it. Nothing is compiled. With v0.2.38 on an RTX 50-series
+   GPU this is about 3.43 GB (Control and seven engines).
 3. Activate the version, or pin it in a profile.
 
 `STRATA.json` in the installed version names the release, the feed, every
@@ -107,3 +119,15 @@ slot is refused with the reason.
     {"slot": "mmproj", "model_id": "vlm/qwen4/...", "file": "mmproj-BF16.gguf"}
   ]}}}
 ```
+
+## Loop adapters
+
+Pumas does not offer Strata's Loop (looped-core adapters) yet. Official
+Strata has the engine flags (`--loop-adapter`, `--loop-passes`), but its build
+compiles them into the Qwen4-35B-A3B engine only, for Strata's own
+`Qwen4-35B-A3B-Loop.safetensors` file (checked in the Linux CUDA binaries of
+v0.2.38). Looped Qwen3.8-Flash-Next adapters
+do not run on any official release. [ADR 0012](../adr/0012-strata-runtime.md)
+lists what offering Loop would need. The live run that qualifies the Linux
+variant is recorded in
+[`strata-linux-x86_64.json`](../../launcher-data/plugins/evidence/strata-linux-x86_64.json).

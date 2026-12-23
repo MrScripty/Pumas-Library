@@ -185,12 +185,12 @@ fn failure(message: impl Into<String>) -> PumasError {
 ///
 /// - Linux qualifies every binary runtime.
 /// - Windows qualifies Torch, ONNX Runtime, trellis.cpp, llama.cpp, Basalt,
-///   Ollama and stable-diffusion.cpp. Their whole lifecycle rests on the Job:
-///   start, listener attribution from the Job's TCP table, and stop and
-///   restart by terminating the Job (which also ends Ollama's runner
+///   Ollama, stable-diffusion.cpp and Strata. Their whole lifecycle rests on
+///   the Job: start, listener attribution from the Job's TCP table, and stop
+///   and restart by terminating the Job (which also ends Ollama's runner
 ///   processes).
-/// - macOS (Apple Silicon) qualifies Torch, ONNX Runtime, llama.cpp, Ollama
-///   and stable-diffusion.cpp.
+/// - macOS (Apple Silicon) qualifies Torch, ONNX Runtime, llama.cpp, Ollama,
+///   stable-diffusion.cpp and Strata.
 ///
 /// A refusal names the supported runtimes. It also says whether the refused
 /// runtime is planned for that platform or out of scope there, and why. The
@@ -210,6 +210,7 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
                 Provider::Basalt,
                 Provider::Ollama,
                 Provider::SdCpp,
+                Provider::Strata,
             ],
         ),
         "macos" => (
@@ -220,6 +221,7 @@ fn platform_launch_refusal(provider: crate::models::RuntimeProviderId, os: &str)
                 Provider::LlamaCpp,
                 Provider::Ollama,
                 Provider::SdCpp,
+                Provider::Strata,
             ],
         ),
         other => (other, &[]),

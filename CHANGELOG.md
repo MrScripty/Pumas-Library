@@ -171,6 +171,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   source build of upstream `main` once the release variant is qualified.
   Until then Linux x86_64 keeps sharing from the source build.
 
+- Strata installs and serves on every platform it publishes packages for:
+  Linux x86-64 and ARM64, Windows x86-64 (NVIDIA) and macOS on Apple silicon
+  (Metal). Pumas picks each platform's Control archive and engine packages
+  from the release's feed, starts Control from its own launcher there, and
+  keeps Strata's Windows folders inside Pumas's state. Only Linux x86-64 has
+  run live. On Windows and macOS, Pumas's handling is verified in CI against
+  a stub; on Linux ARM64 only the package selection is checked, as no CI
+  host is ARM64. None has run on real Strata or a GPU there. AMD GPUs are
+  detected on Linux and their HIP build chosen, but refused with the reason
+  until ROCm support lands
+  ([ADR 0012](https://github.com/MrScripty/Pumas-Library/blob/main/docs/adr/0012-strata-runtime.md),
+  [guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/strata.md)).
+- Strata's Linux variant is qualified on its own evidence record,
+  [`evidence/strata-linux-x86_64.json`](launcher-data/plugins/evidence/strata-linux-x86_64.json),
+  instead of the legacy platform table.
+  The record is a live run of official Strata v0.2.38, the newest release,
+  installed and served through Pumas. It sits beside the earlier fork
+  source-build run and the v0.2.31 run. The plugin still lists every official
+  release and pins none. [ADR 0012](docs/adr/0012-strata-runtime.md) and the
+  [Strata guide](docs/runtimes/strata.md) now say where Loop stands: official
+  builds compile the loop-adapter flags into the Qwen4-35B-A3B engine only, so Looped Qwen3.8-Flash-Next is not available,
+  and Pumas offers no Loop yet.
+
 ### Removed
 
 - The release no longer carries the unsigned in-toto provenance file

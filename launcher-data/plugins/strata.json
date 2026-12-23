@@ -22,8 +22,14 @@
   },
 
   "variants": [
-    {"id": "linux", "os": "linux", "qualification": "qualified",
-     "evidence": "legacy-platform-qualification"}
+    {"id": "linux-x86_64", "os": "linux", "arch": "x86_64", "qualification": "qualified",
+     "evidence": "strata-linux-x86_64"},
+    {"id": "linux-aarch64", "os": "linux", "arch": "aarch64", "qualification": "qualified",
+     "evidence": "strata-linux-aarch64"},
+    {"id": "windows", "os": "windows", "arch": "x86_64", "qualification": "qualified",
+     "evidence": "strata-windows-x86_64"},
+    {"id": "macos", "os": "macos", "arch": "aarch64", "qualification": "qualified",
+     "evidence": "strata-macos-aarch64"}
   ],
 
   "worker": {

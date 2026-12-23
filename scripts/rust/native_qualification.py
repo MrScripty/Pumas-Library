@@ -90,6 +90,10 @@ GROUPS = (
             # Pumas launches (sd-server.exe on Windows) beside its libraries,
             # and a zip without it or a tag without a build is refused.
             f("version_manager::installer::sd_cpp::tests"),
+            # This host's Strata Control archive, of upstream's layout and asset
+            # name, unpacks and installs each engine through its own launcher
+            # (a stand-in; no real Strata package is downloaded or run).
+            f("version_manager::installer::strata::tests"),
         ),
     ),
     Group(
@@ -115,11 +119,12 @@ GROUPS = (
             # passes it, and refuses a path outside them.
             f("runtime_profiles::launch_specs::torch_tests::torch_model_roots_admit"),
             f("runtime_profiles::launch_specs::torch_tests::joined_model_roots"),
-            # trellis.cpp and llama.cpp (dedicated and router) profiles'
-            # process trees start, own their listener, restart and stop with
-            # nothing left running (Unix process groups, Windows Jobs); a
-            # router commits a preset edit through its owning worker, and
-            # refuses one once its server has exited; macOS refuses
+            # trellis.cpp, llama.cpp (dedicated and router), Ollama,
+            # stable-diffusion.cpp and Strata (through its own launcher)
+            # profiles' process trees start, own their listener, restart and
+            # stop with nothing left running (Unix process groups, Windows
+            # Jobs); a router commits a preset edit through its owning worker,
+            # and refuses one once its server has exited; macOS refuses
             # trellis.cpp with the reason.
             f("runtime_profiles::process_owner::platform_tests::"),
             # A router preset replaced by rename (NTFS creation-time
@@ -151,6 +156,10 @@ GROUPS = (
             f("a_windows_launch_without_cublas_or_the_msvc_runtime", WINDOWS),
             # Reading the libraries a native file links (ELF and PE).
             f("native_links::tests"),
+            # Strata's packages for every platform from feeds with upstream's
+            # exact asset names, and the AMD targets read from KFD topology.
+            f("strata_distribution::tests"),
+            f("platform::amd_gpu::tests"),
             # Library volumes (ADR 0013): filesystem facts (FAT, network,
             # read-only), the symbolic-link probe, links replacing files in
             # one rename (Windows file symbolic links), native libraries

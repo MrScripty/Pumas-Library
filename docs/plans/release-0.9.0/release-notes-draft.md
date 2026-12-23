@@ -82,7 +82,13 @@ install through the version manager.
   feed's SHA-256, and compiles nothing. Experts that do not fit in VRAM or
   RAM stream from the model files. A model's prepared files can be seen and
   removed from its details
-  ([#340](https://github.com/MrScripty/Pumas-Library/pull/340)).
+  ([#340](https://github.com/MrScripty/Pumas-Library/pull/340)). Any
+  published Strata release can be installed, on Linux (x86-64 and ARM64)
+  and Windows with an NVIDIA GPU, and on Apple silicon Macs with Metal
+  ([#385](https://github.com/MrScripty/Pumas-Library/pull/385)). It has
+  run live on Linux x86-64 only; elsewhere Pumas's handling is verified in
+  CI against a stub, never run on real Strata or a GPU (see Known
+  limitations).
 - **trellis.cpp** (new;
   [#229](https://github.com/MrScripty/Pumas-Library/pull/229)). It installs
   upstream's CUDA 13, CUDA 12, Vulkan and ROCm builds and serves TRELLIS.2
@@ -325,7 +331,16 @@ size and a **Remove prepared files** action
 - **Nunchaku.** The Torch Nunchaku SVDQuant path is unit-tested and refuses
   with reasons, but has not yet generated an image with the Nunchaku extra
   installed.
-- **Strata.** It serves on Linux with an NVIDIA GPU only.
+- **Strata** ([#385](https://github.com/MrScripty/Pumas-Library/pull/385)):
+  - It has run live only on Linux x86-64 with an NVIDIA GPU.
+  - On Windows and macOS, Pumas's handling is verified in CI against a
+    stub. Strata has never run there on real Strata or a GPU.
+  - On Linux ARM64 only the package selection is checked; no CI host is
+    ARM64.
+  - AMD (HIP) GPUs on Linux are refused with the reason: Pumas chooses
+    their build, but ROCm support is deferred. Pumas does not detect AMD
+    GPUs on Windows, or Intel (SYCL) GPUs anywhere.
+  - Loop adapters are not offered.
 - **Community Tokens on Windows, macOS and Linux arm64.** Pumas installs
   ct-agent from upstream's published GitHub releases on Linux, Windows and
   macOS (Apple Silicon), on x86_64 and arm64. It lists every release,
@@ -342,7 +357,6 @@ size and a **Remove prepared files** action
   these profiles, with the reason:
   - Basalt on macOS. Basalt publishes no macOS build.
   - trellis.cpp on macOS.
-  - Strata on Windows and macOS.
   - Ollama on Intel Macs.
 - **Managed Ollama on Apple Silicon** is proven only by macOS CI. No Mac
   host was available.

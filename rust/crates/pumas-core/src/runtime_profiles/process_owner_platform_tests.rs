@@ -1,11 +1,13 @@
 //! The managed-process lifecycle of trellis.cpp, llama.cpp (dedicated and
-//! router), Ollama and stable-diffusion.cpp profiles on each platform.
+//! router), Ollama, stable-diffusion.cpp and Strata profiles on each platform.
 //!
 //! The test executable stands in for `trellis-server`, `llama-server`,
-//! `ollama serve` and `sd-server`: it starts a descendant, listens on the profile's endpoint,
-//! prints a ready line and answers every request (`/health`) with `ok`. The owner must launch it,
-//! attribute the listener to it, and on stop leave neither it nor its
-//! descendant running; a restart (stop, then launch again) owns a new process.
+//! `ollama serve`, `sd-server` and `strata serve` (started through Strata's
+//! own launcher, as Control's is): it starts a descendant, listens on the
+//! profile's endpoint, prints a ready line and answers every request
+//! (`/health`) with `ok`. The owner must launch it, attribute the listener to
+//! it, and on stop leave neither it nor its descendant running; a restart
+//! (stop, then launch again) owns a new process.
 //! On a platform that does not qualify the runtime the launch is refused with
 //! the reason.
 
@@ -108,6 +110,61 @@ const SD_CPP: Runtime = Runtime {
     kind: RuntimeProfileBinaryLaunchKind::SdServe,
 };
 
+const STRATA: Runtime = Runtime {
+    provider: RuntimeProviderId::Strata,
+    mode: RuntimeProviderMode::StrataServe,
+    kind: RuntimeProfileBinaryLaunchKind::StrataServe,
+};
+
+/// What Strata's stand-in launcher was given, one argument per line on Unix
+/// and as the command interpreter received the line on Windows.
+const STRATA_ARGS_FILE: &str = "launcher-args.txt";
+
+/// The installed version's own launcher (`bin/strata`, `bin\strata.cmd`),
+/// standing in for Control's: it records its arguments and runs the stub
+/// server, as Control's runs `strata.py serve`. On Windows the launch goes
+/// through the command interpreter, as a real one does.
+fn strata_launch_config(root: &Path, address: std::net::SocketAddr) -> BinaryLaunchConfig {
+    let mut config = BinaryLaunchConfig::strata_server("v0.2.38", root);
+    let launcher = crate::cuda_libraries::join_relative(root, crate::strata_distribution::LAUNCHER);
+    std::fs::create_dir_all(launcher.parent().unwrap()).unwrap();
+    let exe = std::env::current_exe().unwrap();
+    let stub = entry("stub_server_entry");
+    #[cfg(windows)]
+    std::fs::write(
+        &launcher,
+        format!(
+            "@echo off\r\necho %*> \"%~dp0..\\{STRATA_ARGS_FILE}\"\r\n\"{}\" --exact {stub} --nocapture\r\n",
+            exe.display()
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(
+            &launcher,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"${{0%/bin/strata}}/{STRATA_ARGS_FILE}\"\nexec '{}' --exact {stub} --nocapture\n",
+                exe.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    config.extra_args = vec![
+        "serve".into(),
+        "--offline".into(),
+        "--host".into(),
+        address.ip().to_string(),
+        "--port".into(),
+        address.port().to_string(),
+        "--config".into(),
+        root.join("strata run.json").to_string_lossy().into_owned(),
+    ];
+    config
+}
+
 struct Launch {
     config: BinaryLaunchConfig,
     spec: RuntimeProfileLaunchSpec,
@@ -141,6 +198,29 @@ fn runtime_launch(root: &Path, address: std::net::SocketAddr, runtime: Runtime) 
         preset_choices: Default::default(),
         output_parsers: None,
     };
+    let stub_environment = HashMap::from([
+        (STUB_ADDRESS.to_string(), address.to_string()),
+        (
+            STUB_DESCENDANT_FILE.to_string(),
+            root.join("descendant.pid").to_string_lossy().into_owned(),
+        ),
+    ]);
+    if runtime.provider == RuntimeProviderId::Strata {
+        let mut config = strata_launch_config(root, address);
+        config.env_vars = stub_environment;
+        config.pid_file = spec.pid_file.clone();
+        config.log_file = Some(spec.log_file.clone());
+        config.ready_timeout = Duration::ZERO;
+        let guard = RuntimeProfileOperationGuard {
+            profile_id: id.clone(),
+            operation_locks: Arc::new(Mutex::new(HashSet::from([id]))),
+        };
+        return Launch {
+            config,
+            spec,
+            guard,
+        };
+    }
     let config = BinaryLaunchConfig {
         tag: "fixture+cpu".into(),
         version_dir: root.to_path_buf(),
@@ -151,13 +231,7 @@ fn runtime_launch(root: &Path, address: std::net::SocketAddr, runtime: Runtime) 
             entry("stub_server_entry"),
             "--nocapture".into(),
         ],
-        env_vars: HashMap::from([
-            (STUB_ADDRESS.to_string(), address.to_string()),
-            (
-                STUB_DESCENDANT_FILE.to_string(),
-                root.join("descendant.pid").to_string_lossy().into_owned(),
-            ),
-        ]),
+        env_vars: stub_environment,
         pid_file: spec.pid_file.clone(),
         log_file: Some(spec.log_file.clone()),
         ready_timeout: Duration::ZERO,
@@ -249,6 +323,7 @@ fn each_platform_names_the_managed_runtimes_it_qualifies() {
         Provider::Basalt,
         Provider::TrellisCpp,
         Provider::SdCpp,
+        Provider::Strata,
     ];
     assert!(all
         .iter()
@@ -261,6 +336,7 @@ fn each_platform_names_the_managed_runtimes_it_qualifies() {
         Provider::Basalt,
         Provider::Ollama,
         Provider::SdCpp,
+        Provider::Strata,
     ] {
         assert_eq!(platform_launch_refusal(provider, "windows"), None);
     }
@@ -270,6 +346,7 @@ fn each_platform_names_the_managed_runtimes_it_qualifies() {
         Provider::LlamaCpp,
         Provider::Ollama,
         Provider::SdCpp,
+        Provider::Strata,
     ] {
         assert_eq!(platform_launch_refusal(provider, "macos"), None);
     }
@@ -281,14 +358,16 @@ fn each_platform_names_the_managed_runtimes_it_qualifies() {
         refusal(Provider::Vllm, "windows"),
         "vLLM profiles cannot be launched as managed processes on Windows; the managed \
          runtimes supported there are: Torch, ONNX Runtime, trellis.cpp, llama.cpp, Basalt, \
-         Ollama, stable-diffusion.cpp. vLLM is out of scope on Windows: upstream does not \
-         support Windows natively; run Pumas under WSL2, which is Linux to Pumas and runs vLLM"
+         Ollama, stable-diffusion.cpp, Strata. vLLM is out of scope on Windows: upstream \
+         does not support Windows natively; run Pumas under WSL2, which is Linux to Pumas and \
+         runs vLLM"
     );
     assert_eq!(
         refusal(Provider::Basalt, "macos"),
         "Basalt profiles cannot be launched as managed processes on macOS; the managed \
          runtimes supported there are: Torch, ONNX Runtime, llama.cpp, Ollama, \
-         stable-diffusion.cpp. Basalt is out of scope on macOS: Basalt publishes no macOS build"
+         stable-diffusion.cpp, Strata. Basalt is out of scope on macOS: Basalt publishes no \
+         macOS build"
     );
     assert!(refusal(Provider::TrellisCpp, "macos")
         .ends_with("trellis.cpp is out of scope on macOS: trellis.cpp publishes no macOS build"));
@@ -341,6 +420,14 @@ async fn starts_listens_restarts_and_stops_its_whole_tree(runtime: Runtime) {
         })
         .await;
         assert_eq!(get(address, "/health"), "ok");
+        if runtime.provider == RuntimeProviderId::Strata {
+            // The launcher was given Strata's serve command line whole.
+            let given = std::fs::read_to_string(root.path().join(STRATA_ARGS_FILE))
+                .unwrap()
+                .replace(['\r', '\n'], " ");
+            assert!(given.starts_with("serve --offline --host "), "{given}");
+            assert!(given.contains("strata run.json"), "{given}");
+        }
         eventually("descendant started", || {
             std::fs::read_to_string(&descendant_file).is_ok_and(|text| text.parse::<u32>().is_ok())
         })
@@ -430,6 +517,11 @@ async fn ollama_profile_starts_listens_restarts_and_stops_its_whole_tree() {
 #[tokio::test]
 async fn sd_cpp_profile_starts_listens_restarts_and_stops_its_whole_tree() {
     starts_listens_restarts_and_stops_its_whole_tree(SD_CPP).await;
+}
+
+#[tokio::test]
+async fn strata_profile_starts_through_its_launcher_listens_restarts_and_stops_its_whole_tree() {
+    starts_listens_restarts_and_stops_its_whole_tree(STRATA).await;
 }
 
 /// A router preset edit is committed only while the launched process still

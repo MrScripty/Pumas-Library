@@ -716,9 +716,22 @@ pub struct HuggingFaceModel {
     /// Size in bytes per quantization level
     #[serde(default)]
     pub quant_sizes: Option<HashMap<String, u64>>,
-    /// Compatible inference engines based on model formats
+    /// Deprecated: engine names from a fixed format-to-engine table, kept
+    /// unchanged for existing consumers. It names engines Pumas does not run
+    /// and ignores the model's task; read `runtime_providers` instead.
     #[serde(default)]
     pub compatible_engines: Vec<String>,
+    /// Every registered engine's answer for this repository, in registry
+    /// order: whether it serves the repository's task (`serving_task`) and
+    /// loads one of its formats, with the reason when it does not. The same
+    /// answer run options give the model once it is in the library. Empty
+    /// when the result was not matched (a cached discovery result).
+    #[serde(default)]
+    pub runtime_providers: Vec<crate::serving::RuntimeProviderMatch>,
+    /// The task the engines were matched on, from the repository's pipeline
+    /// tag; absent when the result was not matched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serving_task: Option<crate::serving::ModelServingTask>,
     /// When this metadata was observed from HuggingFace (RFC 3339): the
     /// original search time for a cached search result, the fetch time for a
     /// live one. `None` when the source did not record it.
@@ -834,6 +847,11 @@ pub struct DownloadOption {
     /// the Hub did not report every companion's size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub companion_size_bytes: Option<u64>,
+    /// The library models that already hold this choice: complete models
+    /// downloaded from the same repository whose files include it. Empty
+    /// when the library holds none; absent when the library was not checked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_model_ids: Option<Vec<String>>,
 }
 
 /// Model download status.

@@ -26,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   report each serving's `tool_calls` and `reasoning`. A preset can choose a
   parser or turn one off. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
+- vLLM and SGLang apply a model's saved settings, including its Thinking
+  Level. Transformers text models have a settings surface: the Thinking
+  Level is offered when the model's own chat template has thinking controls
+  and reaches the template through `chat_template_kwargs` on chat requests,
+  and the sampling settings are sent as each server's own fields. The
+  editor shows them as applied for both servers.
 - Community Tokens can install ct-agent from upstream's published GitHub
   releases on Linux, Windows and macOS (Apple Silicon), on x86_64 and arm64,
   through a new `release_binary` installer. It lists every release,
@@ -80,6 +86,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   v0.5.7 and v0.5.6). On the other three platforms, Pumas's handling is
   verified in CI against a stub; it has never run on real Basalt or a
   Blackwell GPU there. See [docs/runtimes/basalt.md](docs/runtimes/basalt.md).
+
+- Engines are matched on the model's task as well as its artifact formats
+  ([#357](https://github.com/MrScripty/Pumas-Library/issues/357)). One
+  backend answer matches the model's task (its library category, narrowed by
+  the task tag it records, or a search result's pipeline tag) against the
+  serving tasks each engine's plugin manifest declares. Run options, serving
+  validation and Hugging Face search results share it. Search results gain
+  `runtimeProviders` (every engine's verdict, with the refusal when it cannot
+  run the result) and `servingTask` (the task matched on, or why it is
+  unknown); run options gain an optional `serving_task`. A model with no
+  category and no task a category covers is matched on format only, and the
+  answer says so.
+  The Find models rows show the engines that run a result as engine marks,
+  labelled as format matches when the task is unknown.
+  `compatibleEngines` is deprecated and unchanged.
+- Each Hugging Face download choice reports `libraryModelIds`: the complete
+  library models downloaded from the same repository that already hold it
+  (a quant counts only as a whole token, so `Q6_K_L` never holds `Q6_K`).
+  The Find models row marks such a choice as already in the library instead
+  of offering it again, and asks again when a download of that repository
+  finishes.
 
 - Managed Ollama on Windows (x64 and arm64)
   ([#399](https://github.com/MrScripty/Pumas-Library/pull/399)). Its versions
@@ -155,7 +182,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   builds compile the loop-adapter flags into the Qwen4-35B-A3B engine only, so Looped Qwen3.8-Flash-Next is not available,
   and Pumas offers no Loop yet.
 
+### Removed
+
+- The release no longer carries the unsigned in-toto provenance file
+  (`PumasLibrary_<version>_Provenance.jsonl`), and CI no longer generates or
+  checks it. A release now has 35 assets: the sixteen downloads, one SPDX
+  SBOM per download, the third-party notices, `LICENSE.txt` and the SHA-256
+  checksums. The release-artifact check
+  (`check-artifacts.mjs … release-assets`) no longer takes a source commit
+  and refuses one with a reason; the Draft release workflow still checks
+  that the tag names the built commit.
+
 ### Fixed
+
+- Run options no longer list trellis.cpp, stable-diffusion.cpp or other
+  engines that do not serve a model's task as runnable, and serving refuses
+  them with `unsupported_task` and a reason naming the engine's tasks; for
+  example, trellis.cpp is no longer offered for a text GGUF
+  ([#286](https://github.com/MrScripty/Pumas-Library/issues/286)).
 
 - The headless inference candidate builds again. Its protocol schema, the
   desktop contract exported by `pumas-rpc`, passed 1 MiB, and the release

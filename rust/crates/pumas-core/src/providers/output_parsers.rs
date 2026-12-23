@@ -396,16 +396,21 @@ pub struct ModelFormat {
     pub chat_template: String,
     /// Files that hold a chat template, for the reason when nothing matches.
     pub template_files: Vec<&'static str>,
-    /// Metadata files the package has that are not readable JSON.
+    /// Metadata files the package has that could not be read.
     pub unreadable: Vec<&'static str>,
+    /// Why each of [`Self::unreadable`] could not be read, in its order.
+    pub unreadable_reasons: Vec<String>,
 }
 
 /// The chat template's own file, as Transformers saves it.
 const CHAT_TEMPLATE_FILE: &str = "chat_template.jinja";
 /// The folder of named templates (`tool_use.jinja`, ...) Transformers saves
 /// beside [`CHAT_TEMPLATE_FILE`] (`CHAT_TEMPLATE_DIR` in
-/// `transformers/utils/hub.py`).
-const NAMED_TEMPLATES_DIR: &str = "additional_chat_templates";
+/// `transformers/utils/hub.py`), and how a reason names it.
+pub(crate) const NAMED_TEMPLATES_DIR: &str = "additional_chat_templates";
+const NAMED_TEMPLATES_LABEL: &str = "additional_chat_templates/";
+/// The model's architecture metadata.
+const CONFIG_FILE: &str = "config.json";
 /// Files whose JSON holds `chat_template`: a string, or named templates,
 /// in the order Transformers falls back to them after
 /// [`CHAT_TEMPLATE_FILE`].
@@ -420,7 +425,7 @@ impl ModelFormat {
     /// does not choose the parser. A file that is missing shows nothing.
     pub async fn read(package: &Path) -> Self {
         let mut format = Self::default();
-        if let Some(config) = format.json(package, "config.json").await {
+        if let Some(config) = format.json(package, CONFIG_FILE).await {
             format.model_type = config
                 .get("model_type")
                 .and_then(Value::as_str)
@@ -437,14 +442,24 @@ impl ModelFormat {
                 })
                 .unwrap_or_default();
         }
-        if let Ok(template) = tokio::fs::read_to_string(package.join(CHAT_TEMPLATE_FILE)).await {
-            format.add_template(CHAT_TEMPLATE_FILE, &template);
+        match read_text(&package.join(CHAT_TEMPLATE_FILE)).await {
+            Ok(Some(template)) => format.add_template(CHAT_TEMPLATE_FILE, &template),
+            Ok(None) => {}
+            Err(reason) => format.refuse(CHAT_TEMPLATE_FILE, reason),
         }
-        for template in named_templates(&package.join(NAMED_TEMPLATES_DIR)).await {
-            format.add_template("additional_chat_templates/", &template);
+        match named_templates(&package.join(NAMED_TEMPLATES_DIR)).await {
+            Ok(templates) => {
+                for template in templates {
+                    format.add_template(NAMED_TEMPLATES_LABEL, &template);
+                }
+            }
+            Err(reason) => format.refuse(NAMED_TEMPLATES_LABEL, reason),
         }
         for file in TEMPLATE_JSON_FILES {
-            if !format.chat_template.is_empty() {
+            // An earlier source that exists but cannot be read is the one
+            // the server renders: a later file's template stands for
+            // nothing.
+            if !format.chat_template.is_empty() || format.unreadable_templates().is_some() {
                 break;
             }
             let templates = match format.json(package, file).await {
@@ -458,12 +473,37 @@ impl ModelFormat {
         format
     }
 
+    /// Why a chat template may be missing: each template file that exists
+    /// but could not be read, with why, or `None` when every one read.
+    pub fn unreadable_templates(&self) -> Option<String> {
+        let files: Vec<_> = self
+            .unreadable
+            .iter()
+            .zip(&self.unreadable_reasons)
+            .filter(|(file, _)| **file != CONFIG_FILE)
+            .map(|(file, reason)| format!("{file}: {reason}"))
+            .collect();
+        (!files.is_empty()).then(|| files.join("; "))
+    }
+
+    fn refuse(&mut self, file: &'static str, reason: String) {
+        self.unreadable.push(file);
+        self.unreadable_reasons.push(reason);
+    }
+
     async fn json(&mut self, package: &Path, file: &'static str) -> Option<Value> {
-        let bytes = tokio::fs::read(package.join(file)).await.ok()?;
+        let bytes = match tokio::fs::read(package.join(file)).await {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(error) => {
+                self.refuse(file, error.to_string());
+                return None;
+            }
+        };
         match serde_json::from_slice(&bytes) {
             Ok(json) => Some(json),
-            Err(_) => {
-                self.unreadable.push(file);
+            Err(error) => {
+                self.refuse(file, format!("not valid JSON ({error})"));
                 None
             }
         }
@@ -499,23 +539,46 @@ impl ModelFormat {
         format!("{template} and {config}")
     }
 
-    /// The metadata files that could not be read, closing a sentence.
+    /// The metadata files that could not be read and why, closing a
+    /// sentence.
     fn unreadable_note(&self) -> String {
-        match self.unreadable.as_slice() {
+        let files: Vec<_> = self
+            .unreadable
+            .iter()
+            .zip(&self.unreadable_reasons)
+            .map(|(file, reason)| format!("{file} could not be read: {reason}"))
+            .collect();
+        match files.as_slice() {
             [] => String::new(),
-            files => format!(" ({} is not readable JSON)", files.join(", ")),
+            files => format!(" ({})", files.join("; ")),
         }
     }
 }
 
+/// A text file's contents: `None` when it does not exist, and why when it
+/// exists but cannot be read as UTF-8 text.
+async fn read_text(path: &Path) -> Result<Option<String>, String> {
+    match tokio::fs::read_to_string(path).await {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::InvalidData => {
+            Err("not UTF-8 text".to_string())
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// The named templates (`*.jinja`) in an `additional_chat_templates/` folder, in name
-/// order. A missing folder holds none.
-async fn named_templates(dir: &Path) -> Vec<String> {
-    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
-        return Vec::new();
+/// order. A missing folder holds none; one that exists but cannot be
+/// listed, or holds a template that cannot be read, is an error.
+async fn named_templates(dir: &Path) -> Result<Vec<String>, String> {
+    let mut entries = match tokio::fs::read_dir(dir).await {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
     };
     let mut paths = Vec::new();
-    while let Ok(Some(entry)) = entries.next_entry().await {
+    while let Some(entry) = entries.next_entry().await.map_err(|e| e.to_string())? {
         let path = entry.path();
         if path.extension().is_some_and(|ext| ext == "jinja") {
             paths.push(path);
@@ -524,11 +587,13 @@ async fn named_templates(dir: &Path) -> Vec<String> {
     paths.sort();
     let mut templates = Vec::new();
     for path in paths {
-        if let Ok(template) = tokio::fs::read_to_string(&path).await {
-            templates.push(template);
-        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let template = read_text(&path)
+            .await
+            .map_err(|reason| format!("{name}: {reason}"))?;
+        templates.extend(template);
     }
-    templates
+    Ok(templates)
 }
 
 /// The templates a `chat_template` value holds: one string, or Transformers'

@@ -53,12 +53,12 @@ match source manifests exactly; the manifests identify `0.9.0`.
    no-inference desktop installers (GUI with an inference-disabled backend),
    three headless no-inference RPC archives, and three inference headless RPC
    archives for embedding. With them come one SPDX SBOM per artifact
-   (`<artifact>.spdx.json`), the in-toto provenance
-   (`PumasLibrary_X.Y.Z_Provenance.jsonl`), the third-party notices,
-   `LICENSE.txt`, and checksums over every other file: 36 assets in all,
-   as the artifact plan's `release_metadata` lists them. The Build workflow
-   refuses a candidate that does not carry exactly those, bound to the
-   artifact bytes and the built commit, and the Draft release workflow
+   (`<artifact>.spdx.json`), the third-party notices, `LICENSE.txt`, and
+   checksums over every other file: 35 assets in all, as the artifact
+   plan's `release_metadata` lists them. The release carries no provenance
+   statement. The Build workflow refuses a candidate that does not carry
+   exactly those, bound to the artifact bytes, and the Draft release
+   workflow checks that the tag still names the built commit and
    refuses a draft whose asset bytes (by GitHub's stored SHA-256) differ
    from that candidate. Before publishing, run the
    [release-artifact check](#complete-candidate-metadata) on the draft
@@ -261,10 +261,9 @@ In CI, the `release-attribution` job uploads both profiles as the
 `release-attribution` workflow artifact. Every packaging job and
 `release-candidate` downloads it into `build/release-attribution/`, so all
 sixteen artifacts and the release asset carry the same bytes; the package
-smoke checks compare each embedded file with it. The release provenance
-records each profile's input hashes and notice SHA-256 and the SHA-256 of the
-attached notices file, and the checksums file covers that file. Those digests,
-not a committed copy, are the evidence of what shipped.
+smoke checks compare each embedded file with it. The checksums file covers the
+attached notices file; that digest, not a committed copy, is the evidence of
+what shipped.
 
 ## Artifact metadata
 
@@ -284,8 +283,10 @@ and macOS ARM64 archives through `headless_inference_ci.py` and the existing
 strict `headless_inference_build.py` producer. Candidate assembly requires all
 three in addition to the thirteen existing assets. A missing or failed native
 job blocks the combined candidate. No workflow step publishes a release.
-Pull requests and ordinary (non-candidate) manual runs also run the bounded Linux-only
-`review-inference-linux` job on the existing `ubuntu-24.04` runner. It checks out
+Pushes to `main`, ordinary (non-candidate) manual runs, and pull requests that
+change an input of the candidate or carry the `ci:package` label
+([Pull request job selection](docs/DEVELOPMENT.md#pull-request-job-selection))
+also run the bounded Linux-only `review-inference-linux` job on the existing `ubuntu-24.04` runner. It checks out
 the exact PR head (or manual run SHA), uses the same strict release producer,
 extracts the archive, and compares authenticated core/RPC startup identities.
 Review archives and diagnostic evidence are retained for seven days under
@@ -365,42 +366,53 @@ python3 scripts/release/write-release-metadata.py release-candidate --build-id l
 Then run the release-artifact check on the result:
 
 ```bash
-node scripts/release/check-artifacts.mjs release-candidate release-assets "$(git rev-parse HEAD)"
+node scripts/release/check-artifacts.mjs release-candidate release-assets
 ```
 
 It requires exactly the plan's assets, checksums that cover every other file
-with its current digest, an SPDX 2.3 SBOM per artifact that describes that
-artifact's SHA-256, and one provenance statement whose subjects are exactly the
-artifacts with their digests and whose source is the given commit. CI runs the
-same check on every candidate it assembles, with the built commit.
+with its current digest, and an SPDX 2.3 SBOM per artifact that describes that
+artifact's SHA-256. The assets name no source commit, so the check takes none
+and refuses one. CI runs the same check on every candidate it assembles; the
+candidate is built from the run's own checkout, and the Draft release workflow
+checks that the tag still names that commit.
 
 Run the same check on the draft (or a published release) before publishing:
 
 ```bash
-node scripts/release/check-artifacts.mjs gh-release:vX.Y.Z release-assets "$(git rev-parse vX.Y.Z^{commit})"
+node scripts/release/check-artifacts.mjs gh-release:vX.Y.Z release-assets
 ```
 
 Instead of the artifacts' bytes it uses GitHub's stored SHA-256 of each asset,
 so only the metadata assets are downloaded, and each must match its stored
 digest before it is read. Set `GH_REPO` to check a fork.
 
+The assets name no commit, so also confirm that the tag still names the commit
+the draft was built from, the `head_sha` of the Build run whose candidate the
+draft holds:
+
+```bash
+gh api repos/MrScripty/Pumas-Library/commits/vX.Y.Z --jq .sha
+gh run view BUILD_RUN_ID --json headSha --jq .headSha
+```
+
+Rerunning the Draft release workflow repeats the same comparison.
+
 CI invokes the same generator with its actual run/attempt build identity. It
 requires unchanged tracked source and both generated attribution profiles for
 this checkout and version in `build/release-attribution/` (CI downloads the
 `release-attribution` artifact; locally, generate them first). It
-writes sixteen SPDX 2.3 package inventories, aggregate unsigned in-toto provenance
-(including the SHA-256 of each profile's notices and of the attached notices
-file), project license, combined default/S3 notices, and SHA-256 checksums over
-all other final files. SPDX `filesAnalyzed=false` is intentional: these describe
-exact artifact bytes and referenced attribution inputs, not exhaustive
-extracted-file or native transitive component analysis. No artifact bundles an
+writes sixteen SPDX 2.3 package inventories, project license, combined
+default/S3 notices, and SHA-256 checksums over all other final files. SPDX
+`filesAnalyzed=false` is intentional: these describe exact artifact bytes and
+referenced attribution inputs, not exhaustive extracted-file or native
+transitive component analysis. No artifact bundles an
 inference runtime, so no SBOM lists one; the collected notices describe ONNX
 Runtime and uv as downloaded by Pumas. Native package inspection, current audits
 and maintainer license/notice acceptance remain separate gates. Embedded notice
 identity uses each producer's accepted default/S3 collection; inspect the actual
 package contents separately.
 Reassemble a fresh set after changing artifacts or metadata; do not retain stale
-SPDX/provenance or treat installer-only checksums as final publication coverage.
+SPDX or treat installer-only checksums as final publication coverage.
 
 ## Reviewed trained fixture
 
@@ -452,7 +464,7 @@ Before tagging or publishing, satisfy the remaining artifact-plan obligations:
   version identity, and installation/startup on its target platform.
 - Exercise the required desktop, launcher-root recovery, and termination flows
   on every claimed target.
-- Generate current per-installer SPDX SBOMs, provenance, and third-party notices
+- Generate current per-installer SPDX SBOMs and third-party notices
   from the release build's own `release-attribution` artifact; embed the
   accepted notices and project license in each distributable.
 - Review the run's `current-vulnerability-results` artifact. The

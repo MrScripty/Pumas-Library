@@ -90,8 +90,9 @@ exact claims, proof limits, blocking authority, environments, and schedules of
 the retained permanent gates.
 
 A pull request runs only the CI jobs its changed paths can affect, and skips
-the macOS legs unless it carries the `ci:macos` label or changes a
-macOS-sensitive path. [Pull request job selection](docs/DEVELOPMENT.md#pull-request-job-selection)
+the macOS legs, the optimized inference candidate and the Arm64 legs unless it
+carries the `ci:macos`, `ci:package` or `ci:arm64` label or changes a path they
+are sensitive to. [Pull request job selection](docs/DEVELOPMENT.md#pull-request-job-selection)
 states the rules.
 
 Tests must isolate filesystem, database, process, port, and environment state.

@@ -8,6 +8,7 @@ import { Search } from 'lucide-react';
 import type { RemoteModelInfo } from '../types/apps';
 import type { DownloadStatus } from '../hooks/modelDownloadState';
 import { FindModelRow } from './FindModelRow';
+import type { RowEngineInfo } from './LocalModelRow';
 import { getRemoteDownloadArtifactLabel, getRemoteDownloadOptions } from './RemoteModelListItemState';
 import { EmptyState } from './ui';
 
@@ -32,6 +33,8 @@ interface FindModelsListProps {
   selectedKind: string;
   onHfAuthClick?: () => void;
   isCachedSearch?: boolean;
+  /** How an engine is named and drawn, as on Library rows. */
+  engineInfo?: (provider: string) => RowEngineInfo;
 }
 
 /** Every tracked download of one repository; the first is the one the row controls. */
@@ -69,6 +72,7 @@ export function FindModelsList({
   selectedKind,
   onHfAuthClick,
   isCachedSearch = false,
+  engineInfo,
 }: FindModelsListProps) {
   const [openMenuRepoId, setOpenMenuRepoId] = useState<string | null>(null);
   // File groups chosen per repository in the download menu's multi-select.
@@ -152,6 +156,7 @@ export function FindModelsList({
             onOpenUrl={onOpenUrl}
             onSearchDeveloper={onSearchDeveloper}
             onHfAuthClick={onHfAuthClick}
+            engineInfo={engineInfo}
           />
         );
       })}

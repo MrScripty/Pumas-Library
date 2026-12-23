@@ -78,12 +78,7 @@ class MetadataTests(unittest.TestCase):
     def test_every_final_artifact_and_metadata_byte_is_described(self):
         with tempfile.TemporaryDirectory() as temporary:
             repository, output, names = self.fixture(Path(temporary))
-            metadata.write_metadata(
-                output,
-                "test-build",
-                {"head": "a" * 40, "tree": "b" * 40, "builder": "test-only"},
-                repository,
-            )
+            metadata.write_metadata(output, "test-build", repository)
             documents = list(output.glob("*.spdx.json"))
             self.assertEqual(len(documents), 16)
             for path in documents:
@@ -103,13 +98,9 @@ class MetadataTests(unittest.TestCase):
                     document["packages"][0]["checksums"][0]["checksumValue"],
                     hashlib.sha256(artifact.read_bytes()).hexdigest(),
                 )
-            provenance = json.loads(
-                (output / "PumasLibrary_0.8.0-rc.1_Provenance.jsonl").read_text(encoding="utf-8")
-            )
-            self.assertEqual({entry["name"] for entry in provenance["subject"]}, names)
-            internal = provenance["predicate"]["buildDefinition"]["internalParameters"]
-            self.assertTrue(internal["unsigned"])
-            self.assertNotIn("runtime_pins_sha256", internal)
+            # The release carries no provenance statement.
+            self.assertFalse(list(output.glob("*.jsonl")))
+            self.assertEqual({sbom.name.removesuffix(".spdx.json") for sbom in documents}, names)
             checksums = dict(
                 line.split("  ", 1)[::-1]
                 for line in (output / "PumasLibrary_0.8.0-rc.1_Checksums_SHA256.txt")
@@ -121,7 +112,7 @@ class MetadataTests(unittest.TestCase):
                 {p.name for p in output.iterdir()}
                 - {"PumasLibrary_0.8.0-rc.1_Checksums_SHA256.txt"},
             )
-            self.assertEqual(len(checksums), 35)
+            self.assertEqual(len(checksums), 34)
             for name, sha in checksums.items():
                 self.assertEqual(sha, hashlib.sha256((output / name).read_bytes()).hexdigest())
             combined = (output / "PumasLibrary_0.8.0-rc.1_ThirdPartyNotices.txt").read_bytes()
@@ -131,17 +122,13 @@ class MetadataTests(unittest.TestCase):
                 + b"\n\n"
                 + b"test-only collected attribution fixture-s3",
             )
-            # The generated notices are not committed; provenance carries their digests.
+            # The generated notices are not committed; the checksums file covers them.
             self.assertEqual(
-                internal["third_party_notices"],
-                {
-                    "filename": "PumasLibrary_0.8.0-rc.1_ThirdPartyNotices.txt",
-                    "sha256": hashlib.sha256(combined).hexdigest(),
-                },
+                checksums["PumasLibrary_0.8.0-rc.1_ThirdPartyNotices.txt"],
+                hashlib.sha256(combined).hexdigest(),
             )
-            self.assertEqual(set(internal["attribution_input_profiles"]), {"default", "s3"})
             with self.assertRaisesRegex(ValueError, "fresh artifact-plan"):
-                metadata.write_metadata(output, "test-build", {}, repository)
+                metadata.write_metadata(output, "test-build", repository)
 
     def test_missing_extra_empty_and_symlink_artifacts_fail_before_metadata(self):
         for mutation in ("missing", "extra", "empty", "symlink"):
@@ -165,7 +152,7 @@ class MetadataTests(unittest.TestCase):
                         # the other required mutation cases still execute.
                         self.skipTest("native filesystem denied symlink creation")
                 with self.assertRaises(ValueError):
-                    metadata.write_metadata(output, "test", {}, repository)
+                    metadata.write_metadata(output, "test", repository)
                 self.assertFalse(list(output.glob("*.spdx.json")))
 
     def test_stale_attribution_fails_before_metadata(self):
@@ -175,7 +162,7 @@ class MetadataTests(unittest.TestCase):
                 '{"version":"0.8.0-rc.1","changed":true}', encoding="utf-8"
             )
             with self.assertRaisesRegex(ValueError, "Stale release attribution: package.json"):
-                metadata.write_metadata(output, "test", {}, repository)
+                metadata.write_metadata(output, "test", repository)
             self.assertFalse(list(output.glob("*.spdx.json")))
 
     def test_missing_or_other_version_attribution_fails_before_metadata(self):
@@ -190,7 +177,7 @@ class MetadataTests(unittest.TestCase):
                     data["release_version"] = "0.7.0"
                     inventory.write_text(json.dumps(data), encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "generate-notices.py --features s3"):
-                    metadata.write_metadata(output, "test", {}, repository)
+                    metadata.write_metadata(output, "test", repository)
                 self.assertFalse(list(output.glob("*.spdx.json")))
 
 

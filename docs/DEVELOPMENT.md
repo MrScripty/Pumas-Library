@@ -213,7 +213,8 @@ operator authority and the hooks do not establish repository acceptance.
 The `Build` workflow runs on pull requests targeting every branch, pushes to
 `main`, `v*` tag pushes, and manual dispatches. Source quality and contract jobs
 run for every trigger, except that a pull request runs only the jobs its
-changed paths can affect and skips the macOS legs unless asked
+changed paths can affect and skips the macOS legs, the optimized inference
+candidate and the Arm64 legs unless asked
 ([below](#pull-request-job-selection)). A *candidate run* is a `v*` tag push or a manual dispatch
 with `build_candidates=true` (which also requires `expected_source`): only
 candidate runs build optimized releases, packages, package smoke checks and the
@@ -235,14 +236,14 @@ intended to decide a property.
 | `check-merge-conflict` at installed `pre-commit` | Selected text has no unresolved merge-marker pattern; the pinned scanner is the oracle. | Git already rejects unresolved index entries; this catches accidentally staged marker text. | Local/bypassable; supported local pre-commit environment. |
 | `check-json` at installed `pre-commit` | Selected strict-JSON files outside the declared frontend/`.vscode` exclusions parse; the pinned parser is the oracle. | Package/tool consumers also parse files they read; this supplies earlier staged-file diagnosis for the remaining scope. | Local/bypassable; supported local pre-commit environment. |
 | `detect-private-key` at installed `pre-commit` | Selected staged text has no key signature recognized by the pinned detector. | Low-cost defense for known signatures; it does not prove secret absence or safe diagnostics. | Local/bypassable; supported local pre-commit environment. |
-| Changed-path classification in `changes` (`scripts/ci/classify_changes.py`) | A pull request gets `code`, `rust` and `macos` from its changed paths since the merge base and its current labels, as [Pull request job selection](#pull-request-job-selection) states; every other trigger gets `true` for all three. `scripts/ci/test_classify_changes.py` in `lint-workflows` tests the rule against real scratch repositories. | Skips jobs only; it proves nothing about the skipped jobs' claims for that pull request, which the push to `main` then checks. | Workflow-blocking on Linux CI for every trigger: a classifier failure fails the run instead of choosing a scope. |
+| Changed-path classification in `changes` (`scripts/ci/classify_changes.py`) | A pull request gets `code`, `rust`, `macos`, `package` and `arm64` from its changed paths since the merge base and its current labels, as [Pull request job selection](#pull-request-job-selection) states; every other trigger gets `true` for all five. `scripts/ci/test_classify_changes.py` in `lint-workflows` tests the rule against real scratch repositories. | Skips jobs only; it proves nothing about the skipped jobs' claims for that pull request, which the push to `main` then checks. | Workflow-blocking on Linux CI for every trigger: a classifier failure fails the run instead of choosing a scope. |
 | Actionlint in `lint-workflows` | GitHub workflow structure and expressions satisfy Actionlint's model; Actionlint is the independent parser/static oracle. | Deeper than generic YAML parsing for `.github/workflows`; does not execute jobs. | Workflow-blocking on Linux CI for every trigger. |
 | `check:dependency-ownership` in `lint-workflows` | Root owns no runtime/dev packages and each workspace declares the tool set the repository policy assigns it; manifests are inputs and the repository checker owns the mapping. | Package installation proves resolution, not declaration ownership. | Workflow-blocking, deterministic Node check on Linux CI; local on demand. |
 | `check:release-versions` in `lint-workflows` and release preparation | Root, frontend, Electron, and Rust workspace release versions are identical and version tags match them; their manifest values are the authoritative inputs. | Packaging may expose a mismatch later; this provides direct causal diagnosis before builds. | Workflow-blocking, deterministic Node check on Linux CI; locally required before release. |
 | Release-script tests in `lint-workflows` (`node --test scripts/release/*.test.mjs`, `test_s3_build_provenance.py`) | Release scripts satisfy their unit assertions, including the attribution checker, the generator's license policy and the workflow's attribution wiring. | Unit evidence only; the `release-attribution` job runs the generator on the real locked graph. | Workflow-blocking on Linux CI for every trigger. |
 | `release-attribution` (`generate-notices.py` default and `--features s3`, then `check-attribution.cjs` for each) | Every dependency in the locked default and S3 Rust closures (all three desktop targets), the production JavaScript closure and Electron has readable license text and a declared license allowed by `rust/deny.toml`; the generated collections match the checked-out inputs. Components Pumas downloads at run time (CPython, Torch, llama.cpp, ONNX Runtime) are not redistributed and not collected. The collections are uploaded as the `release-attribution` artifact that every packaging job embeds. | `cargo-deny` checks Rust licenses on the whole workspace graph but is advisory on reviews; this blocks on the shipped closures, including JavaScript. Declared licenses are package metadata, not a legal review of each text. | Workflow-blocking on Linux CI for every trigger. |
-| `scripts/rust/check.sh` in `rust-quality` | Formatting, all-target/all-feature Clippy (which includes compilation), workspace tests, doctests, and no-default compilation each satisfy their named tool/assertion contract. | Complements release target builds with static, debug, docs, and feature evidence; excludes the separately owned Rustler host claim. | Workflow-blocking on representative Linux CI; local aggregate command. |
-| No-default and S3 tests in `headless` | `pumas-library` and `pumas-rpc` pass without inference plugins (also with `hf-client`, and with `s3` for the reader, acquisition, prefix and import-workflow tests); the Linux audio read-confinement proof passes; the inference-disabled release backend builds and `smoke-rpc.py --inference-disabled` sees health without inference routes. | The no-default graph is otherwise compiled only by `check.sh`; this executes it. | Workflow-blocking on Linux CI for every trigger. |
+| `scripts/rust/check.sh` in `rust-quality` | Formatting, all-target/all-feature Clippy (which includes compilation), workspace tests (with `pumas-rpc/test-support`, for the RPC tests that drive a real native download), doctests, and no-default compilation each satisfy their named tool/assertion contract. | Complements release target builds with static, debug, docs, and feature evidence; excludes the separately owned Rustler host claim. It is the Linux run of the default-feature tests that `torch-quality` selects on Windows and macOS. | Workflow-blocking on representative Linux CI; local aggregate command. |
+| No-default and S3 tests in `headless` | `pumas-library` and `pumas-rpc` pass all their tests with no features, and `pumas-library` also with `s3` and `test-support` (which includes `hf-client`): the S3 reader, acquisition, prefix and import-workflow tests and the Hugging Face tests, without inference plugins. The library with only `s3` lints clean; the Linux audio read-confinement proof passes; the inference-disabled release backend builds and `smoke-rpc.py --inference-disabled` sees health without inference routes. | The no-default graph is otherwise compiled only by `check.sh`; this executes it. Each feature set recompiles the library, so S3 and Hugging Face share one. | Workflow-blocking on Linux CI for every trigger. |
 | Frontend ESLint, `check:types` and `test:run` in `build-frontend` | Lint rules, the no-emit TypeScript program and Vitest component/unit assertions pass; each tool is the oracle for only its own rules. | Decides local renderer behavior only; representative browser/Electron workflows remain separately owned. | Workflow-blocking on representative Linux CI for every trigger; local on demand. |
 | Desktop contract gates in `build-frontend` (`generate:desktop-contract`, `check:desktop-contract`, `test:desktop-contract-generator`, `test:desktop-contract-conformance`, frontend `test:desktop-contract`) | The decoders every later step and packaging job uses are generated from the current Rust export and `electron/contracts/` (they are build output, never committed); generating the real contract twice, once through a relocated dependency workspace, gives identical output with no host path; constructor-produced fixtures pass the generated validators through the real bundled preload and renderer. Packaging jobs download the `generated-desktop-contract` artifact; with `PUMAS_DESKTOP_CONTRACT_REQUIRE_CURRENT=1` (also set in `build-frontend`), any `ensure:desktop-contract` or `check:desktop-contract` that finds the files not current for its checkout fails instead of exporting again. | Typecheck proves only static consistency; these prove the shipped decoders match the producer. | Workflow-blocking on representative Linux CI for every trigger; the `generated-desktop-contract` upload and its downloads are candidate runs only. |
 | Electron ESLint, `validate` and `test` in `build-frontend` | Electron TypeScript satisfies lint and type rules; Node tests prove the IPC allowlist/request, launcher, and process-boundary assertions. | Packaging jobs re-run `test` on each packaging OS for target-specific value. | Workflow-blocking on representative Linux CI for every trigger; also on each packaging OS in candidate runs. |
@@ -250,8 +251,8 @@ intended to decide a property.
 | Frontend default and library-only builds in `build-frontend` (`test:library-only`, `check-frontend-variant.mjs`) | The library-only Vitest suites pass; Vite emits both renderer bundles; the library-only bundle, built into its own directory, lacks string literals unique to the inference-plugin modules that its mode replaces, and the default bundle has them. The default bundle is the input to every Electron package job. | Does not prove renderer behavior. | Workflow-blocking on Linux CI for every trigger; the `frontend-dist` upload is candidate runs only. |
 | `dependency-audit` (`scripts/release/dependency-audit.mjs`) | `cargo-deny` (advisories and licenses, `rust/deny.toml`), `pnpm audit` and `pip-audit` find no unaccepted advisory in the gating scans listed in [Security](SECURITY.md#dependency-scans); results are the `current-vulnerability-results` artifact. | Attribution checks prove notices match the graph, not that it is free of advisories. Results depend on the advisory databases on the day of the scan. | Advisory (`continue-on-error`) on pull requests and pushes to `main`; blocking for version tags and `build_candidates` runs, where `release-candidate` also needs a passing review of the same commit. Linux CI. |
 | Torch Ruff, release-contract and unit tests in the `torch` shard of `torch-quality` | `torch-server`, `scripts/release` and `scripts/rust` satisfy Ruff lint and format; release-metadata and headless-owner unit tests pass; sidecar unit assertions pass with their declared fakes. | Does not prove ASGI, middleware, model loading, GPU, or inference in a resolved Torch environment. | Workflow-blocking on native Linux, Windows and macOS for every trigger; pull requests run macOS only when [selected](#pull-request-job-selection). |
-| Native cargo tests in `torch-quality` (`scripts/rust/native_qualification.py`) | Focused `pumas-library`, `pumas-app-manager` and `pumas-rpc` tests for Torch selection, acquisition and import custody, retained-download reconciliation, registry ownership, process ownership, HTTP drainage and RPC shutdown pass on each host OS. Each filter matches at least one runnable test on that host. | Linux workspace tests overlap; these expose OS path, handle and process behavior on every trigger rather than only in candidate runs. Three shards per OS (`torch`, `default-features`, `inference-disabled`) run in parallel; each builds its cargo configurations once. On macOS and Windows the `default-features` shard also runs the release jobs' `-D warnings` platform check, so a cfg-specific warning fails the review instead of a candidate run. | Workflow-blocking on native Linux, Windows and macOS for every trigger; pull requests run macOS only when [selected](#pull-request-job-selection). |
-| `review-inference-linux` | The exact review head builds through the strict inference producer, the extracted archive bundles no runtime and matches its authenticated build identity, its Pumas installs the newest stable `+cpu` ONNX Runtime through the version manager, and a deterministic untrained ONNX graph imports, loads, executes and unloads on a profile pinned to that version, with the loaded library observed in the installed version directory. | A review-only archive; it cannot satisfy the release inventory or qualify pretrained models or other OSes. The runtime version is resolved at run time and needs network access to GitHub. | Pull requests, pushes to `main` and ordinary manual dispatches, on Linux CI. |
+| Native cargo tests in `torch-quality` (`scripts/rust/native_qualification.py`) | Focused `pumas-library`, `pumas-app-manager` and `pumas-rpc` tests for Torch selection, acquisition and import custody, retained-download reconciliation, registry ownership, process ownership, HTTP drainage and RPC shutdown pass on Windows and macOS. Each filter matches at least one runnable test on that host. | On Linux, `rust-quality` and `headless` run every one of these tests, so no Linux leg repeats them; these expose Windows and macOS path, handle and process behavior on every trigger rather than only in candidate runs. Three shards (`torch`, `default-features`, `inference-disabled`) each build a package with one feature set, because another one recompiles it. Windows runs them in parallel; macOS runs all three in one job (`all`), because GitHub drops a job that waits too long for one of its few macOS machines. Every build here and in `llama-cpp-native-e2e` denies warnings, so a cfg-specific warning in the product or its tests fails the review instead of a candidate run; warnings only in examples or the UniFFI tests still wait for the candidate run's all-target check. | Workflow-blocking on native Windows and macOS for every trigger; pull requests run macOS only when [selected](#pull-request-job-selection). |
+| `review-inference-linux` | The exact review head builds through the strict inference producer, the extracted archive bundles no runtime and matches its authenticated build identity, its Pumas installs the newest stable `+cpu` ONNX Runtime through the version manager, and a deterministic untrained ONNX graph imports, loads, executes and unloads on a profile pinned to that version, with the loaded library observed in the installed version directory. | A review-only archive; it cannot satisfy the release inventory or qualify pretrained models or other OSes. The runtime version is resolved at run time and needs network access to GitHub. | Pushes to `main`, ordinary manual dispatches and [selected](#pull-request-job-selection) pull requests, on Linux CI. |
 | `torch-native-e2e` | Through the real native RPC (`torch-managed-python-acceptance.py`): a CUDA selection on a host without an NVIDIA driver is refused with the driver's download page and starts no install (macOS refuses CUDA with its reason); managed Python and Torch CPU install from scratch; a small embedder downloaded through Pumas is served by the Torch sidecar and its embeddings rank a paraphrase above an unrelated sentence; after a restart it serves again; a damaged install refuses to start naming its repair, and removing and reinstalling it serves again. | Real-network install and serving evidence on CPU; not CUDA/MPS device execution (run locally with `--build cu130 --device gpu`) or image adapters, and `torch-server/tests_native` is not run (see [Security](SECURITY.md#dependency-scans)). The acceptance tooling runs on the exact CPython in `scripts/release/acceptance.python-version`, because its process-group runner uses `os.waitid`, which macOS CPython has only from 3.13. | Ordinary manual dispatches and `v*` tags (not `build_candidates` runs) on native Linux, Windows and macOS. |
 | Release target builds and tests in `build-rust`, `rust-release-tests` and `windows-release` | The non-Rustler workspace compiles warning-free and in release mode for each target, its tests pass under the `ci-test` profile, and the staged backend starts (`smoke-rpc.py`). Desktop packages do not bundle ONNX Runtime. | Linux debug tests overlap; runner-specific execution exposes OS behavior; startup is not inference. | Candidate runs only: Linux x64 and macOS arm64 build in `build-rust` and test in `rust-release-tests`, side by side; Windows x64 builds and tests in `windows-release`. |
 | Headless archives in `headless-rpc` and `headless-inference` | Each no-inference and inference headless archive is produced with exactly the inventory entry `check-artifacts.mjs` expects and bundles no runtime; the inference producer binds source and schema bytes and runs authenticated owner startup and graceful shutdown, and each extracted inference archive installs ONNX Runtime through its own Pumas and runs an untrained synthetic ONNX graph on it. | No pretrained-model or embedding-quality evidence; the runtime version is resolved at run time. | Candidate runs only, native on Linux x64, macOS arm64 and Windows x64. |
@@ -262,8 +263,8 @@ intended to decide a property.
 
 `release-candidate` runs only after every candidate-run QA job succeeds. It
 checks that the downloaded set is exactly the sixteen files in
-`scripts/release/artifact-plan.json`, then writes SPDX inventories, unsigned
-provenance, notices and SHA-256 checksums over the final files. The Build
+`scripts/release/artifact-plan.json`, then writes SPDX inventories, notices
+and SHA-256 checksums over the final files. The Build
 workflow stays read-only. After a successful version-tag build, the separate
 `draft-release.yml` workflow checks those checksums and that the tag still
 names the built commit. It then attaches the files to the tag's **draft**
@@ -276,9 +277,10 @@ refuses to touch a release that is already published. See
 The first job, `changes` ("Classify changed paths"), runs
 `scripts/ci/classify_changes.py` on the paths a pull request changes since the
 merge base of its base and head, and on the pull request's current labels. It
-answers three questions; pushes to `main`, `v*` tags and manual dispatches
-(including `build_candidates`) get `true` for all three without diffing, so
-they run every job they ran before, macOS included.
+answers five questions; pushes to `main`, `v*` tags and manual dispatches
+(including `build_candidates`) get `true` for all five without diffing, so
+they run every job, macOS included. Shared jobs wait for `changes` alone: under
+load each extra job in a chain is another wait for a runner.
 
 **`code`: is anything not documentation?** A path is documentation when it is
 under `docs/` or is a `*.md` file, with these exceptions, which always count as
@@ -302,10 +304,11 @@ generated notices are never committed under `docs/`.
 workspaces are `frontend/`, `electron/` and `packages/desktop-contract/`. A
 pull request whose code paths are all inside them skips `rust-quality`,
 `headless`, `torch-quality`, `llama-cpp-native-e2e`,
-`community-tokens-windows-e2e` and `review-inference-linux`. It still runs `release-attribution`,
+`community-tokens-windows-e2e`, `basalt-arm64` and `review-inference-linux`.
+It still runs `release-attribution`,
 `dependency-audit` and `build-frontend` (which builds the Rust contract
 export). Root manifests such as `package.json` and `pnpm-lock.yaml` are not
-frontend-only, so they run everything. A Rust-only pull request still runs
+frontend-only, so they run the Rust jobs too. A Rust-only pull request still runs
 `build-frontend`, because the desktop contract it checks is generated from the
 Rust export.
 
@@ -320,6 +323,23 @@ skips them unless one of these holds:
 - it changes a code file whose name contains `macos` or `darwin` (for example
   `scripts/launcher/platform-macos.mjs`).
 
+**`package`: does the optimized inference candidate build?**
+`review-inference-linux` builds the shipped configuration with whole-program
+optimization, which takes longer than any other review job. A pull request
+runs it only when it carries the `ci:package` label or changes an input of the
+candidate: `.github/workflows/`, `scripts/release/`, `rust-toolchain.toml`,
+`LICENSE`, any `Cargo.toml`, `Cargo.lock`, `build.rs` or `build_info.rs`, the
+owner discovery code, or a path containing `onnx`.
+
+**`arm64`: do the Basalt Arm64 legs run?** A pull request runs `basalt-arm64`
+only when it carries the `ci:arm64` label or changes `.github/workflows/`,
+`rust-toolchain.toml`, the platform layer, `native_*` in the library's `src/`,
+or a path containing `basalt`.
+
+Frontend workspace paths never select `package` or `arm64`. Every push to
+`main` runs both, so a regression from an unexpected path shows there: add the
+label to a pull request whose risk the paths do not show.
+
 macOS packaging and release jobs never run on pull requests anyway. The push
 to `main` runs every macOS leg, and every candidate run builds and tests macOS
 before `release-candidate`, which needs all of them; no candidate job reads the
@@ -333,15 +353,22 @@ label lookup fails, `changes` fails and so does the run; it does not fall back
 to either answer. The job summary states the chosen scope and why.
 
 A new push to a pull request cancels that pull request's running Build
-(`concurrency` keyed on the workflow and pull request number). Pushes to
-`main`, tags and dispatches each get their own group and are never cancelled.
+(`concurrency` keyed on the workflow and pull request number). Tags and
+dispatches each get their own group and are never cancelled.
+
+Pushes to `main` share one group. A running `main` build is never stopped, but
+of the builds waiting behind it GitHub keeps only the newest and marks the
+others *cancelled*. The newest contains every merge before it, so all merged
+code is still tested. A failure can therefore come from any merge since the last
+completed `main` build; to find which, dispatch the Build workflow on a branch
+at the commit in question.
 
 ### Pending Higher-Fidelity Claims
 
 | Claim gap | Implementation owner |
 | --- | --- |
 | Closed request/response contracts for every RPC method, desktop stream ownership, download teardown and crash recovery | [Standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) SF-01, SF-02, SF-11 |
-| Release SBOM/provenance assets | [Standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) SF-05 |
+| Release SBOM assets | [Standards follow-ups](plans/standards-follow-ups-2026-12/issues.md) SF-05 |
 | Target runtime support for Torch | [Torch cross-platform runtime management](plans/torch-cross-platform-runtime-management/plan.md) |
 
 These gaps remain pending until their owners record the required

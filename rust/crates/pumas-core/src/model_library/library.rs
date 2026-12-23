@@ -10,6 +10,7 @@
 #[cfg(test)]
 mod category_tests;
 mod consistency;
+mod download_presence;
 #[cfg(test)]
 pub(crate) use consistency::is_weak_category_source;
 #[cfg(test)]

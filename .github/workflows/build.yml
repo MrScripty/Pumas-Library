@@ -20,11 +20,12 @@ on:
 permissions:
   contents: read
 
-# Only superseded PR work is obsolete: a new push to a pull request cancels
-# its stale run. Pushes to main, tags and dispatches each get their own group
-# (the run ID), so they are never cancelled.
+# A new push to a pull request cancels its stale run. Pushes to main share one
+# group: the running build always finishes, and of the builds waiting behind it
+# GitHub keeps only the newest, which has every merge before it. Tags and
+# dispatches each get their own group (the run ID), so they are never cancelled.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.ref == 'refs/heads/main' && 'main') || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -37,9 +38,12 @@ env:
 
 jobs:
   # Pull requests run only the jobs their changed paths can affect, and skip
-  # the macOS legs unless labelled ci:macos or macOS-sensitive
+  # the macOS legs, the optimized inference candidate and the Arm64 legs unless
+  # labelled for them or sensitive to them
   # (docs/DEVELOPMENT.md#pull-request-job-selection). Pushes, tags and manual
-  # dispatches report true for every output and run exactly what they ran before.
+  # dispatches report true for every output and run every job.
+  # Shared jobs need only this job: each extra job in the chain is another wait
+  # for a runner, and lint-workflows gives them no input.
   changes:
     name: Classify changed paths
     runs-on: ubuntu-24.04
@@ -52,6 +56,8 @@ jobs:
       code: ${{ steps.classify.outputs.code }}
       rust: ${{ steps.classify.outputs.rust }}
       macos: ${{ steps.classify.outputs.macos }}
+      package: ${{ steps.classify.outputs.package }}
+      arm64: ${{ steps.classify.outputs.arm64 }}
     steps:
       # The merge base needs history; blob:none fetches commits and trees only.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -141,7 +147,7 @@ jobs:
   # builds the same source as review-inference-linux, its pull request consumer.
   release-attribution:
     name: Release attribution and license gate
-    needs: [changes, lint-workflows]
+    needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -179,7 +185,7 @@ jobs:
   # pushes; blocking on version tags and candidate dispatches.
   dependency-audit:
     name: Dependency vulnerability and license scan
-    needs: [changes, lint-workflows]
+    needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -229,7 +235,7 @@ jobs:
 
   rust-quality:
     name: Rust quality
-    needs: [changes, lint-workflows]
+    needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
@@ -249,10 +255,13 @@ jobs:
 
   headless:
     name: Headless without inference plugins
-    needs: [changes, lint-workflows]
+    needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    env:
+      # Every step shares one value: a different one rebuilds every dependency.
+      RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -266,22 +275,19 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fetch --locked --manifest-path rust/Cargo.toml
       - run: python3 scripts/release/check-dependency-features.py --s3
-      # Ordinary default/headless jobs omit the optional reader. These explicit
-      # local-protocol checks qualify enabled S3 without cloud credentials.
-      - name: Test enabled S3 reader and shared acquisition
-        run: 'cargo test --locked --offline --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3 --test integration -- --test-threads=1 s3_reader:: s3_acquisition::'
-      - name: Test enabled S3 signing and bounded prefix discovery
-        run: 'cargo test --locked --offline --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3 --lib acquisition::s3:: -- --test-threads=1'
-      - name: Lint enabled S3 implementation
-        run: cargo clippy --locked --offline --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3,test-support --all-targets -- -D warnings
-      # Lint compiles these workflows; this runs them, so a stale expectation
-      # cannot hide behind a compile-only gate.
-      - name: Test enabled S3 import workflows
-        run: 'cargo test --locked --offline --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3,test-support --test integration --test registry_override -- --skip s3_reader:: --skip s3_acquisition::'
+      # Each cargo feature set compiles the whole library again, which costs
+      # more than running its tests, so this job builds two: S3 with Hugging
+      # Face (test-support includes hf-client), and no features at all.
+      # Local-protocol S3 checks need no cloud credentials.
+      - name: Test the library with S3 and Hugging Face, without inference
+        run: cargo test --locked --offline --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3,test-support --tests
+      # S3 alone, without hf-client or the test-only features: no other gate
+      # compiles the library this way.
+      - name: Lint the library with only S3 enabled
+        run: cargo clippy --locked --offline --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3 --lib -- -D warnings
       # Separate package invocations prevent workspace feature unification from
       # silently enabling the features this gate is supposed to exclude.
       - run: cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --no-default-features
-      - run: cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features hf-client
       - run: cargo test --locked --manifest-path rust/Cargo.toml -p pumas-rpc --no-default-features
       - name: Build inference-disabled release backend
         if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || (github.event_name == 'workflow_dispatch' && inputs.build_candidates)
@@ -415,12 +421,13 @@ jobs:
             ${{ runner.temp }}/inference-candidate/*.sha256
           if-no-files-found: ignore
 
-  # The review jobs also run on pushes to main, so the merged commit gets the
-  # same gates as its pull request (a merge result can differ from the PR head).
+  # The optimized (LTO) build makes this the slowest review job, so a pull
+  # request runs it only when it changes an input of the candidate or carries
+  # ci:package. Every push to main runs it.
   review-inference-linux:
     name: Review Linux inference candidate
-    needs: [changes, lint-workflows, release-attribution]
-    if: needs.changes.outputs.rust == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && !inputs.build_candidates))
+    needs: [changes, release-attribution]
+    if: needs.changes.outputs.package == 'true' && (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref == 'refs/heads/main') || (github.event_name == 'workflow_dispatch' && !inputs.build_candidates))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -494,7 +501,7 @@ jobs:
 
   build-frontend:
     name: Frontend and desktop contracts
-    needs: [changes, lint-workflows]
+    needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -565,59 +572,69 @@ jobs:
           path: packages/desktop-contract/generated/
           if-no-files-found: error
 
-  # Native hosts qualify the Rust behavior that depends on the OS. Each shard
-  # builds its own cargo configurations once (scripts/rust/native_qualification.py)
-  # so the three shards run in parallel instead of one long serial job.
+  # Windows and macOS qualify the Rust behavior that depends on the OS. Each
+  # shard builds its own cargo configurations once
+  # (scripts/rust/native_qualification.py), so on Windows the three shards run
+  # in parallel. macOS runs all three in one job: GitHub has too few macOS
+  # machines, and drops a job that waits too long for one, which failed main.
+  # Linux runs only the Python suites here: rust-quality and headless run every
+  # one of these cargo tests on Linux.
   torch-quality:
     name: Native QA (${{ matrix.os }}, ${{ matrix.shard }})
-    needs: [changes, lint-workflows]
+    needs: changes
     if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: [windows-2025]
         shard: [torch, default-features, inference-disabled]
         # Pull requests skip macOS unless the changes job asks for it.
-        exclude: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '[]' || '[{"os":"macos-15"}]') }}
+        include: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '[{"os":"ubuntu-24.04","shard":"torch"},{"os":"macos-15","shard":"all"}]' || '[{"os":"ubuntu-24.04","shard":"torch"}]') }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
+    env:
+      # The test builds deny warnings themselves, so a cfg-specific warning
+      # (an import used only on Linux) fails here and not first in a candidate
+      # run. Every step shares one value: a different one rebuilds everything.
+      RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install repository Rust toolchain
         run: rustup toolchain install --no-self-update
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - if: runner.os != 'Linux'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: rust -> target
           key: torch-native-${{ runner.os }}-${{ matrix.shard }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - if: matrix.shard == 'torch'
+      - if: matrix.shard == 'torch' || matrix.shard == 'all'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: .python-version
           cache: pip
           cache-dependency-path: torch-server/requirements-dev.lock
-      - if: matrix.shard == 'torch'
+      - if: matrix.shard == 'torch' || matrix.shard == 'all'
         run: python -m pip install --require-hashes -r torch-server/requirements-dev.lock
-      - if: matrix.shard == 'torch'
+      - if: matrix.shard == 'torch' || matrix.shard == 'all'
         run: python -m ruff check torch-server scripts/ci scripts/release scripts/rust rust/crates/pumas-core/src/conversion/ranking_head_script.py rust/crates/pumas-core/src/conversion/script_tests
-      - if: matrix.shard == 'torch'
+      - if: matrix.shard == 'torch' || matrix.shard == 'all'
         run: python -m ruff format --check torch-server scripts/ci scripts/release scripts/rust rust/crates/pumas-core/src/conversion/ranking_head_script.py rust/crates/pumas-core/src/conversion/script_tests
       - name: Test native packaged release contracts
-        if: matrix.shard == 'torch'
+        if: matrix.shard == 'torch' || matrix.shard == 'all'
         working-directory: scripts/release
         run: python -m unittest -v test_inference_release test_release_metadata test_shipped_image_notices test_text_io_encoding
       - name: Test native headless owner root identity
-        if: matrix.shard == 'torch'
+        if: matrix.shard == 'torch' || matrix.shard == 'all'
         working-directory: scripts/release
         run: python -m unittest -v test_headless_inference.OwnerContractTests
       # Fixtures validate tags and resolver behavior; the native tests below
       # validate host APIs without claiming GPU inference or model support.
-      - if: matrix.shard == 'torch'
+      - if: matrix.shard == 'torch' || matrix.shard == 'all'
         run: python -m unittest discover -s torch-server/tests
       - name: Test ranking-head derivation script
-        if: matrix.shard == 'torch'
+        if: matrix.shard == 'torch' || matrix.shard == 'all'
         run: python -m unittest discover -s rust/crates/pumas-core/src/conversion/script_tests
       # The acceptance tooling waits on process groups with os.waitid, which
       # CPython provides on macOS only from 3.13; the repository runtime stays
@@ -626,40 +643,33 @@ jobs:
         with:
           python-version-file: scripts/release/acceptance.python-version
       - name: Self-test native Torch acceptance script
-        if: matrix.shard == 'torch'
+        if: matrix.shard == 'torch' || matrix.shard == 'all'
         run: python scripts/release/torch-managed-python-acceptance.py --self-test
       - name: Self-test acquisition qualification oracles
         run: python scripts/release/test_acquisition_qualification.py
       - name: Test cross-owner core acquisition joins
-        if: matrix.shard == 'default-features'
+        if: matrix.shard == 'default-features' || matrix.shard == 'all'
         run: python scripts/release/test-acquisition-integration.py --package pumas-library --minimum 5
       - name: Test cross-owner RPC and native acquisition shutdown
-        if: matrix.shard == 'default-features'
+        if: matrix.shard == 'default-features' || matrix.shard == 'all'
         run: python scripts/release/test-acquisition-integration.py --package pumas-rpc --features test-support --minimum 2
-      - name: Test cross-owner core joins with HF-only features
-        if: matrix.shard == 'inference-disabled'
-        run: python scripts/release/test-acquisition-integration.py --package pumas-library --no-default-features --features hf-client --minimum 5
+      - name: Test cross-owner core joins without inference
+        if: matrix.shard == 'inference-disabled' || matrix.shard == 'all'
+        run: python scripts/release/test-acquisition-integration.py --package pumas-library --no-default-features --features s3,hf-client --minimum 5
       - name: Test cross-owner inference-disabled RPC shutdown
-        if: matrix.shard == 'inference-disabled'
+        if: matrix.shard == 'inference-disabled' || matrix.shard == 'all'
         run: python scripts/release/test-acquisition-integration.py --package pumas-rpc --no-default-features --features test-support --minimum 1
-      # The release jobs build with -D warnings on each OS, but only in
-      # candidate runs; cfg-specific warnings (an import used only on Linux)
-      # otherwise reach main unseen. Rust quality covers Linux on every trigger.
-      - name: Check platform warnings
-        if: runner.os != 'Linux' && matrix.shard == 'default-features'
-        env:
-          RUSTFLAGS: -D warnings
-        run: cargo check --locked --manifest-path rust/Cargo.toml --workspace --exclude pumas_rustler --all-targets
-      # --all-targets turns on the test-only isolated-secrets feature, so the
-      # product library (the OS keychain path) is checked on its own.
-      - name: Check product library warnings
-        if: runner.os != 'Linux' && matrix.shard == 'default-features'
-        env:
-          RUSTFLAGS: -D warnings
-        run: cargo check --locked --manifest-path rust/Cargo.toml -p pumas-library --lib
+      # Test builds turn on the test-only isolated-secrets feature, so the
+      # product library (the OS keychain path) is checked on its own, with the
+      # UniFFI bindings, which no native test builds. llama-cpp-native-e2e
+      # builds the product pumas-rpc and app manager.
+      - name: Check product library and bindings warnings
+        if: matrix.shard == 'default-features' || matrix.shard == 'all'
+        run: cargo check --locked --manifest-path rust/Cargo.toml -p pumas-library -p pumas-uniffi --lib
       # One cargo invocation per configuration; every filter must match a
       # runnable test on this host, and every exit status is checked.
       - name: Test native Rust behavior (${{ matrix.shard }})
+        if: runner.os != 'Linux'
         run: python scripts/rust/native_qualification.py --shard ${{ matrix.shard }}
       # Live: today's trellis.cpp listing offers every build as its upstream
       # Windows zip, and the smallest one downloads with the publisher's
@@ -682,8 +692,8 @@ jobs:
   # cuBLAS or the Visual C++ runtime.
   basalt-arm64:
     name: Basalt Arm64 stub checks (${{ matrix.os }})
-    needs: [changes, lint-workflows]
-    if: needs.changes.outputs.rust == 'true'
+    needs: changes
+    if: needs.changes.outputs.arm64 == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -760,7 +770,7 @@ jobs:
   # to check that its CUDA runtime DLLs land beside the server.
   llama-cpp-native-e2e:
     name: llama.cpp native RPC E2E (${{ matrix.os }})
-    needs: [changes, lint-workflows]
+    needs: changes
     if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
@@ -771,6 +781,8 @@ jobs:
         exclude: ${{ fromJSON(needs.changes.outputs.macos == 'true' && '[]' || '[{"os":"macos-15"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    env:
+      RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -785,6 +797,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version-file: scripts/release/acceptance.python-version
+      # Denies warnings: on Windows and macOS this is the review's only build
+      # of the product pumas-rpc.
       - name: Build native RPC for llama.cpp acceptance
         run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc
       # The backend lists llama.cpp releases through the GitHub API; the job's
@@ -826,7 +840,7 @@ jobs:
   # launcher-data/plugins/evidence/community-tokens-windows-x86_64-connector.json.
   community-tokens-windows-e2e:
     name: Community Tokens connector E2E (windows-2025)
-    needs: [changes, lint-workflows]
+    needs: changes
     if: needs.changes.outputs.rust == 'true'
     runs-on: windows-2025
     timeout-minutes: 90
@@ -1459,9 +1473,9 @@ jobs:
       - name: Describe every final candidate artifact and metadata byte
         run: python scripts/release/write-release-metadata.py release-candidate --build-id "github-${{ github.run_id }}-${{ github.run_attempt }}"
       # The release-artifact check: exactly the plan's assets, an SBOM bound to
-      # each artifact's bytes, provenance for this commit, and full checksums.
+      # each artifact's bytes, and full checksums.
       - name: Verify the candidate carries every planned release asset
-        run: node scripts/release/check-artifacts.mjs release-candidate release-assets "${{ github.sha }}"
+        run: node scripts/release/check-artifacts.mjs release-candidate release-assets
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-candidate

@@ -129,7 +129,7 @@ Mockup element, the frontend view it replaces, and the backend data it needs.
 | ID | Gap | Disposition |
 | --- | --- | --- |
 | G1 | The GUI decides which engine can run a model from a hand-written table (`utils/runtimeProviderDescriptors.ts`: formats, launch-on-serve, placement controls). This is functionality living in the UI. | **Filled (M1).** Extend `get_runtime_providers` additively with each provider's artifact formats, serving tasks, launch-on-serve modes and placement controls, from `ProviderBehavior`. Delete the frontend table. |
-| G2 | No per-model answer to "which engines can run this, and why not". | **Filled (M1).** New `get_model_run_options { model_id }`: one entry per registered provider with `runnable` or a refusal `{ code, message }` from the same checks `validate_model_serving` applies. |
+| G2 | No per-model answer to "which engines can run this, and why not". | **Filled (M1).** New `get_model_run_options { model_id }`: one entry per registered provider with `runnable` or a refusal `{ code, message }` from the same checks `validate_model_serving` applies: the model's artifact format, and its task against the provider's serving tasks ([#357](https://github.com/MrScripty/Pumas-Library/issues/357)). Search results carry the same answer as `runtimeProviders`. |
 | G3 | No memory estimate or fit check before running. | **Filled (M1).** `get_model_run_options` returns the model's weight bytes and, per offered placement, the VRAM and RAM it would add and whether that fits in the free memory the telemetry sampler last observed, with the basis of the estimate. Context (KV cache) memory is not modelled yet; the basis says so and the run panel shows it. |
 | G4 | Served models report one `memory_bytes` (only Ollama fills it); the band wants VRAM and RAM per model. | **Defer.** Band shows a segment per model that reports memory, attributed by placement, and folds the rest into "other". Owner: serving providers. Trigger: per-provider memory measurement lands. |
 | G5 | No "request in flight" signal per served model (the ripple). | **Defer.** The ripple is wired to an optional field and stays off until the gateway publishes it. Owner: gateway. |
@@ -162,8 +162,7 @@ Mockup element, the frontend view it replaces, and the backend data it needs.
 | (current GUI) "Serve" inside the metadata runtime-route tab | Removed; run from the library row | The route tab keeps saving the model's preset; the run panel is the one place to run |
 | "Save as preset" in the run panel | "Edit presets" opens the engine page | Creating presets stays with the preset editor (one owner) |
 | Find models: one button per quant with its size | Up to three single-file choices get their own button; more choices, and multi-file groups, are chosen in the download menu, which always lists every choice and **All files** | A GGUF repository often has twenty or more quants; one button each would wrap the row many times |
-| Find models: "Already in your library" on a quant | Not shown | No backend fact says which choices are already in the library (CG-I8) |
-| (current GUI) Coloured engine chips on a search result | The backend's format-based engine list, as neutral text | Colour means "this engine" only, and the list names engines Pumas does not run; engine marks need a task-aware backend answer (CG-I9) |
+| (no mockup element) Engines on a search result | Engine marks for the engines the backend's task-aware answer says run it (`runtimeProviders`) | The mockup shows none; a result should say what can run it, from the same answer as run options (CG-I9) |
 
 ## Decisions Pending Owner
 

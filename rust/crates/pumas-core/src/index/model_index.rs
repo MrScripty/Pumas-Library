@@ -783,6 +783,33 @@ impl ModelIndex {
             .map_err(Into::into)
     }
 
+    /// Every model whose metadata records one of `repo_ids` as its source
+    /// repository, compared as Hugging Face compares them (ignoring case).
+    pub fn find_by_repo_ids(&self, repo_ids: &[String]) -> Result<Vec<ModelRecord>> {
+        if repo_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().map_err(|_| PumasError::Database {
+            message: "Failed to acquire connection lock".to_string(),
+            source: None,
+        })?;
+        let placeholders = vec!["?"; repo_ids.len()].join(",");
+        let mut statement = conn.prepare(&format!(
+            "SELECT id, path, cleaned_name, official_name, model_type,
+                    tags_json, hashes_json, metadata_json, updated_at
+             FROM models
+             WHERE lower(json_extract(metadata_json, '$.repo_id')) IN ({placeholders})
+             ORDER BY id"
+        ))?;
+        let lowered: Vec<String> = repo_ids.iter().map(|id| id.to_ascii_lowercase()).collect();
+        let rows = statement.query_map(
+            rusqlite::params_from_iter(lowered.iter()),
+            Self::row_to_record,
+        )?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
     /// Return every model in stable order without applying a pagination cap.
     ///
     /// Unlike the search path, this complete-list contract propagates any row

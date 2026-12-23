@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write SPDX inventories and explicitly unsigned local build provenance."""
+"""Write per-installer SPDX inventories, notices and checksums for the full Linux installers."""
 
 import argparse
 import datetime
@@ -7,7 +7,6 @@ import hashlib
 import json
 from pathlib import Path
 import shutil
-import subprocess
 
 import release_attribution
 
@@ -23,7 +22,6 @@ def write_metadata(directory, extracted):
     version = json.loads((ROOT / "package.json").read_text(encoding="utf-8"))["version"]
     inventory, notices = release_attribution.load_current(ROOT)
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    subjects = []
     for filename, tree in (
         (
             f"PumasLibrary_{version}_Portable_Linux_x86_64.AppImage",
@@ -35,7 +33,6 @@ def write_metadata(directory, extracted):
         if hash_file(tree / "resources/THIRD-PARTY-NOTICES.txt") != hash_file(notices):
             raise ValueError(f"Installer attribution mismatch: {filename}")
         artifact_hash = hash_file(artifact)
-        subjects.append({"name": filename, "digest": {"sha256": artifact_hash}})
         files = []
         for path in sorted(tree.rglob("*")):
             if not path.is_file() or path.is_symlink():
@@ -128,54 +125,12 @@ def write_metadata(directory, extracted):
             json.dumps(document, indent=2) + "\n", encoding="utf-8"
         )
     shutil.copyfile(notices, directory / f"PumasLibrary_{version}_ThirdPartyNotices.txt")
-    revision = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, encoding="utf-8"
-    ).strip()
-    patch = subprocess.check_output(["git", "diff", "HEAD", "--binary"], cwd=ROOT)
-    provenance = {
-        "_type": "https://in-toto.io/Statement/v1",
-        "subject": subjects,
-        "predicateType": "https://slsa.dev/provenance/v1",
-        "predicate": {
-            "buildDefinition": {
-                "buildType": "https://github.com/MrScripty/Pumas-Library/local-release-build/v1",
-                "externalParameters": {
-                    "command": "electron-builder --linux --publish never",
-                    "platform": "linux-x86_64",
-                },
-                "internalParameters": {
-                    "unsigned": True,
-                    "source_revision_role": "repository revision observed at metadata generation; material input hashes identify the packaging inputs",
-                    "assurance": "local self-reported candidate; no SLSA level claimed",
-                    "working_tree_patch_sha256": hashlib.sha256(patch).hexdigest(),
-                    "input_sha256": inventory["input_sha256"],
-                    "notices_sha256": inventory["notices_sha256"],
-                },
-                "resolvedDependencies": [
-                    {
-                        "uri": "git+https://github.com/MrScripty/Pumas-Library",
-                        "digest": {"gitCommit": revision},
-                    }
-                ],
-            },
-            "runDetails": {
-                "builder": {
-                    "id": "https://github.com/MrScripty/Pumas-Library/local-release-preparation"
-                }
-            },
-        },
-    }
-    (directory / f"PumasLibrary_{version}_Provenance.jsonl").write_text(
-        json.dumps(provenance) + "\n", encoding="utf-8"
-    )
     checksums_name = f"PumasLibrary_{version}_Checksums_SHA256.txt"
     final = sorted(p for p in directory.iterdir() if p.is_file() and p.name != checksums_name)
     (directory / checksums_name).write_text(
         "".join(f"{hash_file(p)}  {p.name}\n" for p in final), encoding="utf-8"
     )
-    print(
-        f"Wrote per-installer SPDX inventories, unsigned provenance and checksums for {len(final)} files"
-    )
+    print(f"Wrote per-installer SPDX inventories, notices and checksums for {len(final)} files")
 
 
 if __name__ == "__main__":

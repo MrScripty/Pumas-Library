@@ -170,10 +170,13 @@ export function useRemoteModelSearch({
     setRefreshCount((count) => count + 1);
   }, [canRefresh, searchQuery]);
 
-  const hydrateModelDetails = useCallback(async (model: RemoteModelInfo): Promise<void> => {
+  // `refresh` asks the backend again for a result whose details are already
+  // loaded, so its "already in your library" marks follow a finished download.
+  const loadModelDetails = useCallback(async (model: RemoteModelInfo, refresh: boolean): Promise<void> => {
     if (!enabled || selectedSource === 'cached' || hydrationContextRef.current !== requestContext) return;
     const currentModel = resultsRef.current.find(entry => entry.repoId === model.repoId);
-    if (!currentModel || hasExactDownloadDetails(currentModel) || hydratedRepoIdsRef.current.has(model.repoId)) {
+    if (!currentModel) return;
+    if (!refresh && (hasExactDownloadDetails(currentModel) || hydratedRepoIdsRef.current.has(model.repoId))) {
       return;
     }
     if (!isAPIAvailable()) {
@@ -184,7 +187,9 @@ export function useRemoteModelSearch({
     const repoId = model.repoId;
     const existing = inFlightHydrationsRef.current.get(repoId);
     if (existing) {
-      return existing;
+      // A request already in flight may predate the finished download: ask
+      // again once it settles.
+      return refresh ? existing.then(() => loadModelDetails(model, true)) : existing;
     }
 
     const generation = generationRef.current;
@@ -246,6 +251,10 @@ export function useRemoteModelSearch({
           repoId,
           error: hydrateError instanceof Error ? hydrateError.message : hydrateError,
         });
+        // A failed background refresh keeps the choices the row already has.
+        if (refresh && hasExactDownloadDetails(latest)) {
+          return;
+        }
         setHydrationErrors(prev => ({ ...prev, [repoId]: hydrateError instanceof Error
           ? hydrateError.message : 'Download details are unavailable.' }));
       } finally {
@@ -264,6 +273,19 @@ export function useRemoteModelSearch({
     return request;
   }, [enabled, selectedSource, requestContext]);
 
+  const hydrateModelDetails = useCallback(
+    (model: RemoteModelInfo): Promise<void> => loadModelDetails(model, false),
+    [loadModelDetails],
+  );
+
+  /** Reloads the download details of the listed results after their downloads finish. */
+  const refreshDownloadDetails = useCallback((repoIds: string[]): void => {
+    for (const repoId of repoIds) {
+      const model = resultsRef.current.find((entry) => entry.repoId === repoId);
+      if (model) void loadModelDetails(model, true);
+    }
+  }, [loadModelDetails]);
+
   return {
     results: visibleResults,
     isCachedSearch: selectedSource === 'cached',
@@ -274,6 +296,7 @@ export function useRemoteModelSearch({
     hydratedRepoIds,
     hydrationErrors,
     hydrateModelDetails,
+    refreshDownloadDetails,
     refresh,
     canRefresh,
   };

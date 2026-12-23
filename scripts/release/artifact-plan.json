@@ -494,12 +494,6 @@
         }
       },
       {
-        "id": "release-provenance",
-        "format": "in-toto-jsonl",
-        "filename": "PumasLibrary_{version}_Provenance.jsonl",
-        "covers": "all release artifacts"
-      },
-      {
         "id": "project-license",
         "format": "text",
         "filename": "LICENSE.txt",

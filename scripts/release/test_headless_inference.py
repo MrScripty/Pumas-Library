@@ -535,22 +535,55 @@ class ArchiveTests(unittest.TestCase):
 
     def test_unpinned_schema_file_is_refused_before_it_is_held(self):
         _, _, contract, schema, _ = fixture(self.root)
+        digest = contract["expected"]["schema_sha256"]
         schema_path = self.root / "schema.json"
         schema_path.write_bytes(schema + b" ")
-        held = []
-        real_open = Path.open
-
-        def watch(path, *args, **kwargs):
-            stream = real_open(path, *args, **kwargs)
-            held.append(path)
-            return stream
-
-        with mock.patch.object(Path, "open", watch):
+        with mock.patch.object(package, "decode_schema") as decode:
             with self.assertRaisesRegex(ValueError, "schema/cohort mismatch"):
-                package.schema_bytes(schema_path, contract["expected"]["schema_sha256"])
-        self.assertEqual(held, [schema_path], "only the hashing pass opened the file")
+                package.schema_bytes(schema_path, digest)
+        decode.assert_not_called()
         with self.assertRaisesRegex(ValueError, "trusted schema hash is required"):
             package.schema_bytes(schema_path, "")
+        link = self.root / "schema-link.json"
+        schema_path.write_bytes(schema)
+        if hasattr(os, "O_NOFOLLOW"):
+            link.symlink_to(schema_path)
+            with self.assertRaises(OSError):
+                package.schema_bytes(link, digest)
+        if hasattr(os, "mkfifo"):
+            fifo = self.root / "schema.fifo"
+            os.mkfifo(fifo)
+            with self.assertRaisesRegex(ValueError, "schema must be a regular file"):
+                package.schema_bytes(fifo, digest)
+        self.assertEqual(package.schema_bytes(schema_path, digest), schema)
+
+    def test_schema_read_is_bounded_and_refuses_a_change(self):
+        _, _, contract, schema, _ = fixture(self.root)
+        digest = contract["expected"]["schema_sha256"]
+        schema_path = self.root / "schema.json"
+        schema_path.write_bytes(schema)
+        with mock.patch.object(package, "MAX_PACKAGE", len(schema) - 1):
+            with self.assertRaisesRegex(ValueError, "schema exceeds bounded package size"):
+                package.schema_bytes(schema_path, digest)
+        with self.assertRaisesRegex(ValueError, "schema exceeds bounded package size"):
+            package.schema_bytes(schema_path, digest, len(schema) - 1)
+        with self.assertRaisesRegex(ValueError, "declared size mismatch"):
+            package.schema_bytes(schema_path, digest, len(schema) + 1)
+
+        class Grows(io.BufferedReader):
+            def seek(self, *args):
+                position = super().seek(*args)
+                with open(schema_path, "ab") as stream:
+                    stream.write(b" ")
+                return position
+
+        def grows(descriptor, mode):
+            # The same descriptor, with a file that grows once it is rewound.
+            return Grows(io.FileIO(descriptor, "rb", closefd=True))
+
+        with mock.patch.object(package.os, "fdopen", grows):
+            with self.assertRaisesRegex(ValueError, "schema changed while it was read"):
+                package.schema_bytes(schema_path, digest)
 
     def test_member_count_and_provisional_projection_refused(self):
         archive = self.root / "too-many.tar.gz"

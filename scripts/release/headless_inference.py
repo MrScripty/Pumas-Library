@@ -17,6 +17,7 @@ import platform
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -246,23 +247,30 @@ def decode_schema(data, expected_sha256):
     return decode_json(data)
 
 
-def schema_bytes(path, expected_sha256):
+def schema_bytes(path, expected_sha256, declared_size=None):
     """Read the protocol schema at `path`, pinned by the contract's digest.
 
-    The file is hashed as it streams, before any of it is held, so a file
-    that does not match is refused without being read into memory.
+    One descriptor is opened without following links and must be a regular
+    file. It is hashed as it streams, before any of it is held, so a file that
+    does not match is refused without being read into memory. A caller that
+    knows the authenticated size passes it, and the read stops there.
     """
-    path = Path(path)
-    require(not path.is_symlink() and path.is_file(), "schema must be a regular file")
     require(HEX64.fullmatch(expected_sha256 or ""), "trusted schema hash is required")
-    digest, size = hashlib.sha256(), 0
-    with path.open("rb") as stream:
-        while chunk := stream.read(65536):
+    limit = MAX_PACKAGE if declared_size is None else declared_size
+    # O_NONBLOCK keeps a FIFO from blocking the open; S_ISREG then refuses it.
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(Path(path), flags)
+    with os.fdopen(descriptor, "rb") as stream:
+        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "schema must be a regular file")
+        digest, size = hashlib.sha256(), 0
+        while chunk := stream.read(min(65536, limit - size + 1)):
             size += len(chunk)
-            require(size <= MAX_PACKAGE, "schema exceeds bounded package size")
+            require(size <= limit, "schema exceeds bounded package size")
             digest.update(chunk)
-    require(digest.hexdigest() == expected_sha256, "schema/cohort mismatch")
-    with path.open("rb") as stream:
+        require(declared_size is None or size == declared_size, "declared size mismatch")
+        require(digest.hexdigest() == expected_sha256, "schema/cohort mismatch")
+        stream.seek(0)
         data = stream.read(size + 1)
     require(len(data) == size, "schema changed while it was read")
     decode_schema(data, expected_sha256)
@@ -676,10 +684,11 @@ def extract_verified(archive_path, expected_sha256, destination):
                 == canonical(manifest["build"]),
                 "embedded build record mismatch",
             )
-            # Extraction held it to its declared size and checked its digest.
-            decode_schema(
-                (destination / "protocol-schema.json").read_bytes(),
+            # Read back no further than its declared size, against its digest.
+            schema_bytes(
+                destination / "protocol-schema.json",
                 manifest["compatibility"]["expected"]["schema_sha256"],
+                manifest["files"]["protocol-schema.json"]["bytes"],
             )
             (destination / target["binary"]).chmod(0o755)
         except Exception:

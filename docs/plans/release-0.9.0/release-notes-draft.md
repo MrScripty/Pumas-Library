@@ -309,7 +309,8 @@ size and a **Remove prepared files** action
 - **stable-diffusion.cpp on Windows and macOS.** Pumas's install, launch,
   health and stop handling is verified in CI against a stub; it has never
   run real sd.cpp or a GPU on these platforms
-  ([Windows evidence](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/evidence/sd-cpp-windows-x86_64.json),
+  ([#397](https://github.com/MrScripty/Pumas-Library/pull/397);
+  [Windows evidence](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/evidence/sd-cpp-windows-x86_64.json),
   [macOS evidence](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/evidence/sd-cpp-macos-aarch64.json)).
   Hosted CI runners have no GPU, so no real build or model is downloaded
   there. Older upstream releases whose Windows CPU build is split by

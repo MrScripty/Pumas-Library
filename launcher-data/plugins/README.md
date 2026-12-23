@@ -63,6 +63,17 @@ Python environment. It needs no adapter code; see
   `memoryFraction` (`args` with `{value}`, and the `headroom` kept free on a
   GPU, and optionally on the CPU, as a `fraction` below 1 and `bytes`,
   whichever is larger).
+- `worker.launch.toolCalls` and `worker.launch.reasoning` (optional) declare
+  the server's output parsers. Each gives the `args` that pass a parser
+  (`{value}` and nothing else), ordered `rules`, and `otherParsers`: names a
+  preset may choose that no rule selects. A rule names its `parser` and at
+  least one fact the model must have: `modelTypes` or `architectures` from
+  its `config.json`, or `chatTemplateContains`, text its chat template must
+  contain. Every fact a rule names must hold, and the first rule that
+  matches wins. Parser names are ASCII letters, digits, `_`, `.` and `-`,
+  at most 64 characters: each becomes a preset choice id.
+  Each kind becomes a preset option (`tool_call_parser`,
+  `reasoning_parser`), so `placement.presetOptions` may not use those ids.
 - `placement.controls.<control>.args` renders the control's value
   (`{value}`), for example `--max-model-len {value}`.
 - `release.builds` lists the builds a release installs as, each with an `id`

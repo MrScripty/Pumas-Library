@@ -67,6 +67,26 @@
         "TRANSFORMERS_OFFLINE": "1"
       },
       "readiness": {"health": "/health", "models": "/v1/models"},
+      "toolCalls": {
+        "args": ["--enable-auto-tool-choice", "--tool-call-parser", "{value}"],
+        "rules": [
+          {"parser": "openai", "modelTypes": ["gpt_oss"]},
+          {"parser": "qwen3_coder", "chatTemplateContains": ["<function=", "<parameter="]},
+          {"parser": "hermes", "chatTemplateContains": ["<tool_call>"]},
+          {"parser": "mistral", "chatTemplateContains": ["[TOOL_CALLS]"]},
+          {"parser": "llama3_json", "chatTemplateContains": ["<|start_header_id|>", "respond with a JSON for a function call"]}
+        ],
+        "otherParsers": ["pythonic", "llama4_pythonic"]
+      },
+      "reasoning": {
+        "args": ["--reasoning-parser", "{value}"],
+        "rules": [
+          {"parser": "openai_gptoss", "modelTypes": ["gpt_oss"]},
+          {"parser": "qwen3", "chatTemplateContains": ["<think>", "enable_thinking"]},
+          {"parser": "deepseek_v3", "modelTypes": ["deepseek_v3"], "chatTemplateContains": ["<think>", "thinking is defined"]},
+          {"parser": "deepseek_r1", "modelTypes": ["deepseek_v3", "qwen2", "llama"], "chatTemplateContains": ["<think>"]}
+        ]
+      },
       "memoryFraction": {
         "args": ["--gpu-memory-utilization", "{value}"],
         "headroom": {"gpu": {"fraction": 0.1, "bytes": 1073741824}}

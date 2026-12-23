@@ -17,7 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   launch, readiness and serving mechanism, with usage statistics off.
   SGLang needs the host's CUDA compiler (`nvcc`): without it, its install and
   launch are refused with a reason naming it; Pumas never installs the
-  toolkit. `/v1/models` reports their engine, version and device. See
+  toolkit. `/v1/models` reports their engine, version and device. Both
+  serve OpenAI tool calls and separate the model's thinking: each launch
+  passes the tool-call and reasoning parsers that the model's own
+  `config.json` and chat template call for, chosen by rules in the plugin
+  manifests. A model that matches no rule is served without a parser, with
+  the reason. `/v1/models`, `/v1/served-models` and `/v1/capabilities`
+  report each serving's `tool_calls` and `reasoning`. A preset can choose a
+  parser or turn one off. See
   [docs/runtimes/vllm-sglang.md](docs/runtimes/vllm-sglang.md).
 - Basalt version management: every published Basalt release is listed and
   any of them installs through the shared version manager, with no version

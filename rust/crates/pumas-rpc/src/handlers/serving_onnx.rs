@@ -217,6 +217,8 @@ async fn serve_onnx_model_on_host(
         memory_bytes: None,
         loaded_at: None,
         last_error: None,
+        tool_calls: None,
+        reasoning: None,
     };
     let mut snapshot = match state
         .api

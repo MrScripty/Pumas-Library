@@ -191,6 +191,8 @@ async fn unserve_onnx_model_removes_stale_status_when_session_is_absent() {
             memory_bytes: None,
             loaded_at: None,
             last_error: None,
+            tool_calls: None,
+            reasoning: None,
         })
         .await
         .unwrap();

@@ -61,6 +61,27 @@
         "TRANSFORMERS_OFFLINE": "1"
       },
       "readiness": {"health": "/health", "models": "/v1/models"},
+      "toolCalls": {
+        "args": ["--tool-call-parser", "{value}"],
+        "rules": [
+          {"parser": "gpt-oss", "modelTypes": ["gpt_oss"]},
+          {"parser": "qwen3_coder", "chatTemplateContains": ["<function=", "<parameter="]},
+          {"parser": "qwen", "modelTypes": ["qwen2", "qwen2_moe", "qwen3", "qwen3_moe"], "chatTemplateContains": ["<tool_call>"]},
+          {"parser": "hermes", "chatTemplateContains": ["<tool_call>"]},
+          {"parser": "mistral", "chatTemplateContains": ["[TOOL_CALLS]"]},
+          {"parser": "llama3", "chatTemplateContains": ["<|start_header_id|>", "respond with a JSON for a function call"]}
+        ],
+        "otherParsers": ["pythonic"]
+      },
+      "reasoning": {
+        "args": ["--reasoning-parser", "{value}"],
+        "rules": [
+          {"parser": "gpt-oss", "modelTypes": ["gpt_oss"]},
+          {"parser": "qwen3", "chatTemplateContains": ["<think>", "enable_thinking"]},
+          {"parser": "deepseek-v3", "modelTypes": ["deepseek_v3"], "chatTemplateContains": ["<think>", "thinking is defined"]},
+          {"parser": "deepseek-r1", "modelTypes": ["deepseek_v3", "qwen2", "llama"], "chatTemplateContains": ["<think>"]}
+        ]
+      },
       "memoryFraction": {
         "args": ["--mem-fraction-static", "{value}"],
         "headroom": {"gpu": {"fraction": 0.15, "bytes": 1073741824}}

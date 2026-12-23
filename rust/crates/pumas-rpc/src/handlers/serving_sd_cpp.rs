@@ -235,6 +235,8 @@ async fn serve_sd_cpp_model(
         memory_bytes: None,
         loaded_at: None,
         last_error: None,
+        tool_calls: None,
+        reasoning: None,
     };
     state
         .sd_cpp_runtimes

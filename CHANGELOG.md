@@ -145,6 +145,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- The headless inference candidate builds again. Its protocol schema, the
+  desktop contract exported by `pumas-rpc`, passed 1 MiB, and the release
+  scripts held it to the 1 MiB bound for small metadata, so "Review Linux
+  inference candidate" failed with "metadata exceeds bounded size". The
+  schema is now bounded by the digest the compatibility contract pins: a
+  schema file is hashed as it streams and refused before it is held when it
+  does not match, and the archive's schema member is held to its declared
+  size and digest. Manifests, checksum lists and build records keep the
+  1 MiB bound.
+
 - Connector status says why it is reconnecting. `reconnecting` gains
   `reason`: the connector's own (Community Tokens' `disconnected` reason,
   such as "box switched off by the gateway steward"), or why Pumas restarts

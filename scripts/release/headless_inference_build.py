@@ -9,7 +9,6 @@ grants inference acceptance.
 
 import argparse
 import copy
-import hashlib
 import json
 import os
 import platform
@@ -165,10 +164,7 @@ def produce(
         in ({"arm64", "aarch64"} if target["machine"] == "arm64" else {"x86_64", "amd64"}),
         "native target unavailable on this host",
     )
-    package.decode(schema)
-    require(
-        hashlib.sha256(schema).hexdigest() == expected["schema_sha256"], "schema/cohort mismatch"
-    )
+    package.decode_schema(schema, expected["schema_sha256"])
     with (repository / "rust/Cargo.toml").open("rb") as stream:
         version = tomllib.load(stream)["workspace"]["package"]["version"]
     require(version == expected["version"], "source package version mismatch")
@@ -346,11 +342,12 @@ def main():
     for name in ("schema", "license", "notices", "output-dir"):
         parser.add_argument(f"--{name}", type=Path, required=True)
     args = parser.parse_args()
+    contract = package.read_pinned_json(args.contract, args.contract_sha256)
     evidence = produce(
         args.repository,
         args.target,
-        package.read_pinned_json(args.contract, args.contract_sha256),
-        package.metadata_bytes(args.schema),
+        contract,
+        package.schema_bytes(args.schema, package.validate_contract(contract)["schema_sha256"]),
         args.license,
         args.notices,
         args.output_dir,

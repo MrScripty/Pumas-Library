@@ -59,8 +59,13 @@ install through the version manager.
   [#256](https://github.com/MrScripty/Pumas-Library/pull/256)). It installs
   upstream's current builds:
   - Linux: CUDA, Vulkan, ROCm and CPU.
-  - Windows: CUDA 12, Vulkan, ROCm and CPU.
-  - macOS: Metal.
+  - Windows x64: CUDA 12, Vulkan, ROCm and CPU.
+  - macOS on Apple silicon: Metal.
+
+  It installs and launches on all three. On Windows and macOS, Pumas's
+  install, launch, health and stop handling is verified in CI against a
+  stub; it has never run real sd.cpp or a GPU on those platforms (see Known
+  limitations).
 
   It serves one `sd-server` per model. Requests can include one reference
   image for editing models, and options for steps, guidance, sampler and
@@ -307,6 +312,15 @@ size and a **Remove prepared files** action
   `custom_sigmas` list keeps the sampler's own schedule is also unproven.
   Only FLUX.3 Image Klein is proven live
   ([evidence](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/evidence/sd-cpp-linux-x86_64.json)).
+- **stable-diffusion.cpp on Windows and macOS.** Pumas's install, launch,
+  health and stop handling is verified in CI against a stub; it has never
+  run real sd.cpp or a GPU on these platforms
+  ([#397](https://github.com/MrScripty/Pumas-Library/pull/397);
+  [Windows evidence](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/evidence/sd-cpp-windows-x86_64.json),
+  [macOS evidence](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/evidence/sd-cpp-macos-aarch64.json)).
+  Hosted CI runners have no GPU, so no real build or model is downloaded
+  there. Older upstream releases whose Windows CPU build is split by
+  instruction set list no Windows CPU build.
 - **llama.cpp on Windows and macOS**
   ([report](https://github.com/MrScripty/Pumas-Library/blob/main/docs/plans/release-0.9.0/reports/llama-cpp-windows-macos.md)):
   - It has never generated on a Windows NVIDIA GPU.

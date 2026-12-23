@@ -16,7 +16,38 @@ this GPU first:
 | Windows x64 | `cuda12` (with upstream's CUDA runtime archive), `vulkan`, `rocm`, `cpu` |
 | macOS arm64 | `metal` |
 
-Upstream builds its Linux zips on Ubuntu 26.04, so they need that release's C
+Pumas runs stable-diffusion.cpp on Apple silicon Macs only, and upstream
+publishes no Windows on Arm build. On such a host the versions list offers no
+build, and an install or serve is refused with the reason.
+
+## Platform qualification
+
+| Platform | What has been verified |
+| --- | --- |
+| Linux x64 | A live run of the `cuda` build on an NVIDIA GPU ([evidence](../../launcher-data/plugins/evidence/sd-cpp-linux-x86_64.json)). |
+| Windows x64 | Pumas's install, launch, health and stop handling verified in CI against a stub; never run on real sd.cpp or a GPU on this platform ([evidence](../../launcher-data/plugins/evidence/sd-cpp-windows-x86_64.json)). |
+| macOS arm64 | Pumas's install, launch, health and stop handling verified in CI against a stub; never run on real sd.cpp or a GPU on this platform ([evidence](../../launcher-data/plugins/evidence/sd-cpp-macos-aarch64.json)). |
+
+The Windows and macOS checks run in the `windows-2025` and `macos-15` Native
+QA legs of the Build workflow
+([`scripts/rust/native_qualification.py`](../../scripts/rust/native_qualification.py)).
+They download no sd.cpp release and no model: hosted runners have no GPU and
+too little disk and bandwidth for either. They cover asset selection by OS,
+architecture and GPU against upstream's current and past asset names,
+extraction of fixture zips laid out as upstream packs them (`sd-server.exe`
+at the version root on Windows, beside its DLLs and the CUDA runtime), the
+command line Pumas builds, the refusals (no build for the host, a zip
+without the server, a CUDA build without a fitting NVIDIA driver), and start,
+health, restart and stop of a stand-in server's whole process tree. Whether a
+real build generates images on those platforms is not tested.
+
+Older upstream releases, such as `master-506-c9cd497`, split the Windows CPU
+build by instruction set (`win-avx2-x64` and others) instead of one
+`win-cpu-x64` zip; for those releases the versions list offers the `cuda12`,
+`vulkan` and `rocm` builds only.
+
+Upstream builds its Linux zips on a recent Ubuntu (24.04 or 26.04, by
+release), so they need that release's C
 and C++ runtime versions. After extraction Pumas checks every library the
 build loads: it must ship in the version or be a host-owned system library,
 and the host's copy must define the symbol versions the build needs. An

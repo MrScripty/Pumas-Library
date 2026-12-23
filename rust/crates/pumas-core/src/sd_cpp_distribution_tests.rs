@@ -55,6 +55,198 @@ fn upstream_asset_names_classify_by_build_and_platform() {
     assert_eq!(classify_asset("source.tar.gz"), None);
 }
 
+/// Upstream's asset names across its naming changes: release
+/// master-1283-9c4cbc6 (current), master-886-15f335d (ROCm 7.14, macOS 26.6)
+/// and master-506-c9cd497 (unversioned ROCm, macOS 15, and CPU builds split
+/// by instruction set instead of one `cpu` zip).
+const RELEASES: [(&str, &[&str]); 3] = [
+    (
+        "master-1283-9c4cbc6",
+        &[
+            "cudart-sd-bin-win-cu12-x64.zip",
+            "sd-master-9c4cbc6-bin-Darwin-macOS-26.7.3-arm64.zip",
+            "sd-master-9c4cbc6-bin-Linux-Ubuntu-24.04-x86_64-rocm-10.1.0.zip",
+            "sd-master-9c4cbc6-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip",
+            "sd-master-9c4cbc6-bin-Linux-Ubuntu-24.04-x86_64.zip",
+            "sd-master-9c4cbc6-bin-win-cpu-x64.zip",
+            "sd-master-9c4cbc6-bin-win-cuda12-x64.zip",
+            "sd-master-9c4cbc6-bin-win-rocm-10.1.0-x64.zip",
+            "sd-master-9c4cbc6-bin-win-vulkan-x64.zip",
+        ],
+    ),
+    (
+        "master-886-15f335d",
+        &[
+            "cudart-sd-bin-win-cu12-x64.zip",
+            "sd-master-15f335d-bin-Darwin-macOS-26.6.2-arm64.zip",
+            "sd-master-15f335d-bin-Linux-Ubuntu-24.04-x86_64-rocm-7.14.0.zip",
+            "sd-master-15f335d-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip",
+            "sd-master-15f335d-bin-Linux-Ubuntu-24.04-x86_64.zip",
+            "sd-master-15f335d-bin-win-cpu-x64.zip",
+            "sd-master-15f335d-bin-win-cuda12-x64.zip",
+            "sd-master-15f335d-bin-win-rocm-7.14.0-x64.zip",
+            "sd-master-15f335d-bin-win-vulkan-x64.zip",
+        ],
+    ),
+    (
+        "master-506-c9cd497",
+        &[
+            "cudart-sd-bin-win-cu12-x64.zip",
+            "sd-master-c9cd497-bin-Darwin-macOS-15.7.3-arm64.zip",
+            "sd-master-c9cd497-bin-Linux-Ubuntu-24.04-x86_64-rocm.zip",
+            "sd-master-c9cd497-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip",
+            "sd-master-c9cd497-bin-Linux-Ubuntu-24.04-x86_64.zip",
+            "sd-master-c9cd497-bin-win-avx-x64.zip",
+            "sd-master-c9cd497-bin-win-avx2-x64.zip",
+            "sd-master-c9cd497-bin-win-avx512-x64.zip",
+            "sd-master-c9cd497-bin-win-cuda12-x64.zip",
+            "sd-master-c9cd497-bin-win-noavx-x64.zip",
+            "sd-master-c9cd497-bin-win-rocm-x64.zip",
+            "sd-master-c9cd497-bin-win-vulkan-x64.zip",
+        ],
+    ),
+];
+
+/// The build each release lists for a platform, and the zip it installs.
+fn listed(tag: &str, names: &[&str], os: &str, arch: &str) -> Vec<(String, String)> {
+    installable_releases(vec![release(tag, names)], os, arch, None)
+        .into_iter()
+        .map(|entry| (entry.tag_name, entry.assets[0].name.clone()))
+        .collect()
+}
+
+#[test]
+fn windows_x64_selects_each_builds_zip_across_upstream_naming_changes() {
+    for (tag, names) in RELEASES {
+        let commit = release_commit(tag).unwrap();
+        let zip = |platform: &str| format!("sd-master-{commit}-bin-{platform}.zip");
+        let rocm = names
+            .iter()
+            .find(|name| name.contains("-bin-win-rocm"))
+            .unwrap()
+            .to_string();
+        let mut expected = vec![
+            (format!("{tag}+cuda12"), zip("win-cuda12-x64")),
+            (format!("{tag}+vulkan"), zip("win-vulkan-x64")),
+            (format!("{tag}+rocm"), rocm),
+        ];
+        // The oldest naming splits the CPU build by instruction set; Pumas
+        // offers only upstream's single CPU zip, so that release lists none.
+        if names.contains(&zip("win-cpu-x64").as_str()) {
+            expected.push((format!("{tag}+cpu"), zip("win-cpu-x64")));
+        }
+        assert_eq!(listed(tag, names, "windows", "x86_64"), expected, "{tag}");
+        // The CUDA 12 build downloads its runtime zip beside it.
+        let entry = &installable_releases(
+            vec![release(tag, names)],
+            "windows",
+            "x86_64",
+            Some(SdBuild::Cuda12),
+        )[0];
+        assert_eq!(entry.tag_name, format!("{tag}+cuda12"));
+        assert_eq!(entry.total_size, Some(14), "{tag}");
+    }
+}
+
+#[test]
+fn apple_silicon_selects_the_metal_zip_and_other_macs_and_arm_windows_say_why() {
+    for (tag, names) in RELEASES {
+        let darwin = names
+            .iter()
+            .find(|name| name.contains("-bin-Darwin-"))
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            listed(tag, names, "macos", "aarch64"),
+            [(format!("{tag}+metal"), darwin)],
+            "{tag}"
+        );
+        assert!(listed(tag, names, "macos", "x86_64").is_empty());
+        assert!(listed(tag, names, "windows", "aarch64").is_empty());
+    }
+    assert!(platform_supported("macos", "x86_64")
+        .unwrap_err()
+        .contains("Apple silicon (arm64) only; this host is x86_64"));
+    assert!(platform_supported("windows", "aarch64")
+        .unwrap_err()
+        .contains("x64 builds only for windows; this host is aarch64"));
+    assert!(platform_supported("freebsd", "x86_64")
+        .unwrap_err()
+        .contains("no build for freebsd"));
+}
+
+#[test]
+fn the_recommended_build_follows_the_accelerator_on_windows_and_macos() {
+    let nvidia = HostGpu {
+        nvidia: true,
+        amd: false,
+    };
+    let amd = HostGpu {
+        nvidia: false,
+        amd: true,
+    };
+    let (tag, names) = RELEASES[0];
+    let first = |gpu: &HostGpu, os: &str, arch: &str| {
+        installable_releases(
+            vec![release(tag, names)],
+            os,
+            arch,
+            gpu.recommended_build(os),
+        )
+        .into_iter()
+        .next()
+        .map(|entry| (entry.tag_name, entry.name))
+        .unwrap()
+    };
+    let (cuda, label) = first(&nvidia, "windows", "x86_64");
+    assert_eq!(cuda, format!("{tag}+cuda12"));
+    assert!(label.contains("recommended for this GPU"), "{label}");
+    assert_eq!(first(&amd, "windows", "x86_64").0, format!("{tag}+rocm"));
+    assert_eq!(
+        first(&HostGpu::default(), "windows", "x86_64").0,
+        format!("{tag}+vulkan")
+    );
+    assert_eq!(first(&nvidia, "macos", "aarch64").0, format!("{tag}+metal"));
+}
+
+/// A CUDA build on a host without the NVIDIA driver, or with one too old for
+/// its CUDA runtime, is refused with the reason and where the driver comes
+/// from; a build without a CUDA runtime (Metal, Vulkan, CPU) is not checked.
+#[test]
+fn a_cuda_build_without_a_fitting_driver_is_refused_with_the_reason() {
+    use crate::trellis_cpp_distribution::driver_refusal;
+    // The caller passes where the driver comes from; the platform's own link is
+    // behind the `nvidia-driver` feature, which inference-disabled builds lack.
+    const NVIDIA_DRIVER_DOWNLOAD_URL: &str = "https://driver.example/";
+    // The Windows `+cuda12` layout: upstream's runtime zip beside the server.
+    let windows = tempfile::tempdir().unwrap();
+    for file in ["sd-server.exe", "cudart64_12.dll", "cublas64_12.dll"] {
+        std::fs::write(windows.path().join(file), b"MZ").unwrap();
+    }
+    let required = installed_cuda_major(windows.path());
+    assert_eq!(required, Some(12));
+    let refuse = |driver| {
+        driver_refusal(
+            "stable-diffusion.cpp",
+            required,
+            driver,
+            NVIDIA_DRIVER_DOWNLOAD_URL,
+        )
+    };
+    let missing = refuse(None).unwrap();
+    assert!(
+        missing.contains("no NVIDIA driver is installed") && missing.contains("Vulkan build"),
+        "{missing}"
+    );
+    assert!(missing.contains(NVIDIA_DRIVER_DOWNLOAD_URL), "{missing}");
+    let old = refuse(Some(11080)).unwrap();
+    assert!(old.contains("supports CUDA 11.8"), "{old}");
+    assert_eq!(refuse(Some(12040)), None);
+    let metal = tempfile::tempdir().unwrap();
+    std::fs::write(metal.path().join("sd-server"), b"server").unwrap();
+    assert_eq!(installed_cuda_major(metal.path()), None);
+}
+
 #[test]
 fn linux_lists_the_image_cuda_build_for_the_newest_release_only() {
     let listed = installable_releases(

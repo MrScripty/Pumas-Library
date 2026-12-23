@@ -48,6 +48,24 @@ class MatchingTests(unittest.TestCase):
             }
             self.assertEqual(hosts, {nq.ALL}, text)
 
+    def test_sd_cpp_handling_runs_on_windows_and_macos(self):
+        # The evidence for the sd-cpp Windows and macOS variants
+        # (launcher-data/plugins/evidence/sd-cpp-*.json) is these filters.
+        for text in (
+            "sd_cpp_distribution::tests",
+            "version_manager::installer::sd_cpp::tests",
+            "api::state_runtime_profiles::tests::sd_cpp_",
+            "runtime_profiles::launch_specs::sd_serve_tests",
+            "runtime_profiles::process_owner::platform_tests::",
+            "handlers::serving_sd_cpp::tests",
+            "sd_cpp_runtime::tests",
+        ):
+            for host in ("Windows", "macOS"):
+                self.assertTrue(
+                    any(text in nq.active_filters(group, host) for group in nq.GROUPS),
+                    f"{text} on {host}",
+                )
+
     def test_s3_acquisition_runs_on_windows_with_s3_enabled(self):
         groups = [
             group

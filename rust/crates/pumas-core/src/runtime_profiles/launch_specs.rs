@@ -1127,6 +1127,52 @@ mod onnx_host_tests {
 }
 
 #[cfg(test)]
+mod sd_serve_tests {
+    use super::*;
+    use crate::models::{RuntimeProviderId, RuntimeProviderMode};
+
+    /// An `sd_serve` profile launches `sd-server` with its own listener
+    /// option names on the profile's loopback endpoint, inside the profile's
+    /// runtime directory; the model's arguments are added at launch.
+    #[test]
+    fn an_sd_serve_profile_listens_with_sd_servers_own_options() {
+        let mut config = RuntimeProfilesConfigFile::default_seed();
+        let profile = &mut config.profiles[0];
+        profile.provider = RuntimeProviderId::SdCpp;
+        profile.provider_mode = RuntimeProviderMode::SdServe;
+        profile.endpoint_url = None;
+        profile.port = None;
+        let launcher_root = Path::new("fixture-root");
+        let specs = derive_managed_profile_launch_specs(
+            launcher_root,
+            &config,
+            &ProviderRegistry::builtin(),
+        )
+        .unwrap();
+        let [spec] = specs.as_slice() else {
+            panic!("expected one managed profile")
+        };
+        assert_eq!(
+            spec.launch_strategy,
+            RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::SdServe)
+        );
+        let port = spec.port.value().to_string();
+        assert_eq!(
+            spec.extra_args,
+            ["--listen-ip", "127.0.0.1", "--listen-port", port.as_str()]
+        );
+        assert_eq!(
+            spec.endpoint_url.as_str().trim_end_matches('/'),
+            format!("http://127.0.0.1:{port}")
+        );
+        assert!(spec
+            .runtime_dir
+            .starts_with(launcher_root.join("launcher-data").join("runtime-profiles")));
+        assert!(spec.log_file.starts_with(&spec.runtime_dir));
+    }
+}
+
+#[cfg(test)]
 #[path = "launch_specs_parallel_tests.rs"]
 mod parallel_request_tests;
 

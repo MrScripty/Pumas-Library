@@ -73,6 +73,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - **Refresh** in Find models searches Hugging Face again instead of reusing
   the saved result (`search_hf_models` takes `refresh: true`).
 
+- stable-diffusion.cpp installs and launches on Windows x64 and Apple
+  silicon macOS. Its Windows and macOS variants are qualified by owner
+  decision: Pumas's install, launch, health and stop handling verified in CI
+  against a stub; never run on real sd.cpp or a GPU on these platforms. The
+  `windows-2025` and `macos-15` Native QA legs check, with fixtures and no
+  download, asset selection by OS, architecture and GPU against upstream's
+  current and past asset names, extraction with `sd-server.exe` beside its
+  DLLs and CUDA runtime, the command line Pumas builds, the refusals with
+  their reasons, and start, health, restart and stop of a stand-in server's
+  process tree. See
+  [docs/runtimes/stable-diffusion-cpp.md](docs/runtimes/stable-diffusion-cpp.md#platform-qualification).
+
 - Basalt version management: every published Basalt release is listed and
   any of them installs through the shared version manager, with no version
   pinned. A release without an archive for the host stays listed with the

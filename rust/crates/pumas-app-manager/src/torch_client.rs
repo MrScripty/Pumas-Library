@@ -705,6 +705,8 @@ pub enum TorchImageError {
     UnsupportedInput { input: Option<String> },
     /// The sidecar could not read the source image or its mask.
     UnusableImage,
+    /// The mask marks nothing at the size the pipeline works in.
+    MaskTooSmall,
     /// The strength leaves none of `steps` inference steps to run.
     StrengthTooLow { steps: Option<u64> },
 }
@@ -777,6 +779,7 @@ impl TorchImageError {
             Self::UnsupportedOption { .. } => "unsupported_option",
             Self::UnsupportedInput { .. } => "unsupported_input",
             Self::UnusableImage => "unusable_image",
+            Self::MaskTooSmall => "mask_too_small",
             Self::StrengthTooLow { .. } => "strength_too_low",
         }
     }
@@ -1074,6 +1077,7 @@ fn decode_image_error(body: &[u8]) -> TorchImageError {
             input: named("input", &["text", "image", "mask"]),
         },
         Some("unusable_image") => TorchImageError::UnusableImage,
+        Some("mask_too_small") => TorchImageError::MaskTooSmall,
         Some("strength_too_low") => TorchImageError::StrengthTooLow {
             steps: detail
                 .as_ref()
@@ -2750,6 +2754,10 @@ mod tests {
             (
                 r#"{"detail":{"code":"unusable_image","message":"/srv/x"}}"#,
                 TorchImageError::UnusableImage,
+            ),
+            (
+                r#"{"detail":{"code":"mask_too_small","message":"/srv/x"}}"#,
+                TorchImageError::MaskTooSmall,
             ),
             (
                 r#"{"detail":{"code":"strength_too_low","message":"/srv/x","steps":8}}"#,

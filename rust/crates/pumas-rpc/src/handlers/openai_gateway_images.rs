@@ -210,6 +210,11 @@ pub(super) fn provider_error(failure: &TorchImageError) -> Response {
             "unusable_image",
             "The Torch runtime could not read the image or its mask; send an ordinary PNG or JPEG",
         ),
+        TorchImageError::MaskTooSmall => error(
+            StatusCode::BAD_REQUEST,
+            "mask_too_small",
+            "The mask's white is too thin for this model to see at this output size; paint a larger area",
+        ),
         TorchImageError::StrengthTooLow { steps } => error(
             StatusCode::BAD_REQUEST,
             "strength_too_low",

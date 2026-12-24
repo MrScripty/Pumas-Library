@@ -32,6 +32,9 @@ An image taken *as a reference* is seen whole and has no `strength`.
 An edit runs a second pipeline over the weights that are already loaded. It
 needs no second copy of them, and generation from text is unchanged.
 
+The model works on a grid of cells, usually 8 pixels wide. A white line thinner
+than that can fall between them; a mask that marks no cell at all is refused.
+
 ## Choosing a strength
 
 `strength` sets how far the masked part may move from the source, or the whole

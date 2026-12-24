@@ -581,15 +581,92 @@ class EditTests(unittest.TestCase):
         self.assertFalse(adapter.slot_facts()["accepts_text"])
 
     def test_a_package_that_serves_nothing_is_refused_with_its_reason(self):
-        class NeedsLayers(FakePipeline):
-            def __call__(self, image, layers, prompt=None):
+        class NeedsMore(FakePipeline):
+            def __call__(self, image, depth, prompt=None):
                 raise AssertionError("not called")
 
         with (
             self.assertLogs("image_generation", "WARNING"),
             self.assertRaisesRegex(ModelLoadRefusal, "needs an input image"),
         ):
-            self.adapter(NeedsLayers)
+            self.adapter(NeedsMore)
+
+        class Layered(ReferenceEditPipeline):
+            def __call__(self, image=None, prompt=None, layers=4, num_inference_steps=50):
+                raise AssertionError("not called")
+
+        with self.assertRaisesRegex(ModelLoadRefusal, "set of layers"):
+            self.adapter(Layered, image=Layered)
+
+    def test_an_edit_only_package_without_an_output_size_still_edits(self):
+        """Like InstructPix2Pix: optional image, no width or height, no mapping."""
+
+        class SourceSized(Img2ImgPipeline):
+            def __call__(
+                self,
+                prompt=None,
+                image=None,
+                num_inference_steps=100,
+                generator=None,
+                callback_on_step_end=None,
+            ):
+                return self.ran(image=image, callback_on_step_end=callback_on_step_end)
+
+        with self.assertLogs("image_generation", "WARNING"):
+            adapter = self.adapter(SourceSized)
+        self.assertEqual(set(adapter.slot_facts()), {"accepts_text", "image"})
+        self.assertFalse(adapter.slot_facts()["accepts_text"])
+        edit = ImageEdit(Image.new("RGB", (100, 80)))
+        result = adapter.generate("x", 60, 40, 7, threading.Event(), edit=edit)
+        self.assertEqual(result.size, (60, 40))
+
+    def test_a_counterpart_that_changes_the_scheduler_gets_its_own(self):
+        class Scheduler:
+            def __init__(self, config):
+                self._internal_dict = config
+
+            @property
+            def config(self):
+                return self._internal_dict
+
+            @classmethod
+            def from_config(cls, config):
+                return cls(dict(config))
+
+        scheduler = Scheduler({"skip_prk_steps": False})
+
+        class Scheduled(TextPipeline):
+            def __init__(self, vae, log):
+                super().__init__(vae, log)
+                self.scheduler = scheduler
+
+        class Changing(InpaintPipeline):
+            def __init__(self, vae, log):
+                super().__init__(vae, log)
+                self.scheduler = scheduler
+                scheduler._internal_dict = {"skip_prk_steps": True}
+
+        adapter = self.adapter(Scheduled, mask=Changing)
+        self.assertEqual(scheduler.config, {"skip_prk_steps": False})
+        own = adapter._mask.pipeline.scheduler
+        self.assertIsNot(own, scheduler)
+        self.assertEqual(own.config, {"skip_prk_steps": True})
+
+    def test_a_mask_too_thin_for_the_latents_is_refused_before_the_run(self):
+        adapter = self.every_kind()
+        source = Image.new("RGB", (64, 64))
+        for columns, seen in (((17, 20), False), ((15, 18), True)):
+            mask = Image.new("RGB", (64, 64), "black")
+            mask.paste("white", (columns[0], 0, columns[1], 64))
+            edit = ImageEdit(source, mask)
+            with self.subTest(columns):
+                if seen:
+                    adapter.generate("x", 64, 64, 7, threading.Event(), edit=edit)
+                    continue
+                with self.assertRaises(ImageRefusal) as refusal:
+                    adapter.generate("x", 64, 64, 7, threading.Event(), edit=edit)
+                self.assertEqual(refusal.exception.code, "mask_too_small")
+                self.assertEqual(self.calls(), [])
 
     def test_the_pipeline_about_to_run_installs_its_hooks_when_another_ran_last(self):
         adapter = self.every_kind()
@@ -660,6 +737,10 @@ class EditTests(unittest.TestCase):
             adapter.generate("x", 64, 64, 7, threading.Event(), steps=8, edit=edit)
         self.assertEqual(refusal.exception.code, "strength_too_low")
         self.assertRegex(refusal.exception.message, "strength 0.1 .* 8 steps")
+        # The pipeline's own default (0.6) can leave none either.
+        with self.assertRaises(ImageRefusal) as refusal:
+            adapter.generate("x", 64, 64, 7, threading.Event(), steps=1, edit=ImageEdit(edit.image))
+        self.assertRegex(refusal.exception.message, "strength 0.6 .* 1 steps")
         self.assertEqual(self.log[-1], ("freed", "Img2ImgPipeline"))
 
     def test_a_pipeline_that_picks_its_own_size_is_scaled_to_the_output(self):

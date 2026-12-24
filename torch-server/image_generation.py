@@ -286,6 +286,8 @@ def _counterpart(pipeline: Any, task: str) -> Any | None:
     auto_pipeline = getattr(_import_library("diffusers"), task, None)
     if auto_pipeline is None:
         return None
+    scheduler = getattr(pipeline, "scheduler", None)
+    config = getattr(scheduler, "_internal_dict", None)
     try:
         counterpart = auto_pipeline.from_pipe(pipeline)
     except ValueError as error:
@@ -300,6 +302,12 @@ def _counterpart(pipeline: Any, task: str) -> Any | None:
             exc_info=True,
         )
         return None
+    finally:
+        # A constructor may change the scheduler it is given (Stable Diffusion's
+        # inpainting sets skip_prk_steps); the loaded one stays as declared.
+        changed = getattr(scheduler, "_internal_dict", None)
+        if changed is not config:
+            scheduler._internal_dict = config
     if type(counterpart) is type(pipeline):
         return pipeline
     taken = getattr(counterpart, "components", {})
@@ -312,6 +320,9 @@ def _counterpart(pipeline: Any, task: str) -> Any | None:
             ", ".join(unshared),
         )
         return None
+    if changed is not config:
+        # It keeps its change on a scheduler of its own, which holds no weights.
+        counterpart.scheduler = type(scheduler).from_config(changed)
     return counterpart
 
 
@@ -333,6 +344,11 @@ def request_pipelines(pipeline: Any) -> RequestPipelines:
     image-to-image counterpart but not its own text-to-image one.
     """
     parameters = _call_parameters(pipeline)
+    if "layers" in parameters:
+        raise ModelLoadRefusal(
+            f"{type(pipeline).__name__} makes a set of layers, which this runtime cannot "
+            "return as one image"
+        )
     needs_image = _declares_no_default(parameters, "image")
     if "control_image" in parameters or getattr(pipeline, "controlnet", None) is not None:
         # Its image steers the layout; it is not one to edit.
@@ -582,7 +598,7 @@ def image_adapter(pipeline: Any, device: Any) -> "DiffusersImageAdapter":
     try:
         text = found.text and derive_variant(found.text, REQUIRED_CALL_PARAMETERS)
     except ModelLoadRefusal as refusal:
-        if found.text is pipeline:
+        if image is None and mask is None:
             raise
         logger.warning("Text requests stay unavailable: %s", refusal)
         text = None
@@ -725,6 +741,13 @@ class DiffusersImageAdapter:
         arguments = {"prompt": prompt, "width": canvas[0], "height": canvas[1]}
         if edit is not None:
             arguments = _edit_arguments(variant, edit, arguments, (width, height), canvas)
+            if edit.mask is not None and not _marks_a_latent(
+                variant.pipeline, arguments["mask_image"]
+            ):
+                raise ImageRefusal(
+                    "mask_too_small",
+                    "The mask's white is too thin for this model to see; paint a larger area",
+                )
         self._offload.arm(variant.pipeline)
         failure = None
         try:
@@ -748,7 +771,9 @@ class DiffusersImageAdapter:
             return result
         except BaseException as error:
             failure = error
-            strength = edit.strength if edit is not None else None
+            strength = None
+            if edit is not None:
+                strength = edit.strength if edit.strength is not None else variant.strength
             if (
                 isinstance(error, (ValueError, IndexError))
                 and not denoised
@@ -772,6 +797,19 @@ class DiffusersImageAdapter:
                 free = getattr(variant.pipeline, "maybe_free_model_hooks", None)
                 if callable(free):
                     free()
+
+
+def _marks_a_latent(pipeline: Any, mask: Any) -> bool:
+    """Whether a fitted mask still marks something at the size the model works in.
+
+    The inpainting pipelines shrink the mask to one value per latent cell by
+    reading every ``vae_scale_factor``-th pixel, so thinner marks can vanish
+    and the whole run would return the source.
+    """
+    import numpy as np
+
+    cell = _positive_int(getattr(pipeline, "vae_scale_factor", None)) or 1
+    return bool(np.asarray(mask)[::cell, ::cell].any())
 
 
 def _edit_arguments(

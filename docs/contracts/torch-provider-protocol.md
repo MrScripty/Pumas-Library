@@ -173,10 +173,14 @@ that Diffusers' `AutoPipelineForText2Image`, `AutoPipelineForImage2Image` and
 
 - A package that declares an inpainting pipeline serves masked edits only: its
   weights may be made for inpainting.
+- A pipeline whose call takes `layers` is refused at load: it returns several
+  pictures, not one.
 - A pipeline with a `controlnet`, or a `control_image` parameter, gets no edits:
   its image steers the layout and is not one to change.
 - A counterpart is built from the loaded components and holds the same objects,
-  so it copies no weights. One that would hold other objects, needs further
+  so it copies no weights. If its constructor changes the scheduler's
+  configuration, it gets a scheduler of its own and the loaded one is restored,
+  so text generation is unaffected. One that would hold other objects, needs further
   parameters or cannot use model CPU offload is left out, with a warning in the
   runtime log. The pipeline about to run installs its offload hooks when another
   one ran last.
@@ -474,7 +478,8 @@ never forwarded:
 | `unsupported_option` | The pipeline that would run takes no such option; `option` names it (`guidance`, `strength`) |
 | `unsupported_input` | The loaded pipelines do not serve such a request; `input` names what they do not take (`text` alone, `image` or `mask`) |
 | `unusable_image` | The source or its mask cannot be decoded, or their sizes differ |
-| `strength_too_low` | The strength leaves none of the inference steps to run; `steps` is their number |
+| `mask_too_small` | The mask's white falls between the pixels the pipeline reads when it shrinks the mask to its latents (every `vae_scale_factor`-th), so nothing would change |
+| `strength_too_low` | The strength, stated or the pipeline's default, leaves none of the inference steps to run; `steps` is their number |
 | `output_unavailable` | Video staging root not configured (`PUMAS_TORCH_OUTPUT_ROOT`) |
 | `encoder_unavailable` | The host `ffmpeg` or both video encoders are missing |
 
@@ -503,7 +508,7 @@ never forwarded:
   `encoder_unavailable`, `output_unavailable` and `PUMAS_TORCH_OUTPUT_ROOT`),
   and the image edits (`image`, `mask` and `strength`, the slot
   `image_generation` facts, and the codes `unsupported_input`,
-  `unusable_image` and `strength_too_low`).
+  `unusable_image`, `mask_too_small` and `strength_too_low`).
   An older client decodes an unknown code as `backend_failure`.
 - Requests are closed and reject unknown fields. Results require the canonical
   fields but permit bounded additive fields; changing required semantics still

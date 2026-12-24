@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Pumas builds with Rust 1.99.1 (was 1.92.0). The code changes are lint fixes
   only; behaviour is unchanged. No minimum Rust version is declared.
+- Pumas builds from fewer Rust packages. Unused ones are gone, a small cache
+  of our own replaces `mini-moka`, and a headless build no longer compiles the
+  image and audio packages that only the inference plugins use.
 
 ### Fixed
 
@@ -34,6 +37,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   take an image.
 - `scripts/system-check.sh` reads the Rust version from `rust-toolchain.toml`
   again. It reported every `rustc` version as correct.
+- Repairing a llama.cpp CUDA install stops with the reason when the system
+  cannot supply random numbers. Before, it carried on with a predictable
+  directory name.
+
+### Security
+
+- The AWS SDK is updated, which brings in the `lru` release that fixes
+  RUSTSEC-2026-0253. The advisory check has no exceptions left.
 
 ### Removed
 

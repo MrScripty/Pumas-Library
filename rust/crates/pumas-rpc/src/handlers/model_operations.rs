@@ -1309,7 +1309,7 @@ async fn describe(
                 .filter(|modality| observation.usable_input(*modality))
                 // A video pipeline takes an image only when it declares one;
                 // a stable-diffusion.cpp model when its runtime declares
-                // reference images (editing) or a start frame.
+                // reference images, masked editing or a start frame.
                 .filter(|modality| {
                     *modality != Modality::Image
                         || match (capability, sd_facts.as_deref()) {
@@ -1371,6 +1371,9 @@ async fn describe(
                     _ => Vec::new(),
                 }
             },
+            image_roles: sd_facts
+                .as_deref()
+                .map_or_else(Vec::new, |facts| sd_cpp::image_roles(facts, capability)),
             voices: if capability == Capability::SpeechGeneration {
                 if torch_work == Some(openai_gateway::TorchWork::Speech) {
                     torch_voices

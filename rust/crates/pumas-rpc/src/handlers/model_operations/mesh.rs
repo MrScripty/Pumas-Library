@@ -178,11 +178,12 @@ fn prepare(
             data_base64,
         } => (*encoding, data_base64.clone()),
         OperationInput::Prompt { parts }
-            if parts.len() == 1 && matches!(parts[0], ContentPart::Image { .. }) =>
+            if parts.len() == 1 && matches!(parts[0], ContentPart::Image { role: None, .. }) =>
         {
             let ContentPart::Image {
                 encoding,
                 data_base64,
+                role: None,
             } = &parts[0]
             else {
                 unreachable!("matched an image part above")

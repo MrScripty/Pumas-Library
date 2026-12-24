@@ -14,6 +14,7 @@ mod client;
 pub(crate) mod github;
 mod manager;
 mod retry;
+mod ttl_cache;
 mod web_source;
 
 pub use activity::{

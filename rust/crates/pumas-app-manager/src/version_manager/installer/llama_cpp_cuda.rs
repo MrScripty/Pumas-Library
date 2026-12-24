@@ -35,6 +35,7 @@ use super::onnx_cuda::{
 use super::python_index::{PackageIndex, Requirement, WheelPlatform};
 use pumas_library::llama_cpp_distribution::{cuda_backend_library, CudaToolkit};
 use pumas_library::{PumasError, Result};
+use rand::{rngs::SysRng, TryRng};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -208,7 +209,7 @@ pub(super) fn install_repaired_libraries(
                 .map_err(|error| PumasError::io_with_path(error, entry.path()))?;
         }
     }
-    let stage = version_dir.join(format!("{REPAIR_STAGE_PREFIX}{:016x}", rand_suffix()));
+    let stage = version_dir.join(format!("{REPAIR_STAGE_PREFIX}{:016x}", random_suffix()?));
     std::fs::create_dir(&stage).map_err(|error| PumasError::io_with_path(error, &stage))?;
     let staged = (|| {
         super::onnx_cuda::extract_libraries(wheels, selection, &stage, platform)?;
@@ -233,13 +234,12 @@ pub(super) fn install_repaired_libraries(
     staged.and(cleanup)
 }
 
-fn rand_suffix() -> u64 {
-    let mut bytes = [0u8; 8];
-    getrandom::fill(&mut bytes).unwrap_or_default();
-    u64::from_le_bytes(bytes)
-        ^ std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos() as u64)
+fn random_suffix() -> Result<u64> {
+    SysRng.try_next_u64().map_err(|error| {
+        PumasError::Other(format!(
+            "Repair directory name randomness unavailable: {error}"
+        ))
+    })
 }
 
 /// Place the DLLs of upstream's Windows CUDA runtime archive, extracted at

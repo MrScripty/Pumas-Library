@@ -24,7 +24,6 @@ uniffi = { workspace = true, features = ["tokio"] }
 tokio = { workspace = true, features = ["rt", "sync"], optional = true }
 
 # Serialization (for HashMap/Value → JSON string conversion at FFI boundary)
-serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 # Error handling
@@ -45,7 +44,7 @@ pumas-library = { path = "../pumas-core", default-features = false, features = [
 
 [features]
 default = ["bindings"]
-bindings = ["dep:pumas-library", "dep:tokio", "dep:serde", "dep:serde_json", "dep:thiserror"]
+bindings = ["dep:pumas-library", "dep:tokio", "dep:serde_json", "dep:thiserror"]
 cli = ["uniffi/cli"]
 
 [lints]

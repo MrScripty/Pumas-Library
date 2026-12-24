@@ -291,15 +291,8 @@ def collect(features=()):
         if package["name"] == "turbojpeg-sys":
             files.append(jpeg_wrapper_license(root, sources))
         if package["name"] in (
-            "binrw",
-            "binrw_derive",
-            "governor",
-            "block2",
-            "dispatch2",
-            "objc2",
             "objc2-core-foundation",
             "objc2-core-services",
-            "objc2-encode",
             "base64-simd",
             "vsimd",
         ):
@@ -307,9 +300,7 @@ def collect(features=()):
                 "git"
             ]["sha1"]
             name = (
-                "binrw-LICENSE"
-                if package["name"].startswith("binrw")
-                else "simd-LICENSE"
+                "simd-LICENSE"
                 if package["name"] in ("base64-simd", "vsimd")
                 else package["name"] + "-LICENSE"
             )

@@ -431,7 +431,7 @@ async fn a_refresh_after_a_failed_one_says_it_is_running_and_its_success_replace
     // The cached listing the failure left in memory expires, so the next
     // listing starts another refresh. It says so, instead of repeating the
     // earlier failure as if it were this refresh's outcome.
-    client.cache.memory_cache.invalidate(&repo.to_string());
+    client.cache.memory_cache.invalidate(repo);
     let listing = client
         .release_listing_for_app(AppId::Ollama, false)
         .await

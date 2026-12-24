@@ -259,7 +259,7 @@ pub(super) fn build(
             S3Addressing::VirtualHosted => endpoint.as_str().trim_end_matches('/').to_owned(),
         };
         let mut sdk = aws_sdk_s3::Config::builder()
-            .behavior_version(BehaviorVersion::v2026_01_12())
+            .behavior_version(BehaviorVersion::v2026_12_14())
             .region(Region::new(config.region.clone()))
             .endpoint_resolver(FixedEndpoint {
                 url,

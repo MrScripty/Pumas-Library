@@ -1,19 +1,20 @@
 # Unified Pumas Inference Gateway
 
-**Status:** Direction only. It does not authorize feature development, and
-nothing under [Request scheduler](#request-scheduler) or
+**Status:** Direction, targeted at Pumas v0.10.0 (owner decision of 2026-12-24).
+It does not itself authorize feature development, and nothing under [Request scheduler](#request-scheduler) or
 [Scheduler API](#scheduler-api) is implemented. On 2026-12-24 the owner agreed
 to the split between a request scheduler inside the Pumas gateway and workflow
 scheduling in Pantograph. The crate, routes, headers and stages below are
 proposals under that split.
 
-The work was deferred past 0.8.0 (user decision of 2026-09-12). 0.8.0 shipped
+The target replaces the open-ended deferral past 0.8.0 (user decision of
+2026-09-12). 0.8.0 shipped
 typed served-model and capability discovery (see the
 [model operations contract](../contracts/model-operations-v1.md)), but not the
 unloaded-model advertisement or on-demand loading proposed here. It is not in the
-[0.9.0 scope](../plans/release-0.9.0/plan.md), and this brief commits to no
-release version or date. Settle the [open decisions](#open-decisions) and
-acceptance before any implementation plan.
+[0.9.0 scope](../plans/release-0.9.0/plan.md). Settle the
+[open decisions](#open-decisions) and acceptance before the implementation plan.
+No release date is set.
 
 ## Intent
 
@@ -210,7 +211,17 @@ is optional and is not needed by any stage below.
 3. **Ordering:** switch limits, priorities, groups and plans.
 
 Stage 1 removes most manual starting and stage 2 most manual stopping. Each is
-useful without the next.
+useful without the next. All three are targeted at v0.10.0 and land in this
+order.
+
+Two other changes aimed at v0.10.0 affect them:
+
+- Local Ollama inference is removed, so the scheduler does not need to load or
+  unload Ollama models. If a stage lands before the removal, Ollama models are
+  not eligible for on-demand loading.
+- [ADR 0018](https://github.com/MrScripty/Pumas-Library/blob/docs/adr-0018-remote-providers-access-policy/docs/adr/0018-remote-providers-access-policy.md)
+  (proposed) adds endpoint keys and a usage ledger. No stage waits for them. Per-app
+  limits are enforced only once the keys exist.
 
 ## Gateway Direction
 

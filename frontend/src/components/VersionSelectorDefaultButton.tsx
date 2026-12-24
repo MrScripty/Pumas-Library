@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
-import { useHover } from '@react-aria/interactions';
 import { Anchor, CircleX } from 'lucide-react';
 import { APIError } from '../errors';
+import { useHover } from '../hooks/useHover';
 import { getLogger } from '../utils/logger';
 
 const logger = getLogger('VersionSelectorDropdown');
@@ -67,7 +67,7 @@ export function VersionSelectorDefaultButton({
   onMakeDefault,
   version,
 }: VersionSelectorDefaultButtonProps) {
-  const { hoverProps, isHovered } = useHover({});
+  const { hoverProps, isHovered } = useHover();
   const [hoverStartedAsDefault, setHoverStartedAsDefault] = useState(false);
 
   useEffect(() => {

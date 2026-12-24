@@ -6,8 +6,19 @@ allowBuilds:
   electron: true
   electron-winstaller: true
   esbuild: true
-# pnpm reads overrides here, not from package.json. minimatch below 11.0.1 has
-# GHSA-g3hv-75wg-m249; these build and lint tools pin older majors.
+# pnpm reads overrides here, not from package.json. Each one replaces a build
+# tool's own dependency whose allowed range has no fixed release, for that
+# parent only. Drop it once the parent's own range allows a fixed release.
 overrides:
-  minimatch@^9.0.3: 11.0.4
-  minimatch@^10.2.2: 11.0.4
+  # tar below 8.0.2: GHSA-7c32-79xj-j3jp and 22 more. electron-builder 27, still
+  # in alpha, moves to tar 8 with the same calls.
+  app-builder-lib>tar: ^8.0.2
+  # node-gyp 12 needs tar 7 and streams into it, which tar 8 no longer allows.
+  # node-gyp 13 is its release for tar 8.
+  '@electron/rebuild>node-gyp': ^13.2.0
+  # semver 7 below 7.8.6: GHSA-rfgr-cjwv-66j6. app-builder-lib allows only 7.7.
+  app-builder-lib>semver: ^7.8.6
+  # minimatch 7.4 to 11.0.7: GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75 and
+  # GHSA-cf2h-pxjq-68xw. The 9.x and 10.x lines have no fixed release.
+  app-builder-lib>minimatch: ^11.0.8
+  '@electron/universal>minimatch': ^11.0.8

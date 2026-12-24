@@ -183,8 +183,8 @@ resolved Torch environment for ASGI, middleware, loading, or inference claims.
 - Prefer native semantic controls. When richer interaction is needed, use an
   established accessible pattern with keyboard, focus, naming, dismissal, and
   state behavior verified together.
-- The ESLint policy requires React Aria `useHover` rather than raw mouse hover
-  handlers.
+- The ESLint policy requires `useHover` from `frontend/src/hooks/useHover.ts`
+  rather than raw mouse hover handlers.
 
 Theme tokens live in `frontend/src/index.css` as CSS custom properties. Use
 semantic tokens rather than hard-coded colors. Do not claim contrast or

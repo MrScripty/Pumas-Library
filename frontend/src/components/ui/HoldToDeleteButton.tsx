@@ -8,7 +8,7 @@
 
 import React, { useState, useRef, useCallback, useEffect, type CSSProperties } from 'react';
 import { Trash2, Loader2 } from 'lucide-react';
-import { useHover } from '@react-aria/interactions';
+import { useHover } from '../../hooks/useHover';
 
 const HOLD_DURATION_MS = 2000;
 
@@ -34,12 +34,7 @@ export const HoldToDeleteButton: React.FC<HoldToDeleteButtonProps> = ({
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rafRef = useRef<number | null>(null);
   const startTimeRef = useRef<number>(0);
-  const [isHovered, setIsHovered] = useState(false);
-  const { hoverProps } = useHover({
-    onHoverStart: () => setIsHovered(true),
-    onHoverEnd: () => setIsHovered(false),
-    isDisabled: disabled || isDeleting,
-  });
+  const { hoverProps, isHovered } = useHover({ isDisabled: disabled || isDeleting });
 
   const cancelHold = useCallback(() => {
     if (timerRef.current) {
@@ -105,9 +100,13 @@ export const HoldToDeleteButton: React.FC<HoldToDeleteButtonProps> = ({
   return (
     <button
       type="button"
+      {...hoverProps}
       onPointerDown={startHold}
       onPointerUp={cancelHold}
-      onPointerLeave={cancelHold}
+      onPointerLeave={(event) => {
+        hoverProps.onPointerLeave(event);
+        cancelHold();
+      }}
       onPointerCancel={cancelHold}
       onKeyDown={(event) => {
         if (HOLD_KEYS.has(event.key)) {
@@ -126,7 +125,6 @@ export const HoldToDeleteButton: React.FC<HoldToDeleteButtonProps> = ({
       aria-label={currentTooltip}
       data-holding={isHolding ? 'true' : undefined}
       className={className ? `${className}${isHolding ? ' holding' : ''}` : defaultClassName}
-      {...hoverProps}
     >
       {isHolding && (
         <span

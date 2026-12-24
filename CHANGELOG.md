@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The interface no longer includes React Aria and `loglevel`; small hooks and
+  a logger of its own replace them. Tooltips behave as before.
 - Pumas builds with Rust 1.99.1 (was 1.92.0). The code changes are lint fixes
   only; behaviour is unchanged. No minimum Rust version is declared.
 - Pumas builds from fewer Rust packages. Unused ones are gone, a small cache
@@ -41,16 +43,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Before, only requests with an image did.
 - The **Try it** panel no longer shows Width and Height twice for models that
   take an image.
+- Moving the pointer off a hold-to-delete button now cancels the delete. It
+  used to carry on, and deleted the model or cancelled the download even
+  though the pointer had left the button.
 - `scripts/system-check.sh` reads the Rust version from `rust-toolchain.toml`
   again. It reported every `rustc` version as correct.
 - Repairing a llama.cpp CUDA install stops with the reason when the system
   cannot supply random numbers. Before, it carried on with a predictable
   directory name.
-
-### Security
-
-- The AWS SDK is updated, which brings in the `lru` release that fixes
-  RUSTSEC-2026-0253. The advisory check has no exceptions left.
 
 ### Removed
 
@@ -58,6 +58,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   packages a build could draw on, not what each download contains, and
   nothing read them. The third-party notices, `LICENSE.txt` and checksums
   stay, so a release has 19 files. They were also removed from 0.9.0.
+
+### Security
+
+- The desktop packaging and lint tools no longer use `tar`, `minimatch` and
+  `semver` versions with known advisories. None of the three was part of an
+  installed Pumas.
+- The AWS SDK is updated, which brings in the `lru` release that fixes
+  RUSTSEC-2026-0253. The advisory check has no exceptions left.
 
 ## [0.9.0] - 2026-12-23
 

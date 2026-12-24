@@ -1,8 +1,5 @@
 /**
- * Frontend logging utility using loglevel
- *
- * Provides structured logging interface matching backend patterns from backend/logging_config.py
- * Uses loglevel library for robust log level filtering and console output.
+ * Frontend logging: level filtering and the backend's line format over the console.
  *
  * Usage:
  *   import { getLogger } from '../utils/logger';
@@ -12,43 +9,51 @@
  *   logger.error("Failed to fetch data", error);
  */
 
-import log from 'loglevel';
+const LEVELS = ['trace', 'debug', 'info', 'warn', 'error', 'silent'] as const;
 
-// Configure root logger
-const rootLogger = log.getLogger('PumasLibrary');
+export type LogLevel = (typeof LEVELS)[number];
+type LogMethod = (message: string, ...args: unknown[]) => void;
+export type Logger = Record<Exclude<LogLevel, 'silent'>, LogMethod>;
 
-// Set default log level based on environment
-if (import.meta.env.MODE === 'development') {
-  rootLogger.setLevel('debug');
-} else {
-  rootLogger.setLevel('info');
+const ROOT_LOGGER_NAME = 'PumasLibrary';
+
+const loggers = new Map<string, Logger>();
+let currentLevel: LogLevel = import.meta.env.MODE === 'development' ? 'debug' : 'info';
+
+/** Records a logger's level where the browser's developer tools show it. */
+function persistLevel(loggerName: string): void {
+  try {
+    window.localStorage.setItem(`loglevel:${loggerName}`, currentLevel.toUpperCase());
+  } catch {
+    // Storage can be blocked or full; logging works without the record.
+  }
 }
 
-// Custom format for log messages to match backend style
-const originalFactory = rootLogger.methodFactory;
-rootLogger.methodFactory = function (methodName, logLevel, loggerName) {
-  const rawMethod = originalFactory(methodName, logLevel, loggerName);
+persistLevel(ROOT_LOGGER_NAME);
 
-  return function (message: string, ...args: unknown[]) {
+function createLogger(componentName: string): Logger {
+  const method = (level: keyof Logger): LogMethod => (message, ...args) => {
+    if (LEVELS.indexOf(level) < LEVELS.indexOf(currentLevel)) return;
     const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
-    const componentName = String(loggerName || 'Unknown');
-    const level = String(methodName).toUpperCase();
-    const prefix = `${timestamp} - ${componentName} - ${level}`;
-    rawMethod(`${prefix} - ${message}`, ...args);
+    // console.log, because developer tools hide console.debug by default.
+    const write = level === 'debug' ? 'log' : level;
+    // eslint-disable-next-line no-console -- the one place that writes to the console
+    console[write](`${timestamp} - ${componentName} - ${level.toUpperCase()} - ${message}`, ...args);
   };
-};
-
-// Apply the custom format
-rootLogger.setLevel(rootLogger.getLevel());
+  return {
+    trace: method('trace'),
+    debug: method('debug'),
+    info: method('info'),
+    warn: method('warn'),
+    error: method('error'),
+  };
+}
 
 /**
  * Get a logger instance for a component
  *
- * Creates a child logger with the component name for better tracking.
- * Inherits log level from root logger but can be configured independently.
- *
  * @param componentName - Name of the component (e.g., 'AppIndicator', 'VersionSelector')
- * @returns Logger instance configured for the component
+ * @returns The one logger of that name
  *
  * @example
  * const logger = getLogger('AppIndicator');
@@ -57,29 +62,14 @@ rootLogger.setLevel(rootLogger.getLevel());
  * logger.warn('Performance issue', { renderTime: 150 });
  * logger.error('Operation failed', error);
  */
-export function getLogger(componentName: string) {
-  const componentLogger = log.getLogger(componentName);
-
-  // Inherit level from root logger
-  componentLogger.setLevel(rootLogger.getLevel());
-
-  // Apply custom format to component logger
-  const originalFactory = componentLogger.methodFactory;
-  componentLogger.methodFactory = function (methodName, logLevel, loggerName) {
-    const rawMethod = originalFactory(methodName, logLevel, loggerName);
-
-    return function (message: string, ...args: unknown[]) {
-      const timestamp = new Date().toISOString().replace('T', ' ').slice(0, 19);
-      const level = String(methodName).toUpperCase();
-      const prefix = `${timestamp} - ${componentName} - ${level}`;
-      rawMethod(`${prefix} - ${message}`, ...args);
-    };
-  };
-
-  // Apply the format
-  componentLogger.setLevel(componentLogger.getLevel());
-
-  return componentLogger;
+export function getLogger(componentName: string): Logger {
+  let logger = loggers.get(componentName);
+  if (!logger) {
+    logger = createLogger(componentName);
+    loggers.set(componentName, logger);
+    persistLevel(componentName);
+  }
+  return logger;
 }
 
 /**
@@ -90,8 +80,9 @@ export function getLogger(componentName: string) {
  * @example
  * setLogLevel('warn'); // Only show warnings and errors
  */
-export function setLogLevel(level: log.LogLevelDesc) {
-  rootLogger.setLevel(level);
+export function setLogLevel(level: LogLevel): void {
+  currentLevel = level;
+  [ROOT_LOGGER_NAME, ...loggers.keys()].forEach(persistLevel);
 }
 
 export default getLogger;

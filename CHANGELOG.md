@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   nothing read them. The third-party notices, `LICENSE.txt` and checksums
   stay, so a release has 19 files. They were also removed from 0.9.0.
 
+### Security
+
+- The desktop packaging and lint tools no longer use `tar`, `minimatch` and
+  `semver` versions with known advisories. None of the three was part of an
+  installed Pumas.
+
 ## [0.9.0] - 2026-12-23
 
 ### Deprecated

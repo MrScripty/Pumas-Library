@@ -15,6 +15,7 @@ mod speech_tests;
 mod stream;
 #[cfg(test)]
 mod tests;
+pub(super) mod torch_image;
 pub(super) mod types;
 #[cfg(test)]
 mod video_tests;
@@ -536,6 +537,16 @@ async fn operate(
     if request.capability == Capability::MeshGeneration {
         return mesh::dispatch_mesh(state, disconnect, request, &served).await;
     }
+    // An image to edit travels beside the image request's body, which has no
+    // field for one.
+    let image_edit = if request.capability == Capability::ImageGeneration {
+        match torch_image::edit(&request).await {
+            Ok(edit) => edit,
+            Err(rejection) => return reject(id, rejection),
+        }
+    } else {
+        None
+    };
     let mut body = match image_body {
         Some(body)
             if matches!(
@@ -595,6 +606,7 @@ async fn operate(
         marker: &admitted,
         expected: &served,
         cancellation: &cancellation,
+        image_edit,
         // Non-text parts must be live in the session that receives them.
         media: modality::input_modalities(&request.input)
             .into_iter()
@@ -898,9 +910,16 @@ async fn describe(
     };
     let speech_task = matches!(task, Some("text-to-speech" | "text-to-audio"));
     let recognition_task = task == Some("automatic-speech-recognition");
+    // What the loaded image pipelines take besides text.
+    let image_facts = if torch_work == Some(openai_gateway::TorchWork::Image) {
+        openai_gateway::torch_image_facts(state, served).await
+    } else {
+        None
+    };
     let hints = runtime_modalities::Hints {
         model_type,
         projector,
+        image_input: torch_image::accepts_image(image_facts.as_ref()),
         media_task: semantic_match(Capability::ImageToText, task, model_type, served.provider)
             == Some(true)
             || matches!(task, Some("audio-text-to-text" | "any-to-any")),
@@ -967,7 +986,10 @@ async fn describe(
                 Capability::ImageToText => observation.declares_input(Modality::Image),
                 _ => false,
             };
-        if by_runtime {
+        // A Torch slot that reports what its image pipelines take generates
+        // images, whether its package is recorded as text-to-image or an edit.
+        let image_pipeline = capability == Capability::ImageGeneration && image_facts.is_some();
+        if by_runtime || image_pipeline {
             Some(true)
         } else {
             semantic_match(capability, task, model_type, served.provider)
@@ -1065,15 +1087,18 @@ async fn describe(
                 }
                 Capability::ImageGeneration => (
                     SemanticTask::TextToImage,
-                    vec![InputFormat::Text],
+                    torch_image::input_formats(image_facts.as_ref()),
                     vec![OutputFormat::PngBase64],
                     Some(OpenAiGatewayEndpoint::ImagesGenerations),
-                    vec![
+                    [
                         bound(OptionName::Width, 1., u32::MAX as f64),
                         bound(OptionName::Height, 1., u32::MAX as f64),
                         bound(OptionName::Seed, 0., u32::MAX as f64),
                         bound(OptionName::InputCharacters, 1., 4000.),
-                    ],
+                    ]
+                    .into_iter()
+                    .chain(torch_image::edit_bounds(image_facts.as_ref()))
+                    .collect(),
                 ),
                 Capability::AudioTranscription => (
                     SemanticTask::SpeechToText,
@@ -1309,7 +1334,8 @@ async fn describe(
                 .filter(|modality| observation.usable_input(*modality))
                 // A video pipeline takes an image only when it declares one;
                 // a stable-diffusion.cpp model when its runtime declares
-                // reference images, masked editing or a start frame.
+                // reference images, masked editing or a start frame; a Torch
+                // image model when its pipelines report one.
                 .filter(|modality| {
                     *modality != Modality::Image
                         || match (capability, sd_facts.as_deref()) {
@@ -1320,7 +1346,9 @@ async fn describe(
                             (Capability::VideoGeneration, None) => video_facts
                                 .as_ref()
                                 .is_some_and(|facts| facts.accepts_image),
-                            (Capability::ImageGeneration, None) => false,
+                            (Capability::ImageGeneration, None) => {
+                                torch_image::accepts_image(image_facts.as_ref())
+                            }
                             _ => true,
                         }
                 })
@@ -1371,9 +1399,13 @@ async fn describe(
                     _ => Vec::new(),
                 }
             },
-            image_roles: sd_facts
-                .as_deref()
-                .map_or_else(Vec::new, |facts| sd_cpp::image_roles(facts, capability)),
+            image_roles: match sd_facts.as_deref() {
+                Some(facts) => sd_cpp::image_roles(facts, capability),
+                None if capability == Capability::ImageGeneration => {
+                    torch_image::image_roles(image_facts.as_ref())
+                }
+                None => Vec::new(),
+            },
             voices: if capability == Capability::SpeechGeneration {
                 if torch_work == Some(openai_gateway::TorchWork::Speech) {
                     torch_voices

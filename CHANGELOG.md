@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   that a model, a capability or the source image cannot use is refused with
   the reason. The **Try it** panel lets you paint the mask over the image or
   load one from a file.
+- Image editing with Torch models, with or without a mask. Z-Image,
+  Qwen-Image, FLUX and other Diffusers packages that only made images from text
+  now also take a source image, and a mask where Diffusers has an inpainting
+  pipeline for them. Pumas finds this out from the loaded package. Edit-only
+  packages (such as Qwen-Image-Edit) can be used too; a request a model cannot
+  serve is refused with the reason.
 - `image_generation` takes `strength` (0 to 1), how far the source image may
   change, on models that start from one.
 - Image-to-image models without reference images, such as FLUX.1 Fill and
@@ -24,6 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - The interface no longer includes React Aria and `loglevel`; small hooks and
   a logger of its own replace them. Tooltips behave as before.
+- Pumas builds with Rust 1.99.1 (was 1.92.0). The code changes are lint fixes
+  only; behaviour is unchanged. No minimum Rust version is declared.
+- Pumas builds from fewer Rust packages. Unused ones are gone, a small cache
+  of our own replaces `mini-moka`, and a headless build no longer compiles the
+  image and audio packages that only the inference plugins use.
 
 ### Fixed
 
@@ -35,6 +46,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Moving the pointer off a hold-to-delete button now cancels the delete. It
   used to carry on, and deleted the model or cancelled the download even
   though the pointer had left the button.
+- `scripts/system-check.sh` reads the Rust version from `rust-toolchain.toml`
+  again. It reported every `rustc` version as correct.
+- Repairing a llama.cpp CUDA install stops with the reason when the system
+  cannot supply random numbers. Before, it carried on with a predictable
+  directory name.
 
 ### Removed
 
@@ -48,6 +64,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The desktop packaging and lint tools no longer use `tar`, `minimatch` and
   `semver` versions with known advisories. None of the three was part of an
   installed Pumas.
+- The AWS SDK is updated, which brings in the `lru` release that fixes
+  RUSTSEC-2026-0253. The advisory check has no exceptions left.
 
 ## [0.9.0] - 2026-12-23
 

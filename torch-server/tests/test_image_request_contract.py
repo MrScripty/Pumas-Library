@@ -8,9 +8,11 @@ returns the private provider result, never the public OpenAI shape.
 
 import asyncio
 import base64
+import io
 import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -28,9 +30,11 @@ from test_validation_and_app import (  # noqa: E402
 
 _install_dependency_stubs()
 
+from PIL import Image  # noqa: E402
 from pydantic import ValidationError  # noqa: E402
 
-from image_api import MAX_PNG_BYTES, ImageRequest, owned_generation  # noqa: E402
+from image_api import MAX_PNG_BYTES, ImageRequest, generate_image, owned_generation  # noqa: E402
+from image_generation import ImageRefusal  # noqa: E402
 from validation import MODEL_NAME_MAX_LENGTH  # noqa: E402
 
 
@@ -48,9 +52,11 @@ def _image(size, content=b"fake-png-bytes"):
 
 
 def _adapter(generate, steps=8, guidance=0, memory_policy="fixture"):
-    return SimpleNamespace(
+    adapter = SimpleNamespace(
         generate=generate, steps=steps, guidance=guidance, memory_policy=memory_policy
     )
+    adapter.variant = lambda _edit: adapter
+    return adapter
 
 
 def _run_generation(coroutine):
@@ -264,6 +270,110 @@ class ImageRequestDimensionsTests(unittest.TestCase):
             self.assertEqual(caught.exception.detail["code"], "invalid_backend_response")
 
         _run_generation(run())
+
+
+def _part(size, colour="white"):
+    output = io.BytesIO()
+    Image.new("RGB", size, colour).save(output, format="PNG")
+    return {"encoding": "png", "data_base64": base64.b64encode(output.getvalue()).decode("ascii")}
+
+
+class ImageEditRequestTests(unittest.TestCase):
+    """A source image, its mask and a strength; each refusal says why."""
+
+    def payload(self, **fields):
+        fields = {"width": 64, "height": 64, **fields}
+        return ImageRequest(model_id="fixture", prompt="kingfisher", **fields)
+
+    def generate(self, adapter, payload):
+        @asynccontextmanager
+        async def lease(_model_id):
+            yield adapter
+
+        manager = SimpleNamespace(image_lease=lease)
+        request = _request()
+        request.app = SimpleNamespace(state=SimpleNamespace(model_manager=manager))
+        return _run_generation(generate_image(payload, request))
+
+    def refused(self, adapter, payload):
+        from fastapi import HTTPException
+
+        with self.assertRaises(HTTPException) as caught:
+            self.generate(adapter, payload)
+        self.assertEqual(caught.exception.status_code, 400)
+        return caught.exception.detail
+
+    def test_an_edit_reaches_the_adapter_decoded_and_reports_its_pipelines_defaults(self):
+        seen = {}
+
+        def generate(_prompt, _width, _height, _seed, _cancel, edit):
+            seen["edit"] = edit
+            return _image((64, 64))
+
+        adapter = _adapter(generate)
+        edits = SimpleNamespace(steps=40, guidance=6.0, accepts_guidance=True)
+        adapter.variant = lambda edit: edits if edit is not None else adapter
+        result = self.generate(
+            adapter, self.payload(image=_part((8, 4), "red"), mask=_part((8, 4)), strength=0.5)
+        )
+        edit = seen["edit"]
+        self.assertEqual((edit.image.size, edit.image.getpixel((0, 0))), ((8, 4), (255, 0, 0)))
+        self.assertEqual((edit.mask.getpixel((0, 0)), edit.strength), ((255, 255, 255), 0.5))
+        self.assertEqual((result["steps"], result["guidance"]), (40, 6.0))
+
+    def test_an_edit_that_means_nothing_is_refused_before_the_model_is_leased(self):
+        for fields, code, reason in (
+            ({"mask": _part((8, 4))}, "invalid_request", "mask needs an image"),
+            ({"strength": 0.5}, "invalid_request", "strength needs an image"),
+            (
+                {"image": _part((8, 4)), "mask": _part((4, 8))},
+                "unusable_image",
+                "size of its image",
+            ),
+            (
+                {"image": {"encoding": "jpeg", **_encoded_png()}},
+                "unusable_image",
+                "image is not a decodable JPEG",
+            ),
+            (
+                {"image": _part((8, 4)), "width": 100_000, "height": 100_000},
+                "dimensions_exceed_limit",
+                "100000x100000",
+            ),
+        ):
+            with self.subTest(reason):
+                detail = self.refused(None, self.payload(**fields))
+                self.assertEqual(detail["code"], code)
+                self.assertIn(reason, detail["message"])
+
+    def test_what_the_loaded_pipelines_do_not_take_is_refused_not_ignored(self):
+        def text_only(edit):
+            if edit is not None:
+                raise ImageRefusal("unsupported_input", "takes no mask", input="mask")
+            return adapter
+
+        adapter = _adapter(None)
+        adapter.variant = text_only
+        detail = self.refused(adapter, self.payload(image=_part((8, 4)), mask=_part((8, 4))))
+        self.assertEqual(
+            detail, {"code": "unsupported_input", "message": "takes no mask", "input": "mask"}
+        )
+
+    def test_a_refusal_found_while_running_keeps_its_reason(self):
+        def generate(*_args, edit):
+            raise ImageRefusal("strength_too_low", "no step to run")
+
+        detail = self.refused(_adapter(generate), self.payload(image=_part((8, 4)), strength=0.01))
+        self.assertEqual(detail, {"code": "strength_too_low", "message": "no step to run"})
+
+    def test_strength_is_bounded(self):
+        for strength in (-0.1, 1.1, float("nan"), "0.5"):
+            with self.subTest(strength), self.assertRaises(ValidationError):
+                self.payload(image=_part((8, 4)), strength=strength)
+
+
+def _encoded_png():
+    return {"data_base64": _part((8, 4))["data_base64"]}
 
 
 if __name__ == "__main__":

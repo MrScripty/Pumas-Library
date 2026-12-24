@@ -91,17 +91,13 @@ fn parse_address(text: &str) -> io::Result<IpAddr> {
         .into()),
         32 => {
             let mut bytes = [0u8; 16];
-            for (part, destination) in text
-                .as_bytes()
-                .chunks_exact(8)
-                .zip(bytes.chunks_exact_mut(4))
-            {
+            let (parts, _) = text.as_bytes().as_chunks::<8>();
+            let (destinations, _) = bytes.as_chunks_mut::<4>();
+            for (part, destination) in parts.iter().zip(destinations) {
                 let part = std::str::from_utf8(part).map_err(io::Error::other)?;
-                destination.copy_from_slice(
-                    &u32::from_str_radix(part, 16)
-                        .map_err(io::Error::other)?
-                        .to_ne_bytes(),
-                );
+                *destination = u32::from_str_radix(part, 16)
+                    .map_err(io::Error::other)?
+                    .to_ne_bytes();
             }
             Ok(Ipv6Addr::from(bytes).into())
         }

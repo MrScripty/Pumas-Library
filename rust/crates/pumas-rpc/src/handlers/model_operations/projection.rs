@@ -158,7 +158,7 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
         }
         (
             Capability::ImageGeneration,
-            OperationInput::Text { text },
+            OperationInput::Text { .. } | OperationInput::Prompt { .. },
             OperationOptions::ImageGeneration {
                 width,
                 height,
@@ -167,7 +167,8 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
                 guidance,
                 sampling_method,
                 scheduler,
-                strength,
+                // Travels with the image it applies to (`torch_image::edit`).
+                strength: _,
             },
             OutputFormat::PngBase64,
         ) => {
@@ -175,14 +176,13 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
                 || guidance.is_some()
                 || sampling_method.is_some()
                 || scheduler.is_some()
-                || strength.is_some()
             {
                 return Err(Rejection::invalid(
-                    "this image runtime takes only width, height and seed; omit steps, \
-                     guidance, sampling_method, scheduler and strength",
+                    "this image runtime takes only width, height, seed and, with an image to \
+                     edit, strength; omit steps, guidance, sampling_method and scheduler",
                 ));
             }
-            body["prompt"] = json!(text);
+            body["prompt"] = json!(super::parts::image_prompt(&request.input)?.text);
             body["width"] = json!(width);
             body["height"] = json!(height);
             body["seed"] = json!(seed);

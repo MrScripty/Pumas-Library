@@ -10,6 +10,7 @@
 //! A generation is an `sd-server` job. Pumas submits it, streams its progress,
 //! and cancels it through the job API when the caller leaves. Images return as
 //! PNG; videos are checked and published into the generated-artifact store.
+use super::parts::{check_images, checked_strength, image_prompt, ImagePrompt};
 use super::{error, reject, stream, types::*};
 use crate::artifacts::{retention::Limit, ArtifactStore, PublishError};
 use crate::handlers::artifacts::store;
@@ -367,37 +368,11 @@ fn prepare(
             "the served model's runtime does not offer this generation mode",
         ));
     }
-    let (prompt, image, mask) = match &request.input {
-        OperationInput::Text { text } => (text.clone(), None, None),
-        OperationInput::Prompt { parts } => {
-            let mut texts = Vec::new();
-            let mut image = None;
-            let mut mask = None;
-            for part in parts {
-                match part {
-                    ContentPart::Text { text } => texts.push(text.as_str()),
-                    ContentPart::Image {
-                        encoding,
-                        data_base64,
-                        role: None,
-                    } if image.is_none() => image = Some((*encoding, data_base64.clone())),
-                    ContentPart::Image {
-                        encoding,
-                        data_base64,
-                        role: Some(ImageRole::Mask),
-                    } if mask.is_none() => mask = Some((*encoding, data_base64.clone())),
-                    _ => {
-                        return Err(Rejection::new(
-                            ErrorCode::UnsupportedModality,
-                            "the prompt takes text parts, at most one image part and its mask",
-                        ))
-                    }
-                }
-            }
-            (texts.join("\n"), image, mask)
-        }
-        _ => return Err(Rejection::invalid("generation takes text or a prompt")),
-    };
+    let ImagePrompt {
+        text: prompt,
+        image,
+        mask,
+    } = image_prompt(&request.input)?;
     if prompt.trim().is_empty() || prompt.chars().count() > MAX_PROMPT_CHARACTERS {
         return Err(Rejection::invalid(format!(
             "the prompt must be 1-{MAX_PROMPT_CHARACTERS} characters"
@@ -441,22 +416,13 @@ fn prepare(
         _ => None,
     };
     if let Some(strength) = strength {
-        if !strength.is_finite() || !(0. ..=1.).contains(&strength) {
-            return Err(Rejection::invalid(format!(
-                "options.strength must be a number from 0 to 1; got {strength}"
-            )));
-        }
         // The runtime ignores a strength it has no source image for.
         if !takes_masks(facts) {
             return Err(Rejection::invalid(
                 "this model does not start from a source image; omit options.strength",
             ));
         }
-        if image.is_none() {
-            return Err(Rejection::invalid(
-                "options.strength sets how far a source image may change; send an image or omit it",
-            ));
-        }
+        checked_strength(strength, image.is_some())?;
         if !image_use.source {
             return Err(Rejection::invalid(
                 "this model takes an image without a mask as a reference, which has no strength; \
@@ -678,23 +644,6 @@ fn failure_status(rejection: &Rejection, admitted: bool) -> StatusCode {
     }
 }
 
-/// Decode and check the request's image, with its mask, off the async runtime.
-async fn check_images(prepared: &Prepared) -> Result<(), Rejection> {
-    let Some((encoding, data)) = prepared.image.clone() else {
-        return Ok(());
-    };
-    let mask = prepared.mask.clone();
-    let size = (prepared.width, prepared.height);
-    tokio::task::spawn_blocking(move || match mask {
-        Some((mask_encoding, mask)) => {
-            super::parts::checked_edit((encoding, &data), (mask_encoding, &mask), size)
-        }
-        None => super::parts::checked_image(encoding, &data),
-    })
-    .await
-    .unwrap_or_else(|_| Err(Rejection::invalid("image decoding failed")))
-}
-
 pub(super) async fn dispatch(
     state: Arc<AppState>,
     disconnect: Option<Extension<RequestDisconnect>>,
@@ -727,7 +676,9 @@ pub(super) async fn dispatch(
         Ok(prepared) => prepared,
         Err(rejection) => return reject(id, rejection),
     };
-    if let Err(rejection) = check_images(&prepared).await {
+    let size = (prepared.width, prepared.height);
+    if let Err(rejection) = check_images(prepared.image.clone(), prepared.mask.clone(), size).await
+    {
         return reject(id, rejection);
     }
     let store = store(&state);

@@ -19,9 +19,6 @@ the result does not find the device still busy.
 """
 
 import asyncio
-import base64
-import binascii
-import io
 import json
 import logging
 import os
@@ -30,7 +27,6 @@ import threading
 import time
 from contextlib import AsyncExitStack
 from pathlib import Path
-from typing import Literal
 
 import torch
 from fastapi import APIRouter, HTTPException, Request
@@ -39,6 +35,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from validation import MODEL_NAME_MAX_LENGTH
 
 from diffusion import GenerationCancelled
+from image_input import EncodedImage, UnusableImage, decode_image
 from video_generation import InvalidVideoOutput, VideoRefusal, select_encoder
 
 logger = logging.getLogger(__name__)
@@ -46,8 +43,6 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 OUTPUT_ROOT_ENV = "PUMAS_TORCH_OUTPUT_ROOT"
-# Request-body bound on one conditioning image, matching the audio input bound.
-MAX_IMAGE_BASE64_CHARS = 32 * 1024 * 1024
 OUTPUT_DIR_MAX_LENGTH = 4096
 POLL_SECONDS = 0.05
 NDJSON = "application/x-ndjson"
@@ -65,17 +60,11 @@ REFUSAL_STATUS = {
 _operations: set[asyncio.Task] = set()
 
 
-class VideoImage(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-    encoding: Literal["png", "jpeg"]
-    data_base64: str = Field(min_length=1, max_length=MAX_IMAGE_BASE64_CHARS)
-
-
 class VideoRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     model_id: str = Field(min_length=1, max_length=MODEL_NAME_MAX_LENGTH)
     prompt: str = Field(min_length=1, max_length=4000)
-    image: VideoImage | None = None
+    image: EncodedImage | None = None
     width: int = Field(gt=0)
     height: int = Field(gt=0)
     frames: int = Field(gt=0)
@@ -143,39 +132,6 @@ def resolve_output_dir(raw: str) -> Path:
         if next(entries, None) is not None:
             raise VideoRefusal("invalid_request", "output_dir must be empty")
     return resolved
-
-
-def decode_image(image: VideoImage):
-    """Decode the conditioning image as the format it declares, within PIL's pixel bound."""
-    try:
-        data = base64.b64decode(image.data_base64, validate=True)
-    except (ValueError, binascii.Error):
-        raise VideoRefusal("invalid_request", "image.data_base64 is not valid base64") from None
-    if base64.b64encode(data).decode("ascii") != image.data_base64:
-        raise VideoRefusal("invalid_request", "image.data_base64 is not canonical base64")
-    try:
-        from PIL import Image, UnidentifiedImageError
-    except ImportError:
-        raise VideoRefusal(
-            "invalid_request", "This Torch runtime cannot decode images (Pillow is missing)"
-        ) from None
-    expected = "PNG" if image.encoding == "png" else "JPEG"
-    try:
-        decoded = Image.open(io.BytesIO(data), formats=[expected])
-        width, height = decoded.size
-        limit = Image.MAX_IMAGE_PIXELS
-        if limit is not None and width * height > limit:
-            raise VideoRefusal(
-                "invalid_request",
-                f"image is {width}x{height}; at most {limit} pixels are decoded",
-            )
-        return decoded.convert("RGB")
-    except VideoRefusal:
-        raise
-    except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
-        raise VideoRefusal(
-            "invalid_request", f"image is not a decodable {image.encoding.upper()} image"
-        ) from None
 
 
 def _is_cuda_oom(error: BaseException) -> bool:
@@ -363,6 +319,8 @@ async def generate_video(payload: VideoRequest, request: Request):
         encoder = await asyncio.to_thread(select_encoder)
     except VideoRefusal as error:
         raise refusal(error) from None
+    except UnusableImage as error:
+        raise failure(400, "invalid_request", str(error)) from None
 
     from model_manager import SlotConflict
 

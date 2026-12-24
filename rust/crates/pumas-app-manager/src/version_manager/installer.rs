@@ -53,6 +53,7 @@ use pumas_library::models::{InstallationProgress, InstallationStage};
 use pumas_library::network::{GitHubAsset, GitHubClient, GitHubRelease, RetryConfig};
 use pumas_library::sha256::{self, Sha256Digest};
 use pumas_library::{PumasError, Result};
+use rand::{rngs::SysRng, TryRng};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::BufReader;
@@ -883,7 +884,7 @@ impl NativeInstallWorkspace {
                         .into_result()?;
                 }
                 let mut entropy = [0u8; 16];
-                getrandom::fill(&mut entropy).map_err(|error| {
+                SysRng.try_fill_bytes(&mut entropy).map_err(|error| {
                     PumasError::Other(format!("Native attempt identity failed: {error}"))
                 })?;
                 let attempt: String = entropy.iter().map(|byte| format!("{byte:02x}")).collect();

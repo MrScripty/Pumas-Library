@@ -87,7 +87,7 @@ without echoing its value. Authenticated construction requires HTTPS, even with
 `allow_http: true`; it uses normal peer verification. The public `test-support`
 feature does not enable plaintext credential transport.
 
-The optional reader uses pinned `aws-sdk-s3` 1.137.0 as its sole protocol and
+The optional reader uses pinned `aws-sdk-s3` 1.167.0 as its sole protocol and
 credential owner, without `aws-config`, a default AWS HTTP transport, or a storage
 backend fallback. Requests use the existing reqwest transport pool, constrained
 to the configured origin and GET/HEAD. SDK construction, complete request futures

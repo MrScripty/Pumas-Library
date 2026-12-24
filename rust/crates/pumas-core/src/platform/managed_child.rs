@@ -415,7 +415,7 @@ impl ManagedChild {
         #[cfg(test)]
         if self
             .incomplete_group_observations
-            .fetch_update(
+            .try_update(
                 std::sync::atomic::Ordering::AcqRel,
                 std::sync::atomic::Ordering::Acquire,
                 |remaining| remaining.checked_sub(1),

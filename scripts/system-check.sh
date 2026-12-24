@@ -5,7 +5,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REQUIRED_NODE_VERSION="$(cat "$SCRIPT_DIR/.node-version")"
 REQUIRED_PYTHON_VERSION="$(cat "$SCRIPT_DIR/.python-version")"
-REQUIRED_RUST_VERSION="$(sed -n 's/^channel = \"\\(.*\\)\"$/\\1/p' "$SCRIPT_DIR/rust-toolchain.toml")"
+REQUIRED_RUST_VERSION="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$SCRIPT_DIR/rust-toolchain.toml")"
 
 echo "Pumas Library system check"
 echo ""

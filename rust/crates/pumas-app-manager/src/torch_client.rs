@@ -1114,7 +1114,7 @@ fn decode_base64_strict(input: &str) -> Option<Vec<u8>> {
     }
     let mut output = Vec::with_capacity(bytes.len() / 4 * 3);
     let total = bytes.len() / 4;
-    for (index, chunk) in bytes.chunks_exact(4).enumerate() {
+    for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let pad = chunk.iter().rev().take_while(|&&b| b == b'=').count();
         if pad > 2 {
             return None;

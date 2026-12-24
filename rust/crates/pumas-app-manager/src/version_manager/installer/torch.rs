@@ -1114,7 +1114,7 @@ fn prune_torch_orphan_quarantines_locked(
 ) -> std::io::Result<()> {
     let mut quarantines = list_owned_torch_orphan_quarantines(app, versions_dir)?;
     quarantines.retain(|quarantine| only_tag.is_none_or(|tag| quarantine.tag == tag));
-    quarantines.sort_by(|left, right| right.timestamp_ms.cmp(&left.timestamp_ms));
+    quarantines.sort_by_key(|quarantine| std::cmp::Reverse(quarantine.timestamp_ms));
     for quarantine in quarantines.into_iter().skip(max_keep) {
         if let Err(error) = std::fs::remove_dir_all(quarantine.path) {
             if error.kind() != std::io::ErrorKind::NotFound {

@@ -117,8 +117,10 @@ async fn a_torch_speech_slot_speaks_and_does_not_transcribe() {
         .decode(result["data_base64"].as_str().unwrap())
         .unwrap();
     let samples: Vec<i16> = data
-        .chunks_exact(2)
-        .map(|s| i16::from_le_bytes([s[0], s[1]]))
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|s| i16::from_le_bytes(*s))
         .collect();
     assert_eq!(samples, [16384, -32768, 8192]);
     let body = json_body(operation(state.clone(), speech_request("pcm_f32le")).await).await;

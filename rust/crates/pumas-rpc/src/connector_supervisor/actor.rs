@@ -1171,7 +1171,7 @@ impl Actor {
             .filter(|s| !s.is_empty())
         {
             None => network.default_server.clone(),
-            Some(server) if !network.server_override => {
+            Some(_) if !network.server_override => {
                 return Err(format!(
                     "{} does not allow another server than {}",
                     network.display_name, network.default_server

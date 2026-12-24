@@ -26,6 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Image-to-image models without reference images, such as FLUX.1 Fill and
   SDXL inpainting, now accept an image to edit.
 
+### Changed
+
+- Pumas builds with Rust 1.99.1 (was 1.92.0). The code changes are lint fixes
+  only; behaviour is unchanged. No minimum Rust version is declared.
+
 ### Fixed
 
 - Text-to-image requests to stable-diffusion.cpp models accept `steps`,
@@ -33,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Before, only requests with an image did.
 - The **Try it** panel no longer shows Width and Height twice for models that
   take an image.
+- `scripts/system-check.sh` reads the Rust version from `rust-toolchain.toml`
+  again. It reported every `rustc` version as correct.
 
 ### Removed
 

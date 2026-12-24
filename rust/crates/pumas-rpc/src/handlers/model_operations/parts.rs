@@ -658,8 +658,8 @@ fn wav_base64(clip: &AudioClip, budget: &mut Budget) -> Result<String, Rejection
         )));
     }
     if matches!(clip.encoding, AudioEncoding::PcmF32le)
-        && pcm.chunks_exact(4).any(|sample| {
-            let value = f32::from_le_bytes(sample.try_into().expect("four-byte sample"));
+        && pcm.as_chunks::<4>().0.iter().any(|sample| {
+            let value = f32::from_le_bytes(*sample);
             !(value.is_finite() && (-1.0..=1.0).contains(&value))
         })
     {

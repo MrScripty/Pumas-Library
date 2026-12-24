@@ -13,7 +13,10 @@ The owner decided on 2026-12-24:
   settings Pumas computes when there is none;
 - a request waiting for a local model to load pauses connector sharing;
 - the scheduler must account for the cost and concurrency of the cloud models
-  that v0.10.0 introduces.
+  that v0.10.0 introduces;
+- a request may wait instead of being refused when a cloud provider is rate
+  limited or running requests hold the remaining budget;
+- an app may set a spend cap for itself.
 
 The crate, routes, headers, rules and stages below are proposals under those
 decisions. Settle the [open decisions](#open-decisions) and acceptance before the
@@ -153,9 +156,9 @@ provider's limits and the owner's money, not local memory:
 2. **Shared gateway capacity.** Local and cloud generations share the gateway's
    permits, so many slow cloud streams could block local requests. Each side
    needs a guaranteed share.
-3. **Rate limits.** ADR 0018 refuses requests to a rate-limited provider until the
-   time the provider gave. With scheduling on, a request may instead wait for that
-   time if it falls within its wait limit. Pumas does not resend a request that
+3. **Rate limits.** A request to a rate-limited provider waits until the time the
+   provider gave, if that falls within its wait limit. Otherwise it is refused at
+   once, as it is with scheduling off. Pumas does not resend a request that
    already reached a provider.
 4. **Budget at the right moment.** Access and budget are checked when a request
    arrives, so one that cannot succeed is refused at once. The budget is reserved
@@ -165,9 +168,12 @@ provider's limits and the owner's money, not local memory:
 5. **Budget held by running requests.** ADR 0018 reserves each request's worst
    case, which can be far above its real cost, so a few requests at once can fill
    a budget that is mostly unspent. When only those reservations stand in the way,
-   a request may wait for them to settle. When the money is spent, it is refused
-   with `budget_exceeded` as ADR 0018 says.
-6. **Sharing.** A cloud request uses no local device, so neither waiting for nor
+   a request waits for them to settle, within its wait limit. When the money is
+   spent, it is refused with `budget_exceeded` as ADR 0018 says.
+6. **Spend caps.** An app may cap the cost of one request, one group or itself
+   over a period. Caps only tighten the owner's budgets. ADR 0018 defines them
+   and counts the spending; the scheduler treats them like any other budget.
+7. **Sharing.** A cloud request uses no local device, so neither waiting for nor
    running one should pause connector sharing of local models.
 
 The choice between local and cloud stays with the client, as ADR 0018 decides.
@@ -196,9 +202,11 @@ stay standard.
 | `X-Pumas-Max-Wait` | The most seconds to wait before the request runs, capped by the owner's limit |
 | `X-Pumas-Load` | `allow` (default), or `never` to use a local model only if it is already loaded |
 | `X-Pumas-Group` | An opaque ID tying related requests together, such as one workflow run |
+| `X-Pumas-Max-Cost`, `X-Pumas-Group-Max-Cost`, `X-Pumas-App-Max-Cost` | Spend caps for cloud requests, defined in ADR 0018 section 7 |
 
 An invalid value is refused with a reason. `X-Pumas-App` is self-declared: it is
-never trusted for access or limits. The gateway does not forward these headers to
+never trusted for access or for the owner's limits, and otherwise serves display,
+fair turns and the app's own spend cap. The gateway does not forward these headers to
 a backend. Browser apps can send them only once the gateway's CORS policy lists
 them; that policy also allows only `GET` and `POST` today, which affects the
 `PUT` and `DELETE` routes below.
@@ -276,7 +284,8 @@ is optional and is not needed by any stage below.
 Stage 1 removes most manual starting and stage 2 most manual stopping. Stages 1 to
 3 land in this order, and each is useful without the next. Stage 4 needs stage 1's
 queue and ADR 0018's phase R4, which sends the first cloud request. It does not
-wait for stages 2 and 3. All four are targeted at v0.10.0.
+wait for stages 2 and 3. All four are targeted at v0.10.0. Spend caps ship with
+ADR 0018's phase R4 and work with the scheduler off.
 
 Until stage 4, cloud requests follow ADR 0018 alone. The guaranteed local share of
 gateway capacity is the exception: it is needed as soon as cloud requests can be
@@ -322,10 +331,6 @@ remain pending until profile restart, as explicitly approved by the user.
   it waits.
 - Each provider's default limit on requests at once, and how local and cloud
   generations divide the gateway's capacity.
-- Whether a request may wait for held budget or a provider's retry time, which
-  changes ADR 0018's rule of refusing at once.
-- Whether an app may cap its own cost, per request or per group (for example one
-  workflow run), and in which unit.
 - Whether the refusal codes join the model operations contract, and their HTTP
   statuses.
 - The required access-isolation boundary for backends.

@@ -315,7 +315,7 @@ class InstallSelectionFixture(unittest.TestCase):
                     "build": "cpu",
                     "python": "auto",
                     "adapter": "none",
-                    "qualification": "unverified",
+                    "qualification": "qualified",
                     "artifacts": [],
                     "previewId": "selection-token",
                     "expiresInSeconds": 300,
@@ -2205,7 +2205,7 @@ def request_install_selection(base: str, *, rpc_call=None) -> dict:
         and preview.get("build") == SETTINGS["build"]
         and preview.get("adapter") == "none"
         and preview.get("python") == "auto"
-        and preview.get("qualification") == "unverified"
+        and preview.get("qualification") == "qualified"
         and preview.get("artifacts") == []
         and isinstance(preview.get("previewId"), str)
         and bool(preview["previewId"])

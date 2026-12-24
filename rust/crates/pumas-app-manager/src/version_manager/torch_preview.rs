@@ -5,6 +5,7 @@ use super::torch_inspection::{
     TorchInstalledProbeReport, TorchInstalledRuntime, TorchPythonChoice, TorchRuntimeOptions,
 };
 use super::*;
+use rand::{rngs::SysRng, TryRng};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::time::Instant;
@@ -1044,7 +1045,8 @@ fn failed(message: impl Into<String>) -> PumasError {
 
 fn preview_token() -> Result<String> {
     let mut bytes = [0u8; 24];
-    getrandom::fill(&mut bytes)
+    SysRng
+        .try_fill_bytes(&mut bytes)
         .map_err(|error| failed(format!("Preview ID randomness unavailable: {error}")))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }

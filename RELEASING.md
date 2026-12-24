@@ -242,7 +242,7 @@ collection from another version or checkout.
 `scripts/release/licenses/` is source, committed and reviewed like code. It
 holds upstream license texts pinned by `sources.json` (SHA-256 and source URL
 at an exact revision) for bundled crates whose published archives omit their
-license (`binrw`, `governor`, the `objc2` family, the `simd` crates and the
+license (two `objc2` framework crates, the `simd` crates and the
 `turbojpeg-sys` wrapper). The bundled JPEG codec keeps both its `LICENSE.md`
 and the IJG terms from `README.ijg`; the wrapper MIT text is pinned to the
 published crate's VCS revision. Add a text here only for a component Pumas

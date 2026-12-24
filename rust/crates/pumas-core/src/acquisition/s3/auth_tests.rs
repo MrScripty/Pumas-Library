@@ -655,3 +655,60 @@ async fn malformed_success_metadata_and_range_body_errors_remain_redacted() {
     assert!(output.is_empty());
     assert_eq!(fixture.finish().await.len(), 2);
 }
+
+/// Supplies instance-role credentials that are about to expire, once.
+#[derive(Debug, Default)]
+struct RefreshFails(Arc<std::sync::atomic::AtomicUsize>);
+
+impl aws_credential_types::provider::ProvideCredentials for RefreshFails {
+    fn provide_credentials<'a>(
+        &'a self,
+    ) -> aws_credential_types::provider::future::ProvideCredentials<'a>
+    where
+        Self: 'a,
+    {
+        use aws_credential_types::provider::{error::CredentialsError, future};
+        let earlier = self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        future::ProvideCredentials::ready(if earlier == 0 {
+            let mut credentials = aws_credential_types::Credentials::new(
+                ACCESS,
+                SECRET,
+                None,
+                Some(std::time::SystemTime::now() + Duration::from_secs(5)),
+                "fixture",
+            );
+            credentials.set_property(aws_credential_types::StaticStabilityEligible::default());
+            Ok(credentials)
+        } else {
+            Err(CredentialsError::provider_error("metadata unavailable"))
+        })
+    }
+}
+
+#[tokio::test]
+async fn instance_role_credentials_stay_in_use_when_a_refresh_fails() {
+    let fixture = Fixture::serve(vec![
+        head(Some(VERSION), Some("\"selected\"")),
+        head(Some(VERSION), Some("\"selected\"")),
+    ])
+    .await;
+    let provider = RefreshFails::default();
+    let calls = provider.0.clone();
+    let reader = S3Reader::build(
+        config(fixture.endpoint.clone(), S3Addressing::Path),
+        Authentication::LoopbackAmbient(
+            aws_credential_types::provider::SharedCredentialsProvider::new(provider),
+        ),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        reader
+            .select(KEY, VERSION, "weights.bin", digest())
+            .await
+            .unwrap();
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    for request in fixture.finish().await {
+        assert!(valid_signature(&request, SECRET));
+    }
+}

@@ -119,7 +119,7 @@ def fit_mask(mask, size: tuple[int, int], canvas: tuple[int, int]):
     columns = nearest(mask.width, mask.height, *size)
     rows = nearest(mask.height, mask.width, size[1], size[0])
     # The weights sum to 256, so the largest value (65280) fits 16 bits.
-    pixels = pixels[rows][:, columns].astype(np.uint16)
+    pixels = pixels[np.ix_(rows, columns)].astype(np.uint16)
     brightness = (pixels[..., 0] * 77 + pixels[..., 1] * 150 + pixels[..., 2] * 29) >> 8
     marked = np.where(brightness >= MASK_CUT, 255, 0).astype(np.uint8)
     return Image.fromarray(_on_canvas(marked, canvas))

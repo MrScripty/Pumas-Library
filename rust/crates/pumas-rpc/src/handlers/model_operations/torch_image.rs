@@ -53,10 +53,12 @@ pub(super) fn edit_bounds(facts: Option<&ImageGenerationFacts>) -> Vec<OptionBou
         default: first.filter(|_| defaults.all(|default| default == first)),
         ..super::bound(OptionName::Strength, 0., 1.)
     });
-    strength
+    // Width and height name the output's size here, so the source's own
+    // per-side decode limit is left out; a source past it is refused by name.
+    let source = parts::image_bounds(1, false)
         .into_iter()
-        .chain(parts::image_bounds(1, false))
-        .collect()
+        .filter(|bound| !matches!(bound.option, OptionName::Width | OptionName::Height));
+    strength.into_iter().chain(source).collect()
 }
 
 /// The image a request edits, checked before any adapter sees it; `None` for

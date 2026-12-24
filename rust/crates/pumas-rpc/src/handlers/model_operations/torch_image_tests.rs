@@ -159,6 +159,15 @@ async fn the_descriptor_follows_what_the_slot_reports() {
         (0., 1., None)
     );
 
+    // Each option has one bound: width and height are the output's.
+    let bounds = &descriptor.option_bounds;
+    let options: Vec<_> = bounds
+        .iter()
+        .map(|bound| serde_json::to_string(&bound.option).unwrap())
+        .collect();
+    let distinct: std::collections::BTreeSet<_> = options.iter().collect();
+    assert_eq!(distinct.len(), options.len(), "{options:?}");
+
     let (_root, state, _) = served(Some(reference_edit()), None).await;
     let descriptor = image_descriptor(&state).await;
     assert!(descriptor.availability.available());

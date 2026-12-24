@@ -17,7 +17,7 @@ use axum::{
 use futures::StreamExt;
 use pumas_app_manager::{
     ModelSlot, SlotState, TorchClient, TorchCompatibilityError, TorchHandshakeFailure,
-    TorchImageError, GENERATION_CONNECT_TIMEOUT,
+    TorchImageError, TorchImageRequest, GENERATION_CONNECT_TIMEOUT,
 };
 use pumas_library::models::{
     ModelServeErrorCode, RuntimeEndpointUrl, RuntimeLifecycleState, RuntimeProviderId,
@@ -313,13 +313,18 @@ pub(super) async fn torch_video_facts(
         .generation
 }
 
-/// [`check_live_torch_runtime`] for image generation.
-pub(super) async fn check_live_torch_image_runtime(
+/// What a ready image slot's requests may carry besides text, observed like
+/// [`torch_video_facts`]; `None` from a sidecar that does not report it.
+pub(super) async fn torch_image_facts(
     state: &AppState,
     model: &ServedModelStatus,
-    endpoint: &RuntimeEndpointUrl,
-) -> Result<TorchClient, TorchLiveCheckError> {
-    check_live_torch_runtime(state, model, endpoint, TorchWork::Image).await
+) -> Option<pumas_app_manager::torch_client::ImageGenerationFacts> {
+    let endpoint = model.endpoint_url.as_ref()?;
+    live_torch_slot(state, model, endpoint, TorchWork::Image)
+        .await
+        .ok()?
+        .1
+        .image_generation
 }
 
 /// The Torch work a served library model may be doing. An audio model
@@ -840,6 +845,8 @@ pub(super) struct OperationAdmission<'a> {
     /// Non-text input modalities the request carries; each must be live in
     /// the selected session (ADR 0005).
     pub media: Vec<super::model_operations::types::Modality>,
+    /// The picture a Torch image request edits; `None` makes one from text.
+    pub image_edit: Option<pumas_app_manager::torch_client::TorchImageEdit>,
 }
 
 /// OpenAI-compatible proxy for served models.
@@ -1337,8 +1344,10 @@ async fn handle_image_generation(
     // Recheck process identity, protocol/capability and the ready image slot
     // immediately before admission. Endpoint equality alone is insufficient:
     // the same URL may belong to a replacement process.
-    let torch_client = match check_live_torch_image_runtime(state, &served, endpoint).await {
-        Ok(client) => client,
+    let (torch_client, slot) = match live_torch_slot(state, &served, endpoint, TorchWork::Image)
+        .await
+    {
+        Ok(found) => found,
         Err(TorchLiveCheckError::ProcessIdentity) => {
             return openai_error_response_with_code(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1381,6 +1390,16 @@ async fn handle_image_generation(
             );
         }
     };
+    let edit = admission.and_then(|context| context.image_edit.clone());
+    if let Some(reason) =
+        super::model_operations::torch_image::refusal(slot.image_generation.as_ref(), edit.as_ref())
+    {
+        return super::openai_gateway_images::error(
+            StatusCode::BAD_REQUEST,
+            "unsupported_input",
+            reason,
+        );
+    }
     // A sidecar from before saved sampling refuses the fields: say so,
     // rather than let it fail the request without a reason.
     if !sampling.is_empty() {
@@ -1425,14 +1444,15 @@ async fn handle_image_generation(
         marker.marker.store(true, Ordering::Release);
     }
     match torch_client
-        .generate_image(
-            provider_request_model_id(&served, &state.provider_registry).as_str(),
-            request.prompt.as_str(),
-            request.width,
-            request.height,
+        .generate_image(&TorchImageRequest {
+            model_id: provider_request_model_id(&served, &state.provider_registry),
+            prompt: request.prompt,
+            width: request.width,
+            height: request.height,
             seed,
             sampling,
-        )
+            edit,
+        })
         .await
     {
         Ok(result) => super::openai_gateway_images::success(&result),

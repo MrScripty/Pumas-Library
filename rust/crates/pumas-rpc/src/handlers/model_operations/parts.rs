@@ -7,8 +7,8 @@
 //! containment. Audio is caller PCM whose declared format must match its
 //! bytes exactly; Pumas adds a WAV header and never parses a container.
 use super::types::{
-    AudioClip, AudioEncoding, ContentPart, ErrorCode, ImageEncoding, OperationInput, Rejection,
-    Role, MAX_BYTES,
+    AudioClip, AudioEncoding, ContentPart, ErrorCode, ImageEncoding, ImageRole, OperationInput,
+    Rejection, Role, MAX_BYTES,
 };
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::{codecs::png::PngDecoder, DynamicImage, ImageDecoder, Limits};
@@ -355,6 +355,86 @@ fn content_only() -> Rejection {
     )
 }
 
+/// An image as a request carries it: its encoding and its base64 data.
+pub(super) type EncodedImage = (ImageEncoding, String);
+
+/// What a generation request asks for: its prompt, and the image it changes.
+pub(super) struct ImagePrompt {
+    pub text: String,
+    pub image: Option<EncodedImage>,
+    pub mask: Option<EncodedImage>,
+}
+
+/// Read a generation input: text, or a prompt of text parts with at most one
+/// image and its mask.
+pub(super) fn image_prompt(input: &OperationInput) -> Result<ImagePrompt, Rejection> {
+    let (mut image, mut mask) = (None, None);
+    let text = match input {
+        OperationInput::Text { text } => text.clone(),
+        OperationInput::Prompt { parts } => {
+            let mut texts = Vec::new();
+            for part in parts {
+                match part {
+                    ContentPart::Text { text } => texts.push(text.as_str()),
+                    ContentPart::Image {
+                        encoding,
+                        data_base64,
+                        role: None,
+                    } if image.is_none() => image = Some((*encoding, data_base64.clone())),
+                    ContentPart::Image {
+                        encoding,
+                        data_base64,
+                        role: Some(ImageRole::Mask),
+                    } if mask.is_none() => mask = Some((*encoding, data_base64.clone())),
+                    _ => {
+                        return Err(Rejection::new(
+                            ErrorCode::UnsupportedModality,
+                            "the prompt takes text parts, at most one image part and its mask",
+                        ))
+                    }
+                }
+            }
+            texts.join("\n")
+        }
+        _ => return Err(Rejection::invalid("generation takes text or a prompt")),
+    };
+    Ok(ImagePrompt { text, image, mask })
+}
+
+/// The rules of `options.strength` that hold on every runtime.
+pub(super) fn checked_strength(strength: f64, has_image: bool) -> Result<(), Rejection> {
+    if !strength.is_finite() || !(0. ..=1.).contains(&strength) {
+        return Err(Rejection::invalid(format!(
+            "options.strength must be a number from 0 to 1; got {strength}"
+        )));
+    }
+    if !has_image {
+        return Err(Rejection::invalid(
+            "options.strength sets how far a source image may change; send an image or omit it",
+        ));
+    }
+    Ok(())
+}
+
+/// Decode and check a request's image, with its mask, off the async runtime.
+pub(super) async fn check_images(
+    image: Option<EncodedImage>,
+    mask: Option<EncodedImage>,
+    size: (u32, u32),
+) -> Result<(), Rejection> {
+    let Some((encoding, data)) = image else {
+        return Ok(());
+    };
+    tokio::task::spawn_blocking(move || match mask {
+        Some((mask_encoding, mask)) => {
+            checked_edit((encoding, &data), (mask_encoding, &mask), size)
+        }
+        None => checked_image(encoding, &data),
+    })
+    .await
+    .unwrap_or_else(|_| Err(Rejection::invalid("image decoding failed")))
+}
+
 /// Check one conditioning image with the shared image primitive (decode
 /// bounds and container checks) before it reaches a generation adapter.
 pub(super) fn checked_image(encoding: ImageEncoding, data_base64: &str) -> Result<(), Rejection> {
@@ -434,15 +514,18 @@ fn unreadable(what: &str, encoding: ImageEncoding, refusal: Rejection) -> Reject
 }
 
 /// Whether a mask pixel means "change": at least half brightness, measured as
-/// `sd-server`'s decoder does (Rec. 601 weights on the 8-bit channels).
+/// `sd-server`'s decoder and the Torch sidecar's `fit_mask` do (Rec. 601
+/// weights on the 8-bit channels).
 fn marks_change(pixel: &image::Rgba<u16>) -> bool {
     let [red, green, blue, _] = pixel.0.map(|channel| u32::from(channel >> 8));
     (red * 77 + green * 150 + blue * 29) >> 8 >= 128
 }
 
-/// The pixels along one side of a mask that `sd-server` reads for an output:
-/// it crops the centre to the output's shape, then takes the nearest pixel to
-/// each output pixel's middle (`fit_canvas`, `nearest_exact`).
+/// The pixels along one side of a mask that a runtime reads for an output: it
+/// crops the centre to the output's shape, then takes the nearest pixel to
+/// each output pixel's middle (`fit_canvas`, `nearest_exact` in `sd-server`;
+/// `fit_mask` in `torch-server/image_input.py`). A pixel read more than once,
+/// when the output is larger, is listed once.
 fn kept_pixels(side: u32, other: u32, output: u32, output_other: u32) -> Vec<u32> {
     let [side, other, output, output_other] = [side, other, output, output_other].map(u64::from);
     let kept = side.min(other * output / output_other.max(1));
@@ -450,8 +533,13 @@ fn kept_pixels(side: u32, other: u32, output: u32, output_other: u32) -> Vec<u32
         return Vec::new();
     }
     let start = (side - kept) / 2;
+    let kept_pixel = |pixel: u64| u32::try_from(start + pixel).ok();
+    if output >= kept {
+        // Scaled up, every kept pixel is read, however large the output is.
+        return (0..kept).filter_map(kept_pixel).collect();
+    }
     (0..output)
-        .filter_map(|at| u32::try_from(start + (2 * at + 1) * kept / (2 * output)).ok())
+        .filter_map(|at| kept_pixel((2 * at + 1) * kept / (2 * output)))
         .collect()
 }
 
@@ -1020,8 +1108,10 @@ mod tests {
         // The runtime crops the centre 4x4 of an 8x4 image for a square.
         assert_eq!(kept_pixels(8, 4, 4, 4), [2, 3, 4, 5]);
         assert_eq!(kept_pixels(4, 8, 4, 4), [0, 1, 2, 3]);
-        assert_eq!(kept_pixels(4, 2, 8, 4), [0, 0, 1, 1, 2, 2, 3, 3]);
+        assert_eq!(kept_pixels(4, 2, 8, 4), [0, 1, 2, 3]);
         assert_eq!(kept_pixels(8, 8, 4, 4), [1, 3, 5, 7]);
+        // The largest size a request can state costs no more than the mask.
+        assert_eq!(kept_pixels(4, 4, u32::MAX, u32::MAX), [0, 1, 2, 3]);
         let source = painted(8, 4, |_, _| true);
         let edge = painted(8, 4, |x, _| x < 2);
         edit(&source, &edge, (128, 64)).unwrap();

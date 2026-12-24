@@ -709,6 +709,20 @@ impl ModalityRequest {
             .collect();
         let capability = match (available.as_slice(), candidates.as_slice()) {
             ([descriptor], _) => descriptor.capability,
+            // Only an edit model lists prompts without listing plain text.
+            ([], [])
+                if matches!(input, OperationInput::Text { .. })
+                    && selected.iter().any(|descriptor| {
+                        descriptor.output_formats.contains(&output)
+                            && descriptor.input_formats.contains(&InputFormat::Prompt)
+                    }) =>
+            {
+                return Err(Rejection::invalid(format!(
+                    "model \"{}\" edits an image and makes none from text alone; send a prompt \
+                     with a text part and the image part to edit",
+                    self.model
+                )))
+            }
             ([], []) => {
                 let what = format!(
                     "input \"{}\" with output \"{}\"{}",

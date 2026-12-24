@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Before, only requests with an image did.
 - The **Try it** panel no longer shows Width and Height twice for models that
   take an image.
+- `scripts/system-check.sh` reads the Rust version from `rust-toolchain.toml`
+  again. It reported every `rustc` version as correct.
 
 ### Removed
 

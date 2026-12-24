@@ -742,8 +742,15 @@ masks, and a request without a mask reaches the runtime unchanged.
 
 The descriptor's `image_roles` lists the roles the served model takes
 (`["mask"]`) and is absent when it takes none. Pumas derives it from what the
-running runtime declares; stable-diffusion.cpp models have it when both the
-model's recipe and the loaded model offer image-to-image and masks.
+running runtime declares: stable-diffusion.cpp models have it when both the
+model's recipe and the loaded model offer image-to-image and masks, and Torch
+models when Diffusers has an inpainting pipeline for the loaded package
+([how it is found](torch-provider-protocol.md#image-edits)).
+
+A model may take only some of these requests. One whose `input_formats` leave
+out `text` edits images and makes none from text alone. One that takes only
+masked edits, or only unmasked ones, refuses the other kind with its reason
+(`invalid_request`).
 
 A mask is an image under the same bounds as any other and counts towards the
 request's totals. It must also satisfy these rules, each refused with its reason:
@@ -758,12 +765,15 @@ request's totals. It must also satisfy these rules, each refused with its reason
 | A mask that marks nothing to change, in the image or in the pixels the output keeps after cropping and scaling | `invalid_request` |
 
 A pixel is marked from 50% brightness (128 of 255). Soft masks are accepted,
-but stable-diffusion.cpp cuts them at that level, so grey gives no gradual
-blend.
+but every runtime cuts them at that level, so grey gives no gradual blend.
+stable-diffusion.cpp does so itself; for Torch, Pumas cuts the mask before it
+reaches the pipeline.
 
 **The kept area is close to the source, not identical.** The runtime keeps the
 source's latents there and decodes the whole image again, so its pixels drift
-slightly ([measured](../runtimes/stable-diffusion-cpp.md#edit-part-of-an-image)),
+slightly (measured for
+[stable-diffusion.cpp](../runtimes/stable-diffusion-cpp.md#edit-part-of-an-image)
+and [Torch](../runtimes/torch-image-editing.md#what-stays-the-same)),
 and the mask's edge follows the model's latent grid. Pumas does not paste the
 original pixels back.
 
@@ -771,13 +781,17 @@ original pixels back.
 crops the centre of the source and of the mask to the output's shape and scales
 both alike, so they stay aligned; an output of another shape loses the edges.
 Ask for the source's own shape to keep all of it. Exif orientation tags are not
-applied to a source or a mask; both are read as their pixels are stored.
+applied to a source or a mask; both are read as their pixels are stored. An
+unmasked image that a model takes as a reference is not cropped: the model sees
+all of it.
 
 `strength` (0 to 1) sets how far the source may change where it may change at
 all: near 0 the masked area stays close to the source, at 1 it is redrawn from
 noise. When it is left out Pumas sends none and the runtime's own default
 applies; the descriptor's `strength` bound reports that default when the model's
-recipe declares one (FLUX.1 Fill: 1). It is refused
+recipe declares one (FLUX.1 Fill: 1), or, for Torch, when the pipelines for
+masked and unmasked edits share one. A strength so low that no inference step is
+left to run fails with that reason. It is refused
 where the runtime would ignore it: without a source image, on a model that
 starts from none, or for an unmasked image that a model takes as a reference.
 

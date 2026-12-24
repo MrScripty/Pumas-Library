@@ -190,9 +190,39 @@ pub(super) fn provider_error(failure: &TorchImageError) -> Response {
             StatusCode::BAD_REQUEST,
             "unsupported_option",
             &match option.as_deref() {
+                Some("strength") => "This model takes the image as a reference, which has no strength".to_string(),
                 Some("guidance") => "This model's pipeline takes no guidance scale; clear the model's saved Guidance Scale".to_string(),
                 Some(option) => format!("This model's pipeline does not take {option}"),
                 None => "This model's pipeline does not take a saved sampling option".to_string(),
+            },
+        ),
+        TorchImageError::UnsupportedInput { input } => error(
+            StatusCode::BAD_REQUEST,
+            "unsupported_input",
+            &match input.as_deref() {
+                Some("text") => "This model edits an image; send one with the prompt".to_string(),
+                Some(input) => format!("This model's pipelines do not take this request's {input}"),
+                None => "This model's pipelines do not take this request's input".to_string(),
+            },
+        ),
+        TorchImageError::UnusableImage => error(
+            StatusCode::BAD_REQUEST,
+            "unusable_image",
+            "The Torch runtime could not read the image or its mask; send an ordinary PNG or JPEG",
+        ),
+        TorchImageError::MaskTooSmall => error(
+            StatusCode::BAD_REQUEST,
+            "mask_too_small",
+            "The mask's white is too thin for this model to see at this output size; paint a larger area",
+        ),
+        TorchImageError::StrengthTooLow { steps } => error(
+            StatusCode::BAD_REQUEST,
+            "strength_too_low",
+            &match steps {
+                Some(steps) => format!(
+                    "This strength leaves none of the model's {steps} inference steps to run; raise the strength, or the model's saved Inference Steps"
+                ),
+                None => "This strength leaves no inference step to run; raise it".to_string(),
             },
         ),
     }

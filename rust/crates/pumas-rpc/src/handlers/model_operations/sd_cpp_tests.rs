@@ -254,14 +254,14 @@ async fn a_masked_request_has_its_mask_checked_against_its_image() {
         masked_prompt(),
         image_options(None, None, None),
     );
-    let mut prepared = prepare(&request, &klein(), &[], || 0).unwrap();
-    prepared.image = Some(image.clone());
+    let prepared = prepare(&request, &klein(), &[], || 0).unwrap();
+    let size = (prepared.width, prepared.height);
     // Without its mask the image passes; red and blue are both darker than
     // half brightness, so as a mask it marks nothing.
-    prepared.mask = None;
-    check_images(&prepared).await.unwrap();
-    prepared.mask = Some(image);
-    let refused = check_images(&prepared).await.unwrap_err();
+    check_images(Some(image.clone()), None, size).await.unwrap();
+    let refused = check_images(Some(image.clone()), Some(image), size)
+        .await
+        .unwrap_err();
     assert!(
         refused.message.contains("marks nothing to change"),
         "{}",

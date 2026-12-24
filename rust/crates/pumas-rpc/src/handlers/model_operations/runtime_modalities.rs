@@ -76,6 +76,8 @@ pub(super) struct Hints<'a> {
     /// A Torch audio model speaks (text in, audio out) rather than
     /// transcribes; its slot or record says which.
     pub speech_output: bool,
+    /// A Torch image slot's pipelines take an image to edit.
+    pub image_input: bool,
 }
 
 /// Observe a served model.
@@ -121,6 +123,9 @@ pub(super) async fn observe(
             [Modality::Text],
             [pooled_output(model_type, Modality::Vector)],
         ),
+        RuntimeProviderId::Torch if hints.image_input => {
+            fixed([Modality::Text, Modality::Image], [Modality::Image])
+        }
         RuntimeProviderId::Torch => fixed([Modality::Text], [Modality::Image]),
         // trellis.cpp generates a mesh from one image.
         RuntimeProviderId::TrellisCpp => fixed([Modality::Image], [Modality::Mesh]),

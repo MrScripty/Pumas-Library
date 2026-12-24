@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronRight, Download, FlaskConical, LoaderCircle, Play, TriangleAlert } from 'lucide-react';
 import { api, isAPIAvailable } from '../../api/adapter';
 import {
@@ -11,6 +11,8 @@ import {
   type OperationResult,
 } from '../../api/modelOperations';
 import { formatBytes } from '../../utils/formatters';
+import { FileField } from './FileField';
+import { MaskEditor } from './MaskEditor';
 import {
   CAPABILITY_LABELS,
   acceptsModality,
@@ -18,14 +20,15 @@ import {
   boundHint,
   boundValues,
   buildRequest,
-  bytesToBase64,
   emptyDraft,
+  emptyOptionText,
   isRequiredOption,
   isTryCapability,
   numericOptions,
   optionLabel,
+  optionMeaning,
   pcmToWav,
-  type FileInput,
+  takesMask,
   type TryCapability,
   type TryDraft,
 } from './tryOperation';
@@ -50,19 +53,6 @@ type RunState =
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function readBytes(file: File): Promise<Uint8Array> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(new Uint8Array(reader.result as ArrayBuffer));
-    reader.onerror = () => reject(new Error(`${file.name} could not be read`));
-    reader.readAsArrayBuffer(file);
-  });
-}
-
-async function readFile(file: File): Promise<FileInput> {
-  return { name: file.name, type: file.type, size: file.size, base64: bytesToBase64(await readBytes(file)) };
 }
 
 /** Why a capability is unavailable: the backend's words, with its code. */
@@ -200,45 +190,6 @@ function ResultView({ result, inputs }: { result: OperationResult; inputs: strin
   }
 }
 
-function FileField({
-  label,
-  hint,
-  accept,
-  file,
-  onFile,
-}: {
-  label: string;
-  hint: string;
-  accept: string;
-  file: FileInput | null;
-  onFile: (file: FileInput | null) => void;
-}) {
-  const [error, setError] = useState<string | null>(null);
-  const change = async (event: ChangeEvent<HTMLInputElement>) => {
-    const chosen = event.target.files?.[0];
-    setError(null);
-    if (!chosen) {
-      onFile(null);
-      return;
-    }
-    try {
-      onFile(await readFile(chosen));
-    } catch (cause) {
-      setError(errorText(cause));
-    }
-  };
-  return (
-    <label className="field">
-      <span>
-        {label}
-        <small>{file ? `${file.name}, ${formatBytes(file.size)}` : hint}</small>
-      </span>
-      <input className="input" type="file" accept={accept} onChange={(event) => void change(event)} />
-      {error && <span className="err">{error}</span>}
-    </label>
-  );
-}
-
 function CapabilityForm({
   descriptor,
   draft,
@@ -284,8 +235,11 @@ function CapabilityForm({
           hint={capability === 'mesh_generation' ? 'PNG or JPEG of the subject' : 'Optional PNG or JPEG'}
           accept="image/png,image/jpeg"
           file={draft.image}
-          onFile={(image) => onChange({ image })}
+          onFile={(image) => onChange({ image, mask: null })}
         />
+      )}
+      {capability === 'image_generation' && draft.image && takesMask(descriptor) && (
+        <MaskEditor image={draft.image} mask={draft.mask} onMask={(mask) => onChange({ mask })} />
       )}
       {capability === 'speech_generation' && (
         <>
@@ -324,6 +278,7 @@ function CapabilityForm({
               {optionLabel(bound.option)}
               <small>
                 {required ? 'Required. ' : ''}
+                {optionMeaning(bound.option)}
                 {boundHint(bound)}
               </small>
             </span>
@@ -341,13 +296,7 @@ function CapabilityForm({
                 id={id}
                 className="input"
                 inputMode="decimal"
-                placeholder={
-                  required
-                    ? ''
-                    : bound.default !== undefined
-                      ? `Saved setting, else ${bound.default}`
-                      : 'Saved setting, else runtime default'
-                }
+                placeholder={required ? '' : emptyOptionText(bound)}
                 value={draft.numbers[bound.option] ?? ''}
                 onChange={(event) => setNumber(bound.option, event.target.value)}
               />

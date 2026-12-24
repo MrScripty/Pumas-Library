@@ -121,7 +121,12 @@ which component slots a model has and what it can do (its built-in
   `video_generation` are offered as the loaded model's modes allow. Image
   input follows the recipe's features: reference images (`ref_images`) make
   an image generation an edit, and a start frame (`init_image`) makes video
-  generation image-to-video. A video carries sound when the declaration fills
+  generation image-to-video. A model that offers image-to-image and masks
+  (the recipe's `img2img` and `mask_image`, the loaded model's `init_image`
+  and `mask_image`) takes a [mask](../contracts/model-operations-v1.md#masks)
+  beside the image: the image is then the generation's source, and also a
+  reference where the model takes them. Such a model takes image input even
+  without reference images, so inpainting recipes work. A video carries sound when the declaration fills
   the audio VAE slot, and its descriptor then lists `audio` among its outputs.
   Sizes, frame alignment and defaults come from the recipe.
 - **Generations are runtime jobs.** Pumas submits a job to the native API,
@@ -137,6 +142,11 @@ which component slots a model has and what it can do (its built-in
   upstream's binaries.
 - **One model per component file.** Rejected: a VAE or text encoder alone is
   not runnable, and the library would show unusable models.
+
+- **Pasting the source's pixels back over the area a mask keeps.** Not done:
+  the kept area drifts evenly by a few levels, so pasting would add a seam at
+  the mask's edge that the runtime's image does not have. A caller that needs
+  identical pixels can composite with its own mask.
 
 ## Consequences
 

@@ -32,6 +32,10 @@ llama.cpp already reports what a loaded model accepts and produces:
   the Pumas API, its validation and bounds, and its encoding to and from each
   runtime protocol. A primitive is the same whether it is an input or an
   output.
+- **What a primitive is for is a role, not another primitive.** A mask is an
+  `image` with the role `mask`; it has the image's shape, bounds and
+  validation. A served model lists the roles it takes (`image_roles`), and a
+  role it does not take is refused.
 - **Content primitives** are `text`, `image`, `audio` and `video`. **Result
   primitives** are output-only: `json` (valid JSON that must match a schema
   supplied by the capability or the caller) and `vector` (embeddings: fixed

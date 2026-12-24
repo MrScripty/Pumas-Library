@@ -37,6 +37,7 @@ fn descriptor(capability: Capability, input_modalities: &[Modality]) -> Capabili
         option_bounds: vec![],
         voices: vec![],
         option_choices: vec![],
+        image_roles: vec![],
     }
 }
 

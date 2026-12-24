@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useInsertionEffect, useRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
@@ -102,6 +102,20 @@ describe('Tooltip', () => {
     expect(screen.getByRole('tooltip')).toBeVisible();
 
     rerender(<Tooltip content="Load model"><DisablingButton disabled /></Tooltip>);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+  });
+
+  it('does not stay open when focus moves on at once', () => {
+    render(
+      <>
+        <Tooltip content="Load model"><button type="button">Load</button></Tooltip>
+        <button type="button">Next</button>
+      </>
+    );
+    act(() => {
+      screen.getByRole('button', { name: 'Load' }).focus();
+      screen.getByRole('button', { name: 'Next' }).focus();
+    });
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
   });
 

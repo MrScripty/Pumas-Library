@@ -11,6 +11,11 @@ export function useFocusWithin({ onFocusStart }: FocusWithinOptions = {}) {
 
   useEffect(() => {
     if (!focusedContainer) return undefined;
+    // Focus can have moved on before this effect could listen for it.
+    if (!focusedContainer.contains(focusedContainer.ownerDocument.activeElement)) {
+      setFocusedContainer(null);
+      return undefined;
+    }
     // A native listener, because React drops the blur that its own update
     // causes when it disables or removes the focused element.
     const endWhenLeaving = ({ relatedTarget }: FocusEvent) => {

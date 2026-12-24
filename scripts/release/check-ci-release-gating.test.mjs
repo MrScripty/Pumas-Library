@@ -81,8 +81,8 @@ test('manual candidate dispatch is opt-in, source-pinned and cannot publish', ()
   assert.match(job('lint-workflows'), /re.fullmatch\('\[0-9a-f\]\{40\}', expected\).*expected != actual/);
   assert.match(workflow, /permissions:\n  contents: read/);
   assert.doesNotMatch(workflow, /contents: write|gh release|git tag|git push|create-release|publish: always/);
-  assert.match(job('release-candidate'), /write-release-metadata.py release-candidate --build-id/);
-  // The candidate passes the release-artifact check (SBOMs, checksums)
+  assert.match(job('release-candidate'), /write-release-metadata.py release-candidate$/m);
+  // The candidate passes the release-artifact check (asset set, checksums)
   // after its metadata is written.
   const candidate = job('release-candidate');
   const assetCheck = 'check-artifacts.mjs release-candidate release-assets\n';

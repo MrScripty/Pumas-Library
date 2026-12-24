@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Removed
+
+- The `.spdx.json` package lists (SBOMs) in each release. They named the
+  packages a build could draw on, not what each download contains, and
+  nothing read them. The third-party notices, `LICENSE.txt` and checksums
+  stay, so a release has 19 files. They were also removed from 0.9.0.
+
 ## [0.9.0] - 2026-12-23
 
 ### Deprecated

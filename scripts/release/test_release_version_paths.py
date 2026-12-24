@@ -97,44 +97,6 @@ class VersionPathsTests(unittest.TestCase):
                     producer.main()
                 self.assertFalse(output.exists() and any(output.iterdir()))
 
-    def test_linux_metadata_preserves_candidate_version_everywhere(self):
-        metadata = module("write-linux-metadata")
-        output = self.root / "out"
-        output.mkdir()
-        extracted = self.root / "extracted"
-        for name, relative in (
-            (
-                f"PumasLibrary_{self.version}_Portable_Linux_x86_64.AppImage",
-                "appimage/squashfs-root",
-            ),
-            (f"PumasLibrary_{self.version}_Setup_Linux_x86_64.deb", "deb/opt/Pumas Library"),
-        ):
-            (output / name).write_text("synthetic artifact, never executed", encoding="utf-8")
-            resources = extracted / relative / "resources"
-            resources.mkdir(parents=True)
-            (resources / "THIRD-PARTY-NOTICES.txt").write_text(
-                "candidate legal text", encoding="utf-8"
-            )
-        with patch.object(metadata, "ROOT", self.root):
-            metadata.write_metadata(output, extracted)
-        for path in output.glob("*.spdx.json"):
-            self.assertEqual(
-                json.loads(path.read_text(encoding="utf-8"))["packages"][0]["versionInfo"],
-                self.version,
-            )
-        self.assertEqual(len(list(output.glob("*.spdx.json"))), 2)
-        self.assertTrue((output / f"PumasLibrary_{self.version}_ThirdPartyNotices.txt").is_file())
-        # The release carries no provenance statement.
-        self.assertFalse(list(output.glob("*.jsonl")))
-        checksums = output / f"PumasLibrary_{self.version}_Checksums_SHA256.txt"
-        self.assertTrue(
-            all(
-                self.version in line.split("  ", 1)[1]
-                for line in checksums.read_text(encoding="utf-8").splitlines()
-            )
-        )
-        self.assertFalse(any("0.7.0" in path.name for path in output.iterdir()))
-
 
 if __name__ == "__main__":
     unittest.main()

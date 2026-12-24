@@ -7,10 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- Masks for image editing with stable-diffusion.cpp models. An image part of
+  a `/v1/model-operations` prompt can have `"role": "mask"`: white changes,
+  black is kept. Models list the roles they take in `image_roles`, and a mask
+  that a model, a capability or the source image cannot use is refused with
+  the reason. The **Try it** panel lets you paint the mask over the image or
+  load one from a file.
+- `image_generation` takes `strength` (0 to 1), how far the source image may
+  change, on models that start from one.
+- Image-to-image models without reference images, such as FLUX.1 Fill and
+  SDXL inpainting, now accept an image to edit.
+
 ### Changed
 
 - Pumas builds with Rust 1.99.1 (was 1.92.0). The code changes are lint fixes
   only; behaviour is unchanged. No minimum Rust version is declared.
+
+### Fixed
+
+- Text-to-image requests to stable-diffusion.cpp models accept `steps`,
+  `guidance`, `sampling_method` and `scheduler`, as their capabilities say.
+  Before, only requests with an image did.
+- The **Try it** panel no longer shows Width and Height twice for models that
+  take an image.
+- `scripts/system-check.sh` reads the Rust version from `rust-toolchain.toml`
+  again. It reported every `rustc` version as correct.
 
 ### Removed
 

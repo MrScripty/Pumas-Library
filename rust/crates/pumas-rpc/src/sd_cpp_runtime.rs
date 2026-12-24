@@ -135,18 +135,31 @@ impl ServedFacts {
 
     /// A generation feature both the recipe and the loaded model enable.
     pub fn feature(&self, mode: Mode, name: &str) -> bool {
+        self.recipe_feature(name) && self.mode_feature(mode, name)
+    }
+
+    fn recipe_feature(&self, name: &str) -> bool {
         self.recipe
             .effective_features
             .get(name)
             .copied()
             .unwrap_or(false)
-            && self
-                .capabilities
-                .features_by_mode
-                .get(mode.path())
-                .and_then(|features| features.get(name))
-                .copied()
-                .unwrap_or(false)
+    }
+
+    fn mode_feature(&self, mode: Mode, name: &str) -> bool {
+        self.capabilities
+            .features_by_mode
+            .get(mode.path())
+            .and_then(|features| features.get(name))
+            .copied()
+            .unwrap_or(false)
+    }
+
+    /// Whether an image generation can start from a source image. The recipe
+    /// calls this `img2img`; the loaded model's capabilities call it
+    /// `init_image`.
+    pub fn starts_from_image(&self) -> bool {
+        self.recipe_feature("img2img") && self.mode_feature(Mode::Image, "init_image")
     }
 
     /// A numeric default the runtime declares for a mode (recipe defaults

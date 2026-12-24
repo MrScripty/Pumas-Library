@@ -1220,6 +1220,7 @@ fn model_facts_come_from_the_registry_the_running_profile_and_available_descript
             option_bounds: vec![],
             voices: vec![],
             option_choices: vec![],
+            image_roles: vec![],
         }
     }
     let registry = ProviderRegistry::builtin();

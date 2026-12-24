@@ -45,6 +45,8 @@ export interface CapabilityDescriptor {
   option_bounds: OptionBound[];
   voices: string[];
   option_choices: OptionChoices[];
+  /** Roles an image part may have for this model (`mask`); empty when it takes none. */
+  image_roles: string[];
 }
 
 export interface ModelCapabilities {
@@ -120,7 +122,7 @@ function fail(message: string): never {
 type Field =
   | 'state' | 'reason' | 'detail' | 'option' | 'minimum' | 'maximum' | 'multiple_of' | 'offset' | 'default' | 'values'
   | 'capability' | 'semantic_task' | 'input_formats' | 'output_formats' | 'input_modalities' | 'output_modalities'
-  | 'availability' | 'option_bounds' | 'voices' | 'option_choices' | 'model' | 'profile' | 'max_request_bytes'
+  | 'availability' | 'option_bounds' | 'voices' | 'option_choices' | 'image_roles' | 'model' | 'profile' | 'max_request_bytes'
   | 'capabilities' | 'id' | 'media_type' | 'bytes' | 'sha256' | 'kind' | 'text' | 'finish_reason' | 'vectors'
   | 'results' | 'index' | 'relevance_score' | 'encoding' | 'sample_rate_hz' | 'channels' | 'sample_count'
   | 'data_base64' | 'artifact' | 'width' | 'height' | 'frames' | 'fps' | 'seed' | 'vertices' | 'faces' | 'result' | 'png_base64'
@@ -225,6 +227,7 @@ function descriptor(value: unknown, what: string): CapabilityDescriptor {
     option_bounds: raw.option_bounds === undefined ? [] : list(raw.option_bounds, `${what}.option_bounds`, bound),
     voices: strings(raw.voices, `${what}.voices`),
     option_choices: raw.option_choices === undefined ? [] : list(raw.option_choices, `${what}.option_choices`, choices),
+    image_roles: strings(raw.image_roles, `${what}.image_roles`),
   };
 }
 

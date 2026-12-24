@@ -118,6 +118,48 @@ refused with the list.
    option left out takes the model's saved inference setting (seed, inference
    steps, guidance scale, frame rate), then the runtime's default.
 
+## Edit part of an image
+
+A mask limits an edit to part of the picture: white changes, black is kept.
+Models whose runtime offers it list `"image_roles": ["mask"]` in their
+capability descriptor. In **Try it**, choose the image to edit, then paint over
+what should change, or load a mask file of the same size. Through the API, add
+a second image part with `"role": "mask"`; the rules are in the
+[contract](../contracts/model-operations-v1.md#masks).
+
+- Reference-image models (FLUX.2, FLUX.3, Qwen-Image-Edit) see the whole
+  picture as a reference while they redraw the masked part.
+- Inpainting recipes (`flux1-fill`, `sdxl-inpainting`, `sd1-inpainting`) and
+  other image-to-image models take the picture as the source only.
+- Upstream's `qwen-image-layered` recipe declares masks, but the runtime
+  refuses a source image for that model. A masked edit with it fails with the
+  runtime's reason; edit without a mask.
+- `strength` sets how far the masked part may move from the source. Raise it
+  towards 1 when the old look shows through. Left out, the runtime's default
+  applies: 0.75 in upstream's documentation, unless the recipe declares another
+  (`flux1-fill` declares 1).
+
+Measured with FLUX.3 Image Klein Q8_0 on build `master-1257-9496c7b+cuda`: a
+1024x1024 photo of a cottage, the prompt "Change the front door to a bright red
+door", 16 steps, cfg 1 and the same seed. The mask covers the door, about 5% of
+the picture. The numbers are the mean difference from the source per channel,
+out of 255:
+
+| Edit | In the mask | Outside it | Outside, PSNR |
+| --- | --- | --- | --- |
+| No mask | 63.8 | 11.7 | 24.2 dB |
+| Mask, strength left out | 44.0 | 4.1 | 32.5 dB |
+| Mask, `strength` 1 | 61.7 | 4.4 | 32.1 dB |
+| Mask, `strength` 0.3 | 8.5 | 4.0 | 32.7 dB |
+| Mask, `strength` left out, 1024x640 output | 62.8 | 4.7 | 32.1 dB |
+
+With the strength left out the door turned a muted red and its frame stayed
+blue; at 1 both were bright red; at 0.3 the door stayed blue. The drift outside the mask
+is even across the picture and shows no seam. The 1024x640 output cropped the
+top and bottom of the source and of the mask alike, so the mask still sat on the
+door. No inpainting recipe has been run live: what Pumas sends for them is
+tested against the runtime's own recipe declarations only.
+
 ## Placement options
 
 The plugin manifest ([`sd-cpp.json`](../../launcher-data/plugins/sd-cpp.json),

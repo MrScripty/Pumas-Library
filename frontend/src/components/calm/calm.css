@@ -451,6 +451,23 @@
 .calm .try-code { font-size: 11.5px; opacity: 0.8; }
 .calm .try-save { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
 
+/* The mask of an image to edit: marks painted over the image itself. */
+.calm .mask { margin: 12px 0 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 8px; }
+.calm .mask legend { padding: 0; margin-bottom: 4px; font-size: 13px; color: var(--text-2); }
+.calm .mask .note { margin: 0; }
+.calm .mask-tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.calm .mask-tools .seg-option { flex-direction: row; gap: 6px; padding: 7px 12px; }
+.calm .mask-size { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 12px; font-size: 13px; color: var(--text-2); }
+.calm .mask-size .note { display: inline-block; min-width: 52px; font-variant-numeric: tabular-nums; }
+.calm .mask-size input[type=range] { width: 100%; margin: 0; height: 32px; accent-color: var(--hue, var(--text)); }
+.calm .mask-stage { position: relative; overflow: hidden; border-radius: 8px; line-height: 0; }
+.calm .mask-stage img { width: 100%; }
+.calm .mask-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.55; cursor: crosshair; touch-action: none; }
+.calm .mask-stage:has(canvas:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* The key help shows while the image has keyboard focus; it always describes it. */
+.calm .mask:not(:has(canvas:focus-visible)) .mask-keys { display: none; }
+.calm .mask-cursor { position: absolute; aspect-ratio: 1; border-radius: 50%; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.7), inset 0 0 0 1px rgb(0 0 0 / 0.7); transform: translate(-50%, -50%); pointer-events: none; }
+
 /* Engine page */
 .calm .p-head { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
 .calm .p-head .engine { width: 56px; height: 56px; }

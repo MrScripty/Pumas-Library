@@ -191,6 +191,10 @@ pub enum ContentPart {
     Image {
         encoding: ImageEncoding,
         data_base64: String,
+        /// What the image is for. Without a role it is content (a picture to
+        /// describe, embed, edit or start from).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        role: Option<ImageRole>,
     },
     /// The audio primitive: raw PCM with its declared format.
     Audio {
@@ -209,6 +213,16 @@ pub enum ContentPart {
         encoding: VideoEncoding,
         data_base64: String,
     },
+}
+/// What an image part is for, when it is not the content itself. The roles a
+/// served model takes are in its descriptor's `image_roles`.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageRole {
+    /// Marks where the prompt's other image may change: white changes, black
+    /// is kept. It has the pixel size of that image.
+    Mask,
 }
 impl ContentPart {
     pub fn modality(&self) -> Modality {
@@ -365,6 +379,10 @@ pub enum OperationOptions {
         /// One of the descriptor's `option_choices` for `scheduler`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scheduler: Option<String>,
+        /// How far the source image may change, from 0 (barely) to 1 (fully
+        /// redrawn); the model's own default when omitted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        strength: Option<f64>,
     },
     Audio {
         #[serde(default)]
@@ -921,6 +939,10 @@ pub struct CapabilityDescriptor {
     /// serving adapter accepts and its default when it declares one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub option_choices: Vec<OptionChoices>,
+    /// Roles an image part may have for this served model, as its runtime
+    /// declares them. Absent when image parts take no role.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub image_roles: Vec<ImageRole>,
 }
 /// A named-value option and the values a serving adapter accepts for it.
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -1126,6 +1148,8 @@ pub enum OptionName {
     Guidance,
     /// Geometry resolution of a generated mesh.
     Resolution,
+    /// How far an edited image's source may change.
+    Strength,
 }
 
 /// The single public request grammar for `/v1/model-operations`: a served
@@ -1235,6 +1259,8 @@ pub enum Part {
     Image {
         encoding: ImageEncoding,
         data_base64: String,
+        #[serde(default)]
+        role: Option<ImageRole>,
     },
     Audio {
         encoding: AudioEncoding,

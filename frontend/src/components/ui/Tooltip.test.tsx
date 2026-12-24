@@ -1,7 +1,20 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useInsertionEffect, useRef } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { Tooltip } from './Tooltip';
+
+/**
+ * Loses focus while React applies `disabled`, as Chromium does; jsdom keeps it.
+ * React does not deliver that blur to onBlur.
+ */
+function DisablingButton({ disabled }: { disabled: boolean }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useInsertionEffect(() => {
+    if (disabled) ref.current?.blur();
+  }, [disabled]);
+  return <button ref={ref} type="button" disabled={disabled}>Load</button>;
+}
 
 describe('Tooltip', () => {
   it('describes its trigger through aria-describedby while closed', () => {
@@ -80,6 +93,42 @@ describe('Tooltip', () => {
 
     await user.unhover(screen.getByRole('button', { name: 'Remove' }));
     expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+  });
+
+  it('closes when its focused trigger is disabled', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<Tooltip content="Load model"><DisablingButton disabled={false} /></Tooltip>);
+    await user.tab();
+    expect(screen.getByRole('tooltip')).toBeVisible();
+
+    rerender(<Tooltip content="Load model"><DisablingButton disabled /></Tooltip>);
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+  });
+
+  it('stays dismissed while focus moves inside it, and opens on the next hover', async () => {
+    const user = userEvent.setup();
+    render(
+      <Tooltip content="Two controls">
+        <button type="button">First</button>
+        <button type="button">Second</button>
+      </Tooltip>
+    );
+    await user.tab();
+    await user.keyboard('{Escape}');
+    await user.tab();
+    expect(screen.getByRole('button', { name: 'Second' })).toHaveFocus();
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+
+    await user.hover(screen.getByRole('button', { name: 'First' }));
+    expect(screen.getByRole('tooltip')).toBeVisible();
+  });
+
+  it('does not open for a touch', () => {
+    render(<Tooltip content="Load model"><button type="button">Load</button></Tooltip>);
+    fireEvent.pointerOver(screen.getByRole('button'), { pointerType: 'touch' });
+    expect(screen.queryByRole('tooltip')).not.toBeInTheDocument();
+    fireEvent.pointerOver(screen.getByRole('button'), { pointerType: 'mouse' });
+    expect(screen.getByRole('tooltip')).toBeVisible();
   });
 
   it('renders no tooltip element for empty content', () => {

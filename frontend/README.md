@@ -21,7 +21,7 @@ outcomes, runtime installations, runtime profiles, serving instances and status
 telemetry. The frontend never decides durable model status.
 
 Stack: React 19, TypeScript, Vite 6, Tailwind CSS 4 with semantic tokens,
-Framer Motion, React Aria interactions, and Vitest with Testing Library/jsdom.
+Framer Motion, and Vitest with Testing Library/jsdom.
 
 ## Invariants
 
@@ -70,7 +70,8 @@ tokens rather than hard-coded colors.
 
 Prefer native semantic controls. Composite widgets must provide complete
 keyboard, focus, naming, dismissal and state behavior. The lint policy requires
-React Aria `useHover` instead of raw mouse hover handlers. `ui/Tooltip` opens
+`useHover` from `src/hooks` instead of raw mouse hover handlers. It ignores
+touch, so a tap leaves no hover behind. `ui/Tooltip` opens
 on hover and on keyboard focus, closes on Escape, and describes its trigger
 through `aria-describedby`, so a hint on a control is never hover-only.
 Progress rings are decorative; the control that owns one states its progress

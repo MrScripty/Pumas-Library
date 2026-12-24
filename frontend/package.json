@@ -33,9 +33,7 @@
   "dependencies": {
     "@fontsource/atkinson-hyperlegible-mono": "^5.3.1",
     "@fontsource/atkinson-hyperlegible-next": "^5.3.1",
-    "@react-aria/interactions": "^3.28.1",
     "framer-motion": "^15.0.1",
-    "loglevel": "^1.9.2",
     "lucide-react": "^1.91.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
@@ -53,12 +51,10 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "6.3.1",
     "@vitest/coverage-v8": "5.1.2",
-    "autoprefixer": "^10.7.1",
     "eslint": "^10.17.0",
     "eslint-plugin-jsx-a11y": "^6.10.2",
     "eslint-plugin-react": "^7.37.5",
     "jsdom": "31.3.0",
-    "postcss": "^8.5.35",
     "tailwindcss": "^4.3.5",
     "typescript": "~5.8.3",
     "typescript-eslint": "8.75.0",

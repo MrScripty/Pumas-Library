@@ -1,5 +1,6 @@
-import React, { useId, useState } from 'react';
-import { useFocusWithin, useHover, useKeyboard } from '@react-aria/interactions';
+import React, { useCallback, useId, useState } from 'react';
+import { useFocusWithin } from '../../hooks/useFocusWithin';
+import { useHover } from '../../hooks/useHover';
 
 type TooltipPosition = 'top' | 'bottom' | 'left' | 'right';
 
@@ -43,33 +44,12 @@ export const Tooltip: React.FC<TooltipProps> = ({
 }) => {
   const tooltipId = useId();
   const anchorName = position === 'right' ? `--tooltip-${tooltipId.replace(/[^\w-]/g, '')}` : undefined;
-  const [isHovered, setIsHovered] = useState(false);
-  const [isFocused, setIsFocused] = useState(false);
   const [isDismissed, setIsDismissed] = useState(false);
-  const { hoverProps } = useHover({
-    onHoverStart: () => {
-      setIsDismissed(false);
-      setIsHovered(true);
-    },
-    onHoverEnd: () => setIsHovered(false),
-  });
-  const { focusWithinProps } = useFocusWithin({
-    onFocusWithinChange: (focused) => {
-      if (focused) setIsDismissed(false);
-      setIsFocused(focused);
-    },
-  });
+  const allowOpen = useCallback(() => setIsDismissed(false), []);
+  const { hoverProps, isHovered } = useHover({ onHoverStart: allowOpen });
+  const { focusWithinProps, isFocusWithin } = useFocusWithin({ onFocusStart: allowOpen });
   const hasContent = content.length > 0;
-  const isOpen = hasContent && !isDismissed && (isHovered || isFocused);
-  const { keyboardProps } = useKeyboard({
-    onKeyDown: (event) => {
-      if (event.key === 'Escape' && isOpen) {
-        setIsDismissed(true);
-      }
-      // Escape and every other key still reach enclosing dialogs and lists.
-      event.continuePropagation();
-    },
-  });
+  const isOpen = hasContent && !isDismissed && (isHovered || isFocusWithin);
 
   // The single interactive child is the trigger; otherwise the wrapper is.
   const childElement = React.Children.count(children) === 1 && React.isValidElement<DescribableProps>(children)
@@ -84,12 +64,16 @@ export const Tooltip: React.FC<TooltipProps> = ({
     : children;
 
   return (
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- only watches keys the trigger handles
     <div
       className={`relative inline-flex ${className}`}
       style={anchorName ? { anchorName } : undefined}
       {...hoverProps}
       {...focusWithinProps}
-      {...keyboardProps}
+      onKeyDown={(event) => {
+        // Escape and every other key still reach enclosing dialogs and lists.
+        if (event.key === 'Escape' && isOpen) setIsDismissed(true);
+      }}
       aria-describedby={!childElement && hasContent ? tooltipId : undefined}
     >
       {trigger}

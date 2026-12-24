@@ -20,6 +20,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `semver` versions with known advisories. None of the three was part of an
   installed Pumas.
 
+### Fixed
+
+- Moving the pointer off a hold-to-delete button now cancels the delete. It
+  used to carry on, and deleted the model or cancelled the download even
+  though the pointer had left the button.
+
+### Changed
+
+- The interface no longer includes React Aria and `loglevel`; small hooks and
+  a logger of its own replace them. Tooltips behave as before.
+
 ## [0.9.0] - 2026-12-23
 
 ### Deprecated

@@ -38,6 +38,8 @@ export interface TryDraft {
   lines: string;
   audio: FileInput | null;
   image: FileInput | null;
+  /** Where the image may change: white changes, black is kept. */
+  mask: FileInput | null;
   voice: string;
   output: string;
   /** Numeric options as typed; empty means omitted. */
@@ -52,10 +54,13 @@ export interface TryDraft {
  */
 const SAVED_SETTING_OPTIONS: readonly string[] = ['steps', 'guidance', 'seed', 'fps'];
 
+/** Options only some requests can carry, so the panel sends them only when typed. */
+const TYPED_ONLY_OPTIONS: readonly string[] = ['strength'];
+
 export function emptyDraft(descriptor: CapabilityDescriptor): TryDraft {
   const numbers: Record<string, string> = {};
   for (const bound of descriptor.option_bounds) {
-    if (bound.default !== undefined && !SAVED_SETTING_OPTIONS.includes(bound.option)) {
+    if (bound.default !== undefined && ![...SAVED_SETTING_OPTIONS, ...TYPED_ONLY_OPTIONS].includes(bound.option)) {
       numbers[bound.option] = String(bound.default);
     }
   }
@@ -64,6 +69,7 @@ export function emptyDraft(descriptor: CapabilityDescriptor): TryDraft {
     lines: '',
     audio: null,
     image: null,
+    mask: null,
     voice: '',
     output: descriptor.output_formats[0] ?? '',
     numbers,
@@ -89,7 +95,7 @@ export function optionLabel(option: string): string {
 
 /** Options each request's grammar can carry; the descriptor declares their bounds. */
 const REQUEST_OPTIONS: Partial<Record<TryCapability, readonly string[]>> = {
-  image_generation: ['width', 'height', 'steps', 'guidance', 'seed'],
+  image_generation: ['width', 'height', 'steps', 'guidance', 'seed', 'strength'],
   video_generation: ['width', 'height', 'frames', 'fps', 'seed', 'steps', 'guidance'],
   mesh_generation: ['seed', 'resolution'],
   rerank: ['top_n'],
@@ -101,11 +107,15 @@ const REQUIRED_OPTIONS: Partial<Record<TryCapability, readonly string[]>> = {
   video_generation: ['width', 'height', 'frames'],
 };
 
-/** The numeric options to show: those the request carries and the descriptor bounds. */
+/**
+ * The numeric options to show: those the request carries and the descriptor
+ * bounds. A model that takes an image also lists that image's own `width` and
+ * `height` limits, after the output's.
+ */
 export function numericOptions(descriptor: CapabilityDescriptor): OptionBound[] {
   if (!isTryCapability(descriptor.capability)) return [];
   const carried = REQUEST_OPTIONS[descriptor.capability] ?? [];
-  return carried.flatMap((option) => descriptor.option_bounds.filter((bound) => bound.option === option));
+  return carried.flatMap((option) => descriptor.option_bounds.find((bound) => bound.option === option) ?? []);
 }
 
 export function isRequiredOption(capability: TryCapability, option: string): boolean {
@@ -139,6 +149,18 @@ export function boundHint(bound: OptionBound): string {
   return parts.join(', ');
 }
 
+/** What an optional number does when it is left empty. */
+export function emptyOptionText(bound: OptionBound): string {
+  const fallback = bound.default !== undefined ? String(bound.default) : null;
+  if (TYPED_ONLY_OPTIONS.includes(bound.option)) return fallback ? `Model default ${fallback}` : 'Model default';
+  return fallback ? `Saved setting, else ${fallback}` : 'Saved setting, else runtime default';
+}
+
+/** What an option does, where its name does not say. */
+export function optionMeaning(option: string): string {
+  return option === 'strength' ? 'How far the source image may change. ' : '';
+}
+
 /** The descriptor's choices for the named-value options its request carries. */
 export function choiceOptions(descriptor: CapabilityDescriptor): OptionChoices[] {
   return descriptor.option_choices;
@@ -151,6 +173,10 @@ function chosenValues(draft: TryDraft): Record<string, string> {
 
 export function acceptsModality(descriptor: CapabilityDescriptor, modality: string): boolean {
   return descriptor.input_modalities.includes(modality);
+}
+
+export function takesMask(descriptor: CapabilityDescriptor): boolean {
+  return descriptor.image_roles.includes('mask');
 }
 
 function imagePart(image: FileInput): { kind: 'image'; encoding: 'png' | 'jpeg'; data_base64: string } {
@@ -224,8 +250,9 @@ export function buildRequest(
       if (!draft.text.trim()) return { ok: false, missing: 'Prompt' };
       // A reference image makes it an edit, when the model declares image input.
       const image = draft.image && acceptsModality(descriptor, 'image') ? draft.image : null;
+      const mask = image && draft.mask && takesMask(descriptor) ? [{ ...imagePart(draft.mask), role: 'mask' }] : [];
       const input = image
-        ? { kind: 'prompt', parts: [{ kind: 'text', text: draft.text.trim() }, imagePart(image)] }
+        ? { kind: 'prompt', parts: [{ kind: 'text', text: draft.text.trim() }, imagePart(image), ...mask] }
         : { kind: 'text', text: draft.text.trim() };
       return { ok: true, request: { ...base, input, output: 'png_base64', options: { kind: 'image_generation', ...numbers, ...chosenValues(draft) } } };
     }
@@ -293,4 +320,48 @@ export function bytesToBase64(bytes: Uint8Array): string {
     binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
   }
   return btoa(binary);
+}
+
+/** A PNG or JPEG without its Exif data, which holds the orientation; every other byte is kept. */
+export function withoutExif(image: Uint8Array): Uint8Array<ArrayBuffer> {
+  const kept = image[0] === 0x89 ? pngWithoutExif(image) : jpegWithoutExif(image);
+  const out = new Uint8Array(kept.reduce((length, piece) => length + piece.length, 0));
+  let at = 0;
+  for (const piece of kept) {
+    out.set(piece, at);
+    at += piece.length;
+  }
+  return out;
+}
+
+function ascii(bytes: Uint8Array, start: number): string {
+  return String.fromCharCode(...bytes.subarray(start, start + 4));
+}
+
+/** After the signature, chunks: a length of the data, a name, the data and a checksum. */
+function pngWithoutExif(png: Uint8Array): Uint8Array[] {
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  const kept = [png.subarray(0, 8)];
+  let offset = 8;
+  while (offset + 12 <= png.length) {
+    const end = offset + 12 + view.getUint32(offset);
+    if (ascii(png, offset + 4) !== 'eXIf') kept.push(png.subarray(offset, end));
+    offset = end;
+  }
+  kept.push(png.subarray(offset));
+  return kept;
+}
+
+function jpegWithoutExif(jpeg: Uint8Array): Uint8Array[] {
+  const kept: Uint8Array[] = [jpeg.subarray(0, 2)];
+  let offset = 2;
+  // Segments before the first scan: a marker, then a length that counts itself.
+  while (jpeg[offset] === 0xff && jpeg[offset + 1] !== 0xda && offset + 4 <= jpeg.length) {
+    const end = offset + 2 + (((jpeg[offset + 2] ?? 0) << 8) | (jpeg[offset + 3] ?? 0));
+    const exif = jpeg[offset + 1] === 0xe1 && ascii(jpeg, offset + 4) === 'Exif';
+    if (!exif) kept.push(jpeg.subarray(offset, end));
+    offset = end;
+  }
+  kept.push(jpeg.subarray(offset));
+  return kept;
 }

@@ -115,6 +115,43 @@ describe('TryPanel', () => {
     expect(saveArtifact).toHaveBeenCalledWith('c'.repeat(32), null);
   });
 
+  it('offers a mask only where the model declares one, for the chosen image', async () => {
+    const edit = { input_formats: ['text', 'prompt'], output_formats: ['png_base64'], input_modalities: ['text', 'image'] };
+    const choose = async () => {
+      const file = new File([new Uint8Array([137, 80, 78, 71])], 'cat.png', { type: 'image/png' });
+      fireEvent.change(await screen.findByLabelText(/^Image to edit/), { target: { files: [file] } });
+      await waitFor(() => expect(screen.getByText(/cat\.png/)).toBeInTheDocument());
+    };
+    getCapabilities.mockResolvedValue(capabilities(descriptor('image_generation', edit)));
+    const { unmount } = render(<TryPanel model="served" profile="p" />);
+    await choose();
+    expect(screen.queryByRole('group', { name: 'Mask' })).not.toBeInTheDocument();
+    unmount();
+
+    const option_bounds = ['width', 'height'].map((option) => ({ option, minimum: 64, maximum: 4096, default: 64 }));
+    getCapabilities.mockResolvedValue(capabilities(descriptor('image_generation', { ...edit, option_bounds, image_roles: ['mask'] })));
+    render(<TryPanel model="served" profile="p" />);
+    expect(await screen.findByLabelText(/^Image to edit/)).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Mask' })).not.toBeInTheDocument();
+    await choose();
+    expect(screen.getByRole('group', { name: 'Mask' })).toBeInTheDocument();
+
+    // A mask belongs to its image: another image starts without one.
+    const mask = new File([new Uint8Array([1])], 'door.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText(/^Mask file/), { target: { files: [mask] } });
+    expect(await screen.findByText(/door\.png is the mask/)).toBeInTheDocument();
+    const next = new File([new Uint8Array([137, 80])], 'dog.png', { type: 'image/png' });
+    fireEvent.change(screen.getByLabelText(/^Image to edit/), { target: { files: [next] } });
+    expect(await screen.findByText(/No mask yet/)).toBeInTheDocument();
+    runOperation.mockResolvedValue({ result: { kind: 'image', png_base64: 'AA==', seed: 1 } });
+    fireEvent.change(screen.getByLabelText('Prompt'), { target: { value: 'a red door' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    await waitFor(() => expect(runOperation).toHaveBeenCalled());
+    const sent = JSON.stringify(runOperation.mock.calls.at(-1));
+    expect(sent).toContain(btoa('\u0089P'));
+    expect(sent).not.toContain('"role":"mask"');
+  });
+
   it('does not show a result under a form chosen after the run started', async () => {
     getCapabilities.mockResolvedValue(capabilities(
       descriptor('rerank', { input_formats: ['rerank'], output_formats: ['relevance_scores'] }),

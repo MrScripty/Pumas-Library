@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { decodeArtifactListing, decodeModelCapabilities, decodeOperationReply, type CapabilityDescriptor } from '../../api/modelOperations';
-import { base64ToBytes, boundValues, buildRequest, emptyDraft, numericOptions, pcmToWav, type TryDraft } from './tryOperation';
+import { base64ToBytes, boundValues, buildRequest, emptyDraft, emptyOptionText, numericOptions, pcmToWav, withoutExif, type TryDraft } from './tryOperation';
 
 const target = { model: 'mms-tts', profile: 'torch-default', requestId: 'desktop-try-1' };
 
@@ -8,7 +8,7 @@ function descriptor(patch: Partial<CapabilityDescriptor>): CapabilityDescriptor 
   return {
     capability: 'speech_generation', semantic_task: 'text_to_speech', input_formats: ['text'],
     output_formats: ['pcm_s16le', 'pcm_f32le'], input_modalities: ['text'], output_modalities: ['audio'],
-    availability: { state: 'available' }, option_bounds: [], voices: [], option_choices: [],
+    availability: { state: 'available' }, option_bounds: [], voices: [], option_choices: [], image_roles: [],
     ...patch,
   };
 }
@@ -61,6 +61,42 @@ describe('buildRequest', () => {
     const plain = buildRequest(textOnly, draft(textOnly, { text: 'a cat', image: png }), target);
     expect(plain.ok && plain.request['input']).toEqual({ kind: 'text', text: 'a cat' });
     expect(buildRequest(edit, draft(edit, { image: png }), target)).toEqual({ ok: false, missing: 'Prompt' });
+  });
+
+  it('sends a mask with its role only for a model that declares it, beside an image', () => {
+    const edit = descriptor({ capability: 'image_generation', input_formats: ['text', 'prompt'], output_formats: ['png_base64'],
+      input_modalities: ['text', 'image'], output_modalities: ['image'], image_roles: ['mask'],
+      option_bounds: [
+        { option: 'width', minimum: 64, maximum: 4096, multiple_of: 16, default: 1024 },
+        { option: 'height', minimum: 64, maximum: 4096, multiple_of: 16, default: 1024 },
+        { option: 'strength', minimum: 0, maximum: 1, default: 0.75 },
+        // The limits of the image itself, which the form must not repeat.
+        { option: 'width', minimum: 1, maximum: 4096 },
+        { option: 'height', minimum: 1, maximum: 4096 },
+      ] });
+    expect(numericOptions(edit).map((bound) => bound.option)).toEqual(['width', 'height', 'strength']);
+    const mask = { name: 'painted mask', type: 'image/png', size: 3, base64: 'AAAA' };
+    const start = draft(edit, { text: 'a red door', image: png, mask });
+    const source = { kind: 'image', encoding: 'png', data_base64: 'iVBORw==' };
+    const built = buildRequest(edit, start, target);
+    expect(built.ok && built.request['input']).toEqual({
+      kind: 'prompt', parts: [{ kind: 'text', text: 'a red door' }, source, { kind: 'image', encoding: 'png', data_base64: 'AAAA', role: 'mask' }],
+    });
+    // Strength stays with the model unless it is typed.
+    expect(built.ok && built.request['options']).toEqual({ kind: 'image_generation', width: 1024, height: 1024 });
+    const strong = buildRequest(edit, { ...start, numbers: { ...start.numbers, strength: '0.9' } }, target);
+    expect(strong.ok && strong.request['options']).toEqual({ kind: 'image_generation', width: 1024, height: 1024, strength: 0.9 });
+
+    const undeclared = buildRequest({ ...edit, image_roles: [] }, start, target);
+    expect(undeclared.ok && undeclared.request['input']).toEqual({ kind: 'prompt', parts: [{ kind: 'text', text: 'a red door' }, source] });
+    const withoutImage = buildRequest(edit, { ...start, image: null }, target);
+    expect(withoutImage.ok && withoutImage.request['input']).toEqual({ kind: 'text', text: 'a red door' });
+  });
+
+  it('says what an empty option does', () => {
+    expect(emptyOptionText({ option: 'steps', minimum: 1, maximum: 9, default: 4 })).toBe('Saved setting, else 4');
+    expect(emptyOptionText({ option: 'seed', minimum: 0, maximum: 9 })).toBe('Saved setting, else runtime default');
+    expect(emptyOptionText({ option: 'strength', minimum: 0, maximum: 1, default: 0.75 })).toBe('Model default 0.75');
   });
 
   it('reranks one document per line with a declared top_n', () => {
@@ -192,5 +228,26 @@ describe('model operation decoders', () => {
       retention: { max_bytes: null, max_bytes_source: null, max_bytes_unavailable_reason: 'PUMAS_GENERATED_ARTIFACTS_MAX_BYTES is not a number', max_age_seconds: 60, max_age_source: 'setting' },
     });
     expect(decoded.ok === true && decoded.value.retention.max_bytes_unavailable_reason).toContain('MAX_BYTES');
+  });
+});
+
+describe('withoutExif', () => {
+  it('drops the Exif segment and keeps every other byte', () => {
+    const start = [0xff, 0xd8];
+    const jfif = [0xff, 0xe0, 0, 4, 1, 2];
+    const exif = [0xff, 0xe1, 0, 9, 0x45, 0x78, 0x69, 0x66, 0, 0, 6];
+    const xmp = [0xff, 0xe1, 0, 6, 0x68, 0x74, 0x74, 0x70];
+    const scan = [0xff, 0xda, 0, 2, 7, 0xff, 0xe1, 0xff, 0xd9];
+    expect([...withoutExif(new Uint8Array([...start, ...jfif, ...exif, ...xmp, ...scan]))]).toEqual([...start, ...jfif, ...xmp, ...scan]);
+    const plain = new Uint8Array([...start, ...jfif, ...scan]);
+    expect(withoutExif(plain)).toEqual(plain);
+  });
+
+  it('drops the Exif chunk of a PNG and keeps every other byte', () => {
+    const chunk = (name: string, data: number[]) => [0, 0, 0, data.length, ...Array.from(name, (letter) => letter.charCodeAt(0)), ...data, 1, 2, 3, 4];
+    const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    const before = chunk('IHDR', [5, 6]);
+    const after = [...chunk('IDAT', [7]), ...chunk('IEND', [])];
+    expect([...withoutExif(new Uint8Array([...signature, ...before, ...chunk('eXIf', [9, 9, 9]), ...after]))]).toEqual([...signature, ...before, ...after]);
   });
 });

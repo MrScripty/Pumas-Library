@@ -86,16 +86,14 @@ async function sha256(file) {
 /** Every asset a release carries, as artifact-plan.json lists them. */
 export function releaseAssetNames() {
   const artifacts = plan.artifacts.map(artifact => artifact.filename.replaceAll('{version}', version)).sort();
-  const perArtifact = artifacts.flatMap(name => plan.release_metadata.per_artifact
-    .map(entry => entry.filename.replaceAll('{artifact_filename}', name)));
   const metadata = plan.release_metadata.required.map(entry => entry.filename.replaceAll('{version}', version));
-  return { artifacts, perArtifact, metadata };
+  return { artifacts, metadata };
 }
 
 /** Exactly the plan's assets, each nonempty with a SHA-256 digest. */
 function checkAssetSet(inventory) {
-  const { artifacts, perArtifact, metadata } = releaseAssetNames();
-  const expected = [...artifacts, ...perArtifact, ...metadata].sort();
+  const { artifacts, metadata } = releaseAssetNames();
+  const expected = [...artifacts, ...metadata].sort();
   const names = [...inventory.keys()].sort();
   const missing = expected.filter(name => !inventory.has(name));
   const unexpected = names.filter(name => !expected.includes(name));
@@ -110,9 +108,9 @@ function checkAssetSet(inventory) {
 
 /**
  * The release-artifact check over one inventory (`name -> {size, sha256}`):
- * exactly the plan's asset set, checksums over every other asset, and one
- * SBOM per artifact bound to its bytes. `readText` returns a metadata asset
- * whose bytes the caller bound to its digest.
+ * exactly the plan's asset set, and checksums over every other asset.
+ * `readText` returns a metadata asset whose bytes the caller bound to its
+ * digest.
  */
 function verifyReleaseInventory(inventory, readText) {
   checkAssetSet(inventory);
@@ -134,23 +132,6 @@ function verifyReleaseInventory(inventory, readText) {
   }
   for (const [name, sha] of covered) {
     if (digestOf(name) !== sha) throw new Error(`Checksum mismatch for ${name}`);
-  }
-
-  // Each SBOM describes exactly its artifact's bytes.
-  for (const artifact of artifacts) {
-    for (const entry of plan.release_metadata.per_artifact) {
-      const name = entry.filename.replaceAll('{artifact_filename}', artifact);
-      if (entry.format !== 'spdx-json') throw new Error(`Unsupported per-artifact metadata format: ${entry.format}`);
-      const document = JSON.parse(readText(name));
-      if (document.spdxVersion !== 'SPDX-2.3' || document.SPDXID !== 'SPDXRef-DOCUMENT' || document.name !== artifact) {
-        throw new Error(`${name} is not an SPDX 2.3 document for ${artifact}`);
-      }
-      const described = (document.relationships ?? [])
-        .filter(relation => relation.spdxElementId === 'SPDXRef-DOCUMENT' && relation.relationshipType === 'DESCRIBES')
-        .map(relation => document.packages?.find(pkg => pkg.SPDXID === relation.relatedSpdxElement));
-      const bound = described.some(pkg => pkg?.checksums?.some(sum => sum.algorithm === 'SHA256' && sum.checksumValue === digestOf(artifact)));
-      if (!bound) throw new Error(`${name} does not describe the bytes of ${artifact}`);
-    }
   }
   return { assets: names.length, artifacts: artifacts.length };
 }
@@ -221,7 +202,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
         repository: process.env.GH_REPO ?? 'MrScripty/Pumas-Library',
       })
       : await checkReleaseAssets(directory);
-    console.log(`Verified ${summary.assets} release assets for v${version} (${summary.artifacts} artifacts, each with its SBOM)`);
+    console.log(`Verified ${summary.assets} release assets for v${version} (${summary.artifacts} artifacts)`);
     process.exit(0);
   }
   if (plan.release_metadata.required_reviews.includes(platform)) {

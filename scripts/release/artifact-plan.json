@@ -500,14 +500,6 @@
         "covers": "the project's own license"
       }
     ],
-    "per_artifact": [
-      {
-        "id_suffix": "sbom",
-        "format": "spdx-json",
-        "filename": "{artifact_filename}.spdx.json",
-        "covers": "one final release artifact"
-      }
-    ],
     "dependency_authorities": [
       "pnpm-lock.yaml",
       "rust/Cargo.lock",

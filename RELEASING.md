@@ -52,11 +52,11 @@ match source manifests exactly; the manifests identify `0.9.0`.
    five full desktop installers (GUI with inference plugins), five
    no-inference desktop installers (GUI with an inference-disabled backend),
    three headless no-inference RPC archives, and three inference headless RPC
-   archives for embedding. With them come one SPDX SBOM per artifact
-   (`<artifact>.spdx.json`), the third-party notices, `LICENSE.txt`, and
-   checksums over every other file: 35 assets in all, as the artifact
-   plan's `release_metadata` lists them. The release carries no provenance
-   statement. The Build workflow refuses a candidate that does not carry
+   archives for embedding. With them come the third-party notices,
+   `LICENSE.txt`, and checksums over every other file: 19 assets in all, as
+   the artifact plan's `release_metadata` lists them. The release carries no
+   SBOM or provenance statement. The Build workflow refuses a candidate that
+   does not carry
    exactly those, bound to the artifact bytes, and the Draft release
    workflow checks that the tag still names the built commit and
    refuses a draft whose asset bytes (by GitHub's stored SHA-256) differ
@@ -270,10 +270,7 @@ what shipped.
 For Linux, use `python3 scripts/release/verify-deb-install.py CANDIDATE_DEB` for
 isolated native install/remove checks. Run `scripts/release/verify-packaged-onnx.py` with the extracted RPC
 and a real local Nomic fixture to verify ONNX Runtime installation through Pumas,
-import, load, gateway embeddings and unload. `write-linux-metadata.py` remains a separate optional extracted-file
-inventory for the two full Linux installers. It does not generate the complete
-sixteen-artifact publication metadata; do not mix its output directory into a
-fresh final candidate assembly.
+import, load, gateway embeddings and unload.
 CI-built releases must use the CI build identity and actual final files.
 
 ## Inference headless candidates
@@ -351,7 +348,7 @@ The focused Python/Node tests use fake RPC results, controlled subprocesses and
 controlled mapping text; they download nothing and load no ONNX Runtime. None of
 these local checks executes a release build, a runtime installation, a
 pretrained ONNX model, native Windows/macOS startup, signing/notarization, a
-final SBOM or security qualification. Those remain gates before the maintainer's
+final security qualification. Those remain gates before the maintainer's
 publication decision.
 
 ## Complete candidate metadata
@@ -360,7 +357,7 @@ After collecting the sixteen exact artifacts into a fresh directory, run:
 
 ```bash
 node scripts/release/check-artifacts.mjs candidate-input required release-candidate
-python3 scripts/release/write-release-metadata.py release-candidate --build-id local-candidate-rehearsal
+python3 scripts/release/write-release-metadata.py release-candidate
 ```
 
 Then run the release-artifact check on the result:
@@ -369,9 +366,8 @@ Then run the release-artifact check on the result:
 node scripts/release/check-artifacts.mjs release-candidate release-assets
 ```
 
-It requires exactly the plan's assets, checksums that cover every other file
-with its current digest, and an SPDX 2.3 SBOM per artifact that describes that
-artifact's SHA-256. The assets name no source commit, so the check takes none
+It requires exactly the plan's assets, and checksums that cover every other
+file with its current digest. The assets name no source commit, so the check takes none
 and refuses one. CI runs the same check on every candidate it assembles; the
 candidate is built from the run's own checkout, and the Draft release workflow
 checks that the tag still names that commit.
@@ -397,22 +393,19 @@ gh run view BUILD_RUN_ID --json headSha --jq .headSha
 
 Rerunning the Draft release workflow repeats the same comparison.
 
-CI invokes the same generator with its actual run/attempt build identity. It
+CI invokes the same generator. It
 requires unchanged tracked source and both generated attribution profiles for
 this checkout and version in `build/release-attribution/` (CI downloads the
 `release-attribution` artifact; locally, generate them first). It
-writes sixteen SPDX 2.3 package inventories, project license, combined
-default/S3 notices, and SHA-256 checksums over all other final files. SPDX
-`filesAnalyzed=false` is intentional: these describe exact artifact bytes and
-referenced attribution inputs, not exhaustive extracted-file or native
-transitive component analysis. No artifact bundles an
-inference runtime, so no SBOM lists one; the collected notices describe ONNX
+writes the project license, combined default/S3 notices, and SHA-256
+checksums over all other final files. No artifact bundles an inference
+runtime; the collected notices describe ONNX
 Runtime and uv as downloaded by Pumas. Native package inspection, current audits
 and maintainer license/notice acceptance remain separate gates. Embedded notice
 identity uses each producer's accepted default/S3 collection; inspect the actual
 package contents separately.
 Reassemble a fresh set after changing artifacts or metadata; do not retain stale
-SPDX or treat installer-only checksums as final publication coverage.
+metadata or treat installer-only checksums as final publication coverage.
 
 ## Reviewed trained fixture
 
@@ -464,8 +457,7 @@ Before tagging or publishing, satisfy the remaining artifact-plan obligations:
   version identity, and installation/startup on its target platform.
 - Exercise the required desktop, launcher-root recovery, and termination flows
   on every claimed target.
-- Generate current per-installer SPDX SBOMs and third-party notices
-  from the release build's own `release-attribution` artifact; embed the
+- Generate current third-party notices from the release build's own `release-attribution` artifact; embed the
   accepted notices and project license in each distributable.
 - Review the run's `current-vulnerability-results` artifact. The
   `dependency-audit` job scans Cargo (advisories and licenses), pnpm and the

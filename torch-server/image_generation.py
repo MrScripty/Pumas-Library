@@ -7,10 +7,12 @@ defaults. A package is refused, with the missing declaration named, when any
 of these cannot be read. The shared declaration checks live in
 ``diffusers_package``.
 
-A package whose declared pipeline needs an input image (an image-to-image or
-edit pipeline) generates from text through the text-to-image pipeline
-diffusers maps it to, built from the already loaded components; with none,
-it is refused, because image requests carry no input image.
+One package can serve three kinds of request: from text, from an image, and
+from an image with a mask of what may change. Which pipeline runs each is read
+from the pipelines' own calls (``image``, ``mask_image``, ``strength``) and from
+the counterparts diffusers' AutoPipeline mappings give the declared class. A
+counterpart is built from the loaded components, so it holds the same weights.
+The slot reports what was found; a request for the rest is refused.
 
 A transformer published as a single safetensors file over a base pipeline
 package (for example Nunchaku's SVDQuant checkpoints) is loaded only from
@@ -30,8 +32,10 @@ from __future__ import annotations
 
 import inspect
 import json
+import logging
 import struct
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -42,10 +46,14 @@ from diffusers_package import (
     prepare_declared_quantization,
     read_pipeline_index,
     require_safetensors_components,
+    unshared_components,
     validate_pipeline_index,
 )
-from diffusion import GenerationCancelled, finish_device_work
+from diffusion import GenerationCancelled, SharedOffload, finish_device_work
+from image_input import fit_mask, fit_source
 from validation import ModelLoadRefusal
+
+logger = logging.getLogger(__name__)
 
 DIFFUSERS_IMAGE = "diffusers-image"
 MEMORY_POLICY = "model_cpu_offload"
@@ -60,6 +68,9 @@ REQUIRED_CALL_PARAMETERS = (
     "generator",
     "callback_on_step_end",
 )
+# Call parameters an edit passes when the pipeline takes them. A pipeline that
+# takes no width and height generates at its source image's size.
+EDIT_CALL_PARAMETERS = ("image", "mask_image", "strength", "max_area", "guidance_scale")
 # Largest safetensors header read while looking for a declaration.
 MAX_HEADER_BYTES = 64 * 1024 * 1024
 
@@ -259,23 +270,85 @@ def _call_parameters(pipeline: Any) -> Mapping:
         raise ModelLoadRefusal(f"{type(pipeline).__name__} does not declare its call parameters")
 
 
-def _needs_input_image(parameters: Mapping) -> bool:
-    image = parameters.get("image")
-    return image is not None and image.default is inspect.Parameter.empty
+def _declares_no_default(parameters: Mapping, name: str) -> bool:
+    parameter = parameters.get(name)
+    return parameter is not None and parameter.default is inspect.Parameter.empty
 
 
-def text_to_image(pipeline: Any) -> Any:
-    """``pipeline`` itself, or the text-to-image pipeline its components map to."""
-    if not _needs_input_image(_call_parameters(pipeline)):
-        return pipeline
-    diffusers = _import_library("diffusers")
+def _counterpart(pipeline: Any, task: str) -> Any | None:
+    """The pipeline diffusers' ``task`` mapping gives ``pipeline``, over its loaded components.
+
+    ``pipeline`` itself when the mapping gives its own class, and None when
+    there is no mapping or the counterpart would not share the components.
+    ``AutoPipeline*.from_pipe`` constructs the class and casts nothing, unlike
+    ``DiffusionPipeline.from_pipe``.
+    """
+    auto_pipeline = getattr(_import_library("diffusers"), task, None)
+    if auto_pipeline is None:
+        return None
     try:
-        return diffusers.AutoPipelineForText2Image.from_pipe(pipeline)
-    except (ValueError, KeyError, TypeError):
-        raise ModelLoadRefusal(
-            f"{type(pipeline).__name__} needs an input image, which image requests do not "
-            "carry, and diffusers maps it to no text-to-image pipeline"
-        ) from None
+        counterpart = auto_pipeline.from_pipe(pipeline)
+    except ValueError as error:
+        # What diffusers raises for a class it does not map.
+        logger.info("%s has no %s counterpart (%s)", type(pipeline).__name__, task, error)
+        return None
+    except Exception:
+        logger.warning(
+            "Building the %s counterpart of %s failed; it stays unavailable",
+            task,
+            type(pipeline).__name__,
+            exc_info=True,
+        )
+        return None
+    if type(counterpart) is type(pipeline):
+        return pipeline
+    taken = getattr(counterpart, "components", {})
+    loaded = {name: value for name, value in pipeline.components.items() if name in taken}
+    unshared = unshared_components(loaded, counterpart)
+    if unshared:
+        logger.warning(
+            "%s did not share components %s; it stays unavailable",
+            type(counterpart).__name__,
+            ", ".join(unshared),
+        )
+        return None
+    return counterpart
+
+
+@dataclass(frozen=True)
+class RequestPipelines:
+    """The pipeline that runs each kind of request, or None where nothing can."""
+
+    text: Any | None
+    image: Any | None
+    mask: Any | None
+
+
+def request_pipelines(pipeline: Any) -> RequestPipelines:
+    """Which pipelines over ``pipeline``'s components serve text, an image, and a mask.
+
+    Diffusers declares ``image=None`` even where a call fails without one, so
+    a default does not make an image optional. A call that takes ``mask_image``
+    or ``strength`` starts from an image, and so does a class that is its own
+    image-to-image counterpart but not its own text-to-image one.
+    """
+    parameters = _call_parameters(pipeline)
+    needs_image = _declares_no_default(parameters, "image")
+    if "control_image" in parameters or getattr(pipeline, "controlnet", None) is not None:
+        # Its image steers the layout; it is not one to edit.
+        text = _counterpart(pipeline, "AutoPipelineForText2Image") if needs_image else pipeline
+        return RequestPipelines(text=text, image=None, mask=None)
+    if "mask_image" in parameters:
+        # Inpainting weights: without a mask they are not what was published.
+        return RequestPipelines(text=None, image=None, mask=pipeline)
+    image = _counterpart(pipeline, "AutoPipelineForImage2Image")
+    mask = _counterpart(pipeline, "AutoPipelineForInpainting")
+    text = pipeline
+    if "image" in parameters:
+        if needs_image or image is pipeline or "strength" in parameters:
+            text = _counterpart(pipeline, "AutoPipelineForText2Image")
+        image = image or pipeline
+    return RequestPipelines(text=text, image=image, mask=mask)
 
 
 def _positive_int(value: Any) -> int | None:
@@ -396,43 +469,221 @@ def load_image_pipeline(
                 "so choose a GPU preset"
             ) from error
         raise
-    pipeline = text_to_image(pipeline)
-    adapter = DiffusersImageAdapter(pipeline, device)
-    if not on_cpu:
-        pipeline.enable_model_cpu_offload(device=device)
-    return adapter
+    # Found before offload, from modules that carry no hooks yet.
+    return image_adapter(pipeline, device)
+
+
+class ImageRefusal(Exception):
+    """A request the loaded pipelines do not serve, with a caller-safe reason."""
+
+    def __init__(self, code: str, message: str, **facts):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.facts = facts
+
+
+@dataclass(frozen=True)
+class ImageEdit:
+    """A decoded source image, its optional mask of the same size, and how far it may change."""
+
+    image: Any
+    mask: Any | None = None
+    strength: float | None = None
+
+
+@dataclass(frozen=True)
+class Variant:
+    """One pipeline that serves a kind of request, and what its call declares."""
+
+    pipeline: Any
+    takes: frozenset[str]
+    dimension_multiple: int
+    steps: int
+    # A pipeline whose call takes no guidance scale applies no classifier-free
+    # guidance, which the result reports as 0.0.
+    guidance: float
+    strength: float | None
+
+    @property
+    def accepts_guidance(self) -> bool:
+        return "guidance_scale" in self.takes
+
+    @property
+    def accepts_strength(self) -> bool:
+        return "strength" in self.takes
+
+    @property
+    def takes_a_reference(self) -> bool:
+        """Whether the image is looked at, rather than the picture the output starts from."""
+        return not {"strength", "mask_image"} & self.takes and {"width", "height"} <= self.takes
+
+    def edit_facts(self) -> dict:
+        """What the slot reports about an edit this pipeline runs."""
+        return {"accepts_strength": self.accepts_strength, "default_strength": self.strength}
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def derive_variant(pipeline: Any, required: tuple[str, ...]) -> Variant:
+    """What ``pipeline``'s call declares, or a refusal naming what it lacks."""
+    name = type(pipeline).__name__
+    parameters = _call_parameters(pipeline)
+    missing = [param for param in required if param not in parameters]
+    if missing:
+        raise ModelLoadRefusal(f"{name} does not accept: {', '.join(missing)}")
+    steps = _positive_int(_default(parameters, "num_inference_steps"))
+    if steps is None:
+        raise ModelLoadRefusal(f"{name} declares no default num_inference_steps")
+    return Variant(
+        pipeline=pipeline,
+        takes=frozenset(parameters),
+        dimension_multiple=_dimension_multiple(pipeline),
+        steps=steps,
+        guidance=_number(_default(parameters, "guidance_scale")) or 0.0,
+        strength=_number(_default(parameters, "strength")),
+    )
+
+
+def _edit_variant(pipeline: Any | None, *images: str) -> Variant | None:
+    """The variant that edits through ``pipeline``, or None when it cannot be driven."""
+    if pipeline is None:
+        return None
+    size = ("height", "width")
+    required = tuple(param for param in REQUIRED_CALL_PARAMETERS if param not in size) + images
+    passed = {*REQUIRED_CALL_PARAMETERS, *EDIT_CALL_PARAMETERS}
+    parameters = _call_parameters(pipeline)
+    try:
+        unknown = [
+            name
+            for name, parameter in parameters.items()
+            if name not in passed
+            and parameter.default is inspect.Parameter.empty
+            and parameter.kind
+            not in (inspect.Parameter.VAR_POSITIONAL, inspect.Parameter.VAR_KEYWORD)
+        ]
+        if unknown:
+            raise ModelLoadRefusal(f"{type(pipeline).__name__} also needs: {', '.join(unknown)}")
+        return derive_variant(pipeline, required)
+    except ModelLoadRefusal as refusal:
+        logger.warning("Edits stay unavailable: %s", refusal)
+        return None
+
+
+def image_adapter(pipeline: Any, device: Any) -> "DiffusersImageAdapter":
+    """The adapter over everything ``pipeline``'s loaded components can serve."""
+    found = request_pipelines(pipeline)
+    image = _edit_variant(found.image, "image")
+    mask = _edit_variant(found.mask, "image", "mask_image")
+    try:
+        text = found.text and derive_variant(found.text, REQUIRED_CALL_PARAMETERS)
+    except ModelLoadRefusal as refusal:
+        if found.text is pipeline:
+            raise
+        logger.warning("Text requests stay unavailable: %s", refusal)
+        text = None
+    offload = SharedOffload(device, armed=None)
+    # Each edit pipeline arms offload once here, so one that cannot is dropped
+    # at load rather than failing a request.
+    image, mask = (_offloadable(variant, offload) for variant in (image, mask))
+    if text is None and image is None and mask is None:
+        raise ModelLoadRefusal(
+            f"{type(pipeline).__name__} needs an input image, diffusers maps it to no "
+            "text-to-image pipeline, and this runtime cannot drive it with an image"
+        )
+    offload.arm(next(variant for variant in (text, image, mask) if variant is not None).pipeline)
+    return DiffusersImageAdapter(text, image, mask, offload)
+
+
+def _offloadable(variant: Variant | None, offload: SharedOffload) -> Variant | None:
+    if variant is None:
+        return None
+    try:
+        offload.arm(variant.pipeline)
+    except Exception:
+        logger.warning(
+            "%s cannot use model CPU offload; its edits stay unavailable",
+            type(variant.pipeline).__name__,
+            exc_info=True,
+        )
+        return None
+    return variant
 
 
 class DiffusersImageAdapter:
-    """One loaded text-to-image pipeline, driven only by what it declares."""
+    """One loaded image package, driven only by what its pipelines declare.
+
+    ``text``, ``image`` and ``mask`` run a request without an image, with one,
+    and with one and its mask; None marks what the package does not serve.
+    """
 
     max_pixels = None
     peak_bytes_per_pixel = None
 
-    def __init__(self, pipeline: Any, device: Any):
-        name = type(pipeline).__name__
-        parameters = _call_parameters(pipeline)
-        missing = [param for param in REQUIRED_CALL_PARAMETERS if param not in parameters]
-        if missing:
-            raise ModelLoadRefusal(f"{name} does not accept: {', '.join(missing)}")
-        self.pipeline = pipeline
-        self.device = device
-        self.dimension_multiple = _dimension_multiple(pipeline)
-        self.steps = _positive_int(_default(parameters, "num_inference_steps"))
-        if self.steps is None:
-            raise ModelLoadRefusal(f"{name} declares no default num_inference_steps")
-        # A pipeline whose call takes no guidance scale applies no
-        # classifier-free guidance, which the result reports as 0.0.
-        self.accepts_guidance = "guidance_scale" in parameters
-        guidance = _default(parameters, "guidance_scale")
-        self.guidance = (
-            float(guidance)
-            if isinstance(guidance, (int, float)) and not isinstance(guidance, bool)
-            else 0.0
-        )
+    def __init__(
+        self,
+        text: Variant | None,
+        image: Variant | None,
+        mask: Variant | None,
+        offload: SharedOffload,
+    ):
+        self._text = text
+        self._image = image
+        self._mask = mask
+        self._offload = offload
+        self.device = offload.device
         self.memory_policy = (
-            CPU_MEMORY_POLICY if getattr(device, "type", None) == "cpu" else MEMORY_POLICY
+            CPU_MEMORY_POLICY if getattr(self.device, "type", None) == "cpu" else MEMORY_POLICY
         )
+
+    def slot_facts(self) -> dict:
+        """The slot's ``image_generation`` facts as the provider protocol reports them."""
+        facts: dict[str, Any] = {"accepts_text": self._text is not None}
+        if self._image is not None:
+            facts["image"] = self._image.edit_facts()
+        if self._mask is not None:
+            facts["mask"] = self._mask.edit_facts()
+        return facts
+
+    def variant(self, edit: ImageEdit | None) -> Variant:
+        """The variant that runs a request, or an :class:`ImageRefusal`."""
+        if edit is None:
+            if self._text is None:
+                raise ImageRefusal(
+                    "unsupported_input",
+                    "This model edits an image; send one with the prompt",
+                    input="text",
+                )
+            return self._text
+        if edit.mask is not None:
+            if self._mask is None:
+                raise ImageRefusal(
+                    "unsupported_input",
+                    "This model's pipelines take no mask; send the image without one",
+                    input="mask",
+                )
+            variant = self._mask
+        elif self._image is None:
+            raise ImageRefusal(
+                "unsupported_input",
+                "This model edits only where a mask says; add a mask"
+                if self._mask is not None
+                else "This model's pipelines take no input image",
+                input="image",
+            )
+        else:
+            variant = self._image
+        if edit.strength is not None and not variant.accepts_strength:
+            raise ImageRefusal(
+                "unsupported_option",
+                "This model takes the image as a reference and has no strength",
+                option="strength",
+            )
+        return variant
 
     def generate(
         self,
@@ -443,49 +694,74 @@ class DiffusersImageAdapter:
         cancel: threading.Event,
         steps: int | None = None,
         guidance: float | None = None,
+        edit: ImageEdit | None = None,
     ):
-        """Generate one image; ``steps``/``guidance`` omitted use the pipeline's defaults."""
+        """Generate one image; omitted sampling uses the running pipeline's own defaults."""
         import torch
 
-        if guidance is not None and not self.accepts_guidance:
+        variant = self.variant(edit)
+        if guidance is not None and not variant.accepts_guidance:
             raise ValueError("this pipeline takes no guidance_scale")
-        sampling = {"num_inference_steps": steps if steps is not None else self.steps}
+        steps = steps if steps is not None else variant.steps
+        sampling = {"num_inference_steps": steps}
         if guidance is not None:
             sampling["guidance_scale"] = guidance
+        denoised = False
 
         def checkpoint(_pipeline, _step, _timestep, callback_kwargs):
+            nonlocal denoised
+            denoised = True
             if cancel.is_set():
                 raise GenerationCancelled("Generation cancelled")
             return callback_kwargs
 
         if cancel.is_set():
             raise GenerationCancelled("Generation cancelled")
-        multiple = self.dimension_multiple
-        pipeline_width = (width + multiple - 1) // multiple * multiple
-        pipeline_height = (height + multiple - 1) // multiple * multiple
+        multiple = variant.dimension_multiple
+        canvas = (
+            (width + multiple - 1) // multiple * multiple,
+            (height + multiple - 1) // multiple * multiple,
+        )
+        arguments = {"prompt": prompt, "width": canvas[0], "height": canvas[1]}
+        if edit is not None:
+            arguments = _edit_arguments(variant, edit, arguments, (width, height), canvas)
+        self._offload.arm(variant.pipeline)
         failure = None
         try:
             with torch.inference_mode():
-                result = self.pipeline(
-                    prompt=prompt,
-                    width=pipeline_width,
-                    height=pipeline_height,
+                result = variant.pipeline(
+                    **arguments,
                     **sampling,
                     generator=torch.Generator(device="cpu").manual_seed(seed),
                     callback_on_step_end=checkpoint,
                 ).images[0]
             if cancel.is_set():
                 raise GenerationCancelled("Generation cancelled")
-            if (pipeline_width, pipeline_height) != (width, height) and result.size == (
-                pipeline_width,
-                pipeline_height,
-            ):
-                left = (pipeline_width - width) // 2
-                top = (pipeline_height - height) // 2
+            if edit is not None and result.size != canvas:
+                # Some edit pipelines choose their own size for the shape they
+                # are given (QwenImageEditInpaintPipeline: about a megapixel).
+                result = result.resize(canvas)
+            if canvas != (width, height) and result.size == canvas:
+                left = (canvas[0] - width) // 2
+                top = (canvas[1] - height) // 2
                 result = result.crop((left, top, left + width, top + height))
             return result
         except BaseException as error:
             failure = error
+            strength = edit.strength if edit is not None else None
+            if (
+                isinstance(error, (ValueError, IndexError))
+                and not denoised
+                and strength is not None
+                and int(steps * strength) < 1
+            ):
+                # Diffusers skips the steps before the strength's noise level.
+                raise ImageRefusal(
+                    "strength_too_low",
+                    f"strength {strength:g} leaves none of the {steps} steps to run; "
+                    "raise the strength or the steps",
+                    steps=steps,
+                ) from error
             raise
         finally:
             # Kernels and offload hooks finish before the caller releases the
@@ -493,6 +769,34 @@ class DiffusersImageAdapter:
             try:
                 finish_device_work(self.device, failure)
             finally:
-                free = getattr(self.pipeline, "maybe_free_model_hooks", None)
+                free = getattr(variant.pipeline, "maybe_free_model_hooks", None)
                 if callable(free):
                     free()
+
+
+def _edit_arguments(
+    variant: Variant,
+    edit: ImageEdit,
+    arguments: dict,
+    size: tuple[int, int],
+    canvas: tuple[int, int],
+) -> dict:
+    """The call arguments of an edit: ``arguments`` the pipeline takes, and its images.
+
+    An image the output starts from is fitted to the output. A reference is
+    handed over whole, as it is not a picture of the output's own frame.
+    """
+    arguments = {name: value for name, value in arguments.items() if name in variant.takes}
+    if variant.takes_a_reference:
+        arguments["image"] = edit.image
+    else:
+        arguments["image"] = fit_source(edit.image, size, canvas)
+    if edit.mask is not None:
+        arguments["mask_image"] = fit_mask(edit.mask, size, canvas)
+    if edit.strength is not None:
+        arguments["strength"] = edit.strength
+    if "max_area" in variant.takes:
+        # FLUX.1 Kontext scales the requested size to this many pixels, about
+        # one megapixel unless told otherwise.
+        arguments["max_area"] = canvas[0] * canvas[1]
+    return arguments

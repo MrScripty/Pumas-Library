@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   that a model, a capability or the source image cannot use is refused with
   the reason. The **Try it** panel lets you paint the mask over the image or
   load one from a file.
+- Image editing with Torch models, with or without a mask. Z-Image,
+  Qwen-Image, FLUX and other Diffusers packages that only made images from text
+  now also take a source image, and a mask where Diffusers has an inpainting
+  pipeline for them. Pumas finds this out from the loaded package. Edit-only
+  packages (such as Qwen-Image-Edit) can be used too; a request a model cannot
+  serve is refused with the reason.
 - `image_generation` takes `strength` (0 to 1), how far the source image may
   change, on models that start from one.
 - Image-to-image models without reference images, such as FLUX.1 Fill and

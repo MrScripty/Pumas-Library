@@ -22,17 +22,21 @@ from test_validation_and_app import (  # noqa: E402
 _install_dependency_stubs()
 
 import torch  # noqa: E402
+from PIL import Image  # noqa: E402
 
 import diffusers_package  # noqa: E402
 import image_generation  # noqa: E402
 from image_generation import (  # noqa: E402
-    DiffusersImageAdapter,
+    DIFFUSERS_IMAGE,
+    ImageEdit,
+    ImageRefusal,
+    image_adapter,
     load_image_pipeline,
     select_transformer,
-    text_to_image,
     transformer_declaration,
     validate_image_index,
 )
+from model_manager import LoadedModel, ModelSlot, SlotState  # noqa: E402
 from validation import ModelLoadRefusal  # noqa: E402
 
 
@@ -75,6 +79,8 @@ def setUpModule():
     stack.enter_context(patch.object(torch, "Generator", FakeGenerator, create=True))
     stack.enter_context(patch.object(torch, "inference_mode", contextlib.nullcontext, create=True))
     stack.enter_context(patch.object(torch, "bfloat16", "bfloat16", create=True))
+    # A diffusers without AutoPipeline mappings, unless a test installs its own.
+    stack.enter_context(patch.dict(sys.modules, {"diffusers": types.ModuleType("diffusers")}))
     globals()["_TORCH_ATTRIBUTES"] = stack
 
 
@@ -120,6 +126,9 @@ class StableDiffusionLike:
 
     def maybe_free_model_hooks(self):
         self.seen["freed"] = True
+
+    def enable_model_cpu_offload(self, device=None):
+        self.seen["offload"] = device
 
 
 def fake_diffusers():
@@ -194,18 +203,18 @@ class IndexTests(unittest.TestCase):
 
 class AdapterTests(unittest.TestCase):
     def test_defaults_come_from_the_pipeline_call(self):
-        adapter = DiffusersImageAdapter(StableDiffusionLike(), SimpleNamespace(type="cuda"))
-        self.assertEqual((adapter.steps, adapter.guidance), (50, 7.5))
-        self.assertEqual(adapter.dimension_multiple, 16)
+        adapter = image_adapter(StableDiffusionLike(), SimpleNamespace(type="cuda"))
+        self.assertEqual((adapter.variant(None).steps, adapter.variant(None).guidance), (50, 7.5))
+        self.assertEqual(adapter.variant(None).dimension_multiple, 16)
         self.assertEqual(adapter.memory_policy, "model_cpu_offload")
         # No flat output limit is declared.
         self.assertIsNone(adapter.max_pixels)
-        cpu = DiffusersImageAdapter(StableDiffusionLike(), SimpleNamespace(type="cpu"))
+        cpu = image_adapter(StableDiffusionLike(), SimpleNamespace(type="cpu"))
         self.assertEqual(cpu.memory_policy, "cpu")
 
     def test_requested_dimensions_round_up_then_center_crop(self):
         seen = {}
-        adapter = DiffusersImageAdapter(StableDiffusionLike(seen), SimpleNamespace(type="cpu"))
+        adapter = image_adapter(StableDiffusionLike(seen), SimpleNamespace(type="cpu"))
         image = adapter.generate("test", 1920, 1080, 7, threading.Event())
         self.assertEqual((seen["width"], seen["height"]), (1920, 1088))
         self.assertEqual(image.size, (1920, 1080))
@@ -215,8 +224,8 @@ class AdapterTests(unittest.TestCase):
 
     def test_saved_steps_and_guidance_reach_the_pipeline(self):
         seen = {}
-        adapter = DiffusersImageAdapter(StableDiffusionLike(seen), SimpleNamespace(type="cpu"))
-        self.assertTrue(adapter.accepts_guidance)
+        adapter = image_adapter(StableDiffusionLike(seen), SimpleNamespace(type="cpu"))
+        self.assertTrue(adapter.variant(None).accepts_guidance)
         adapter.generate("test", 64, 64, 7, threading.Event(), steps=12, guidance=3.5)
         self.assertEqual((seen["steps"], seen["guidance"]), (12, 3.5))
         # Omitted, the pipeline's own defaults apply.
@@ -238,13 +247,13 @@ class AdapterTests(unittest.TestCase):
             ):
                 raise AssertionError("not called")
 
-        adapter = DiffusersImageAdapter(Distilled(), SimpleNamespace(type="cpu"))
-        self.assertEqual((adapter.steps, adapter.guidance), (4, 0.0))
-        self.assertFalse(adapter.accepts_guidance)
+        adapter = image_adapter(Distilled(), SimpleNamespace(type="cpu"))
+        self.assertEqual((adapter.variant(None).steps, adapter.variant(None).guidance), (4, 0.0))
+        self.assertFalse(adapter.variant(None).accepts_guidance)
         with self.assertRaisesRegex(ValueError, "no guidance_scale"):
             adapter.generate("test", 64, 64, 7, threading.Event(), guidance=2.0)
         # No declared granularity: the requested size is passed through.
-        self.assertEqual(adapter.dimension_multiple, 1)
+        self.assertEqual(adapter.variant(None).dimension_multiple, 1)
 
     def test_a_pipeline_that_cannot_be_driven_is_refused_by_parameter(self):
         class NoCallback:
@@ -252,34 +261,417 @@ class AdapterTests(unittest.TestCase):
                 raise AssertionError("not called")
 
         with self.assertRaisesRegex(ModelLoadRefusal, "generator, callback_on_step_end"):
-            DiffusersImageAdapter(NoCallback(), SimpleNamespace(type="cpu"))
+            image_adapter(NoCallback(), SimpleNamespace(type="cpu"))
 
 
-class TextToImageTests(unittest.TestCase):
-    def test_an_image_to_image_pipeline_generates_through_its_text_to_image_pipeline(self):
-        class Img2Img:
-            def __call__(self, prompt=None, image=None, strength=0.8):
+class Component:
+    """A loaded module; pipelines must share the object itself."""
+
+
+class FakePipeline:
+    """A diffusers pipeline: its components, offload hooks and recorded calls.
+
+    Every pipeline built over the same components records into the same log,
+    as real ones install their hooks on the same modules.
+    """
+
+    vae_scale_factor = 16
+
+    def __init__(self, vae, log):
+        self.vae = vae
+        self.log = log
+
+    @property
+    def components(self):
+        return {"vae": self.vae, "log": self.log}
+
+    def enable_model_cpu_offload(self, device=None):
+        self.log.append(("hooks", type(self).__name__))
+
+    def maybe_free_model_hooks(self):
+        self.log.append(("freed", type(self).__name__))
+
+    def ran(self, **arguments):
+        self.log.append(("call", type(self).__name__, arguments))
+        arguments["callback_on_step_end"](self, 0, 1000, {})
+        size = (arguments.get("width"), arguments.get("height"))
+        if size == (None, None):
+            size = arguments["image"].size
+        return SimpleNamespace(images=[Image.new("RGB", size, "red")])
+
+
+class TextPipeline(FakePipeline):
+    def __call__(
+        self,
+        prompt=None,
+        height=None,
+        width=None,
+        num_inference_steps=50,
+        guidance_scale=5.0,
+        generator=None,
+        callback_on_step_end=None,
+    ):
+        return self.ran(
+            prompt=prompt,
+            height=height,
+            width=width,
+            num_inference_steps=num_inference_steps,
+            guidance_scale=guidance_scale,
+            generator=generator,
+            callback_on_step_end=callback_on_step_end,
+        )
+
+
+class Img2ImgPipeline(FakePipeline):
+    """Like Stable Diffusion's: no width or height, so its output has the source's size."""
+
+    def __call__(
+        self,
+        prompt=None,
+        image=None,
+        strength=0.6,
+        num_inference_steps=30,
+        generator=None,
+        callback_on_step_end=None,
+    ):
+        if image is None:
+            raise ValueError("needs an image")
+        if int(num_inference_steps * strength) < 1:
+            raise ValueError("no steps")
+        return self.ran(
+            prompt=prompt,
+            image=image,
+            strength=strength,
+            num_inference_steps=num_inference_steps,
+            generator=generator,
+            callback_on_step_end=callback_on_step_end,
+        )
+
+
+class InpaintPipeline(FakePipeline):
+    def __call__(
+        self,
+        prompt=None,
+        image=None,
+        mask_image=None,
+        strength=1.0,
+        height=None,
+        width=None,
+        num_inference_steps=40,
+        guidance_scale=6.0,
+        generator=None,
+        callback_on_step_end=None,
+    ):
+        return self.ran(
+            prompt=prompt,
+            image=image,
+            mask_image=mask_image,
+            strength=strength,
+            height=height,
+            width=width,
+            num_inference_steps=num_inference_steps,
+            generator=generator,
+            callback_on_step_end=callback_on_step_end,
+        )
+
+
+class ReferenceEditPipeline(FakePipeline):
+    """Like QwenImageEditPlus and FLUX.1 Kontext: looks at an image, takes no mask."""
+
+    def __call__(
+        self,
+        image=None,
+        prompt=None,
+        height=None,
+        width=None,
+        num_inference_steps=28,
+        generator=None,
+        callback_on_step_end=None,
+        max_area=1024 * 1024,
+    ):
+        return self.ran(
+            prompt=prompt,
+            image=image,
+            height=height,
+            width=width,
+            num_inference_steps=num_inference_steps,
+            generator=generator,
+            callback_on_step_end=callback_on_step_end,
+            max_area=max_area,
+        )
+
+
+def mapped_diffusers(text=None, image=None, mask=None):
+    """A diffusers whose AutoPipelines build the given classes from a pipeline's components."""
+
+    def auto(target):
+        def from_pipe(pipeline):
+            if target is None:
+                raise ValueError(f"no pipeline linked to {type(pipeline).__name__}")
+            return target(**pipeline.components)
+
+        return SimpleNamespace(from_pipe=from_pipe)
+
+    diffusers = types.ModuleType("diffusers")
+    diffusers.AutoPipelineForText2Image = auto(text)
+    diffusers.AutoPipelineForImage2Image = auto(image)
+    diffusers.AutoPipelineForInpainting = auto(mask)
+    return patch.dict(sys.modules, {"diffusers": diffusers})
+
+
+CUDA = SimpleNamespace(type="cuda")
+
+
+class EditTests(unittest.TestCase):
+    def adapter(self, declared, device=CUDA, **mapping):
+        self.log = []
+        with mapped_diffusers(**mapping):
+            return image_adapter(declared(Component(), self.log), device)
+
+    def every_kind(self):
+        return self.adapter(
+            TextPipeline, text=TextPipeline, image=Img2ImgPipeline, mask=InpaintPipeline
+        )
+
+    def calls(self):
+        return [entry for entry in self.log if entry[0] == "call"]
+
+    def test_a_text_request_reaches_the_pipeline_as_it_did_before_edits(self):
+        with_edits = self.every_kind()
+        with_edits.generate("a door", 60, 60, 7, threading.Event(), steps=4)
+        ((_, name, arguments),) = self.calls()
+        self.assertEqual(name, "TextPipeline")
+        self.assertEqual(
+            set(arguments),
+            {
+                "prompt",
+                "height",
+                "width",
+                "num_inference_steps",
+                "guidance_scale",
+                "generator",
+                "callback_on_step_end",
+            },
+        )
+        self.assertEqual((arguments["width"], arguments["guidance_scale"]), (64, 5.0))
+
+    def test_the_slot_reports_what_the_mapped_pipelines_declare(self):
+        self.assertEqual(
+            self.every_kind().slot_facts(),
+            {
+                "accepts_text": True,
+                "image": {"accepts_strength": True, "default_strength": 0.6},
+                "mask": {"accepts_strength": True, "default_strength": 1.0},
+            },
+        )
+
+    def test_only_a_loaded_image_slot_reports_image_facts(self):
+        adapter = self.every_kind()
+        for model_type, reported in ((DIFFUSERS_IMAGE, True), ("text-generation", False)):
+            slot = ModelSlot("s", "m", "/m", "cpu", SlotState.READY, model_type=model_type)
+            self.assertNotIn("image_generation", slot.to_dict())
+            slot._loaded = LoadedModel(adapter, None, "cpu", model_type)
+            facts = slot.to_dict()
+            self.assertEqual("image_generation" in facts, reported)
+            # The video facts keep their own field.
+            self.assertNotIn("generation", facts)
+
+    def test_a_package_without_counterparts_serves_text_alone(self):
+        adapter = self.adapter(TextPipeline, text=TextPipeline)
+        self.assertEqual(adapter.slot_facts(), {"accepts_text": True})
+        source = Image.new("RGB", (64, 64))
+        for edit, refused in (
+            (ImageEdit(source), "image"),
+            (ImageEdit(source, Image.new("RGB", (64, 64), "white")), "mask"),
+        ):
+            with self.subTest(refused), self.assertRaises(ImageRefusal) as refusal:
+                adapter.variant(edit)
+            self.assertEqual(refusal.exception.code, "unsupported_input")
+            self.assertEqual(refusal.exception.facts, {"input": refused})
+
+    def test_a_reference_edit_package_takes_a_whole_image_and_neither_text_nor_mask(self):
+        # Diffusers declares image=None on these, though the call needs one.
+        adapter = self.adapter(ReferenceEditPipeline, image=ReferenceEditPipeline)
+        self.assertEqual(
+            adapter.slot_facts(),
+            {
+                "accepts_text": False,
+                "image": {"accepts_strength": False, "default_strength": None},
+            },
+        )
+        with self.assertRaisesRegex(ImageRefusal, "send one with the prompt"):
+            adapter.variant(None)
+        source = Image.new("RGB", (200, 100))
+        with self.assertRaisesRegex(ImageRefusal, "take no mask"):
+            adapter.variant(ImageEdit(source, source))
+        with self.assertRaisesRegex(ImageRefusal, "has no strength"):
+            adapter.variant(ImageEdit(source, strength=0.5))
+        image = adapter.generate("x", 60, 60, 7, threading.Event(), edit=ImageEdit(source))
+        self.assertEqual(image.size, (60, 60))
+        ((_, _, arguments),) = self.calls()
+        self.assertIs(arguments["image"], source)
+        self.assertEqual(arguments["max_area"], 64 * 64)
+
+    def test_a_reference_pipeline_that_is_its_own_text_pipeline_serves_both(self):
+        # FLUX.2: one class is mapped for text and for images.
+        adapter = self.adapter(
+            ReferenceEditPipeline, text=ReferenceEditPipeline, image=ReferenceEditPipeline
+        )
+        self.assertTrue(adapter.slot_facts()["accepts_text"])
+        adapter.generate("x", 64, 64, 7, threading.Event())
+        ((_, _, arguments),) = self.calls()
+        # Text keeps the pipeline's own max_area, as before.
+        self.assertEqual((arguments["image"], arguments["max_area"]), (None, 1024 * 1024))
+
+    def test_an_image_to_image_package_generates_text_through_its_counterpart(self):
+        adapter = self.adapter(Img2ImgPipeline, text=TextPipeline, image=Img2ImgPipeline)
+        adapter.generate("x", 64, 64, 7, threading.Event())
+        self.assertEqual(self.calls()[0][1], "TextPipeline")
+
+    def test_an_inpainting_package_edits_only_with_a_mask(self):
+        adapter = self.adapter(InpaintPipeline, text=TextPipeline, image=Img2ImgPipeline)
+        self.assertEqual(set(adapter.slot_facts()), {"accepts_text", "mask"})
+        self.assertFalse(adapter.slot_facts()["accepts_text"])
+        with self.assertRaisesRegex(ImageRefusal, "add a mask"):
+            adapter.variant(ImageEdit(Image.new("RGB", (64, 64))))
+
+    def test_a_control_image_is_not_offered_as_an_image_to_edit(self):
+        class ControlNetPipeline(ReferenceEditPipeline):
+            controlnet = Component()
+
+        adapter = self.adapter(ControlNetPipeline, image=Img2ImgPipeline, mask=InpaintPipeline)
+        self.assertEqual(adapter.slot_facts(), {"accepts_text": True})
+
+    def test_a_counterpart_that_copies_or_cannot_be_driven_or_offloaded_is_dropped(self):
+        class Copying(Img2ImgPipeline):
+            def __init__(self, vae, log):
+                super().__init__(Component(), log)
+
+        class NeedsMore(InpaintPipeline):
+            def __call__(self, depth, **kwargs):
                 raise AssertionError("not called")
 
-        class Edit:
-            def __call__(self, image, prompt=None):
+        class NoOffload(InpaintPipeline):
+            def enable_model_cpu_offload(self, device=None):
+                raise ValueError("cannot offload")
+
+        for mask in (NeedsMore, NoOffload):
+            with self.subTest(mask.__name__), self.assertLogs("image_generation", "WARNING"):
+                adapter = self.adapter(TextPipeline, image=Copying, mask=mask)
+            self.assertEqual(adapter.slot_facts(), {"accepts_text": True})
+            # The hooks left installed are those of the pipeline that is served.
+            self.assertEqual(self.log[-1], ("hooks", "TextPipeline"))
+
+    def test_a_counterpart_that_fails_never_costs_the_declared_pipeline(self):
+        class Broken(Img2ImgPipeline):
+            def __init__(self, vae, log):
+                raise ImportError("an optional package is missing")
+
+        with self.assertLogs("image_generation", "WARNING"):
+            adapter = self.adapter(TextPipeline, image=Broken)
+        self.assertEqual(adapter.slot_facts(), {"accepts_text": True})
+
+        class Undrivable(TextPipeline):
+            def __call__(self, prompt=None):
                 raise AssertionError("not called")
 
-        diffusers = types.ModuleType("diffusers")
-        mapped = StableDiffusionLike()
-        diffusers.AutoPipelineForText2Image = SimpleNamespace(from_pipe=lambda pipe: mapped)
-        with patch.dict(sys.modules, {"diffusers": diffusers}):
-            # An optional image keeps the pipeline itself.
-            optional = Img2Img()
-            self.assertIs(text_to_image(optional), optional)
-            self.assertIs(text_to_image(Edit()), mapped)
+        with self.assertLogs("image_generation", "WARNING"):
+            adapter = self.adapter(Img2ImgPipeline, text=Undrivable, image=Img2ImgPipeline)
+        self.assertEqual(set(adapter.slot_facts()), {"accepts_text", "image"})
+        self.assertFalse(adapter.slot_facts()["accepts_text"])
 
-            def unmapped(_pipe):
-                raise ValueError("no mapping")
+    def test_a_package_that_serves_nothing_is_refused_with_its_reason(self):
+        class NeedsLayers(FakePipeline):
+            def __call__(self, image, layers, prompt=None):
+                raise AssertionError("not called")
 
-            diffusers.AutoPipelineForText2Image = SimpleNamespace(from_pipe=unmapped)
-            with self.assertRaisesRegex(ModelLoadRefusal, "needs an input image"):
-                text_to_image(Edit())
+        with (
+            self.assertLogs("image_generation", "WARNING"),
+            self.assertRaisesRegex(ModelLoadRefusal, "needs an input image"),
+        ):
+            self.adapter(NeedsLayers)
+
+    def test_the_pipeline_about_to_run_installs_its_hooks_when_another_ran_last(self):
+        adapter = self.every_kind()
+        self.assertEqual(self.log[-1], ("hooks", "TextPipeline"))
+        self.log.clear()
+        source = Image.new("RGB", (64, 64))
+        cancel = threading.Event()
+        adapter.generate("x", 64, 64, 7, cancel)
+        adapter.generate("x", 64, 64, 7, cancel, edit=ImageEdit(source))
+        adapter.generate("x", 64, 64, 7, cancel, edit=ImageEdit(source))
+        adapter.generate("x", 64, 64, 7, cancel)
+        self.assertEqual(
+            [entry[:2] for entry in self.log],
+            [
+                ("call", "TextPipeline"),
+                ("freed", "TextPipeline"),
+                ("hooks", "Img2ImgPipeline"),
+                ("call", "Img2ImgPipeline"),
+                ("freed", "Img2ImgPipeline"),
+                ("call", "Img2ImgPipeline"),
+                ("freed", "Img2ImgPipeline"),
+                ("hooks", "TextPipeline"),
+                ("call", "TextPipeline"),
+                ("freed", "TextPipeline"),
+            ],
+        )
+
+    def test_a_cpu_slot_never_installs_offload_hooks(self):
+        adapter = self.adapter(
+            TextPipeline, SimpleNamespace(type="cpu"), image=Img2ImgPipeline, mask=InpaintPipeline
+        )
+        adapter.generate(
+            "x", 64, 64, 7, threading.Event(), edit=ImageEdit(Image.new("RGB", (64, 64)))
+        )
+        self.assertNotIn("hooks", [entry[0] for entry in self.log])
+
+    def test_a_masked_edit_hands_over_the_fitted_source_and_a_white_changes_mask(self):
+        adapter = self.every_kind()
+        # Twice as wide as the output's shape: the outer quarters are cropped.
+        source = Image.new("RGB", (240, 120), "green")
+        source.paste("blue", (60, 0, 180, 120))
+        mask = Image.new("RGB", (240, 120), "black")
+        mask.paste("white", (60, 0, 120, 120))
+        edit = ImageEdit(source, mask, 0.5)
+        result = adapter.generate("x", 60, 60, 7, threading.Event(), steps=8, edit=edit)
+        self.assertEqual(result.size, (60, 60))
+        ((_, name, arguments),) = self.calls()
+        self.assertEqual((name, arguments["strength"]), ("InpaintPipeline", 0.5))
+        self.assertEqual(arguments["image"].size, (64, 64))
+        self.assertEqual(arguments["image"].getcolors(), [(64 * 64, (0, 0, 255))])
+        self.assertEqual(arguments["mask_image"].size, (64, 64))
+        # Two pixels of padding on the left repeat the marked edge.
+        self.assertEqual(arguments["mask_image"].getbbox(), (0, 0, 32, 64))
+
+    def test_strength_is_sent_only_when_the_request_sets_it(self):
+        adapter = self.every_kind()
+        source = Image.new("RGB", (64, 64))
+        adapter.generate("x", 64, 64, 7, threading.Event(), edit=ImageEdit(source))
+        ((_, _, arguments),) = self.calls()
+        # The pipeline's own default, not a value Pumas sent.
+        self.assertEqual(arguments["strength"], 0.6)
+        self.assertEqual(arguments["num_inference_steps"], 30)
+
+    def test_a_strength_that_leaves_no_step_is_refused_with_its_numbers(self):
+        adapter = self.every_kind()
+        edit = ImageEdit(Image.new("RGB", (64, 64)), strength=0.1)
+        with self.assertRaises(ImageRefusal) as refusal:
+            adapter.generate("x", 64, 64, 7, threading.Event(), steps=8, edit=edit)
+        self.assertEqual(refusal.exception.code, "strength_too_low")
+        self.assertRegex(refusal.exception.message, "strength 0.1 .* 8 steps")
+        self.assertEqual(self.log[-1], ("freed", "Img2ImgPipeline"))
+
+    def test_a_pipeline_that_picks_its_own_size_is_scaled_to_the_output(self):
+        class OwnSize(InpaintPipeline):
+            def ran(self, **arguments):
+                return super().ran(**{**arguments, "width": 1024, "height": 1024})
+
+        adapter = self.adapter(TextPipeline, mask=OwnSize)
+        source = Image.new("RGB", (64, 64))
+        mask = Image.new("RGB", (64, 64), "white")
+        result = adapter.generate("x", 60, 60, 7, threading.Event(), edit=ImageEdit(source, mask))
+        self.assertEqual(result.size, (60, 60))
 
 
 class LoadTests(unittest.TestCase):

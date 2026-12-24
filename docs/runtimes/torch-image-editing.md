@@ -50,3 +50,25 @@ come from the model's [inference settings](inference-settings.md).
 
 Outside the mask the picture keeps its content, not its exact pixels: the
 pipeline decodes the whole image again. Pumas does not paste the original back.
+
+Measured with `cc-nms/tiny-sd-turbo`, a very small Stable Diffusion model, on
+Torch 2.15.0 with Diffusers 0.43.0: a photo of a cottage at 512x512, the prompt
+"a stone cottage with a bright red front door", 8 steps, guidance 1 and the
+same seed. The mask covers the door, about 5% of the picture. The numbers are
+the mean difference from the source per channel, out of 255; the colour shift
+is the signed mean over red, green and blue.
+
+| Edit | In the mask | Outside it | Outside, PSNR | Outside, colour shift |
+| --- | --- | --- | --- | --- |
+| No mask | 51.4 | 47.0 | 12.1 dB | -2.9, +11.1, +9.4 |
+| Mask, `strength` left out (1.0) | 55.5 | 19.5 | 19.3 dB | +1.4, +1.1, +1.2 |
+| Mask, `strength` 0.9 | 41.9 | 19.5 | 19.3 dB | +1.3, +1.2, +1.2 |
+| Mask, `strength` 0.6 | 14.7 | 19.5 | 19.3 dB | +1.5, +1.2, +0.9 |
+| Mask, `strength` 0.3 | 12.5 | 19.5 | 19.3 dB | +1.5, +1.2, +1.0 |
+
+The door turned red only with the strength left out; at 0.9 it was grey, and at
+0.6 and below it stayed blue. Outside the mask the difference is the same at
+every strength, so it comes from decoding, and the colour does not drift as the
+strength rises. It is large here because this package has a miniature decoder,
+which redraws fine texture such as stones and grass. A text request gave the
+same bytes before and after the edits.

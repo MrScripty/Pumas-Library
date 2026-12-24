@@ -34,11 +34,7 @@ name = "pumas-uniffi-bindgen"
 path = "src/bin/uniffi_bindgen.rs"
 required-features = ["cli"]
 
-[build-dependencies]
-uniffi = { workspace = true, features = ["build"] }
-
 [dev-dependencies]
-uniffi = { workspace = true, features = ["bindgen-tests"] }
 # Tests never reach the developer's keychain or token files (ADR 0016).
 pumas-library = { path = "../pumas-core", default-features = false, features = ["isolated-secrets"] }
 

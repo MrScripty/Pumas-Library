@@ -6,7 +6,10 @@ decisions of 2026-12-18 and the owner's two corrections of the same day
 ([Owner decisions](#owner-decisions-2026-12-18)), and the owner's direction
 of 2026-12-22: local Ollama inference is removed in v0.10.0 and Ollama
 becomes a cloud provider, Ollama Cloud
-([Owner decisions 2026-12-22](#owner-decisions-2026-12-22)).
+([Owner decisions 2026-12-22](#owner-decisions-2026-12-22)). On 2026-12-24
+the owner decided that requests may wait instead of being refused, and that
+an app may cap its own spending
+([Owner decisions 2026-12-24](#owner-decisions-2026-12-24)).
 Nothing in it is implemented, and it does not authorize implementation in
 0.9.0. It adds a third plugin kind to the plugin system of
 [ADR 0014](https://github.com/MrScripty/Pumas-Library/blob/main/docs/adr/0014-inference-backend-plugin-system.md),
@@ -42,7 +45,7 @@ over a limit.
 | Availability | Remote states are `reachable`, `missing_credential`, `rate_limited` and `provider_error`, never "loaded" | 4 |
 | Pricing | From the source the manifest declares: a field of the provider's catalog API (OpenRouter) or the provider's published price list (Anthropic, OpenAI, Gemini, Ollama Cloud), refreshed and stamped with `source` and `observed_at`. Pumas holds no hand-maintained price table; an owner-entered price is only an override or a fallback | 5 |
 | Access policy | One policy over principals and models, with a decision API and refusals that carry reasons. It replaces the connector's own model picks and eligibility | 6 |
-| Metering and budgets | A usage record per request; owner-set budgets per provider and per principal over a period; reservation against the request's upper bound before the call | 7 |
+| Metering and budgets | A usage record per request; owner-set budgets per provider and per principal over a period; reservation against the request's upper bound before the call; an app may add spend caps of its own, which only tighten | 7 |
 | Attribution | Every request is tied to the connection that made it; reports break usage down by principal | 8 |
 | Privacy | Remote execution is marked in the API and the GUI; nothing is sent beyond the request itself | 9 |
 | Boundary | Pumas reports what is reachable and what it can do, and enforces access and spend. Pantograph or the client chooses | 10 |
@@ -104,11 +107,14 @@ over a limit.
   of the usage ledger (section 7). Community Tokens may share remote models
   (section 6).
 - **[Unified inference gateway brief](https://github.com/MrScripty/Pumas-Library/blob/main/docs/brief/unified-inference-gateway.md)
-  (deferred).** It proposes advertising unloaded library models, with
+  (targeted at v0.10.0 in
+  [#423](https://github.com/MrScripty/Pumas-Library/pull/423)).** It proposes advertising unloaded library models, with
   "catalog presence distinct from loaded state". Remote entries are the
   first entries in `/v1/models` that are not loaded models, and the remote
-  availability states are that distinction for them. This ADR does not adopt
-  the brief's on-demand loading of local models, which stays deferred.
+  availability states are that distinction for them. The brief owns
+  on-demand loading of local models and the request scheduler, which decides
+  when an allowed remote request is sent. This ADR owns whether it is allowed
+  and what it may cost, and works the same without the scheduler.
 - **[Capability discovery fabric brief](https://github.com/MrScripty/Pumas-Library/blob/main/docs/brief/capability-discovery-fabric.md).**
   It lists remote provider routing as a gateway benefit and keeps Pumas from
   becoming a workload scheduler ("Pumas answers where; Pantograph answers
@@ -415,7 +421,7 @@ one state, which every entry of that provider shows:
 | --- | --- | --- | --- |
 | `reachable` | The last probe, refresh or request succeeded | Listed as routable | Sent |
 | `missing_credential` | No credential, or the provider rejected it | In `unavailable` with the reason | Refused `capability_unavailable` before any call |
-| `rate_limited` | The provider answered 429, with the time it stated | In `unavailable` with the reason and the retry time | Refused with the provider's reason and `Retry-After` until that time; without a stated time, the next request is sent |
+| `rate_limited` | The provider answered 429, with the time it stated | In `unavailable` with the reason and the retry time | Refused with the provider's reason and `Retry-After` until that time; without a stated time, the next request is sent. With the request scheduler on, it may wait for that time instead (section 7) |
 | `provider_error` | The last refresh, probe or request failed for another reason (network, 5xx, insufficient credits) | Listed, with the state and the reason | Sent, because only the provider can say it has recovered; its error maps through `pipeline.errors` |
 
 The state is an observation with its time. A successful request makes it
@@ -562,7 +568,12 @@ this order, and the first failing step gives the reason:
    catalog as of its `observed_at`);
 3. a grant covers the model and the operation;
 4. for a remote model, a budget covers the call where one is required, and
-   the reservation fits (section 7).
+   the reservation fits every budget and spend cap (section 7).
+
+A request that waits is decided twice: when it arrives, so one that cannot
+succeed is refused at once, and again when it is about to be sent, because a
+grant, a price or a balance may have changed. Budget is reserved only at the
+second.
 
 Availability (a model not loaded, a provider `rate_limited`) is not access.
 It keeps its own refusal, `capability_unavailable`, so a caller can tell "you
@@ -628,7 +639,8 @@ remote, gets one record in a local usage ledger:
   (reported usage multiplied by the prices in effect, naming their source,
   `catalog`, `price_list` or `owner`, and their `observed_at`), or
   `unknown`;
-- the reservation made at admission and how it was settled.
+- the app label and group the request declared, if any (section 8);
+- the reservation made before the call and how it was settled.
 
 The ledger never holds prompt, file or answer content. It is persisted as
 records and counts. ADR 0017's per-session and per-enrolment usage totals
@@ -679,6 +691,42 @@ any call with `budget_exceeded` (HTTP 402) and a reason naming the budget, its
 period, what is spent and reserved, its limit and when it resets. 402 is used
 rather than 429 because OpenAI clients retry 429 automatically, and a retry
 cannot succeed before the period resets.
+
+**Waiting for held budget.** Reservations are worst cases, so a few requests
+at once can fill a budget that is mostly unspent. With the request scheduler
+on, a request that would fit if the running requests' reservations were
+released waits for them to settle, within its wait limit. It holds no
+reservation while it waits. If the budget is spent, or the request would not
+fit even with those reservations released, it is refused at once as above. An
+`unsettled` charge is not waited for, because it may never be released. When
+the wait limit passes, the refusal is the scheduler's `wait_expired`, with the
+budget as its reason. With the scheduler off, the request is refused at once.
+
+**Spend caps an app sets for itself.** A request may carry caps of its own, in
+USD. They are optional and only tighten: the owner's budgets apply as well,
+and a cap never grants access or replaces a required budget.
+
+| Header | Caps |
+| --- | --- |
+| `X-Pumas-Max-Cost` | This request |
+| `X-Pumas-Group-Max-Cost` | Everything in the request's `X-Pumas-Group`, such as one workflow run |
+| `X-Pumas-App-Max-Cost` | Everything under the request's `X-Pumas-App` label in a period, for example `5.00; period=day` |
+
+- A cap applies to the request that carries it. Pumas compares the cap with the
+  ledger's total for that group or app, plus reservations held, plus this
+  request's own reservation. Nothing is stored, so one program cannot block
+  another by setting a low cap under the same name.
+- Totals are counted within one principal. The labels are self-declared, so two
+  programs that both call as `owner` and use the same label share a total. An
+  endpoint key separates them.
+- A cap that cannot be met refuses the request before any call with
+  `budget_exceeded` and a reason naming the cap. A group or app cap that only
+  running requests' reservations fill can be waited for, like a budget.
+- A cap behaves as a cost budget when the cost cannot be bounded: the request is
+  refused with that reason.
+- A cap without its label or period, or with an invalid amount, is refused as
+  `invalid_request`. A local request costs nothing, so caps never refuse it.
+- A connector's shared callers cannot set or see caps.
 
 A cost budget that covers a request whose cost cannot be bounded refuses it
 with that reason. That happens only when its price source could not be read
@@ -733,20 +781,28 @@ it entered:
   `user` label;
 - any other `/v1`, model-operations or GUI call to `owner`.
 
+A caller may also declare an app label (`X-Pumas-App`) and a group
+(`X-Pumas-Group`), which the
+[gateway brief](https://github.com/MrScripty/Pumas-Library/pull/423) defines.
+They are recorded for reports and for the app's own spend caps (section 7).
+They are not a principal and are never trusted for access or for the owner's
+budgets.
+
 The principal is recorded on the usage record and on any refusal. A plugin
 that reports its own callers (a network's account id, if a connector ever
 sends one) may add it as an opaque attribute. It is recorded for reports
 only and never trusted for access.
 
 `get_usage_report` (JSON-RPC, additive) answers for a period, grouped by
-principal, user label, provider, model, operation or day, with filters, and
+principal, user label, app label, group, provider, model, operation or day,
+with filters, and
 gives usage by unit, cost by unit with each source, reservations still held,
 unsettled records and refusals by code. The GUI's usage view and each
 budget's status are projections of it. Usage is shown per principal, so the
 owner can see which connections make up the cloud spend.
 
-Pumas sends no principal identity to a provider. It does not fill a
-provider's `user` field or attribution headers.
+Pumas sends no principal identity, app label or group to a provider. It does
+not fill a provider's `user` field or attribution headers.
 
 ### 9. Privacy
 
@@ -878,9 +934,9 @@ the next release that it is ready for, not in R5.
 | --- | --- | --- |
 | R0 | This ADR accepted; ADR 0014 and ADR 0017 accepted | Status Accepted |
 | R1. Access policy | Principals, grants, the decision function on every route, `access_denied`; endpoint keys and their secret kind; connector picks migrated to grants with `policy.models` projected; the access JSON-RPC methods and GUI view | `/v1` fixtures without a key are unchanged; a keyed request sees only its grants and is refused with reasons; a revoked key gets 401; the connector listener's behaviour and `get_connector_status` are unchanged on the existing fixtures; a test build's in-memory store holds the keys |
-| R2. Usage ledger | A record per request on every route; connector totals as ledger queries; `get_usage_report`; the usage view | Records for completed, failed, cancelled, refused and `unknown` local calls; connector totals equal the earlier counters on the same fixtures; no record holds content |
+| R2. Usage ledger | A record per request on every route, with its app label and group; connector totals as ledger queries; `get_usage_report`; the usage view | Records for completed, failed, cancelled, refused and `unknown` local calls; connector totals equal the earlier counters on the same fixtures; no record holds content |
 | R3. Remote providers, discovery only | The `remote_provider` kind and its registry checks; the provider credential kind; the catalog store and refresh; both price sources (`catalog` and `price_list`) and owner prices; availability states; merged discovery fields; the provider notice; the catalog and price list parts of the Anthropic Messages and Gemini family adapters; the OpenAI, Anthropic, OpenRouter, Ollama Cloud and Gemini manifests | Against fixture servers for each provider's model list, price list and error shapes: entries appear only when granted, with `observed_at`, `source` and `pricing` for every provider; a price list whose table or row cannot be read gives its reason and keeps the last prices with their age; a missing credential, 429 with a retry time, and a failed refresh give their states; an alias with a provider prefix is refused; only `baseUrl` and the price list URL are contacted |
-| R4. Remote requests, metered and bounded | The Tier 1 remote transport (OpenAI, OpenRouter, Ollama Cloud); the Anthropic Messages adapter's requests; the Gemini adapter's requests if it fits; cost in the usage stage; budgets, reservation, settlement, `budget_exceeded`; OpenRouter's `max_price`; the budget view | For each of OpenAI, Anthropic, OpenRouter and Ollama Cloud (and Gemini when included), on fixtures: a chat request is answered and metered; concurrent requests cannot together pass a dollar limit; a request whose bound does not fit is refused before any call; a request whose price cannot be read under a cost budget is refused with the reason; a broken stream stays charged and `unsettled`; provider-reported and computed costs carry their sources. Live runs are the owner's, on the owner's keys and desktop |
+| R4. Remote requests, metered and bounded | The Tier 1 remote transport (OpenAI, OpenRouter, Ollama Cloud); the Anthropic Messages adapter's requests; the Gemini adapter's requests if it fits; cost in the usage stage; budgets, spend caps, reservation, settlement, `budget_exceeded`; OpenRouter's `max_price`; the budget view | For each of OpenAI, Anthropic, OpenRouter and Ollama Cloud (and Gemini when included), on fixtures: a chat request is answered and metered; concurrent requests cannot together pass a dollar limit; requests carrying a group or app cap cannot together pass it, and a cap never admits what a budget refuses; a request whose bound does not fit is refused before any call; a request whose price cannot be read under a cost budget is refused with the reason; a broken stream stays charged and `unsettled`; provider-reported and computed costs carry their sources. Live runs are the owner's, on the owner's keys and desktop |
 | R5. Sharing remote models | Remote models granted to a connector, with the notice change | A connector fixture shares a remote model only under a budget covering its principal, and its usage is reported under that principal |
 | O1. Local Ollama removed (section 11) | The new default seed (no `ollama-default`); the upgrade migration and its proposals; removal of the Ollama serving adapter, gateway dialect, provider behaviour, launch and process code, installer, release listing and `ollama` `inference_backend` manifest; the `ollama_*` RPCs and `ollama_running` kept as refusals with reasons; the GUI's Ollama sections; docs. Order and inventory in [#378](https://github.com/MrScripty/Pumas-Library/issues/378). It does not depend on R0–R5 and lands before the v0.10.0 tag. The Ollama Cloud manifest is not part of it; it ships in R3 and R4 with the other providers | On an upgrade fixture with an `ollama` profile and two servings: each serving gets a llama.cpp proposal with the same alias, context and settings, or a reason; no library file, row or `ollama-versions` file is deleted; a start of the old profile and every `ollama_*` call are refused with the reason; a recorded Pumas-launched Ollama is stopped and no other process is; a fresh install has no `ollama-default` profile |
 
@@ -980,7 +1036,9 @@ store, and never spend on a real provider account.
   requests early. That errs toward the limit, as the owner asked.
 - **Context-window bounds are large.** A model with a 1M-token window
   reserves for 1M input tokens unless the request is smaller in a way Pumas
-  can prove, so small budgets may refuse large-context models. A saved or
+  can prove, so small budgets and spend caps may refuse large-context models:
+  at $3 per million input tokens, such a request reserves $3 for input alone,
+  so a $2 cap refuses it however short the prompt is. A saved or
   caller `max_tokens` narrows only the output side (open question 6).
 - **Any local program is the owner.** Unkeyed `/v1` requests spend under the
   `owner` principal. A budget on `owner` bounds that, and requiring keys is
@@ -1066,6 +1124,15 @@ Corrections (2026-12-18):
     announce that local Ollama inference is dropped in v0.10.0, and that from
     then on Ollama is supported for cloud models only (Ollama Cloud).
 
+## Owner decisions (2026-12-24)
+
+15. **A request may wait instead of being refused.** When a provider is rate
+    limited, or running requests hold the remaining budget, a request may wait
+    within its limit (section 7). This needs the request scheduler of the
+    [gateway brief](https://github.com/MrScripty/Pumas-Library/pull/423).
+16. **An app may set a spend cap for itself.** The scopes, headers and rules in
+    section 7 are proposed.
+
 ## Open questions for the owner
 
 1. **The owner's own budget.** Non-owner principals need a budget to use a
@@ -1091,6 +1158,8 @@ Corrections (2026-12-18):
    but large. Should requests from non-owner principals to remote models be
    required to carry `max_tokens`, or should a principal's grant be able to
    set a maximum request size that narrows the bound?
+   Small spend caps (section 7) make this matter more. Can Pumas prove a
+   tighter input bound from the size of the prompt itself?
 7. **Several accounts per provider.** v0.10.0 has one credential and
    connection per provider. Is a second (a personal and a shared OpenRouter
    key, for example) needed?
@@ -1099,7 +1168,8 @@ Corrections (2026-12-18):
 9. **`owned_by` for remote entries.** Proposed: the provider id, while local
    entries keep `"pumas"`. Or `"pumas"` for every entry?
 10. **Ledger retention.** The ledger holds counts and costs, no content.
-    Keep it until the owner clears it, or apply an owner-set retention?
+    Keep it until the owner clears it, or apply an owner-set retention? A group
+    or app cap is only as complete as the records still kept.
 11. **Model facts the list does not give.** OpenAI's model list has no
     modalities or context window, and the context window bounds the
     reservation. Should the OpenAI-compatible adapter read them from a

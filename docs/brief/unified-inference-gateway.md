@@ -1,20 +1,29 @@
 # Unified Pumas Inference Gateway
 
 **Status:** Direction, targeted at Pumas v0.10.0 (owner decision of 2026-12-24).
-It does not itself authorize feature development, and nothing under [Request scheduler](#request-scheduler) or
-[Scheduler API](#scheduler-api) is implemented. On 2026-12-24 the owner agreed
-to the split between a request scheduler inside the Pumas gateway and workflow
-scheduling in Pantograph. The crate, routes, headers and stages below are
-proposals under that split.
+It does not itself authorize feature development. Nothing under
+[Request scheduler](#request-scheduler), [Cloud models](#cloud-models) or
+[Scheduler API](#scheduler-api) is implemented.
+
+The owner decided on 2026-12-24:
+
+- a request scheduler lives inside the Pumas gateway, and workflow scheduling
+  stays in Pantograph;
+- a model loaded on demand uses the settings of its last successful run, or
+  settings Pumas computes when there is none;
+- a request waiting for a local model to load pauses connector sharing;
+- the scheduler must account for the cost and concurrency of the cloud models
+  that v0.10.0 introduces.
+
+The crate, routes, headers, rules and stages below are proposals under those
+decisions. Settle the [open decisions](#open-decisions) and acceptance before the
+implementation plan. No release date is set.
 
 The target replaces the open-ended deferral past 0.8.0 (user decision of
-2026-09-12). 0.8.0 shipped
-typed served-model and capability discovery (see the
+2026-09-12). 0.8.0 shipped typed served-model and capability discovery (see the
 [model operations contract](../contracts/model-operations-v1.md)), but not the
 unloaded-model advertisement or on-demand loading proposed here. It is not in the
-[0.9.0 scope](../plans/release-0.9.0/plan.md). Settle the
-[open decisions](#open-decisions) and acceptance before the implementation plan.
-No release date is set.
+[0.9.0 scope](../plans/release-0.9.0/plan.md).
 
 ## Intent
 
@@ -28,7 +37,7 @@ Apps, agents, Pantograph workflows
               ↓
       Pumas API gateway → request scheduler (optional)
               ↓
-  Library and serving manager → provider adapters → inference backends
+  Library and serving manager → provider adapters → local backends, cloud APIs
 ```
 
 ## Current Behavior
@@ -53,6 +62,9 @@ These facts of `main` (read on 2026-12-24) shape the design:
 - `/v1` has no client identity. Every generation there counts as the owner's and
   pauses connector sharing while it is in flight
   ([`owner_activity.rs`](../../rust/crates/pumas-rpc/src/connector_listener/owner_activity.rs)).
+- One limit, `ACTIVE_GENERATIONS` in
+  [`gateway_stream.rs`](../../rust/crates/pumas-rpc/src/handlers/gateway_stream.rs),
+  bounds generations across all runtimes together.
 - Shared connector calls run through the same handlers as `/v1`
   ([`serving_path.rs`](../../rust/crates/pumas-rpc/src/connector_listener/serving_path.rs)).
 - A serving already records `keep_loaded`, but the Run panel turns it on by
@@ -62,14 +74,14 @@ These facts of `main` (read on 2026-12-24) shape the design:
 
 | | Pumas request scheduler | Pantograph |
 | --- | --- | --- |
-| Decides | Which models are loaded, and which waiting request goes next | Which workflow steps run, when, and with which model |
+| Decides | Which local models are loaded, and which waiting request goes next | Which workflow steps run, when, and with which model |
 | Works on | Single inference requests | Workflow runs and their dependencies |
 | Also owns | Load, unload and eviction policy | Workflows, their provenance and their editor |
 
 This refines the rule in the
 [capability discovery fabric](capability-discovery-fabric.md) that Pumas should
-not become a general workload scheduler. Ordering requests for local models is
-part of serving them. Pumas does not learn about workflows, steps or
+not become a general workload scheduler. Ordering the requests sent to the
+gateway is part of serving them. Pumas does not learn about workflows, steps or
 dependencies.
 
 Pantograph is a client of the Pumas endpoint. It calls Pumas over HTTP, and
@@ -83,7 +95,7 @@ a model that app is using.
 
 The scheduler is a small workspace crate in this repository, provisionally
 `pumas-scheduler`. It takes facts (waiting requests, loaded models, memory,
-pins, reservations and settings) and returns decisions (load, unload, admit,
+pins, leases, provider limits and settings) and returns decisions (load, unload, admit,
 wait or refuse, each with a reason). It does no I/O, starts no process and
 stores nothing. The gateway supplies the facts, and the serving manager carries
 out the decisions through its existing serve and unserve operations. Keeping it
@@ -101,9 +113,11 @@ behaves as described under [Current Behavior](#current-behavior).
 ### Rules
 
 1. **Loading.** A request for an eligible unloaded model waits while Pumas loads
-   it. Simultaneous requests for one model share one load. The load uses a saved
-   default for that model (engine, profile, device, context size), because a
-   request does not carry one. A model without a usable default is not eligible.
+   it. Simultaneous requests for one model share one load. The load uses the
+   settings of the model's last successful run (engine, profile, device, context
+   size), or settings Pumas computes when there is none, because a request does
+   not carry them. The owner can see and change them. A model with no usable
+   settings is not eligible.
 2. **Unloading.** When memory is needed, Pumas unloads the least recently used
    idle model. It never unloads a model with a request in flight, a pinned model,
    or a model the owner started, unless the owner allows it.
@@ -117,8 +131,52 @@ behaves as described under [Current Behavior](#current-behavior).
 5. **Connector calls.** Shared calls, such as Community Tokens, never trigger a
    load or an unload, and are never offered an unloaded model. Because they run
    through the `/v1` handlers, this needs an explicit exclusion.
-6. **Substitution.** A request is never moved to a different model. Remote models
-   are not loaded or unloaded and stay outside the scheduler.
+   While an owner's request waits for a local load, connector sharing is paused,
+   as it is while a generation runs.
+6. **Substitution.** A request is never moved to a different model, including
+   between a local and a cloud model.
+
+## Cloud Models
+
+[ADR 0018](https://github.com/MrScripty/Pumas-Library/blob/docs/adr-0018-remote-providers-access-policy/docs/adr/0018-remote-providers-access-policy.md)
+(proposed, also for v0.10.0) adds models that run at a cloud provider. It owns
+access, prices, budgets, the usage ledger and provider errors. The scheduler owns
+only when an allowed request is sent. It keeps no second price, budget or usage
+count.
+
+A cloud model has no load, unload, pin or lease. Its scarce resources are the
+provider's limits and the owner's money, not local memory:
+
+1. **Separate queues.** Each provider connection has its own queue and its own
+   limit on requests at once. A cloud request never waits for a local load or for
+   another provider.
+2. **Shared gateway capacity.** Local and cloud generations share the gateway's
+   permits, so many slow cloud streams could block local requests. Each side
+   needs a guaranteed share.
+3. **Rate limits.** ADR 0018 refuses requests to a rate-limited provider until the
+   time the provider gave. With scheduling on, a request may instead wait for that
+   time if it falls within its wait limit. Pumas does not resend a request that
+   already reached a provider.
+4. **Budget at the right moment.** Access and budget are checked when a request
+   arrives, so one that cannot succeed is refused at once. The budget is reserved
+   only when the request is about to be sent, so waiting requests hold no money.
+   That step decides again, because a price, a grant or a balance may have
+   changed.
+5. **Budget held by running requests.** ADR 0018 reserves each request's worst
+   case, which can be far above its real cost, so a few requests at once can fill
+   a budget that is mostly unspent. When only those reservations stand in the way,
+   a request may wait for them to settle. When the money is spent, it is refused
+   with `budget_exceeded` as ADR 0018 says.
+6. **Sharing.** A cloud request uses no local device, so neither waiting for nor
+   running one should pause connector sharing of local models.
+
+The choice between local and cloud stays with the client, as ADR 0018 decides.
+The scheduler gives it the facts through `POST /scheduler/preview`: the expected
+wait and load for a local model, or the worst-case cost and any provider wait for
+a cloud one. Pantograph can then apply a rule such as "use the cloud model if the
+local one needs a reload".
+
+With scheduling off, cloud requests follow ADR 0018 alone.
 
 ## Scheduler API
 
@@ -135,8 +193,8 @@ stay standard.
 | --- | --- |
 | `X-Pumas-App` | A label for the calling app, used for display and fair turns |
 | `X-Pumas-Priority` | `interactive`, `normal` (default) or `background` |
-| `X-Pumas-Max-Wait` | The most seconds to wait for a turn and a load, capped by the owner's limit |
-| `X-Pumas-Load` | `allow` (default), or `never` to use the model only if it is already loaded |
+| `X-Pumas-Max-Wait` | The most seconds to wait before the request runs, capped by the owner's limit |
+| `X-Pumas-Load` | `allow` (default), or `never` to use a local model only if it is already loaded |
 | `X-Pumas-Group` | An opaque ID tying related requests together, such as one workflow run |
 
 An invalid value is refused with a reason. `X-Pumas-App` is self-declared: it is
@@ -149,16 +207,16 @@ them; that policy also allows only `GET` and `POST` today, which affects the
 
 | Route | Purpose |
 | --- | --- |
-| `GET /scheduler/status` | Loaded models, the queue, reservations and memory use |
+| `GET /scheduler/status` | Loaded models, the queues, leases, memory use, and each provider's running requests and retry time |
 | `GET /scheduler/events` | Live changes, including why a model was loaded or unloaded |
 | `DELETE /scheduler/requests/{id}` | Cancel a waiting request; disconnecting does the same |
-| `POST /scheduler/preview` | Whether a model would fit, and what would be unloaded |
-| `POST /scheduler/reservations` | Ask to keep a model loaded for a limited time |
-| `PUT`, `DELETE /scheduler/reservations/{id}` | Renew or release a reservation |
-| `POST /scheduler/plans` | Announce models that will be needed, in order |
+| `POST /scheduler/preview` | What a request would need: fit, unloads and wait for a local model; worst-case cost and wait for a cloud one |
+| `POST /scheduler/leases` | Ask to keep a local model loaded for a limited time |
+| `PUT`, `DELETE /scheduler/leases/{id}` | Renew or release a lease |
+| `POST /scheduler/plans` | Announce local models that will be needed, in order |
 
-- A **reservation** expires unless renewed, so an app that crashes cannot hold
-  memory. It can be refused.
+- A **lease** expires unless renewed, so an app that crashes cannot hold
+  memory. It can be refused. It is unrelated to ADR 0018's budget reservations.
 - A **plan** is advice for preloading and for choosing what to unload. It holds no
   memory, promises nothing and expires.
 - Status and events may name other apps' labels and models, but never contain
@@ -177,19 +235,22 @@ Refusals carry a stable code, provisionally:
 | `model_does_not_fit` | It cannot fit without unloading something protected | After something is released |
 | `load_failed` | The load failed, with the backend's reason | Not automatically |
 
+Cloud requests also keep ADR 0018's own refusals, such as `access_denied`,
+`budget_exceeded` and a rate-limited provider's reason and `Retry-After`.
+
 A load whose outcome is uncertain is reported as such and never retried by Pumas.
 `X-Pumas-Load: never` on an unloaded model gets today's "not served" refusal.
 
 ### Owner settings
 
-The on/off switch, pins, memory limits, load defaults, wait and queue limits, and
-each app's highest priority and longest reservation belong to the owner. They are
-set in the Pumas GUI through the desktop's JSON-RPC, not under `/scheduler`. The
-GUI also shows the queue. Until callers are identified this separation is a
-convention: any local program can reach the loopback listener.
+The on/off switch, pins, memory limits, load settings, wait and queue limits, each
+provider's limit on requests at once, and each app's highest priority and longest
+lease belong to the owner. They are set in the Pumas GUI through the desktop's
+JSON-RPC, not under `/scheduler`. The GUI also shows the queue. Until callers are
+identified this separation is a convention: any local program can reach the
+loopback listener.
 
-Enforcing limits per app needs caller identity. The endpoint keys proposed in
-[ADR 0018](https://github.com/MrScripty/Pumas-Library/blob/docs/adr-0018-remote-providers-access-policy/docs/adr/0018-remote-providers-access-policy.md)
+Enforcing limits per app needs caller identity. ADR 0018's proposed endpoint keys
 would provide it, and its usage records are where per-request provenance should
 build, not a second ledger in the scheduler.
 
@@ -204,24 +265,26 @@ is optional and is not needed by any stage below.
 
 ## Stages
 
-1. **Load on demand:** shared loads, load defaults, `X-Pumas-App`,
+1. **Load on demand:** shared loads, load settings, `X-Pumas-App`,
    `X-Pumas-Max-Wait`, `X-Pumas-Load`, unloaded models in `/v1/models`, status,
    cancellation and the refusal codes. A model that does not fit is refused.
-2. **Automatic unloading:** idle eviction, pins, reservations, preview and events.
+2. **Automatic unloading:** idle eviction, pins, leases, preview and events.
 3. **Ordering:** switch limits, priorities, groups and plans.
+4. **Cloud turns:** the per-provider queues, budget timing and cost preview of
+   [Cloud models](#cloud-models).
 
-Stage 1 removes most manual starting and stage 2 most manual stopping. Each is
-useful without the next. All three are targeted at v0.10.0 and land in this
-order.
+Stage 1 removes most manual starting and stage 2 most manual stopping. Stages 1 to
+3 land in this order, and each is useful without the next. Stage 4 needs stage 1's
+queue and ADR 0018's phase R4, which sends the first cloud request. It does not
+wait for stages 2 and 3. All four are targeted at v0.10.0.
 
-Two other changes aimed at v0.10.0 affect them:
+Until stage 4, cloud requests follow ADR 0018 alone. The guaranteed local share of
+gateway capacity is the exception: it is needed as soon as cloud requests can be
+sent, with or without the scheduler.
 
-- Local Ollama inference is removed, so the scheduler does not need to load or
-  unload Ollama models. If a stage lands before the removal, Ollama models are
-  not eligible for on-demand loading.
-- [ADR 0018](https://github.com/MrScripty/Pumas-Library/blob/docs/adr-0018-remote-providers-access-policy/docs/adr/0018-remote-providers-access-policy.md)
-  (proposed) adds endpoint keys and a usage ledger. No stage waits for them. Per-app
-  limits are enforced only once the keys exist.
+Local Ollama inference is removed in v0.10.0, so the scheduler does not load or
+unload Ollama models. If a stage lands before the removal, they are not eligible
+for on-demand loading.
 
 ## Gateway Direction
 
@@ -254,13 +317,15 @@ remain pending until profile restart, as explicitly approved by the user.
 ## Open Decisions
 
 - Which models are eligible, and how their identities stay stable.
-- Where load defaults come from: the last successful run, a value Pumas
-  computes, or one the owner must confirm.
 - How a pin is recorded, given that `keep_loaded` is on by default today.
-- Whether a request waiting for a load counts as owner activity and pauses
-  connector sharing.
 - The default wait and queue limits, and what a streaming client receives while
   it waits.
+- Each provider's default limit on requests at once, and how local and cloud
+  generations divide the gateway's capacity.
+- Whether a request may wait for held budget or a provider's retry time, which
+  changes ADR 0018's rule of refusing at once.
+- Whether an app may cap its own cost, per request or per group (for example one
+  workflow run), and in which unit.
 - Whether the refusal codes join the model operations contract, and their HTTP
   statuses.
 - The required access-isolation boundary for backends.

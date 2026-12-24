@@ -115,6 +115,27 @@ describe('TryPanel', () => {
     expect(saveArtifact).toHaveBeenCalledWith('c'.repeat(32), null);
   });
 
+  it('offers a mask only where the model declares one, for the chosen image', async () => {
+    const edit = { input_formats: ['text', 'prompt'], output_formats: ['png_base64'], input_modalities: ['text', 'image'] };
+    const choose = async () => {
+      const file = new File([new Uint8Array([137, 80, 78, 71])], 'cat.png', { type: 'image/png' });
+      fireEvent.change(await screen.findByLabelText(/^Image to edit/), { target: { files: [file] } });
+      await waitFor(() => expect(screen.getByText(/cat\.png/)).toBeInTheDocument());
+    };
+    getCapabilities.mockResolvedValue(capabilities(descriptor('image_generation', edit)));
+    const { unmount } = render(<TryPanel model="served" profile="p" />);
+    await choose();
+    expect(screen.queryByRole('group', { name: 'Mask' })).not.toBeInTheDocument();
+    unmount();
+
+    getCapabilities.mockResolvedValue(capabilities(descriptor('image_generation', { ...edit, image_roles: ['mask'] })));
+    render(<TryPanel model="served" profile="p" />);
+    expect(await screen.findByLabelText(/^Image to edit/)).toBeInTheDocument();
+    expect(screen.queryByRole('group', { name: 'Mask' })).not.toBeInTheDocument();
+    await choose();
+    expect(screen.getByRole('group', { name: 'Mask' })).toBeInTheDocument();
+  });
+
   it('does not show a result under a form chosen after the run started', async () => {
     getCapabilities.mockResolvedValue(capabilities(
       descriptor('rerank', { input_formats: ['rerank'], output_formats: ['relevance_scores'] }),

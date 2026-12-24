@@ -58,6 +58,8 @@ function drawLoaded(marks: HTMLCanvasElement, mask: HTMLImageElement): boolean {
   if (!context) return false;
   context.clearRect(0, 0, marks.width, marks.height);
   if (mask.naturalWidth !== marks.width || mask.naturalHeight !== marks.height) return false;
+  // The eraser leaves its own blending behind.
+  context.globalCompositeOperation = 'source-over';
   context.drawImage(mask, 0, 0);
   const pixels = context.getImageData(0, 0, marks.width, marks.height);
   const { data } = pixels;

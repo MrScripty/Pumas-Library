@@ -11,11 +11,14 @@ const context = {
   getImageData: vi.fn(() => ({ data: new Uint8ClampedArray([255, 255, 255, 255, 0, 0, 0, 255]) })), putImageData: vi.fn(),
 };
 const fills: string[][] = [];
+const blends: string[] = [];
 const source: FileInput = { name: 'cat.png', type: 'image/png', size: 4, base64: 'iVBORw==' };
 
 beforeEach(() => {
   vi.clearAllMocks();
   fills.length = 0;
+  blends.length = 0;
+  context.drawImage.mockReset();
   context.fillRect.mockImplementation(() => fills.push([context.globalCompositeOperation, context.fillStyle]));
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as CanvasRenderingContext2D);
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,UEFJTlQ=');
@@ -89,6 +92,11 @@ describe('MaskEditor', () => {
   it('sends a loaded file as it is, and clears it', async () => {
     const onMask = vi.fn<(mask: FileInput | null) => void>();
     const { rerender, container } = show(null, onMask);
+    // The eraser was used last; it must not erase the file as it is drawn.
+    fireEvent.click(screen.getByRole('radio', { name: 'Erase' }));
+    fireEvent.keyDown(screen.getByRole('application'), { key: ' ' });
+    onMask.mockClear();
+    context.drawImage.mockImplementation(() => blends.push(context.globalCompositeOperation));
     const file = new File([new Uint8Array([1, 2, 3])], 'door.png', { type: 'image/png' });
     fireEvent.change(screen.getByLabelText(/^Mask file/), { target: { files: [file] } });
     await waitFor(() => expect(onMask).toHaveBeenCalledWith({ name: 'door.png', type: 'image/png', size: 3, base64: 'AQID' }));
@@ -100,6 +108,7 @@ describe('MaskEditor', () => {
     expect(context.putImageData).not.toHaveBeenCalled();
     Object.defineProperties(shown, { naturalWidth: { value: 240 }, naturalHeight: { value: 120 } });
     fireEvent.load(shown);
+    expect(blends).toEqual(['source-over']);
     // White is shown as marked and black as clear.
     const [shownPixels] = context.putImageData.mock.calls[0] as [{ data: Uint8ClampedArray }];
     expect([shownPixels.data[3], shownPixels.data[7]]).toEqual([255, 0]);

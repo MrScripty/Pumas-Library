@@ -914,13 +914,7 @@ impl PumasApi {
 
         let mut metadata =
             load_model_metadata_or_default(library.clone(), model_dir.clone()).await?;
-        let normalized_notes = notes.and_then(|value| {
-            if value.trim().is_empty() {
-                None
-            } else {
-                Some(value)
-            }
-        });
+        let normalized_notes = notes.filter(|value| !value.trim().is_empty());
         metadata.notes = normalized_notes.clone();
         metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
 

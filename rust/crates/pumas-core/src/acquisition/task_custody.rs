@@ -3051,7 +3051,7 @@ async fn observe_entry(
     };
     let nested_failures = entry.nested_failures_archived
         + entry.predecessor_failures_archived
-        + observe_nested(entry.nested.drain(..).collect()).await;
+        + observe_nested(std::mem::take(&mut entry.nested)).await;
     // Drain owned effects before reading failure provenance, whose poisoned
     // bookkeeping must not cause an observer to detach unfinished work.
     let projection_failed = entry.projection.as_ref().is_some_and(|cell| cell.failed())

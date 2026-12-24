@@ -8941,13 +8941,12 @@ fn validate_intent_requirement_shape(value: &Value) -> Result<(), PublicError> {
                 }
             }
         }
-        Some("upstream_repository") => {
+        Some("upstream_repository")
             if selector_object
                 .keys()
-                .any(|key| !matches!(key.as_str(), "kind" | "repository_id" | "revision"))
-            {
-                return Err(PublicError::invalid_params_because("an `upstream_repository` selector accepts only `kind`, `repository_id` and `revision`"));
-            }
+                .any(|key| !matches!(key.as_str(), "kind" | "repository_id" | "revision")) =>
+        {
+            return Err(PublicError::invalid_params_because("an `upstream_repository` selector accepts only `kind`, `repository_id` and `revision`"));
         }
         _ => {}
     }

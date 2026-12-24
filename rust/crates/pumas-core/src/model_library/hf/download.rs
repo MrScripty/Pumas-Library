@@ -2828,15 +2828,10 @@ fn progress_from_state(state: &DownloadState) -> ModelDownloadProgress {
         downloaded_bytes: Some(state.downloaded_bytes),
         total_bytes: state.total_bytes,
         speed: Some(state.speed),
-        eta_seconds: if state.speed > 0.0 && state.total_bytes.is_some() {
-            let remaining = state
-                .total_bytes
-                .unwrap()
-                .saturating_sub(state.downloaded_bytes);
-            Some(remaining as f64 / state.speed)
-        } else {
-            None
-        },
+        eta_seconds: state
+            .total_bytes
+            .filter(|_| state.speed > 0.0)
+            .map(|total| total.saturating_sub(state.downloaded_bytes) as f64 / state.speed),
         retry_attempt: Some(state.retry_attempt),
         retry_limit: state.retry_limit,
         retrying: Some(state.retrying),

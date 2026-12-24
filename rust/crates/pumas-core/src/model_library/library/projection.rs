@@ -470,7 +470,7 @@ fn detect_format_from_file_entries(files_value: Option<&Value>) -> Option<String
         }
     }
 
-    weighted.sort_by(|left, right| right.0.cmp(&left.0));
+    weighted.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
     weighted.into_iter().next().map(|(_, format)| format)
 }
 
@@ -517,7 +517,7 @@ fn detect_format_from_directory_walk(root: &Path) -> Option<String> {
         weighted.push((size, format));
     }
 
-    weighted.sort_by(|left, right| right.0.cmp(&left.0));
+    weighted.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
     weighted.into_iter().next().map(|(_, format)| format)
 }
 
@@ -560,7 +560,7 @@ fn detect_quant_from_file_entries(files_value: Option<&Value>) -> Option<String>
         }
     }
 
-    weighted.sort_by(|left, right| right.0.cmp(&left.0));
+    weighted.sort_by_key(|(size, _)| std::cmp::Reverse(*size));
     weighted.into_iter().next().map(|(_, quant)| quant)
 }
 

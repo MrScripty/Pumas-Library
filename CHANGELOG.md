@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Pumas builds with Rust 1.99.1 (was 1.92.0). The code changes are lint fixes
+  only; behaviour is unchanged. No minimum Rust version is declared.
+
 ### Removed
 
 - The `.spdx.json` package lists (SBOMs) in each release. They named the

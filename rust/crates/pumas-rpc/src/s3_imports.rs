@@ -991,6 +991,10 @@ enum NativeImportRequest {
     ConditionalManifest(S3ConditionalBundleModelImportRequest),
 }
 impl NativeImportRequest {
+    #[allow(
+        clippy::result_large_err,
+        reason = "forwards the library's public error type unchanged"
+    )]
     async fn run(
         self,
         api: &pumas_library::PumasApi,

@@ -265,7 +265,7 @@ Capability inputs and outputs:
 | `text_generation` | `text` | `text` | `text_generation` |
 | `text_embedding` | `text` or `text_batch` | `embeddings_float32` | `embeddings` |
 | `multimodal_embedding` | `image` or `content_batch` (text, image and declared audio parts) | `embeddings_float32` | `embeddings` |
-| `image_generation` | `text`, or `prompt` with text and one reference image where declared (editing) | `png_base64` | `image_generation` |
+| `image_generation` | `text`, or `prompt` with text and one image where declared (editing), and its mask where declared | `png_base64` | `image_generation` |
 | `image_to_text` | `image`, `image_messages`, or `messages` with image (not audio) parts | `text` | `text_generation` |
 | `decision` | `decision` | `decisions` | `decision` (optional) |
 | `rerank` | `rerank` | `relevance_scores` | `rerank` (optional) |
@@ -439,7 +439,8 @@ chat does not advertise it, and a video part is refused with
 does not install it.
 
 `prompt` input is `{"kind":"prompt","parts":[...]}`: one generation prompt of
-text and media parts, for example text and a conditioning image.
+text and media parts, for example text and a conditioning image. An image part
+may carry a `role`; see [Masks](#masks).
 `video_generation` and `mesh_generation` return their output as an artifact
 in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
 "width","height","frames","fps","seed"}` or `{"kind":"mesh","artifact":...,
@@ -448,7 +449,7 @@ in the Pumas artifact store: the result is `{"kind":"video","artifact":...,
 "width","height","frames","fps"?,"seed"?,"steps"?,"guidance"?,
 "sampling_method"?,"scheduler"?}`, `image_generation` options are
 `{"kind":"image_generation","width","height","seed"?,"steps"?,"guidance"?,
-"sampling_method"?,"scheduler"?}` (the fields after `seed` are additive and
+"sampling_method"?,"scheduler"?,"strength"?}` (the fields after `seed` are additive and
 refused, with the reason, by runtimes that do not offer them), and `mesh_generation` options are
 `{"kind":"mesh_generation","seed"?,"resolution"?,"background_removal"?,
 "uv_unwrap"?,"texture_format"?}`. An option bound may carry
@@ -716,6 +717,69 @@ A loaded Basalt profile advertises chat generation and the modalities its owned 
 
 Saved settings also apply to typed operations served by llama.cpp, Ollama, Strata and Torch: `text_generation` requests receive the saved sampling and Thinking Level, and `image_generation` and `video_generation` options the request omits take the saved values. `options.sampling` stays Basalt-only. See [Saved inference settings](../runtimes/inference-settings.md).
 
+## Masks
+
+An image part of a `prompt` may carry `"role": "mask"`. The mask belongs to the
+prompt's other image part, the source, and says where it may change. **White
+changes, black is kept.** An image part without a role means what it did before
+masks, and a request without a mask reaches the runtime unchanged.
+
+```json
+{
+  "contract_version": 1,
+  "request_id": "example:2",
+  "model": "served-alias",
+  "capability": "image_generation",
+  "input": {"kind": "prompt", "parts": [
+    {"kind": "text", "text": "a red front door"},
+    {"kind": "image", "encoding": "png", "data_base64": "..."},
+    {"kind": "image", "encoding": "png", "data_base64": "...", "role": "mask"}
+  ]},
+  "output": "png_base64",
+  "options": {"kind": "image_generation", "width": 1024, "height": 1024}
+}
+```
+
+The descriptor's `image_roles` lists the roles the served model takes
+(`["mask"]`) and is absent when it takes none. Pumas derives it from what the
+running runtime declares; stable-diffusion.cpp models have it when both the
+model's recipe and the loaded model offer image-to-image and masks.
+
+A mask is an image under the same bounds as any other and counts towards the
+request's totals. It must also satisfy these rules, each refused with its reason:
+
+| Request | Code |
+| --- | --- |
+| A role in messages, `image_messages` or `content_batch`, or for a capability or model that does not list it | `unsupported_modality` |
+| A mask without a source image, or more than one mask | `invalid_request` |
+| A mask whose pixel size differs from the source's | `invalid_request` |
+| A mask with transparent pixels (runtimes read brightness and drop transparency) | `invalid_request` |
+| A mask that marks nothing to change, in the image or in the part of it the output keeps | `invalid_request` |
+
+A pixel is marked from 50% brightness (128 of 255). Soft masks are accepted,
+but stable-diffusion.cpp cuts them at that level, so grey gives no gradual
+blend.
+
+**The kept area is close to the source, not identical.** The runtime keeps the
+source's latents there and decodes the whole image again, so its pixels drift
+slightly ([measured](../runtimes/stable-diffusion-cpp.md#edit-part-of-an-image)),
+and the mask's edge follows the model's latent grid. Pumas does not paste the
+original pixels back.
+
+**Output size.** `width` and `height` may differ from the source's. The runtime
+crops the centre of the source and of the mask to the output's shape and scales
+both alike, so they stay aligned; an output of another shape loses the edges.
+Ask for the source's own shape to keep all of it. JPEG orientation tags are not
+applied to a source or a mask; both are read as their pixels are stored.
+
+`strength` (0 to 1) sets how far the source may change where it may change at
+all: near 0 the masked area stays close to the source, at 1 it is redrawn from
+noise. When it is left out Pumas sends none and the runtime's own default
+applies; the descriptor's `strength` bound reports that default when the model's
+recipe declares one (FLUX.1 Fill: 1). It is refused
+where the runtime would ignore it: without a source image, on a model that
+starts from none, or for an unmasked image that a model takes as a reference.
+
 ## stable-diffusion.cpp generation
 
 Models served by stable-diffusion.cpp ([ADR 0011](../adr/0011-stable-diffusion-cpp-runtime.md))
@@ -725,13 +789,20 @@ multiples of the recipe's size increment within the runtime's limits, with the
 recipe's defaults; video `frames` follow the recipe's alignment
 (`offset + k * multiple_of`, for LTX `1 + 8k`), and `fps` and `steps` report the
 recipe's defaults. `input_modalities` include `image` only when the runtime
-declares it: reference images for `image_generation` (an edit: send a `prompt`
-with text and one image part), a start frame for `video_generation`
-(image-to-video). A video's `output_modalities` include `audio` when the model
+declares it: reference images, or image-to-image with masks, for
+`image_generation` (an edit: send a `prompt` with text and one image part), a
+start frame for `video_generation` (image-to-video). A video's `output_modalities` include `audio` when the model
 declares an audio VAE, and its WebM artifact then has a sound track. Both
 capabilities stream `started`, `progress` (`phase` is the runtime's stage, such
 as `conditioning`, `sampling` or `vae_decode`) and a terminal event; a caller
 that disconnects cancels the runtime's job.
+
+An image reaches the runtime as the model takes it. A model that takes
+reference images gets an unmasked edit as `ref_images`. With a
+[mask](#masks) the image is the generation's source (`init_image`, with
+`mask_image`), and also a reference where the model takes them. A model with
+image-to-image and masks but no reference images, such as FLUX.1 Fill or
+SDXL inpainting, gets the image as the source, with or without a mask.
 
 Both capabilities report `steps` and `guidance` bounds with the recipe's
 defaults, and `option_choices` for `sampling_method` and `scheduler` with the

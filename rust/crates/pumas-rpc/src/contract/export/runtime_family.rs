@@ -10,10 +10,10 @@ use super::super::generated_artifacts::{
 use super::super::model_operations::{
     ArtifactRef, Availability, AvailabilityReason, CapabilitiesResponse, Capability,
     CapabilityDescriptor, ChoiceOptionName, DecisionAnswer, ErrorCode, ErrorResponse, FinishReason,
-    InputFormat, Modality, ModalitySet, ModelCapabilitiesReply, ModelLicense, ModelOperationReply,
-    OperationError, OperationResponse, OperationResult, OptionBound, OptionChoices, OptionName,
-    OutputFormat, Rejection, RelevanceScore, SemanticTask, UnavailableModality, CONTRACT_VERSION,
-    MAX_BYTES, MAX_EVENT_BYTES,
+    ImageRole, InputFormat, Modality, ModalitySet, ModelCapabilitiesReply, ModelLicense,
+    ModelOperationReply, OperationError, OperationResponse, OperationResult, OptionBound,
+    OptionChoices, OptionName, OutputFormat, Rejection, RelevanceScore, SemanticTask,
+    UnavailableModality, CONTRACT_VERSION, MAX_BYTES, MAX_EVENT_BYTES,
 };
 use super::super::{
     LauncherVersionOutcome, OllamaCreateModelOutcome, OllamaModelsOutcome,
@@ -294,6 +294,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             values: vec!["webp".into(), "png".into()],
             default: Some("webp".into()),
         }],
+        image_roles: vec![ImageRole::Mask],
     };
     let capabilities = CapabilitiesResponse {
         supported_contract_versions: vec![CONTRACT_VERSION],

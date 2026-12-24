@@ -217,9 +217,11 @@ pub(super) fn provider_messages(input: &OperationInput) -> Result<Value, Rejecti
                             budget.text(text)?;
                             json!({"type":"text", "text":text})
                         }
+                        ContentPart::Image { role: Some(_), .. } => return Err(content_only()),
                         ContentPart::Image {
                             encoding,
                             data_base64,
+                            role: None,
                         } => {
                             if !matches!(message.role, Role::User) {
                                 return Err(ErrorCode::InvalidRequest.into());
@@ -311,9 +313,11 @@ pub(super) fn embedding_items(input: &OperationInput) -> Result<Value, Rejection
                     budget.text(text)?;
                     json!({"type":"text", "text":text})
                 }
+                ContentPart::Image { role: Some(_), .. } => return Err(content_only()),
                 ContentPart::Image {
                     encoding,
                     data_base64,
+                    role: None,
                 } => image_part(*encoding, data_base64, &mut budget)?,
                 ContentPart::Audio {
                     encoding,
@@ -344,10 +348,88 @@ pub(super) fn embedding_items(input: &OperationInput) -> Result<Value, Rejection
     Ok(Value::Array(output))
 }
 
+fn content_only() -> Rejection {
+    Rejection::new(
+        ErrorCode::UnsupportedModality,
+        "this input takes images as content, without a role",
+    )
+}
+
 /// Check one conditioning image with the shared image primitive (decode
 /// bounds and container checks) before it reaches a generation adapter.
 pub(super) fn checked_image(encoding: ImageEncoding, data_base64: &str) -> Result<(), Rejection> {
     image_part(encoding, data_base64, &mut Budget::default()).map(|_| ())
+}
+
+/// Check an image to edit and its mask before they reach a generation
+/// adapter: both decode within the shared bounds, the mask has the image's
+/// size, no transparency, and marks something to change in the part of the
+/// image an output of `width`x`height` keeps.
+pub(super) fn checked_edit(
+    source: (ImageEncoding, &str),
+    mask: (ImageEncoding, &str),
+    (width, height): (u32, u32),
+) -> Result<(), Rejection> {
+    let mut budget = Budget::default();
+    let source = {
+        let (image, _) = decoded_image(source.0, source.1, &mut budget)?;
+        (image.width(), image.height())
+    };
+    let (mask, _) = decoded_image(mask.0, mask.1, &mut budget)?;
+    let size = (mask.width(), mask.height());
+    if size != source {
+        return Err(Rejection::invalid(format!(
+            "the mask is {}x{} pixels and its image is {}x{}; a mask must have the size of the \
+             image it applies to",
+            size.0, size.1, source.0, source.1
+        )));
+    }
+    let pixels = mask.into_rgba16();
+    // Runtimes read a mask's brightness and drop its transparency, so a
+    // cut-out would not mean what its author sees.
+    if pixels.pixels().any(|pixel| pixel.0[3] != u16::MAX) {
+        return Err(Rejection::invalid(
+            "the mask has transparent pixels, which carry no meaning here; send an opaque image, \
+             white where the picture should change and black where it is kept",
+        ));
+    }
+    let marked = |(left, top, right, bottom): (u32, u32, u32, u32)| {
+        (top..bottom).any(|y| (left..right).any(|x| marks_change(pixels.get_pixel(x, y))))
+    };
+    if !marked((0, 0, size.0, size.1)) {
+        return Err(Rejection::invalid(
+            "the mask marks nothing to change: no pixel is brighter than 50% grey. Paint white \
+             where the picture should change",
+        ));
+    }
+    if !marked(kept_area(size, (width, height))) {
+        return Err(Rejection::invalid(format!(
+            "the mask marks nothing to change in a {width}x{height} output: its white lies in the \
+             edges a centre crop to that shape leaves out. Ask for the image's own shape, {}x{}",
+            size.0, size.1
+        )));
+    }
+    Ok(())
+}
+
+/// Whether a mask pixel means "change": at least half brightness, measured as
+/// `sd-server`'s decoder does (Rec. 601 weights on the 8-bit channels).
+fn marks_change(pixel: &image::Rgba<u16>) -> bool {
+    let [red, green, blue, _] = pixel.0.map(|channel| u32::from(channel >> 8));
+    (red * 77 + green * 150 + blue * 29) >> 8 >= 128
+}
+
+/// The centred area (left, top, right, bottom) of an image that is scaled to
+/// `output` without stretching; the rest is cropped.
+fn kept_area(image: (u32, u32), output: (u32, u32)) -> (u32, u32, u32, u32) {
+    let fit = |side: u32, other: u32, along: u32, across: u32| {
+        let kept = u64::from(other) * u64::from(along) / u64::from(across.max(1));
+        u32::try_from(kept).map_or(side, |kept| kept.min(side))
+    };
+    let width = fit(image.0, image.1, output.0, output.1);
+    let height = fit(image.1, image.0, output.1, output.0);
+    let (left, top) = ((image.0 - width) / 2, (image.1 - height) / 2);
+    (left, top, left + width, top + height)
 }
 
 /// Data URLs for decision-model images, after the same bounded validation.
@@ -516,6 +598,17 @@ fn image_part(
     encoded: &str,
     budget: &mut Budget,
 ) -> Result<Value, Rejection> {
+    let (_, mime) = decoded_image(encoding, encoded, budget)?;
+    // Preserve the validated compressed source bytes; never rewrite image content.
+    Ok(json!({"type":"image_url", "image_url":{"url":format!("data:{mime};base64,{encoded}")}}))
+}
+
+/// Decode one image within the bounds, with its media type.
+fn decoded_image(
+    encoding: ImageEncoding,
+    encoded: &str,
+    budget: &mut Budget,
+) -> Result<(DynamicImage, &'static str), Rejection> {
     budget.image(encoded.len())?;
     let bytes = STANDARD
         .decode(encoded)
@@ -526,30 +619,25 @@ fn image_part(
     budget.source(bytes.len())?;
     // Standard alphabet/padding and zero pad bits are mandatory; URLs, data-URL
     // envelopes, whitespace and noncanonical encodings are not inputs.
-    let canonical = STANDARD.encode(&bytes);
-    if canonical != encoded {
+    if STANDARD.encode(&bytes) != encoded {
         return Err(ErrorCode::InvalidRequest.into());
     }
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_DIMENSION);
     limits.max_image_height = Some(MAX_DIMENSION);
     limits.max_alloc = Some(MAX_ALLOC);
-    let mime = match encoding {
+    Ok(match encoding {
         ImageEncoding::Png => {
             png_container(&bytes)?;
             let decoder =
                 PngDecoder::with_limits(Cursor::new(&bytes), limits).map_err(codec_error)?;
-            decode(decoder)?;
-            "image/png"
+            (decode(decoder)?, "image/png")
         }
         ImageEncoding::Jpeg => {
             jpeg_container(&bytes)?;
-            strict_jpeg(&bytes)?;
-            "image/jpeg"
+            (strict_jpeg(&bytes)?.into(), "image/jpeg")
         }
-    };
-    // Preserve the validated compressed source bytes; never rewrite image content.
-    Ok(json!({"type":"image_url", "image_url":{"url":format!("data:{mime};base64,{canonical}")}}))
+    })
 }
 
 fn allocation_limit() -> Rejection {
@@ -579,14 +667,13 @@ fn dimensions(width: u32, height: u32) -> Result<(), Rejection> {
     }
     Ok(())
 }
-fn decode(decoder: impl ImageDecoder) -> Result<(), Rejection> {
+fn decode(decoder: impl ImageDecoder) -> Result<DynamicImage, Rejection> {
     let (width, height) = decoder.dimensions();
     dimensions(width, height)?;
-    DynamicImage::from_decoder(decoder).map_err(codec_error)?;
-    Ok(())
+    DynamicImage::from_decoder(decoder).map_err(codec_error)
 }
 
-fn strict_jpeg(bytes: &[u8]) -> Result<Vec<u8>, Rejection> {
+fn strict_jpeg(bytes: &[u8]) -> Result<image::RgbImage, Rejection> {
     // The safe TurboJPEG wrapper returns errors for warnings as well as fatal
     // errors. In particular, incomplete MCU entropy cannot be accepted through
     // libjpeg's zero-bit recovery. Container framing alone cannot prove this.
@@ -602,7 +689,8 @@ fn strict_jpeg(bytes: &[u8]) -> Result<Vec<u8>, Rejection> {
             ))
         })
     };
-    dimensions(side(header.width)?, side(header.height)?)?;
+    let (width, height) = (side(header.width)?, side(header.height)?);
+    dimensions(width, height)?;
     let pitch = header.width.checked_mul(3).ok_or_else(allocation_limit)?;
     let output_size = pitch
         .checked_mul(header.height)
@@ -623,7 +711,7 @@ fn strict_jpeg(bytes: &[u8]) -> Result<Vec<u8>, Rejection> {
             },
         )
         .map_err(|_| ErrorCode::InvalidRequest)?;
-    Ok(pixels)
+    image::RgbImage::from_raw(width, height, pixels).ok_or_else(|| ErrorCode::InvalidRequest.into())
 }
 
 // PNG container framing/CRCs supplement full raster decode: reject APNG and a
@@ -787,6 +875,7 @@ mod tests {
         ContentPart::Image {
             encoding,
             data_base64: STANDARD.encode(bytes),
+            role: None,
         }
     }
     #[test]
@@ -801,7 +890,7 @@ mod tests {
                     assert_eq!(decoded.dimensions(), (2, 1));
                     decoded.into_raw()
                 }
-                ImageEncoding::Jpeg => strict_jpeg(bytes).unwrap(),
+                ImageEncoding::Jpeg => strict_jpeg(bytes).unwrap().into_raw(),
             };
             assert_eq!(pixels.len(), 6);
             let red = &pixels[..3];
@@ -816,6 +905,134 @@ mod tests {
             );
         }
     }
+    /// A `width`x`height` mask, white where `white` says so.
+    fn painted(width: u32, height: u32, white: impl Fn(u32, u32) -> bool) -> String {
+        encoded(DynamicImage::ImageLuma8(image::GrayImage::from_fn(
+            width,
+            height,
+            |x, y| image::Luma([if white(x, y) { 255 } else { 0 }]),
+        )))
+    }
+    fn encoded(image: DynamicImage) -> String {
+        let mut bytes = Cursor::new(Vec::new());
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        STANDARD.encode(bytes.into_inner())
+    }
+    fn edit(source: &str, mask: &str, output: (u32, u32)) -> Result<(), Rejection> {
+        checked_edit(
+            (ImageEncoding::Png, source),
+            (ImageEncoding::Png, mask),
+            output,
+        )
+    }
+
+    #[test]
+    fn an_edit_takes_a_mask_of_its_images_size_that_marks_something() {
+        let source = painted(8, 4, |_, _| true);
+        edit(&source, &painted(8, 4, |x, _| x == 0), (64, 32)).unwrap();
+        // A JPEG source and a PNG mask of the same size go together.
+        checked_edit(
+            (ImageEncoding::Jpeg, &STANDARD.encode(JPEG)),
+            (ImageEncoding::Png, &painted(2, 1, |_, _| true)),
+            (64, 32),
+        )
+        .unwrap();
+        for (mask, reason) in [
+            (
+                painted(4, 8, |_, _| true),
+                "the mask is 4x8 pixels and its image is 8x4",
+            ),
+            (
+                painted(8, 4, |_, _| false),
+                "the mask marks nothing to change: no pixel is brighter than 50% grey",
+            ),
+        ] {
+            let refused = edit(&source, &mask, (64, 32)).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::InvalidRequest);
+            assert!(refused.message.contains(reason), "{}", refused.message);
+        }
+    }
+
+    #[test]
+    fn a_soft_mask_changes_from_half_brightness() {
+        let source = painted(2, 1, |_, _| true);
+        let grey = |level: u8| {
+            encoded(DynamicImage::ImageLuma8(image::GrayImage::from_pixel(
+                2,
+                1,
+                image::Luma([level]),
+            )))
+        };
+        edit(&source, &grey(128), (64, 32)).unwrap();
+        assert!(edit(&source, &grey(127), (64, 32)).is_err());
+        // Colour counts by its brightness: green is light, blue is dark.
+        let colour = |rgb: [u8; 3]| {
+            encoded(DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
+                2,
+                1,
+                image::Rgb(rgb),
+            )))
+        };
+        edit(&source, &colour([0, 255, 0]), (64, 32)).unwrap();
+        assert!(edit(&source, &colour([0, 0, 255]), (64, 32)).is_err());
+    }
+
+    #[test]
+    fn a_transparent_mask_is_refused_because_runtimes_drop_transparency() {
+        let cut_out = encoded(DynamicImage::ImageRgba8(image::RgbaImage::from_fn(
+            2,
+            1,
+            |x, _| image::Rgba([255, 255, 255, if x == 0 { 0 } else { 255 }]),
+        )));
+        let refused = edit(&painted(2, 1, |_, _| true), &cut_out, (64, 32)).unwrap_err();
+        assert!(
+            refused.message.contains("transparent pixels"),
+            "{}",
+            refused.message
+        );
+    }
+
+    #[test]
+    fn a_mask_must_mark_something_the_output_keeps() {
+        // The runtime crops the centre 4x4 of an 8x4 image for a square.
+        assert_eq!(kept_area((8, 4), (64, 64)), (2, 0, 6, 4));
+        assert_eq!(kept_area((4, 8), (64, 64)), (0, 2, 4, 6));
+        assert_eq!(kept_area((8, 4), (128, 64)), (0, 0, 8, 4));
+        let source = painted(8, 4, |_, _| true);
+        let edge = painted(8, 4, |x, _| x < 2);
+        edit(&source, &edge, (128, 64)).unwrap();
+        let refused = edit(&source, &edge, (64, 64)).unwrap_err();
+        assert!(
+            refused.message.contains("64x64 output") && refused.message.contains("8x4"),
+            "{}",
+            refused.message
+        );
+        edit(&source, &painted(8, 4, |x, _| x == 2), (64, 64)).unwrap();
+    }
+
+    #[test]
+    fn messages_and_embeddings_take_no_image_role() {
+        let masked = ContentPart::Image {
+            encoding: ImageEncoding::Png,
+            data_base64: STANDARD.encode(PNG),
+            role: Some(crate::handlers::model_operations::types::ImageRole::Mask),
+        };
+        let chat = provider_messages(&OperationInput::ImageMessages {
+            messages: vec![ImageMessage {
+                role: Role::User,
+                content: vec![masked.clone()],
+            }],
+        });
+        let embedding = embedding_items(&OperationInput::ContentBatch {
+            items: vec![super::super::types::ContentItem {
+                parts: vec![masked],
+            }],
+        });
+        for refused in [chat.unwrap_err(), embedding.unwrap_err()] {
+            assert_eq!(refused.code, ErrorCode::UnsupportedModality);
+        }
+    }
+
     #[test]
     fn ordered_mixed_text_roles_and_image_parts_are_preserved() {
         let messages = vec![

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-23
+
+### Deprecated
+
+- **Local inference through Ollama will be removed in v0.10.0.** From then
+  on, Pumas supports Ollama for cloud models only (Ollama Cloud). llama.cpp
+  serves the same GGUF models locally, and the models in your library are
+  kept.
+
 ### Added
 
 - vLLM and SGLang plugins: managed Tier 1 OpenAI-compatible servers, one per
@@ -157,167 +166,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The engine rail and the engine lists show the vLLM and SGLang marks instead
   of their monograms. Each SVG records its source revision, licence or usage
   terms, and what was changed.
-
-### Changed
-
-- Installer messages shared by several runtimes take the runtime's name from
-  its plugin manifest, as the version manager's already do, instead of from
-  two tables in the code. No message reads differently
-  ([#386](https://github.com/MrScripty/Pumas-Library/issues/386)).
-- Hugging Face cache results no longer expire after 24 hours, or at any age.
-  A saved search, file list or model detail is reused until the size limit
-  removes it, you refresh it, or a newer search shows the repository changed.
-  Offline records report `freshness: "fresh"` with no end time.
-
-- When several variants of a plugin target the host, Pumas uses the first
-  qualified one, in manifest order. Community Tokens lists its release
-  variant first, so a release install takes over from the Linux x86_64
-  source build of upstream `main` once the release variant is qualified.
-  Until then Linux x86_64 keeps sharing from the source build.
-
-- Strata installs and serves on every platform it publishes packages for:
-  Linux x86-64 and ARM64, Windows x86-64 (NVIDIA) and macOS on Apple silicon
-  (Metal). Pumas picks each platform's Control archive and engine packages
-  from the release's feed, starts Control from its own launcher there, and
-  keeps Strata's Windows folders inside Pumas's state. Only Linux x86-64 has
-  run live. On Windows and macOS, Pumas's handling is verified in CI against
-  a stub; on Linux ARM64 only the package selection is checked, as no CI
-  host is ARM64. None has run on real Strata or a GPU there. AMD GPUs are
-  detected on Linux and their HIP build chosen, but refused with the reason
-  until ROCm support lands
-  ([ADR 0012](https://github.com/MrScripty/Pumas-Library/blob/main/docs/adr/0012-strata-runtime.md),
-  [guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/strata.md)).
-- Strata's Linux variant is qualified on its own evidence record,
-  [`evidence/strata-linux-x86_64.json`](launcher-data/plugins/evidence/strata-linux-x86_64.json),
-  instead of the legacy platform table.
-  The record is a live run of official Strata v0.2.38, the newest release,
-  installed and served through Pumas. It sits beside the earlier fork
-  source-build run and the v0.2.31 run. The plugin still lists every official
-  release and pins none. [ADR 0012](docs/adr/0012-strata-runtime.md) and the
-  [Strata guide](docs/runtimes/strata.md) now say where Loop stands: official
-  builds compile the loop-adapter flags into the Qwen4-35B-A3B engine only, so Looped Qwen3.8-Flash-Next is not available,
-  and Pumas offers no Loop yet.
-
-### Removed
-
-- The release no longer carries the unsigned in-toto provenance file
-  (`PumasLibrary_<version>_Provenance.jsonl`), and CI no longer generates or
-  checks it. A release now has 35 assets: the sixteen downloads, one SPDX
-  SBOM per download, the third-party notices, `LICENSE.txt` and the SHA-256
-  checksums. The release-artifact check
-  (`check-artifacts.mjs … release-assets`) no longer takes a source commit
-  and refuses one with a reason; the Draft release workflow still checks
-  that the tag names the built commit.
-
-### Fixed
-
-- The side rail scrolls when the window is too short for every engine. The
-  engine icons used to run over the memory bar, and the last ones could not
-  be reached. In a narrow window, Library and the other places stay
-  reachable too.
-- Community Tokens: when the network refuses ct-agent as too old
-  (`unsupported_version`, reported by ct-agent 0.1.16 and later), sharing
-  stops and shows the network's message. Pumas used to start the same
-  ct-agent again and again.
-- Run options no longer list trellis.cpp, stable-diffusion.cpp or other
-  engines that do not serve a model's task as runnable, and serving refuses
-  them with `unsupported_task` and a reason naming the engine's tasks; for
-  example, trellis.cpp is no longer offered for a text GGUF
-  ([#286](https://github.com/MrScripty/Pumas-Library/issues/286)).
-
-- The headless inference candidate builds again. Its protocol schema, the
-  desktop contract exported by `pumas-rpc`, passed 1 MiB, and the release
-  scripts held it to the 1 MiB bound for small metadata, so "Review Linux
-  inference candidate" failed with "metadata exceeds bounded size". The
-  schema is now bounded by the digest the compatibility contract pins: a
-  schema file is hashed as it streams and refused before it is held when it
-  does not match, and the archive's schema member is held to its declared
-  size and digest. Manifests, checksum lists and build records keep the
-  1 MiB bound.
-
-- Connector status says why it is reconnecting. `reconnecting` gains
-  `reason`: the connector's own (Community Tokens' `disconnected` reason,
-  such as "box switched off by the gateway steward"), or why Pumas restarts
-  it after an exit. A refused box token is told apart: `reconnecting` and
-  `failed` gain `token_refused`, with a reason that tells the owner to
-  remove the enrolment and enrol again. The connector manifest's
-  `reconnecting` mapping may name `reason` and `tokenRefused`, and
-  `results.tokenRefused` lists the terminal codes that mean a refused token;
-  the Community Tokens manifest maps them. The Sharing view shows the
-  reason.
-- Ollama runtime profiles launch the server from the version root, where the
-  installer places it, instead of a `bin/ollama` path the installer no longer
-  writes.
-
-- Connector listener: a call for a model the owner picked to share that no
-  profile serves now is refused 503 `model_unavailable`, with its reason,
-  instead of 404 `model_not_shared`. Until the connector's next rescan
-  withdraws the model (up to 30 s for Community Tokens), the network is told
-  the model is shared here but unavailable for now. 404 `model_not_shared`
-  stays for models the owner never picked.
-
-- Repeating a Hugging Face search with no kind filter no longer adds another
-  copy of its saved result to `search.sqlite`; existing copies are reduced to
-  the newest when the cache opens.
-- A llama.cpp router profile serves each model with the context it asks
-  for while other models stay loaded. Pumas refused an explicit
-  `context_size` for a second model whenever any model was loaded ("Unload
-  all llama.cpp router models before changing model context size"), so the
-  second model took llama.cpp's default context, which `--fit` sizes to the
-  free memory. Each model's context is its own preset entry, and llama.cpp's
-  preset reload unloads only a running model whose entry changed, so the
-  only refusal left is for the same model already running at another
-  context. It names that context and says to unload the model first. On an
-  RTX 5090 with llama.cpp b12099, LFM3-1.7B and Qwen3-VL-2B at context 8192
-  each now use 5.3 GB of VRAM between them (measured 2026-12-22 with
-  `nvidia-smi` per process). Before, Qwen3-VL-2B was refused at 8192 and
-  loaded with a 153,600-token context in 19.8 GB, 21.3 GB in all.
-- Find models' **Cached details (offline)** now lists every repository Pumas
-  has seen, not only anonymous file-lookup details. It also reads the search
-  cache's repository rows in `search.sqlite`, and details fetched while signed
-  in to Hugging Face are kept in their own record next to the anonymous one.
-  Gated and private records stay listed after sign-out. Each row shows how it
-  was seen (anonymously, with your Hugging Face token, or not recorded) and
-  the access it reported. On an install with 1,710 cached repositories and no
-  anonymous details, the view went from 0 results to all of them.
-- The Hugging Face caches record how each record was seen. `search.sqlite`
-  gains a nullable `seen_with` column (`anonymous` or `token`) on its search
-  and repository tables, repository tree files gain a `seen_with` field, and
-  token-seen detail records carry `"seen_with": "token"`. Older rows stay
-  untagged, and anonymous detail records keep their existing format.
-
-- Connector usage survives a killed Pumas. A sharing session's usage was
-  saved only when the connector exited, so a Pumas killed mid-session lost
-  that session's calls and tokens. The running launch's counts are now
-  saved to the connector's settings as each call ends, and the exit adds
-  only what was not saved yet; `totals` (which include the running
-  session) count each call once.
-
-- An ending runtime install is never missing from `list_runtime_installs`:
-  the attempt's end (its settled progress and any failure) is recorded before
-  it stops being reported as installing. Refusals of a second install name
-  the runtime as its plugin manifest does (`llama.cpp`, not `llama-cpp`)
-  (#282).
-
-- Runtime version tags that Windows would not create as named are refused on
-  every platform, before any download, with the existing `tag` reason and a
-  clause naming the problem: reserved device names in any case and with any
-  extension (`CON`, `nul.txt`, `COM1`, `lpt9.zip`), names ending in a dot or
-  space (`v1.0.`, `v1.0 `), and `:` stream syntax (`a:b`). The check guards
-  every operation on a version's directory, not only installs. Current
-  release tags of the shipped runtimes still install (#270).
-
-- Sharing no longer starts by itself when Pumas starts. The connector's
-  settings kept the sharing switch, so a Pumas restarted while sharing
-  launched the connector again on its own. Sharing is now a choice for
-  the session: after a restart it is off (`sharing_off`) until the owner
-  turns it on, and the picked models, endpoints, enrolment and accepted
-  notice are kept. A settings file an older Pumas saved with sharing on
-  still loads, with sharing off.
-
-## [0.9.0] - 2026-12-21
-
-### Added
 
 - Managed Ollama on Apple Silicon Macs. Ollama profiles now launch as
   managed processes on macOS (arm64) and its versions are offered there, as
@@ -820,6 +668,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Installer messages shared by several runtimes take the runtime's name from
+  its plugin manifest, as the version manager's already do, instead of from
+  two tables in the code. No message reads differently
+  ([#386](https://github.com/MrScripty/Pumas-Library/issues/386)).
+- Hugging Face cache results no longer expire after 24 hours, or at any age.
+  A saved search, file list or model detail is reused until the size limit
+  removes it, you refresh it, or a newer search shows the repository changed.
+  Offline records report `freshness: "fresh"` with no end time.
+
+- When several variants of a plugin target the host, Pumas uses the first
+  qualified one, in manifest order. Community Tokens lists its release
+  variant first, so a release install takes over from the Linux x86_64
+  source build of upstream `main` once the release variant is qualified.
+  Until then Linux x86_64 keeps sharing from the source build.
+
+- Strata installs and serves on every platform it publishes packages for:
+  Linux x86-64 and ARM64, Windows x86-64 (NVIDIA) and macOS on Apple silicon
+  (Metal). Pumas picks each platform's Control archive and engine packages
+  from the release's feed, starts Control from its own launcher there, and
+  keeps Strata's Windows folders inside Pumas's state. Only Linux x86-64 has
+  run live. On Windows and macOS, Pumas's handling is verified in CI against
+  a stub; on Linux ARM64 only the package selection is checked, as no CI
+  host is ARM64. None has run on real Strata or a GPU there. AMD GPUs are
+  detected on Linux and their HIP build chosen, but refused with the reason
+  until ROCm support lands
+  ([ADR 0012](https://github.com/MrScripty/Pumas-Library/blob/main/docs/adr/0012-strata-runtime.md),
+  [guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/strata.md)).
+- Strata's Linux variant is qualified on its own evidence record,
+  [`evidence/strata-linux-x86_64.json`](launcher-data/plugins/evidence/strata-linux-x86_64.json),
+  instead of the legacy platform table.
+  The record is a live run of official Strata v0.2.38, the newest release,
+  installed and served through Pumas. It sits beside the earlier fork
+  source-build run and the v0.2.31 run. The plugin still lists every official
+  release and pins none. [ADR 0012](docs/adr/0012-strata-runtime.md) and the
+  [Strata guide](docs/runtimes/strata.md) now say where Loop stands: official
+  builds compile the loop-adapter flags into the Qwen4-35B-A3B engine only, so Looped Qwen3.8-Flash-Next is not available,
+  and Pumas offers no Loop yet.
+
 - Plugins come only from the manifests compiled into Pumas (ADR 0014). A
   launcher root's `launcher-data/plugins/*.json` is no longer read, so editing
   it changes nothing.
@@ -1101,6 +987,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
+- The release no longer carries the unsigned in-toto provenance file
+  (`PumasLibrary_<version>_Provenance.jsonl`), and CI no longer generates or
+  checks it. A release now has 35 assets: the sixteen downloads, one SPDX
+  SBOM per download, the third-party notices, `LICENSE.txt` and the SHA-256
+  checksums. The release-artifact check
+  (`check-artifacts.mjs … release-assets`) no longer takes a source commit
+  and refuses one with a reason; the Draft release workflow still checks
+  that the tag names the built commit.
+
 - Torch no longer serves FLUX.2 Klein 9B KV FP8, which 0.8.2 still served. Its
   ComfyUI checkpoint declares no architecture or base pipeline, and Pumas holds
   no per-model code. A stable-diffusion.cpp runtime for FLUX models is
@@ -1132,6 +1027,110 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   [`evidence/sd-cpp-linux-x86_64.json`](launcher-data/plugins/evidence/sd-cpp-linux-x86_64.json).
 
 ### Fixed
+
+- The side rail scrolls when the window is too short for every engine. The
+  engine icons used to run over the memory bar, and the last ones could not
+  be reached. In a narrow window, Library and the other places stay
+  reachable too.
+- Community Tokens: when the network refuses ct-agent as too old
+  (`unsupported_version`, reported by ct-agent 0.1.16 and later), sharing
+  stops and shows the network's message. Pumas used to start the same
+  ct-agent again and again.
+- Run options no longer list trellis.cpp, stable-diffusion.cpp or other
+  engines that do not serve a model's task as runnable, and serving refuses
+  them with `unsupported_task` and a reason naming the engine's tasks; for
+  example, trellis.cpp is no longer offered for a text GGUF
+  ([#286](https://github.com/MrScripty/Pumas-Library/issues/286)).
+
+- The headless inference candidate builds again. Its protocol schema, the
+  desktop contract exported by `pumas-rpc`, passed 1 MiB, and the release
+  scripts held it to the 1 MiB bound for small metadata, so "Review Linux
+  inference candidate" failed with "metadata exceeds bounded size". The
+  schema is now bounded by the digest the compatibility contract pins: a
+  schema file is hashed as it streams and refused before it is held when it
+  does not match, and the archive's schema member is held to its declared
+  size and digest. Manifests, checksum lists and build records keep the
+  1 MiB bound.
+
+- Connector status says why it is reconnecting. `reconnecting` gains
+  `reason`: the connector's own (Community Tokens' `disconnected` reason,
+  such as "box switched off by the gateway steward"), or why Pumas restarts
+  it after an exit. A refused box token is told apart: `reconnecting` and
+  `failed` gain `token_refused`, with a reason that tells the owner to
+  remove the enrolment and enrol again. The connector manifest's
+  `reconnecting` mapping may name `reason` and `tokenRefused`, and
+  `results.tokenRefused` lists the terminal codes that mean a refused token;
+  the Community Tokens manifest maps them. The Sharing view shows the
+  reason.
+- Ollama runtime profiles launch the server from the version root, where the
+  installer places it, instead of a `bin/ollama` path the installer no longer
+  writes.
+
+- Connector listener: a call for a model the owner picked to share that no
+  profile serves now is refused 503 `model_unavailable`, with its reason,
+  instead of 404 `model_not_shared`. Until the connector's next rescan
+  withdraws the model (up to 30 s for Community Tokens), the network is told
+  the model is shared here but unavailable for now. 404 `model_not_shared`
+  stays for models the owner never picked.
+
+- Repeating a Hugging Face search with no kind filter no longer adds another
+  copy of its saved result to `search.sqlite`; existing copies are reduced to
+  the newest when the cache opens.
+- A llama.cpp router profile serves each model with the context it asks
+  for while other models stay loaded. Pumas refused an explicit
+  `context_size` for a second model whenever any model was loaded ("Unload
+  all llama.cpp router models before changing model context size"), so the
+  second model took llama.cpp's default context, which `--fit` sizes to the
+  free memory. Each model's context is its own preset entry, and llama.cpp's
+  preset reload unloads only a running model whose entry changed, so the
+  only refusal left is for the same model already running at another
+  context. It names that context and says to unload the model first. On an
+  RTX 5090 with llama.cpp b12099, LFM3-1.7B and Qwen3-VL-2B at context 8192
+  each now use 5.3 GB of VRAM between them (measured 2026-12-22 with
+  `nvidia-smi` per process). Before, Qwen3-VL-2B was refused at 8192 and
+  loaded with a 153,600-token context in 19.8 GB, 21.3 GB in all.
+- Find models' **Cached details (offline)** now lists every repository Pumas
+  has seen, not only anonymous file-lookup details. It also reads the search
+  cache's repository rows in `search.sqlite`, and details fetched while signed
+  in to Hugging Face are kept in their own record next to the anonymous one.
+  Gated and private records stay listed after sign-out. Each row shows how it
+  was seen (anonymously, with your Hugging Face token, or not recorded) and
+  the access it reported. On an install with 1,710 cached repositories and no
+  anonymous details, the view went from 0 results to all of them.
+- The Hugging Face caches record how each record was seen. `search.sqlite`
+  gains a nullable `seen_with` column (`anonymous` or `token`) on its search
+  and repository tables, repository tree files gain a `seen_with` field, and
+  token-seen detail records carry `"seen_with": "token"`. Older rows stay
+  untagged, and anonymous detail records keep their existing format.
+
+- Connector usage survives a killed Pumas. A sharing session's usage was
+  saved only when the connector exited, so a Pumas killed mid-session lost
+  that session's calls and tokens. The running launch's counts are now
+  saved to the connector's settings as each call ends, and the exit adds
+  only what was not saved yet; `totals` (which include the running
+  session) count each call once.
+
+- An ending runtime install is never missing from `list_runtime_installs`:
+  the attempt's end (its settled progress and any failure) is recorded before
+  it stops being reported as installing. Refusals of a second install name
+  the runtime as its plugin manifest does (`llama.cpp`, not `llama-cpp`)
+  (#282).
+
+- Runtime version tags that Windows would not create as named are refused on
+  every platform, before any download, with the existing `tag` reason and a
+  clause naming the problem: reserved device names in any case and with any
+  extension (`CON`, `nul.txt`, `COM1`, `lpt9.zip`), names ending in a dot or
+  space (`v1.0.`, `v1.0 `), and `:` stream syntax (`a:b`). The check guards
+  every operation on a version's directory, not only installs. Current
+  release tags of the shipped runtimes still install (#270).
+
+- Sharing no longer starts by itself when Pumas starts. The connector's
+  settings kept the sharing switch, so a Pumas restarted while sharing
+  launched the connector again on its own. Sharing is now a choice for
+  the session: after a restart it is off (`sharing_off`) until the owner
+  turns it on, and the picked models, endpoints, enrolment and accepted
+  notice are kept. A settings file an older Pumas saved with sharing on
+  still loads, with sharing off.
 
 - A llama.cpp CPU profile now launches with `--device none` as well as
   `--n-gpu-layers 0`, so a Vulkan, Metal, SYCL or OpenCL build no longer

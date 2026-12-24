@@ -31,9 +31,7 @@ const TINT = '#ff2d78';
  * photo would not fit: the shown copy leaves the Exif data out.
  */
 function storedPixelsUrl(file: FileInput): string {
-  const url = (base64: string) => `data:${file.type};base64,${base64}`;
-  if (file.type !== 'image/jpeg') return url(file.base64);
-  return url(bytesToBase64(withoutExif(base64ToBytes(file.base64))));
+  return `data:${file.type};base64,${bytesToBase64(withoutExif(base64ToBytes(file.base64)))}`;
 }
 
 /** The marked area as a mask: opaque, the size of the image, white where it is marked. */
@@ -90,11 +88,15 @@ export function MaskEditor({
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const last = useRef<Point | null>(null);
+  /** The pointer drawing the current stroke; others wait for it. */
+  const drawing = useRef<number | null>(null);
   const [size, setSize] = useState<{ width: number; height: number } | null>(null);
   const [failed, setFailed] = useState(false);
   const [tool, setTool] = useState<Tool>('paint');
   const [brush, setBrush] = useState(0);
+  /** Where the brush is, kept while its ring is hidden so keyboard users find their place again. */
   const [cursor, setCursor] = useState<Point | null>(null);
+  const [ring, setRing] = useState(false);
   const [loaded, setLoaded] = useState<FileInput | null>(null);
   const [forgotten, setForgotten] = useState(0);
   const group = useId();
@@ -110,6 +112,7 @@ export function MaskEditor({
     const marks = canvas.current;
     marks?.getContext('2d')?.clearRect(0, 0, marks.width, marks.height);
     last.current = null;
+    drawing.current = null;
   };
 
   useEffect(() => {
@@ -149,20 +152,26 @@ export function MaskEditor({
     };
   };
   const press = (event: PointerEvent<HTMLCanvasElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || drawing.current !== null) return;
+    drawing.current = event.pointerId;
     event.currentTarget.setPointerCapture(event.pointerId);
     last.current = at(event);
     setCursor(last.current);
+    setRing(true);
     stroke(last.current, last.current);
   };
   const move = (event: PointerEvent<HTMLCanvasElement>) => {
+    if (drawing.current !== null && drawing.current !== event.pointerId) return;
     const point = at(event);
     setCursor(point);
+    setRing(true);
     if (!last.current) return;
     stroke(last.current, point);
     last.current = point;
   };
-  const release = () => {
+  const release = (event: PointerEvent<HTMLCanvasElement>) => {
+    if (drawing.current !== event.pointerId) return;
+    drawing.current = null;
     if (!last.current) return;
     last.current = null;
     commit();
@@ -171,6 +180,7 @@ export function MaskEditor({
   const key = (event: KeyboardEvent<HTMLCanvasElement>) => {
     if (!size) return;
     const from = cursor ?? { x: size.width / 2, y: size.height / 2 };
+    if (ARROWS[event.key] || event.key === ' ' || event.key === 'Enter') setRing(true);
     if (event.key === ' ' || event.key === 'Enter') {
       event.preventDefault();
       setCursor(from);
@@ -273,13 +283,15 @@ export function MaskEditor({
             onPointerUp={release}
             onPointerCancel={release}
             onPointerLeave={() => {
-              if (!last.current) setCursor(null);
+              if (!last.current) setRing(false);
             }}
             onKeyDown={key}
             onFocus={(event) => {
-              if (size && event.currentTarget.matches(':focus-visible')) setCursor((point) => point ?? { x: size.width / 2, y: size.height / 2 });
+              if (!size || !event.currentTarget.matches(':focus-visible')) return;
+              setCursor((point) => point ?? { x: size.width / 2, y: size.height / 2 });
+              setRing(true);
             }}
-            onBlur={() => setCursor(null)}
+            onBlur={() => setRing(false)}
           />
           {loadedUrl && size && (
             <img
@@ -291,7 +303,7 @@ export function MaskEditor({
               }}
             />
           )}
-          {cursor && size && (
+          {ring && cursor && size && (
             <span
               className="mask-cursor"
               aria-hidden="true"

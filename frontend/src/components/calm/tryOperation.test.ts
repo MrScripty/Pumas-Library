@@ -242,4 +242,12 @@ describe('withoutExif', () => {
     const plain = new Uint8Array([...start, ...jfif, ...scan]);
     expect(withoutExif(plain)).toEqual(plain);
   });
+
+  it('drops the Exif chunk of a PNG and keeps every other byte', () => {
+    const chunk = (name: string, data: number[]) => [0, 0, 0, data.length, ...Array.from(name, (letter) => letter.charCodeAt(0)), ...data, 1, 2, 3, 4];
+    const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+    const before = chunk('IHDR', [5, 6]);
+    const after = [...chunk('IDAT', [7]), ...chunk('IEND', [])];
+    expect([...withoutExif(new Uint8Array([...signature, ...before, ...chunk('eXIf', [9, 9, 9]), ...after]))]).toEqual([...signature, ...before, ...after]);
+  });
 });

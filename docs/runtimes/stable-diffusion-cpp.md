@@ -131,6 +131,9 @@ a second image part with `"role": "mask"`; the rules are in the
   picture as a reference while they redraw the masked part.
 - Inpainting recipes (`flux1-fill`, `sdxl-inpainting`, `sd1-inpainting`) and
   other image-to-image models take the picture as the source only.
+- Upstream's `qwen-image-layered` recipe declares masks, but the runtime
+  refuses a source image for that model. A masked edit with it fails with the
+  runtime's reason; edit without a mask.
 - `strength` sets how far the masked part may move from the source. Raise it
   towards 1 when the old look shows through. Left out, the runtime's default
   applies: 0.75 in upstream's documentation, unless the recipe declares another

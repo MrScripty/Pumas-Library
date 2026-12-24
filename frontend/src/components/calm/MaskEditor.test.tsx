@@ -10,10 +10,13 @@ const context = {
   clearRect: vi.fn(), beginPath: vi.fn(), moveTo: vi.fn(), lineTo: vi.fn(), stroke: vi.fn(), drawImage: vi.fn(), fillRect: vi.fn(),
   getImageData: vi.fn(() => ({ data: new Uint8ClampedArray([255, 255, 255, 255, 0, 0, 0, 255]) })), putImageData: vi.fn(),
 };
+const fills: string[][] = [];
 const source: FileInput = { name: 'cat.png', type: 'image/png', size: 4, base64: 'iVBORw==' };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  fills.length = 0;
+  context.fillRect.mockImplementation(() => fills.push([context.globalCompositeOperation, context.fillStyle]));
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as unknown as CanvasRenderingContext2D);
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue('data:image/png;base64,UEFJTlQ=');
   HTMLCanvasElement.prototype.setPointerCapture = vi.fn();
@@ -39,6 +42,8 @@ describe('MaskEditor', () => {
     fireEvent.pointerMove(canvas, { clientX: 30, clientY: 20 });
     expect(onMask).not.toHaveBeenCalled();
     fireEvent.pointerUp(canvas);
+    // The marks become white, then black goes behind them: white is what changes.
+    expect(fills).toEqual([['source-in', '#fff'], ['destination-over', '#000']]);
     // The image is shown at half its size.
     expect(context.moveTo).toHaveBeenLastCalledWith(20, 40);
     expect(context.lineTo).toHaveBeenLastCalledWith(60, 40);
@@ -61,6 +66,26 @@ describe('MaskEditor', () => {
     expect(onMask).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the brush where it was while another control has focus', () => {
+    const { canvas } = show(null);
+    fireEvent.keyDown(canvas, { key: 'ArrowRight' });
+    fireEvent.blur(canvas);
+    fireEvent.keyDown(canvas, { key: ' ' });
+    expect(context.moveTo).toHaveBeenLastCalledWith(125, 60);
+  });
+
+  it('draws with one contact at a time', () => {
+    const { canvas, onMask } = show(null);
+    fireEvent.pointerDown(canvas, { button: 0, pointerId: 1, clientX: 10, clientY: 20 });
+    fireEvent.pointerDown(canvas, { button: 0, pointerId: 2, clientX: 100, clientY: 50 });
+    fireEvent.pointerMove(canvas, { pointerId: 2, clientX: 110, clientY: 50 });
+    fireEvent.pointerUp(canvas, { pointerId: 2 });
+    expect(context.stroke).toHaveBeenCalledTimes(1);
+    expect(onMask).not.toHaveBeenCalled();
+    fireEvent.pointerUp(canvas, { pointerId: 1 });
+    expect(onMask).toHaveBeenCalledTimes(1);
+  });
+
   it('sends a loaded file as it is, and clears it', async () => {
     const onMask = vi.fn<(mask: FileInput | null) => void>();
     const { rerender, container } = show(null, onMask);
@@ -75,7 +100,9 @@ describe('MaskEditor', () => {
     expect(context.putImageData).not.toHaveBeenCalled();
     Object.defineProperties(shown, { naturalWidth: { value: 240 }, naturalHeight: { value: 120 } });
     fireEvent.load(shown);
-    expect(context.putImageData).toHaveBeenCalledTimes(1);
+    // White is shown as marked and black as clear.
+    const [shownPixels] = context.putImageData.mock.calls[0] as [{ data: Uint8ClampedArray }];
+    expect([shownPixels.data[3], shownPixels.data[7]]).toEqual([255, 0]);
     fireEvent.click(screen.getByRole('button', { name: 'Clear mask' }));
     expect(onMask).toHaveBeenLastCalledWith(null);
   });

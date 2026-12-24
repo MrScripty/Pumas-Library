@@ -372,10 +372,12 @@ pub(super) fn checked_edit(
 ) -> Result<(), Rejection> {
     let mut budget = Budget::default();
     let source = {
-        let (image, _) = decoded_image(source.0, source.1, &mut budget)?;
+        let (image, _) = decoded_image(source.0, source.1, &mut budget)
+            .map_err(|refusal| unreadable("the image to edit", source.0, refusal))?;
         (image.width(), image.height())
     };
-    let (mask, _) = decoded_image(mask.0, mask.1, &mut budget)?;
+    let (mask, _) = decoded_image(mask.0, mask.1, &mut budget)
+        .map_err(|refusal| unreadable("the mask", mask.0, refusal))?;
     let size = (mask.width(), mask.height());
     if size != source {
         return Err(Rejection::invalid(format!(
@@ -393,23 +395,42 @@ pub(super) fn checked_edit(
              white where the picture should change and black where it is kept",
         ));
     }
-    let marked = |(left, top, right, bottom): (u32, u32, u32, u32)| {
-        (top..bottom).any(|y| (left..right).any(|x| marks_change(pixels.get_pixel(x, y))))
-    };
-    if !marked((0, 0, size.0, size.1)) {
+    if !pixels.pixels().any(marks_change) {
         return Err(Rejection::invalid(
             "the mask marks nothing to change: no pixel is brighter than 50% grey. Paint white \
              where the picture should change",
         ));
     }
-    if !marked(kept_area(size, (width, height))) {
+    let columns = kept_pixels(size.0, size.1, width, height);
+    let rows = kept_pixels(size.1, size.0, height, width);
+    if !rows.iter().any(|&y| {
+        columns
+            .iter()
+            .any(|&x| marks_change(pixels.get_pixel(x, y)))
+    }) {
         return Err(Rejection::invalid(format!(
-            "the mask marks nothing to change in a {width}x{height} output: its white lies in the \
-             edges a centre crop to that shape leaves out. Ask for the image's own shape, {}x{}",
+            "the mask marks nothing to change in a {width}x{height} output: its white lies in \
+             edges that the output's shape crops, or is too thin to survive the scaling. Mark a \
+             larger area or ask for the image's own size, {}x{}",
             size.0, size.1
         )));
     }
     Ok(())
+}
+
+/// Say which image of an edit cannot be read; a limit already names itself.
+fn unreadable(what: &str, encoding: ImageEncoding, refusal: Rejection) -> Rejection {
+    if refusal.code != ErrorCode::InvalidRequest {
+        return refusal;
+    }
+    let format = match encoding {
+        ImageEncoding::Png => "PNG",
+        ImageEncoding::Jpeg => "JPEG",
+    };
+    Rejection::invalid(format!(
+        "{what} is not a complete, still {format} as its encoding says; send a PNG or JPEG with \
+         the matching encoding"
+    ))
 }
 
 /// Whether a mask pixel means "change": at least half brightness, measured as
@@ -419,17 +440,19 @@ fn marks_change(pixel: &image::Rgba<u16>) -> bool {
     (red * 77 + green * 150 + blue * 29) >> 8 >= 128
 }
 
-/// The centred area (left, top, right, bottom) of an image that is scaled to
-/// `output` without stretching; the rest is cropped.
-fn kept_area(image: (u32, u32), output: (u32, u32)) -> (u32, u32, u32, u32) {
-    let fit = |side: u32, other: u32, along: u32, across: u32| {
-        let kept = u64::from(other) * u64::from(along) / u64::from(across.max(1));
-        u32::try_from(kept).map_or(side, |kept| kept.min(side))
-    };
-    let width = fit(image.0, image.1, output.0, output.1);
-    let height = fit(image.1, image.0, output.1, output.0);
-    let (left, top) = ((image.0 - width) / 2, (image.1 - height) / 2);
-    (left, top, left + width, top + height)
+/// The pixels along one side of a mask that `sd-server` reads for an output:
+/// it crops the centre to the output's shape, then takes the nearest pixel to
+/// each output pixel's middle (`fit_canvas`, `nearest_exact`).
+fn kept_pixels(side: u32, other: u32, output: u32, output_other: u32) -> Vec<u32> {
+    let [side, other, output, output_other] = [side, other, output, output_other].map(u64::from);
+    let kept = side.min(other * output / output_other.max(1));
+    if kept == 0 {
+        return Vec::new();
+    }
+    let start = (side - kept) / 2;
+    (0..output)
+        .filter_map(|at| u32::try_from(start + (2 * at + 1) * kept / (2 * output)).ok())
+        .collect()
 }
 
 /// Data URLs for decision-model images, after the same bounded validation.
@@ -995,9 +1018,10 @@ mod tests {
     #[test]
     fn a_mask_must_mark_something_the_output_keeps() {
         // The runtime crops the centre 4x4 of an 8x4 image for a square.
-        assert_eq!(kept_area((8, 4), (64, 64)), (2, 0, 6, 4));
-        assert_eq!(kept_area((4, 8), (64, 64)), (0, 2, 4, 6));
-        assert_eq!(kept_area((8, 4), (128, 64)), (0, 0, 8, 4));
+        assert_eq!(kept_pixels(8, 4, 4, 4), [2, 3, 4, 5]);
+        assert_eq!(kept_pixels(4, 8, 4, 4), [0, 1, 2, 3]);
+        assert_eq!(kept_pixels(4, 2, 8, 4), [0, 0, 1, 1, 2, 2, 3, 3]);
+        assert_eq!(kept_pixels(8, 8, 4, 4), [1, 3, 5, 7]);
         let source = painted(8, 4, |_, _| true);
         let edge = painted(8, 4, |x, _| x < 2);
         edit(&source, &edge, (128, 64)).unwrap();
@@ -1008,6 +1032,27 @@ mod tests {
             refused.message
         );
         edit(&source, &painted(8, 4, |x, _| x == 2), (64, 64)).unwrap();
+        // Halving an image reads every other column, so a thin line can vanish.
+        let line = |at: u32| painted(8, 8, move |x, _| x == at);
+        let square = painted(8, 8, |_, _| true);
+        edit(&square, &line(3), (4, 4)).unwrap();
+        let refused = edit(&square, &line(2), (4, 4)).unwrap_err();
+        assert!(refused.message.contains("too thin"), "{}", refused.message);
+    }
+
+    #[test]
+    fn an_unreadable_image_of_an_edit_is_named() {
+        let good = painted(2, 1, |_, _| true);
+        let bad = STANDARD.encode(&PNG[..PNG.len() - 4]);
+        for (source, mask, name) in [
+            (&good, &bad, "the mask"),
+            (&bad, &good, "the image to edit"),
+        ] {
+            let refused = edit(source, mask, (64, 32)).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::InvalidRequest);
+            let reason = format!("{name} is not a complete, still PNG");
+            assert!(refused.message.starts_with(&reason), "{}", refused.message);
+        }
     }
 
     #[test]

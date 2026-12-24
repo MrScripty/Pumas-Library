@@ -678,6 +678,23 @@ fn failure_status(rejection: &Rejection, admitted: bool) -> StatusCode {
     }
 }
 
+/// Decode and check the request's image, with its mask, off the async runtime.
+async fn check_images(prepared: &Prepared) -> Result<(), Rejection> {
+    let Some((encoding, data)) = prepared.image.clone() else {
+        return Ok(());
+    };
+    let mask = prepared.mask.clone();
+    let size = (prepared.width, prepared.height);
+    tokio::task::spawn_blocking(move || match mask {
+        Some((mask_encoding, mask)) => {
+            super::parts::checked_edit((encoding, &data), (mask_encoding, &mask), size)
+        }
+        None => super::parts::checked_image(encoding, &data),
+    })
+    .await
+    .unwrap_or_else(|_| Err(Rejection::invalid("image decoding failed")))
+}
+
 pub(super) async fn dispatch(
     state: Arc<AppState>,
     disconnect: Option<Extension<RequestDisconnect>>,
@@ -710,21 +727,8 @@ pub(super) async fn dispatch(
         Ok(prepared) => prepared,
         Err(rejection) => return reject(id, rejection),
     };
-    if let Some((encoding, data)) = prepared.image.clone() {
-        let mask = prepared.mask.clone();
-        let size = (prepared.width, prepared.height);
-        let checked = tokio::task::spawn_blocking(move || match mask {
-            Some((mask_encoding, mask)) => {
-                super::parts::checked_edit((encoding, &data), (mask_encoding, &mask), size)
-            }
-            None => super::parts::checked_image(encoding, &data),
-        })
-        .await;
-        match checked {
-            Ok(Ok(())) => {}
-            Ok(Err(rejection)) => return reject(id, rejection),
-            Err(_) => return reject(id, Rejection::invalid("image decoding failed")),
-        }
+    if let Err(rejection) = check_images(&prepared).await {
+        return reject(id, rejection);
     }
     let store = store(&state);
     let max_bytes = match store.retention().await {

@@ -752,9 +752,10 @@ request's totals. It must also satisfy these rules, each refused with its reason
 | --- | --- |
 | A role in messages, `image_messages` or `content_batch`, or for a capability or model that does not list it | `unsupported_modality` |
 | A mask without a source image, or more than one mask | `invalid_request` |
+| A source or mask that is not a complete, still PNG or JPEG | `invalid_request` |
 | A mask whose pixel size differs from the source's | `invalid_request` |
 | A mask with transparent pixels (runtimes read brightness and drop transparency) | `invalid_request` |
-| A mask that marks nothing to change, in the image or in the part of it the output keeps | `invalid_request` |
+| A mask that marks nothing to change, in the image or in the pixels the output keeps after cropping and scaling | `invalid_request` |
 
 A pixel is marked from 50% brightness (128 of 255). Soft masks are accepted,
 but stable-diffusion.cpp cuts them at that level, so grey gives no gradual
@@ -769,7 +770,7 @@ original pixels back.
 **Output size.** `width` and `height` may differ from the source's. The runtime
 crops the centre of the source and of the mask to the output's shape and scales
 both alike, so they stay aligned; an output of another shape loses the edges.
-Ask for the source's own shape to keep all of it. JPEG orientation tags are not
+Ask for the source's own shape to keep all of it. Exif orientation tags are not
 applied to a source or a mask; both are read as their pixels are stored.
 
 `strength` (0 to 1) sets how far the source may change where it may change at

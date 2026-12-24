@@ -245,6 +245,30 @@ fn a_masked_edit_starts_from_the_source_and_references_it_where_the_model_does()
     assert_eq!(body["strength"], 0.5);
 }
 
+#[tokio::test]
+async fn a_masked_request_has_its_mask_checked_against_its_image() {
+    const RED_BLUE: &[u8] = include_bytes!("../../../tests/fixtures/image-text/red-blue.png");
+    let image = (ImageEncoding::Png, STANDARD.encode(RED_BLUE));
+    let request = request(
+        Capability::ImageGeneration,
+        masked_prompt(),
+        image_options(None, None, None),
+    );
+    let mut prepared = prepare(&request, &klein(), &[], || 0).unwrap();
+    prepared.image = Some(image.clone());
+    // Without its mask the image passes; red and blue are both darker than
+    // half brightness, so as a mask it marks nothing.
+    prepared.mask = None;
+    check_images(&prepared).await.unwrap();
+    prepared.mask = Some(image);
+    let refused = check_images(&prepared).await.unwrap_err();
+    assert!(
+        refused.message.contains("marks nothing to change"),
+        "{}",
+        refused.message
+    );
+}
+
 #[test]
 fn image_input_and_the_mask_role_follow_the_runtime_declaration() {
     let image = Capability::ImageGeneration;

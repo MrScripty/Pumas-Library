@@ -322,18 +322,9 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-/** JPEG bytes without their Exif segments (APP1), which hold the orientation; others unchanged. */
-export function withoutExif(jpeg: Uint8Array): Uint8Array<ArrayBuffer> {
-  const kept: Uint8Array[] = [jpeg.subarray(0, 2)];
-  let offset = 2;
-  // Segments before the first scan: a marker, then a length that counts itself.
-  while (jpeg[offset] === 0xff && jpeg[offset + 1] !== 0xda && offset + 4 <= jpeg.length) {
-    const end = offset + 2 + (((jpeg[offset + 2] ?? 0) << 8) | (jpeg[offset + 3] ?? 0));
-    const exif = jpeg[offset + 1] === 0xe1 && String.fromCharCode(...jpeg.subarray(offset + 4, offset + 8)) === 'Exif';
-    if (!exif) kept.push(jpeg.subarray(offset, end));
-    offset = end;
-  }
-  kept.push(jpeg.subarray(offset));
+/** A PNG or JPEG without its Exif data, which holds the orientation; every other byte is kept. */
+export function withoutExif(image: Uint8Array): Uint8Array<ArrayBuffer> {
+  const kept = image[0] === 0x89 ? pngWithoutExif(image) : jpegWithoutExif(image);
   const out = new Uint8Array(kept.reduce((length, piece) => length + piece.length, 0));
   let at = 0;
   for (const piece of kept) {
@@ -341,4 +332,36 @@ export function withoutExif(jpeg: Uint8Array): Uint8Array<ArrayBuffer> {
     at += piece.length;
   }
   return out;
+}
+
+function ascii(bytes: Uint8Array, start: number): string {
+  return String.fromCharCode(...bytes.subarray(start, start + 4));
+}
+
+/** After the signature, chunks: a length of the data, a name, the data and a checksum. */
+function pngWithoutExif(png: Uint8Array): Uint8Array[] {
+  const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+  const kept = [png.subarray(0, 8)];
+  let offset = 8;
+  while (offset + 12 <= png.length) {
+    const end = offset + 12 + view.getUint32(offset);
+    if (ascii(png, offset + 4) !== 'eXIf') kept.push(png.subarray(offset, end));
+    offset = end;
+  }
+  kept.push(png.subarray(offset));
+  return kept;
+}
+
+function jpegWithoutExif(jpeg: Uint8Array): Uint8Array[] {
+  const kept: Uint8Array[] = [jpeg.subarray(0, 2)];
+  let offset = 2;
+  // Segments before the first scan: a marker, then a length that counts itself.
+  while (jpeg[offset] === 0xff && jpeg[offset + 1] !== 0xda && offset + 4 <= jpeg.length) {
+    const end = offset + 2 + (((jpeg[offset + 2] ?? 0) << 8) | (jpeg[offset + 3] ?? 0));
+    const exif = jpeg[offset + 1] === 0xe1 && ascii(jpeg, offset + 4) === 'Exif';
+    if (!exif) kept.push(jpeg.subarray(offset, end));
+    offset = end;
+  }
+  kept.push(jpeg.subarray(offset));
+  return kept;
 }

@@ -81,7 +81,8 @@ struct Inner {
     secrets: SecretStore,
     /// Keeps the launcher data ours while this policy may still write to it:
     /// a handle kept, or a keychain prompt open, after its `PumasApi` is gone
-    /// must not write over the next owner's changes.
+    /// must not write over the next owner's changes. Holds nothing on Windows
+    /// (see [`StoreLifetime`]).
     _store_lifetime: StoreLifetime,
     /// The saved policy, or why it cannot be read.
     state: RwLock<Result<Arc<PolicyDocument>, Unreadable>>,

@@ -481,12 +481,8 @@ async fn relocating_a_library_model_moves_its_grants() {
         .await;
     assert!(decide(&policy, &plugin, &local("diffusion/a/b"), &[]).is_allowed());
 
-    // While a handle is kept, nobody else can own the settings it writes.
     api.shutdown_instance().await.unwrap();
-    drop(api);
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    assert!(start().await.is_err());
-    drop(policy);
+    drop((api, policy));
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let api = loop {
         match start().await {
@@ -497,6 +493,20 @@ async fn relocating_a_library_model_moves_its_grants() {
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     };
     assert_eq!(api.access_policy().unwrap().grants_of(&plugin).len(), 1);
+}
+
+/// Only these systems hold a directory.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn nobody_else_owns_the_settings_while_a_handle_may_write_them() {
+    use crate::platform::store_lifetime::StoreLifetime;
+    let dir = tempfile::tempdir().unwrap();
+    let (secrets, _) = SecretStore::in_memory();
+    let lifetime = StoreLifetime::acquire(dir.path()).unwrap();
+    let policy = AccessPolicy::open_owned(dir.path(), secrets, lifetime);
+    assert!(StoreLifetime::acquire(dir.path()).is_err());
+    drop(policy);
+    assert!(StoreLifetime::acquire(dir.path()).is_ok());
 }
 
 #[test]
@@ -834,11 +844,17 @@ async fn a_keychain_that_does_not_answer_does_not_keep_a_revoked_key_working() {
         KeyRefusalCode::Revoked
     );
 
-    // Once it is unlocked, what was asked of it is done.
+    // Once it is unlocked, what was asked of it is done. The read fails when
+    // nobody waits for it any more, so the next check reads again.
+    memory.fail_next(MemoryOperation::Load);
     unlock.send(()).unwrap();
     creating.await.unwrap().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while policy.reads_in_flight() > 0 {
+        assert!(std::time::Instant::now() < deadline);
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     policy.authenticate(other.key.expose()).await.unwrap();
-    assert_eq!(policy.reads_in_flight(), 0);
     policy.revoke_endpoint_key(&leaked.record.id).await.unwrap();
     assert!(memory
         .get(SecretKind::EndpointKey, &leaked.record.id)

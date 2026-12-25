@@ -6,12 +6,12 @@ Pumas v0.10.0 no longer installs, starts, stops or serves through an Ollama on t
 
 The app says this once. **Library maintenance** then shows what the install still has, under **Local Ollama**:
 
-- **Models that ran on Ollama.** Each gets a llama.cpp proposal that keeps the name clients call it by, or the reason llama.cpp cannot run it and the engines that can. Nothing moves until you choose **Use llama.cpp**. The proposal can use a llama.cpp preset you have or create one.
-- **Old Ollama presets.** They stay listed there and cannot start. Delete them when you no longer need them.
+- **Models that ran on Ollama.** Each model with a saved Ollama route gets a llama.cpp proposal with its settings and the name clients call it by, or the reason llama.cpp cannot run it and the engines that can. Nothing moves until you choose **Use llama.cpp**. The proposal can use a llama.cpp preset you have or create one. If llama.cpp is not installed, the panel offers to install it.
+- **Old Ollama presets.** They stay listed there and cannot start. Delete them when you no longer need them; the proposals of their models go too.
 - **Ollama versions Pumas installed**, in the `ollama-versions` folder beside `launcher-data`. Pumas shows the size and removes them only when you ask.
 - **Ollama's own models**, in `~/.ollama/models` or `OLLAMA_MODELS`. Pumas shows the path and size, and never changes them.
 
-Your library is not changed. The model files Ollama used are still there, and every engine that can run them is offered.
+v0.9.0 did not save a route for a model you only started from the Run panel, so such a model is not listed. Your library is not changed: open the model there and run it on any engine that can.
 
 If an older Pumas started an Ollama that is still running, the first v0.10.0 start stops it. Pumas does this only when its own launch record matches the running process. It never stops an Ollama you started.
 

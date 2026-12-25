@@ -21,7 +21,8 @@ use http_body::Body as _;
 use pumas_library::access::{ModelRef, OperationName, Principal};
 use pumas_library::models::ServedModelStatus;
 use pumas_library::usage::{
-    Label, OpenRecord, Outcome, RequestStart, UsageAmounts, UsageLedger, UsageUnit,
+    Label, OpenRecord, Outcome, RequestStart, UsageAmounts, UsageLedger, UsageUnit, APP_HEADER,
+    GROUP_HEADER,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -29,11 +30,6 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
-
-/// The app a request says it comes from, for reports only.
-const APP_HEADER: &str = "x-pumas-app";
-/// The group a request says it belongs to, for reports only.
-const GROUP_HEADER: &str = "x-pumas-group";
 
 /// A request's open record. Clones are the same record; it is cancelled when
 /// the last is dropped before it has ended.
@@ -81,6 +77,13 @@ impl RequestRecord {
         self.set_operation(operation);
     }
 
+    /// The library model that was meant, when no served one was selected.
+    pub(crate) fn set_meant_model(&self, model_id: &str) {
+        self.0
+            .open
+            .set_meant_model(ModelRef::Local(model_id.to_owned()));
+    }
+
     /// What is asked of the model: the first of the names it goes by.
     pub(crate) fn set_operation(&self, names: &[OperationName]) {
         if let Some(name) = names.first() {
@@ -107,13 +110,24 @@ impl RequestRecord {
         self.reached(RESULT_UNKNOWN);
     }
 
-    pub(crate) fn is_result_unknown(&self) -> bool {
-        self.0.progress.load(Ordering::Acquire) == RESULT_UNKNOWN
-    }
-
     /// The caller left, the model was stopped, or Pumas is quitting.
     pub(crate) fn stopped(&self) {
         self.reached(STOPPED);
+    }
+
+    fn progress(&self) -> u8 {
+        self.0.progress.load(Ordering::Acquire)
+    }
+
+    /// The outcome of an answer that broke off. Whether the runtime went on
+    /// is not known, unless the request was ended: `gone` when its caller
+    /// left or Pumas is quitting.
+    pub(crate) fn broken_off(&self, gone: bool) -> Outcome {
+        if gone || self.progress() == STOPPED {
+            Outcome::Cancelled
+        } else {
+            Outcome::Unknown
+        }
     }
 
     /// The usage an answer reports, when it reports any.
@@ -149,30 +163,32 @@ impl RequestRecord {
     }
 
     /// End with an answer that is not a success, or with an error inside one.
-    /// `error` is the answer's `error` object.
+    /// `error` is the answer's `error` object. Its `code` is kept when Pumas
+    /// gave it: one of a runtime's own could be any text.
     pub(crate) fn finish_with_error(&self, error: Option<&Value>, status: StatusCode, gone: bool) {
-        let code = error
-            .and_then(|error| error.get("code")?.as_str())
-            .map_or_else(|| format!("http_{}", status.as_u16()), str::to_owned);
+        let text = |name| error.and_then(|error| error.get(name)?.as_str());
         // The typed contract says whether the operation was admitted.
-        let admitted = match error.and_then(|error| error.get("outcome")?.as_str()) {
+        let admitted = match text("outcome") {
             Some("not_admitted") => Some(false),
-            Some(_) => Some(true),
-            None => None,
+            Some("unknown") => Some(true),
+            _ => None,
         };
-        let progress = self.0.progress.load(Ordering::Acquire);
-        let outcome =
-            if progress == STOPPED || (gone && (code == "transport_lost" || progress > NOT_SENT)) {
-                Outcome::Cancelled
-            } else if progress == RESULT_UNKNOWN {
-                Outcome::Unknown
-            } else if !admitted.unwrap_or(progress > NOT_SENT) {
-                Outcome::Refused
-            } else if code == "transport_lost" {
-                Outcome::Unknown
-            } else {
-                Outcome::Failed
-            };
+        let code = text("code")
+            .filter(|_| admitted.is_some() || text("type") == Some("pumas_error"))
+            .map_or_else(|| format!("http_{}", status.as_u16()), str::to_owned);
+        let progress = self.progress();
+        let stopped = progress == STOPPED || code == "cancelled";
+        let outcome = if stopped || (gone && (code == "transport_lost" || progress > NOT_SENT)) {
+            Outcome::Cancelled
+        } else if progress == RESULT_UNKNOWN {
+            Outcome::Unknown
+        } else if !admitted.unwrap_or(progress > NOT_SENT) {
+            Outcome::Refused
+        } else if code == "transport_lost" {
+            Outcome::Unknown
+        } else {
+            Outcome::Failed
+        };
         self.finish(outcome, Some(&code));
     }
 }
@@ -235,7 +251,7 @@ impl Ending {
     }
 
     /// Whether the caller has left or Pumas is quitting.
-    fn has_come(&self) -> bool {
+    pub(crate) fn has_come(&self) -> bool {
         self.shutdown.is_requested()
             || self
                 .disconnect
@@ -251,7 +267,10 @@ pub(crate) fn start(
     route: &str,
     headers: Option<&HeaderMap>,
 ) -> RequestStart {
-    let label = |name: &str| Label::parse(headers?.get(name)?.to_str().ok()?);
+    let label = |name: &str| {
+        // A header's bytes are UTF-8 text here, not only ASCII.
+        Label::parse(std::str::from_utf8(headers?.get(name)?.as_bytes()).ok()?)
+    };
     let user = match caller.principal() {
         Principal::EndpointKey(id) => state.api.access_policy().ok().and_then(|policy| {
             let keys = policy.snapshot().keys;
@@ -352,6 +371,8 @@ struct Answer {
     usage: Option<Value>,
     error: Option<Value>,
     result: Option<OperationFigures>,
+    /// What a typed operation's event is.
+    kind: Option<Value>,
 }
 
 /// What a typed operation's result states about its size.
@@ -397,17 +418,37 @@ impl ObservedBody {
         match &mut self.reading {
             Reading::Json(pieces) => pieces.push(data.clone()),
             Reading::Events(partial) => {
+                let mut partial = std::mem::take(partial);
                 let mut rest = &data[..];
                 while let Some(end) = rest.iter().position(|byte| matches!(byte, b'\n' | b'\r')) {
                     partial.extend_from_slice(&rest[..end]);
-                    let line = std::mem::take(partial);
                     rest = &rest[end + 1..];
-                    self.record.event(&line, &mut self.ended, &self.ending);
+                    self.event(&partial);
+                    partial.clear();
                 }
                 partial.extend_from_slice(rest);
+                self.reading = Reading::Events(partial);
             }
             Reading::Nothing => {}
         }
+    }
+
+    /// One line of an event stream. What follows the answer's end is not
+    /// read.
+    fn event(&mut self, line: &[u8]) {
+        if self.ended {
+            return;
+        }
+        match self.record.event(line) {
+            Some(AnswerEnd::Completed) => self.record.finish(Outcome::Completed, None),
+            Some(AnswerEnd::Failed(error)) => self.record.finish_with_error(
+                Some(&error),
+                StatusCode::BAD_GATEWAY,
+                self.ending.has_come(),
+            ),
+            None => return,
+        }
+        self.ended = true;
     }
 
     /// The whole answer was given to the server.
@@ -418,11 +459,14 @@ impl ObservedBody {
         let mut answer = Answer::default();
         match std::mem::replace(&mut self.reading, Reading::Nothing) {
             Reading::Json(pieces) => {
-                let reader = std::io::BufReader::new(Pieces(pieces.into()));
-                answer = serde_json::from_reader(reader).unwrap_or_default();
+                answer = match &pieces[..] {
+                    [whole] => serde_json::from_slice(whole),
+                    _ => serde_json::from_reader(std::io::BufReader::new(Pieces(pieces.into()))),
+                }
+                .unwrap_or_default();
                 answer.report(&self.record);
             }
-            Reading::Events(line) => self.record.event(&line, &mut self.ended, &self.ending),
+            Reading::Events(line) => self.event(&line),
             Reading::Nothing => {}
         }
         if !std::mem::replace(&mut self.ended, true) {
@@ -439,28 +483,34 @@ impl ObservedBody {
     }
 }
 
+/// How an event stream says that the answer has ended.
+pub(crate) enum AnswerEnd {
+    Completed,
+    /// With the event's `error` object.
+    Failed(Value),
+}
+
 impl RequestRecord {
-    /// One line of an event stream. An error event ends the record: what
-    /// follows it is not an answer.
-    fn event(&self, line: &[u8], ended: &mut bool, ending: &Ending) {
-        let Some(data) = line.strip_prefix(b"data:") else {
-            return;
-        };
-        let names = |name: &[u8]| data.windows(name.len()).any(|part| part == name);
-        let read = [&b"\"usage\""[..], b"\"error\"", b"\"result\""];
-        if *ended || !read.into_iter().any(names) {
-            return;
+    /// Report what one line of an event stream says was used, and return
+    /// whether it ends the answer.
+    pub(crate) fn event(&self, line: &[u8]) -> Option<AnswerEnd> {
+        let data = line.strip_prefix(b"data:")?.trim_ascii();
+        if data == b"[DONE]" {
+            return Some(AnswerEnd::Completed);
         }
-        let Ok(mut answer) = serde_json::from_slice::<Answer>(data.trim_ascii()) else {
-            return;
-        };
+        let names = |name: &[u8]| data.windows(name.len()).any(|part| part == name);
+        let read = [&b"\"usage\""[..], b"\"error\"", b"\"completed\""];
+        if !read.into_iter().any(names) {
+            return None;
+        }
+        let mut answer = serde_json::from_slice::<Answer>(data).ok()?;
         answer.report(self);
         if let Some(error) = answer.error.filter(|error| !error.is_null()) {
-            *ended = true;
             // The stream had begun, so the runtime had the request.
             self.sent();
-            self.finish_with_error(Some(&error), StatusCode::BAD_GATEWAY, ending.has_come());
+            return Some(AnswerEnd::Failed(error));
         }
+        (answer.kind.as_ref()?.as_str()? == "completed").then_some(AnswerEnd::Completed)
     }
 }
 
@@ -487,12 +537,7 @@ impl http_body::Body for ObservedBody {
             }
             Some(Err(_)) => {
                 if !std::mem::replace(&mut self.ended, true) {
-                    // It broke off: whether the runtime went on is not known.
-                    let outcome = if self.ending.has_come() {
-                        Outcome::Cancelled
-                    } else {
-                        Outcome::Unknown
-                    };
+                    let outcome = self.record.broken_off(self.ending.has_come());
                     self.record.finish(outcome, None);
                 }
             }

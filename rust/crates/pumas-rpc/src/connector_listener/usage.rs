@@ -3,9 +3,9 @@
 
 use super::ConnectorEndpoint;
 use crate::access::{capability_names, Caller};
-use crate::request_record::RequestRecord;
+use crate::request_record::{AnswerEnd, Ending, RequestRecord};
 use axum::body::{Body, Bytes};
-use axum::http::{header, HeaderMap};
+use axum::http::{header, HeaderMap, StatusCode};
 use futures::StreamExt;
 use pumas_library::usage::{ConnectorScope, Outcome, RequestStart, UsageLedger};
 use serde_json::Value;
@@ -24,6 +24,17 @@ pub(crate) struct ListenerUsage {
 /// The code of a call refused because the box was busy with the owner's work
 /// or closed.
 pub(crate) const BUSY_CODE: &str = "busy";
+
+/// The codes the listener itself refuses a call with, before the pipeline.
+pub(crate) const LISTENER_REFUSALS: [&str; 7] = [
+    "integrations_not_allowed",
+    "tools_not_allowed",
+    "model_required",
+    "model_unavailable",
+    "model_not_shared",
+    "access_denied",
+    BUSY_CODE,
+];
 
 /// One shared call's record. Every way out of a call ends it.
 #[derive(Clone)]
@@ -55,7 +66,17 @@ impl CallUsage {
 
     pub(crate) fn finish(&self, outcome: Outcome, code: Option<&str>) {
         self.record.finish(outcome, code);
-        // After the ledger has the call, so a watcher finds it there.
+        self.tell();
+    }
+
+    /// End the call with an error of the pipeline, as on any other route.
+    pub(crate) fn finish_with_error(&self, error: Option<&Value>, status: StatusCode, gone: bool) {
+        self.record.finish_with_error(error, status, gone);
+        self.tell();
+    }
+
+    /// After the ledger has the call, so a watcher finds it there.
+    fn tell(&self) {
         self.shared.recorded.send_modify(|count| *count += 1);
     }
 }
@@ -73,10 +94,19 @@ pub(crate) struct CallRecord {
     pub(crate) usage: CallUsage,
     pub(crate) alias: String,
     pub(crate) preempted: Arc<AtomicBool>,
+    /// The caller leaving, or the owner's generation.
+    pub(crate) ending: Ending,
     /// Stops the preemption watcher when the body ends or is dropped.
     pub(crate) watcher: tokio::task::AbortHandle,
     /// Told when the owner's generation cannot run beside this call.
     pub(crate) preempt: watch::Receiver<bool>,
+}
+
+impl CallRecord {
+    /// Whether the call was ended before its answer.
+    pub(crate) fn gone(&self) -> bool {
+        self.preempted.load(Ordering::SeqCst) || self.ending.has_come()
+    }
 }
 
 /// Counts the call in flight, overall and for its model, until it ends.
@@ -137,11 +167,21 @@ impl Recorder {
 
     fn scan_events(&mut self, lines: &[u8]) {
         for line in lines.split(|byte| *byte == b'\n') {
-            let Some(payload) = line.strip_prefix(b"data:") else {
-                continue;
-            };
-            if let Ok(answer) = serde_json::from_slice::<Value>(payload.trim_ascii()) {
-                self.record.usage.record.report_answer(&answer);
+            if self.finished {
+                return;
+            }
+            match self.record.usage.record.event(line) {
+                Some(AnswerEnd::Completed) => self.finish(Outcome::Completed),
+                Some(AnswerEnd::Failed(error)) => {
+                    self.finished = true;
+                    self.record.watcher.abort();
+                    self.record.usage.finish_with_error(
+                        Some(&error),
+                        StatusCode::BAD_GATEWAY,
+                        self.record.gone(),
+                    );
+                }
+                None => {}
             }
         }
     }
@@ -211,14 +251,8 @@ pub(crate) fn shared_answer(
                         }
                     },
                     Some(Err(error)) => {
-                        let outcome = if recorder.record.preempted.load(Ordering::SeqCst) {
-                            Outcome::Cancelled
-                        } else {
-                            // It broke off: whether the runtime went on is
-                            // not known.
-                            Outcome::Unknown
-                        };
-                        recorder.finish(outcome);
+                        let gone = recorder.record.gone();
+                        recorder.finish(recorder.record.usage.record.broken_off(gone));
                         return Err(std::io::Error::other(error.to_string()));
                     }
                     None => {

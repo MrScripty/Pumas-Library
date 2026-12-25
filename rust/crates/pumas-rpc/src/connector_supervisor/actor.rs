@@ -7,7 +7,7 @@ use super::policy::{self, Effective, Pick, StopDelivery};
 use super::{Command, Request};
 use crate::connector_listener::{
     ConnectorEndpoint, ConnectorListener, ConnectorListenerConfig, ConnectorListenerHandle,
-    ListenerState, ListenerUsage, PauseReason, BUSY_CODE,
+    ListenerState, ListenerUsage, PauseReason, BUSY_CODE, LISTENER_REFUSALS,
 };
 use crate::contract::{
     ConnectorBlocker, ConnectorBlockerCode, ConnectorCommandOutcome, ConnectorEngine,
@@ -1040,12 +1040,13 @@ impl Actor {
             Ok::<_, UsageError>((counted(totals), counted(session)))
         };
         // Without a ledger nothing is counted; the usage report says why.
-        if let Ok((totals, session)) = read.await {
+        let read = read.await;
+        self.usage.recorded = recorded;
+        self.usage.stale = read.is_err();
+        if let Ok((totals, session)) = read {
             self.usage.totals = totals;
             self.usage.session = session;
         }
-        self.usage.recorded = recorded;
-        self.usage.stale = false;
     }
 
     async fn refresh_served(&mut self) {
@@ -2161,14 +2162,12 @@ impl Actor {
                 if record.outcome.as_deref() == Some("refused") {
                     let endpoint = record
                         .endpoint
-                        .map(|endpoint| endpoint.as_str().to_owned())
-                        .or(record.unmapped_endpoint.map(|path| redact(&path)))
-                        .unwrap_or_else(|| "unknown".into());
+                        .map_or(UNKNOWN_ENDPOINT, |endpoint| endpoint.as_str());
                     let refused = self.ledger.begin(RequestStart {
                         connector: Some(scope),
                         ..RequestStart::new("connector", self.principal.clone())
                     });
-                    refused.set_operation(operation_of(&endpoint));
+                    refused.set_operation(operation_of(endpoint));
                     refused.finish(Outcome::Refused, Some(REFUSED_BY_CONNECTOR));
                     self.usage.stale = true;
                 }
@@ -2396,14 +2395,17 @@ fn new_session(connector_id: &str) -> String {
     format!("{connector_id}:{}", now())
 }
 
-/// The ledger's name for what an endpoint does, or the endpoint's own when
-/// Pumas does not know it.
+/// What the ledger calls an endpoint Pumas does not know. A connector names
+/// it, so it could be any text.
+const UNKNOWN_ENDPOINT: &str = "unknown";
+
+/// The ledger's name for what an endpoint does.
 fn operation_of(endpoint: &str) -> String {
     ConnectorEndpoint::ALL
         .into_iter()
         .find(|known| known.name() == endpoint)
         .map_or_else(
-            || endpoint.to_owned(),
+            || UNKNOWN_ENDPOINT.to_owned(),
             |known| crate::handlers::capability_name(known.capability()),
         )
 }
@@ -2453,8 +2455,13 @@ fn counted(totals: ConnectorTotals) -> settings::UsageTotals {
                 continue;
             }
             (Outcome::Refused, Some(BUSY_CODE)) => BUSY_CODE,
-            // The status has no word for a result that is not known.
-            (Outcome::Unknown, _) => Outcome::Failed.as_str(),
+            // A connector's status keeps its words: `refused` is said by the
+            // listener itself, any error of the pipeline is `failed`, and so
+            // is a result that is not known.
+            (Outcome::Refused, Some(code)) if !LISTENER_REFUSALS.contains(&code) => {
+                Outcome::Failed.as_str()
+            }
+            (Outcome::Cancelled, Some(_)) | (Outcome::Unknown, _) => Outcome::Failed.as_str(),
             (outcome, _) => outcome.as_str(),
         };
         *counted
@@ -2482,5 +2489,60 @@ fn usage_parts(usage: &settings::UsageTotals) -> ConnectorUsageParts {
             .collect(),
         tokens_in: usage.tokens_in,
         tokens_out: usage.tokens_out,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumas_library::usage::ConnectorCount;
+
+    #[test]
+    fn a_status_counts_calls_in_the_words_it_always_had() {
+        let call = |operation: &str, outcome, code: Option<&str>| ConnectorCount {
+            operation: operation.into(),
+            outcome,
+            code: code.map(str::to_owned),
+            count: 1,
+        };
+        let chat = operation_of("chat");
+        let calls = vec![
+            call(&chat, Outcome::Completed, None),
+            call(&chat, Outcome::Cancelled, None),
+            call(&chat, Outcome::Refused, None),
+            call(&chat, Outcome::Refused, Some("model_not_shared")),
+            call(&chat, Outcome::Refused, Some(BUSY_CODE)),
+            // Errors of the pipeline, and results nobody knows.
+            call(&chat, Outcome::Refused, Some("endpoint_unavailable")),
+            call(&chat, Outcome::Failed, Some("http_500")),
+            call(&chat, Outcome::Cancelled, Some("http_502")),
+            call(&chat, Outcome::Unknown, None),
+            call(&chat, Outcome::Refused, Some(REFUSED_BY_CONNECTOR)),
+        ];
+        let counted = counted(ConnectorTotals {
+            calls,
+            usage: Default::default(),
+        });
+        let words = [
+            ("chat:busy", 1),
+            ("chat:cancelled", 1),
+            ("chat:completed", 1),
+            ("chat:failed", 4),
+            ("chat:refused", 2),
+        ];
+        assert_eq!(
+            counted.calls,
+            words.map(|(name, count)| (name.to_owned(), count)).into()
+        );
+        assert_eq!(counted.refused_by_connector, [("chat".into(), 1)].into());
+    }
+
+    #[test]
+    fn a_name_from_a_connector_is_not_an_operation() {
+        let earlier = settings::UsageTotals {
+            refused_by_connector: [("/some text of a caller".to_owned(), 2)].into(),
+            ..Default::default()
+        };
+        assert_eq!(earlier_calls(&earlier)[0].0, "unknown");
     }
 }

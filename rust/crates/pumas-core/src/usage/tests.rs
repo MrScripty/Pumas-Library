@@ -242,7 +242,8 @@ async fn records_are_kept_until_the_owner_sets_a_retention_or_clears_them() {
         None,
     );
     drop(ledger);
-    let ledger = reopened(directory.path()).await;
+    // Dropping the last handle closed the file.
+    let ledger = UsageLedger::open(directory.path());
     assert_eq!(ledger.settings().await.unwrap().retention_days, None);
     let report = ledger.report(grouped(&[])).await.unwrap();
     assert_eq!(report.totals.requests, 6);
@@ -277,17 +278,68 @@ async fn records_are_kept_until_the_owner_sets_a_retention_or_clears_them() {
     );
 }
 
-/// Open the ledger again. The last one's thread may still be closing it, and
-/// SQLite waits for that.
-async fn reopened(directory: &std::path::Path) -> UsageLedger {
-    let ledger = UsageLedger::open(directory);
-    assert_eq!(ledger.unavailable(), None);
-    ledger
+#[tokio::test]
+async fn old_records_are_deleted_also_while_new_ones_keep_coming() {
+    let directory = tempfile::tempdir().unwrap();
+    let every = std::time::Duration::from_millis(200);
+    let ledger = UsageLedger::open_pruning(directory.path(), Default::default(), every);
+    let week = UsageSettings {
+        retention_days: Some(7),
+    };
+    ledger.set_settings(week).await.unwrap();
+    let old = CarriedOver {
+        start: RequestStart::new("connector", Principal::plugin("sharing").unwrap()),
+        since: "2020-01-01T00:00:00Z".into(),
+        calls: vec![("chat".into(), Outcome::Completed, None, 5)],
+        usage: Default::default(),
+    };
+    let mut deleted = ledger.subscribe_deleted();
+    ledger.carry_over("sharing", old).await.unwrap();
+    // The ledger is never idle for as long as it waits between deletions.
+    let busy = async {
+        loop {
+            finished(
+                &ledger,
+                RequestStart::new("rpc", Principal::Owner),
+                Outcome::Completed,
+                None,
+            );
+            tokio::time::sleep(every / 20).await;
+        }
+    };
+    tokio::select! {
+        changed = deleted.changed() => changed.unwrap(),
+        () = busy => unreachable!(),
+        () = tokio::time::sleep(std::time::Duration::from_secs(20)) => panic!("nothing deleted"),
+    }
+    let oldest = ledger.report(grouped(&[])).await.unwrap().oldest.unwrap();
+    assert!(!oldest.starts_with("2020"), "{oldest}");
+}
+
+#[tokio::test]
+async fn a_record_that_cannot_be_saved_is_told_and_the_next_one_is_saved() {
+    let (directory, ledger) = ledger();
+    let other = rusqlite::Connection::open(directory.path().join(LEDGER_FILE)).unwrap();
+    other
+        .execute_batch("ALTER TABLE requests RENAME TO away;")
+        .unwrap();
+    let start = || RequestStart::new("rpc", Principal::Owner);
+    finished(&ledger, start(), Outcome::Completed, None);
+    ledger.flush().await;
+    let unsaved = ledger.unsaved().unwrap();
+    assert!(unsaved.contains("started: 1 request"), "{unsaved}");
+    other
+        .execute_batch("ALTER TABLE away RENAME TO requests;")
+        .unwrap();
+    finished(&ledger, start(), Outcome::Completed, None);
+    let report = ledger.report(grouped(&[])).await.unwrap();
+    assert_eq!(report.totals.requests, 1);
+    assert_eq!(ledger.unsaved(), Some(unsaved));
 }
 
 #[tokio::test]
 async fn counters_are_carried_over_once_and_counted_with_new_calls() {
-    let (_directory, ledger) = ledger();
+    let (directory, ledger) = ledger();
     let scope = |session: &str| {
         Some(ConnectorScope {
             enrolment: "enrolment-1".into(),
@@ -330,18 +382,41 @@ async fn counters_are_carried_over_once_and_counted_with_new_calls() {
         ]
     );
     assert_eq!(all.usage[&UsageUnit::OutputTokens], 43.0);
+    // A call that ends later is in the totals already asked for, as in a sum
+    // of the file.
+    finished(&ledger, connector("now"), Outcome::Completed, None);
+    finished(&ledger, connector("now"), Outcome::Failed, Some("http_500"));
+    let all = ledger.enrolment_totals("enrolment-1").await.unwrap();
+    assert_eq!(all.calls[0].count, 6);
+    assert_eq!(all.usage[&UsageUnit::OutputTokens], 46.0);
+    let read = UsageLedger::open(directory.path());
+    let mut summed = read.enrolment_totals("enrolment-1").await.unwrap();
+    let by_outcome = |call: &ConnectorCount| call.outcome;
+    summed.calls.sort_by_key(by_outcome);
+    let mut kept = all.clone();
+    kept.calls.sort_by_key(by_outcome);
+    assert_eq!(kept, summed);
+    drop(read);
+
     let session = ledger.session_totals("now").await.unwrap();
-    assert_eq!(session.calls.len(), 1);
-    assert_eq!(session.calls[0].count, 1);
-    assert_eq!(session.usage[&UsageUnit::InputTokens], 7.0);
+    assert_eq!(session.calls.len(), 2);
+    assert_eq!(session.calls[0].count, 2);
+    assert_eq!(session.usage[&UsageUnit::InputTokens], 14.0);
     assert_eq!(
         ledger.enrolment_totals("another").await.unwrap(),
         ConnectorTotals::default()
     );
 
     let report = ledger.report(grouped(&[])).await.unwrap().totals;
-    assert_eq!(report.requests, 7);
-    assert_eq!(report.outcomes[&Outcome::Completed], 5);
+    assert_eq!(report.requests, 9);
+    assert_eq!(report.outcomes[&Outcome::Completed], 6);
+    // Only the failed one: what the earlier calls used is known as one sum.
+    assert_eq!(report.without_usage, 1);
+    ledger.clear().await.unwrap();
+    assert_eq!(
+        ledger.enrolment_totals("enrolment-1").await.unwrap(),
+        ConnectorTotals::default()
+    );
 }
 
 #[test]

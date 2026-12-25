@@ -49,6 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - The usage totals of a connector are now read from the usage ledger. Counts
   from earlier versions are taken over at the first start.
+  A shared call whose stream reports an error now counts as failed, not as
+  completed.
 - The models you share through a connector are now grants of the access policy,
   so a model can be shared for some endpoints only. Your picked models, their
   names and the allowed endpoints are taken over at the first start.

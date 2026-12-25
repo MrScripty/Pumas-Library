@@ -15,6 +15,10 @@ pub(crate) struct UsageReportOutcome {
     /// Why there is no report: the query is not valid, or the ledger cannot
     /// be used and requests are not being recorded.
     pub(crate) reason: Option<String>,
+    /// Why requests are missing from the report, when some could not be
+    /// recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) incomplete: Option<String>,
 }
 
 /// `set_usage_settings`.

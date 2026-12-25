@@ -114,7 +114,9 @@ pub struct UsageTotals {
     /// Usage by unit, as the responses reported it. A unit no response
     /// reported is absent, not zero.
     pub usage: BTreeMap<UsageUnit, f64>,
-    /// Requests that ran and reported no usage in any unit.
+    /// Requests that ran and reported no usage in any unit. Not those taken
+    /// over from an earlier version's counters, whose usage was kept only as
+    /// one sum.
     pub without_usage: u64,
 }
 
@@ -161,6 +163,34 @@ pub struct ConnectorCount {
 pub struct ConnectorTotals {
     pub calls: Vec<ConnectorCount>,
     pub usage: super::UsageAmounts,
+}
+
+impl ConnectorTotals {
+    /// Count one more call that ended.
+    pub(super) fn add(
+        &mut self,
+        operation: &Option<String>,
+        outcome: Outcome,
+        code: &Option<String>,
+        usage: &super::UsageAmounts,
+    ) {
+        let operation = operation.as_deref().unwrap_or_default();
+        let same = |call: &&mut ConnectorCount| {
+            call.operation == operation && call.outcome == outcome && call.code == *code
+        };
+        match self.calls.iter_mut().find(same) {
+            Some(call) => call.count += 1,
+            None => self.calls.push(ConnectorCount {
+                operation: operation.to_owned(),
+                outcome,
+                code: code.clone(),
+                count: 1,
+            }),
+        }
+        for (unit, amount) in usage {
+            *self.usage.entry(*unit).or_default() += amount;
+        }
+    }
 }
 
 /// Milliseconds since 1970 of an RFC 3339 time.
@@ -253,7 +283,8 @@ pub(super) fn report(
 
     let mut counts = connection.prepare(&format!(
         "SELECT {columns}r.outcome, r.code, SUM(r.calls),
-                SUM(CASE WHEN r.outcome <> 'refused' AND NOT EXISTS
+                SUM(CASE WHEN r.outcome <> 'refused'
+                    AND json_extract(r.details, '$.carried_over') IS NULL AND NOT EXISTS
                     (SELECT 1 FROM usage u WHERE u.request = r.id)
                     THEN r.calls ELSE 0 END)
          FROM requests r WHERE {conditions} GROUP BY {}",

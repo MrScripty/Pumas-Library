@@ -11,14 +11,14 @@ use std::collections::BTreeMap;
 pub enum Outcome {
     /// The answer was delivered.
     Completed,
-    /// The model or its runtime answered with an error, or its answer broke
-    /// off.
+    /// The model or its runtime answered with an error.
     Failed,
     /// The caller left, or Pumas stopped the request.
     Cancelled,
     /// Refused before any model ran. The record has the code.
     Refused,
-    /// The runtime received the request and its result cannot be known.
+    /// The runtime received the request and its result cannot be known, such
+    /// as when its answer broke off.
     /// Also a request that was running when Pumas was killed.
     Unknown,
 }
@@ -94,6 +94,11 @@ impl UsageUnit {
 /// Usage by unit, as reported. A unit that was not reported is absent; it is
 /// never estimated.
 pub type UsageAmounts = BTreeMap<UsageUnit, f64>;
+
+/// The app a request says it comes from, for reports only.
+pub const APP_HEADER: &str = "x-pumas-app";
+/// The group a request says it belongs to, for reports only.
+pub const GROUP_HEADER: &str = "x-pumas-group";
 
 /// The app or group a caller says it is. Anyone can declare any label, so it
 /// is for reports and is never trusted for access.

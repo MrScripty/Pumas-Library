@@ -18,8 +18,8 @@ mod tests;
 
 pub use ledger::{OpenRecord, UsageLedger, LEDGER_FILE};
 pub use record::{
-    CarriedOver, ConnectorScope, Label, Outcome, RequestStart, UsageAmounts, UsageUnit,
-    REFUSED_BY_CONNECTOR,
+    CarriedOver, ConnectorScope, Label, Outcome, RequestStart, UsageAmounts, UsageUnit, APP_HEADER,
+    GROUP_HEADER, REFUSED_BY_CONNECTOR,
 };
 pub use report::{
     ConnectorCount, ConnectorTotals, GroupBy, UsageFilter, UsageReport, UsageReportQuery,

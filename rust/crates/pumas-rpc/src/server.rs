@@ -505,6 +505,8 @@ pub(crate) async fn start_server_with_startup(
             axum::http::HeaderName::from_static(
                 pumas_library::discovery::HTTP_SERVICE_GENERATION_HEADER,
             ),
+            axum::http::HeaderName::from_static(pumas_library::usage::APP_HEADER),
+            axum::http::HeaderName::from_static(pumas_library::usage::GROUP_HEADER),
         ]);
 
     // Build the router
@@ -775,6 +777,11 @@ pub(crate) async fn start_server_with_startup(
             ),
             installation_cleanup,
         );
+        // The last requests have ended; their records are written before the
+        // process does.
+        if let Ok(ledger) = state.api.usage_ledger() {
+            ledger.flush().await;
+        }
         // Consumer owners must finish draining before the shared supervisor
         // closes admission. Always observe its settlement, including failures.
         let acquisition_cleanup = state.api.shutdown_acquisition().await;

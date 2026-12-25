@@ -1273,15 +1273,16 @@ pub(super) async fn dispatch_openai(
                 lifetime.expect("generation owns transport"),
                 OPENAI_GATEWAY_RESPONSE_BYTES,
                 echo_model.map(super::openai_gateway_model_echo::SseModelEcho::new),
+                caller.clone(),
             )
         }
         Ok(response) => match lifetime.as_mut() {
             Some(lifetime) => tokio::select! {
                 biased;
                 () = lifetime.cancelled() => generation_cancelled(caller),
-                response = proxy_response(response, echo_model.as_deref()) => response,
+                response = proxy_response(response, echo_model.as_deref(), caller) => response,
             },
-            None => proxy_response(response, echo_model.as_deref()).await,
+            None => proxy_response(response, echo_model.as_deref(), caller).await,
         },
         Err(error) => {
             // A provider that was never reached did not run the request.
@@ -1551,7 +1552,12 @@ async fn handle_image_generation(
             access.caller.record(|record| record.report_images(1));
             super::openai_gateway_images::success(&result)
         }
-        Err(error) => super::openai_gateway_images::provider_error(&error),
+        Err(error) => {
+            if matches!(error, TorchImageError::Transport) {
+                access.caller.record(RequestRecord::result_unknown);
+            }
+            super::openai_gateway_images::provider_error(&error)
+        }
     }
 }
 
@@ -2209,7 +2215,11 @@ fn resolve_openai_served_model(
 /// generation may legitimately remain silent until completion.
 /// Buffer a provider answer into the public response. With `echo_model`, a
 /// successful JSON object answer's `model` becomes the ID the client requested.
-async fn proxy_response(response: reqwest::Response, echo_model: Option<&str>) -> Response {
+async fn proxy_response(
+    response: reqwest::Response,
+    echo_model: Option<&str>,
+    caller: &Caller,
+) -> Response {
     let status = response.status();
     if !status.is_success() {
         let reason = provider_error_reason(response).await;
@@ -2232,6 +2242,7 @@ async fn proxy_response(response: reqwest::Response, echo_model: Option<&str>) -
         let chunk = match chunk {
             Ok(chunk) => chunk,
             Err(_) => {
+                caller.record(RequestRecord::result_unknown);
                 return openai_public_error_response(
                     StatusCode::BAD_GATEWAY,
                     PublicError::unavailable_because(

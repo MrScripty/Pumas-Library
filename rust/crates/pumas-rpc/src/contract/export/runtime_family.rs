@@ -571,12 +571,14 @@ fn usage_fixtures() -> Value {
             }),
             settings: Some(UsageSettings { retention_days: Some(90) }),
             reason: None,
+            incomplete: Some("fixture".into()),
         },
         "report_refused": UsageReportOutcome {
             success: false,
             report: None,
             settings: None,
             reason: Some("fixture".into()),
+            incomplete: None,
         },
         "settings": UsageSettingsOutcome {
             success: true,

@@ -137,7 +137,7 @@ async fn a_typed_result_counts_its_images_and_seconds_of_audio() {
 
 #[tokio::test]
 async fn an_error_is_refused_failed_or_unknown_by_how_far_the_request_got() {
-    let plain = json!({"error": {"code": "endpoint_unavailable", "message": "secret words"}});
+    let plain = json!({"error": {"type": "pumas_error", "code": "endpoint_unavailable", "message": "secret words"}});
     let typed = |code: &str, outcome: &str| json!({"error": {"code": code, "outcome": outcome}});
     type Progress = fn(&RequestRecord);
     let nothing: Progress = |_| {};
@@ -170,6 +170,11 @@ async fn an_error_is_refused_failed_or_unknown_by_how_far_the_request_got() {
             typed("transport_lost", "unknown"),
             Outcome::Unknown,
         ),
+        (
+            RequestRecord::sent,
+            json!({"error": {"type": "pumas_error", "code": "cancelled"}}),
+            Outcome::Cancelled,
+        ),
     ] {
         let fixture = fixture();
         progress(&fixture.record);
@@ -182,12 +187,44 @@ async fn an_error_is_refused_failed_or_unknown_by_how_far_the_request_got() {
         }
     }
     // An error without a code of ours is known by its status.
-    let fixture = fixture();
-    read(fixture.observe(answer(413, "text/plain", "too large"))).await;
-    assert_eq!(
-        fixture.ended().await,
-        (Outcome::Refused, Some("http_413".into()))
-    );
+    for (content_type, text) in [
+        ("text/plain", "too large"),
+        ("application/json", r#"{"error": {"code": "somebody"}}"#),
+    ] {
+        let fixture = fixture();
+        read(fixture.observe(answer(413, content_type, text))).await;
+        assert_eq!(
+            fixture.ended().await,
+            (Outcome::Refused, Some("http_413".into()))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stream_that_said_it_is_done_is_completed_also_when_nobody_reads_on() {
+    use futures::StreamExt;
+    for (last, outcome) in [
+        ("data: [DONE]\n\n", Outcome::Completed),
+        (
+            "event: completed\ndata: {\"kind\":\"completed\",\"finish_reason\":\"stop\"}\n\n",
+            Outcome::Completed,
+        ),
+        (
+            "data: {\"choices\":[{\"delta\":{\"content\":\"\\\"completed\\\"\"}}]}\n\n",
+            Outcome::Cancelled,
+        ),
+    ] {
+        let fixture = fixture();
+        let open = Body::from_stream(
+            futures::stream::iter([Ok::<_, std::io::Error>(Bytes::from(last))])
+                .chain(futures::stream::pending()),
+        );
+        let answer = fixture.observe(answer(200, "text/event-stream", open));
+        let mut body = answer.into_body().into_data_stream();
+        body.next().await.unwrap().unwrap();
+        drop(body);
+        assert_eq!(fixture.ended().await, (outcome, None), "{last}");
+    }
 }
 
 #[tokio::test]
@@ -323,6 +360,9 @@ async fn every_request_on_every_route_leaves_one_record_and_no_content() {
     let mut wrong = ask_typed.clone();
     wrong[SECRET] = json!(SECRET);
 
+    let mut breaking = ask("troubled");
+    breaking["stop"] = json!("break");
+
     // Nothing that only reads is recorded.
     for path in ["/v1/models", "/v1/served-models", "/v1/artifacts"] {
         pumas.get(None, path).await;
@@ -355,6 +395,8 @@ async fn every_request_on_every_route_leaves_one_record_and_no_content() {
         // Refused or not answered by the runtime.
         ("/v1/chat/completions", ask("troubled"), 500),
         ("/v1/chat/completions", ask("gone"), 502),
+        // The runtime's answer breaks off.
+        ("/v1/chat/completions", breaking, 502),
     ] {
         let (got, answer) = pumas.post(None, path, body).await;
         assert_eq!(got, status, "{path}: {answer}");
@@ -382,6 +424,7 @@ async fn every_request_on_every_route_leaves_one_record_and_no_content() {
         ("chat_generation:refused", 1),
         ("chat_generation:failed", 2),
         ("chat_generation:cancelled", 1),
+        ("chat_generation:unknown", 1),
         ("text_generation:completed", 1),
         ("text_embedding:completed", 1),
         ("speech_generation:refused", 1),
@@ -450,7 +493,7 @@ async fn a_key_and_its_labels_are_on_the_record_also_when_it_is_refused() {
             .post(pumas.url("/v1/chat/completions"))
             .bearer_auth(&key)
             .header("X-Pumas-App", app)
-            .header("X-Pumas-Group", "night batch")
+            .header("X-Pumas-Group", "n\u{e4}chtlich".as_bytes())
             .json(&chat("writer"))
             .send()
     };
@@ -487,7 +530,7 @@ async fn a_key_and_its_labels_are_on_the_record_also_when_it_is_refused() {
         ("principal", &*name),
         ("user", "Sam"),
         ("app", "notes"),
-        ("group", "night batch"),
+        ("group", "n\u{e4}chtlich"),
         ("model", WRITER),
     ] {
         assert_eq!(row.key[by].as_deref(), Some(value));

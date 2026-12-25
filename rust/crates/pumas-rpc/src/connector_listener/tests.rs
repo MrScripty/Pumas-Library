@@ -93,6 +93,21 @@ impl ConnectorServingPath for StubPath {
                 )
                     .into_response();
             }
+            if let Some(code) = request["refuse"].as_str() {
+                let error = json!({"type": "pumas_error", "code": code, "message": path_model});
+                return (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    axum::Json(json!({"error": error})),
+                )
+                    .into_response();
+            }
+            if request["stream"] == json!("fails") {
+                return (
+                    [(axum::http::header::CONTENT_TYPE, "text/event-stream")],
+                    "data: {\"error\":{\"message\":\"out of memory\"}}\n\ndata: [DONE]\n\n",
+                )
+                    .into_response();
+            }
             if request["stream"] == json!(true) {
                 let events = format!(
                     "data: {{\"model\":\"{path_model}\",\"choices\":[{{\"delta\":{{\"content\":\"hi\"}}}}]}}\n\n\
@@ -143,15 +158,17 @@ fn config(endpoints: &[ConnectorEndpoint]) -> ConnectorListenerConfig {
             SharedModel {
                 alias: "llama".into(),
                 served_id: "llm/secret-model".into(),
+                model_id: "llm/acme/secret-model".into(),
                 endpoints: ConnectorEndpoint::ALL.into(),
             },
             SharedModel {
                 alias: "idle".into(),
                 served_id: "llm/not-served".into(),
+                model_id: "llm/acme/not-served".into(),
                 endpoints: ConnectorEndpoint::ALL.into(),
             },
         ],
-        unserved_aliases: ["dropped".to_owned()].into(),
+        unserved_aliases: [("dropped".to_owned(), "llm/acme/dropped".to_owned())].into(),
         endpoints: endpoints.iter().copied().collect(),
         allow_tools: false,
     }
@@ -565,6 +582,48 @@ async fn a_model_not_shared_or_not_served_is_refused_without_naming_anything_loc
         5
     );
     assert!(fixture.stub.seen.lock().unwrap().is_empty());
+    // The ledger names the library model once the call's name is a shared one.
+    let query = pumas_library::usage::UsageReportQuery {
+        group_by: vec![pumas_library::usage::GroupBy::Model],
+        ..Default::default()
+    };
+    let report = fixture.ledger.report(query).await.unwrap();
+    let models: Vec<_> = report
+        .rows
+        .iter()
+        .map(|row| (row.key["model"].as_deref(), row.totals.requests))
+        .collect();
+    assert_eq!(
+        models,
+        [
+            (None, 3),
+            (Some("llm/acme/dropped"), 1),
+            (Some("llm/acme/not-served"), 1)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_ledger_tells_a_call_the_pipeline_refused_from_one_that_failed() {
+    let fixture = Fixture::open(&[ConnectorEndpoint::Chat]).await;
+    let mut call = json!({"model": "llama", "messages": [], "refuse": "endpoint_unavailable"});
+    let (status, body) = fixture.chat(call.clone()).await;
+    // The caller is told neither why nor which model.
+    assert_eq!(
+        (status.as_u16(), &body["error"]["code"]),
+        (503, &json!("call_failed"))
+    );
+    let code = Some("endpoint_unavailable");
+    let refused = fixture.count_coded(ConnectorEndpoint::Chat, Outcome::Refused, code);
+    assert_eq!(refused.await, 1);
+
+    // An error inside a stream is passed on, and the call has not completed.
+    call = json!({"model": "llama", "messages": [], "stream": "fails"});
+    assert_eq!(fixture.chat(call).await.0, 200);
+    let failed = fixture.count(ConnectorEndpoint::Chat, Outcome::Failed);
+    assert_eq!(failed.await, 1);
+    assert_eq!(fixture.total_calls().await, 2);
+    assert_eq!(fixture.handle.in_flight(), 0);
 }
 
 #[tokio::test]
@@ -580,7 +639,9 @@ async fn a_picked_model_that_stops_being_served_is_unavailable_until_unpicked() 
     unserved
         .shared_models
         .retain(|model| model.alias != "llama");
-    unserved.unserved_aliases.insert("llama".into());
+    unserved
+        .unserved_aliases
+        .insert("llama".into(), "llm/acme/secret-model".into());
     fixture.handle.update(unserved.clone()).unwrap();
     let (status, body) = fixture.chat(call.clone()).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -825,7 +886,8 @@ fn videos_and_empty_endpoint_sets_are_refused_with_a_reason() {
     short.key = Secret::new("short");
     assert!(short.validate().is_err());
     let mut both = config(&[ConnectorEndpoint::Chat]);
-    both.unserved_aliases.insert("llama".into());
+    both.unserved_aliases
+        .insert("llama".into(), "llm/acme/secret-model".into());
     assert!(both
         .validate()
         .unwrap_err()
@@ -891,9 +953,10 @@ async fn a_pipeline_error_reaches_the_caller_only_as_a_neutral_code() {
     );
     assert_eq!(
         fixture
-            .count(ConnectorEndpoint::Chat, Outcome::Failed)
+            .count_coded(ConnectorEndpoint::Chat, Outcome::Refused, Some("http_404"))
             .await,
-        1
+        1,
+        "nothing was asked of a runtime"
     );
     assert_eq!(fixture.handle.in_flight(), 0);
 }

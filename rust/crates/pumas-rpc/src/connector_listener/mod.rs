@@ -32,13 +32,13 @@ mod tests;
 
 pub(crate) use owner_activity::{track_owner_generation, OwnerActivity};
 pub(crate) use serving_path::{ConnectorServingPath, GatewayServingPath};
-pub(crate) use usage::{ListenerUsage, BUSY_CODE};
+pub(crate) use usage::{ListenerUsage, BUSY_CODE, LISTENER_REFUSALS};
 
 use crate::contract::model_operations::Capability;
 use crate::server::ShutdownRequest;
 use pumas_library::secret_store::Secret;
 use serde::Serialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -124,6 +124,8 @@ pub(crate) struct SharedModel {
     /// The id `/v1/models` lists for the model (its gateway alias or library
     /// id). It never leaves this machine.
     pub(crate) served_id: String,
+    /// Its library id, for the usage ledger.
+    pub(crate) model_id: String,
     /// The endpoints it is shared for.
     pub(crate) endpoints: BTreeSet<ConnectorEndpoint>,
 }
@@ -138,11 +140,12 @@ pub(crate) struct ConnectorListenerConfig {
     pub(crate) key: Secret,
     /// Picked models a profile serves now.
     pub(crate) shared_models: Vec<SharedModel>,
-    /// The aliases of picked models no profile serves now. A call naming one
+    /// The aliases of picked models no profile serves now, with the library
+    /// id of each for the usage ledger. A call naming one
     /// is refused 503 `model_unavailable` (shared here, back once it is
     /// served again), not 404 `model_not_shared`, which is for a name the
     /// owner never picked. `/v1/models` does not list them.
-    pub(crate) unserved_aliases: BTreeSet<String>,
+    pub(crate) unserved_aliases: BTreeMap<String, String>,
     /// The allowed endpoints; never empty.
     pub(crate) endpoints: BTreeSet<ConnectorEndpoint>,
     /// Whether requests may carry tool-calling fields.
@@ -182,7 +185,7 @@ impl ConnectorListenerConfig {
                 )));
             }
         }
-        for alias in &self.unserved_aliases {
+        for alias in self.unserved_aliases.keys() {
             if alias.trim().is_empty() {
                 return Err(ConnectorListenerError::new(
                     "every picked model needs a non-empty alias",

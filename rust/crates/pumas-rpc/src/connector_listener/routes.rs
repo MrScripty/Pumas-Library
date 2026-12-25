@@ -1,9 +1,10 @@
 //! The listener's routes, key check and shared-call admission.
 
-use super::usage::{shared_answer, CallRecord, CallUsage, InFlight, BUSY_CODE};
+use super::usage::{shared_answer, CallRecord, CallUsage, InFlight, BUSY_CODE, LISTENER_REFUSALS};
 use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared, SharedModel};
 use crate::access::Caller;
 use crate::http_transport::RequestDisconnect;
+use crate::request_record::Ending;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
@@ -17,6 +18,8 @@ use tokio::sync::watch;
 
 /// The gateway's request-body bound applies (`server::MAX_REQUEST_BODY_BYTES`).
 const MAX_BODY_BYTES: usize = crate::server::MAX_REQUEST_BODY_BYTES;
+/// More than any error of the pipeline.
+const MAX_ERROR_BYTES: usize = 64 * 1024;
 
 /// Tool-calling fields, refused unless the owner allows tools.
 const TOOL_FIELDS: [&str; 4] = ["tools", "tool_choice", "functions", "function_call"];
@@ -417,6 +420,7 @@ async fn shared_call(
     };
     let usage = CallUsage::begin(&shared, &config.connector_id, endpoint);
     let refuse = |status, code, message| {
+        debug_assert!(LISTENER_REFUSALS.contains(&code), "{code}");
         usage.finish(Outcome::Refused, Some(code));
         error(status, code, message)
     };
@@ -463,7 +467,8 @@ async fn shared_call(
         .find(|model| model.alias == alias)
         .cloned()
     else {
-        if config.unserved_aliases.contains(&alias) {
+        if let Some(model_id) = config.unserved_aliases.get(&alias) {
+            usage.record.set_meant_model(model_id);
             return unserved();
         }
         return refuse(
@@ -472,6 +477,7 @@ async fn shared_call(
             "That model is not offered on this box; see /v1/models.",
         );
     };
+    usage.record.set_meant_model(&model.model_id);
     if !model.endpoints.contains(&endpoint) {
         return refuse(
             StatusCode::FORBIDDEN,
@@ -543,6 +549,10 @@ async fn shared_call(
         usage: usage.clone(),
         alias: model.alias.clone(),
         preempted: preempted.clone(),
+        ending: Ending::new(
+            Some(RequestDisconnect::from_signal(disconnect.clone())),
+            Default::default(),
+        ),
         watcher: watcher.abort_handle(),
         preempt: preempt.clone(),
     };
@@ -577,17 +587,16 @@ async fn shared_call(
     let (mut parts, body) = response.into_parts();
     if !parts.status.is_success() {
         // The pipeline's own reasons may name a library id or a local path,
-        // so a shared caller gets only a neutral code and the status.
-        drop(body);
+        // so a shared caller gets only a neutral code and the status. The
+        // ledger keeps the pipeline's own code.
+        let answer = axum::body::to_bytes(body, MAX_ERROR_BYTES).await;
+        let answer: Value = answer
+            .ok()
+            .and_then(|answer| serde_json::from_slice(&answer).ok())
+            .unwrap_or_default();
+        let gone = record.gone();
         watcher.abort();
-        usage.finish(
-            if usage.record.is_result_unknown() {
-                Outcome::Unknown
-            } else {
-                Outcome::Failed
-            },
-            Some(&format!("http_{}", parts.status.as_u16())),
-        );
+        usage.finish_with_error(answer.get("error"), parts.status, gone);
         drop(in_flight);
         let mut neutral = error(
             parts.status,

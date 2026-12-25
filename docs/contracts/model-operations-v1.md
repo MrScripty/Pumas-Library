@@ -146,8 +146,8 @@ nothing about access.
 
 | Header | Value |
 | --- | --- |
-| `X-Pumas-App` | one line, up to 128 characters |
-| `X-Pumas-Group` | one line, up to 128 characters |
+| `X-Pumas-App` | one line of UTF-8 text, up to 128 characters |
+| `X-Pumas-Group` | one line of UTF-8 text, up to 128 characters |
 
 A value that is not such a line is left out of the record; the request runs.
 
@@ -788,7 +788,7 @@ The usage ledger has these methods:
 
 | Method | Params | Answer |
 | --- | --- | --- |
-| `get_usage_report` | `from`?, `to`? (RFC 3339), `group_by`?, `filter`? | `report` with `totals`, one row for each combination of the groupings, and `oldest`; the `settings` |
+| `get_usage_report` | `from`?, `to`? (RFC 3339), `group_by`?, `filter`? | `report` with `totals`, one row for each combination of the groupings, and `oldest`; the `settings`; `incomplete` with the reason when some requests could not be recorded |
 | `set_usage_settings` | `retention_days`; null keeps records until they are cleared | `settings`; older records are deleted at once |
 | `clear_usage_records` | none | `cleared`, the number of requests the deleted records stood for |
 
@@ -799,12 +799,13 @@ number of `requests`, how many ended in each way (`outcomes`), refusals by
 code, and `usage` by unit: `input_tokens`, `output_tokens`,
 `cached_input_tokens`, `reasoning_tokens`, `images`, `audio_seconds` and
 `search_calls`. Usage is what the responses reported. It is never estimated:
-`without_usage` counts the requests that ran and reported none.
+`without_usage` counts the requests that ran and reported none. A refusal's code
+is kept when Pumas gave it; any other error is `http_` and its status.
 
 A request ends as `completed`, `failed`, `cancelled` (the caller left, or
 Pumas stopped it), `refused` (before a model ran, with its code) or `unknown`
-(the runtime had the request and its result was lost, or Pumas was killed
-while it ran). A running request is not counted yet. A request that is refused
+(the runtime had the request and its answer was lost or broke off, or Pumas was
+killed while it ran). A running request is not counted yet. A request that is refused
 before Pumas knows its caller, such as one with an unknown key, has no record.
 
 The totals of a connector (`get_connector_status`) are read from the same

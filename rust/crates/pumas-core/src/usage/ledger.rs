@@ -8,11 +8,13 @@ use super::{
 use crate::access::{ExecutionLocation, ModelRef};
 use crate::platform::store_lifetime::StoreLifetime;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch};
 
 /// The ledger's name, in the launcher data's `usage` directory.
@@ -51,6 +53,7 @@ CREATE TABLE IF NOT EXISTS requests (
     details TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS requests_started ON requests (started_ms);
+CREATE INDEX IF NOT EXISTS requests_running ON requests (id) WHERE ended_ms IS NULL;
 CREATE INDEX IF NOT EXISTS requests_enrolment ON requests (connector_enrolment)
     WHERE connector_enrolment IS NOT NULL;
 CREATE INDEX IF NOT EXISTS requests_session ON requests (connector_session)
@@ -67,15 +70,145 @@ CREATE TABLE IF NOT EXISTS settings (
 ) WITHOUT ROWID;
 ";
 
-type Work = Box<dyn FnOnce(&mut Connection) + Send>;
+/// What the ledger's thread works on.
+struct Store {
+    connection: Connection,
+    /// Each connector scope that was asked about, by its column and value.
+    /// Every record goes through this thread, so a sum is made once and each
+    /// call that ends is added to it.
+    totals: HashMap<(&'static str, String), ConnectorTotals>,
+    /// How often records were deleted.
+    deleted: Arc<watch::Sender<u64>>,
+}
+
+const ENROLMENT: &str = "connector_enrolment";
+const SESSION: &str = "connector_session";
+
+impl Store {
+    fn records_deleted(&mut self) {
+        self.totals.clear();
+        self.deleted.send_modify(|count| *count += 1);
+    }
+
+    /// Delete the records older than the owner's retention.
+    fn prune(&mut self) -> rusqlite::Result<()> {
+        if let Some(days) = read_settings(&self.connection)?.retention_days {
+            let oldest = now_ms() - i64::from(days) * 24 * 60 * 60 * 1000;
+            let pruned = self.connection.execute(
+                "DELETE FROM requests WHERE started_ms < ?1 AND ended_ms IS NOT NULL",
+                [oldest],
+            )?;
+            if pruned > 0 {
+                self.records_deleted();
+            }
+        }
+        Ok(())
+    }
+
+    /// Save a request that ended.
+    fn save_ended(&mut self, row: Row) -> rusqlite::Result<()> {
+        let (state, end) = (row.state.clone(), row.end.clone());
+        let transaction = self.connection.transaction()?;
+        row.save(&transaction)?;
+        transaction.commit()?;
+        if let (Some(scope), Some((_, outcome, code))) = (state.start.connector, end) {
+            for key in [(ENROLMENT, scope.enrolment), (SESSION, scope.session)] {
+                if let Some(totals) = self.totals.get_mut(&key) {
+                    totals.add(&state.operation, outcome, &code, &state.usage);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn connector_totals(
+        &mut self,
+        column: &'static str,
+        scope: String,
+    ) -> Result<ConnectorTotals, UsageError> {
+        let key = (column, scope);
+        if let Some(totals) = self.totals.get(&key) {
+            return Ok(totals.clone());
+        }
+        let totals = report::connector_totals(&self.connection, column, &key.1)?;
+        self.totals.insert(key, totals.clone());
+        Ok(totals)
+    }
+}
+
+type Work = Box<dyn FnOnce(&mut Store) + Send>;
+
+/// The thread that owns the file. Dropping it waits until all that was asked
+/// of it is done and the file is closed.
+struct Worker {
+    /// `None` only while it is dropped.
+    work: Option<mpsc::Sender<Work>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    fn start(
+        mut store: Store,
+        prune_every: Duration,
+        store_lifetime: StoreLifetime,
+    ) -> std::io::Result<Self> {
+        let (sender, receiver) = mpsc::channel::<Work>();
+        let thread = std::thread::Builder::new()
+            .name("pumas-usage".into())
+            .spawn(move || {
+                let _store_lifetime = store_lifetime;
+                let mut prune_at = Instant::now();
+                loop {
+                    // Also while there is always work to do.
+                    if Instant::now() >= prune_at {
+                        prune_at = Instant::now() + prune_every;
+                        if let Err(error) = store.prune() {
+                            tracing::warn!("Old usage records were not deleted: {error}");
+                        }
+                    }
+                    let wait = prune_at.saturating_duration_since(Instant::now());
+                    match receiver.recv_timeout(wait) {
+                        Ok(work) => work(&mut store),
+                        Err(RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+            })?;
+        Ok(Self {
+            work: Some(sender),
+            thread: Some(thread),
+        })
+    }
+
+    /// Whether the thread still takes work.
+    fn send(&self, work: Work) -> bool {
+        self.work
+            .as_ref()
+            .is_some_and(|sender| sender.send(work).is_ok())
+    }
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.work = None;
+        if let Some(thread) = self.thread.take() {
+            // Its own work can hold the last handle; it ends by itself then.
+            if thread.thread().id() != std::thread::current().id() {
+                let _ = thread.join();
+            }
+        }
+    }
+}
 
 struct Inner {
     /// The thread that owns the file, or why there is none.
-    work: Result<mpsc::Sender<Work>, String>,
+    worker: Result<Worker, String>,
     /// The last id given out.
     last_id: AtomicI64,
     /// How often records were deleted.
     deleted: Arc<watch::Sender<u64>>,
+    /// How many ended requests could not be saved, and why the last.
+    unsaved: Mutex<Option<(u64, String)>>,
 }
 
 /// The one usage ledger. Cloning shares it.
@@ -150,27 +283,6 @@ fn read_settings(connection: &Connection) -> rusqlite::Result<UsageSettings> {
     })
 }
 
-/// Delete the records older than the owner's retention.
-fn prune(connection: &Connection, deleted: &watch::Sender<u64>) -> rusqlite::Result<()> {
-    if let Some(days) = read_settings(connection)?.retention_days {
-        let oldest = now_ms() - i64::from(days) * 24 * 60 * 60 * 1000;
-        let pruned = connection.execute(
-            "DELETE FROM requests WHERE started_ms < ?1 AND ended_ms IS NOT NULL",
-            [oldest],
-        )?;
-        if pruned > 0 {
-            deleted.send_modify(|count| *count += 1);
-        }
-    }
-    Ok(())
-}
-
-fn logged(result: rusqlite::Result<()>) {
-    if let Err(error) = result {
-        tracing::warn!("A usage record was not saved: {error}");
-    }
-}
-
 impl UsageLedger {
     /// Open the ledger in `directory`. A file that cannot be used is kept as
     /// it is; requests then run without being recorded, and
@@ -182,47 +294,59 @@ impl UsageLedger {
     /// [`Self::open`] in launcher data that `store_lifetime` holds, until the
     /// last record is written.
     pub(crate) fn open_owned(directory: &Path, store_lifetime: StoreLifetime) -> Self {
+        Self::open_pruning(directory, store_lifetime, PRUNE_EVERY)
+    }
+
+    pub(super) fn open_pruning(
+        directory: &Path,
+        store_lifetime: StoreLifetime,
+        prune_every: Duration,
+    ) -> Self {
         let deleted = Arc::new(watch::Sender::new(0));
-        let pruned = deleted.clone();
         let mut last_id = 0;
-        let work = connect(directory).and_then(|mut connection| {
+        let worker = connect(directory).and_then(|connection| {
             last_id = connection
                 .query_row("SELECT COALESCE(MAX(id), 0) FROM requests", [], |row| {
                     row.get(0)
                 })
                 .map_err(|error| format!("the usage ledger cannot be read: {error}"))?;
-            let (sender, receiver) = mpsc::channel::<Work>();
-            std::thread::Builder::new()
-                .name("pumas-usage".into())
-                .spawn(move || {
-                    let _store_lifetime = store_lifetime;
-                    logged(prune(&connection, &pruned));
-                    loop {
-                        match receiver.recv_timeout(PRUNE_EVERY) {
-                            Ok(work) => work(&mut connection),
-                            Err(RecvTimeoutError::Timeout) => logged(prune(&connection, &pruned)),
-                            Err(RecvTimeoutError::Disconnected) => break,
-                        }
-                    }
-                })
-                .map_err(|error| format!("the usage ledger could not start: {error}"))?;
-            Ok(sender)
+            let store = Store {
+                connection,
+                totals: HashMap::new(),
+                deleted: deleted.clone(),
+            };
+            Worker::start(store, prune_every, store_lifetime)
+                .map_err(|error| format!("the usage ledger could not start: {error}"))
         });
-        if let Err(reason) = &work {
+        if let Err(reason) = &worker {
             tracing::warn!("{reason}");
         }
         Self {
             inner: Arc::new(Inner {
-                work,
+                worker,
                 last_id: AtomicI64::new(last_id),
                 deleted,
+                unsaved: Mutex::new(None),
             }),
         }
     }
 
     /// Why requests are not recorded, when they are not.
     pub fn unavailable(&self) -> Option<&str> {
-        self.inner.work.as_ref().err().map(String::as_str)
+        self.inner.worker.as_ref().err().map(String::as_str)
+    }
+
+    /// What is missing from the ledger since it was opened, when anything
+    /// is: requests whose record could not be saved.
+    pub fn unsaved(&self) -> Option<String> {
+        let unsaved = self
+            .inner
+            .unsaved
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        unsaved.as_ref().map(|(count, error)| {
+            format!("Not recorded since Pumas started: {count} request(s) ({error})")
+        })
     }
 
     /// Changes each time records are deleted, so totals became smaller.
@@ -259,57 +383,81 @@ impl UsageLedger {
         }
     }
 
-    fn write(&self, work: impl FnOnce(&mut Connection) -> rusqlite::Result<()> + Send + 'static) {
-        if let Ok(sender) = &self.inner.work {
-            let _ = sender.send(Box::new(move |connection| logged(work(connection))));
-        }
+    fn write(&self, row: Row) {
+        let Ok(worker) = &self.inner.worker else {
+            return;
+        };
+        // Not a handle of the ledger, which the thread would then outlive.
+        let inner = Arc::downgrade(&self.inner);
+        worker.send(Box::new(move |store| {
+            let ended = row.end.is_some();
+            let saved = if ended {
+                store.save_ended(row)
+            } else {
+                row.save(&store.connection)
+            };
+            let Err(error) = saved else {
+                return;
+            };
+            tracing::warn!("A usage record was not saved: {error}");
+            // One that has started is saved again when it ends.
+            if let Some(inner) = inner.upgrade().filter(|_| ended) {
+                let mut unsaved = inner.unsaved.lock().unwrap_or_else(PoisonError::into_inner);
+                let count = unsaved.as_ref().map_or(0, |(count, _)| *count) + 1;
+                *unsaved = Some((count, error.to_string()));
+            }
+        }));
     }
 
     async fn ask<T: Send + 'static>(
         &self,
-        question: impl FnOnce(&mut Connection) -> Result<T, UsageError> + Send + 'static,
+        question: impl FnOnce(&mut Store) -> Result<T, UsageError> + Send + 'static,
     ) -> Result<T, UsageError> {
-        let sender = self
+        let worker = self
             .inner
-            .work
+            .worker
             .as_ref()
             .map_err(|reason| UsageError::unavailable(reason.clone()))?;
         let (answer, answered) = oneshot::channel();
         let stopped = || UsageError::unavailable("the usage ledger has stopped");
-        sender
-            .send(Box::new(move |connection| {
-                let _ = answer.send(question(connection));
-            }))
-            .map_err(|_| stopped())?;
+        let sent = worker.send(Box::new(move |store| {
+            let _ = answer.send(question(store));
+        }));
+        if !sent {
+            return Err(stopped());
+        }
         answered.await.map_err(|_| stopped())?
+    }
+
+    /// Wait until every record so far is written.
+    pub async fn flush(&self) {
+        // Without a ledger there is nothing to write.
+        let _ = self.ask(|_| Ok(())).await;
     }
 
     /// Requests and usage of a period, grouped and filtered.
     pub async fn report(&self, query: UsageReportQuery) -> Result<UsageReport, UsageError> {
-        self.ask(move |connection| report::report(connection, &query))
+        self.ask(move |store| report::report(&store.connection, &query))
             .await
     }
 
     /// The calls that came through one enrolment of a connector.
     pub async fn enrolment_totals(&self, enrolment: &str) -> Result<ConnectorTotals, UsageError> {
         let enrolment = enrolment.to_owned();
-        self.ask(move |connection| {
-            report::connector_totals(connection, "connector_enrolment", &enrolment)
-        })
-        .await
+        self.ask(move |store| store.connector_totals(ENROLMENT, enrolment))
+            .await
     }
 
     /// The calls that came through one session of a connector.
     pub async fn session_totals(&self, session: &str) -> Result<ConnectorTotals, UsageError> {
         let session = session.to_owned();
-        self.ask(move |connection| {
-            report::connector_totals(connection, "connector_session", &session)
-        })
-        .await
+        self.ask(move |store| store.connector_totals(SESSION, session))
+            .await
     }
 
     pub async fn settings(&self) -> Result<UsageSettings, UsageError> {
-        self.ask(|connection| Ok(read_settings(connection)?)).await
+        self.ask(|store| Ok(read_settings(&store.connection)?))
+            .await
     }
 
     /// Set how long records are kept. Older ones are deleted now.
@@ -319,8 +467,8 @@ impl UsageLedger {
                 "records are kept for at least one day; leave the retention out to keep them all",
             ));
         }
-        let deleted = self.inner.deleted.clone();
-        self.ask(move |connection| {
+        self.ask(move |store| {
+            let connection = &store.connection;
             match settings.retention_days {
                 Some(days) => connection.execute(
                     "INSERT INTO settings (name, value) VALUES ('retention_days', ?1)
@@ -331,7 +479,7 @@ impl UsageLedger {
                     connection.execute("DELETE FROM settings WHERE name = 'retention_days'", [])?
                 }
             };
-            Ok(prune(connection, &deleted)?)
+            Ok(store.prune()?)
         })
         .await
     }
@@ -339,9 +487,8 @@ impl UsageLedger {
     /// Delete every record of a finished request, and say how many requests
     /// they stood for.
     pub async fn clear(&self) -> Result<u64, UsageError> {
-        let deleted = self.inner.deleted.clone();
-        self.ask(move |connection| {
-            let transaction = connection.transaction()?;
+        self.ask(move |store| {
+            let transaction = store.connection.transaction()?;
             let calls = transaction.query_row(
                 "SELECT COALESCE(SUM(calls), 0) FROM requests WHERE ended_ms IS NOT NULL",
                 [],
@@ -349,9 +496,15 @@ impl UsageLedger {
             )?;
             transaction.execute("DELETE FROM requests WHERE ended_ms IS NOT NULL", [])?;
             transaction.commit()?;
-            deleted.send_modify(|count| *count += 1);
-            // So that the deleted records are not left in the file.
-            connection.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+            store.records_deleted();
+            // So that the deleted records are not left in the file. They are
+            // gone also when this fails, such as on a full disk.
+            let emptied = store
+                .connection
+                .execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
+            if let Err(error) = emptied {
+                tracing::warn!("The usage ledger's file was not made smaller: {error}");
+            }
             Ok(calls)
         })
         .await
@@ -363,8 +516,8 @@ impl UsageLedger {
         let started_ms = millis("since", &totals.since)?;
         let name = format!("carried_over:{source}");
         let ledger = self.clone();
-        self.ask(move |connection| {
-            let transaction = connection.transaction()?;
+        self.ask(move |store| {
+            let transaction = store.connection.transaction()?;
             let new = transaction.execute(
                 "INSERT INTO settings (name, value) VALUES (?1, ?2)
                      ON CONFLICT (name) DO NOTHING",
@@ -398,6 +551,7 @@ impl UsageLedger {
                 row(None, Outcome::Completed, None, 0, totals.usage).save(&transaction)?;
             }
             transaction.commit()?;
+            store.totals.clear();
             Ok(true)
         })
         .await
@@ -550,6 +704,11 @@ impl OpenRecord {
         });
     }
 
+    /// The model that was meant, when nothing was selected to serve it.
+    pub fn set_meant_model(&self, model: ModelRef) {
+        self.update(|state| state.model = Some(model));
+    }
+
     /// What is asked of the model, by the name a grant would use.
     pub fn set_operation(&self, operation: impl Into<String>) {
         let operation = operation.into();
@@ -589,7 +748,7 @@ impl OpenRecord {
                 calls: 1,
                 details: "{}",
             };
-            self.ledger.write(move |connection| row.save(connection));
+            self.ledger.write(row);
         }
     }
 
@@ -610,11 +769,7 @@ impl OpenRecord {
             calls: 1,
             details: "{}",
         };
-        self.ledger.write(move |connection| {
-            let transaction = connection.transaction()?;
-            row.save(&transaction)?;
-            transaction.commit()
-        });
+        self.ledger.write(row);
     }
 }
 

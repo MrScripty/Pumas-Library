@@ -196,6 +196,7 @@ async fn controlled_stream_body(
     fault: bool,
     max_bytes: usize,
     session_stop: Option<tokio::sync::watch::Receiver<bool>>,
+    caller: Caller,
 ) -> (
     axum::body::Body,
     Arc<Semaphore>,
@@ -229,15 +230,16 @@ async fn controlled_stream_body(
         session_stop,
         _permit: permits.clone().try_acquire_owned().unwrap(),
     };
-    let body =
-        gateway_stream::progressive_response(response, lifetime, max_bytes, None).into_body();
+    let body = gateway_stream::progressive_response(response, lifetime, max_bytes, None, caller)
+        .into_body();
     (body, permits, backend, release)
 }
 
 #[tokio::test]
 async fn progressive_body_retains_admission_and_reports_truncation_or_overflow() {
     for fault in [false, true] {
-        let (body, permits, backend, release) = controlled_stream_body(fault, 16, None).await;
+        let (body, permits, backend, release) =
+            controlled_stream_body(fault, 16, None, Caller::owner()).await;
         let mut stream = body.into_data_stream();
         assert_eq!(permits.available_permits(), 0);
         assert_eq!(stream.next().await.unwrap().unwrap(), "data: first\n\n");
@@ -259,7 +261,8 @@ async fn progressive_body_retains_admission_and_reports_truncation_or_overflow()
 
 #[tokio::test]
 async fn progressive_body_has_no_idle_deadline_and_drop_releases_admission() {
-    let (body, permits, backend, release) = controlled_stream_body(false, 1024, None).await;
+    let (body, permits, backend, release) =
+        controlled_stream_body(false, 1024, None, Caller::owner()).await;
     let mut stream = body.into_data_stream();
     assert_eq!(stream.next().await.unwrap().unwrap(), "data: first\n\n");
     tokio::time::pause();
@@ -304,7 +307,8 @@ async fn generation_redirect_is_not_replayed_at_another_provider() {
 
 #[tokio::test]
 async fn progressive_clean_eof_releases_admission_without_body_disposal() {
-    let (body, permits, backend, release) = controlled_stream_body(false, 1024, None).await;
+    let (body, permits, backend, release) =
+        controlled_stream_body(false, 1024, None, Caller::owner()).await;
     let mut stream = body.into_data_stream();
     assert_eq!(stream.next().await.unwrap().unwrap(), "data: first\n\n");
     release.send(()).unwrap();
@@ -317,9 +321,17 @@ async fn progressive_clean_eof_releases_admission_without_body_disposal() {
 #[tokio::test]
 async fn exact_session_notification_terminates_body_on_next_poll() {
     for poll_progress in [false, true] {
+        use crate::request_record::RequestRecord;
+        use pumas_library::usage::{Outcome, RequestStart, UsageLedger};
         let (stop, stopped) = tokio::sync::watch::channel(false);
+        let directory = tempfile::tempdir().unwrap();
+        let ledger = UsageLedger::open(directory.path());
+        let start = RequestStart::new("/v1/completions", Caller::owner().principal().clone());
+        let record = RequestRecord::begin(&ledger, start);
+        record.sent();
+        let caller = Caller::owner().with_record(record.clone());
         let (body, permits, backend, release) =
-            controlled_stream_body(false, 1024, Some(stopped)).await;
+            controlled_stream_body(false, 1024, Some(stopped), caller).await;
         let mut stream = body.into_data_stream();
         if poll_progress {
             assert_eq!(stream.next().await.unwrap().unwrap(), "data: first\n\n");
@@ -329,6 +341,8 @@ async fn exact_session_notification_terminates_body_on_next_poll() {
         assert_eq!(permits.available_permits(), 0);
         assert!(stream.next().await.unwrap().is_err());
         assert_eq!(permits.available_permits(), 1);
+        // The model was stopped: its record is cancelled, not unknown.
+        assert_eq!(record.broken_off(false), Outcome::Cancelled);
         drop(release);
         backend.await.unwrap();
     }

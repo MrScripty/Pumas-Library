@@ -20,12 +20,14 @@ pub(crate) async fn get_usage_report(
             report: Some(report),
             settings: ledger.settings().await.ok(),
             reason: None,
+            incomplete: ledger.unsaved(),
         },
         Err(error) => UsageReportOutcome {
             success: false,
             report: None,
             settings: None,
             reason: Some(error.to_string()),
+            incomplete: None,
         },
     };
     Ok(serde_json::to_value(outcome)?)

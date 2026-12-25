@@ -482,11 +482,20 @@ async fn relocating_a_library_model_moves_its_grants() {
     assert!(decide(&policy, &plugin, &local("diffusion/a/b"), &[]).is_allowed());
 
     // While a handle is kept, nobody else can own the settings it writes.
+    api.shutdown_instance().await.unwrap();
     drop(api);
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     assert!(start().await.is_err());
     drop(policy);
-    let api = start().await.unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let api = loop {
+        match start().await {
+            Ok(api) => break api,
+            // The last tasks of the first owner may still be ending.
+            Err(error) => assert!(std::time::Instant::now() < deadline, "{error}"),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    };
     assert_eq!(api.access_policy().unwrap().grants_of(&plugin).len(), 1);
 }
 

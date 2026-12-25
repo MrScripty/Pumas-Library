@@ -133,7 +133,7 @@ uniffi = { workspace = true, optional = true }
 
 # Atomic non-replacing moves; non-reaping process observation on Linux.
 [target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
-rustix = { version = "=1.1.6", features = ["fs", "process"] }
+rustix = { version = "=1.1.7", features = ["fs", "process"] }
 
 # Platform-specific: Unix
 [target.'cfg(unix)'.dependencies]

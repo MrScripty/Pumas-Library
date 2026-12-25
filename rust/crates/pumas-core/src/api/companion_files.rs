@@ -69,9 +69,16 @@ impl PumasApi {
         tokio::task::spawn_blocking(move || {
             let metadata = library.load_metadata(&model_dir)?.unwrap_or_default();
             let inventory = scan_companions(&model_dir)?;
+            let documents = inventory
+                .model_card()
+                .into_iter()
+                .chain(inventory.of_kind(CompanionKind::License))
+                .map(|document| document.path.as_str())
+                .filter(|path| document_format(path) == ModelDocumentFormat::Markdown)
+                .collect::<Vec<_>>();
             open_card_asset(
                 &model_dir,
-                inventory.model_card().map(|card| card.path.as_str()),
+                &documents,
                 CardRepository::of(&metadata, HF_HUB_BASE).as_ref(),
                 &asset_id,
             )

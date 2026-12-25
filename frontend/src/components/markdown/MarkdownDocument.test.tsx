@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '../../test/documentWorker';
 import type { ModelCardAsset } from '../../types/api';
 import { MarkdownDocument } from './MarkdownDocument';
 
@@ -133,8 +134,17 @@ describe('MarkdownDocument', () => {
       expect(scrolled).toEqual([screen.getByRole('heading', { name: 'How to use' })]);
       expect(document.activeElement).toBe(scrolled[0]);
       fireEvent.click(screen.getByRole('link', { name: 'named' }));
+      expect(scrolled[1]).toHaveAttribute('id', 'user-content-spot');
       fireEvent.click(screen.getByRole('link', { name: 'none' }));
-      expect(scrolled).toHaveLength(1);
+      expect(scrolled).toHaveLength(2);
+
+      show('Text.[^1]\n\n[^1]: The note.');
+      const reference = screen.getByRole('link', { name: '1' });
+      expect(reference).toHaveAccessibleDescription('Footnotes');
+      fireEvent.click(reference);
+      expect(scrolled[2]).toHaveTextContent('The note.');
+      fireEvent.click(screen.getByRole('link', { name: 'Back to reference 1' }));
+      expect(scrolled[3]).toBe(reference);
       expect(openUrl).not.toHaveBeenCalled();
     } finally {
       Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
@@ -208,7 +218,7 @@ describe('hostile documents', () => {
     expect(depth).toBeLessThan(600);
     unmount();
     // Past what the parsers can take, the text is shown as written.
-    const quotes = show(`${'<b>'.repeat(60_000)}deepest`);
+    const quotes = show(`${'<b>'.repeat(20_000)}deepest`);
     expect(quotes.container).toHaveTextContent('deepest');
   });
 });

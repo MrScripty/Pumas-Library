@@ -1,5 +1,6 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import '../test/documentWorker';
 import { ModelDocumentsPanel } from './ModelDocumentsPanel';
 
 const { getModelDocumentsMock, backfillMock } = vi.hoisted(() => ({
@@ -82,7 +83,21 @@ describe('ModelDocumentsPanel', () => {
     });
     render(<ModelDocumentsPanel modelId="llm/acme/model" />);
     expect(await screen.findByText(/not valid YAML/)).toBeInTheDocument();
-    expect(screen.getByText('Acme model card')).toBeInTheDocument();
+    expect(await screen.findByText('Acme model card')).toBeInTheDocument();
+  });
+
+  it('shows the front matter of a Markdown license too', async () => {
+    getModelDocumentsMock.mockResolvedValue({
+      ...stored,
+      model_card: undefined,
+      licenses: [{
+        path: 'LICENSE.md', size_bytes: 40, content: '---\nlicense_name: acme-terms\n---\n# Terms\n', format: 'markdown',
+        body: '# Terms\n', front_matter: { license_name: 'acme-terms' },
+      }],
+    });
+    render(<ModelDocumentsPanel modelId="llm/acme/model" />);
+    expect(await screen.findByText('acme-terms')).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Terms' })).toBeInTheDocument();
   });
 
   it('ignores an answer for a model that is no longer shown', async () => {

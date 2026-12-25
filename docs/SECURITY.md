@@ -69,7 +69,9 @@ maintainer explicitly announces otherwise.
   serves nothing but files the card refers to, never follows links, decides a
   file's type from its bytes and sends it with a sandboxing CSP and `nosniff`.
   The page's CSP admits no remote image or media, so viewing a card contacts no
-  server.
+  server. Parsing runs in a worker that is stopped after ten seconds, and a text
+  that would expand far past its own size (link definitions, table grids) is
+  shown as written, so a hostile card cannot freeze the window.
 - Fetching a card's media lets the card name an address Pumas contacts
   (`network/public_fetch.rs`). Only `http` and `https` addresses on the public
   internet are contacted: names are resolved by Pumas, every non-public result

@@ -25,7 +25,7 @@ fn open(dir: &Path, reference: &str) -> std::result::Result<Vec<u8>, ModelCardAs
         .into_iter()
         .find(|asset| asset.reference == reference)
         .unwrap_or_else(|| panic!("{reference} is not in the card"));
-    open_card_asset(dir, Some("README.md"), Some(&repository()), &asset.id)
+    open_card_asset(dir, &["README.md"], Some(&repository()), &asset.id)
         .unwrap()
         .map(|mut opened| {
             let mut bytes = Vec::new();
@@ -116,12 +116,12 @@ fn only_media_the_card_embeds_can_be_opened() {
     // A link's id, a made-up id and a file the card does not name.
     assert_eq!(open(dir, "unnamed.png"), Err(NotACardAsset));
     for id in ["", "logo.png", "00000000000000000000000000000000"] {
-        let refusal = open_card_asset(dir, Some("README.md"), None, id)
+        let refusal = open_card_asset(dir, &["README.md"], None, id)
             .unwrap()
             .unwrap_err();
         assert_eq!(refusal.code, NotACardAsset);
     }
-    let refusal = open_card_asset(dir, None, None, "x").unwrap().unwrap_err();
+    let refusal = open_card_asset(dir, &[], None, "x").unwrap().unwrap_err();
     assert_eq!(refusal.code, NotACardAsset);
 }
 

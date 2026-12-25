@@ -13,6 +13,9 @@ const REMOVED_WITH_CONTENT = [
   'script', 'style', 'iframe', 'object', 'embed', 'noscript', 'template', 'title', 'textarea', 'select', 'svg', 'math',
 ];
 
+/** Put before every id in a document, so none can shadow one of the app's. */
+export const ID_PREFIX = 'user-content-';
+
 /**
  * An image written into the document itself. It loads nothing, and an SVG
  * shown by `<img>` runs no script. Links to `data:` stay forbidden.

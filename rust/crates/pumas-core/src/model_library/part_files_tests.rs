@@ -132,7 +132,8 @@ fn safetensors_layouts_say_which_component_they_hold() {
     );
     assert_eq!((vae.kind, vae.width), (Some(PartKind::Vae), Some(32)));
 
-    let cases: [(&[(&str, &[u64])], PartKind); 9] = [
+    type Tensors<'a> = &'a [(&'a str, &'a [u64])];
+    let cases: [(Tensors, PartKind); 9] = [
         (
             &[("model.embed_tokens.weight", &[151_936, 2560])],
             PartKind::LanguageModel,

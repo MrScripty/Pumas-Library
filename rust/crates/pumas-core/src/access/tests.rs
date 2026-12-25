@@ -68,10 +68,15 @@ fn ids_split_at_the_first_colon_and_round_trip() {
         "llm/qwen/qwen3-8b".parse::<ModelRef>().unwrap(),
         local("llm/qwen/qwen3-8b")
     );
-    for bad in ["", " x", "openrouter:", ":x", "Open Router:x", "a\nb"] {
+    for bad in ["", " x", "openrouter:", "a\nb"] {
         assert!(bad.parse::<ModelRef>().is_err(), "{bad:?}");
     }
     assert!(ModelRef::local("a:b").is_err());
+    // A folder made by hand may hold a colon.
+    assert_eq!(
+        "llm/foo/Model:v2".parse::<ModelRef>().unwrap(),
+        local("llm/foo/Model:v2")
+    );
 }
 
 #[test]
@@ -234,7 +239,12 @@ fn the_first_failing_step_gives_the_reason() {
         .set_plugin("community-tokens", Some("not enrolled".into()))
         .unwrap();
     assert_eq!(ask(&plugin, false), DenialCode::PrincipalNotCurrent);
+    let mut changes = policy.subscribe();
     policy.set_plugin("community-tokens", None).unwrap();
+    assert!(changes.has_changed().unwrap());
+    changes.mark_unchanged();
+    policy.set_plugin("community-tokens", None).unwrap();
+    assert!(!changes.has_changed().unwrap());
     assert_eq!(ask(&plugin, false), DenialCode::UnknownModel);
     assert_eq!(ask(&plugin, true), DenialCode::ModelNotGranted);
 }
@@ -269,7 +279,7 @@ fn grants_are_kept_across_a_restart_and_the_later_one_replaces() {
     let (reopened, _) = open(dir.path());
     assert_eq!(reopened.snapshot(), policy.snapshot());
     assert_eq!(reopened.snapshot().grants.len(), 3);
-    assert!(reopened.requires_endpoint_key());
+    assert!(reopened.snapshot().require_endpoint_key);
     assert!(decide(&reopened, &Principal::Owner, &remote("openrouter:x"), &[]).is_allowed());
 
     // A change takes effect at the next decision, and one that changes
@@ -305,6 +315,24 @@ fn refused_changes_say_why_and_change_nothing() {
         kind(policy.set_grant(GrantRequest::new(Principal::Owner, one(local("llm/a/b"))))),
         AccessErrorKind::Invalid
     );
+    // A model that would be read back as another one, or not at all.
+    policy.set_plugin("community-tokens", None).unwrap();
+    for model in [
+        ModelRef::Local("openai:gpt".into()),
+        ModelRef::Local(String::new()),
+        ModelRef::Remote {
+            provider: "llm/a".into(),
+            model: "b".into(),
+        },
+    ] {
+        assert_eq!(
+            kind(policy.set_grant(GrantRequest::new(
+                Principal::plugin("community-tokens").unwrap(),
+                one(model)
+            ))),
+            AccessErrorKind::Invalid
+        );
+    }
     for unknown in ["plugin:unheard-of", "endpoint_key:0123456789abcdef"] {
         assert_eq!(
             kind(policy.set_grant(GrantRequest::new(
@@ -325,6 +353,8 @@ fn refused_changes_say_why_and_change_nothing() {
         ))
         .unwrap();
     assert_eq!(policy.snapshot().grants.len(), 2);
+    let (reopened, _) = open(dir.path());
+    assert_eq!(reopened.snapshot(), policy.snapshot());
 }
 
 #[test]
@@ -392,6 +422,91 @@ fn a_grant_follows_a_library_model_that_moves() {
     // A model that no grant names changes nothing.
     policy.relocate_model("llm/x", "llm/y").unwrap();
     assert_eq!(policy.grants_of(&plugin), moved);
+}
+
+#[test]
+fn a_moved_model_is_not_opened_by_grants_left_from_a_model_that_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (policy, _) = open(dir.path());
+    let plugin = community_tokens(&policy);
+    policy.set_plugin("other", None).unwrap();
+    let other = Principal::plugin("other").unwrap();
+    let (old, new) = (local("llm/a/b"), local("diffusion/a/b"));
+    for principal in [&plugin, &other] {
+        policy
+            .set_grant(GrantRequest::new(principal.clone(), one(new.clone())))
+            .unwrap();
+    }
+    policy
+        .set_grant(
+            GrantRequest::new(plugin.clone(), one(old.clone()))
+                .with_operations([operation("chat")]),
+        )
+        .unwrap();
+    policy.relocate_model("llm/a/b", "diffusion/a/b").unwrap();
+    assert!(decide(&policy, &plugin, &new, &["chat"]).is_allowed());
+    assert_eq!(
+        denial(decide(&policy, &plugin, &new, &["embeddings"])),
+        DenialCode::OperationNotGranted
+    );
+    assert_eq!(
+        denial(decide(&policy, &other, &new, &[])),
+        DenialCode::ModelNotGranted
+    );
+}
+
+#[tokio::test]
+async fn relocating_a_library_model_moves_its_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let api = crate::PumasApi::builder(dir.path())
+        .auto_create_dirs(true)
+        .with_connectivity_probe(false)
+        .with_hf_client(false)
+        .with_process_manager(false)
+        .build()
+        .await
+        .unwrap();
+    let policy = api.access_policy().unwrap();
+    let plugin = community_tokens(&policy);
+    policy
+        .set_grant(GrantRequest::new(plugin.clone(), one(local("llm/a/b"))))
+        .unwrap();
+    api.model_library()
+        .notify_model_relocated("llm/a/b", "diffusion/a/b")
+        .await;
+    assert!(decide(&policy, &plugin, &local("diffusion/a/b"), &[]).is_allowed());
+}
+
+#[tokio::test]
+async fn a_required_key_stays_required_when_the_policy_cannot_be_read() {
+    for (content, refused) in [
+        (r#"{"version": 2, "require_endpoint_key": true}"#, true),
+        (r#"{"version": 2, "require_endpoint_key": false}"#, false),
+        // It cannot be told, so it is taken to be required.
+        (r#"{"version": 2}"#, true),
+        ("{", true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(POLICY_FILE), content).unwrap();
+        let (policy, _) = open(dir.path());
+        assert_eq!(policy.snapshot().require_endpoint_key, refused, "{content}");
+        match policy.authenticate_without_key() {
+            Ok(principal) => assert!(!refused && principal == Principal::Owner, "{content}"),
+            Err(refusal) => {
+                assert!(refused, "{content}");
+                assert_eq!(refusal.code, KeyRefusalCode::Unverifiable);
+                assert!(refusal.reason.contains("cannot read"));
+            }
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (policy, _) = open(dir.path());
+    assert_eq!(policy.authenticate_without_key().unwrap(), Principal::Owner);
+    policy.set_require_endpoint_key(true).unwrap();
+    assert_eq!(
+        policy.authenticate_without_key().unwrap_err().code,
+        KeyRefusalCode::Missing
+    );
 }
 
 #[tokio::test]
@@ -618,4 +733,133 @@ async fn a_key_whose_record_cannot_be_saved_leaves_nothing_behind() {
         memory.get(SecretKind::EndpointKey, &issued.record.id),
         Some(key)
     );
+}
+
+#[tokio::test]
+async fn a_keychain_that_does_not_answer_does_not_keep_a_revoked_key_working() {
+    let dir = tempfile::tempdir().unwrap();
+    let (policy, _) = open(dir.path());
+    let leaked = policy.create_endpoint_key("leaked", None).await.unwrap();
+    let other = policy.create_endpoint_key("other", None).await.unwrap();
+    // Only `leaked` has been checked in this run.
+    let (secrets, memory) = SecretStore::in_memory();
+    for issued in [&leaked, &other] {
+        memory.put(
+            SecretKind::EndpointKey,
+            &issued.record.id,
+            issued.key.expose(),
+        );
+    }
+    let policy = AccessPolicy::open(dir.path(), secrets);
+    policy.authenticate(leaked.key.expose()).await.unwrap();
+
+    // The keychain waits at a prompt.
+    let (unlock, unlocked) = std::sync::mpsc::channel::<()>();
+    let (waiting, is_waiting) = tokio::sync::oneshot::channel();
+    memory.before_next_store(move || {
+        let _ = waiting.send(());
+        let _ = unlocked.recv();
+    });
+    let creating = tokio::spawn({
+        let policy = policy.clone();
+        async move { policy.create_endpoint_key("new", None).await }
+    });
+    is_waiting.await.unwrap();
+
+    let revoking = tokio::spawn({
+        let (policy, id) = (policy.clone(), leaked.record.id.clone());
+        async move { policy.revoke_endpoint_key(&id).await }
+    });
+    // Its own checks wait together, and are told why they are refused.
+    let checks =
+        futures::future::join_all((0..8).map(|_| policy.authenticate(other.key.expose()))).await;
+    for check in checks {
+        let refusal = check.unwrap_err();
+        assert_eq!(refusal.code, KeyRefusalCode::Unverifiable);
+        assert!(refusal.reason.contains("unlocked"));
+    }
+    let revoked = revoking.await.unwrap().unwrap();
+    assert!(revoked.not_removed.is_some());
+    assert_eq!(
+        policy
+            .authenticate(leaked.key.expose())
+            .await
+            .unwrap_err()
+            .code,
+        KeyRefusalCode::Revoked
+    );
+
+    // Once it is unlocked, what was asked of it is done.
+    unlock.send(()).unwrap();
+    creating.await.unwrap().unwrap();
+    policy.authenticate(other.key.expose()).await.unwrap();
+    policy.revoke_endpoint_key(&leaked.record.id).await.unwrap();
+    assert!(memory
+        .get(SecretKind::EndpointKey, &leaked.record.id)
+        .is_none());
+}
+
+#[tokio::test]
+async fn a_key_revoked_while_it_is_rotated_stays_revoked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (policy, memory) = open(dir.path());
+    let issued = policy.create_endpoint_key("a", None).await.unwrap();
+    let id = issued.record.id.clone();
+    let runtime = tokio::runtime::Handle::current();
+    let (done, revoked) = tokio::sync::oneshot::channel();
+    memory.before_next_store({
+        let (policy, id) = (policy.clone(), id.clone());
+        move || {
+            let revoking = policy.clone();
+            runtime.spawn(async move {
+                let _ = done.send(revoking.revoke_endpoint_key(&id).await);
+            });
+            while policy.snapshot().keys[0].revoked_at.is_none() {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    });
+    assert_eq!(
+        policy.rotate_endpoint_key(&id).await.unwrap_err().kind(),
+        AccessErrorKind::Invalid
+    );
+    assert_eq!(revoked.await.unwrap().unwrap().not_removed, None);
+    assert!(memory.get(SecretKind::EndpointKey, &id).is_none());
+    assert_eq!(
+        policy
+            .authenticate(issued.key.expose())
+            .await
+            .unwrap_err()
+            .code,
+        KeyRefusalCode::Revoked
+    );
+}
+
+#[tokio::test]
+async fn a_key_given_in_place_of_its_id_is_not_repeated() {
+    let dir = tempfile::tempdir().unwrap();
+    let (policy, _) = open(dir.path());
+    let issued = policy.create_endpoint_key("a", None).await.unwrap();
+    let key = issued.key.expose();
+    for reason in [
+        policy
+            .revoke_endpoint_key(key)
+            .await
+            .unwrap_err()
+            .to_string(),
+        policy
+            .rotate_endpoint_key(key)
+            .await
+            .unwrap_err()
+            .to_string(),
+        policy.remove_grant(key).unwrap_err().to_string(),
+        key.parse::<Principal>().unwrap_err().to_string(),
+        format!("endpoint_key:{key}")
+            .parse::<Principal>()
+            .unwrap_err()
+            .to_string(),
+        Principal::plugin(key).unwrap_err().to_string(),
+    ] {
+        assert!(!reason.contains(key), "{reason}");
+    }
 }

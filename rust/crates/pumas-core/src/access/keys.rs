@@ -96,7 +96,7 @@ pub struct RevokedEndpointKey {
     pub not_removed: Option<String>,
 }
 
-/// Why a presented key was refused.
+/// Why a presented key, or a request without one, was refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyRefusal {
     pub code: KeyRefusalCode,
@@ -106,6 +106,8 @@ pub struct KeyRefusal {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum KeyRefusalCode {
+    /// No key was presented and this Pumas requires one.
+    Missing,
     /// Not a key this Pumas made, or not its current value.
     Unknown,
     /// The owner revoked it.

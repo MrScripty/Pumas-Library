@@ -110,7 +110,9 @@ and the records of endpoint keys (id, label, user, dates) are in
 `launcher-data/metadata/access_policy.json`. A key's value, or a digest of
 it, is never in that file: the value is in the OS keychain and in the one
 answer that makes or rotates it. A policy file that cannot be read is left as
-it is and allows only the owner's use of local models.
+it is and allows only the owner's use of local models. If the owner required an
+endpoint key, or the file no longer says whether they did, a request without
+one is then refused too.
 
 ### Redaction
 

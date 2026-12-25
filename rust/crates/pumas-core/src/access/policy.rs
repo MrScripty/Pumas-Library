@@ -7,6 +7,7 @@ use super::{
     RevokedEndpointKey, OWNER_LOCAL_GRANT,
 };
 use crate::secret_store::{SecretKind, SecretStore};
+use futures::future::{BoxFuture, FutureExt, Shared};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -19,8 +20,8 @@ pub const POLICY_FILE: &str = "access_policy.json";
 
 const POLICY_VERSION: u32 = 1;
 
-/// How long checking a key waits for the keychain, which may be showing an
-/// unlock prompt. The read goes on, so a later request finds its result.
+/// How long checking or revoking a key waits for the keychain, which may be
+/// showing an unlock prompt. The keychain work goes on after that.
 const KEYCHAIN_WAIT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,23 +56,37 @@ pub struct AccessSnapshot {
     /// Every key made, revoked ones included.
     pub keys: Vec<EndpointKeyRecord>,
     /// Whether requests without an endpoint key are refused on `/v1` and
-    /// model operations. Off by default.
+    /// model operations. Off by default; on when the saved policy cannot be
+    /// read and does not say.
     pub require_endpoint_key: bool,
     /// Why the saved policy cannot be used, when it cannot. Only the
     /// built-in grant then applies, and no change is accepted.
     pub unavailable: Option<String>,
 }
 
+/// A saved policy that cannot be used.
+#[derive(Debug, Clone)]
+struct Unreadable {
+    reason: String,
+    /// What the file still says about requiring an endpoint key.
+    require_endpoint_key: Option<bool>,
+}
+
+type KeyRead = Shared<BoxFuture<'static, Result<Option<KeyDigest>, AccessError>>>;
+
 struct Inner {
     path: PathBuf,
     secrets: SecretStore,
     /// The saved policy, or why it cannot be read.
-    state: RwLock<Result<Arc<PolicyDocument>, String>>,
+    state: RwLock<Result<Arc<PolicyDocument>, Unreadable>>,
     /// Held across a change and its save, so changes never interleave.
     /// Decisions read `state` and never wait for the disk.
     changing: Mutex<()>,
-    /// Held across a key change and its keychain work.
+    /// Held across work on the keychain's endpoint keys.
     changing_keys: Mutex<()>,
+    /// Keys being read from the secret store: one read for each, however
+    /// many requests wait for it.
+    reading: Mutex<HashMap<String, KeyRead>>,
     /// Digests of keys already read from the secret store.
     verifiers: Mutex<HashMap<String, KeyDigest>>,
     /// Plugins that may be principals: `None` when current, else why not.
@@ -101,7 +116,17 @@ fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
 
-fn read(path: &Path) -> Result<PolicyDocument, String> {
+fn read(path: &Path) -> Result<PolicyDocument, Unreadable> {
+    read_document(path).map_err(|reason| Unreadable {
+        reason: format!("{reason}. Move the file away to start again with the default policy"),
+        require_endpoint_key: crate::metadata::atomic_read_json::<serde_json::Value>(path)
+            .ok()
+            .flatten()
+            .and_then(|saved| saved.get("require_endpoint_key")?.as_bool()),
+    })
+}
+
+fn read_document(path: &Path) -> Result<PolicyDocument, String> {
     let document = crate::metadata::atomic_read_json::<PolicyDocument>(path)
         .map_err(|error| {
             format!(
@@ -127,8 +152,8 @@ impl AccessPolicy {
     pub fn open(metadata_dir: &Path, secrets: SecretStore) -> Self {
         let path = metadata_dir.join(POLICY_FILE);
         let state = read(&path).map(Arc::new);
-        if let Err(reason) = &state {
-            tracing::warn!("{reason}");
+        if let Err(unreadable) = &state {
+            tracing::warn!("{}", unreadable.reason);
         }
         Self {
             inner: Arc::new(Inner {
@@ -137,6 +162,7 @@ impl AccessPolicy {
                 state: RwLock::new(state),
                 changing: Mutex::new(()),
                 changing_keys: Mutex::new(()),
+                reading: Mutex::default(),
                 verifiers: Mutex::default(),
                 plugins: RwLock::default(),
                 revision: watch::Sender::new(0),
@@ -144,12 +170,18 @@ impl AccessPolicy {
         }
     }
 
-    fn state(&self) -> Result<Arc<PolicyDocument>, String> {
+    fn state(&self) -> Result<Arc<PolicyDocument>, Unreadable> {
         self.inner
             .state
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// The saved policy, for a change to it.
+    fn readable(&self) -> Result<Arc<PolicyDocument>, AccessError> {
+        self.state()
+            .map_err(|unreadable| AccessError::unavailable(unreadable.reason))
     }
 
     /// Apply `change` to a copy, save it, then use it. A change that fails
@@ -159,41 +191,60 @@ impl AccessPolicy {
         change: impl FnOnce(&mut PolicyDocument) -> Result<T, AccessError>,
     ) -> Result<T, AccessError> {
         let _changing = lock(&self.inner.changing);
-        let current = self.state().map_err(AccessError::unavailable)?;
+        let current = self.readable()?;
         let mut document = PolicyDocument::clone(&current);
         let result = change(&mut document)?;
         if document != *current {
-            crate::metadata::atomic_write_json(&self.inner.path, &document, false).map_err(
-                |error| {
-                    AccessError::unavailable(format!("the access policy cannot be saved: {error}"))
-                },
-            )?;
+            if let Err(error) =
+                crate::metadata::atomic_write_json(&self.inner.path, &document, false)
+            {
+                // The file may have been replaced and only its directory not
+                // synced. The change then is the saved policy, and applies.
+                if !read_document(&self.inner.path).is_ok_and(|saved| saved == document) {
+                    return Err(AccessError::unavailable(format!(
+                        "the access policy cannot be saved: {error}"
+                    )));
+                }
+                tracing::warn!("{error}");
+            }
             *self
                 .inner
                 .state
                 .write()
                 .unwrap_or_else(PoisonError::into_inner) = Ok(Arc::new(document));
-            self.inner.revision.send_modify(|revision| *revision += 1);
+            self.changed();
         }
         Ok(result)
     }
 
-    /// Changes each time the policy does.
+    fn changed(&self) {
+        self.inner.revision.send_modify(|revision| *revision += 1);
+    }
+
+    /// Changes each time a decision may.
     pub fn subscribe(&self) -> watch::Receiver<u64> {
         self.inner.revision.subscribe()
     }
 
     pub fn snapshot(&self) -> AccessSnapshot {
-        let (document, unavailable) = match self.state() {
-            Ok(document) => (document, None),
-            Err(reason) => (Arc::default(), Some(reason)),
+        let (document, require_endpoint_key, unavailable) = match self.state() {
+            Ok(document) => {
+                let required = document.require_endpoint_key;
+                (document, required, None)
+            }
+            // Unless the file says otherwise, the owner may have required one.
+            Err(unreadable) => (
+                Arc::default(),
+                unreadable.require_endpoint_key.unwrap_or(true),
+                Some(unreadable.reason),
+            ),
         };
         AccessSnapshot {
             grants: std::iter::once(owner_local_grant())
                 .chain(document.grants.iter().cloned())
                 .collect(),
             keys: document.keys.clone(),
-            require_endpoint_key: document.require_endpoint_key,
+            require_endpoint_key,
             unavailable,
         }
     }
@@ -207,11 +258,28 @@ impl AccessPolicy {
             .collect()
     }
 
-    /// Whether requests without an endpoint key are refused on `/v1` and
-    /// model operations.
-    pub fn requires_endpoint_key(&self) -> bool {
-        self.state()
-            .is_ok_and(|document| document.require_endpoint_key)
+    /// The principal of a `/v1` or model-operations request that presents no
+    /// endpoint key: the owner, unless keys are required.
+    pub fn authenticate_without_key(&self) -> Result<Principal, KeyRefusal> {
+        let snapshot = self.snapshot();
+        if !snapshot.require_endpoint_key {
+            return Ok(Principal::Owner);
+        }
+        let (code, reason) = if snapshot.unavailable.is_none() {
+            (
+                KeyRefusalCode::Missing,
+                "this Pumas requires an endpoint key; send one as Authorization: Bearer <key>",
+            )
+        } else {
+            (
+                KeyRefusalCode::Unverifiable,
+                "Pumas cannot read its saved access policy, which may require an endpoint key",
+            )
+        };
+        Err(KeyRefusal {
+            code,
+            reason: reason.to_owned(),
+        })
     }
 
     /// Require an endpoint key on `/v1` and model operations, or stop
@@ -227,11 +295,15 @@ impl AccessPolicy {
     /// now (`not_current`), such as a removed enrolment.
     pub fn set_plugin(&self, id: &str, not_current: Option<String>) -> Result<(), AccessError> {
         Principal::plugin(id)?;
-        self.inner
+        let earlier = self
+            .inner
             .plugins
             .write()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(id.to_owned(), not_current);
+            .insert(id.to_owned(), not_current.clone());
+        if earlier != Some(not_current) {
+            self.changed();
+        }
         Ok(())
     }
 
@@ -334,8 +406,10 @@ impl AccessPolicy {
     /// keeps its id.
     pub fn set_grant(&self, request: GrantRequest) -> Result<Grant, AccessError> {
         request.validate()?;
-        self.check_principal(&request.principal)?;
-        self.change(|document| upsert(document, request))
+        self.change(|document| {
+            self.check_principal(&request.principal)?;
+            upsert(document, request)
+        })
     }
 
     /// Replace every single-model grant of `principal` with `requests`, in
@@ -363,8 +437,8 @@ impl AccessPolicy {
                 return Err(AccessError::invalid("a model is granted twice"));
             }
         }
-        self.check_principal(principal)?;
         self.change(|document| {
+            self.check_principal(principal)?;
             let is_replaced = |grant: &Grant| {
                 grant.principal == *principal
                     && matches!(grant.selector, ModelSelector::Model { .. })
@@ -399,43 +473,37 @@ impl AccessPolicy {
                 .grants
                 .iter()
                 .position(|grant| grant.id == id)
-                .ok_or_else(|| {
-                    AccessError::not_found(format!("there is no access grant {id:?}"))
-                })?;
+                .ok_or_else(|| AccessError::not_found("there is no access grant with this id"))?;
             Ok(document.grants.remove(index))
         })
     }
 
     /// Follow a library model that moved: grants of `old` become grants of
-    /// `new`.
+    /// `new`. A model never moves onto another, so a grant that already names
+    /// `new` was made for a model that is gone, and must not open this one.
     pub(crate) fn relocate_model(&self, old: &str, new: &str) -> Result<(), AccessError> {
-        let (old, new) = (ModelRef::local(old)?, ModelRef::local(new)?);
+        let one = |id| {
+            Ok(ModelSelector::Model {
+                model: ModelRef::local(id)?,
+            })
+        };
+        let (old, new) = (one(old)?, one(new)?);
+        if old == new {
+            return Ok(());
+        }
         self.change(|document| {
-            let names = |model: &ModelRef| ModelSelector::Model {
-                model: model.clone(),
-            };
-            let mut index = 0;
-            while index < document.grants.len() {
-                if document.grants[index].selector == names(&old) {
-                    let principal = document.grants[index].principal.clone();
-                    // A grant already made for the new id is the later choice.
-                    if document
-                        .grants
-                        .iter()
-                        .any(|grant| grant.principal == principal && grant.selector == names(&new))
-                    {
-                        document.grants.remove(index);
-                        continue;
-                    }
-                    document.grants[index].selector = names(&new);
+            document.grants.retain(|grant| grant.selector != new);
+            for grant in &mut document.grants {
+                if grant.selector == old {
+                    grant.selector = new.clone();
                 }
-                index += 1;
             }
             Ok(())
         })
     }
 
-    /// Refuse a grant to a principal that does not exist.
+    /// Refuse a grant to a principal that does not exist. Called within a
+    /// change, so a key revoked meanwhile gets none.
     fn check_principal(&self, principal: &Principal) -> Result<(), AccessError> {
         match self.refused_principal(principal) {
             // A connector's models can be chosen before it is enrolled.
@@ -448,9 +516,10 @@ impl AccessPolicy {
             Some(denial) if denial.code == DenialCode::UnknownPrincipal => {
                 Err(AccessError::not_found(denial.reason))
             }
-            Some(denial) if denial.code == DenialCode::PolicyUnavailable => Err(
-                AccessError::unavailable(self.state().err().unwrap_or(denial.reason)),
-            ),
+            Some(denial) if denial.code == DenialCode::PolicyUnavailable => Err(self
+                .readable()
+                .err()
+                .unwrap_or_else(|| AccessError::unavailable(denial.reason))),
             Some(denial) => Err(AccessError::invalid(denial.reason)),
             None => Ok(()),
         }
@@ -468,7 +537,7 @@ impl AccessPolicy {
         let label = label_of("label", label)?;
         let user = user.map(|user| label_of("user", user)).transpose()?;
         self.on_keychain(move |policy, secrets| {
-            policy.state().map_err(AccessError::unavailable)?;
+            policy.readable()?;
             let record = EndpointKeyRecord {
                 id: keys::random_id(),
                 label,
@@ -502,7 +571,7 @@ impl AccessPolicy {
     pub async fn rotate_endpoint_key(&self, id: &str) -> Result<IssuedEndpointKey, AccessError> {
         let id = id.to_owned();
         self.on_keychain(move |policy, secrets| {
-            let mut record = policy.current_key(&id)?;
+            let mut record = current_key(&mut PolicyDocument::clone(&*policy.readable()?), &id)?.clone();
             let old = secrets
                 .load(SecretKind::EndpointKey, &id)
                 .map_err(|refusal| AccessError::unavailable(refusal.into_reason()))?;
@@ -512,7 +581,8 @@ impl AccessPolicy {
                 .map_err(|refusal| AccessError::unavailable(refusal.into_reason()))?;
             record.rotated_at = Some(now());
             let saved = policy.change(|document| {
-                key_record(document, &id)?.rotated_at = record.rotated_at.clone();
+                // It may have been revoked while the keychain worked.
+                current_key(document, &id)?.rotated_at = record.rotated_at.clone();
                 Ok(())
             });
             if let Err(error) = saved {
@@ -538,29 +608,38 @@ impl AccessPolicy {
     /// Revoke the key `id`: refused from now on, and its grants removed. Its
     /// record stays, so reports can name it.
     pub async fn revoke_endpoint_key(&self, id: &str) -> Result<RevokedEndpointKey, AccessError> {
-        let id = id.to_owned();
-        self.on_keychain(move |policy, secrets| {
-            let principal = Principal::EndpointKey(id.clone());
-            // Refused first: a keychain that cannot delete must not leave
-            // the key working.
+        let (policy, key) = (self.clone(), id.to_owned());
+        // Refused first, without waiting for the keychain: one that does not
+        // answer or cannot delete must not leave the key working.
+        let record = crate::secret_store::off_runtime(move || {
+            let principal = Principal::EndpointKey(key.clone());
             let record = policy.change(|document| {
-                let record = key_record(document, &id)?;
+                let record = key_record(document, &key)?;
                 record.revoked_at.get_or_insert_with(now);
                 let record = record.clone();
                 document.grants.retain(|grant| grant.principal != principal);
                 Ok(record)
             })?;
-            policy.forget(&id);
-            let not_removed = secrets
-                .delete(SecretKind::EndpointKey, &id)
-                .err()
-                .map(|refusal| refusal.into_reason());
-            Ok(RevokedEndpointKey {
-                record,
-                not_removed,
-            })
+            policy.forget(&key);
+            Ok(record)
         })
         .await
+        .map_err(|error| AccessError::unavailable(error.to_string()))??;
+        let key = id.to_owned();
+        let removal = self.on_keychain(move |_, secrets| {
+            secrets
+                .delete(SecretKind::EndpointKey, &key)
+                .map(drop)
+                .map_err(|refusal| AccessError::unavailable(refusal.into_reason()))
+        });
+        let not_removed = match tokio::time::timeout(KEYCHAIN_WAIT, removal).await {
+            Ok(removed) => removed.err().map(|error| error.reason().to_owned()),
+            Err(_) => Some(NO_ANSWER.to_owned()),
+        };
+        Ok(RevokedEndpointKey {
+            record,
+            not_removed,
+        })
     }
 
     /// The principal a presented endpoint key establishes, or why it is
@@ -585,29 +664,55 @@ impl AccessPolicy {
             }),
         };
         current()?;
-        let known = lock(&self.inner.verifiers).get(id).copied();
-        let verifier = match known {
+        let verifier = match self.known(id) {
             Some(verifier) => verifier,
-            None => self.read_verifier(id).await?,
+            None => {
+                let read = self.read_verifier(id).await;
+                // It may have been revoked while the keychain was read; that
+                // is then the reason.
+                current()?;
+                read?
+            }
         };
         if !keys::matches(&keys::digest(presented), &verifier) {
             return Err(unknown());
         }
-        // It may have been revoked while the keychain was read.
         current()?;
         Ok(principal)
     }
 
     /// Read the key `id` from the secret store to check it from now on.
     async fn read_verifier(&self, id: &str) -> Result<KeyDigest, KeyRefusal> {
-        let wanted = id.to_owned();
-        let read = self.on_keychain(move |policy, secrets| {
-            let key = secrets
-                .load(SecretKind::EndpointKey, &wanted)
-                .map_err(|refusal| AccessError::unavailable(refusal.into_reason()))?;
-            Ok(key.map(|key| policy.remember(&wanted, key.expose())))
-        });
-        let (code, reason) = match tokio::time::timeout(KEYCHAIN_WAIT, read).await {
+        let read = lock(&self.inner.reading)
+            .entry(id.to_owned())
+            .or_insert_with(|| {
+                let (policy, wanted) = (self.clone(), id.to_owned());
+                async move {
+                    policy
+                        .on_keychain(move |policy, secrets| {
+                            if let Some(known) = policy.known(&wanted) {
+                                return Ok(Some(known));
+                            }
+                            let key = secrets.load(SecretKind::EndpointKey, &wanted).map_err(
+                                |refusal| AccessError::unavailable(refusal.into_reason()),
+                            )?;
+                            Ok(key.map(|key| policy.remember(&wanted, key.expose())))
+                        })
+                        .await
+                }
+                .boxed()
+                .shared()
+            })
+            .clone();
+        let answer = tokio::time::timeout(KEYCHAIN_WAIT, read.clone()).await;
+        if answer.is_ok() {
+            // The next check reads again, unless one already does.
+            let mut reading = lock(&self.inner.reading);
+            if reading.get(id).is_some_and(|now| now.ptr_eq(&read)) {
+                reading.remove(id);
+            }
+        }
+        let (code, reason) = match answer {
             Ok(Ok(Some(verifier))) => return Ok(verifier),
             Ok(Ok(None)) => (
                 KeyRefusalCode::Unknown,
@@ -616,7 +721,7 @@ impl AccessPolicy {
             Ok(Err(error)) => (KeyRefusalCode::Unverifiable, error.reason().to_owned()),
             Err(_) => (
                 KeyRefusalCode::Unverifiable,
-                "the OS keychain did not answer in time (it may be waiting to be unlocked); try again once it is unlocked".to_owned(),
+                format!("{NO_ANSWER}; try again once it is unlocked"),
             ),
         };
         Err(KeyRefusal { code, reason })
@@ -644,23 +749,12 @@ impl AccessPolicy {
         digest
     }
 
-    fn forget(&self, id: &str) {
-        lock(&self.inner.verifiers).remove(id);
+    fn known(&self, id: &str) -> Option<KeyDigest> {
+        lock(&self.inner.verifiers).get(id).copied()
     }
 
-    fn current_key(&self, id: &str) -> Result<EndpointKeyRecord, AccessError> {
-        let document = self.state().map_err(AccessError::unavailable)?;
-        let record = document
-            .keys
-            .iter()
-            .find(|key| key.id == id)
-            .ok_or_else(|| no_key(id))?;
-        if record.revoked_at.is_some() {
-            return Err(AccessError::invalid(
-                "this endpoint key was revoked; make a new one",
-            ));
-        }
-        Ok(record.clone())
+    fn forget(&self, id: &str) {
+        lock(&self.inner.verifiers).remove(id);
     }
 }
 
@@ -668,9 +762,7 @@ impl AccessPolicy {
 const UNREADABLE: &str =
     "Pumas cannot read its saved access policy, so only the owner's local models are available";
 
-fn no_key(id: &str) -> AccessError {
-    AccessError::not_found(format!("there is no endpoint key {id:?}"))
-}
+const NO_ANSWER: &str = "the OS keychain did not answer in time (it may be waiting to be unlocked)";
 
 fn key_record<'a>(
     document: &'a mut PolicyDocument,
@@ -680,7 +772,22 @@ fn key_record<'a>(
         .keys
         .iter_mut()
         .find(|key| key.id == id)
-        .ok_or_else(|| no_key(id))
+        // The text is not repeated: it could be a key instead of its id.
+        .ok_or_else(|| AccessError::not_found("there is no endpoint key with this id"))
+}
+
+/// The record of a key that is not revoked.
+fn current_key<'a>(
+    document: &'a mut PolicyDocument,
+    id: &str,
+) -> Result<&'a mut EndpointKeyRecord, AccessError> {
+    let record = key_record(document, id)?;
+    if record.revoked_at.is_some() {
+        return Err(AccessError::invalid(
+            "this endpoint key was revoked; make a new one",
+        ));
+    }
+    Ok(record)
 }
 
 fn label_of(what: &str, value: &str) -> Result<String, AccessError> {

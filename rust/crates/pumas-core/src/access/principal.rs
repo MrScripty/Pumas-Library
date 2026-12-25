@@ -31,9 +31,9 @@ impl Principal {
         if crate::plugins::is_manifest_id(&id) {
             Ok(Self::Plugin(id))
         } else {
-            Err(AccessError::invalid(format!(
-                "{id:?} is not a plugin id (lowercase letters, digits and '-', starting with a letter)"
-            )))
+            Err(AccessError::invalid(
+                "a plugin id is lowercase letters, digits and '-', starting with a letter",
+            ))
         }
     }
 }
@@ -58,9 +58,10 @@ impl FromStr for Principal {
             Some(("endpoint_key", id)) if super::keys::is_key_id(id) => {
                 Ok(Self::EndpointKey(id.to_owned()))
             }
-            _ => Err(AccessError::invalid(format!(
-                "{value:?} is not a principal; use \"owner\", \"plugin:<plugin id>\" or \"endpoint_key:<key id>\""
-            ))),
+            // The text is not repeated: it could hold a key instead of its id.
+            _ => Err(AccessError::invalid(
+                "a principal is \"owner\", \"plugin:<plugin id>\" or \"endpoint_key:<key id>\"",
+            )),
         }
     }
 }

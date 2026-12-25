@@ -19,10 +19,10 @@ pub enum ExecutionLocation {
 /// One model, by the id the policy, the usage ledger and discovery share.
 ///
 /// A library model is its library id (`llm/qwen/qwen3-8b`). A provider's
-/// model is `<provider id>:<provider's model id>`. A library id never holds
-/// `:` and a provider id never does either, so an id is remote exactly when
-/// it holds one, and it splits at the first: `ollama-cloud:gemma4:31b` is
-/// `gemma4:31b` at `ollama-cloud`.
+/// model is `<provider id>:<provider's model id>`. An id is remote exactly
+/// when the text before its first `:` is a provider id:
+/// `ollama-cloud:gemma4:31b` is `gemma4:31b` at `ollama-cloud`. A library id
+/// has a `/` before any `:` its folder names hold, so it is not.
 ///
 /// This is an identity, not a request's `model` field: a served alias may
 /// hold `:` and must be resolved to its library id first.
@@ -41,11 +41,17 @@ fn valid_part(value: &str) -> bool {
     !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
 }
 
+/// The provider id and model id that `id` is made of, if it is a provider's.
+fn provider_split(id: &str) -> Option<(&str, &str)> {
+    id.split_once(':')
+        .filter(|(provider, _)| crate::plugins::is_manifest_id(provider))
+}
+
 impl ModelRef {
     /// The library model `id`.
     pub fn local(id: impl Into<String>) -> Result<Self, AccessError> {
         let id = id.into();
-        if valid_part(&id) && !id.contains(':') {
+        if valid_part(&id) && provider_split(&id).is_none() {
             Ok(Self::Local(id))
         } else {
             Err(AccessError::invalid(format!(
@@ -105,7 +111,7 @@ impl FromStr for ModelRef {
     type Err = AccessError;
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.split_once(':') {
+        match provider_split(value) {
             Some((provider, model)) => Self::remote(provider, model),
             None => Self::local(value),
         }

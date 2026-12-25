@@ -82,6 +82,10 @@ impl ModelSelector {
             Self::Provider { provider } if !crate::plugins::is_manifest_id(provider) => Err(
                 AccessError::invalid(format!("{provider:?} is not a provider id")),
             ),
+            // Its parts are public, so they may not make one written id.
+            Self::Model { model } if model.to_string().parse().as_ref() != Ok(model) => Err(
+                AccessError::invalid(format!("\"{model}\" does not name one model")),
+            ),
             _ => Ok(()),
         }
     }

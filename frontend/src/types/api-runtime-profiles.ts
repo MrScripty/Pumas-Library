@@ -12,6 +12,10 @@ import type {
   ModelRunOptionsOutcome as DesktopModelRunOptionsOutcome,
   ModelRunOptions as DesktopModelRunOptions,
   ProviderRunOption as DesktopProviderRunOption,
+  ModelPartsOutcome as DesktopModelPartsOutcome,
+  ModelPartsParams as DesktopModelPartsParams,
+  ModelComponentsOutcome as DesktopModelComponentsOutcome,
+  ClearedModelComponentsOutcome as DesktopClearedModelComponentsOutcome,
   PlacementEstimate as DesktopPlacementEstimate,
   PlacementFit as DesktopPlacementFit,
   ServingRequestControl as DesktopServingRequestControl,
@@ -45,6 +49,20 @@ export type ProviderRunOption = DesktopProviderRunOption;
 export type PlacementEstimate = DesktopPlacementEstimate;
 export type PlacementFit = DesktopPlacementFit;
 export type ParallelRequestsPlan = NonNullable<ProviderRunOption['parallel_requests']>;
+
+// Declared by the backend (`get_model_parts`) and generated: the files a
+// model's runtimes load it from, what is connected and what could be.
+export type ModelPartsResponse = DesktopModelPartsOutcome;
+export type ModelParts = ModelPartsResponse['parts'];
+/** What to ask beside the model; `candidates: false` leaves out the search for files that fit. */
+export type ModelPartsQuestion = Omit<DesktopModelPartsParams, 'model_id'>;
+export type RuntimeParts = ModelParts['runtimes'][number];
+export type ModelPart = RuntimeParts['parts'][number];
+export type PartFile = ModelParts['files'][number];
+export type PartFit = ModelPart['candidates'][number]['fit'];
+export type ModelComponentsResponse = DesktopModelComponentsOutcome;
+export type ModelComponents = NonNullable<ModelComponentsResponse['components']>;
+export type ClearModelComponentsResponse = DesktopClearedModelComponentsOutcome;
 
 /** The run being set up, sent with `get_model_run_options`. */
 export interface ModelRunOptionsDraft {

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Parts**: connect the files of a model that is loaded from several, such as
+  FLUX.3 with its text encoder and VAE. A model's details, and the panel that
+  runs it, show the parts its engine needs, what is connected, and which
+  library files fit each part, with the reason. When exactly one file is
+  confirmed to fit a part, it is suggested; you still save the choice. A part
+  the library does not have is named by the kind of file that is missing. It
+  works for stable-diffusion.cpp and Strata. `get_model_parts` returns the
+  same answer.
 - Masks for image editing with stable-diffusion.cpp models. An image part of
   a `/v1/model-operations` prompt can have `"role": "mask"`: white changes,
   black is kept. Models list the roles they take in `image_roles`, and a mask
@@ -36,12 +44,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - JSON-RPC methods to manage access: `get_access_policy`, `set_access_grant`,
   `remove_access_grant`, `check_access`, `set_access_settings`,
   `create_endpoint_key`, `rotate_endpoint_key` and `revoke_endpoint_key`.
+- Find models shows matching models Pumas has already seen at once, and adds
+  Hugging Face's own results when they arrive. Saved results say when they were
+  last seen, and no model is listed twice.
+- `search_hf_models` takes `local` (`only` for the models Pumas has seen,
+  without a request; `include` to add them after the search's own results) and
+  `session` (one search box, whose typing sends only the last search). Its
+  answer says where it comes from (`answered_from`, `observed_at`) and why
+  Hugging Face did not answer (`notice`).
 
 ### Changed
 
 - The models you share through a connector are now grants of the access policy,
   so a model can be shared for some endpoints only. Your picked models, their
   names and the allowed endpoints are taken over at the first start.
+- Everything Pumas keeps from Hugging Face (searches, models, file lists and
+  details) is now in one searchable database, under the one size limit. What
+  earlier versions saved is moved into it at the first start.
+- A search that cannot reach Hugging Face, or that Hugging Face refuses because
+  of too many requests, now answers with the matching models Pumas has seen and
+  says so. Before, it was an error.
+- Fewer Hugging Face requests: details of a model that any earlier search
+  listed need none, signed in or not; a search for fewer results than an
+  earlier one is answered by it; identical searches at the same time share one
+  request; and while Hugging Face asks for a pause, only **Refresh** still
+  sends a search, and no file sizes are requested for results.
 - The interface no longer includes React Aria and `loglevel`; small hooks and
   a logger of its own replace them. Tooltips behave as before.
 - Pumas builds with Rust 1.99.1 (was 1.92.0). The code changes are lint fixes
@@ -54,6 +81,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- llama.cpp and other language model engines refuse a GGUF whose header shows
+  another kind of model, such as a FLUX diffusion model, before anything
+  starts. The reason names the engine that can run it. Before, llama.cpp took
+  the file and failed to load it.
+- A model llama.cpp fails to load no longer leaves its router needing a
+  restart when the router confirms that the model is not loaded. The error now
+  includes the router's reason.
 - Text-to-image requests to stable-diffusion.cpp models accept `steps`,
   `guidance`, `sampling_method` and `scheduler`, as their capabilities say.
   Before, only requests with an image did.

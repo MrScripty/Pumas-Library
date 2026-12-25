@@ -107,12 +107,13 @@ async fn learn(api: &PumasApi, repos: &[&str]) {
         client.get_model_info_cached(repo).await.unwrap();
     }
 }
-fn cache_path(root: &std::path::Path, base: &str, repo: &str) -> std::path::PathBuf {
+/// The anonymous detail record of `repo`, or `None`.
+fn cached(root: &std::path::Path, base: &str, repo: &str) -> Option<String> {
+    store(root).read_detail(&key(base, repo)).unwrap()
+}
+fn key(base: &str, repo: &str) -> String {
     use sha2::{Digest, Sha256};
-    root.join("cache").join(format!(
-        "hf_{}_metadata_v1.json",
-        hex::encode(Sha256::digest(format!("{base}/models/{repo}").as_bytes()))
-    ))
+    hex::encode(Sha256::digest(format!("{base}/models/{repo}").as_bytes()))
 }
 fn edit(
     root: &std::path::Path,
@@ -120,10 +121,9 @@ fn edit(
     repo: &str,
     change: impl FnOnce(&mut serde_json::Value),
 ) {
-    let path = cache_path(root, base, repo);
-    let mut record = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let mut record = serde_json::from_str(&cached(root, base, repo).unwrap()).unwrap();
     change(&mut record);
-    crate::metadata::atomic_write_json(&path, &record, false).unwrap();
+    store(root).put_test_detail(&key(base, repo), &record.to_string());
 }
 fn provenance(model: &models::HuggingFaceModel) -> &serde_json::Value {
     &model.model_card.as_ref().unwrap()["pumas_discovery"]
@@ -267,6 +267,7 @@ async fn a_detail_left_out_of_the_listing_does_not_return_through_its_search_row
                 serving_task: None,
                 observed_at: None,
                 cached: false,
+                seen_with: None,
             })
             .unwrap();
     }
@@ -378,7 +379,7 @@ async fn signed_in_and_anonymous_details_both_appear_offline_and_stay_after_sign
     let root = tempfile::tempdir().unwrap();
     let api = source.api(root.path()).await;
     learn(&api, &["acme/public"]).await;
-    let anonymous = std::fs::read(cache_path(root.path(), &source.base, "acme/public")).unwrap();
+    let anonymous = cached(root.path(), &source.base, "acme/public");
     let client = api.primary().hf_client.as_ref().unwrap();
     client
         .set_metadata_fixture_auth(Some("owned-local-fixture".into()))
@@ -390,12 +391,9 @@ async fn signed_in_and_anonymous_details_both_appear_offline_and_stay_after_sign
     );
     // A signed-in lookup of a repository already seen anonymously is
     // recorded apart and never replaces the anonymous card.
-    client.get_model_info_cached("acme/public").await.unwrap();
-    assert_eq!(
-        anonymous,
-        std::fs::read(cache_path(root.path(), &source.base, "acme/public")).unwrap()
-    );
-    assert!(!cache_path(root.path(), &source.base, "acme/private").exists());
+    client.get_model_info("acme/public").await.unwrap();
+    assert_eq!(anonymous, cached(root.path(), &source.base, "acme/public"));
+    assert!(cached(root.path(), &source.base, "acme/private").is_none());
     client.set_metadata_fixture_auth(None).await;
     source.stop().await;
     let before = snapshot(root.path());
@@ -485,10 +483,11 @@ async fn public_cache_search_does_not_authorize_live_download_or_hide_live_denia
         api.get_hf_download_details("acme/public", &[]).await,
         Err(PumasError::Network { .. })
     ));
-    assert!(matches!(
-        api.search_hf_models("public", None, 10).await,
-        Err(PumasError::Network { .. })
-    ));
+    // An ordinary search offline shows the known model, marked cached; it
+    // still authorizes nothing.
+    let known = api.search_hf_models("public", None, 10).await.unwrap();
+    assert_eq!(known.len(), 1);
+    assert!(known[0].cached);
     assert!(matches!(
         api.start_hf_download(&request).await,
         Err(PumasError::Network { .. })
@@ -529,7 +528,7 @@ async fn source_corruption_future_identity_and_revision_admission_remain_read_on
     learn(&foreign, &["foreign/other"]).await;
     foreign.shutdown_downloads().await.unwrap();
     drop(foreign);
-    std::fs::write(cache_path(root.path(), &source.base, "acme/corrupt"), b"{").unwrap();
+    store(root.path()).put_test_detail(&key(&source.base, "acme/corrupt"), "{");
     edit(root.path(), &source.base, "acme/future", |record| {
         record["version"] = 9.into();
     });
@@ -542,12 +541,24 @@ async fn source_corruption_future_identity_and_revision_admission_remain_read_on
     let before = snapshot(root.path());
     source.stop().await;
     let found = api.search_hf_models("cache:", None, 100).await.unwrap();
+    // Only the readable record from this source is listed as one; of the
+    // others, only what the catalog learned from their responses.
     assert_eq!(
         found
             .iter()
-            .map(|model| model.repo_id.as_str())
+            .map(|model| (
+                model.repo_id.as_str(),
+                provenance(model)["source"].as_str().unwrap()
+            ))
             .collect::<Vec<_>>(),
-        ["acme/public"]
+        [
+            ("acme/corrupt", "hf-search-cache"),
+            ("acme/future", "hf-search-cache"),
+            ("acme/public", "anonymous-hf-detail-cache"),
+            ("acme/revision", "hf-search-cache"),
+            ("acme/wrong", "hf-search-cache"),
+            ("foreign/other", "hf-search-cache"),
+        ]
     );
     assert_eq!(before, snapshot(root.path()));
     api.shutdown_downloads().await.unwrap();
@@ -622,37 +633,19 @@ async fn public_limits_and_native_pagination_and_filters_are_deterministic() {
 #[tokio::test]
 async fn public_discovery_reads_past_the_former_record_and_scan_limits() {
     // Detail records share the HF cache size bound and have no count or scan
-    // limit of their own: unreadable records, many other files and an
-    // oversized record are skipped, not refused.
+    // limit of their own: unreadable records and an oversized record
+    // are skipped, not refused.
     let mut source = LocalSource::new(records(&["acme/public"]), "max-age=3600").await;
     let root = tempfile::tempdir().unwrap();
     let api = source.api(root.path()).await;
     learn(&api, &["acme/public"]).await;
     source.stop().await;
+    let records = store(root.path());
     for index in 0..300 {
-        std::fs::write(
-            root.path()
-                .join("cache")
-                .join(format!("hf_{index:064x}_metadata_v1.json")),
-            b"{}",
-        )
-        .unwrap();
+        records.put_test_detail(&format!("{index:064x}"), "{}");
     }
-    for index in 0..4096 {
-        std::fs::write(
-            root.path().join("cache").join(format!("foreign-{index}")),
-            b"{}",
-        )
-        .unwrap();
-    }
-    let oversized = root
-        .path()
-        .join("cache")
-        .join(format!("hf_{}_metadata_v1.json", "f".repeat(64)));
-    std::fs::File::create(&oversized)
-        .unwrap()
-        .set_len(8 * 1024 * 1024)
-        .unwrap();
+    records.put_test_detail(&"f".repeat(64), &" ".repeat(8 * 1024 * 1024));
+    drop(records);
     let before = snapshot(root.path());
     let found = api.search_hf_models("cache:", None, 100).await.unwrap();
     assert_eq!(
@@ -663,38 +656,5 @@ async fn public_discovery_reads_past_the_former_record_and_scan_limits() {
         ["acme/public"]
     );
     assert_eq!(before, snapshot(root.path()));
-    api.shutdown_downloads().await.unwrap();
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn public_discovery_refuses_nonregular_entries_without_following_or_blocking() {
-    let mut source = LocalSource::new(records(&["acme/public"]), "max-age=3600").await;
-    let root = tempfile::tempdir().unwrap();
-    let api = source.api(root.path()).await;
-    learn(&api, &["acme/public"]).await;
-    source.stop().await;
-    let outside = root.path().join("outside");
-    std::fs::write(&outside, b"sentinel").unwrap();
-    let target = root
-        .path()
-        .join("cache")
-        .join(format!("hf_{}_metadata_v1.json", "f".repeat(64)));
-    std::os::unix::fs::symlink(&outside, &target).unwrap();
-    assert!(api.search_hf_models("cache:", None, 100).await.is_err());
-    assert_eq!(std::fs::read(&outside).unwrap(), b"sentinel");
-    std::fs::remove_file(&target).unwrap();
-    nix::unistd::mkfifo(
-        &target,
-        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
-    )
-    .unwrap();
-    assert!(tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        api.search_hf_models("cache:", None, 100)
-    )
-    .await
-    .unwrap()
-    .is_err());
     api.shutdown_downloads().await.unwrap();
 }

@@ -749,6 +749,7 @@ fn hugging_face_model() -> HuggingFaceModel {
         serving_task: None,
         observed_at: Some("2026-12-01T00:00:00Z".into()),
         cached: false,
+        seen_with: None,
     }
 }
 

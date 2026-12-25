@@ -1094,6 +1094,8 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         SearchHfModelsParams,
         SetHfCacheSettingsParams,
         HfCacheSettingsOutcome,
+        SetCardMediaSettingsParams,
+        CardMediaSettingsOutcome,
         DownloadModelFromHfParams,
         StartModelConversionParams,
         ConversionIdParams,

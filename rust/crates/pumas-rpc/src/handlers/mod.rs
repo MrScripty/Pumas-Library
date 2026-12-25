@@ -2209,6 +2209,8 @@ async fn dispatch_method(
         "search_hf_models" => boxed(|| models::search_hf_models(state, params)).await,
         "get_hf_cache_settings" => boxed(|| models::get_hf_cache_settings(state)).await,
         "set_hf_cache_settings" => boxed(|| models::set_hf_cache_settings(state, params)).await,
+        "get_card_media_settings" => boxed(|| models::get_card_media_settings(state)).await,
+        "set_card_media_settings" => boxed(|| models::set_card_media_settings(state, params)).await,
         "get_related_models" => boxed(|| models::get_related_models(state, params)).await,
         "import_batch" => boxed(|| models::import_batch(state, params)).await,
         "import_external_diffusers_directory" => {

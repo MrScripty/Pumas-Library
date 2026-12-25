@@ -1409,6 +1409,55 @@ impl HfCacheSettingsOutcome {
     }
 }
 
+/// How much card media each model may store.
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct CardMediaSettingsWire {
+    /// Bytes per model. 0 means card media is not saved.
+    max_bytes: u64,
+    max_files: u32,
+    /// The limits a new install starts with.
+    default_max_bytes: u64,
+    default_max_files: u32,
+}
+
+/// `get_card_media_settings` and `set_card_media_settings` result. A failed
+/// call has no `settings` and names the public reason.
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct CardMediaSettingsOutcome {
+    success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings: Option<CardMediaSettingsWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
+    error: Option<String>,
+}
+
+impl CardMediaSettingsOutcome {
+    pub(crate) fn from_result(
+        result: pumas_library::Result<pumas_library::CardMediaSettings>,
+    ) -> Self {
+        match result {
+            Ok(pumas_library::CardMediaSettings { limits, defaults }) => Self {
+                success: true,
+                settings: Some(CardMediaSettingsWire {
+                    max_bytes: limits.max_bytes,
+                    max_files: limits.max_files,
+                    default_max_bytes: defaults.max_bytes,
+                    default_max_files: defaults.max_files,
+                }),
+                error: None,
+            },
+            Err(error) => Self {
+                success: false,
+                settings: None,
+                error: Some(PublicError::from(&error).message.into_owned()),
+            },
+        }
+    }
+}
+
 /// `search_hf_models` result. A failed search keeps `models` empty and names
 /// the public reason. Each model says whether it is cached and when Hugging
 /// Face was last seen listing it.

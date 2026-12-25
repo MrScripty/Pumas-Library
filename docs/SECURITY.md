@@ -87,6 +87,21 @@ maintainer explicitly announces otherwise.
   elements are not on the list. Any other SVG gets a placeholder that says why.
   What an image may draw grows with its size, so a card with many or very large
   images is still slow to show.
+- Fetching a card's media lets the card name an address Pumas contacts
+  (`network/public_fetch.rs`). Only `http` and `https` addresses on the public
+  internet are contacted: names are resolved by Pumas, every non-public result
+  is dropped, the connection goes to the addresses that were checked, and each
+  redirect is checked again. No proxy is used, because a proxy would resolve
+  the name itself. No cookies, referrer or credentials from the address are
+  sent; the Hugging Face token goes only to Hugging Face, and only for files of
+  the model's own repository. A file is stored only when its first bytes are a
+  known image, video or audio type, under a name Pumas makes, in
+  `.pumas-card/` of the model's folder, within the per-model limits. The
+  manifest there is read as untrusted input. Files that are refused count
+  against limits of their own, so a card cannot keep Pumas downloading. A
+  public address that belongs to this computer or its network, which IPv6
+  allows, cannot be told from any other; what it answers never reaches the
+  card's author.
 - Model paths, import roots, URLs, archives, and generated runtime commands are
   privileged inputs and must be validated at their receiving boundary.
 

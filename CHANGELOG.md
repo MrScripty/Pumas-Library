@@ -50,6 +50,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   base model, languages and so on) are listed by name. Markdown licenses and
   your own notes use the same display. Nothing loads from the web when you
   open a card; a file that is not stored shows a placeholder with the reason.
+- The images, video and audio a model card shows are saved with the model when
+  it is downloaded or imported. For models you already have, **Library
+  maintenance** and the card's own tab show how many files and bytes are
+  missing and fetch them when you ask. A setting limits the size (200 MB) and
+  number (200) of files per model. Files on private or local addresses are
+  never fetched, and each file that is not saved says why.
+- `get_card_media_settings` and `set_card_media_settings`; the companion
+  backfill reports `card_media` per model and in total.
 - `get_model_documents` also returns each document's `format`, `body`,
   `front_matter` and `assets`. `content` is unchanged.
 - The library crate has one access policy (`pumas_library::access`): grants

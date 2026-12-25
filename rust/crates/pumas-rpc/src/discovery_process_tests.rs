@@ -347,7 +347,7 @@ async fn native_fence_competing_bootstrap_cancellation_and_same_url_restart() {
         .header(
             header::ACCESS_CONTROL_REQUEST_HEADERS,
             format!(
-                "content-type,{HTTP_INSTANCE_GENERATION_HEADER},{HTTP_SERVICE_GENERATION_HEADER}"
+                "content-type,{HTTP_INSTANCE_GENERATION_HEADER},{HTTP_SERVICE_GENERATION_HEADER},x-pumas-app,x-pumas-group"
             ),
         )
         .send()
@@ -359,6 +359,7 @@ async fn native_fence_competing_bootstrap_cancellation_and_same_url_restart() {
         .unwrap();
     assert!(allowed.contains(HTTP_INSTANCE_GENERATION_HEADER));
     assert!(allowed.contains(HTTP_SERVICE_GENERATION_HEADER));
+    assert!(allowed.contains("x-pumas-app") && allowed.contains("x-pumas-group"));
 
     // Inject only rendezvous metadata in a real running process fixture. A
     // successor row cannot rebind the listener's retained generation.

@@ -210,7 +210,7 @@ fn failure(error: TorchOperationError) -> (StatusCode, Rejection, bool) {
             ),
             false,
         ),
-        E::Transport | E::Cancelled => (
+        E::Unreached | E::Transport | E::Cancelled => (
             StatusCode::BAD_GATEWAY,
             ErrorCode::TransportLost.into(),
             true,

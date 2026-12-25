@@ -2,7 +2,9 @@
 //! duration deadline, queue, or replay is introduced here.
 
 use super::openai_gateway_model_echo::SseModelEcho;
+use crate::access::Caller;
 use crate::http_transport::RequestDisconnect;
+use crate::request_record::RequestRecord;
 use crate::server::ShutdownRequest;
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderValue};
@@ -90,32 +92,44 @@ async fn await_cancellation(
 }
 
 /// Forward a provider's event stream as it arrives. With `echo`, each
-/// `data:` event's `model` becomes the ID the client requested.
+/// `data:` event's `model` becomes the ID the client requested. The record of
+/// `caller` is told when the lifetime ends the stream.
 pub(super) fn progressive_response(
     response: reqwest::Response,
     lifetime: GenerationTransport,
     max_bytes: usize,
     echo: Option<SseModelEcho>,
+    caller: Caller,
 ) -> Response {
     let status = response.status();
     let content_type = response.headers().get(header::CONTENT_TYPE).cloned();
     let stream = futures::stream::try_unfold(
-        (Some(response.bytes_stream()), lifetime, 0usize, echo),
-        move |(stream, mut lifetime, count, mut echo)| async move {
+        (
+            Some(response.bytes_stream()),
+            lifetime,
+            0usize,
+            echo,
+            caller,
+        ),
+        move |(stream, mut lifetime, count, mut echo, caller)| async move {
             // The provider's end was seen; the echo's held line was flushed.
             let Some(mut stream) = stream else {
                 return Ok(None);
             };
             let chunk = tokio::select! {
                 biased;
-                () = lifetime.cancelled() => return Err(transport_error()),
+                () = lifetime.cancelled() => {
+                    caller.record(RequestRecord::stopped);
+                    return Err(transport_error());
+                }
                 chunk = stream.next() => chunk,
             };
             match chunk {
                 None => match echo.as_mut().map(SseModelEcho::finish) {
-                    Some(rest) if !rest.is_empty() => {
-                        Ok(Some((Bytes::from(rest), (None, lifetime, count, echo))))
-                    }
+                    Some(rest) if !rest.is_empty() => Ok(Some((
+                        Bytes::from(rest),
+                        (None, lifetime, count, echo, caller),
+                    ))),
                     _ => Ok(None),
                 },
                 // The bound counts the provider's bytes, before any echo.
@@ -125,7 +139,7 @@ pub(super) fn progressive_response(
                         Some(echo) => Bytes::from(echo.push(&chunk)),
                         None => chunk,
                     };
-                    Ok(Some((chunk, (Some(stream), lifetime, count, echo))))
+                    Ok(Some((chunk, (Some(stream), lifetime, count, echo, caller))))
                 }
                 Some(_) => Err(transport_error()),
             }

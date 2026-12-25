@@ -16,6 +16,13 @@ import type {
   SetAccessSettingsRequest,
 } from './api-access';
 import type {
+  ClearUsageResponse,
+  UsageReportQuery,
+  UsageReportResponse,
+  UsageSettings,
+  UsageSettingsResponse,
+} from './api-usage';
+import type {
   ConnectorCommandResponse,
   ConnectorVersionsResponse,
   GetConnectorStatusResponse,
@@ -128,6 +135,16 @@ export interface DesktopBridgeUtilityAPI {
   /** Give a key a new value, only in this answer. The old one stops working. */
   rotate_endpoint_key(keyId: string): Promise<EndpointKeyResponse>;
   revoke_endpoint_key(keyId: string): Promise<EndpointKeyResponse>;
+
+  // ========================================
+  // Usage ledger (ADR 0018 section 7)
+  // ========================================
+  /** Requests and usage of a period, grouped and filtered */
+  get_usage_report(query: UsageReportQuery): Promise<UsageReportResponse>;
+  /** How long records are kept. Older ones are deleted at once. */
+  set_usage_settings(settings: UsageSettings): Promise<UsageSettingsResponse>;
+  /** Delete every record of a finished request */
+  clear_usage_records(): Promise<ClearUsageResponse>;
 
 
 

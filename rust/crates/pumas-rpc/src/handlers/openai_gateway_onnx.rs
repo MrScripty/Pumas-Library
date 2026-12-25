@@ -1,6 +1,8 @@
 //! ONNX Runtime OpenAI-compatible gateway adapter.
 
 use super::openai_gateway::openai_error_response_with_code;
+use crate::access::Caller;
+use crate::request_record::RequestRecord;
 use crate::server::AppState;
 use axum::{
     http::StatusCode,
@@ -13,7 +15,7 @@ use pumas_library::{
     OnnxRuntimeError, OnnxRuntimeErrorCode, OpenAiGatewayEndpoint,
 };
 use serde_json::{json, Value};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tracing::{debug, warn};
 
 // Request-scoped fixture sequencing only. It neither grants admission nor
@@ -32,14 +34,21 @@ pub(crate) async fn handle_onnx_request(
     requested_model: &str,
     endpoint: OpenAiGatewayEndpoint,
     body: Value,
+    caller: &Caller,
     admission: Option<&AtomicBool>,
 ) -> Response {
-    match endpoint {
+    let ran = AtomicBool::new(false);
+    let admission = admission.unwrap_or(&ran);
+    let response = match endpoint {
         OpenAiGatewayEndpoint::Rerank => {
             handle_onnx_rerank(state, served, requested_model, body, admission).await
         }
         _ => handle_onnx_embedding(state, served, requested_model, endpoint, body, admission).await,
+    };
+    if admission.load(Ordering::Acquire) {
+        caller.record(RequestRecord::sent);
     }
+    response
 }
 
 /// Score a Jina/Cohere-style rerank request on a cross-encoder session. The
@@ -50,7 +59,7 @@ async fn handle_onnx_rerank(
     served: &ServedModelStatus,
     requested_model: &str,
     body: Value,
-    admission: Option<&AtomicBool>,
+    admission: &AtomicBool,
 ) -> Response {
     let (request, top_n) = match parse_rerank_request(served, &body) {
         Ok(parsed) => parsed,
@@ -65,7 +74,7 @@ async fn handle_onnx_rerank(
     );
     match state
         .onnx_session_manager
-        .rerank_with_admission(request, admission)
+        .rerank_with_admission(request, Some(admission))
         .await
     {
         Ok(response) => Json(rerank_response(response, requested_model, top_n)).into_response(),
@@ -191,7 +200,7 @@ async fn handle_onnx_embedding(
     requested_model: &str,
     endpoint: OpenAiGatewayEndpoint,
     body: Value,
-    admission: Option<&AtomicBool>,
+    admission: &AtomicBool,
 ) -> Response {
     if endpoint != OpenAiGatewayEndpoint::Embeddings {
         return openai_error_response_with_code(
@@ -221,7 +230,7 @@ async fn handle_onnx_embedding(
     }
     match state
         .onnx_session_manager
-        .embed_with_admission(request, admission)
+        .embed_with_admission(request, Some(admission))
         .await
     {
         Ok(response) => Json(openai_embedding_response(response, requested_model)).into_response(),

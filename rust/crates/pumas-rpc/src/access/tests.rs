@@ -6,24 +6,31 @@ use pumas_library::access::{
     AccessPolicy, GrantRequest, ModelRef, ModelSelector, OperationName, Principal,
 };
 use pumas_library::secret_store::{MemorySecrets, SecretKind, SecretStore};
+use pumas_library::usage::UsageLedger;
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
-const WRITER: &str = "llm/acme/writer";
+pub(crate) const WRITER: &str = "llm/acme/writer";
 const VECTORS: &str = "embedding/acme/vectors";
 
-struct Pumas {
-    root: tempfile::TempDir,
+pub(crate) struct Pumas {
+    pub(crate) root: tempfile::TempDir,
     server: ServerHandle,
-    policy: AccessPolicy,
+    pub(crate) policy: AccessPolicy,
+    pub(crate) usage: UsageLedger,
     memory: Arc<MemorySecrets>,
     seen: Seen,
 }
 
 impl Pumas {
-    async fn start() -> Self {
+    pub(crate) async fn start() -> Self {
+        Self::start_with(&[]).await
+    }
+
+    /// Also serve these models: the runtime's address, library id and alias.
+    pub(crate) async fn start_with(more: &[(String, &str, &str)]) -> Self {
         let root = tempfile::TempDir::new().unwrap();
         let (runtime, seen) = spawn_runtime().await;
         let (secrets, memory) = SecretStore::in_memory();
@@ -31,24 +38,32 @@ impl Pumas {
             crate::handlers::test_support::build_test_api_with_secrets(root.path(), secrets).await;
         serve(&api, &runtime, WRITER, "writer").await;
         serve(&api, &runtime, VECTORS, "vectors").await;
+        for (runtime, id, alias) in more {
+            serve(&api, runtime, id, alias).await;
+        }
         let library = api.model_library().clone();
         let policy = api.access_policy().unwrap();
+        let usage = api.usage_ledger().unwrap();
         let server = crate::server::tests::start_test_server(api, root.path())
             .await
             .unwrap();
         catalogue(&library, WRITER, "text-generation");
         catalogue(&library, VECTORS, "feature-extraction");
+        for (_, id, _) in more {
+            catalogue(&library, id, "text-generation");
+        }
         Self {
             root,
             server,
             policy,
+            usage,
             memory,
             seen,
         }
     }
 
     /// A new key and its principal.
-    async fn key(&self) -> (String, Principal) {
+    pub(crate) async fn key(&self) -> (String, Principal) {
         let issued = self
             .policy
             .create_endpoint_key("Laptop", Some("Sam"))
@@ -88,15 +103,20 @@ impl Pumas {
         )
     }
 
-    async fn get(&self, key: Option<&str>, path: &str) -> (StatusCode, Value) {
+    pub(crate) async fn get(&self, key: Option<&str>, path: &str) -> (StatusCode, Value) {
         self.send(key, Method::GET, path, None).await
     }
 
-    async fn post(&self, key: Option<&str>, path: &str, body: Value) -> (StatusCode, Value) {
+    pub(crate) async fn post(
+        &self,
+        key: Option<&str>,
+        path: &str,
+        body: Value,
+    ) -> (StatusCode, Value) {
         self.send(key, Method::POST, path, Some(body)).await
     }
 
-    async fn rpc(&self, method: &str, params: Value) -> Value {
+    pub(crate) async fn rpc(&self, method: &str, params: Value) -> Value {
         let (status, body) = self
             .post(
                 None,
@@ -109,22 +129,26 @@ impl Pumas {
         body["result"].clone()
     }
 
+    pub(crate) fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.server.addr())
+    }
+
     fn sent_to_runtime(&self) -> Vec<Value> {
         std::mem::take(&mut *self.seen.lock().unwrap())
     }
 }
 
-fn one(id: &str) -> ModelSelector {
+pub(crate) fn one(id: &str) -> ModelSelector {
     ModelSelector::Model {
         model: ModelRef::local(id).unwrap(),
     }
 }
 
-fn chat(model: &str) -> Value {
+pub(crate) fn chat(model: &str) -> Value {
     json!({"model": model, "messages": [{"role": "user", "content": "hi"}]})
 }
 
-fn typed(model: &str) -> Value {
+pub(crate) fn typed(model: &str) -> Value {
     json!({"contract_version": 1, "request_id": "request-1", "model": model,
         "capability": "chat_generation", "output": "text",
         "input": {"kind": "messages", "messages": [{"role": "user", "content": "hi"}]},
@@ -403,7 +427,10 @@ async fn a_key_reads_and_deletes_only_the_artifacts_it_made() {
     let data = pumas.root.path().join("launcher-data");
     let store = || crate::artifacts::ArtifactStore::for_launcher_data(&data);
     let mut ids = Vec::new();
-    for store in [store(), store().made_by(&super::Caller(principal.clone()))] {
+    for store in [
+        store(),
+        store().made_by(&super::Caller::from(principal.clone())),
+    ] {
         let (id, dir) = store.stage().await.unwrap();
         std::fs::write(dir.join("mesh.glb"), b"glTF\x02\0\0\0mesh").unwrap();
         store

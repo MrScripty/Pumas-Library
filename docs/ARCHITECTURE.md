@@ -113,6 +113,13 @@ dependency bindings, link exclusions). A model whose files are not found stays,
 marked `model_files_missing`; only a person's own delete, or a move that carries
 the records along, removes it (`index/model_index/model_records.rs`).
 
+The index grows only with its contents. `index/model_index/content_change.rs`
+decides whether something meaningful changed; without that, no history or feed
+row is written. Newer automatic rows replace the ones they supersede. When more
+than half of the file is empty, `index/model_index/space.rs` rewrites it. The
+instance does this after every start and full reconciliation, as owned work
+that a start never waits for and shutdown does.
+
 A model's category (what it is used for, such as `llm`, `decision`, `video` or
 `embedding`) is metadata. It groups models for display; re-detecting it never
 moves a model or changes its ID, only a family change does. Core

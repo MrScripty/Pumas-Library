@@ -544,7 +544,8 @@ fn offer(sighting: &Sighting, twin: Option<&Path>, own: &OwnVolumes<'_>) -> Foun
         .as_ref()
         .ok()
         .filter(|contents| !contents.not_listed);
-    let models = contents.map(|contents| contents.models.len() + contents.left_out.len());
+    let models = contents.map(|contents| contents.models.len());
+    let left_out = contents.map_or(0, |contents| contents.left_out.len());
     let owner = sighting.marker.as_ref().map(|marker| FoundVolumeOwner {
         library_root: marker
             .library_root
@@ -565,7 +566,7 @@ fn offer(sighting: &Sighting, twin: Option<&Path>, own: &OwnVolumes<'_>) -> Foun
         Some(refusal) => (refusal.code, refusal.reason),
         None => (
             FoundVolumeCode::Ready,
-            description(sighting, owner.as_ref(), models, own),
+            description(sighting, owner.as_ref(), models, own) + &left_out_note(left_out),
         ),
     };
     FoundVolume {
@@ -633,6 +634,14 @@ fn description(
             }
             None => format!("Files of {models} that belong to another Pumas library"),
         },
+    }
+}
+
+fn left_out_note(left_out: usize) -> String {
+    match left_out {
+        0 => String::new(),
+        1 => ". 1 item cannot be used; look inside for the reason".into(),
+        many => format!(". {many} items cannot be used; look inside for the reasons"),
     }
 }
 

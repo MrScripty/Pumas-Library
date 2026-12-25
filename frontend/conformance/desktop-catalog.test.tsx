@@ -880,7 +880,7 @@ describe('actual Rust catalog through bundled preload and renderer', () => {
     expect(screen.getByRole('status')).toHaveTextContent('"open":false');
     fireEvent.click(screen.getByRole('button', {name:'Choose'}));
     await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('"open":true'));
-    const observed: unknown = JSON.parse(screen.getByRole('status').textContent ?? '{}');
+    const observed: unknown = JSON.parse(screen.getByRole('status').textContent);
     if (!isFixtureRecord(observed)) throw new ValidationError('Invalid observed state', 'producer-fixtures');
     expect(observed['paths']).toEqual(paths);
   });

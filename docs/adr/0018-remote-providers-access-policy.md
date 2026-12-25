@@ -1,6 +1,12 @@
 # ADR 0018: Remote model providers, one access policy, and metered cloud usage
 
-Status: Proposed (2026-12-18). Target: v0.10.0. It records the owner's
+Status: Accepted for implementation in v0.10.0 (2026-12-25; proposed
+2026-12-18). On 2026-12-25 the owner asked for the cloud work to be built,
+with Community Tokens as a provider too
+([Owner decisions 2026-12-25](#owner-decisions-2026-12-25)). The owner has not
+answered the open questions one by one; the build uses the
+[defaults recorded for them](#defaults-used-for-the-open-questions), and the
+owner may change any of them. It records the owner's
 decisions of 2026-12-18 and the owner's two corrections of the same day
 (providers are peers; Anthropic publishes a price list)
 ([Owner decisions](#owner-decisions-2026-12-18)), and the owner's direction
@@ -10,8 +16,7 @@ becomes a cloud provider, Ollama Cloud
 the owner decided that requests may wait instead of being refused, and that
 an app may cap its own spending
 ([Owner decisions 2026-12-24](#owner-decisions-2026-12-24)).
-Nothing in it is implemented, and it does not authorize implementation in
-0.9.0. It adds a third plugin kind to the plugin system of
+It adds a third plugin kind to the plugin system of
 [ADR 0014](https://github.com/MrScripty/Pumas-Library/blob/main/docs/adr/0014-inference-backend-plugin-system.md),
 which is itself proposed (its phase 1 manifest registry is merged), and it
 generalizes parts of
@@ -1132,6 +1137,61 @@ Corrections (2026-12-18):
     [gateway brief](https://github.com/MrScripty/Pumas-Library/pull/423).
 16. **An app may set a spend cap for itself.** The scopes, headers and rules in
     section 7 are proposed.
+
+## Owner decisions (2026-12-25)
+
+17. **Build it for v0.10.0.** Cloud models are told apart from local ones,
+    their usage cost is tracked, and plugins connect to OpenRouter, Ollama
+    Cloud and the AI labs' APIs.
+18. **Community Tokens is a provider as well as a connector.** Pumas can use
+    models that others share on the network, not only share its own
+    ([Community Tokens as a provider](#community-tokens-as-a-provider)).
+
+## Community Tokens as a provider
+
+The network's gateway serves one OpenAI-compatible router over every shared
+box, at `https://gateway.communitytokens.org/v1`, with a consumer key as
+`Authorization: Bearer ctk_…`
+([its ADR 0016](https://github.com/economyofwisdom/communitytokens.org/blob/main/docs/adr/0016-unified-gateway-router-and-gateway-subdomain.md)).
+So it is one more manifest of the OpenAI-compatible family, with no adapter of
+its own:
+
+- **Its own id.** `community-tokens` is the connector that shares models, and
+  one id has one kind. The provider takes a separate id. The GUI shows both
+  under the one name, as "use" and "share".
+- **Its own credential.** The consumer key is a provider credential
+  (section 3). It is never the connector's box token or owner key.
+- **The gateway is the owner's choice.** A person may choose another gateway
+  of the network, so `baseUrl` is the default of an owner setting, under the
+  same rule the connector uses for its server.
+- **Free is a price.** Calls cost no money. The manifest declares that as its
+  price source, so a cost budget admits them at zero instead of refusing them
+  as unpriced. Usage is still metered.
+- **No loop.** A model reached through this provider is never offered by the
+  Community Tokens connector, whatever the grants say. The refusal gives that
+  reason.
+- **The notice says who reads it.** Prompts go through the network's gateway
+  to a computer run by a stranger.
+
+## Defaults used for the open questions
+
+| Question | Default |
+| --- | --- |
+| 1. The owner's own budget | Optional. Without one, the GUI shows "no limit set" |
+| 2. Keys on `/v1` | An owner setting, off by default |
+| 3. Owner activity | Shared remote calls ignore it |
+| 4. Owner prices | Allowed for any remote model, as an override or a fallback |
+| 5. Cost units | A budget spans providers only when they share a unit |
+| 6. Reservation size | The input bound is the smaller of the context window and the UTF-8 byte length of the whole serialized request, because a text token covers at least one byte. A request with media, or one that lets the provider add input (web search, server tools, stored conversations), uses the context window |
+| 7. Accounts per provider | One |
+| 8. Endpoint users | A label on keys |
+| 9. `owned_by` | The provider id |
+| 10. Ledger retention | Kept until the owner clears it or sets a retention |
+| 11. Facts the list does not give | Left absent. A cost budget admits a request only when it can be bounded, which question 6 allows for text with a stated `max_tokens` |
+| 12. Ollama plugin id | `ollama-cloud`, shown as "Ollama" |
+| 13. Ollama servings | Proposed for the owner to accept. Old profiles stay as refused records until the owner deletes them |
+| 14. Ollama's files | Pumas offers to remove its own `ollama-versions`, with its size, and says where Ollama's store is. It deletes neither by itself |
+| 15. Time-windowed prices | The peak price |
 
 ## Open questions for the owner
 

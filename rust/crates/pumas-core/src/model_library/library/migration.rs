@@ -1696,6 +1696,11 @@ impl ModelLibrary {
                         message: "Migration target already exists".into(),
                     });
                 }
+                // Before the old ID in the metadata of a hand-moved folder is gone.
+                if let Err(error) = migration_library.carry_records_of_moved_folder(&old_model_id, &source_dir, &metadata) {
+                    mutation.finish_unstarted()?;
+                    return Err(error);
+                }
                 metadata.model_id = Some(target_model_id.clone());
                 apply_target_identity_to_metadata(&mut metadata, &target_model_id);
                 if let Some(category) = resolved_category.as_ref() {
@@ -2435,7 +2440,9 @@ enum PlannedMigrationOutcome {
 /// publication failure may follow a rename and must retain its error outcome.
 fn publication_preflight_outcome(error: PumasError) -> Result<PlannedMigrationOutcome> {
     match error {
-        PumasError::Validation { field, message } if field == "import_publication" => {
+        PumasError::Validation { field, message }
+            if field == "import_publication" || field == ANOTHER_MODELS_FOLDER =>
+        {
             Ok(PlannedMigrationOutcome::BlockedPublication(
                 PumasError::Validation { field, message }.to_string(),
             ))

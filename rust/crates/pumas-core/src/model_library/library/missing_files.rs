@@ -4,6 +4,7 @@
 //! missing, with everything a person recorded about it (see
 //! `index/model_index/model_records.rs`). The mark goes when the files return.
 use super::*;
+use crate::index::same_files;
 
 /// A model file at the top of `model_dir` or one folder below it.
 pub(crate) fn has_importable_model_files(model_dir: &Path) -> bool {
@@ -179,51 +180,81 @@ impl ModelLibrary {
         Ok(true)
     }
 
-    /// The model whose folder a person put in the place of the missing model
-    /// `model_id`, when both models have records. Joining them would show the
-    /// edits of one on the files of the other, so neither is touched: the
-    /// folder can move back, or the missing model can be deleted.
+    /// The model whose folder a person put in the place of `model_id`, when
+    /// Pumas keeps records for `model_id`. Joining them would show the edits
+    /// of one on the files of the other, so neither is touched: the folder can
+    /// move back, or the missing model can be deleted.
     pub(crate) fn another_models_folder(
         &self,
         model_id: &str,
+        model_dir: &Path,
         metadata: &ModelMetadata,
     ) -> Result<Option<String>> {
         let Some(other) = metadata.model_id.as_deref().filter(|id| *id != model_id) else {
             return Ok(None);
         };
-        let stands_in = self.index.get(other)?.is_some()
+        let Some(record) = self.index.get(model_id)? else {
+            return Ok(None);
+        };
+        // A copied folder can name the model it was copied from. Its files
+        // tell; without hashes only a missing model can have been replaced.
+        let files = metadata_to_record(model_id, model_dir, metadata).hashes;
+        let replaced = match same_files(&record.hashes, &files) {
+            Some(same) => !same,
+            None => record.files_missing(),
+        };
+        let stands_in = replaced
+            && self.index.get(other)?.is_some()
             && matches!(self.library_root.join(other).try_exists(), Ok(false))
-            && self
-                .index
-                .get(model_id)?
-                .is_some_and(|record| record.files_missing())
             && !self.identity_is_free(model_id)?;
         Ok(stands_in.then(|| other.to_string()))
     }
 
-    /// Why the folder of `model_id` is not indexed, when it is another model's.
-    pub(crate) async fn refusal_of_another_models_folder(
+    /// Refuse to change `model_id` while its folder is another model's.
+    pub(crate) fn refuse_another_models_folder(
         &self,
         model_id: &str,
-    ) -> Result<Option<String>> {
-        let model_dir = self.library_root.join(model_id);
-        let Ok(Some(metadata)) = load_model_metadata_async(self.clone(), model_dir).await else {
-            return Ok(None);
+        model_dir: &Path,
+    ) -> Result<()> {
+        let Some(metadata) = self.load_metadata(model_dir)? else {
+            return Ok(());
         };
-        Ok(self
-            .another_models_folder(model_id, &metadata)?
-            .map(|other| Self::another_models_folder_error(model_id, &other).to_string()))
+        match self.another_models_folder(model_id, model_dir, &metadata)? {
+            Some(other) => Err(Self::another_models_folder_error(model_id, &other)),
+            None => Ok(()),
+        }
     }
 
     pub(super) fn another_models_folder_error(model_id: &str, other: &str) -> PumasError {
         PumasError::Validation {
-            field: "model_library.folder".into(),
+            field: ANOTHER_MODELS_FOLDER.into(),
             message: format!(
-                "The folder of the missing model {model_id} holds {other}, and both have a \
-                 person's records. Neither was changed; move the folder back, or delete the \
-                 missing model {model_id} to give {other} its place"
+                "The folder of the missing model {model_id} holds {other}, and Pumas keeps \
+                 records for {model_id}. Neither was changed; move the folder back, or delete \
+                 the missing model {model_id} to give {other} its place"
             ),
         }
+    }
+
+    /// Refuse to delete the missing model `model_id` while its folder stands
+    /// in another model's place: its row is what tells them apart.
+    pub(super) fn refuse_delete_of_displaced_model(&self, model_id: &str) -> Result<()> {
+        for model_dir in self.model_dirs() {
+            let (Some(place), Ok(Some(metadata))) = (
+                self.get_model_id(&model_dir),
+                self.load_metadata(&model_dir),
+            ) else {
+                continue;
+            };
+            if metadata.model_id.as_deref() == Some(model_id)
+                && self
+                    .another_models_folder(&place, &model_dir, &metadata)?
+                    .is_some()
+            {
+                return Err(Self::another_models_folder_error(&place, model_id));
+            }
+        }
+        Ok(())
     }
 
     /// Whether another model may take the identity `model_id`: nothing is

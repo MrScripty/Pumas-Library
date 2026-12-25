@@ -56,7 +56,7 @@ use crate::model_library::identifier::{identify_model_type, ModelTypeInfo};
 use crate::model_library::importer::detect_dllm_from_config_json;
 use crate::model_library::mutation_authority::{
     authority_unavailable, owned_mutation_outcome, CustodyRefusal, LibraryImportGuard,
-    LibraryMutationAuthority, MutationTargets,
+    LibraryMutationAuthority, MutationTargets, ANOTHER_MODELS_FOLDER,
 };
 use crate::model_library::naming::normalize_name;
 use crate::model_library::package_facts::{
@@ -1183,6 +1183,9 @@ impl ModelLibrary {
         } else {
             true
         };
+        if let Some(model_id) = model_id.as_deref() {
+            self.refuse_another_models_folder(model_id, model_dir)?;
+        }
         if !ready {
             return Err(PumasError::Validation { field: "import_publication".into(), message: format!("Copied publication at {} has no verified, acknowledged Ready index. Edits and in-place retry cannot finalize it. If it is Ready on disk, finish_retained_import re-verifies and finishes it; otherwise retain it for manual diagnosis", model_dir.display()) });
         }
@@ -2176,7 +2179,7 @@ impl ModelLibrary {
                     .await?
                 {
                     expected = self.index.get(&id)?;
-                } else if let Some(other) = self.another_models_folder(&id, &metadata)? {
+                } else if let Some(other) = self.another_models_folder(&id, model_dir, &metadata)? {
                     let error = Self::another_models_folder_error(&id, &other);
                     result.errors.push((model_dir.clone(), error.to_string()));
                     continue;
@@ -2637,12 +2640,6 @@ impl ModelLibrary {
         reindex: bool,
     ) -> Result<()> {
         let model_dir = self.library_root.join(model_id);
-        if let Some(message) = self.refusal_of_another_models_folder(model_id).await? {
-            return Err(PumasError::Validation {
-                field: "model_library.folder".into(),
-                message,
-            });
-        }
         if let Some(metadata) =
             load_effective_metadata_by_id_async(self.clone(), model_id.to_string()).await?
         {
@@ -3276,7 +3273,9 @@ impl ModelLibrary {
         // the next scan gives that model the ID that is free then.
         let has_folder = model_dir.exists()
             && match load_model_metadata_async(self.clone(), model_dir.clone()).await {
-                Ok(Some(metadata)) => self.another_models_folder(model_id, &metadata)?.is_none(),
+                Ok(Some(metadata)) => self
+                    .another_models_folder(model_id, &model_dir, &metadata)?
+                    .is_none(),
                 _ => true,
             };
         if !has_folder && self.index.get(model_id)?.is_none() {
@@ -3288,6 +3287,21 @@ impl ModelLibrary {
             return Err(PumasError::ModelNotFound {
                 model_id: model_id.to_string(),
             });
+        }
+        if !has_folder {
+            let library = self.clone();
+            let displaced = model_id.to_string();
+            mutation = context
+                .run_blocking("check where the model's folder is", move || {
+                    match library.refuse_delete_of_displaced_model(&displaced) {
+                        Ok(()) => Ok(mutation),
+                        Err(error) => {
+                            mutation.finish_unstarted()?;
+                            Err(error)
+                        }
+                    }
+                })
+                .await??;
         }
         mutation.mark_started();
 
@@ -5170,6 +5184,8 @@ impl ModelLibrary {
             new_family,
             action,
         } = plan;
+        // Before the old ID in the metadata of a hand-moved folder is gone.
+        self.carry_records_of_moved_folder(&model_id, &model_dir, &original_metadata)?;
         let (new_model_id, new_dir) = match action {
             ReclassificationAction::WriteMetadata { result } => {
                 return self
@@ -5691,9 +5707,11 @@ impl ModelLibrary {
             };
             match self.require_finalized_import_edit(&model_dir, Some(&metadata)) {
                 Ok(()) => {}
-                Err(PumasError::Validation { field, message }) if field == "import_publication" => {
+                Err(PumasError::Validation { field, message })
+                    if field == "import_publication" || field == ANOTHER_MODELS_FOLDER =>
+                {
                     let error = PumasError::Validation { field, message };
-                    tracing::warn!(model_id, path = %model_dir.display(), %error, "Duplicate cleanup retained a blocked copied publication");
+                    tracing::warn!(model_id, path = %model_dir.display(), %error, "Duplicate cleanup left a model as it is");
                     report.blocked_models.push((model_id, error.to_string()));
                     continue;
                 }
@@ -5865,12 +5883,6 @@ impl ModelLibrary {
                     let Some(mut metadata) = destination.read_model_metadata()? else {
                         continue;
                     };
-                    if self
-                        .another_models_folder(&retained.model_id, &metadata)?
-                        .is_some()
-                    {
-                        continue;
-                    }
                     let expected_index = self.index.get(&retained.model_id)?;
                     if metadata.model_id.as_deref() != Some(&retained.model_id) {
                         metadata.model_id = Some(retained.model_id.clone());
@@ -6033,7 +6045,7 @@ async fn project_metadata_async(
         }).transpose()?.unwrap_or_default();
         apply_recommended_backend_hint(&mut normalized, &active_bindings);
         let after = serde_json::to_value(&normalized)?;
-        if let Some(existing) = existing {
+        if let Some(existing) = &existing {
             if serde_json::to_value(existing)? == after {
                 return Ok(None);
             }
@@ -6054,6 +6066,10 @@ async fn project_metadata_async(
             }
         };
         if effect != MetadataProjectionEffect::Preview {
+            // Before the old ID in the metadata of a hand-moved folder is gone.
+            if let (Some(model_id), Some(existing)) = (normalized.model_id.as_deref(), &existing) {
+                library.carry_records_of_moved_folder(model_id, &model_dir, existing)?;
+            }
             library.write_metadata_projection(&path, &normalized)?;
         }
         Ok(rewrite)
@@ -6232,7 +6248,7 @@ impl ModelLibrary {
             .await?
         {
             expected = self.index.get(&model_id)?;
-        } else if let Some(other) = self.another_models_folder(&model_id, &metadata)? {
+        } else if let Some(other) = self.another_models_folder(&model_id, model_dir, &metadata)? {
             return Err(Self::another_models_folder_error(&model_id, &other));
         }
         let mut publication_grant = self

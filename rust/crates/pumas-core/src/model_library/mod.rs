@@ -70,6 +70,8 @@ mod mutation_authority;
 mod naming;
 mod package_facts;
 mod package_selection;
+pub(crate) mod part_files;
+pub mod parts;
 mod read_only;
 pub mod sharding;
 mod task_signature;
@@ -173,9 +175,10 @@ pub(crate) use package_facts::gguf::test_gguf_with_string_keys;
 #[cfg(test)]
 pub(crate) use package_facts::gguf::LayerBytes;
 pub(crate) use package_facts::gguf::{
-    gguf_chat_template_thinking, gguf_declares_decision_head, gguf_package_has_ranking_head,
-    gguf_serving_facts, gguf_tensor_placement, is_primary_gguf_name, probe_gguf_decision_head,
-    GgufDecisionHeadProbe, GgufTensorPlacement, MAX_GGUF_METADATA_PREFIX_BYTES,
+    gguf_chat_template_thinking, gguf_declares_decision_head, gguf_layout,
+    gguf_package_has_ranking_head, gguf_serving_facts, gguf_tensor_placement, is_primary_gguf_name,
+    probe_gguf_decision_head, GgufDecisionHeadProbe, GgufLayout, GgufTensorPlacement,
+    MAX_GGUF_METADATA_PREFIX_BYTES,
 };
 pub use read_only::PumasReadOnlyLibrary;
 pub use task_signature::{

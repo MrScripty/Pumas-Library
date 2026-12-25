@@ -159,6 +159,34 @@ impl LlamaCppRouterClient {
         require_loaded: bool,
         deadline: tokio::time::Instant,
     ) -> Result<bool, String> {
+        match self.router_catalog(endpoint, deadline).await? {
+            Some(catalog) => router_catalog_model_ready(&catalog, model_id, require_loaded),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether the router's catalog lists the model as unloaded, whatever
+    /// its last load attempt did.
+    pub(crate) async fn router_model_unloaded(
+        &self,
+        endpoint: &str,
+        model_id: &str,
+        deadline: tokio::time::Instant,
+    ) -> Result<bool, String> {
+        match self.router_catalog(endpoint, deadline).await? {
+            Some(catalog) => {
+                router_catalog_model_status(&catalog, model_id, false).map(|s| s == "unloaded")
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// The router's model catalog, or `None` while it cannot answer yet.
+    async fn router_catalog(
+        &self,
+        endpoint: &str,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<serde_json::Value>, String> {
         let url = llama_cpp_router_models_url(endpoint);
         let response = self
             .http
@@ -169,11 +197,11 @@ impl LlamaCppRouterClient {
             .await;
         let response = match response {
             Ok(response) => response,
-            Err(error) if error.is_connect() || error.is_timeout() => return Ok(false),
+            Err(error) if error.is_connect() || error.is_timeout() => return Ok(None),
             Err(_) => return Err("llama.cpp router readiness request failed".into()),
         };
         if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
-            return Ok(false);
+            return Ok(None);
         }
         if response.status() != reqwest::StatusCode::OK {
             return Err(format!(
@@ -181,13 +209,13 @@ impl LlamaCppRouterClient {
                 response.status()
             ));
         }
-        let payload = read_bounded_json(
+        read_bounded_json(
             response,
             PROVIDER_CATALOG_BYTES,
             "llama.cpp router model endpoint",
         )
-        .await?;
-        router_catalog_model_ready(&payload, model_id, require_loaded)
+        .await
+        .map(Some)
     }
 
     pub(crate) async fn router_context_catalog(
@@ -488,6 +516,15 @@ fn router_catalog_model_ready(
     model_id: &str,
     require_loaded: bool,
 ) -> Result<bool, String> {
+    let status = router_catalog_model_status(payload, model_id, require_loaded)?;
+    Ok(status == "loaded" || !require_loaded)
+}
+
+fn router_catalog_model_status<'a>(
+    payload: &'a serde_json::Value,
+    model_id: &str,
+    require_loaded: bool,
+) -> Result<&'a str, String> {
     let rows = payload
         .get("data")
         .and_then(serde_json::Value::as_array)
@@ -504,10 +541,7 @@ fn router_catalog_model_ready(
     let status = model
         .get("status")
         .ok_or("llama.cpp router catalog omitted model status")?;
-    match router_catalog_status(status, require_loaded)? {
-        "loaded" => Ok(true),
-        _ => Ok(!require_loaded),
-    }
+    router_catalog_status(status, require_loaded)
 }
 
 fn router_catalog_status(status: &serde_json::Value, require_loaded: bool) -> Result<&str, String> {

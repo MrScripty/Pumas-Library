@@ -97,6 +97,10 @@ export function rpcRequestTimeoutMs(method: string): number {
   // bounds an abandoned call.
   if (method === 'backfill_library_companion_files'
     || method === 'backfill_model_companion_files') return 21_600_000;
+  // The first question starts the installed runtime to read its recipes and
+  // reads the header of every library file, which may be on drives that are
+  // asleep. The backend bounds the runtime; this only bounds an abandoned call.
+  if (method === 'get_model_parts') return 900_000;
   return 60_000;
 }
 

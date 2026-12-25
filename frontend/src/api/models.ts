@@ -19,6 +19,7 @@ import type {
   SetModelCategoryResponse,
   UpdateInferenceSettingsResponse,
 } from '../types/api';
+import type { ModelComponents } from '../types/api-runtime-profiles';
 
 class ModelsAPI {
   async inspectRetainedDownload(downloadId:string) {
@@ -52,6 +53,15 @@ class ModelsAPI {
   async resumePartialDownload(modelId: string, recoveryToken: string) {
     const api = this.getAPI();
     return await api.resume_partial_download(modelId, recoveryToken);
+  }
+
+  /** Record which library file fills each part of a model. */
+  async setModelComponents(modelId: string, components: ModelComponents) {
+    return await this.getAPI().set_model_components(modelId, components);
+  }
+
+  async clearModelComponents(modelId: string) {
+    return await this.getAPI().clear_model_components(modelId);
   }
 
   async deleteModel(modelId: string) {

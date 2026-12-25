@@ -446,9 +446,9 @@ async fn prepare_runtime_profile_launch_spec(
                 .and_then(|metadata| metadata.components.map(|components| *components))
                 .ok_or_else(|| PumasError::InvalidParams {
                     message: format!(
-                        "{model_id} declares no components: record which file fills each \
-                         stable-diffusion.cpp slot (diffusion model, text encoder, VAE) with \
-                         set_model_components before serving it"
+                        "stable-diffusion.cpp loads {model_id} from several files, and none are \
+                         connected yet (it declares no components). Connect them under Parts in \
+                         the model's details, or with set_model_components."
                     ),
                 })?;
             if components.runtime != crate::sd_cpp_distribution::COMPONENTS_RUNTIME {

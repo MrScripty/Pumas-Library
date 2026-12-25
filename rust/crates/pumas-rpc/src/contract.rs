@@ -523,6 +523,13 @@ pub(crate) enum RpcCommand {
     GetModelComponents {
         model_id: String,
     },
+    GetModelParts {
+        model_id: String,
+        runtime: Option<String>,
+        recipe: Option<String>,
+        profile_id: Option<String>,
+        candidates: bool,
+    },
     FinishRetainedImport {
         model_id: String,
     },
@@ -782,6 +789,7 @@ impl RpcCommand {
             Self::SetModelComponents { .. } => "set_model_components",
             Self::ClearModelComponents { .. } => "clear_model_components",
             Self::GetModelComponents { .. } => "get_model_components",
+            Self::GetModelParts { .. } => "get_model_parts",
             Self::FinishRetainedImport { .. } => "finish_retained_import",
             Self::GetFileLinkCount { .. } => "get_file_link_count",
             Self::CheckFilesWritable { .. } => "check_files_writable",
@@ -948,6 +956,7 @@ pub(crate) enum RpcOutcome {
     ModelDeclarations(ModelDeclarationsOutcome),
     ModelComponents(Box<ModelComponentsOutcome>),
     ClearedModelComponents(ClearedModelComponentsOutcome),
+    ModelParts(Box<ModelPartsOutcome>),
     FinishRetainedImport(FinishRetainedImportOutcome),
     FileLinkCount(FileLinkCountOutcome),
     FilesWritable(Box<FilesWritableOutcome>),
@@ -1096,6 +1105,7 @@ impl RpcOutcome {
             Self::ModelDeclarations(value) => serde_json::to_value(value),
             Self::ModelComponents(value) => serde_json::to_value(value),
             Self::ClearedModelComponents(value) => serde_json::to_value(value),
+            Self::ModelParts(value) => serde_json::to_value(value),
             Self::FinishRetainedImport(value) => serde_json::to_value(value),
             Self::FileLinkCount(value) => serde_json::to_value(value),
             Self::FilesWritable(value) => serde_json::to_value(value),
@@ -1732,8 +1742,27 @@ impl ModelDeclarationsOutcome {
     }
 }
 
+/// The parts a model's runtimes need, what is connected and which library
+/// files could fill each one.
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct ModelPartsOutcome {
+    success: bool,
+    parts: pumas_library::model_library::parts::ModelParts,
+}
+
+impl ModelPartsOutcome {
+    pub(crate) fn new(parts: pumas_library::model_library::parts::ModelParts) -> Self {
+        Self {
+            success: true,
+            parts,
+        }
+    }
+}
+
 /// A model's component declaration (ADR 0011, ADR 0012), absent when it has none.
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct ModelComponentsOutcome {
     success: bool,
     components: Option<pumas_library::model_library::components::ModelComponents>,
@@ -1752,6 +1781,7 @@ impl ModelComponentsOutcome {
 
 /// Whether clearing removed a component declaration.
 #[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct ClearedModelComponentsOutcome {
     success: bool,
     cleared: bool,
@@ -7862,12 +7892,39 @@ struct ModelRunOptionsParams {
     parallel_requests: Option<u32>,
 }
 
+/// `get_model_parts` request: the model, and optionally one runtime and the
+/// recipe of it to answer for.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+struct ModelPartsParams {
+    #[serde(alias = "modelId")]
+    model_id: String,
+    #[serde(default)]
+    runtime: Option<String>,
+    #[serde(default)]
+    recipe: Option<String>,
+    /// The runtime profile the model is to run with: its runtime version's
+    /// recipes are read. Without one, the active version's are.
+    #[serde(default, alias = "profileId")]
+    profile_id: Option<String>,
+    /// Whether to look through the library for files that could fill the
+    /// parts; true when absent.
+    #[serde(default)]
+    candidates: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 struct SetModelComponentsParams {
     #[serde(alias = "modelId")]
     model_id: String,
     /// Read strictly by `ModelComponents::from_request`.
+    #[cfg_attr(
+        feature = "export-contract",
+        schemars(with = "pumas_library::model_library::components::ModelComponents")
+    )]
     components: Value,
 }
 
@@ -8430,6 +8487,24 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         "get_model_components" => parse_params::<ModelIdParams>(params).and_then(|params| {
             validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
                 .map(|model_id| RpcCommand::GetModelComponents { model_id })
+        }),
+        "get_model_parts" => parse_params::<ModelPartsParams>(params).and_then(|params| {
+            let optional = |field, value: Option<String>| {
+                value
+                    .map(|value| validate_bounded_non_empty(field, value, MAX_IDENTIFIER_BYTES))
+                    .transpose()
+            };
+            Ok(RpcCommand::GetModelParts {
+                model_id: validate_bounded_non_empty(
+                    "model_id",
+                    params.model_id,
+                    MAX_IDENTIFIER_BYTES,
+                )?,
+                runtime: optional("runtime", params.runtime)?,
+                recipe: optional("recipe", params.recipe)?,
+                profile_id: optional("profile_id", params.profile_id)?,
+                candidates: params.candidates.unwrap_or(true),
+            })
         }),
         "resolve_model_declarations" => parse_params::<ResolveModelDeclarationsParams>(params)
             .and_then(|params| {

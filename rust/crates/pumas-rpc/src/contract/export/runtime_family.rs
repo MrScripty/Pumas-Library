@@ -425,7 +425,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         )),
     };
 
-    Ok(serde_json::json!({
+    let mut fixtures = serde_json::json!({
         "disk_space": DiskSpaceResponse {
             success: true,
             error: Some("fixture".into()),
@@ -623,13 +623,20 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             total_size: 1_000_000,
             is_estimated: true,
         },
-        // Requests serialized from the types the handlers deserialize.
+    });
+    // Requests serialized from the types the handlers deserialize. A second
+    // object, since one `json!` recurses once per entry and has a limit.
+    let requests = serde_json::json!({
         "upsert_runtime_profile_request": {"profile": profile},
         "set_model_runtime_route_request": {"route": {
             "provider": "llama_cpp", "model_id": "llm/example/model", "profile_id": "llama-cpp-default", "auto_load": true,
         }},
         "serve_model_request": {"request": serve_request},
-    }))
+    });
+    if let (Value::Object(all), Value::Object(requests)) = (&mut fixtures, requests) {
+        all.extend(requests);
+    }
+    Ok(fixtures)
 }
 
 /// One reply of each usage ledger method.

@@ -285,3 +285,36 @@ async fn an_install_that_only_had_the_seeded_profile_is_told_nothing() {
     let removal = api.local_ollama_removal(true).await.unwrap();
     assert!(!removal.was_used, "{removal:?}");
 }
+
+/// Two models cannot share a client name on llama.cpp, and a name the model
+/// already has there is kept.
+#[tokio::test]
+async fn a_proposal_never_takes_another_models_name() {
+    let temp = v0_9_0_install();
+    let _registry = RegistryOverride::set(temp.path().join("registry.db"));
+    let api = PumasApi::builder(temp.path()).build().await.unwrap();
+    api.rebuild_model_index().await.unwrap();
+    let route = |model_id: &str, alias: &str| ModelRuntimeRoute {
+        provider: RuntimeProviderId::LlamaCpp,
+        model_id: model_id.into(),
+        profile_id: None,
+        auto_load: false,
+        model_alias: Some(alias.into()),
+    };
+
+    for (routed, alias, expected) in [
+        ("llm/other/model", "qwen-3-q4_k_m", QWEN),
+        (QWEN, "my-qwen", "my-qwen"),
+    ] {
+        api.set_model_runtime_route(route(routed, alias))
+            .await
+            .unwrap();
+        let removal = api.local_ollama_removal(true).await.unwrap();
+        let qwen = removal
+            .proposals
+            .iter()
+            .find(|proposal| proposal.model_id == QWEN)
+            .unwrap();
+        assert_eq!(qwen.model_alias, expected);
+    }
+}

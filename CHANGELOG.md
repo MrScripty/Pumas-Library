@@ -195,9 +195,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   library, and Ollama's own models are available through Ollama Cloud under
   cloud models. An install that used Ollama is told once, and keeps
   everything:
-  - each model that ran on Ollama gets a llama.cpp preset proposed with the
-    same device, settings and name for clients. Nothing changes until you
-    accept it, and a model llama.cpp cannot run says why;
+  - each model with a saved Ollama route gets a llama.cpp preset proposed with
+    the same device, settings and name for clients. Nothing changes until you
+    accept it, and a model llama.cpp cannot run says why. Run any other model
+    you used on Ollama from the library, on an engine that can run it;
   - old Ollama presets stay until you delete them, and refuse to start with
     the reason;
   - the Ollama versions Pumas installed are shown with their size and removed

@@ -135,13 +135,12 @@ impl PumasApi {
         let last_segment = model_id.rsplit('/').next().unwrap_or(&model_id).to_string();
         let model = self.get_model(&model_id).await?;
         // The name v0.9.0 registered the model under in Ollama.
-        let model_alias = Some(derive_model_alias(
+        let old_alias = derive_model_alias(
             model
                 .as_ref()
                 .map_or(last_segment.as_str(), |model| model.cleaned_name.as_str()),
-        ))
-        .filter(|alias| !alias.is_empty())
-        .unwrap_or_else(|| model_id.clone());
+        );
+        let model_alias = proposed_alias(&snapshot.routes, &model_id, old_alias);
         let unavailable = |model_name: String, reason: String, runnable_engines: Vec<String>| {
             OllamaServingProposal {
                 model_id: model_id.clone(),
@@ -217,6 +216,27 @@ impl PumasApi {
             runnable_engines,
             model_id,
         })
+    }
+}
+
+/// The name clients will use for the model on llama.cpp: the one its
+/// llama.cpp route has, else the one Ollama used, else its library id when
+/// another model's llama.cpp route already has that name.
+fn proposed_alias(routes: &[ModelRuntimeRoute], model_id: &str, old_alias: String) -> String {
+    let mut llama_cpp = routes
+        .iter()
+        .filter(|route| route.provider == RuntimeProviderId::LlamaCpp);
+    let own = llama_cpp
+        .clone()
+        .find(|route| route.model_id == model_id)
+        .and_then(|route| route.model_alias.clone());
+    let taken = llama_cpp.any(|route| {
+        route.model_id != model_id && route.model_alias.as_deref() == Some(old_alias.as_str())
+    });
+    match own {
+        Some(alias) => alias,
+        None if taken || old_alias.is_empty() => model_id.to_string(),
+        None => old_alias,
     }
 }
 

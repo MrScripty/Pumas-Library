@@ -56,8 +56,9 @@ none, not even to the owner.
 - Every entry of `/v1/served-models` and `/v1/capabilities` has
   `execution_location`: `local`, or `remote` when the work runs at a cloud
   provider or at an external profile's server on another machine. Every entry
-  of `/v1/models` has it too, with `provider`; an ID whose profiles differ in
-  one of them omits it.
+  in the `data` of `/v1/models`, and each cloud model in its `unavailable`,
+  has it too, with `provider`; an ID whose profiles differ in one of them
+  omits it.
 - `load_state` is `remote`. `remote` holds the provider's name and `state`
   (`reachable`, `missing_credential`, `rate_limited` with `retry_at`,
   `provider_error`, `unknown`), the model's lifecycle, and when (`observed_at`)
@@ -67,12 +68,16 @@ none, not even to the owner.
   `stale_reason`, or `old` on one price, marks a price that could not be read
   again. Without a price, `pricing_reason` says why. `pricing.source` `free`
   means that the provider charges nothing.
-- `capabilities` and `modalities` hold what the provider states of the model.
+- `capabilities` and `modalities` hold what the provider states of the model:
+  the work it names, or else what follows from its modalities.
   A provider that states nothing leaves them empty.
 - In `/v1/models` a model whose provider has no accepted API key or asked to
   wait, or that is retired, is in `unavailable` with the code
   `missing_credential`, `rate_limited` or `retired`. Its capabilities are
-  unavailable for the same reason.
+  unavailable for the same reason. A provider that asked to wait without
+  saying how long does not count: the next request can find out.
+- Reasons for an endpoint key name the state only. How the owner's API key is
+  set up is told to the owner.
 
 This version sends no request to a cloud provider: each capability is
 `unsupported_adapter`, and a request for such a model is refused with 503 and

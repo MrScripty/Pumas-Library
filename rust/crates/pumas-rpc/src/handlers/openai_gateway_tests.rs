@@ -1000,10 +1000,20 @@ async fn models_list_with_nothing_routable_while_a_router_reconnects_is_refused_
             observation,
             RouterCatalogState::Current,
         ));
-        let (status, headers, body) = json_response(openai_models_snapshot_response(value)).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{observation:?}");
-        assert_eq!(headers[header::RETRY_AFTER], "1");
-        assert_eq!(body["error"]["code"], "endpoint_unavailable");
+        // Nor does a cloud model that cannot be used now make it a list.
+        let cloud = Err(json!({"id": "cloud:one", "code": "missing_credential"}));
+        for remote in [Vec::new(), vec![cloud]] {
+            let list = model_list_response(
+                partition_model_list(value.clone(), Vec::new()),
+                &std::collections::HashMap::new(),
+                &std::collections::HashMap::new(),
+                remote,
+            );
+            let (status, headers, body) = json_response(list).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{observation:?}");
+            assert_eq!(headers[header::RETRY_AFTER], "1");
+            assert_eq!(body["error"]["code"], "endpoint_unavailable");
+        }
     }
 }
 

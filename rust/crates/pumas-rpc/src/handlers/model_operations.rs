@@ -72,20 +72,31 @@ enum Selected {
     Remote(Box<DiscoveredRemoteModel>),
 }
 
-/// The served model an operation runs on.
+/// The served model an operation runs on. `capability` is the one the request
+/// names, if any.
 async fn selected(
     state: &AppState,
     caller: &Caller,
     model: &str,
     profile: Option<&str>,
+    capability: Option<Capability>,
 ) -> Result<Box<ServedModelStatus>, Rejection> {
-    match named(state, caller, model, profile).await? {
-        Selected::Local(model) => Ok(model),
-        Selected::Remote(model) => Err(Rejection::new(
-            ErrorCode::CapabilityUnavailable,
-            remote_models::refusal(&model),
-        )),
+    let model = match named(state, caller, model, profile).await? {
+        Selected::Local(model) => return Ok(model),
+        Selected::Remote(model) => model,
+    };
+    // "You may not" comes before "it cannot now".
+    if let Some(capability) = capability {
+        let operation = access::capability_names(capability);
+        let denial = remote_models::denied(&model, &access_policy(state)?, caller, &operation);
+        if let Some(denial) = denial {
+            return Err(Rejection::new(ErrorCode::AccessDenied, denial.reason));
+        }
     }
+    Err(Rejection::new(
+        ErrorCode::CapabilityUnavailable,
+        remote_models::refusal(&model, caller),
+    ))
 }
 
 async fn named(
@@ -594,7 +605,8 @@ async fn operate(
         Ok(None) => None,
         Err(rejection) => return reject(id, rejection),
     };
-    let served = match selected(&state, caller, &request.model, request.profile.as_deref()).await {
+    let (model, profile) = (request.model.as_str(), request.profile.as_deref());
+    let served = match selected(&state, caller, model, profile, request.capability).await {
         Ok(model) => model,
         Err(rejection) => return reject(id, rejection),
     };

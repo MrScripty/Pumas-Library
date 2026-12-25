@@ -465,6 +465,17 @@ async fn a_key_sees_the_remote_models_and_operations_it_was_granted() {
     let everything = names(&pumas.get("/v1/served-models").await);
     assert_eq!(everything, ["chat_generation", "image_to_text"]);
 
+    // Work it was not granted is denied before the model's state is told.
+    let mut image = requests(&pumas.id)[2].1.clone();
+    image["capability"] = json!("image_to_text");
+    let path = "/v1/model-operations";
+    let (status, refused) = pumas.send(key, path, Some(image)).await;
+    assert_eq!(status, 403, "{refused}");
+    let (status, refused) = pumas
+        .send(key, path, Some(requests(&pumas.id)[2].1.clone()))
+        .await;
+    assert_eq!(status, 503, "{refused}");
+
     // A grant of every local model covers no remote one.
     let other = policy.create_endpoint_key("Phone", None).await.unwrap();
     pumas.grant(
@@ -488,6 +499,13 @@ async fn each_state_is_in_discovery_with_its_reason() {
     let case = cases.iter().find(|case| case.provider == "anthropic");
     let pumas = Pumas::start(case.unwrap()).await;
     pumas.grant_to_owner();
+    let policy = pumas.state.api.access_policy().unwrap();
+    let issued = policy.create_endpoint_key("Laptop", None).await.unwrap();
+    pumas.grant(
+        Principal::EndpointKey(issued.record.id.clone()),
+        ModelSelector::AllRemote {},
+    );
+    let key = issued.key.expose();
     let refresh = || pumas.state.remote_providers.refresh("anthropic");
     let expect = |code: &'static str| {
         let pumas = &pumas;
@@ -513,6 +531,14 @@ async fn each_state_is_in_discovery_with_its_reason() {
                 .await;
             assert_eq!(status, 503);
             assert_eq!(body["error"]["message"], entry["reason"]);
+            // A key is told the state, and nothing of the owner's setup.
+            let (_, theirs) = pumas.send(Some(key), "/v1/served-models", None).await;
+            let (_, listed) = pumas.send(Some(key), "/v1/models", None).await;
+            assert_eq!(theirs["models"][0]["remote"]["state"], code, "{theirs}");
+            assert_eq!(listed["unavailable"][0]["code"], code, "{listed}");
+            let told = format!("{theirs}{listed}");
+            assert!(!told.contains("HTTP"), "{told}");
+            assert!(!told.contains("API_KEY"), "{told}");
             (entry["reason"].clone(), served)
         }
     };
@@ -536,8 +562,9 @@ async fn each_state_is_in_discovery_with_its_reason() {
 
     pumas.api.fails("/v1/models", 429, Some("120"));
     refresh().await.unwrap();
-    let (_, served) = expect("rate_limited").await;
-    assert!(served["remote"]["retry_at"].is_string(), "{served}");
+    let (reason, served) = expect("rate_limited").await;
+    let until = served["remote"]["retry_at"].as_str().unwrap();
+    assert!(reason.as_str().unwrap().contains(until), "{reason}");
 
     // Turned off, it is gone.
     let off = RemoteProviderChange {
@@ -549,6 +576,67 @@ async fn each_state_is_in_discovery_with_its_reason() {
     let list = pumas.get("/v1/models").await;
     assert_eq!((&list["data"], list.get("unavailable")), (&json!([]), None));
     assert_eq!(pumas.capabilities().await.0, 404);
+}
+
+#[tokio::test]
+async fn work_that_a_provider_names_is_taken_as_named() {
+    for (stated, work) in [
+        (json!(["chat"]), vec!["chat_generation"]),
+        (
+            json!(["speech", "transcriptions"]),
+            vec!["audio_transcription", "speech_generation"],
+        ),
+        (
+            json!(["chat", "speech"]),
+            vec!["chat_generation", "speech_generation"],
+        ),
+        (json!(["something-new"]), vec![]),
+    ] {
+        let mut case = cases().pop().unwrap();
+        case.list.1["data"][0]["capabilities"] = stated.clone();
+        let pumas = Pumas::start(&case).await;
+        pumas.grant_to_owner();
+        let served = pumas.get("/v1/served-models").await["models"][0].clone();
+        let listed: Vec<_> = served["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|capability| capability["capability"].as_str().unwrap())
+            .collect();
+        assert_eq!(listed, work, "{stated}");
+    }
+    // Every name in a shipped manifest is one Pumas has a task for.
+    for manifest in crate::plugins::registry().remote_providers() {
+        let fields = manifest.remote.catalog.fields.capabilities.iter();
+        for name in fields.flat_map(|field| field.map.values()) {
+            assert!(super::stated_work(name).is_some(), "{name:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_owners_price_comes_without_the_reason_for_a_missing_one() {
+    let mut case = cases().remove(3);
+    case.list.1["data"][0]["pricing"] = json!({"prompt": "-1", "completion": "-1"});
+    let pumas = Pumas::start(&case).await;
+    pumas.grant_to_owner();
+    let served = || async { pumas.get("/v1/served-models").await["models"][0].clone() };
+    let before = served().await;
+    assert!(before["pricing_reason"].is_string(), "{before}");
+    let price = json!({"mode": "fallback", "prices": [{"unit": "input_token", "amount": "3"}]});
+    let change = RemoteProviderChange {
+        owner_prices: [(
+            case.model.to_owned(),
+            Some(serde_json::from_value(price).unwrap()),
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let providers = &pumas.state.remote_providers;
+    providers.set(case.provider, change).await.unwrap();
+    let after = served().await;
+    assert_eq!(after["pricing"]["source"], "owner", "{after}");
+    assert!(after.get("pricing_reason").is_none(), "{after}");
 }
 
 #[tokio::test]

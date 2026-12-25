@@ -435,11 +435,33 @@ fn torch_unready_reason(error: &TorchLiveCheckError) -> (u8, &'static str) {
     }
 }
 
-/// OpenAI-compatible served-model listing backed by Pumas serving status.
-pub async fn handle_openai_models(
-    State(state): State<Arc<AppState>>,
+/// OpenAI-compatible served-model listing backed by Pumas serving status, with
+/// the cloud models the caller was granted.
+pub async fn handle_openai_models(State(state): State<Arc<AppState>>, caller: Caller) -> Response {
+    let remote = match state.api.access_policy() {
+        Ok(policy) => super::remote_models::granted(&state, &policy, &caller)
+            .iter()
+            .map(|model| super::remote_models::openai_entry(model, &caller))
+            .collect(),
+        // The listing below fails for the same reason, and says so.
+        Err(_) => Vec::new(),
+    };
+    list_models(state, caller, remote).await
+}
+
+/// The same list of the models profiles serve, for a connector: it can share
+/// no cloud model, and whether one is there must not change its answer.
+pub(crate) async fn served_model_list(state: Arc<AppState>) -> Response {
+    list_models(state, Caller::owner(), Vec::new()).await
+}
+
+/// `remote` holds the cloud models' entries: `Ok` for `data`, `Err` for
+/// `unavailable`.
+async fn list_models(
+    state: Arc<AppState>,
     caller: Caller,
-) -> impl IntoResponse {
+    remote: Vec<Result<Value, Value>>,
+) -> Response {
     let policy = state.api.access_policy();
     match state
         .api
@@ -482,8 +504,7 @@ pub async fn handle_openai_models(
             for ((model_id, _), model_facts) in &mut facts {
                 model_facts.narrow(|names| caller.decide(&policy, model_id, names).is_allowed());
             }
-            let remote = super::remote_models::granted(&state, &policy, &caller);
-            model_list_response(listed, &works, &facts, &remote)
+            model_list_response(listed, &works, &facts, remote)
         }
         Err(error) => openai_public_error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -525,7 +546,7 @@ fn openai_models_snapshot_response(snapshot: ServingStatusSnapshot) -> Response 
         partition_model_list(snapshot, Vec::new()),
         &std::collections::HashMap::new(),
         &std::collections::HashMap::new(),
-        &[],
+        Vec::new(),
     )
 }
 
@@ -758,14 +779,14 @@ fn model_list_response(
     listed: ModelListPartition,
     torch_works: &std::collections::HashMap<String, TorchWork>,
     facts: &ModelListFactsByServing,
-    remote: &[DiscoveredRemoteModel],
+    remote: Vec<Result<Value, Value>>,
 ) -> Response {
     let ModelListPartition {
         routable,
         mut unroutable,
         router_reconnecting,
     } = listed;
-    if routable.is_empty() && remote.is_empty() && router_reconnecting {
+    if routable.is_empty() && !remote.iter().any(Result::is_ok) && router_reconnecting {
         return router_observation_unavailable(
             "Managed router model discovery is unavailable; retry after observation reconnects",
         );
@@ -787,7 +808,7 @@ fn model_list_response(
     );
     let mut unavailable = Vec::new();
     for model in remote {
-        match super::remote_models::openai_entry(model) {
+        match model {
             Ok(entry) => data.push(entry),
             Err(entry) => unavailable.push(entry),
         }
@@ -1040,7 +1061,7 @@ pub(super) async fn dispatch_openai(
                 return access::denied(request_path, &denial.reason);
             }
             Ok(OpenAiServedModelLookup::Remote(model)) => {
-                return remote_model_response(&model);
+                return remote_model_response(&model, caller);
             }
             Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
                 return openai_error_response_with_code(StatusCode::CONFLICT, code, message);
@@ -1403,7 +1424,7 @@ async fn handle_image_generation(
                 return access::denied("/v1/images/generations", &denial.reason);
             }
             Ok(OpenAiServedModelLookup::Remote(model)) => {
-                return remote_model_response(&model);
+                return remote_model_response(&model, caller);
             }
             Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
                 return openai_error_response_with_code(StatusCode::CONFLICT, code, message);
@@ -1941,11 +1962,11 @@ fn unroutable_target_response(target: UnroutableTarget) -> Response {
 }
 
 /// A request for a cloud provider's model is not sent: 503 with the reason.
-fn remote_model_response(model: &DiscoveredRemoteModel) -> Response {
+fn remote_model_response(model: &DiscoveredRemoteModel, caller: &Caller) -> Response {
     openai_error_response_with_code(
         StatusCode::SERVICE_UNAVAILABLE,
         ModelServeErrorCode::EndpointUnavailable,
-        super::remote_models::refusal(model),
+        super::remote_models::refusal(model, caller),
     )
 }
 

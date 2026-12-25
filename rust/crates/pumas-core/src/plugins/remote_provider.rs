@@ -25,6 +25,7 @@ use super::manifest::{
     presentation_mark_violations, AdapterTier, GatewayEndpointKey, Identity, Maintainer,
     PluginKind,
 };
+use crate::access::OperationName;
 use crate::model_library::ModelType;
 use crate::providers::ServingTask;
 
@@ -182,6 +183,10 @@ pub struct CatalogFields {
     /// (a reranker and a decision model both answer `json`).
     #[serde(default)]
     pub category: Option<CategoryField>,
+    /// For a list that names the work a model does and not the data it takes:
+    /// its names, and the operation each one is.
+    #[serde(default)]
+    pub capabilities: Option<CapabilityField>,
     /// `active`, `deprecated` or `retired`.
     #[serde(default)]
     pub lifecycle: Option<String>,
@@ -252,6 +257,16 @@ pub struct CategoryField {
     pub list: String,
     /// The provider's names and the library category each one is.
     pub map: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct CapabilityField {
+    pub list: String,
+    /// The provider's names and the operation each one is, by the names of
+    /// `/v1/model-operations`.
+    pub map: BTreeMap<String, OperationName>,
 }
 
 /// An owner setting the provider takes as a request field.
@@ -901,6 +916,9 @@ impl RemoteProviderManifest {
                         .to_string(),
                 );
             }
+        }
+        if let Some(capabilities) = &fields.capabilities {
+            pointers.push(&capabilities.list);
         }
         if let Some(category) = &fields.category {
             pointers.push(&category.list);

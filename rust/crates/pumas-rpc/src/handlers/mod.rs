@@ -125,6 +125,7 @@ pub(crate) use model_operations::capability_name;
 #[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
+pub(crate) use openai_gateway::served_model_list;
 pub use openai_gateway::{handle_openai_models, handle_openai_proxy};
 #[cfg(feature = "inference-plugins")]
 pub(crate) use openai_gateway::{openai_endpoint_name, openai_gateway_generates};

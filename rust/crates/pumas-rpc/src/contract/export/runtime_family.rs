@@ -247,7 +247,8 @@ fn remote_provider_fixtures() -> anyhow::Result<Value> {
         "models": [{
             "id": "fixture:one", "provider_model_id": "one", "name": "One", "created": 1,
             "context_length": 1000, "max_output_tokens": 100, "input_modalities": ["text"],
-            "output_modalities": ["text"], "category": "text", "lifecycle": "active",
+            "output_modalities": ["text"], "category": "text",
+            "capabilities": ["chat_generation"], "lifecycle": "active",
             "expires_at": at, "model_family": "example/one", "weights_repo": "example/one",
             "alias_target": "one-1", "absent": ["name"], "unread": ["file"], "pricing": pricing,
             "pricing_reason": "fixture",

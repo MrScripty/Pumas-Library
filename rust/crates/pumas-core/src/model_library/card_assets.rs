@@ -22,6 +22,10 @@ use cap_std::fs::Dir;
 use std::io::{Read, Seek};
 use std::path::Path;
 
+/// Why a file of the card's own repository cannot be fetched without one.
+pub(super) const NO_SOURCE: &str =
+    "The file is not in the model's folder, and the model records no repository to fetch it from";
+
 /// The bytes of a card asset.
 #[derive(Debug)]
 pub enum CardAssetContent {
@@ -323,10 +327,15 @@ fn describe(
             );
         }
         _ if !is_link => {
-            let (code, message) = refused.unwrap_or((
-                ModelCardAssetMissingCode::NotStored,
-                "This file is not saved with the model".into(),
-            ));
+            let no_source = asset.kind == ModelCardAssetKind::Repository && asset.url.is_none();
+            let (code, message) = refused.unwrap_or(if no_source {
+                (ModelCardAssetMissingCode::NoSource, NO_SOURCE.into())
+            } else {
+                (
+                    ModelCardAssetMissingCode::NotStored,
+                    "This file is not saved with the model".into(),
+                )
+            });
             asset.missing = missing(code, message);
         }
         _ => {}

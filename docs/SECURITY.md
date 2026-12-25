@@ -87,7 +87,11 @@ maintainer explicitly announces otherwise.
   the model's own repository. A file is stored only when its first bytes are a
   known image, video or audio type, under a name Pumas makes, in
   `.pumas-card/` of the model's folder, within the per-model limits. The
-  manifest there is read as untrusted input.
+  manifest there is read as untrusted input. Files that are refused count
+  against limits of their own, so a card cannot keep Pumas downloading. A
+  public address that belongs to this computer or its network, which IPv6
+  allows, cannot be told from any other; what it answers never reaches the
+  card's author.
 - Model paths, import roots, URLs, archives, and generated runtime commands are
   privileged inputs and must be validated at their receiving boundary.
 

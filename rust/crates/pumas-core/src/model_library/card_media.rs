@@ -22,9 +22,12 @@ use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, Write};
 use std::path::Path;
+use std::time::Duration;
 use url::Url;
 
 pub(crate) const CARD_MEDIA_DIR: &str = ".pumas-card";
+/// More than a card can need; a larger file is not a manifest.
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 const MANIFEST: &str = "assets.json";
 const MANIFEST_VERSION: u32 = 1;
 
@@ -149,8 +152,12 @@ fn media_dir(model: &Dir) -> Option<Dir> {
 /// rebuilt; one written by a newer Pumas is an error, so it is not replaced.
 pub(crate) fn read_manifest(model: &Dir) -> Result<CardMediaManifest> {
     let read = || {
-        let (file, _) = open_regular(&media_dir(model)?, MANIFEST).ok()??;
-        serde_json::from_reader::<_, serde_json::Value>(std::io::BufReader::new(file)).ok()
+        let (file, size) = open_regular(&media_dir(model)?, MANIFEST).ok()??;
+        if size > MAX_MANIFEST_BYTES {
+            return None;
+        }
+        let file = std::io::BufReader::new(file.take(size));
+        serde_json::from_reader::<_, serde_json::Value>(file).ok()
     };
     let Some(document) = read() else {
         return Ok(CardMediaManifest::default());
@@ -262,6 +269,8 @@ pub(crate) struct CardMediaPlan {
     /// The records of the media this card still uses, and their size.
     kept: BTreeMap<String, CardMediaRecord>,
     kept_bytes: u64,
+    /// Whether media is recorded that this card does not show.
+    pub outdated: bool,
 }
 
 /// The card a plan is made for.
@@ -350,8 +359,7 @@ pub(crate) fn plan_card_media(model_dir: &Path, card: &CardSource<'_>) -> Result
         let Some(url) = url else {
             plan.skipped.push(skip(
                 ModelCardAssetMissingCode::NoSource,
-                "The file is not in the model's folder, and the model records no repository to \
-                 fetch it from",
+                super::card_assets::NO_SOURCE,
             ));
             continue;
         };
@@ -369,6 +377,13 @@ pub(crate) fn plan_card_media(model_dir: &Path, card: &CardSource<'_>) -> Result
             own_repository: own_path.is_some(),
         });
     }
+    let used = plan
+        .wanted
+        .iter()
+        .map(|wanted| &wanted.key)
+        .chain(plan.kept.keys())
+        .collect::<BTreeSet<_>>();
+    plan.outdated = manifest.assets.keys().any(|key| !used.contains(key));
     Ok(plan)
 }
 
@@ -387,12 +402,19 @@ fn unsupported() -> FetchRefusal {
 }
 
 /// How long one file may take, however steadily it trickles in.
-const FILE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+const FILE_DEADLINE: Duration = Duration::from_secs(10 * 60);
+/// How long the dry run waits for the start of one file.
+const PROBE_DEADLINE: Duration = Duration::from_secs(60);
+/// How long all files of one card may take: this, and what the bytes they may
+/// hold need on a slow connection.
+const CARD_DEADLINE: Duration = Duration::from_secs(10 * 60);
+const SLOW_BYTES_PER_SECOND: u64 = 128 * 1024;
 
 async fn within_deadline<T>(
+    deadline: Duration,
     work: impl std::future::Future<Output = std::result::Result<T, FetchRefusal>>,
 ) -> std::result::Result<T, FetchRefusal> {
-    tokio::time::timeout(FILE_DEADLINE, work)
+    tokio::time::timeout(deadline, work)
         .await
         .unwrap_or_else(|_| {
             Err(FetchRefusal::new(
@@ -407,8 +429,9 @@ async fn within_deadline<T>(
 pub(crate) async fn probe_media(
     fetcher: &PublicFetcher,
     wanted: &WantedMedia,
+    budget: MediaBudget,
 ) -> std::result::Result<ProbedMedia, FetchRefusal> {
-    within_deadline(async {
+    within_deadline(budget.attempt(PROBE_DEADLINE)?, async {
         let mut opened = fetcher.open(&wanted.url, wanted.own_repository).await?;
         let mut prefix = Vec::new();
         while prefix.len() < MEDIA_TYPE_PREFIX {
@@ -429,12 +452,21 @@ pub(crate) async fn probe_media(
     .await
 }
 
+/// What a run may spend on files that are not stored in the end, besides as
+/// much again as it may store.
+const SPARE_BYTES: u64 = 10_000_000;
+const SPARE_FILES: usize = 20;
+
 /// The room a run has left under the limits.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct MediaBudget {
     limits: CardMediaLimits,
     bytes: u64,
     files: usize,
+    /// What may still be spent on files that are not stored in the end.
+    failed_bytes: u64,
+    failed_files: usize,
+    until: tokio::time::Instant,
 }
 
 impl MediaBudget {
@@ -445,7 +477,45 @@ impl MediaBudget {
             files: usize::try_from(limits.max_files)
                 .unwrap_or(usize::MAX)
                 .saturating_sub(plan.kept.len()),
+            failed_bytes: limits.max_bytes.saturating_add(SPARE_BYTES),
+            failed_files: usize::try_from(limits.max_files)
+                .unwrap_or(usize::MAX)
+                .saturating_add(SPARE_FILES),
+            until: tokio::time::Instant::now()
+                + CARD_DEADLINE
+                + Duration::from_secs(
+                    // A year, for a limit that is none.
+                    (limits.max_bytes / SLOW_BYTES_PER_SECOND).min(365 * 24 * 60 * 60),
+                ),
         }
+    }
+
+    /// Whether to ask a server for one more file, and how long it may take.
+    fn attempt(&self, at_most: Duration) -> std::result::Result<Duration, FetchRefusal> {
+        self.room_for(0)?;
+        if self.failed_files == 0 || self.failed_bytes == 0 {
+            return Err(FetchRefusal::new(
+                ModelCardAssetMissingCode::OverLimit,
+                "Too many other files of this card could not be saved, so this one was not \
+                 asked for",
+            ));
+        }
+        let left = self
+            .until
+            .saturating_duration_since(tokio::time::Instant::now());
+        if left.is_zero() {
+            return Err(FetchRefusal::new(
+                ModelCardAssetMissingCode::Unreachable,
+                "The servers of this card's files took too long, so this one was not asked for",
+            ));
+        }
+        Ok(left.min(at_most))
+    }
+
+    /// Count a file that is not stored, after `bytes` of it were received.
+    pub(crate) fn fail(&mut self, bytes: u64) {
+        self.failed_files = self.failed_files.saturating_sub(1);
+        self.failed_bytes = self.failed_bytes.saturating_sub(bytes);
     }
 
     /// Whether a file of `size_bytes` still fits.
@@ -477,7 +547,8 @@ pub(crate) struct StagedMedia {
 }
 
 /// Receive one file into `stage` under its final name. It never takes more
-/// than `budget` has left, whatever size the server gives.
+/// than `budget` has left, whatever size the server gives, and what a refused
+/// file took is counted too.
 pub(crate) async fn receive_media(
     fetcher: &PublicFetcher,
     wanted: &WantedMedia,
@@ -485,8 +556,14 @@ pub(crate) async fn receive_media(
     budget: &mut MediaBudget,
 ) -> std::result::Result<StagedMedia, FetchRefusal> {
     let partial = stage.join("receiving");
-    let received = within_deadline(receive(fetcher, wanted, stage, &partial, budget)).await;
-    if received.is_err() {
+    let deadline = budget.attempt(FILE_DEADLINE)?;
+    let mut size_bytes = 0;
+    let work = receive(fetcher, wanted, stage, &partial, *budget, &mut size_bytes);
+    let received = within_deadline(deadline, work).await;
+    if received.is_ok() {
+        budget.take(size_bytes)?;
+    } else {
+        budget.fail(size_bytes);
         let _ = tokio::fs::remove_file(&partial).await;
     }
     received
@@ -497,7 +574,8 @@ async fn receive(
     wanted: &WantedMedia,
     stage: &Path,
     partial: &Path,
-    budget: &mut MediaBudget,
+    budget: MediaBudget,
+    size_bytes: &mut u64,
 ) -> std::result::Result<StagedMedia, FetchRefusal> {
     use tokio::io::AsyncWriteExt;
     let unsaved = |error: std::io::Error| {
@@ -506,7 +584,6 @@ async fn receive(
             format!("The file could not be saved: {error}"),
         )
     };
-    budget.room_for(0)?;
     let mut opened = fetcher.open(&wanted.url, wanted.own_repository).await?;
     if let Some(declared) = opened.declared_bytes {
         budget.room_for(declared)?;
@@ -521,10 +598,9 @@ async fn receive(
         .map_err(unsaved)?;
     let mut digest = Sha256::new();
     let mut prefix = Vec::new();
-    let mut size_bytes = 0_u64;
     while let Some(chunk) = opened.next().await? {
-        size_bytes = size_bytes.saturating_add(chunk.len() as u64);
-        budget.room_for(size_bytes)?;
+        *size_bytes = size_bytes.saturating_add(chunk.len() as u64);
+        budget.room_for(*size_bytes)?;
         if prefix.len() < MEDIA_TYPE_PREFIX {
             let wanted = MEDIA_TYPE_PREFIX - prefix.len();
             prefix.extend_from_slice(&chunk[..chunk.len().min(wanted)]);
@@ -541,6 +617,7 @@ async fn receive(
         return Err(unsupported());
     }
     // What is saved is what the card will be shown with.
+    let size_bytes = *size_bytes;
     let received = output.into_std().await;
     let media_type = tokio::task::spawn_blocking(move || {
         let mut file = received;
@@ -560,7 +637,6 @@ async fn receive(
     tokio::fs::rename(partial, stage.join(&file))
         .await
         .map_err(unsaved)?;
-    budget.take(size_bytes)?;
     Ok(StagedMedia {
         file,
         size_bytes,
@@ -578,7 +654,8 @@ pub(crate) fn place_card_media(
     outcomes: Vec<(WantedMedia, std::result::Result<StagedMedia, FetchRefusal>)>,
 ) -> Result<()> {
     let model = held(model_dir)?;
-    let previous = read_manifest(&model)?;
+    // Checks that no newer Pumas wrote it.
+    read_manifest(&model)?;
     match model.create_dir(CARD_MEDIA_DIR) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -623,7 +700,12 @@ pub(crate) fn place_card_media(
     write_whole(&media, MANIFEST, &mut document.as_slice())?;
     // Only after the manifest stopped naming them.
     let used = stored_files(&manifest);
-    for file in stored_files(&previous).difference(&used) {
+    for entry in media.entries()? {
+        let name = entry?.file_name();
+        let Some(file) = name.to_str() else { continue };
+        if used.contains(file) || !(is_media_file_name(file) || is_temporary_name(file)) {
+            continue;
+        }
         if let Err(error) = media.remove_file(file) {
             tracing::warn!(%error, file, "A card file no longer in use could not be removed");
         }
@@ -651,9 +733,20 @@ fn place_file(media: &Dir, stage: &Path, staged: &StagedMedia) -> Result<()> {
     write_whole(media, &staged.file, &mut source)
 }
 
+fn temporary_name() -> String {
+    format!(".{}.tmp", uuid::Uuid::new_v4())
+}
+
+/// Whether `write_whole` made the name; a crash can leave such a file.
+fn is_temporary_name(name: &str) -> bool {
+    name.strip_prefix('.')
+        .and_then(|name| name.strip_suffix(".tmp"))
+        .is_some_and(|id| uuid::Uuid::try_parse(id).is_ok())
+}
+
 /// Write a file completely before it appears under its name.
 fn write_whole(media: &Dir, name: &str, source: &mut dyn Read) -> Result<()> {
-    let temporary = format!(".{}.tmp", uuid::Uuid::new_v4());
+    let temporary = temporary_name();
     let written = (|| -> std::io::Result<()> {
         let mut output =
             media.open_with(&temporary, OpenOptions::new().write(true).create_new(true))?;

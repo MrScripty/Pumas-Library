@@ -6092,7 +6092,10 @@ async fn calculate_total_size_async(model_dirs: Vec<PathBuf>) -> Result<u64> {
         let mut total = 0_u64;
 
         for model_dir in model_dirs {
-            for entry in WalkDir::new(&model_dir).into_iter().filter_map(|e| e.ok()) {
+            let entries = WalkDir::new(&model_dir)
+                .into_iter()
+                .filter_entry(|entry| entry.file_name() != super::card_media::CARD_MEDIA_DIR);
+            for entry in entries.filter_map(|e| e.ok()) {
                 if entry.file_type().is_file() {
                     let filename = entry.file_name().to_string_lossy();
                     if filename == METADATA_FILENAME || filename == OVERRIDES_FILENAME {

@@ -18,7 +18,6 @@ use crate::model_library::{
 use crate::models::{CardMediaFile, CardMediaReport, CardMediaSkip};
 use crate::network::{FetchRefusal, HubAccess, PublicFetcher};
 use crate::{PumasApi, PumasError, Result};
-use futures::StreamExt;
 use sha2::{Digest as _, Sha256};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -198,11 +197,11 @@ impl CardMediaService {
                 .skipped
                 .push(skip(skipped.reference, skipped.url, skipped.refusal));
         }
-        if plan.wanted.is_empty() {
+        if plan.wanted.is_empty() && (dry_run || !plan.outdated) {
             return Ok(());
         }
         let limits = self.settings().await?.limits;
-        if limits.max_bytes == 0 {
+        if limits.max_bytes == 0 && !plan.wanted.is_empty() {
             return Err(PumasError::Validation {
                 field: "card_media".into(),
                 message: "Saving card media is turned off in the card media setting".into(),
@@ -284,27 +283,31 @@ async fn probe_all(
     budget: &mut MediaBudget,
     report: &mut CardMediaReport,
 ) {
-    let mut probes = futures::stream::iter(wanted)
-        .map(|wanted| async move {
-            let probed = probe_media(fetcher, &wanted).await;
-            (wanted, probed)
-        })
-        .buffered(crate::config::NetworkConfig::HF_METADATA_REQUEST_CONCURRENCY);
-    while let Some((wanted, probed)) = probes.next().await {
-        let url = wanted.url.to_string();
-        // A file of unknown size takes a place, and its bytes when received.
-        let fits =
-            probed.and_then(|probed| budget.take(probed.size_bytes.unwrap_or(0)).map(|()| probed));
-        match fits {
-            Ok(probed) => report.files.push(CardMediaFile {
-                reference: wanted.reference,
-                url,
-                size_bytes: probed.size_bytes,
-                media_type: probed.media_type.to_owned(),
-            }),
-            Err(refusal) => report
-                .skipped
-                .push(skip(wanted.reference, Some(url), refusal)),
+    // Group by group, so a limit that is reached stops the requests too.
+    for group in wanted.chunks(crate::config::NetworkConfig::HF_METADATA_REQUEST_CONCURRENCY) {
+        let left = *budget;
+        let probes = group
+            .iter()
+            .map(|wanted| probe_media(fetcher, wanted, left));
+        for (wanted, probed) in group.iter().zip(futures::future::join_all(probes).await) {
+            let url = wanted.url.to_string();
+            // A file of unknown size takes a place, and its bytes when received.
+            let fits = probed
+                .and_then(|probed| budget.take(probed.size_bytes.unwrap_or(0)).map(|()| probed));
+            match fits {
+                Ok(probed) => report.files.push(CardMediaFile {
+                    reference: wanted.reference.clone(),
+                    url,
+                    size_bytes: probed.size_bytes,
+                    media_type: probed.media_type.to_owned(),
+                }),
+                Err(refusal) => {
+                    budget.fail(0);
+                    report
+                        .skipped
+                        .push(skip(wanted.reference.clone(), Some(url), refusal));
+                }
+            }
         }
     }
 }

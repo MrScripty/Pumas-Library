@@ -4,7 +4,10 @@
 //! browser would not: only `http` and `https`, and only public internet
 //! addresses. The check applies to the addresses a name resolves to, the
 //! connection is made to exactly those, and every redirect is checked again,
-//! so a card cannot make Pumas talk to this computer or its network.
+//! so a card cannot make Pumas talk to loopback, private or link-local
+//! addresses. A public address that belongs to this computer or its network,
+//! as with IPv6, looks like any other; the card's author never sees what it
+//! answered.
 
 use crate::models::ModelCardAssetMissingCode;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};

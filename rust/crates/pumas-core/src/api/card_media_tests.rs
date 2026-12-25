@@ -205,26 +205,27 @@ async fn an_import_fetches_its_media_and_an_existing_model_is_left_alone() {
     std::fs::create_dir_all(&new).unwrap();
     std::fs::write(new.join("model.safetensors"), MODEL).unwrap();
     std::fs::write(new.join("README.md"), fixture.card()).unwrap();
+    let spec = |model_dir: &Path| crate::model_library::InPlaceImportSpec {
+        model_dir: model_dir.to_path_buf(),
+        official_name: "New".into(),
+        family: "acme".into(),
+        model_type: Some("llm".into()),
+        repo_id: None,
+        download_request: None,
+        known_sha256: None,
+        compute_hashes: false,
+        expected_files: None,
+        pipeline_tag: None,
+        huggingface_evidence: None,
+        release_date: None,
+        download_url: None,
+        model_card_json: None,
+        license_status: None,
+        source_unavailable: None,
+    };
     let imported = fixture
         .api
-        .import_model_in_place(&crate::model_library::InPlaceImportSpec {
-            model_dir: new.clone(),
-            official_name: "New".into(),
-            family: "acme".into(),
-            model_type: Some("llm".into()),
-            repo_id: None,
-            download_request: None,
-            known_sha256: None,
-            compute_hashes: false,
-            expected_files: None,
-            pipeline_tag: None,
-            huggingface_evidence: None,
-            release_date: None,
-            download_url: None,
-            model_card_json: None,
-            license_status: None,
-            source_unavailable: None,
-        })
+        .import_model_in_place(&spec(&new))
         .await
         .unwrap();
     assert!(imported.success, "{imported:?}");
@@ -234,13 +235,40 @@ async fn an_import_fetches_its_media_and_an_existing_model_is_left_alone() {
         ModelCardAssetKind::Stored
     );
 
-    // Neither reading a card nor adopting orphans fetches anything.
+    // Neither reading a card, adopting orphans nor importing a model that is
+    // already in the library fetches anything.
     let before = fixture.web_paths().len();
+    for model_dir in [&existing, &new] {
+        let again = fixture.api.import_model_in_place(&spec(model_dir)).await;
+        assert!(again.unwrap().success);
+    }
     fixture.stored("llm/acme/old").await;
     fixture.api.adopt_orphan_models().await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert_eq!(fixture.web_paths().len(), before);
     assert!(!existing.join(CARD_MEDIA_DIR).exists());
+}
+
+#[tokio::test]
+async fn media_goes_when_its_card_no_longer_shows_any() {
+    let fixture = Fixture::new().await;
+    let model_dir = install_model(&fixture.api, "llm/acme/local", None, None, None).await;
+    std::fs::write(model_dir.join("README.md"), fixture.card()).unwrap();
+    let media = || {
+        std::fs::read_dir(model_dir.join(CARD_MEDIA_DIR))
+            .unwrap()
+            .count()
+    };
+    let backfill = || {
+        fixture
+            .api
+            .backfill_model_companion_files("llm/acme/local", false)
+    };
+    backfill().await.unwrap();
+    assert!(media() > 1);
+    std::fs::write(model_dir.join("README.md"), "No images").unwrap();
+    backfill().await.unwrap();
+    assert_eq!(media(), 1, "only the manifest is left");
 }
 
 #[tokio::test]

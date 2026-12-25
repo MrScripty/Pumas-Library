@@ -1444,8 +1444,13 @@ pub(super) async fn import_in_place_with_source(
             spec.download_url = spec.download_url.or(source.download_url);
         }
     }
+    // An import of a model that already has its record changes nothing.
+    let record = spec.model_dir.join("metadata.json");
+    let existing = tokio::fs::try_exists(&record).await.unwrap_or(true);
     let result = primary.model_importer.import_in_place(&spec).await?;
-    notify_imported(primary, &result);
+    if !existing {
+        notify_imported(primary, &result);
+    }
     Ok(result)
 }
 

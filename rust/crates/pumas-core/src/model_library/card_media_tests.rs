@@ -255,6 +255,52 @@ async fn the_limits_hold_whatever_size_the_server_gives() {
 }
 
 #[tokio::test]
+async fn files_that_are_not_saved_are_limited_too() {
+    let model = Model::new().await;
+    let endless = [PNG, &[0; 5000]].concat();
+    let mut card = String::new();
+    for at in 0..60 {
+        model.server.serve_unsized(&format!("/{at}.png"), &endless);
+        card.push_str(&format!("![]({{}}/{at}.png)\n"));
+    }
+    let card = model.card(&card);
+    let skipped = model.save(&card, limits(1000, 5)).await;
+    assert_eq!(skipped.len(), 60);
+    assert_eq!(model.server.requests().len(), 5 + SPARE_FILES);
+
+    let mut budget = MediaBudget::new(limits(1000, 100), &CardMediaPlan::default());
+    budget.fail(1000 + SPARE_BYTES);
+    assert_eq!(
+        budget.attempt(FILE_DEADLINE).unwrap_err().code,
+        ModelCardAssetMissingCode::OverLimit
+    );
+    let mut budget = MediaBudget::new(limits(u64::MAX, 100), &CardMediaPlan::default());
+    assert_eq!(budget.attempt(FILE_DEADLINE), Ok(FILE_DEADLINE));
+    budget.until = tokio::time::Instant::now();
+    assert_eq!(
+        budget.attempt(FILE_DEADLINE).unwrap_err().code,
+        ModelCardAssetMissingCode::Unreachable
+    );
+}
+
+#[tokio::test]
+async fn files_a_crash_left_in_the_media_folder_are_removed() {
+    let model = Model::new().await;
+    model.server.serve("/a.png", PNG);
+    let card = model.card("![]({}/a.png)");
+    let media = model.dir.join(CARD_MEDIA_DIR);
+    std::fs::create_dir(&media).unwrap();
+    let placed = format!("{}.gif", "0".repeat(64));
+    for name in [placed.as_str(), &temporary_name(), "note.txt"] {
+        std::fs::write(media.join(name), GIF).unwrap();
+    }
+    model.save(&card, CardMediaLimits::default()).await;
+    let left = model.media_files();
+    assert_eq!(left.len(), 2, "{left:?}");
+    assert!(media.join("note.txt").exists(), "not Pumas's own");
+}
+
+#[tokio::test]
 async fn media_a_changed_card_no_longer_uses_is_removed() {
     let mut model = Model::new().await;
     model.server.serve("/a.png", PNG);
@@ -262,6 +308,10 @@ async fn media_a_changed_card_no_longer_uses_is_removed() {
     let card = model.card("![]({}/a.png) ![]({}/b.gif)");
     model.save(&card, CardMediaLimits::default()).await;
     assert_eq!(model.media_files().len(), 2);
+    assert!(!model.plan(&card).outdated);
+    let card = model.card("![]({}/b.gif)");
+    let plan = model.plan(&card);
+    assert!(plan.outdated && plan.wanted.is_empty());
     let card = model.card("![]({}/b.gif) ![](new.png)");
     model.save(&card, CardMediaLimits::default()).await;
     assert_eq!(model.media_files().len(), 1);

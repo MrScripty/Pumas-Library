@@ -5,6 +5,7 @@
 //! model's folder: nothing outside it, no link and no special file is read,
 //! whatever the card says.
 
+use super::card_svg::{check_svg, MAX_SVG_BYTES};
 use super::companion_files::is_reserved_model_path;
 use super::model_card::{
     asset_id, card_references, media_type, resolve_reference, split_card, CardReference,
@@ -17,7 +18,7 @@ use crate::models::{
 use crate::platform::capability_fs::open_directory;
 use crate::{PumasError, Result};
 use cap_std::fs::Dir;
-use std::io::{Read, Seek};
+use std::io::{Read, Seek, Write};
 use std::path::Path;
 
 /// A stored card asset, open at its first byte.
@@ -95,14 +96,17 @@ pub(crate) fn open_card_asset(
     let dir = held(model_dir)?;
     match locate(&dir, card_path, &reference, repository).stored {
         Some(Ok(Stored {
-            opened: Some(opened),
-            ..
+            opened: Ok(opened), ..
         })) => Ok(Ok(opened)),
         Some(Err(error)) => refuse(
             ModelCardAssetRefusalCode::Unavailable,
             &format!("The stored file could not be read: {error}"),
         ),
-        _ => refuse(
+        Some(Ok(Stored {
+            opened: Err(reason),
+            ..
+        })) => refuse(ModelCardAssetRefusalCode::NotStored, &reason),
+        None => refuse(
             ModelCardAssetRefusalCode::NotStored,
             "No image, video or audio file is stored for this part of the card",
         ),
@@ -114,10 +118,12 @@ fn held(model_dir: &Path) -> Result<Dir> {
 }
 
 struct Stored {
-    path: String,
+    /// Where the file is in the model's folder; none for an image written
+    /// into the card itself.
+    path: Option<String>,
     size_bytes: u64,
-    /// The file, when it is a type Pumas shows.
-    opened: Option<OpenedCardAsset>,
+    /// The file, or why Pumas does not show it.
+    opened: std::result::Result<OpenedCardAsset, String>,
 }
 
 struct Located {
@@ -138,12 +144,13 @@ fn locate(
             open_regular(dir, path).transpose().map(|opened| {
                 let (file, size_bytes) = opened?;
                 Ok(Stored {
-                    path: path.clone(),
+                    path: Some(path.clone()),
                     size_bytes,
                     opened: identify(file, size_bytes)?,
                 })
             })
         }
+        ReferenceTarget::Embedded(image) => Some(open_embedded(image)),
         _ => None,
     };
     Located { target, stored }
@@ -164,18 +171,59 @@ fn open_regular(dir: &Dir, path: &str) -> std::io::Result<Option<(std::fs::File,
     Ok(metadata.is_file().then_some((file, metadata.len())))
 }
 
-/// The open file with its media type, when it is one Pumas shows.
-fn identify(mut file: std::fs::File, size_bytes: u64) -> std::io::Result<Option<OpenedCardAsset>> {
-    let mut prefix = Vec::new();
+/// The open file with its media type, or why Pumas does not show it.
+fn identify(
+    mut file: std::fs::File,
+    size_bytes: u64,
+) -> std::io::Result<std::result::Result<OpenedCardAsset, String>> {
+    let mut content = Vec::new();
     (&mut file)
         .take(MEDIA_TYPE_PREFIX as u64)
-        .read_to_end(&mut prefix)?;
+        .read_to_end(&mut content)?;
+    let Some(media_type) = media_type(&content) else {
+        return Ok(Err(
+            "The stored file is not an image, video or audio type Pumas shows".into(),
+        ));
+    };
+    if media_type == SVG {
+        // One byte more than is allowed shows that a file is too large.
+        (&mut file)
+            .take(MAX_SVG_BYTES as u64 + 1)
+            .read_to_end(&mut content)?;
+        if let Err(reason) = check_svg(&content) {
+            return Ok(Err(reason));
+        }
+    }
     file.rewind()?;
-    Ok(media_type(&prefix).map(|media_type| OpenedCardAsset {
+    Ok(Ok(OpenedCardAsset {
         file,
         size_bytes,
         media_type,
     }))
+}
+
+const SVG: &str = "image/svg+xml";
+
+/// An image written into the card, as a file of its own.
+fn open_embedded(image: &[u8]) -> std::io::Result<Stored> {
+    let opened = match check_svg(image) {
+        Ok(()) => {
+            let mut file = tempfile::tempfile()?;
+            file.write_all(image)?;
+            file.rewind()?;
+            Ok(OpenedCardAsset {
+                file,
+                size_bytes: image.len() as u64,
+                media_type: SVG,
+            })
+        }
+        Err(reason) => Err(reason),
+    };
+    Ok(Stored {
+        path: None,
+        size_bytes: image.len() as u64,
+        opened,
+    })
 }
 
 fn describe(
@@ -204,6 +252,7 @@ fn describe(
             asset.url = url.map(String::from);
         }
         ReferenceTarget::Remote { url } => asset.url = Some(url.into()),
+        ReferenceTarget::Embedded(_) => {}
         ReferenceTarget::Refused(reason) => {
             asset.missing = missing(ModelCardAssetMissingCode::UnsupportedAddress, reason);
             return asset;
@@ -212,14 +261,14 @@ fn describe(
     match stored {
         Some(Ok(stored)) => {
             asset.kind = ModelCardAssetKind::Stored;
-            asset.path = Some(stored.path);
+            asset.path = stored.path;
             asset.size_bytes = Some(stored.size_bytes);
-            asset.media_type = stored.opened.map(|opened| opened.media_type.to_owned());
-            if asset.media_type.is_none() && !is_link {
-                asset.missing = missing(
-                    ModelCardAssetMissingCode::UnsupportedType,
-                    "The stored file is not an image, video or audio type Pumas shows".into(),
-                );
+            match stored.opened {
+                Ok(opened) => asset.media_type = Some(opened.media_type.to_owned()),
+                Err(reason) if !is_link => {
+                    asset.missing = missing(ModelCardAssetMissingCode::UnsupportedType, reason);
+                }
+                Err(_) => {}
             }
         }
         Some(Err(error)) if !is_link => {

@@ -24,6 +24,7 @@
 pub(crate) mod artifact_identity;
 mod artifact_load_target;
 pub(crate) mod card_assets;
+mod card_svg;
 pub(crate) mod companion_files;
 pub use card_assets::OpenedCardAsset;
 pub mod components;

@@ -281,7 +281,7 @@ pub enum ModelCardAssetUse {
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ModelCardAssetKind {
-    /// The file is in the model's folder.
+    /// The file is in the model's folder, or the document itself contains it.
     Stored,
     /// A file of the model's repository that is not in its folder.
     Repository,

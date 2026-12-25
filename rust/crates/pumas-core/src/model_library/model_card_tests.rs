@@ -174,6 +174,28 @@ fn code_comments_and_embedded_data_name_no_files() {
 }
 
 #[test]
+fn an_embedded_svg_is_read_as_the_page_would() {
+    let expected = Some(b"<svg a='?'/>".to_vec());
+    for address in [
+        "data:image/svg+xml,<svg a='?'/>",
+        "data:image/svg+xml,%3Csvg%20a='?'/%3E",
+        "DATA:image/s\nvg+xml;charset=utf-8,<svg a='?'/>#fragment",
+        "data:image/svg+xml;base64,PHN2ZyBhPSc/Jy8+",
+        "data:image/svg+xml;charset=utf-8;base64,PHN2 ZyBhPSc%2FJy8%2B",
+    ] {
+        assert_eq!(embedded_svg(address), expected, "{address}");
+        assert_eq!(
+            references(&format!("<img src=\"{address}\">")).len(),
+            1,
+            "{address}"
+        );
+    }
+    for address in ["data:image/png,<svg/>", "data:image/svg+xml", "logo.svg"] {
+        assert_eq!(embedded_svg(address), None, "{address}");
+    }
+}
+
+#[test]
 fn relative_references_stay_inside_the_repository() {
     let file = |reference: &str| match resolve(reference, ReferenceUse::Image) {
         ReferenceTarget::Repository { path, url } => (path, url.unwrap().to_string()),

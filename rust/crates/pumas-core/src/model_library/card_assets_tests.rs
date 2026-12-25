@@ -148,3 +148,43 @@ fn links_and_special_files_are_never_opened() {
         );
     }
 }
+
+#[test]
+fn an_svg_is_served_only_when_it_can_be_drawn() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut bomb = String::from("<svg xmlns=\"http://www.w3.org/2000/svg\"><g id=\"a0\"/>");
+    for level in 1..10 {
+        let inside = format!("<use href=\"#a{}\"/>", level - 1).repeat(10);
+        bomb.push_str(&format!("<g id=\"a{level}\">{inside}</g>"));
+    }
+    bomb.push_str("</svg>");
+    let icon = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+    let embedded = |image: &str| format!("data:image/svg+xml,{}", urlencoding::encode(image));
+    write(temp.path(), "bomb.svg", bomb.as_bytes());
+    write(temp.path(), "icon.svg", icon.as_bytes());
+    let card = format!(
+        "![a](icon.svg) ![b](bomb.svg) ![c]({}) ![d]({})",
+        embedded(icon),
+        embedded(&bomb)
+    );
+    write(temp.path(), "README.md", card.as_bytes());
+
+    let assets = card_assets(temp.path(), "README.md", &card, None).unwrap();
+    assert_eq!(assets.len(), 4);
+    for (asset, shown) in assets.iter().zip([true, false, true, false]) {
+        assert_eq!(asset.kind, ModelCardAssetKind::Stored);
+        let opened = open_card_asset(temp.path(), &["README.md"], None, &asset.id).unwrap();
+        if shown {
+            assert_eq!(asset.missing, None);
+            let mut content = String::new();
+            opened.unwrap().file.read_to_string(&mut content).unwrap();
+            assert_eq!(content, icon);
+        } else {
+            let missing = asset.missing.as_ref().unwrap();
+            assert_eq!(missing.code, ModelCardAssetMissingCode::UnsupportedType);
+            let refusal = opened.unwrap_err();
+            assert_eq!(refusal.code, ModelCardAssetRefusalCode::NotStored);
+            assert!(refusal.message.contains("too many times"), "{refusal:?}");
+        }
+    }
+}

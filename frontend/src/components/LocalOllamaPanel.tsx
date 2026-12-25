@@ -9,6 +9,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { LocalOllamaRemoval } from '@pumas/desktop-contract';
 import { api, isAPIAvailable } from '../api/adapter';
 import { APIError } from '../errors';
+import { findRuntimeProvider, useRuntimeProviders } from '../hooks/useRuntimeProviders';
 import type { RuntimeProfileMutationResponse } from '../types/api-runtime-profiles';
 import { formatBytes } from '../utils/formatters';
 import { ConfirmationDialog } from './ConfirmationDialog';
@@ -24,78 +25,122 @@ function requireSaved(reply: RuntimeProfileMutationResponse, method: string): vo
   if (!reply.success) throw new APIError(reply.error ?? 'The change was not saved.', method);
 }
 
+/** A backend refusal reads as a clause; here it stands before another sentence. */
+function sentence(text: string): string {
+  const ended = /[.!?]$/.test(text) ? text : `${text}.`;
+  // llama.cpp and other lower-case names keep their spelling.
+  return /^[a-z]+ /.test(ended) ? ended.charAt(0).toUpperCase() + ended.slice(1) : ended;
+}
+
 function proposalDetail(proposal: Proposal): string {
   const preset = proposal.llama_cpp_profile;
   if (!preset) {
     const others = proposal.runnable_engines;
     const offer = others.length > 0 ? ` Engines that can run it: ${others.join(', ')}.` : '';
-    return `${proposal.reason ?? 'llama.cpp cannot run this model.'}${offer}`;
+    return `${sentence(proposal.reason ?? 'llama.cpp cannot run this model.')}${offer}`;
   }
   const target = proposal.creates_profile ? `a new preset, ${preset.name}` : `the preset ${preset.name}`;
   const needs = proposal.reason ? ` ${proposal.reason}` : '';
   return `llama.cpp with ${target}. Clients call it ${proposal.model_alias}.${needs}`;
 }
 
-export function LocalOllamaPanel() {
+interface LocalOllamaPanelProps {
+  /** The page around the panel is showing; it reads afresh each time. */
+  isShown: boolean;
+  /** Opens an engine's page at its versions. */
+  onOpenRuntimeInstall?: (appId: string) => void;
+}
+
+/** What an action did, and whether llama.cpp must be installed for it. */
+interface Outcome {
+  text: string;
+  needsInstall?: boolean;
+}
+
+export function LocalOllamaPanel({ isShown, onOpenRuntimeInstall }: LocalOllamaPanelProps) {
   const [removal, setRemoval] = useState<LocalOllamaRemoval | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [outcome, setOutcome] = useState<Outcome | null>(null);
+  const { providers } = useRuntimeProviders();
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState<'versions' | OldPreset | null>(null);
 
   const load = useCallback(async () => {
     try {
       setRemoval((await api.get_local_ollama_removal()).removal);
+      setLoadError(null);
     } catch (cause) {
-      setError(errorText(cause));
+      setLoadError(errorText(cause));
     }
   }, []);
 
   useEffect(() => {
-    if (isAPIAvailable()) void load();
-  }, [load]);
+    if (isShown && isAPIAvailable()) void load();
+  }, [isShown, load]);
 
-  const run = async (action: () => Promise<string>) => {
+  const run = async (action: () => Promise<Outcome>) => {
     setBusy(true);
     setError(null);
-    setNotice(null);
+    setOutcome(null);
     try {
-      setNotice(await action());
+      setOutcome(await action());
     } catch (cause) {
       setError(errorText(cause));
     } finally {
-      setBusy(false);
       setConfirming(null);
+      // A row this action used up must be gone before it can be clicked again.
       await load();
+      setBusy(false);
     }
   };
 
   const move = (proposal: Proposal) =>
     run(async () => {
       requireSaved(await api.accept_local_ollama_proposal(proposal.model_id), 'accept_local_ollama_proposal');
-      return `${proposal.model_name} is set up for llama.cpp as ${proposal.model_alias}.`;
+      const done = `${proposal.model_name} is set up for llama.cpp as ${proposal.model_alias}.`;
+      return proposal.state === 'needs_llama_cpp'
+        ? { text: `${done} ${proposal.reason ?? ''}`.trim(), needsInstall: true }
+        : { text: done };
     });
 
   const deleteProfile = (profile: OldPreset) =>
     run(async () => {
       requireSaved(await api.delete_runtime_profile(profile.profile_id), 'delete_runtime_profile');
-      return `Deleted the old preset ${profile.name}.`;
+      return { text: `Deleted the old preset ${profile.name}.` };
     });
 
   const removeVersions = () =>
     run(async () => {
       const { freed_bytes } = await api.remove_local_ollama_versions();
-      return `Removed the Ollama versions Pumas installed and freed ${formatBytes(freed_bytes)}.`;
+      return { text: `Removed the Ollama versions Pumas installed and freed ${formatBytes(freed_bytes)}.` };
     });
 
-  if (!removal) return error ? <p className="message error" role="alert">{error}</p> : null;
-  if (!removal.was_used) return null;
+  const retry = loadError && (
+    <div className="flex items-start justify-between gap-3">
+      <p className="message error" role="alert">Could not read what local Ollama left: {loadError}</p>
+      <button type="button" className="btn quiet" onClick={() => void load()}>Try again</button>
+    </div>
+  );
+  if (!removal) {
+    return retry ? (
+      <section aria-label="Local Ollama" className="space-y-3 text-sm">
+        <h3 className="text-sm font-medium">Local Ollama</h3>
+        {retry}
+      </section>
+    ) : null;
+  }
+  // The last clean-up leaves nothing to list; its result still has to be read.
+  if (!removal.was_used && !outcome && !error) return null;
+  const llamaCpp = findRuntimeProvider(providers, 'llama_cpp');
+  const needsInstall =
+    outcome?.needsInstall || removal.proposals.some((proposal) => proposal.state === 'needs_llama_cpp');
   const versions = removal.installed_versions;
   const store = removal.model_store;
   const oldPreset = confirming === 'versions' ? null : confirming;
   const modelsOf = (profile: OldPreset) =>
     removal.proposals
-      .filter((proposal) => proposal.ollama_profile_id === profile.profile_id)
+      .filter((proposal) => proposal.llama_cpp_profile && proposal.ollama_profile_id === profile.profile_id)
       .map((proposal) => proposal.model_name);
 
   return (
@@ -105,8 +150,14 @@ export function LocalOllamaPanel() {
       <p className="note">
         Models with a saved Ollama route are listed here. Run any other model you used on Ollama from the library.
       </p>
+      {retry}
       {error && <p className="message error" role="alert">{error}</p>}
-      {notice && <p className="note" role="status">{notice}</p>}
+      {outcome && <p className="note" role="status">{outcome.text}</p>}
+      {needsInstall && llamaCpp && onOpenRuntimeInstall && (
+        <button type="button" className="btn" onClick={() => onOpenRuntimeInstall(llamaCpp.app_id)}>
+          Install llama.cpp
+        </button>
+      )}
 
       {removal.proposals.length > 0 && (
         <ul aria-label="Models that ran on Ollama" className="space-y-2">
@@ -207,7 +258,7 @@ export function LocalOllamaPanel() {
         title={`Delete the old preset ${oldPreset?.name ?? ''}?`}
         message={
           oldPreset
-            ? `These models lose their llama.cpp proposal: ${modelsOf(oldPreset).join(', ')}. They stay in the library, and you can still run them from there.`
+            ? `These models lose their llama.cpp proposal: ${modelsOf(oldPreset).join(', ')}. Their files stay in the library.`
             : ''
         }
         confirmLabel="Delete"

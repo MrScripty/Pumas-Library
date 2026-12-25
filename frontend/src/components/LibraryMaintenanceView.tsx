@@ -24,10 +24,12 @@ interface LibraryMaintenanceViewProps {
   onModelsImported?: () => Promise<void> | void;
   /** The build runs models itself, so it may have run a local Ollama. */
   runsModels?: boolean;
+  /** Opens an engine's page at its versions. */
+  onOpenRuntimeInstall?: (appId: string) => void;
   onBack: () => void;
 }
 
-export function LibraryMaintenanceView({ isShown, activeVersion, onModelsImported, runsModels = false, onBack }: LibraryMaintenanceViewProps) {
+export function LibraryMaintenanceView({ isShown, activeVersion, onModelsImported, runsModels = false, onOpenRuntimeInstall, onBack }: LibraryMaintenanceViewProps) {
   const headingRef = useRef<HTMLHeadingElement>(null);
 
   // The control that opened this page is now hidden, so focus starts at its heading.
@@ -64,7 +66,7 @@ export function LibraryMaintenanceView({ isShown, activeVersion, onModelsImporte
           <S3SavedSourcesPanel onImported={onModelsImported} />
           <GeneratedArtifactsPanel />
           <HfCacheSizePanel />
-          {runsModels && <LocalOllamaPanel />}
+          {runsModels && <LocalOllamaPanel isShown={isShown} onOpenRuntimeInstall={onOpenRuntimeInstall} />}
         </div>
       </div>
     </>

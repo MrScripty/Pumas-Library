@@ -1,0 +1,311 @@
+//! The `price_list` part of the Gemini family adapter (ADR 0018 section 5).
+//!
+//! Google's page has one section per model, with one table per service tier
+//! and one feature per row. A cell can state several prices, by modality,
+//! prompt length or date, which a column mapping cannot express. Each line
+//! of a cell must be understood whole; otherwise it is recorded as unread.
+
+use chrono::NaiveDate;
+
+use super::document::{flat, parse, plain, Block, Table};
+use super::price_list::{label, push_new, PriceListReading, PricedRow};
+use super::pricing::{Amount, Price, PriceCondition, PER_MILLION};
+use crate::plugins::remote_provider::{DocumentFormat, PriceUnit, RemoteModality};
+
+/// The label of the table that holds the standard price.
+const STANDARD: &str = "Standard";
+const FEATURE: &str = "Feature";
+const TOKEN_PRICES: &str = "Paid Tier, per 1M tokens in USD";
+
+pub(super) fn read_price_list(text: &str, format: DocumentFormat) -> PriceListReading {
+    let mut reading = PriceListReading::default();
+    let mut ids: Vec<String> = Vec::new();
+    let mut tier: Option<String> = None;
+    let mut token_tables = 0;
+    for block in parse(text, format) {
+        match block {
+            Block::Heading { .. } => {
+                ids.clear();
+                tier = None;
+            }
+            Block::Paragraph(text) => {
+                let named = model_ids(&text);
+                if !named.is_empty() {
+                    ids = named;
+                } else if let Some(label) = label(&text) {
+                    tier = Some(label);
+                }
+            }
+            Block::Table(table) => {
+                let Some(prices) = table.header.last() else {
+                    continue;
+                };
+                if ids.is_empty() || table.header[0] != FEATURE {
+                    continue;
+                }
+                let condition =
+                    tier.as_ref()
+                        .filter(|tier| *tier != STANDARD)
+                        .map(|tier| PriceCondition {
+                            description: tier.clone(),
+                            tier: Some(tier.clone()),
+                            ..PriceCondition::default()
+                        });
+                let read = if prices.trim_end_matches('*') == TOKEN_PRICES {
+                    token_tables += 1;
+                    read_table(&table, &condition)
+                } else {
+                    unread_table(&table, prices)
+                };
+                for id in &ids {
+                    let row = reading.rows.entry(id.clone()).or_default();
+                    row.prices.extend(read.prices.iter().cloned());
+                    for reason in &read.unread {
+                        push_new(&mut row.unread, reason.clone());
+                    }
+                }
+            }
+            Block::Anchor(_) => {}
+        }
+    }
+    if token_tables == 0 {
+        reading.problems.push(format!(
+            "the page has no table with the columns {FEATURE:?} and {TOKEN_PRICES:?}"
+        ));
+    }
+    reading.settled()
+}
+
+/// The ids in a line such as `*[`model-id`](/docs/models/model-id)*`.
+fn model_ids(paragraph: &str) -> Vec<String> {
+    let text = paragraph.trim();
+    if !text.starts_with("*[`") {
+        return Vec::new();
+    }
+    text.split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_string)
+        .filter(|id| !id.is_empty() && !id.contains(char::is_whitespace))
+        .collect()
+}
+
+fn unread_table(table: &Table, prices: &str) -> PricedRow {
+    let mut row = PricedRow::default();
+    for cells in &table.rows {
+        if let (Some(feature), Some(cell)) = (cells.first(), cells.last()) {
+            if cell.contains('$') {
+                push_new(
+                    &mut row.unread,
+                    format!("{}: {} ({prices})", plain(feature), plain(cell)),
+                );
+            }
+        }
+    }
+    row
+}
+
+fn read_table(table: &Table, tier: &Option<PriceCondition>) -> PricedRow {
+    let mut row = PricedRow::default();
+    for cells in &table.rows {
+        let (Some(feature), Some(cell)) = (cells.first(), cells.last()) else {
+            continue;
+        };
+        if cells.len() != table.header.len() || !cell.contains('$') {
+            continue;
+        }
+        let feature = plain(feature).trim_end_matches('*').to_string();
+        let Some((unit, modality)) = feature_unit(&feature) else {
+            push_new(&mut row.unread, format!("{feature}: {}", plain(cell)));
+            continue;
+        };
+        for line in price_lines(cell) {
+            let read = read_line(&line, unit, modality).and_then(|(unit, amount, condition)| {
+                let condition = match (tier.clone(), condition) {
+                    (Some(tier), Some(condition)) => Some(tier.and(condition).ok()?),
+                    (tier, condition) => tier.or(condition),
+                };
+                let per = if unit.is_token() { PER_MILLION } else { 1 };
+                Price::new(unit, per, amount, condition)
+            });
+            match read {
+                Some(price) => row.prices.push(price),
+                None => push_new(&mut row.unread, format!("{feature}: {line}")),
+            }
+        }
+    }
+    row
+}
+
+/// The unit a row's prices are for, and the modality its name states.
+fn feature_unit(feature: &str) -> Option<(PriceUnit, Option<RemoteModality>)> {
+    let name = feature
+        .split_once(" (")
+        .map_or(feature, |(name, _)| name)
+        .to_lowercase();
+    Some(match name.as_str() {
+        "input price" => (PriceUnit::InputToken, None),
+        "text input price" => (PriceUnit::InputToken, Some(RemoteModality::Text)),
+        "image input price" => (PriceUnit::InputToken, Some(RemoteModality::Image)),
+        "audio input price" => (PriceUnit::InputToken, Some(RemoteModality::Audio)),
+        "video input price" => (PriceUnit::InputToken, Some(RemoteModality::Video)),
+        "output price" => (PriceUnit::OutputToken, None),
+        "context caching price" => (PriceUnit::CachedInputToken, None),
+        _ => return None,
+    })
+}
+
+/// The lines of a cell that state a price of their own. Lines that restate
+/// one ("Equivalent to $0.03 per 1K image") are left out.
+fn price_lines(cell: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    for line in cell.lines() {
+        let line = flat(line.trim().trim_end_matches('\\'));
+        if line.to_lowercase().starts_with("equivalent to") {
+            break;
+        }
+        if line.contains('$') {
+            lines.push(line.trim_end_matches([',', '.']).to_string());
+        }
+    }
+    lines
+}
+
+type LinePrice = (PriceUnit, Amount, Option<PriceCondition>);
+
+/// One line such as `$2.00 (text / image), prompts <= 200k tokens`. `None`
+/// unless every part of it is understood.
+fn read_line(line: &str, unit: PriceUnit, modality: Option<RemoteModality>) -> Option<LinePrice> {
+    let (amount, mut rest) = dollars(line)?;
+    let mut unit = unit;
+    let mut condition = PriceCondition {
+        modalities: modality.into_iter().collect(),
+        ..PriceCondition::default()
+    };
+    let mut words: Vec<String> = Vec::new();
+    // The same price per minute: `or $0.005/min`, `or ~$0.002/min`.
+    if let Some(other) = rest.strip_prefix(" or ") {
+        let (_, after) = dollars(other.trim_start_matches('~'))?;
+        rest = after.strip_prefix("/min")?;
+    }
+    loop {
+        rest = rest.trim_start_matches([' ', ',', '*']);
+        if rest.is_empty() {
+            break;
+        }
+        if let Some(after) = rest.strip_prefix("/ 1,000,000 tokens per hour (storage price)") {
+            if unit != PriceUnit::CachedInputToken {
+                return None;
+            }
+            unit = PriceUnit::CacheStorageTokenHour;
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("per image") {
+            unit = match unit {
+                PriceUnit::InputToken => PriceUnit::InputImage,
+                PriceUnit::OutputToken => PriceUnit::OutputImage,
+                _ => return None,
+            };
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix('(') {
+            let (inner, after) = after.split_once(')')?;
+            rest = after;
+            // `($0.00016 per second)` restates the price.
+            if dollars(inner).is_some_and(|(_, after)| after.starts_with(" per ")) {
+                continue;
+            }
+            let modalities = modalities(inner)?;
+            if !condition.modalities.is_empty() {
+                return None;
+            }
+            condition.modalities = modalities;
+            words.push(inner.to_string());
+        } else if let Some(after) = rest.strip_prefix("prompts ") {
+            let (over, after) = if let Some(after) = after.strip_prefix("<= ") {
+                (false, after)
+            } else {
+                (true, after.strip_prefix("> ")?)
+            };
+            let (tokens, after) = thousands(after)?;
+            if over {
+                condition.prompt_tokens_over = Some(tokens);
+            } else {
+                condition.prompt_tokens_up_to = Some(tokens);
+            }
+            words.push(rest[..rest.len() - after.len()].to_string());
+            rest = after.strip_prefix(" tokens").unwrap_or(after);
+        } else if let Some(after) = rest.strip_prefix("through ") {
+            let (day, after) = date(after)?;
+            condition.valid_through = Some(day);
+            words.push(rest[..rest.len() - after.len()].to_string());
+            rest = after;
+        } else {
+            let after = rest.strip_prefix("starting ")?;
+            let (day, after) = date(after)?;
+            condition.valid_from = Some(day);
+            words.push(rest[..rest.len() - after.len()].to_string());
+            rest = after;
+        }
+    }
+    if let (true, Some(modality)) = (words.is_empty(), modality) {
+        words.push(format!("{modality:?}").to_lowercase());
+    }
+    condition.description = words.join(", ");
+    let condition = (condition != PriceCondition::default()).then_some(condition);
+    Some((unit, amount, condition))
+}
+
+/// `$1.25 rest` as the amount and what follows it.
+fn dollars(text: &str) -> Option<(Amount, &str)> {
+    let text = text.strip_prefix('$')?;
+    let mut end = text
+        .find(|ch: char| !ch.is_ascii_digit() && ch != '.' && ch != ',')
+        .unwrap_or(text.len());
+    // A comma or full stop that ends the amount belongs to the sentence.
+    while text[..end].ends_with(['.', ',']) {
+        end -= 1;
+    }
+    Some((Amount::parse(&text[..end])?, &text[end..]))
+}
+
+/// `text / image / video` or `text and thinking`; `None` for a word that is
+/// no modality.
+fn modalities(text: &str) -> Option<Vec<RemoteModality>> {
+    let mut found = Vec::new();
+    for word in text.split(['/', ',']) {
+        let modality = match word.trim() {
+            "text" | "text and thinking" => RemoteModality::Text,
+            "image" | "images" | "reference image" => RemoteModality::Image,
+            "audio" => RemoteModality::Audio,
+            "video" | "video at 1 FPS" => RemoteModality::Video,
+            _ => return None,
+        };
+        if !found.contains(&modality) {
+            found.push(modality);
+        }
+    }
+    Some(found)
+}
+
+/// `200k` as 200000.
+fn thousands(text: &str) -> Option<(u64, &str)> {
+    let end = text.find(|ch: char| !ch.is_ascii_digit())?;
+    let after = text[end..].strip_prefix('k')?;
+    let tokens = text[..end].parse::<u64>().ok()?.checked_mul(1000)?;
+    Some((tokens, after))
+}
+
+/// `December 31, 2026` as `2026-12-31`.
+fn date(text: &str) -> Option<(String, &str)> {
+    let (month_and_day, after) = text.split_once(", ")?;
+    let end = after
+        .find(|ch: char| !ch.is_ascii_digit())
+        .unwrap_or(after.len());
+    let day =
+        NaiveDate::parse_from_str(&format!("{month_and_day}, {}", &after[..end]), "%B %d, %Y")
+            .ok()?;
+    Some((day.format("%Y-%m-%d").to_string(), &after[end..]))
+}
+
+#[cfg(test)]
+#[path = "gemini_tests.rs"]
+mod tests;

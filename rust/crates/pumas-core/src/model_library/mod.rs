@@ -27,7 +27,7 @@ pub(crate) mod card_assets;
 pub(crate) mod card_media;
 mod card_svg;
 pub(crate) mod companion_files;
-pub use card_assets::OpenedCardAsset;
+pub use card_assets::{CardAssetContent, OpenedCardAsset};
 pub use card_media::CardMediaLimits;
 pub mod components;
 pub mod declarations;

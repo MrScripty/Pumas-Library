@@ -72,11 +72,11 @@ maintainer explicitly announces otherwise.
   server. Parsing runs in a worker that is stopped after ten seconds, and a text
   that would expand far past its own size (link definitions, table grids) is
   shown as written. The page lays out and paints what is left on its own
-  thread, so an SVG is shown, and served, only after
-  `model_library/card_svg.rs` has counted what its parts repeat: one that
-  draws far more than it contains, or refers to its parts in a way the check
-  cannot follow, gets a placeholder. These limits cover the known ways a small
-  card can stall the window; a very large card is still slow to show.
+  thread, so an SVG is shown, and served, only when `model_library/card_svg.rs`
+  accepts it: its parts may not be repeated inside other parts, and what is
+  left may not draw far more than the file contains. Any other SVG gets a
+  placeholder. These limits cover the known ways a small card can stall the
+  window; a card with many or very large images is still slow to show.
 - Fetching a card's media lets the card name an address Pumas contacts
   (`network/public_fetch.rs`). Only `http` and `https` addresses on the public
   internet are contacted: names are resolved by Pumas, every non-public result

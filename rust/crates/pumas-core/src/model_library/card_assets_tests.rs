@@ -27,10 +27,10 @@ fn open(dir: &Path, reference: &str) -> std::result::Result<Vec<u8>, ModelCardAs
         .unwrap_or_else(|| panic!("{reference} is not in the card"));
     open_card_asset(dir, &["README.md"], Some(&repository()), &asset.id)
         .unwrap()
-        .map(|mut opened| {
-            let mut bytes = Vec::new();
-            opened.file.read_to_end(&mut bytes).unwrap();
-            assert_eq!(bytes.len() as u64, opened.size_bytes);
+        .map(|opened| {
+            let size_bytes = opened.size_bytes;
+            let bytes = opened.read();
+            assert_eq!(bytes.len() as u64, size_bytes);
             bytes
         })
         .map_err(|refusal| refusal.code)
@@ -176,15 +176,13 @@ fn an_svg_is_served_only_when_it_can_be_drawn() {
         let opened = open_card_asset(temp.path(), &["README.md"], None, &asset.id).unwrap();
         if shown {
             assert_eq!(asset.missing, None);
-            let mut content = String::new();
-            opened.unwrap().file.read_to_string(&mut content).unwrap();
-            assert_eq!(content, icon);
+            assert_eq!(opened.unwrap().read(), icon.as_bytes());
         } else {
             let missing = asset.missing.as_ref().unwrap();
             assert_eq!(missing.code, ModelCardAssetMissingCode::UnsupportedType);
             let refusal = opened.unwrap_err();
             assert_eq!(refusal.code, ModelCardAssetRefusalCode::NotStored);
-            assert!(refusal.message.contains("too many times"), "{refusal:?}");
+            assert!(refusal.message.contains("parts inside"), "{refusal:?}");
         }
     }
 }

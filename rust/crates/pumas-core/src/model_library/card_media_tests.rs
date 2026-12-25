@@ -1,5 +1,5 @@
 use super::*;
-use crate::model_library::card_assets::{card_assets, open_card_asset};
+use crate::model_library::card_assets::{card_assets, open_card_asset, OpenedCardAsset};
 use crate::models::{ModelCardAsset, ModelCardAssetKind, ModelCardAssetRefusalCode};
 use crate::network::fixtures::FixtureServer;
 use crate::network::HubAccess;
@@ -92,11 +92,7 @@ impl Model {
     fn read(&self, id: &str) -> std::result::Result<Vec<u8>, ModelCardAssetRefusalCode> {
         open_card_asset(&self.dir, &["README.md"], Some(&self.repository), id)
             .unwrap()
-            .map(|mut opened| {
-                let mut bytes = Vec::new();
-                opened.file.read_to_end(&mut bytes).unwrap();
-                bytes
-            })
+            .map(OpenedCardAsset::read)
             .map_err(|refusal| refusal.code)
     }
 
@@ -191,7 +187,7 @@ async fn an_svg_is_saved_only_when_it_can_be_shown() {
     };
     assert!(file.ends_with(".svg"), "{file}");
     let missing = model.assets(&card)[1].missing.clone().unwrap();
-    assert!(missing.message.contains("contains itself"), "{missing:?}");
+    assert!(missing.message.contains("parts inside"), "{missing:?}");
 }
 
 #[tokio::test]

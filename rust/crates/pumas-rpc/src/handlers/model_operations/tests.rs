@@ -2443,6 +2443,24 @@ fn a_tag_engine_matching_reads_offers_the_same_work() {
             "{task}"
         );
     }
+    // An image embedder embeds no text, however its tag is written.
+    for task in ["image-feature-extraction", "image_feature_extraction"] {
+        for (capability, offered) in [
+            (Capability::TextEmbedding, false),
+            (Capability::MultimodalEmbedding, true),
+        ] {
+            assert_eq!(
+                semantic_match(
+                    capability,
+                    Some(task),
+                    Some("vision"),
+                    RuntimeProviderId::Torch
+                ),
+                Some(offered),
+                "{task}"
+            );
+        }
+    }
     // 3D generation takes an image, so a text-to-3D model does not offer it.
     assert_eq!(
         semantic_match(

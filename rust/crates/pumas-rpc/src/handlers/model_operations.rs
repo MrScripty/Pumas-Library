@@ -1589,8 +1589,8 @@ fn semantic_match(
                         && matches!(model_type, Some("llm" | "language" | "text")))
             }
             Capability::TextEmbedding => {
-                names(ServingTask::Embedding)
-                    && !matches!(task, "image-feature-extraction" | "image->embedding")
+                // Tags of image embedders: `image-feature-extraction` and such.
+                names(ServingTask::Embedding) && !task.to_ascii_lowercase().starts_with("image")
             }
             // Multimodal embedders (EmbeddingGemma 2) are published as
             // feature-extraction models; the loaded projector decides images.

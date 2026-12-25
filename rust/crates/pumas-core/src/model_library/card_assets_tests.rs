@@ -182,7 +182,7 @@ fn an_svg_is_served_only_when_it_can_be_drawn() {
             assert_eq!(missing.code, ModelCardAssetMissingCode::UnsupportedType);
             let refusal = opened.unwrap_err();
             assert_eq!(refusal.code, ModelCardAssetRefusalCode::NotStored);
-            assert!(refusal.message.contains("parts inside"), "{refusal:?}");
+            assert!(refusal.message.contains("plain shape"), "{refusal:?}");
         }
     }
 }

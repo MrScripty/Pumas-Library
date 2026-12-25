@@ -5,8 +5,9 @@ import { TEST_RUNTIME_PROVIDERS } from '../../test/runtimeProviders';
 import { projectEngines } from './engines';
 import { formatTokenCount } from './format';
 
-const { getRunOptions, serveModel, setUpEngine, profileState, actionState, servingState } = vi.hoisted(() => ({
+const { getRunOptions, getParts, serveModel, setUpEngine, profileState, actionState, servingState } = vi.hoisted(() => ({
   getRunOptions: vi.fn(),
+  getParts: vi.fn(),
   setUpEngine: vi.fn(),
   serveModel: vi.fn(),
   profileState: { profiles: [] as RuntimeProfileConfig[], statuses: [] as Array<Record<string, unknown>> },
@@ -15,7 +16,7 @@ const { getRunOptions, serveModel, setUpEngine, profileState, actionState, servi
 }));
 
 vi.mock('../../api/adapter', () => ({
-  getElectronAPI: () => ({ get_model_run_options: getRunOptions }),
+  getElectronAPI: () => ({ get_model_run_options: getRunOptions, get_model_parts: getParts }),
   isAPIAvailable: () => true,
   api: {
     get_model_capabilities: () => Promise.resolve({ error: { code: 'model_not_found', message: 'not served in this test' } }),
@@ -151,6 +152,10 @@ describe('RunPanel', () => {
   beforeEach(() => {
     profileState.profiles = [preset('gpu-preset', 'gpu'), preset('cpu-preset', 'cpu')];
     getRunOptions.mockReset().mockResolvedValue({ success: true, options: options('fits') });
+    getParts.mockReset().mockResolvedValue({
+      success: true,
+      parts: { model_id: 'llm/qwen', runtimes: [], files: [], reason: 'It is served from its own files.' },
+    });
     serveModel.mockReset().mockResolvedValue(undefined);
     setUpEngine.mockReset();
     actionState.phase = 'idle';
@@ -159,6 +164,37 @@ describe('RunPanel', () => {
     actionState.servedStatus = null;
     profileState.statuses = [];
     servingState.rows = [];
+  });
+
+  it('connects the parts an engine still needs before it runs the model', async () => {
+    const parts = (state: string) => ({
+      success: true,
+      parts: {
+        model_id: 'llm/qwen',
+        reason: null,
+        files: [{ model_id: null, model_name: 'Qwen', file: 'qwen.gguf', bytes: 1 }],
+        runtimes: [{
+          runtime: 'many-files', provider: 'llama_cpp', label: 'llama.cpp', state,
+          reason: state === 'ready' ? 'It has every part.' : 'To connect: Weights.',
+          has_recipes: false, recipes: [], recipe: null, connected: null, replaces: null,
+          parts: [{
+            slot: 'weights', label: 'Weights', need: 'required', alternatives: [], note: null, connected: null,
+            candidates: [{ file: 0, fit: 'confirmed', reason: 'Its own weights.' }], proposed: 0, missing: null,
+          }],
+        }],
+      },
+    });
+    getParts.mockResolvedValue(parts('incomplete'));
+    mount();
+    fireEvent.click(await screen.findByRole('button', { name: 'Connect parts' }));
+    expect(await screen.findByLabelText(/Weights/)).toHaveValue('\nqwen.gguf');
+    const back = screen.getByRole('button', { name: 'Back to running it' });
+    expect(back).toHaveFocus();
+    fireEvent.click(back);
+    expect(screen.getByRole('button', { name: 'Connect parts' })).toHaveFocus();
+    const run = await screen.findByRole('button', { name: 'Run on llama.cpp' });
+    expect(run).toBeDisabled();
+    expect(screen.getByText('Connect this model’s parts first.')).toBeInTheDocument();
   });
 
   it('names the preset and runtime version of a running model instead of its instance id', async () => {

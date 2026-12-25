@@ -700,6 +700,37 @@ type BoxedOutcome<'a> = std::pin::Pin<
     Box<dyn std::future::Future<Output = pumas_library::Result<RpcOutcome>> + Send + 'a>,
 >;
 
+/// A model's parts, with the recipes of the installed runtimes that load it
+/// from parts.
+async fn model_parts(
+    state: &AppState,
+    model_id: &str,
+    scope: pumas_library::model_library::parts::PartsScope<'_>,
+    #[cfg_attr(not(feature = "inference-plugins"), allow(unused_variables))] profile_id: Option<
+        &str,
+    >,
+) -> pumas_library::Result<pumas_library::model_library::parts::ModelParts> {
+    use pumas_library::model_library::parts::RecipeCatalog;
+    let mut catalogs = std::collections::HashMap::new();
+    for reads in state.api.model_part_recipe_runtimes(model_id).await? {
+        if scope.runtime.is_some_and(|runtime| runtime != reads) {
+            continue;
+        }
+        let catalog = match reads {
+            #[cfg(feature = "inference-plugins")]
+            pumas_library::sd_cpp_distribution::COMPONENTS_RUNTIME => {
+                serving_sd_cpp::recipe_catalog(state, profile_id).await
+            }
+            _ => RecipeCatalog {
+                recipes: Vec::new(),
+                unavailable: Some("this build of Pumas does not run it.".into()),
+            },
+        };
+        catalogs.insert(reads.to_string(), catalog);
+    }
+    state.api.get_model_parts(model_id, &catalogs, scope).await
+}
+
 /// The component-declaration commands (ADR 0011, ADR 0012). A plain function that
 /// returns the boxed future: the future is built in this function's own
 /// frame, so the dispatch frame, which every request uses, holds only the
@@ -735,6 +766,23 @@ fn dispatch_components_command(state: &AppState, command: RpcCommand) -> BoxedOu
                     Box::new(crate::contract::ModelComponentsOutcome::new(components))
                 })
                 .map(RpcOutcome::ModelComponents),
+            RpcCommand::GetModelParts {
+                model_id,
+                runtime,
+                recipe,
+                profile_id,
+                candidates,
+            } => {
+                let scope = pumas_library::model_library::parts::PartsScope {
+                    runtime: runtime.as_deref(),
+                    recipe: recipe.as_deref(),
+                    candidates,
+                };
+                model_parts(state, &model_id, scope, profile_id.as_deref())
+                    .await
+                    .map(|parts| Box::new(crate::contract::ModelPartsOutcome::new(parts)))
+                    .map(RpcOutcome::ModelParts)
+            }
             other => Err(pumas_library::PumasError::Other(format!(
                 "{} is not a component command",
                 other.method()
@@ -1134,7 +1182,8 @@ async fn dispatch_admitted_command(
         // One boxed helper: each arm here adds stack to every request's frame.
         command @ (RpcCommand::SetModelComponents { .. }
         | RpcCommand::ClearModelComponents { .. }
-        | RpcCommand::GetModelComponents { .. }) => {
+        | RpcCommand::GetModelComponents { .. }
+        | RpcCommand::GetModelParts { .. }) => {
             boxed(|| dispatch_components_command(state, command)).await
         }
         RpcCommand::FinishRetainedImport { model_id } => {

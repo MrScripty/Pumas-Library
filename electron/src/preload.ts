@@ -70,7 +70,9 @@ import {
   decodeSetHfTokenParams,
   decodeSetGitHubTokenParams,
   decodeModelIdParams,
+  decodeModelPartsParams,
   decodeModelRunOptionsParams,
+  decodeSetModelComponentsParams,
   decodeImportBatchParams,
   decodeLibraryUpgradeConfirmation,
   decodeLauncherRootSelectionResult as decodeGeneratedLauncherRootSelectionResult,
@@ -82,6 +84,7 @@ import {
   type ModelDownloadUpdateOutcome,
   type ModelLibraryUpdateNotification,
   type RuntimeProfileUpdateFeed,
+  type SearchHfModelsParams,
   type ServingStatusUpdateFeed,
   type StatusTelemetryUpdateNotification,
   type ConnectorStatus,
@@ -372,6 +375,15 @@ const electronAPI = {
   ),
   get_runtime_providers: () =>
     apiCall('get_runtime_providers'),
+  get_model_parts: (modelId: string, question: Record<string, unknown> = {}) =>
+    apiCall('get_model_parts',
+      requireDecoded(decodeModelPartsParams(withoutUndefined({ ...question, model_id: modelId })), 'get_model_parts request')),
+  set_model_components: (modelId: string, components: Record<string, unknown>) =>
+    apiCall('set_model_components',
+      requireDecoded(decodeSetModelComponentsParams({ model_id: modelId, components }), 'set_model_components request')),
+  clear_model_components: (modelId: string) =>
+    apiCall('clear_model_components',
+      requireDecoded(decodeModelIdParams({ model_id: modelId }), 'clear_model_components request')),
   get_model_run_options: (modelId: string, draft?: Record<string, unknown>) =>
     apiCall('get_model_run_options',
       requireDecoded(decodeModelRunOptionsParams({ ...draft, model_id: modelId }), 'get_model_run_options request')),
@@ -442,10 +454,14 @@ const electronAPI = {
     kind?: string | null,
     limit?: number,
     hydrateLimit?: number,
-    refresh?: boolean
+    refresh?: boolean,
+    options?: Pick<SearchHfModelsParams, 'local' | 'session'>
   ) =>
     apiCall('search_hf_models',
-      withoutUndefined({ query, kind, limit, hydrate_limit: hydrateLimit, refresh })),
+      withoutUndefined({
+        query, kind, limit, hydrate_limit: hydrateLimit, refresh,
+        local: options?.local, session: options?.session,
+      })),
   get_hf_cache_settings: () => apiCall('get_hf_cache_settings', {}),
   set_hf_cache_settings: (maxBytes: number) =>
     apiCall('set_hf_cache_settings', { max_bytes: maxBytes }),

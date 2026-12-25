@@ -94,6 +94,10 @@ export function rpcRequestTimeoutMs(method: string): number {
   if (method === 'get_available_versions') return 900_000;
   // Likewise a cloud provider's model list and price page.
   if (method === 'refresh_remote_catalog') return 900_000;
+  // The first question starts the installed runtime to read its recipes and
+  // reads the header of every library file, which may be on drives that are
+  // asleep. The backend bounds the runtime; this only bounds an abandoned call.
+  if (method === 'get_model_parts') return 900_000;
   return 60_000;
 }
 

@@ -122,6 +122,11 @@ import {
   decodeModelIdParams,
   decodeModelImportPlansOutcome,
   decodeModelOperationReply,
+  decodeModelPartsOutcome,
+  decodeModelPartsParams,
+  decodeModelComponentsOutcome,
+  decodeClearedModelComponentsOutcome,
+  decodeSetModelComponentsParams,
   decodeModelRunOptionsOutcome,
   decodeModelRunOptionsParams,
   decodeModelServeValidationResponse,
@@ -315,6 +320,9 @@ export const RPC_METHOD_CONTRACTS = {
 
   // Runtime profiles, serving and model operations
   get_runtime_providers: contract(decodeEmptyParams, decodeRuntimeProvidersOutcome),
+  get_model_parts: contract(decodeModelPartsParams, decodeModelPartsOutcome),
+  set_model_components: contract(decodeSetModelComponentsParams, decodeModelComponentsOutcome),
+  clear_model_components: contract(decodeModelIdParams, decodeClearedModelComponentsOutcome),
   get_model_run_options: contract(decodeModelRunOptionsParams, decodeModelRunOptionsOutcome),
   get_runtime_profiles_snapshot: contract(decodeEmptyParams, decodeRuntimeProfilesSnapshotResponse),
   upsert_runtime_profile: contract(decodeUpsertRuntimeProfileParams, decodeRuntimeProfileMutationResponse),

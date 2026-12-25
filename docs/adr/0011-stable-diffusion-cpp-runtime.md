@@ -15,7 +15,8 @@ provider and `sd_serve` mode (`providers/mod.rs`, `runtime_profiles`), model
 metadata (`components`, `model_library/components.rs`, shared with Strata's
 slots of [ADR 0012](0012-strata-runtime.md); the sd-cpp slot table is
 `sd_cpp_distribution::COMPONENT_SLOTS`) and its RPC methods
-(`set_model_components`, `get_model_components`, `clear_model_components`),
+(`set_model_components`, `get_model_components`, `clear_model_components`,
+and `get_model_parts`, which says what could fill each slot),
 the serving adapter (`pumas-rpc/src/handlers/serving_sd_cpp.rs`,
 `sd_cpp_runtime.rs`), and the typed model operations
 (`handlers/model_operations/sd_cpp.rs`,
@@ -96,6 +97,14 @@ which component slots a model has and what it can do (its built-in
   the model, with the reason, when the declaration fills a slot the recipe
   does not have, leaves a required slot empty, or fills none of an
   alternative group (`required_any`, such as VAE or TAE).
+- **The same catalog says what a model needs before it is served.**
+  `get_model_parts` reads it from the installed version, started without a
+  model on the CPU, and compares each slot with the headers of the library's
+  files (`model_library/parts.rs`). A file is proposed only when it is the
+  one file whose header names what the slot asks for; a file that matches by
+  shape alone, or that says nothing, is offered as unconfirmed with the
+  reason. There is no table of model names, and nothing is recorded until a
+  person saves it.
 - **Every file is resolved at every launch** and must stay inside its package
   after symlinks are resolved, or be the payload the library placed on one of
   its volumes that is online ([ADR 0013](0013-library-volumes.md)); a missing

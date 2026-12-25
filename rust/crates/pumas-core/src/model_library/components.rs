@@ -17,6 +17,9 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+pub use super::part_files::PartKind;
+use crate::models::RuntimeProviderId;
+
 /// Which file fills each component slot of a model's runtime. Stored in the
 /// model's metadata, so a record with fields a later version adds still
 /// loads (this version drops them when it rewrites the record); a request
@@ -48,6 +51,44 @@ pub struct ComponentSlot {
     pub model_id: Option<String>,
     /// The file, relative to that package.
     pub file: String,
+}
+
+impl ComponentSlot {
+    /// Find this slot's file, as [`ModelComponents::resolve`] does for every
+    /// slot. `root` is the canonical library root.
+    pub(crate) fn resolve(
+        &self,
+        root: &Path,
+        own_model_id: &str,
+        payload_roots: &[PathBuf],
+    ) -> Result<ResolvedComponent, String> {
+        let Self { slot, file, .. } = self;
+        let owner = self.model_id.as_deref().unwrap_or(own_model_id);
+        let package_relative = relative_path("model_id", owner)?;
+        let package = root
+            .join(&package_relative)
+            .canonicalize()
+            .map_err(|_| format!("slot {slot}: library model {owner} is not in the library"))?;
+        if !package.starts_with(root) || package == root {
+            return Err(format!(
+                "slot {slot}: library model {owner} resolves outside the library"
+            ));
+        }
+        let path = package_file(&package, &relative_path("file", file)?, payload_roots)
+            .map_err(|reason| format!("slot {slot}: {file} {reason} library model {owner}"))?;
+        let metadata =
+            std::fs::metadata(&path).map_err(|error| format!("slot {slot}: {file}: {error}"))?;
+        if !metadata.is_file() {
+            return Err(format!(
+                "slot {slot}: {file} in library model {owner} is not a file"
+            ));
+        }
+        Ok(ResolvedComponent {
+            slot: slot.clone(),
+            path,
+            bytes: metadata.len(),
+        })
+    }
 }
 
 /// A slot whose file was found inside its package.
@@ -114,6 +155,14 @@ pub struct SlotSpec {
     /// option are alternative names for one component: a declaration fills at
     /// most one of them.
     pub option: Option<&'static str>,
+    /// The kinds of file the slot loads, compared with what a file's own
+    /// header says it is.
+    pub accepts: &'static [PartKind],
+    /// What fills the slot, as people read it, with its article ("a VAE").
+    pub what: &'static str,
+    /// Which file of a split set the slot takes: the first, unless the
+    /// runtime has a slot for a later one.
+    pub shard: u32,
 }
 
 /// Whether a runtime's declarations name a recipe.
@@ -135,6 +184,15 @@ pub struct RuntimeSlots {
     pub runtime: &'static str,
     /// The runtime's name in refusal reasons.
     pub label: &'static str,
+    /// The provider that serves models with this runtime.
+    pub provider: RuntimeProviderId,
+    /// Whether the runtime serves only declared models. One that finds a
+    /// model's files itself uses a declaration for files kept elsewhere.
+    pub needs_declaration: bool,
+    /// Whether a slot takes a file that is one of a split set.
+    pub loads_split_files: bool,
+    /// The file extensions the runtime loads, in lower case.
+    pub extensions: &'static [&'static str],
     pub recipe: RecipeRule,
     pub slots: &'static [SlotSpec],
     /// The runtime's own further rules, checked after the shared ones.
@@ -142,8 +200,28 @@ pub struct RuntimeSlots {
 }
 
 impl RuntimeSlots {
-    pub fn slot(&self, id: &str) -> Option<&SlotSpec> {
+    pub fn slot(&self, id: &str) -> Option<&'static SlotSpec> {
         self.slots.iter().find(|slot| slot.id == id)
+    }
+
+    /// Whether `kind` is what this runtime loads as the model itself: what a
+    /// slot every declaration fills takes, or an image or video model.
+    pub(crate) fn loads_as_model(&self, kind: PartKind) -> bool {
+        let mut required = self.slots.iter().filter(|slot| slot.required).peekable();
+        if required.peek().is_some() {
+            required.any(|slot| slot.accepts.contains(&kind))
+        } else {
+            matches!(kind, PartKind::Diffusion | PartKind::Checkpoint)
+        }
+    }
+
+    /// Whether the runtime loads a file with this name's extension.
+    pub(crate) fn loads_file(&self, file: &str) -> bool {
+        file.rsplit_once('.').is_some_and(|(_, extension)| {
+            self.extensions
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(extension))
+        })
     }
 }
 
@@ -152,6 +230,10 @@ pub const RUNTIME_SLOTS: &[RuntimeSlots] = &[
     RuntimeSlots {
         runtime: crate::sd_cpp_distribution::COMPONENTS_RUNTIME,
         label: "stable-diffusion.cpp",
+        provider: RuntimeProviderId::SdCpp,
+        needs_declaration: true,
+        loads_split_files: false,
+        extensions: &["gguf", "safetensors", "sft", "ckpt", "pt", "pth", "json"],
         recipe: RecipeRule::Required,
         slots: crate::sd_cpp_distribution::COMPONENT_SLOTS,
         extra: Some(crate::sd_cpp_distribution::components_rule),
@@ -159,6 +241,10 @@ pub const RUNTIME_SLOTS: &[RuntimeSlots] = &[
     RuntimeSlots {
         runtime: crate::strata_distribution::COMPONENTS_RUNTIME,
         label: "Strata",
+        provider: RuntimeProviderId::Strata,
+        needs_declaration: false,
+        loads_split_files: true,
+        extensions: &["gguf"],
         recipe: RecipeRule::Absent,
         slots: crate::strata_distribution::COMPONENT_SLOTS,
         extra: None,
@@ -307,43 +393,7 @@ impl ModelComponents {
             .map_err(|error| format!("the library root cannot be read: {error}"))?;
         self.slots
             .iter()
-            .map(|slot| {
-                let owner = slot.model_id.as_deref().unwrap_or(own_model_id);
-                let package_relative = relative_path("model_id", owner)?;
-                let package = root.join(&package_relative).canonicalize().map_err(|_| {
-                    format!(
-                        "slot {}: library model {owner} is not in the library",
-                        slot.slot
-                    )
-                })?;
-                if !package.starts_with(&root) || package == root {
-                    return Err(format!(
-                        "slot {}: library model {owner} resolves outside the library",
-                        slot.slot
-                    ));
-                }
-                let file =
-                    package_file(&package, &relative_path("file", &slot.file)?, payload_roots)
-                        .map_err(|reason| {
-                            format!(
-                                "slot {}: {} {reason} library model {owner}",
-                                slot.slot, slot.file
-                            )
-                        })?;
-                let metadata = std::fs::metadata(&file)
-                    .map_err(|error| format!("slot {}: {}: {error}", slot.slot, slot.file))?;
-                if !metadata.is_file() {
-                    return Err(format!(
-                        "slot {}: {} in library model {owner} is not a file",
-                        slot.slot, slot.file
-                    ));
-                }
-                Ok(ResolvedComponent {
-                    slot: slot.slot.clone(),
-                    path: file,
-                    bytes: metadata.len(),
-                })
-            })
+            .map(|slot| slot.resolve(&root, own_model_id, payload_roots))
             .collect()
     }
 
@@ -505,16 +555,25 @@ mod tests {
             id: "main",
             required: true,
             option: Some("--model"),
+            accepts: &[],
+            what: "a file",
+            shard: 1,
         },
         SlotSpec {
             id: "tae",
             required: false,
             option: Some("--tae"),
+            accepts: &[],
+            what: "a file",
+            shard: 1,
         },
         SlotSpec {
             id: "taesd",
             required: false,
             option: Some("--tae"),
+            accepts: &[],
+            what: "a file",
+            shard: 1,
         },
     ];
 
@@ -604,6 +663,10 @@ mod tests {
         let vocabulary = RuntimeSlots {
             runtime: "test",
             label: "Test",
+            provider: RuntimeProviderId::SdCpp,
+            needs_declaration: true,
+            loads_split_files: false,
+            extensions: &["gguf"],
             recipe: RecipeRule::Absent,
             slots: SHARED,
             extra: None,

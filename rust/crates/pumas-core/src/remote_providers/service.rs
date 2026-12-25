@@ -758,6 +758,11 @@ impl RemoteProviders {
         };
         let restored = async {
             let previous = previous?;
+            if unbound {
+                // The file may name the new origin by now, and the old key
+                // must not count as a key for that one either.
+                provider.save(&in_use).await?;
+            }
             let saved = self.saved_key(id).await?;
             let text = |key: &Option<Secret>| key.as_ref().map(|key| key.expose().to_string());
             if text(&saved) != text(&previous) {

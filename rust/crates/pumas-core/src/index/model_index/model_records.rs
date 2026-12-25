@@ -76,6 +76,8 @@ pub(crate) fn same_files(
 ) -> Option<bool> {
     let mut common = one
         .iter()
+        // A download can store an empty hash for one it does not know.
+        .filter(|(kind, hash)| !hash.is_empty() && other.get(*kind) != Some(&String::new()))
         .filter_map(|(kind, hash)| other.get(kind).map(|other| other == hash))
         .peekable();
     common.peek()?;

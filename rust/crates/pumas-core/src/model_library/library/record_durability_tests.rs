@@ -568,6 +568,46 @@ async fn nothing_joins_a_folder_with_the_missing_model_it_replaced() {
     tasks.shutdown_owned().await.unwrap();
 }
 
+/// One folder replaces another between two scans, so nothing marked the model
+/// that is gone. Without records the newcomer takes its place; with records
+/// the model is listed as missing and keeps them.
+#[tokio::test]
+async fn a_folder_that_replaced_another_between_scans_is_noticed() {
+    for recorded in [false, true] {
+        for category_pass_first in [false, true] {
+            let (_temp, library, tasks) = fixture().await;
+            let (moved, gone) = ("llm/llama/moved", "llm/llama/gone");
+            let place = insert_model(&library, gone, with_hash("gone"), true);
+            let path = insert_model(&library, moved, with_hash("moved"), true);
+            library.rebuild_index().await.unwrap();
+            library.index.give_person_records(moved);
+            if recorded {
+                library.index.give_person_records(gone);
+            }
+            let rows = [moved, gone].map(|id| library.index.record_rows(id));
+            std::fs::remove_dir_all(&place).unwrap();
+            std::fs::rename(&path, &place).unwrap();
+
+            if category_pass_first {
+                library.reclassify_all_models().await.unwrap();
+            }
+            rebuild_every_way(&library).await;
+
+            let shown = library.index.get(gone).unwrap().unwrap();
+            let case = format!("recorded: {recorded}, category pass first: {category_pass_first}");
+            assert_eq!(shown.files_missing(), recorded, "{case}");
+            let left = library.index.get(moved).unwrap();
+            assert_eq!(left.is_some(), recorded, "{case}");
+            if recorded {
+                assert_eq!([moved, gone].map(|id| library.index.record_rows(id)), rows);
+            } else {
+                assert_eq!(library.index.record_rows(gone), rows[0]);
+            }
+            tasks.shutdown_owned().await.unwrap();
+        }
+    }
+}
+
 /// The first pass after a hand move may be the category pass or an edit.
 #[tokio::test]
 async fn a_hand_moved_folder_keeps_its_records_whatever_sees_it_first() {

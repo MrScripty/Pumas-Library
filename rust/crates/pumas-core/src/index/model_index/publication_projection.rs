@@ -102,7 +102,14 @@ impl ModelIndex {
         if serde_json::to_value(&current)? != serde_json::to_value(expected)? {
             return Ok(ProjectionCommit::Conflict);
         }
-        if let Some(current) = &current {
+        // A row whose files are missing names no asset that a publication could
+        // displace; its records stay with the identity.
+        let vacant = current
+            .as_ref()
+            .is_some_and(|row| row.files_missing() && !has_publication(row));
+        if vacant && has_publication(record) && !producer {
+            // Admitted like an absent row.
+        } else if let Some(current) = &current {
             if has_publication(current) || has_publication(record) {
                 // Observing an existing legacy row grants no authority to
                 // replace it with a copied publication. Cold admission needs
@@ -148,45 +155,6 @@ impl ModelIndex {
         } else {
             ProjectionCommit::Unchanged
         })
-    }
-
-    /// Rebuild pruning never discards a copied-import fence. An absent payload
-    /// remains diagnostic until an explicit supported mutation disposes of it.
-    pub(crate) fn prune_legacy_projection_if_unchanged(
-        &self,
-        expected: &ModelRecord,
-    ) -> Result<bool> {
-        if has_publication(expected) {
-            return Ok(false);
-        }
-        let mut conn = self.conn.lock().map_err(|_| PumasError::Database {
-            message: "Failed to acquire connection lock".into(),
-            source: None,
-        })?;
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let current = Self::projection_row(&tx, &expected.id)?;
-        if serde_json::to_value(&current)? != serde_json::to_value(Some(expected))? {
-            return Ok(false);
-        }
-        let changed = tx.execute("DELETE FROM models WHERE id = ?1", params![expected.id])? > 0;
-        let event = if changed {
-            Some(Self::append_model_library_update_event_with_conn(
-                &tx,
-                &expected.id,
-                ModelLibraryChangeKind::ModelRemoved,
-                ModelFactFamily::ModelRecord,
-                ModelLibraryRefreshScope::SummaryAndDetail,
-                None,
-                None,
-            )?)
-        } else {
-            None
-        };
-        tx.commit()?;
-        if let Some(event) = event {
-            self.publish_model_library_update_event_with_conn(&conn, event)?;
-        }
-        Ok(changed)
     }
 
     pub(super) fn projection_row(conn: &Connection, id: &str) -> Result<Option<ModelRecord>> {
@@ -357,9 +325,13 @@ mod tests {
         assert!(crate::models::copied_import_ready_value(
             &watcher.get(&pending.id).unwrap().unwrap().metadata
         ));
-        assert!(!watcher
-            .prune_legacy_projection_if_unchanged(&pending)
-            .unwrap());
+        // Neither the older snapshot nor the current one loses the fence.
+        let current = watcher.get(&pending.id).unwrap().unwrap();
+        for expected in [&pending, &current] {
+            assert!(!watcher
+                .settle_model_without_files(expected, "gone")
+                .unwrap());
+        }
     }
     #[test]
     fn copied_import_conditional_projection_cannot_replace_another_identity() {
@@ -426,7 +398,8 @@ mod tests {
         let mut newer = legacy.clone();
         newer.official_name = "newer".into();
         index.upsert(&newer).unwrap();
-        assert!(!index.prune_legacy_projection_if_unchanged(&legacy).unwrap());
-        assert!(index.prune_legacy_projection_if_unchanged(&newer).unwrap());
+        assert!(!index.settle_model_without_files(&legacy, "gone").unwrap());
+        assert!(index.settle_model_without_files(&newer, "gone").unwrap());
+        assert!(index.get(&newer.id).unwrap().unwrap().files_missing());
     }
 }

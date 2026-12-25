@@ -17,6 +17,7 @@ use super::{INDEX_FILENAME, PAYLOADS_DIR, VOLUME_LIBRARY_DIR, VOLUME_STATE_DIR};
 use crate::index::found_index::{
     read_found_index, FoundIndexAccess, FoundIndexError, FoundIndexProblem,
 };
+use crate::platform::filesystem::open_real_file;
 use std::collections::HashSet;
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
@@ -219,7 +220,15 @@ impl Look<'_> {
     /// told by their path alone and not touched.
     pub(crate) fn at_drive(&self, top: &Path) -> DriveLook {
         let mut look = DriveLook::default();
-        look.sightings.extend(self.at_folder(top));
+        // The search keeps only the numbers; a person who looks inside gets
+        // the rest from a new look.
+        let kept = |mut sighting: Sighting| {
+            if let (Ok(contents), false) = (&mut sighting.contents, self.asked) {
+                contents.summarise();
+            }
+            sighting
+        };
+        look.sightings.extend(self.at_folder(top).map(kept));
         let entries = match std::fs::read_dir(top) {
             Ok(entries) => entries,
             // Another user's drive, or a system one: nothing to offer.
@@ -230,6 +239,7 @@ impl Look<'_> {
             }
         };
         let mut folders = Vec::new();
+        let mut names = Kept::default();
         for entry in entries {
             if let Err(refusal) = self.deadline.check() {
                 look.problem = Some(refusal);
@@ -247,6 +257,10 @@ impl Look<'_> {
                 continue;
             }
             if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                if let Err(refusal) = names.file(&entry.file_name().to_string_lossy()) {
+                    look.problem = Some(refusal);
+                    break;
+                }
                 folders.push(path);
             }
         }
@@ -256,7 +270,7 @@ impl Look<'_> {
                 look.problem.get_or_insert(refusal);
                 break;
             }
-            let Some(mut sighting) = self.at_folder(&folder) else {
+            let Some(sighting) = self.at_folder(&folder) else {
                 continue;
             };
             if look.sightings.len() == MAX_MARKED {
@@ -270,10 +284,7 @@ impl Look<'_> {
                 ));
                 break;
             }
-            if let (Ok(contents), false) = (&mut sighting.contents, self.asked) {
-                contents.summarise();
-            }
-            look.sightings.push(sighting);
+            look.sightings.push(kept(sighting));
         }
         look
     }
@@ -627,7 +638,8 @@ impl Look<'_> {
             .min_depth(1)
             .follow_links(false)
             .same_file_system(true)
-            .sort_by_file_name()
+            // Not sorted here: that reads a whole folder before the first
+            // limit is checked.
             .into_iter()
             .filter_entry(|entry| {
                 !entry.file_name().to_string_lossy().starts_with('.')
@@ -665,6 +677,7 @@ impl Look<'_> {
                 state,
             });
         }
+        files.sort_by(|left, right| left.path.cmp(&right.path));
         Ok(files)
     }
 
@@ -678,9 +691,12 @@ impl Look<'_> {
     ) -> Looked<()> {
         let unreadable = |error: std::io::Error| LookRefusal::unreadable(payloads, &error);
         let mut folders = Vec::new();
+        let mut kept = Kept::default();
         for entry in std::fs::read_dir(payloads).map_err(unreadable)? {
             self.deadline.check()?;
-            folders.push(entry.map_err(unreadable)?.path());
+            let entry = entry.map_err(unreadable)?;
+            kept.file(&entry.file_name().to_string_lossy())?;
+            folders.push(entry.path());
         }
         folders.sort();
         let mut listed: HashSet<String> = contents
@@ -1048,29 +1064,6 @@ fn in_use() -> LookRefusal {
         FoundVolumeCode::InUse,
         "another program is changing this library now. Try again when it is closed",
     )
-}
-
-/// Open a file without following a link at its name, even if one replaced it
-/// after it was checked.
-fn open_real_file(path: &Path) -> std::io::Result<std::fs::File> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let file = options.open(path)?;
-    if file.metadata()?.is_file() {
-        Ok(file)
-    } else {
-        Err(std::io::Error::other("it is not a file"))
-    }
 }
 
 /// A file of at most `limit` bytes; `None` when it is not there.

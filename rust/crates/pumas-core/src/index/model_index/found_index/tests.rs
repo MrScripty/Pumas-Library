@@ -303,3 +303,110 @@ fn an_index_that_hides_which_table_it_is_of_is_refused() {
         FoundIndexProblem::UnknownSchema | FoundIndexProblem::Damaged
     ));
 }
+
+/// SQLite reads these tables while it loads the schema, before any query.
+#[test]
+fn statistics_tables_are_refused_before_sqlite_reads_them() {
+    for table in ["sqlite_stat1", "sqlite_stat4"] {
+        for code in [huge(), SLOW.to_string()] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = index(&temp);
+            change(&path, "ANALYZE");
+            change(
+                &path,
+                &format!(
+                    "PRAGMA writable_schema=ON; DELETE FROM sqlite_schema WHERE name = '{table}'; \
+                     INSERT INTO sqlite_schema \
+                     SELECT type, '{table}', '{table}', rootpage, \
+                     'CREATE TABLE {table}(tbl, idx, stat AS ({}))' \
+                     FROM sqlite_schema WHERE name = 'models'; PRAGMA writable_schema=OFF;",
+                    code.replace('\'', "''")
+                ),
+            );
+            let start = Instant::now();
+            assert_eq!(read(&path).unwrap_err(), FoundIndexProblem::UnknownSchema);
+            assert!(start.elapsed() < Duration::from_secs(2), "{table}");
+        }
+    }
+}
+
+#[test]
+fn a_schema_too_large_to_be_pumas_s_is_refused_before_sqlite_reads_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let long = index(&temp);
+    change(
+        &long,
+        &format!(
+            "PRAGMA foreign_keys=OFF; DROP TABLE model_dependency_bindings; \
+             CREATE TABLE model_dependency_bindings (a DEFAULT '{}')",
+            "x".repeat(100_000)
+        ),
+    );
+    assert_eq!(read(&long).unwrap_err(), FoundIndexProblem::UnknownSchema);
+
+    let temp = tempfile::tempdir().unwrap();
+    let many = index(&temp);
+    let tables: String = (0..5000)
+        .map(|number| format!("CREATE TABLE t{number} (a);"))
+        .collect();
+    change(&many, &format!("BEGIN; {tables} COMMIT;"));
+    assert_eq!(read(&many).unwrap_err(), FoundIndexProblem::UnknownSchema);
+}
+
+/// The reader and SQLite agree on every row, also with small pages, where
+/// the schema fills many of them and long statements overflow.
+#[test]
+fn schema_rows_are_what_sqlite_reads() {
+    for page_size in [512, 1024, 4096, 65_536] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = index(&temp);
+        change(
+            &path,
+            &format!(
+                "PRAGMA journal_mode=DELETE; PRAGMA page_size={page_size}; VACUUM; \
+                 PRAGMA user_version = 1;"
+            ),
+        );
+        let conn = Connection::open(&path).unwrap();
+        let expected: Vec<(String, String, String, Option<String>)> = conn
+            .prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY 1, 2")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        conn.close().unwrap();
+        let schema = read_rows(&path, expected.len()).unwrap();
+        assert_eq!((schema.user_version, schema.utf8), (1, true));
+        let mut rows: Vec<_> = schema
+            .rows
+            .into_iter()
+            .map(|row| (row.kind, row.name, row.table, row.sql))
+            .collect();
+        rows.sort();
+        assert_eq!(rows, expected, "{page_size}");
+    }
+}
+
+/// Damage anywhere on the first pages gives an answer, never a panic or an
+/// endless walk.
+#[test]
+fn damaged_schema_pages_are_survived() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = index(&temp);
+    let whole = std::fs::read(&path).unwrap();
+    let limits = Limits {
+        newest_version: i64::MAX,
+        rows: 200,
+        row_bytes: 65_536,
+    };
+    for at in 0..8192.min(whole.len()) {
+        for value in [0, 1, 0x7f, 0xff] {
+            let mut damaged = whole.clone();
+            damaged[at] = value;
+            let _ = read_schema(&mut std::io::Cursor::new(damaged), &limits);
+        }
+    }
+}

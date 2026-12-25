@@ -15,7 +15,8 @@ pub(crate) enum MountKind {
     /// A filesystem on a disk of this computer.
     Drive,
     /// Holds no library, but paths may lead through it (`/run` in
-    /// `/run/media/me/Drive`).
+    /// `/run/media/me/Drive`). Windows lists no such mounts.
+    #[cfg_attr(windows, allow(dead_code))]
     PassThrough,
     /// A network filesystem, an automount point, or a filesystem Pumas
     /// cannot tell about: neither it nor anything below it is touched.

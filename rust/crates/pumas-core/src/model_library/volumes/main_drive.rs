@@ -152,6 +152,43 @@ fn put(
     marker: &VolumeMarker,
     stale: Option<&VolumeMarker>,
 ) -> std::io::Result<bool> {
+    let bytes = serde_json::to_vec_pretty(marker)?;
+    let Some(stale) = stale else {
+        return place(state, path, &bytes);
+    };
+    // Moved aside, not replaced: a move takes whatever is there, so what it
+    // took is compared, and put back when it is not the stale marker.
+    let aside = tempfile::Builder::new().prefix(".old-").tempdir_in(state)?;
+    let old = aside.path().join("volume.json");
+    match std::fs::rename(path, &old) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    let put_back = |aside: tempfile::TempDir| {
+        let back = std::fs::read(&old).and_then(|taken| place(state, path, &taken));
+        if back.is_err() {
+            // Never lose it: the folder it was moved to stays.
+            let _ = aside.keep();
+        }
+        back
+    };
+    let taken = read_small_file(&old, MAX_MARKER_BYTES).ok().flatten();
+    let taken = taken.and_then(|bytes| serde_json::from_slice::<VolumeMarker>(&bytes).ok());
+    if taken.as_ref() != Some(stale) {
+        put_back(aside)?;
+        return Ok(false);
+    }
+    let placed = place(state, path, &bytes);
+    if placed.is_err() {
+        let _ = put_back(aside);
+    }
+    placed
+}
+
+/// Put a marker of `bytes` at `path` whole, or not at all. `false` when
+/// something is there; it stays.
+fn place(state: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(".volume.json-");
     // Other computers and users read it.
@@ -161,50 +198,33 @@ fn put(
         builder.permissions(std::fs::Permissions::from_mode(0o644));
     }
     let mut file = builder.tempfile_in(state)?;
-    file.write_all(&serde_json::to_vec_pretty(marker)?)?;
+    file.write_all(bytes)?;
     file.as_file().sync_all()?;
-    // Moved aside, not replaced: a move takes whatever is there, so what it
-    // took is compared, and put back when it is not the stale marker.
-    let aside = tempfile::Builder::new().prefix(".old-").tempdir_in(state)?;
-    let old = aside.path().join("volume.json");
-    if stale.is_some() {
-        match std::fs::rename(path, &old) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-            Err(error) => return Err(error),
-        }
-        let taken = std::fs::read(&old)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<VolumeMarker>(&bytes).ok());
-        if taken.as_ref() != stale {
-            put_back(&old, path, aside)?;
-            return Ok(false);
-        }
-    }
     match file.persist_noclobber(path) {
         Ok(_) => Ok(true),
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
-        Err(error) => {
-            if stale.is_some() {
-                put_back(&old, path, aside)?;
-            }
-            Err(error.error)
-        }
+        Err(error) => match error.error.kind() {
+            std::io::ErrorKind::AlreadyExists => Ok(false),
+            // exFAT and FAT on macOS cannot rename without replacing.
+            std::io::ErrorKind::Unsupported => create(path, bytes),
+            _ => Err(error.error),
+        },
     }
 }
 
-/// Return a marker that was moved aside, unless a new one took its place.
-fn put_back(old: &Path, path: &Path, aside: tempfile::TempDir) -> std::io::Result<()> {
-    match tempfile::TempPath::try_from_path(old)?.persist_noclobber(path) {
-        Ok(()) => Ok(()),
-        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
-        Err(error) => {
-            // Never lose it: the folder it was moved to stays.
-            let _ = error.path.keep();
-            let _ = aside.keep();
-            Err(error.error)
-        }
+/// Like [`place`], where the filesystem has no such rename. The name is
+/// taken first, and given up if the content cannot be written.
+fn create(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    let mut file = match std::fs::File::create_new(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if written.is_err() {
+        let _ = std::fs::remove_file(path);
     }
+    written.map(|()| true)
 }
 
 fn existing_marker(top: &Path, path: &Path) -> Result<Option<VolumeMarker>, NotMarked> {
@@ -510,5 +530,20 @@ mod tests {
         let marker = mark_main_drive(&mounts, &root);
         assert_eq!(marker.state, MainDriveMarkerState::Unavailable);
         assert_eq!(std::fs::metadata(marker_path(&top)).unwrap().len(), 1 << 20);
+    }
+
+    #[test]
+    fn a_marker_is_made_whole_and_never_over_another_on_any_filesystem() {
+        let temp = tempfile::tempdir().unwrap();
+        for (name, put) in [
+            ("renamed", place as fn(&Path, &Path, &[u8]) -> _),
+            ("created", |_, path, bytes| create(path, bytes)),
+        ] {
+            let path = temp.path().join(name);
+            assert!(put(temp.path(), &path, b"first").unwrap());
+            assert!(!put(temp.path(), &path, b"second").unwrap());
+            assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        }
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 2);
     }
 }

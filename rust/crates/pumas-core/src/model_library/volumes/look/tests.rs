@@ -504,6 +504,16 @@ fn a_drive_full_of_markers_and_bad_models_stays_small() {
     contents.summarise();
     assert_eq!(contents.totals(), totals);
     assert!(contents.models.is_empty() && contents.left_out.is_empty());
+
+    // The search does so for the top of a drive too.
+    let searched = Look {
+        mounts: &drive.mounts(),
+        scratch: Path::new("/nonexistent"),
+        asked: false,
+        deadline: Deadline(Instant::now() + Duration::from_secs(60)),
+    }
+    .at_drive(&drive.top);
+    assert_eq!(searched.sightings[0].contents, Ok(contents));
 }
 
 /// The state folder behind a marker's path is checked like the one that

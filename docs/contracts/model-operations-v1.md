@@ -767,7 +767,7 @@ refused change has its `reason`.
 
 | Method | Params | Answer |
 | --- | --- | --- |
-| `get_access_policy` | none | `principals`, `grants`, `keys` (without their values), `require_endpoint_key`, the `operations` a grant can name, and `unavailable_reason` when the saved policy cannot be read |
+| `get_access_policy` | none | `principals`, `grants`, `keys` (without their values), `require_endpoint_key`, the `operations` a grant can name (each once; the name of an OpenAI endpoint works too), and `unavailable_reason` when the saved policy cannot be read |
 | `set_access_grant` | `principal`, `selector`, `operations`?, `alias`? | `grant`; it replaces the grant of the same principal and selector |
 | `remove_access_grant` | `grant_id` | the removed `grant` |
 | `check_access` | `principal`, `model_id`, `operation`? | `allowed`, with `grant_id`, or `code` and `reason` |

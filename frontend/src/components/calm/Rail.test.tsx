@@ -4,9 +4,9 @@ import { describe, expect, it, vi } from 'vitest';
 import { Rail } from './Rail';
 import type { CalmView } from './navigation';
 
-function renderRail(view: CalmView, onNavigate = vi.fn(), showSharing = false) {
+function renderRail(view: CalmView, onNavigate = vi.fn(), showServing = false) {
   render(
-    <Rail view={view} engines={[]} showEngines={false} showSharing={showSharing} ramTotalBytes={null} vramTotalBytes={null} onNavigate={onNavigate} />
+    <Rail view={view} engines={[]} showEngines={false} showServing={showServing} ramTotalBytes={null} vramTotalBytes={null} onNavigate={onNavigate} />
   );
   return onNavigate;
 }
@@ -27,11 +27,22 @@ describe('Rail', () => {
     expect(screen.getByRole('button', { name: 'Library' })).not.toHaveAttribute('aria-current');
   });
 
-  it('offers Sharing as a place and marks it current in its view', async () => {
-    const onNavigate = renderRail({ kind: 'sharing' }, vi.fn(), true);
-    const sharing = screen.getByRole('button', { name: 'Sharing' });
-    expect(sharing).toHaveAttribute('aria-current', 'page');
-    await userEvent.click(sharing);
-    expect(onNavigate).toHaveBeenCalledWith({ kind: 'sharing' });
+  it.each([
+    ['Sharing', 'sharing'],
+    ['Access', 'access'],
+    ['Usage', 'usage'],
+  ] as const)('offers %s as a place and marks it current in its view', async (name, kind) => {
+    const onNavigate = renderRail({ kind }, vi.fn(), true);
+    const place = screen.getByRole('button', { name });
+    expect(place).toHaveAttribute('aria-current', 'page');
+    await userEvent.click(place);
+    expect(onNavigate).toHaveBeenCalledWith({ kind });
+  });
+
+  it('has no places about serving in the library-only build', () => {
+    renderRail({ kind: 'library' });
+    for (const name of ['Sharing', 'Access', 'Usage']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
   });
 });

@@ -2,6 +2,7 @@
 //! carries a reason.
 
 use super::shared::parse_params;
+use crate::contract::model_operations::Capability;
 use crate::contract::{
     AccessGrant, AccessGrantOutcome, AccessPolicyOutcome, AccessPrincipal, AccessSettingsOutcome,
     CheckAccessOutcome, CheckAccessParams, CreateEndpointKeyParams, EndpointKeyOutcome,
@@ -10,7 +11,7 @@ use crate::contract::{
 use crate::server::AppState;
 use pumas_library::access::{
     AccessError, AccessPolicy, AccessQuery, Decision, Grant, GrantRequest, IssuedEndpointKey,
-    ModelRef, ModelSelector, Principal,
+    ModelRef, ModelSelector, OperationName, Principal,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -67,9 +68,18 @@ pub(crate) async fn get_access_policy(
         grants: snapshot.grants.into_iter().map(AccessGrant::from).collect(),
         keys: snapshot.keys,
         require_endpoint_key: snapshot.require_endpoint_key,
-        operations: crate::access::operation_names(),
+        operations: operations_once(),
         unavailable_reason: snapshot.unavailable,
     })
+}
+
+/// Each operation once, by the name of its own. A grant may also name an
+/// OpenAI endpoint, which would be the same operation a second time here.
+fn operations_once() -> std::collections::BTreeSet<OperationName> {
+    Capability::ALL
+        .into_iter()
+        .filter_map(|capability| OperationName::parse(super::capability_name(capability)).ok())
+        .collect()
 }
 
 fn is_connector(state: &AppState, principal: &Principal) -> bool {

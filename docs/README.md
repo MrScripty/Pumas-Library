@@ -29,7 +29,7 @@ Consumer-facing contracts:
 
 Internal boundaries:
 
-- [Artifact acquisition](contracts/artifact-acquisition.md), [Hugging Face model-detail cache](contracts/hf-model-detail-cache.md) and [retained download reconciliation](contracts/download-location-reconciliation.md)
+- [Artifact acquisition](contracts/artifact-acquisition.md), [Hugging Face cache](contracts/hf-model-detail-cache.md) and [retained download reconciliation](contracts/download-location-reconciliation.md)
 - [Restricted catalog/query owner custody](contracts/restricted-owner-custody.md)
 - [Torch provider protocol](contracts/torch-provider-protocol.md)
 - [Image-to-text native qualification](contracts/image-to-text-native-qualification.md)

@@ -1380,7 +1380,8 @@ impl HfCacheSettingsOutcome {
 }
 
 /// `search_hf_models` result. A failed search keeps `models` empty and names
-/// the public reason.
+/// the public reason. Each model says whether it is cached and when Hugging
+/// Face was last seen listing it.
 #[derive(Serialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct HfModelSearchOutcome {
@@ -1389,14 +1390,61 @@ pub(crate) struct HfModelSearchOutcome {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
     error: Option<String>,
+    /// Hugging Face just now, its earlier answer to the same search, or the
+    /// models Pumas has seen.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "export-contract",
+        schemars(with = "pumas_library::model_library::HfAnswerSource")
+    )]
+    answered_from: Option<pumas_library::model_library::HfAnswerSource>,
+    /// When Hugging Face gave this answer (RFC 3339); absent for the models
+    /// Pumas has seen, which each have their own time.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
+    observed_at: Option<String>,
+    /// Why Hugging Face did not answer, when it was asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(
+        feature = "export-contract",
+        schemars(with = "pumas_library::model_library::HfSearchNotice")
+    )]
+    notice: Option<pumas_library::model_library::HfSearchNotice>,
+    /// A later search of the same `session` took this one's place.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(feature = "export-contract", schemars(default))]
+    superseded: bool,
 }
 
 impl HfModelSearchOutcome {
-    pub(crate) fn found(models: Vec<pumas_library::models::HuggingFaceModel>) -> Self {
+    /// `asked_for_local` says the caller knows of local answers. Others are
+    /// told of a search that found nothing because Hugging Face did not
+    /// answer as the failure it always was, without word of known models.
+    pub(crate) fn answered(
+        answer: pumas_library::model_library::HfSearchAnswer,
+        asked_for_local: bool,
+    ) -> Self {
+        let unanswered = answer
+            .notice
+            .as_ref()
+            .filter(|_| !asked_for_local && answer.models.is_empty())
+            .map(|notice| {
+                use pumas_library::model_library::HfSearchNoticeCode as Code;
+                match notice.code {
+                    Code::Offline => "Hugging Face could not be reached.",
+                    Code::RateLimited => "Hugging Face is limiting requests for now.",
+                    Code::Unavailable => "Hugging Face gave no usable answer.",
+                }
+                .to_owned()
+            });
         Self {
-            success: true,
-            models,
-            error: None,
+            success: unanswered.is_none(),
+            models: answer.models,
+            error: unanswered,
+            answered_from: Some(answer.answered_from),
+            observed_at: answer.observed_at,
+            notice: answer.notice,
+            superseded: answer.superseded,
         }
     }
 
@@ -1405,6 +1453,10 @@ impl HfModelSearchOutcome {
             success: false,
             models: Vec::new(),
             error: Some(PublicError::from(error).message.into_owned()),
+            answered_from: None,
+            observed_at: None,
+            notice: None,
+            superseded: false,
         }
     }
 }

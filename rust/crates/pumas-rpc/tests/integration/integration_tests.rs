@@ -417,6 +417,18 @@ async fn start_rpc_server(launcher_root: &std::path::Path) -> Result<RpcServerHa
     start_rpc_server_with_debug(launcher_root, false).await
 }
 
+/// Start the server with every request to Hugging Face refused at once.
+async fn start_rpc_server_without_upstream(
+    launcher_root: &std::path::Path,
+) -> Result<RpcServerHandle, String> {
+    start_rpc_server_with(launcher_root, |command| {
+        for name in ["HTTPS_PROXY", "https_proxy"] {
+            command.env(name, "http://127.0.0.1:9");
+        }
+    })
+    .await
+}
+
 fn rpc_binary_path() -> Result<PathBuf, String> {
     Ok(crate::rpc_binary())
 }
@@ -458,10 +470,22 @@ where
     })
 }
 
-/// Start the real RPC binary and retain bounded stdout/stderr diagnostics.
 async fn start_rpc_server_with_debug(
     launcher_root: &std::path::Path,
     debug: bool,
+) -> Result<RpcServerHandle, String> {
+    start_rpc_server_with(launcher_root, |command| {
+        if debug {
+            command.arg("--debug");
+        }
+    })
+    .await
+}
+
+/// Start the real RPC binary and retain bounded stdout/stderr diagnostics.
+async fn start_rpc_server_with(
+    launcher_root: &std::path::Path,
+    configure: impl FnOnce(&mut tokio::process::Command),
 ) -> Result<RpcServerHandle, String> {
     let binary = rpc_binary_path()?;
 
@@ -476,9 +500,7 @@ async fn start_rpc_server_with_debug(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     crate::isolate_secrets(&mut command, launcher_root);
-    if debug {
-        command.arg("--debug");
-    }
+    configure(&mut command);
     let mut child = command
         .spawn()
         .map_err(|e| format!("failed to spawn pumas-rpc: {e}"))?;
@@ -2010,15 +2032,20 @@ mod tests {
         }
         let env = create_test_env();
         let model_id = create_untracked_partial_test_model(env.path());
-        let server = start_rpc_server(env.path()).await.unwrap();
+        let server = start_rpc_server_without_upstream(env.path()).await.unwrap();
         let recovery_token = recovery_token_for_model(server.port, model_id).await;
-        // A corrupt tree cache is now a refetched miss, so make the lookup
-        // fail locally and deterministically: the cache entry is unreadable.
-        let tree_cache = env
+        // Without its stored file tree the repository must be asked, and
+        // Hugging Face cannot be reached.
+        let tree_file = env
             .path()
             .join("launcher-data/cache/hf/hf_acme_model_files.json");
-        std::fs::remove_file(&tree_cache).unwrap();
-        std::fs::create_dir(&tree_cache).unwrap();
+        if tree_file.exists() {
+            std::fs::remove_file(&tree_file).unwrap();
+        }
+        rusqlite::Connection::open(env.path().join("shared-resources/cache/search.sqlite"))
+            .unwrap()
+            .execute("DELETE FROM repo_trees", [])
+            .unwrap();
 
         let refused = rpc_call(
             server.port,
@@ -2034,7 +2061,7 @@ mod tests {
                 "action": "none",
                 "download_id": null,
                 "status": null,
-                "reason_code": "recover_failed",
+                "reason_code": "network_error",
                 "error": "The partial download could not be resumed."
             })
         );

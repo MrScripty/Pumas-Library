@@ -86,8 +86,8 @@ export interface ModelCategory {
 export type RemoteSearchSource = 'huggingface' | 'cached';
 
 /** Which local store an offline record came from. */
-export type CachedDiscoverySource = 'anonymous-hf-detail-cache' | 'authenticated-hf-detail-cache' | 'hf-search-cache';
-/** Access the record reported when it was observed; search rows do not record it. */
+export type CachedDiscoverySource = 'anonymous-hf-detail-cache' | 'authenticated-hf-detail-cache' | 'hf-search-cache' | 'hf-file-tree-cache';
+/** Access the record reported when it was observed; older search rows and file lists do not record it. */
 export type CachedDiscoveryVisibility = 'public-ungated' | 'gated' | 'private' | 'unknown';
 /** Whether the request that learned the record carried the user's Hugging Face token. */
 export type CachedDiscoverySeenWith = 'anonymous' | 'token';
@@ -158,6 +158,8 @@ export interface RemoteModelInfo {
   observedAt?: string;
   /** True when the result came from the local search cache rather than a live fetch. */
   cached?: boolean;
+  /** How a cached result was seen; `token` can be a private or gated repository. */
+  seenWith?: 'anonymous' | 'token';
   /** Consumer-owned presentation, populated only for an explicit cached search. */
   cachedDiscovery?: CachedDiscoveryPresentation | null;
 }

@@ -1,7 +1,9 @@
 /**
  * Remote Model Search Hook
  *
- * Handles searching Hugging Face for models with debouncing.
+ * Searches Hugging Face for models. The backend decides what is asked and what
+ * the models it already knows answer: this shows the known ones at once and
+ * the search's own answer when it arrives.
  * Extracted from ModelManager.tsx
  */
 
@@ -16,9 +18,22 @@ import { hasExactDownloadDetails } from '../utils/hfDownloadDetails';
 const logger = getLogger('useRemoteModelSearch');
 const EMPTY_RESULTS: RemoteModelInfo[] = [];
 
+/** Rows that arrive after a row's download details were loaded keep them. */
+function keepLoadedDetails(
+  models: RemoteModelInfo[], shown: RemoteModelInfo[], loadedRepoIds: Set<string>,
+): RemoteModelInfo[] {
+  return models.map((model) => {
+    const loaded = loadedRepoIds.has(model.repoId) ? shown.find((entry) => entry.repoId === model.repoId) : undefined;
+    return loaded?.downloadOptions
+      ? { ...model, downloadOptions: loaded.downloadOptions, totalSizeBytes: loaded.totalSizeBytes ?? null }
+      : model;
+  });
+}
+
 interface UseRemoteModelSearchOptions {
   enabled: boolean;
   searchQuery: string;
+  /** Pause before the offline view searches. Others are paced by the backend. */
   debounceMs?: number;
   source?: RemoteSearchSource;
 }
@@ -32,6 +47,10 @@ export function useRemoteModelSearch({
   const [results, setResults] = useState<RemoteModelInfo[]>([]);
   const [resultContext, setResultContext] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Why Hugging Face did not answer, when known models were shown instead.
+  const [notice, setNotice] = useState<string | null>(null);
+  // This search box, so the backend sends only the last of its searches.
+  const [session] = useState(() => `find-models-${Math.random().toString(36).slice(2)}`);
   const [isLoading, setIsLoading] = useState(false);
   const [hydratingRepoIds, setHydratingRepoIds] = useState<Set<string>>(new Set());
   const [hydratedRepoIds, setHydratedRepoIds] = useState<Set<string>>(new Set());
@@ -85,6 +104,7 @@ export function useRemoteModelSearch({
     setHydrationErrors({});
     setResults([]);
     setError(null);
+    setNotice(null);
     setIsLoading(false);
 
     if (!enabled) {
@@ -93,9 +113,6 @@ export function useRemoteModelSearch({
 
     const trimmedQuery = searchQuery.trim();
     if (!trimmedQuery && selectedSource !== 'cached') {
-      setResults([]);
-      setError(null);
-      setIsLoading(false);
       return;
     }
 
@@ -113,25 +130,40 @@ export function useRemoteModelSearch({
 
       setIsLoading(true);
       setError(null);
+      const isCurrent = () => isActive && generation === generationRef.current;
+      const show = (models: RemoteModelInfo[]) => {
+        const presented = presentSearchResults(models, selectedSource);
+        setResults((shown) => keepLoadedDetails(presented, shown, hydratedRepoIdsRef.current));
+        setResultContext(requestContext);
+      };
       try {
-        const query = selectedSource === 'cached' && !trimmedQuery.startsWith('cache:')
-          ? `cache:${trimmedQuery}` : trimmedQuery;
         // Discovery may reuse local details, but must not fetch a tree/config
         // for each result. A selected menu requests its details separately.
-        const refresh = refreshRequestedRef.current === trimmedQuery && selectedSource !== 'cached';
-        refreshRequestedRef.current = null;
-        const result = refresh
-          ? await api.search_hf_models(query, null, 25, 0, true)
-          : await api.search_hf_models(query, null, 25, 0);
-        if (!isActive || generation !== generationRef.current) {
+        let result;
+        if (selectedSource === 'cached') {
+          const query = trimmedQuery.startsWith('cache:') ? trimmedQuery : `cache:${trimmedQuery}`;
+          result = await api.search_hf_models(query, null, 25, 0);
+        } else {
+          const refresh = refreshRequestedRef.current === trimmedQuery;
+          refreshRequestedRef.current = null;
+          let answered = false;
+          void api.search_hf_models(trimmedQuery, null, 25, 0, false, { local: 'only' }).then((known) => {
+            if (isCurrent() && !answered && known.success && known.models.length > 0) show(known.models);
+          }).catch((error: unknown) => {
+            logger.warn('Known models are unavailable', { error: error instanceof Error ? error.message : error });
+          });
+          result = await api.search_hf_models(trimmedQuery, null, 25, 0, refresh, { local: 'include', session });
+          answered = result.success;
+        }
+        if (!isCurrent()) {
           return;
         }
         if (result.success) {
-          setResults(presentSearchResults(result.models, selectedSource));
-          setResultContext(requestContext);
+          show(result.models);
+          setNotice(result.notice?.message ?? null);
         } else {
+          // Known models already shown stay, below the reason.
           setError(result.error || 'Search failed.');
-          setResults([]);
         }
       } catch (error) {
         if (!isActive) {
@@ -147,19 +179,18 @@ export function useRemoteModelSearch({
           logger.error('Unknown error searching Hugging Face models', { error, query: trimmedQuery });
           setError('Search failed.');
         }
-        setResults([]);
       } finally {
         if (isActive) {
           setIsLoading(false);
         }
       }
-    }, debounceMs);
+    }, selectedSource === 'cached' ? debounceMs : 0);
 
     return () => {
       isActive = false;
       clearTimeout(handle);
     };
-  }, [enabled, searchQuery, debounceMs, selectedSource, requestContext, refreshCount]);
+  }, [enabled, searchQuery, debounceMs, selectedSource, requestContext, refreshCount, session]);
 
   // The offline view (including a typed `cache:` query) sends nothing
   // upstream, so it has nothing to refresh.
@@ -291,6 +322,7 @@ export function useRemoteModelSearch({
     isCachedSearch: selectedSource === 'cached',
     kinds,
     error,
+    notice,
     isLoading,
     hydratingRepoIds,
     hydratedRepoIds,

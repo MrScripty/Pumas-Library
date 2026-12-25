@@ -39,6 +39,7 @@ import type {
   RelatedModelsResponse,
   ResumePartialDownloadResponse,
   ScanSharedStorageResponse,
+  HfSearchOptions,
   SearchHFModelsResponse,
   UpdateInferenceSettingsResponse,
   UpdateModelNotesResponse,
@@ -80,7 +81,8 @@ export interface DesktopBridgeModelAPI {
     kind?: string | null,
     limit?: number,
     hydrateLimit?: number,
-    refresh?: boolean
+    refresh?: boolean,
+    options?: HfSearchOptions
   ): Promise<SearchHFModelsResponse>;
   get_hf_cache_settings(): Promise<HfCacheSettingsOutcome>;
   set_hf_cache_settings(maxBytes: number): Promise<HfCacheSettingsOutcome>;

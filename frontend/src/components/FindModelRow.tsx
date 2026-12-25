@@ -331,6 +331,11 @@ export function FindModelRow({
             </span>
           )}
           {model.releaseDate && <span>Updated {formatReleaseDate(model.releaseDate)}</span>}
+          {!isCached && model.cached && model.observedAt && (
+            <span title="From Pumas' saved results, not from this search's answer by Hugging Face">
+              Saved, last seen <time dateTime={model.observedAt}>{formatReleaseDate(model.observedAt)}</time>
+            </span>
+          )}
           {engines.length > 0 && (
             <span className="engines-meta" title={model.servingTask?.reason ?? 'Engines that run it'}>
               {formatOnly && <span aria-hidden="true">Loads its format:</span>}

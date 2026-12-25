@@ -26,6 +26,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Image-to-image models without reference images, such as FLUX.1 Fill and
   SDXL inpainting, now accept an image to edit.
 
+- Find models shows matching models Pumas has already seen at once, and adds
+  Hugging Face's own results when they arrive. Saved results say when they were
+  last seen, and no model is listed twice.
+- `search_hf_models` takes `local` (`only` for the models Pumas has seen,
+  without a request; `include` to add them after the search's own results) and
+  `session` (one search box, whose typing sends only the last search). Its
+  answer says where it comes from (`answered_from`, `observed_at`) and why
+  Hugging Face did not answer (`notice`).
+
 ### Changed
 
 - Everything Pumas keeps from Hugging Face (searches, models, file lists and

@@ -1,11 +1,12 @@
 //! Model search handlers.
 
 use crate::contract::{
-    GetRelatedModelsParams, HfCacheSettingsOutcome, RelatedModelsOutcome, SearchHfModelsParams,
-    SetHfCacheSettingsParams, DEFAULT_RELATED_MODELS_LIMIT,
+    GetRelatedModelsParams, HfCacheSettingsOutcome, HfModelSearchOutcome, RelatedModelsOutcome,
+    SearchHfModelsParams, SetHfCacheSettingsParams, DEFAULT_RELATED_MODELS_LIMIT,
 };
 use crate::handlers::parse_params;
 use crate::server::AppState;
+use pumas_library::model_library::{HfSearchOptions, HfSearchParams};
 use serde_json::Value;
 
 /// Results returned when a search names no `limit`.
@@ -27,21 +28,21 @@ pub async fn search_hf_models(state: &AppState, params: &Value) -> pumas_library
         ),
     )?;
     let limit = params.limit.unwrap_or(DEFAULT_HF_SEARCH_LIMIT);
-    let hydrate_limit = params.hydrate_limit.unwrap_or(limit);
-
-    let outcome = match state
-        .api
-        .search_hf_models_with_options(
-            &params.query,
-            params.kind.as_deref(),
-            limit,
-            hydrate_limit,
-            params.refresh.unwrap_or(false),
-        )
-        .await
-    {
-        Ok(models) => crate::contract::HfModelSearchOutcome::found(models),
-        Err(e) => crate::contract::HfModelSearchOutcome::failed(&e),
+    let search = HfSearchParams {
+        query: params.query,
+        kind: params.kind,
+        limit: Some(limit),
+        hydrate_limit: Some(params.hydrate_limit.unwrap_or(limit)),
+        refresh: params.refresh.unwrap_or(false),
+        ..Default::default()
+    };
+    let options = HfSearchOptions {
+        local: params.local.unwrap_or_default(),
+        session: params.session,
+    };
+    let outcome = match state.api.search_hf_models_answer(&search, &options).await {
+        Ok(answer) => HfModelSearchOutcome::answered(answer, params.local.is_some()),
+        Err(e) => HfModelSearchOutcome::failed(&e),
     };
     Ok(serde_json::to_value(outcome)?)
 }
@@ -233,6 +234,43 @@ mod tests {
         assert_eq!(*searches.lock().unwrap(), 1);
         search(json!(true)).await;
         assert_eq!(*searches.lock().unwrap(), 2);
+
+        // Known models at once, without a request.
+        let ask = |params: Value| {
+            let state = &state;
+            async move { search_hf_models(state, &params).await.unwrap() }
+        };
+        let known = ask(json!({"query": "acme", "hydrate_limit": 0, "local": "only"})).await;
+        assert_eq!(known["success"], true);
+        assert_eq!(known["answered_from"], "catalog");
+        assert_eq!(known["models"][0]["repoId"], "acme/tiny");
+        assert_eq!(known["models"][0]["cached"], true);
+        assert!(known["models"][0]["observedAt"].is_string());
+        assert!(known.get("notice").is_none() && known.get("superseded").is_none());
+        assert_eq!(*searches.lock().unwrap(), 2);
+        // Then the search itself, listing none twice.
+        let live = ask(json!({"query": "acme", "hydrate_limit": 0, "local": "include"})).await;
+        assert_eq!(live["answered_from"], "huggingface");
+        assert_eq!(live["models"].as_array().unwrap().len(), 1);
+        assert_eq!(*searches.lock().unwrap(), 3);
+        let error = search_hf_models(&state, &json!({"query": "acme", "local": "maybe"}))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("maybe"), "{error}");
+
+        // Hugging Face gone: known matches answer, with a notice. Nothing
+        // known is a failure to a caller that asked for nothing local.
         server.abort();
+        let offline = ask(json!({"query": "tin", "hydrate_limit": 0})).await;
+        assert_eq!(offline["success"], true);
+        assert_eq!(offline["answered_from"], "catalog");
+        assert_eq!(offline["notice"]["code"], "offline");
+        assert_eq!(offline["models"].as_array().unwrap().len(), 1);
+        let nothing = ask(json!({"query": "zzz", "hydrate_limit": 0})).await;
+        assert_eq!(nothing["success"], false);
+        assert_eq!(nothing["error"], nothing["notice"]["message"]);
+        let nothing = ask(json!({"query": "zzz", "hydrate_limit": 0, "local": "include"})).await;
+        assert_eq!(nothing["success"], true);
+        assert_eq!(nothing["notice"]["code"], "offline");
     }
 }

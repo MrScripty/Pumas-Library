@@ -22,6 +22,21 @@ vi.mock('../api/adapter', () => ({
 
 import { useRemoteModelSearch } from './useRemoteModelSearch';
 
+/** The search's own call: known models are asked for separately (`local: 'only'`). */
+const included = { local: 'include', session: expect.stringMatching(/^find-models-/) as string };
+
+function searches() {
+  return searchHfModelsMock.mock.calls.filter((call) => (call[5] as { local?: string } | undefined)?.local !== 'only');
+}
+
+/** Answer the known-models call with `known`, and the others with `answer`. */
+function answerWith(known: RemoteModelInfo[], answer: () => unknown) {
+  searchHfModelsMock.mockImplementation((...args: unknown[]) =>
+    (args[5] as { local?: string } | undefined)?.local === 'only'
+      ? Promise.resolve({ success: true, models: known, answered_from: 'catalog' })
+      : Promise.resolve(answer()));
+}
+
 async function flushMicrotasks() {
   await act(async () => {
     await Promise.resolve();
@@ -77,41 +92,68 @@ describe('useRemoteModelSearch', () => {
     vi.useRealTimers();
   });
 
-  it('debounces remote searches, populates results, and derives unique kinds', async () => {
-    searchHfModelsMock.mockResolvedValueOnce({
+  it('searches at once, populates results, and derives unique kinds', async () => {
+    answerWith([], () => ({
       success: true,
       models: [
         baseRemoteModel(),
-        baseRemoteModel({
-          repoId: 'acme/model-b',
-          name: 'Model B',
-          kind: 'vision',
-        }),
-        baseRemoteModel({
-          repoId: 'acme/model-c',
-          name: 'Model C',
-          kind: 'unknown',
-        }),
+        baseRemoteModel({ repoId: 'acme/model-b', name: 'Model B', kind: 'vision' }),
+        baseRemoteModel({ repoId: 'acme/model-c', name: 'Model C', kind: 'unknown' }),
       ],
-    });
-
-    const { result } = renderHook(() => useRemoteModelSearch({
-      enabled: true,
-      searchQuery: 'mistral',
     }));
 
-    expect(result.current.isLoading).toBe(false);
+    const { result } = renderHook(() => useRemoteModelSearch({ enabled: true, searchQuery: 'mistral' }));
+    // The backend paces what is sent to Hugging Face.
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
 
-    await act(async () => {
-      vi.advanceTimersByTime(300);
-      await Promise.resolve();
-    });
-
-    expect(searchHfModelsMock).toHaveBeenCalledWith('mistral', null, 25, 0);
+    expect(searchHfModelsMock).toHaveBeenCalledWith('mistral', null, 25, 0, false, { local: 'only' });
+    expect(searches()).toEqual([['mistral', null, 25, 0, false, included]]);
     expect(result.current.results).toHaveLength(3);
     expect(result.current.kinds).toEqual(['all', 'text-generation', 'vision']);
     expect(result.current.error).toBeNull();
     expect(result.current.isLoading).toBe(false);
+  });
+
+  it('shows known models while Hugging Face is asked, then its answer, keeping loaded details', async () => {
+    let answer!: (value: unknown) => void;
+    const known = baseRemoteModel({ cached: true, observedAt: '2026-12-01T00:00:00Z' });
+    answerWith([known], () => new Promise((resolve) => { answer = resolve; }));
+    const { result } = renderHook(() => useRemoteModelSearch({ enabled: true, searchQuery: 'model' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current.results).toEqual([known]);
+    expect(result.current.isLoading).toBe(true);
+    await act(async () => { await result.current.hydrateModelDetails(known); });
+    await act(async () => {
+      answer({ success: true, answered_from: 'huggingface', models: [
+        baseRemoteModel({ repoId: 'acme/live' }), baseRemoteModel({ cached: false }),
+      ] });
+    });
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.results.map((model) => [model.repoId, model.cached])).toEqual([
+      ['acme/live', undefined], ['acme/model-a', false],
+    ]);
+    expect(result.current.results[1]?.downloadOptions?.[0]?.sizeBytes).toBe(4096);
+  });
+
+  it('says why only known models are shown, and keeps them below a failure', async () => {
+    const known = baseRemoteModel({ cached: true });
+    answerWith([known], () => ({ success: true, models: [known], answered_from: 'catalog',
+      notice: { code: 'offline', message: 'Hugging Face could not be reached.', retry_after_secs: null } }));
+    const { result, rerender } = renderHook(
+      (props: { searchQuery: string }) => useRemoteModelSearch({ enabled: true, ...props }),
+      { initialProps: { searchQuery: 'model' } },
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current.notice).toBe('Hugging Face could not be reached.');
+    expect(result.current.error).toBeNull();
+    expect(result.current.results).toEqual([known]);
+
+    answerWith([known], () => ({ success: false, models: [], error: 'Refused' }));
+    rerender({ searchQuery: 'model-a' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current.notice).toBeNull();
+    expect(result.current.error).toBe('Refused');
+    expect(result.current.results).toEqual([known]);
   });
 
   it('reuses the backend cache by default and asks it to fetch again only on refresh', async () => {
@@ -123,15 +165,15 @@ describe('useRemoteModelSearch', () => {
       vi.advanceTimersByTime(300);
       await Promise.resolve();
     });
-    expect(searchHfModelsMock).toHaveBeenLastCalledWith('mistral', null, 25, 0);
+    expect(searches()).toEqual([['mistral', null, 25, 0, false, included]]);
 
     act(() => result.current.refresh());
     await act(async () => {
       vi.advanceTimersByTime(300);
       await Promise.resolve();
     });
-    expect(searchHfModelsMock).toHaveBeenCalledTimes(2);
-    expect(searchHfModelsMock).toHaveBeenLastCalledWith('mistral', null, 25, 0, true);
+    expect(searches()).toHaveLength(2);
+    expect(searchHfModelsMock).toHaveBeenLastCalledWith('mistral', null, 25, 0, true, included);
 
     // The refresh is one request; the next search reuses the cache again.
     act(() => result.current.refresh());
@@ -140,7 +182,7 @@ describe('useRemoteModelSearch', () => {
       vi.advanceTimersByTime(300);
       await Promise.resolve();
     });
-    expect(searchHfModelsMock).toHaveBeenCalledTimes(3);
+    expect(searches()).toHaveLength(3);
   });
 
   it('sends an edited query as an ordinary search, not as the refresh asked for the old one', async () => {
@@ -158,8 +200,7 @@ describe('useRemoteModelSearch', () => {
       vi.advanceTimersByTime(300);
       await Promise.resolve();
     });
-    expect(searchHfModelsMock).toHaveBeenLastCalledWith('qwen', null, 25, 0);
-    expect(searchHfModelsMock).not.toHaveBeenCalledWith('qwen', null, 25, 0, true);
+    expect(searchHfModelsMock).toHaveBeenLastCalledWith('qwen', null, 25, 0, false, included);
   });
 
   it('does not refresh the offline cached view, which makes no request upstream', async () => {

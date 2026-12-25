@@ -270,3 +270,15 @@ fn a_table_of_an_undeclared_tier_is_never_read_as_the_standard_price() {
         .iter()
         .any(|problem| problem.contains("\"image-generation\", \"Standard\"")));
 }
+
+/// Comparing each table with each anchor would take minutes here.
+#[test]
+fn many_anchors_beside_many_tables_are_read_quickly() {
+    let many = 100_000;
+    let anchors: String = (0..many)
+        .map(|at| format!("<a id=\"x{at}\"></a>\n\n"))
+        .collect();
+    let table = "| Model | Other |\n| --- | --- |\n| a | b |\n\n";
+    let page = format!("{anchors}{}", table.repeat(many));
+    assert!(read(&openai(), &page).rows.is_empty());
+}

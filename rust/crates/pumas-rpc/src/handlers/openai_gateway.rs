@@ -1424,7 +1424,7 @@ async fn handle_image_generation(
                 return access::denied("/v1/images/generations", &denial.reason);
             }
             Ok(OpenAiServedModelLookup::Remote(model)) => {
-                return remote_model_response(&model, caller);
+                return remote_model_response(&model, access.caller);
             }
             Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
                 return openai_error_response_with_code(StatusCode::CONFLICT, code, message);

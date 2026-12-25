@@ -466,10 +466,12 @@ async fn a_key_sees_the_remote_models_and_operations_it_was_granted() {
     assert_eq!(everything, ["chat_generation", "image_to_text"]);
 
     // Work it was not granted is denied before the model's state is told.
-    let mut image = requests(&pumas.id)[2].1.clone();
-    image["capability"] = json!("image_to_text");
+    let mut embedding = requests(&pumas.id)[2].1.clone();
+    embedding["capability"] = json!("text_embedding");
+    embedding["input"] = json!({"kind": "text", "text": "hi"});
+    embedding["output"] = json!("embeddings_float32");
     let path = "/v1/model-operations";
-    let (status, refused) = pumas.send(key, path, Some(image)).await;
+    let (status, refused) = pumas.send(key, path, Some(embedding)).await;
     assert_eq!(status, 403, "{refused}");
     let (status, refused) = pumas
         .send(key, path, Some(requests(&pumas.id)[2].1.clone()))

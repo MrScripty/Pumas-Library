@@ -70,8 +70,8 @@ impl ConnectorServingPath for StubPath {
                     .is_some(),
                 origin: parts
                     .extensions
-                    .get::<ConnectorOrigin>()
-                    .map(|origin| origin.connector_id.clone()),
+                    .get::<crate::access::Caller>()
+                    .map(|caller| caller.principal().to_string()),
             });
             if stub.hold.load(Ordering::SeqCst) {
                 let mut guard = CountDrop(stub.clone(), false);
@@ -142,10 +142,12 @@ fn config(endpoints: &[ConnectorEndpoint]) -> ConnectorListenerConfig {
             SharedModel {
                 alias: "llama".into(),
                 served_id: "llm/secret-model".into(),
+                endpoints: ConnectorEndpoint::ALL.into(),
             },
             SharedModel {
                 alias: "idle".into(),
                 served_id: "llm/not-served".into(),
+                endpoints: ConnectorEndpoint::ALL.into(),
             },
         ],
         unserved_aliases: ["dropped".to_owned()].into(),
@@ -454,7 +456,10 @@ async fn a_shared_call_reaches_the_serving_path_and_names_the_model_by_its_alias
     assert_eq!(seen[0].path, "/v1/chat/completions");
     assert_eq!(seen[0].content_type, "application/json");
     assert!(seen[0].has_disconnect);
-    assert_eq!(seen[0].origin.as_deref(), Some("community-tokens:box"));
+    assert_eq!(
+        seen[0].origin.as_deref(),
+        Some("plugin:community-tokens:box")
+    );
     let forwarded: Value = serde_json::from_slice(&seen[0].body).unwrap();
     assert_eq!(forwarded["model"], "llm/secret-model");
     let status = fixture.handle.status();

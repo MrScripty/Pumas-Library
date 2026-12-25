@@ -13,6 +13,9 @@ use axum::body::Body;
 use axum::http::Request;
 use axum::response::Response;
 use futures::future::BoxFuture;
+use pumas_library::access::{
+    AccessPolicy, Grant, GrantRequest, ModelRef, ModelSelector, Principal,
+};
 use pumas_library::secret_store::{MemorySecrets, SecretKind};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -165,6 +168,7 @@ struct Harness {
     secrets: pumas_library::secret_store::SecretStore,
     memory: Arc<MemorySecrets>,
     host: Arc<FakeHost>,
+    access: AccessPolicy,
 }
 
 /// Install the fake as if `source_build` had built it.
@@ -216,7 +220,8 @@ fn start(install: bool) -> Harness {
     }
     let (secrets, memory) = pumas_library::secret_store::SecretStore::in_memory();
     let host = FakeHost::new();
-    let supervisor = supervise(&root, &secrets, &host);
+    let access = open_access(&root, &secrets);
+    let supervisor = supervise(&root, &secrets, &host, &access);
     Harness {
         _dir: dir,
         dir: root.join(CONNECTOR),
@@ -224,19 +229,26 @@ fn start(install: bool) -> Harness {
         secrets,
         memory,
         host,
+        access,
     }
+}
+
+fn open_access(root: &Path, secrets: &pumas_library::secret_store::SecretStore) -> AccessPolicy {
+    AccessPolicy::open(&root.join("metadata"), secrets.clone())
 }
 
 fn supervise(
     root: &Path,
     secrets: &pumas_library::secret_store::SecretStore,
     host: &Arc<FakeHost>,
+    access: &AccessPolicy,
 ) -> ConnectorSupervisor {
     ConnectorSupervisor::start(
         SupervisorConfig {
             connectors_dir: root.to_owned(),
             registry: Arc::new(crate::plugins::registry()),
             secrets: secrets.clone(),
+            access: access.clone(),
             tools: HostTools {
                 git: None,
                 go: None,
@@ -256,7 +268,8 @@ impl Harness {
             .await
             .expect("the supervisor stops");
         let root = self.dir.parent().unwrap().to_owned();
-        self.supervisor = supervise(&root, &self.secrets, &self.host);
+        self.access = open_access(&root, &self.secrets);
+        self.supervisor = supervise(&root, &self.secrets, &self.host, &self.access);
     }
 
     fn instance(&self) -> PathBuf {
@@ -382,9 +395,18 @@ impl Harness {
     /// A shared chat call for `model` at the running connector's listener:
     /// its status and error code.
     async fn shared_chat(&self, model: &str) -> (u16, Value) {
-        let listener = self.status()["listener"].as_str().unwrap().to_owned();
+        self.try_shared_chat(model).await.unwrap()
+    }
+
+    /// The same, or why the listener cannot be reached, as while the
+    /// connector is relaunched.
+    async fn try_shared_chat(&self, model: &str) -> Result<(u16, Value), String> {
+        let listener = self.status()["listener"]
+            .as_str()
+            .ok_or("no listener")?
+            .to_owned();
         let secrets = self.read("run.secrets");
-        let key = secrets.lines().nth(1).unwrap().to_owned();
+        let key = secrets.lines().nth(1).ok_or("no key")?.to_owned();
         let response = reqwest::Client::builder()
             .no_proxy()
             .build()
@@ -394,9 +416,9 @@ impl Harness {
             .json(&json!({"model": model, "messages": []}))
             .send()
             .await
-            .unwrap();
+            .map_err(|error| error.to_string())?;
         let status = response.status().as_u16();
-        (status, response.json().await.unwrap_or(Value::Null))
+        Ok((status, response.json().await.unwrap_or(Value::Null)))
     }
 
     /// Wait until the listener lists `models`.
@@ -1487,6 +1509,7 @@ async fn quitting_does_not_wait_behind_a_host_read_that_never_answers() {
         SupervisorConfig {
             connectors_dir: dir.path().join("connectors"),
             registry: Arc::new(crate::plugins::registry()),
+            access: AccessPolicy::open(&dir.path().join("metadata"), secrets.clone()),
             secrets,
             tools: HostTools {
                 git: None,
@@ -1734,4 +1757,210 @@ async fn a_usage_save_that_failed_is_tried_again_on_the_next_event() {
     }
     let running = harness.status();
     assert_eq!(running["totals"], running["session"], "{running:#}");
+}
+
+/// The settings and the `get_connector_status` answer that v0.9.0 wrote for
+/// three picked models (one named by the owner), two endpoints, both
+/// controls, an enrolment and one finished call.
+const SETTINGS_V0_9_0: &str = include_str!("../../tests/fixtures/connector_v0_9_0/settings.json");
+const STATUS_V0_9_0: &str = include_str!("../../tests/fixtures/connector_v0_9_0/status.json");
+
+/// A connector whose settings v0.9.0 left, not started yet by this version.
+fn start_from_v0_9_0() -> Harness {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("connectors");
+    install_fake(&root.join(CONNECTOR));
+    std::fs::write(root.join(CONNECTOR).join("settings.json"), SETTINGS_V0_9_0).unwrap();
+    let (secrets, memory) = pumas_library::secret_store::SecretStore::in_memory();
+    memory.put(
+        SecretKind::ConnectorToken,
+        "community-tokens:http://127.0.0.1:9:testbox",
+        "ctt_secret_token",
+    );
+    let host = FakeHost::new();
+    host.serve(&["llm/qwen/qwen3-8b", "llm/meta/llama-3"]);
+    let access = open_access(&root, &secrets);
+    let supervisor = supervise(&root, &secrets, &host, &access);
+    Harness {
+        _dir: dir,
+        dir: root.join(CONNECTOR),
+        supervisor,
+        secrets,
+        memory,
+        host,
+        access,
+    }
+}
+
+impl Harness {
+    fn settings(&self) -> Value {
+        serde_json::from_slice(&std::fs::read(self.dir.join("settings.json")).unwrap()).unwrap()
+    }
+
+    /// The models granted to the connector, with the names they go by.
+    fn granted(&self) -> Vec<(String, String)> {
+        self.grants()
+            .into_iter()
+            .map(|grant| {
+                let ModelSelector::Model { model } = grant.selector else {
+                    panic!("a connector shares single models");
+                };
+                (model.to_string(), grant.alias.unwrap())
+            })
+            .collect()
+    }
+
+    fn grants(&self) -> Vec<Grant> {
+        self.access
+            .grants_of(&Principal::plugin(CONNECTOR).unwrap())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v0_9_0_settings_become_grants_once_and_the_connector_is_as_it_was() {
+    if !on_this_host() {
+        return;
+    }
+    let mut harness = start_from_v0_9_0();
+    let before: Value = serde_json::from_str(STATUS_V0_9_0).unwrap();
+    let names = [
+        ("llm/qwen/qwen3-8b", "my-qwen"),
+        ("diffusion/flux/flux-2", "flux-2"),
+        ("llm/meta/llama-3", "llama-3"),
+    ]
+    .map(|(id, name)| (id.to_owned(), name.to_owned()));
+    // The first start takes the settings over; the second finds them taken.
+    for _ in 0..2 {
+        harness
+            .wait("the status v0.9.0 reported", |status| *status == before)
+            .await;
+        assert_eq!(
+            harness.settings(),
+            serde_json::from_str::<Value>(SETTINGS_V0_9_0).unwrap()
+        );
+        assert_eq!(harness.granted(), names);
+        for grant in harness.grants() {
+            let operations = serde_json::to_value(grant.operations).unwrap();
+            assert_eq!(operations, json!(["chat", "images"]));
+        }
+        harness.restart().await;
+    }
+
+    // What the owner removes is not taken over again.
+    let removed = harness.grants().remove(0);
+    harness.access.remove_grant(&removed.id).unwrap();
+    harness
+        .wait("the removed model gone", |status| {
+            status["policy"]["picked_models"]
+                .as_array()
+                .is_some_and(|picks| picks.len() == 2)
+        })
+        .await;
+    harness.restart().await;
+    assert_eq!(harness.granted(), names[1..]);
+    harness.pick(&["llm/meta/llama-3"]).await;
+    harness.restart().await;
+    assert_eq!(harness.granted(), names[2..]);
+    // An earlier version finds the owner's present choice.
+    assert_eq!(
+        harness.settings()["picked_models"],
+        json!([{"model_id": "llm/meta/llama-3", "alias": "llama-3"}])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v0_9_0_settings_wait_for_a_policy_that_can_be_read() {
+    if !on_this_host() {
+        return;
+    }
+    let mut harness = start_from_v0_9_0();
+    harness.supervisor.shutdown().await;
+    let policy = harness
+        .dir
+        .parent()
+        .unwrap()
+        .join("metadata")
+        .join(pumas_library::access::POLICY_FILE);
+    std::fs::write(&policy, "{").unwrap();
+    std::fs::write(harness.dir.join("settings.json"), SETTINGS_V0_9_0).unwrap();
+    harness.restart().await;
+    let status = harness
+        .wait("the reason", |status| !status["last_error"].is_null())
+        .await;
+    assert!(status["last_error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("access policy"));
+    assert_eq!(status["policy"]["picked_models"], json!([]));
+    // A change that saves the settings does not lose what they hold.
+    harness.accept_notice().await;
+    let kept = harness.settings()["picked_models"].clone();
+    assert_eq!(kept.as_array().unwrap().len(), 3);
+    std::fs::remove_file(&policy).unwrap();
+    harness.restart().await;
+    assert_eq!(harness.granted().len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_grant_reaches_the_running_connector() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start(true);
+    harness
+        .host
+        .serve(&["llm/qwen/qwen3-8b", "llm/meta/llama-3"]);
+    harness.accept_notice().await;
+    harness.pick(&["llm/qwen/qwen3-8b"]).await;
+    harness.enrol().await;
+    harness.share().await;
+    harness
+        .wait("online", |status| status["state"]["state"] == "online")
+        .await;
+    harness.wait_listed(&["qwen3-8b"]).await;
+
+    let principal = Principal::plugin(CONNECTOR).unwrap();
+    let grant = |id: &str, name: &str, operation: &str| {
+        GrantRequest::new(
+            principal.clone(),
+            ModelSelector::Model {
+                model: ModelRef::local(id).unwrap(),
+            },
+        )
+        .with_alias(name)
+        .with_operations([pumas_library::access::OperationName::parse(operation).unwrap()])
+    };
+    harness
+        .access
+        .set_grant(grant("llm/meta/llama-3", "llama", "chat"))
+        .unwrap();
+    harness.wait_listed(&["qwen3-8b", "llama"]).await;
+    // One model for another endpoint: chat still works with the other one.
+    harness
+        .access
+        .set_grant(grant("llm/qwen/qwen3-8b", "qwen3-8b", "images"))
+        .unwrap();
+    harness
+        .wait("both endpoints", |status| {
+            status["policy"]["allowed_endpoints"] == json!(["chat", "images"])
+        })
+        .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        // A changed endpoint relaunches the connector.
+        let answer = harness.try_shared_chat("qwen3-8b").await;
+        if let Ok((403, body)) = &answer {
+            assert_eq!(body["error"]["code"], "access_denied");
+            let reason = body["error"]["message"].as_str().unwrap();
+            assert!(!reason.contains("llm/qwen"), "{reason}");
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "still answered {answer:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let (status, body) = harness.shared_chat("llama").await;
+    assert_ne!(status, 403, "{body}");
 }

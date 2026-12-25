@@ -323,6 +323,7 @@ async fn spawn_hanging_gateway_server() -> String {
 async fn openai_proxy_json(state: Arc<AppState>, path: &str, body: Value) -> (StatusCode, Value) {
     let response = handle_openai_proxy(
         State(state),
+        crate::access::Caller::owner(),
         OriginalUri(path.parse().unwrap()),
         None,
         Bytes::from(body.to_string()),
@@ -334,8 +335,14 @@ async fn openai_proxy_json(state: Arc<AppState>, path: &str, body: Value) -> (St
 }
 
 async fn openai_proxy_bytes(state: Arc<AppState>, path: &str, body: Bytes) -> (StatusCode, Value) {
-    let response =
-        handle_openai_proxy(State(state), OriginalUri(path.parse().unwrap()), None, body).await;
+    let response = handle_openai_proxy(
+        State(state),
+        crate::access::Caller::owner(),
+        OriginalUri(path.parse().unwrap()),
+        None,
+        body,
+    )
+    .await;
     let status = response.status();
     let bytes = to_bytes(response.into_body(), 1_048_576).await.unwrap();
     (status, serde_json::from_slice(&bytes).unwrap())
@@ -1062,6 +1069,7 @@ async fn a_request_for_a_model_its_router_cannot_route_gives_the_listed_reason()
         state.api.record_router_profile_sync_for_test(sync).unwrap();
         let response = handle_openai_proxy(
             State(state.clone()),
+            crate::access::Caller::owner(),
             OriginalUri("/v1/chat/completions".parse().unwrap()),
             None,
             chat(),
@@ -1081,7 +1089,7 @@ async fn a_request_for_a_model_its_router_cannot_route_gives_the_listed_reason()
         // with nothing else routable, the whole list is a 503 instead).
         if !retry_after {
             let (_, _, listed) = json_response(
-                handle_openai_models(State(state.clone()))
+                handle_openai_models(State(state.clone()), crate::access::Caller::owner())
                     .await
                     .into_response(),
             )
@@ -1111,6 +1119,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     let mut chat = loaded_status("chat", "chat-profile", None);
     chat.context_size = Some(8192);
     let facts = ModelListFacts {
+        narrowed: false,
         engine_name: Some("llama.cpp".into()),
         engine_version: Some("b9082+cuda-12".into()),
         available: vec![
@@ -1141,6 +1150,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     // A name or version over 64 bytes would be dropped by the consumer; it
     // is omitted rather than cut.
     let long = ModelListFacts {
+        narrowed: false,
         engine_name: Some("llama.cpp".into()),
         engine_version: Some("v".repeat(65)),
         available: vec![],
@@ -1149,12 +1159,14 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     let entry = openai_model_entry_with(chat.clone(), None, Some(&long));
     assert_eq!(entry["engine"], json!({"name": "llama.cpp"}));
     let exact = ModelListFacts {
+        narrowed: false,
         engine_version: Some("v".repeat(64)),
         ..long
     };
     let entry = openai_model_entry_with(chat.clone(), None, Some(&exact));
     assert_eq!(entry["engine"]["version"], json!("v".repeat(64)));
     let unnamed = ModelListFacts {
+        narrowed: false,
         engine_name: Some("n".repeat(65)),
         engine_version: Some("1".into()),
         available: vec![],
@@ -1165,6 +1177,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
 
     // Each field is omitted when unknown; OpenAI's fields never change.
     let unknown = ModelListFacts {
+        narrowed: false,
         engine_name: Some("llama.cpp".into()),
         ..ModelListFacts::default()
     };
@@ -1186,6 +1199,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
 
     // Where the model runs is listed only when known (ct-agent reads it).
     let on_cpu = ModelListFacts {
+        narrowed: false,
         device: Some("cpu"),
         ..ModelListFacts::default()
     };
@@ -1198,6 +1212,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     let mut image = loaded_status("image", "torch-profile", None);
     image.provider = RuntimeProviderId::Torch;
     let facts = ModelListFacts {
+        narrowed: false,
         engine_name: Some("Torch".into()),
         engine_version: None,
         available: vec![Capability::ImageGeneration],
@@ -1313,6 +1328,7 @@ fn an_id_served_by_several_profiles_states_only_what_they_share() {
     let mut large = loaded_status("chat", "large", None);
     large.context_size = Some(32768);
     let facts = |version: &str, available: Vec<Capability>| ModelListFacts {
+        narrowed: false,
         engine_name: Some("llama.cpp".into()),
         engine_version: Some(version.into()),
         available,
@@ -1420,6 +1436,7 @@ fn a_torch_label_is_also_listed_in_operations() {
     let mut embedding = loaded_status("embed", "torch-profile", None);
     embedding.provider = RuntimeProviderId::Torch;
     let facts = ModelListFacts {
+        narrowed: false,
         engine_name: Some("Torch".into()),
         engine_version: None,
         available: vec![Capability::TextEmbedding],
@@ -1457,6 +1474,7 @@ fn work_labels_are_the_same_on_every_runtime() {
         ),
     ] {
         let facts = ModelListFacts {
+            narrowed: false,
             engine_name: None,
             engine_version: None,
             available,
@@ -1524,6 +1542,7 @@ fn work_labels_are_the_closed_vocabulary_torch_shipped() {
 fn a_trellis_mesh_model_lists_its_work_label() {
     use crate::contract::model_operations::Capability;
     let facts = ModelListFacts {
+        narrowed: false,
         engine_name: Some("trellis.cpp".to_owned()),
         engine_version: None,
         available: vec![Capability::MeshGeneration],
@@ -1624,8 +1643,12 @@ async fn models_list_reports_a_torch_model_whose_runtime_is_not_ready_with_the_r
     drop(vacant);
     record_torch_image_model(&state, &endpoint).await;
     record_llama_served_model(&state, "http://127.0.0.1:9").await;
-    let (status, _, body) =
-        json_response(handle_openai_models(State(state)).await.into_response()).await;
+    let (status, _, body) = json_response(
+        handle_openai_models(State(state), crate::access::Caller::owner())
+            .await
+            .into_response(),
+    )
+    .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["data"].as_array().unwrap().len(), 1, "{body}");
     assert_eq!(body["data"][0]["id"], "llama");
@@ -1659,7 +1682,7 @@ async fn models_list_says_a_torch_model_is_still_loading() {
     record_torch_image_model(&state, &endpoint).await;
     record_llama_served_model(&state, "http://127.0.0.1:9").await;
     let (status, _, body) = json_response(
-        handle_openai_models(State(state.clone()))
+        handle_openai_models(State(state.clone()), crate::access::Caller::owner())
             .await
             .into_response(),
     )
@@ -2076,6 +2099,7 @@ async fn generation_disconnect_drops_pumas_request_without_replay() {
         };
         let request = tokio::spawn(handle_openai_proxy(
             State(state),
+            crate::access::Caller::owner(),
             OriginalUri(path.parse().unwrap()),
             None,
             Bytes::from(body.to_string()),
@@ -2470,6 +2494,7 @@ async fn image_client_disconnect_closes_backend_request() {
     record_torch_image_model(&state, endpoint.as_str()).await;
     let request = tokio::spawn(handle_openai_proxy(
         State(state),
+        crate::access::Caller::owner(),
         OriginalUri("/v1/images/generations".parse().unwrap()),
         None,
         Bytes::from(
@@ -2546,7 +2571,7 @@ async fn chat_answers_echo_the_model_id_the_client_requested() {
     assert_eq!(body["object"], "chat.completion");
 
     let response = handle_openai_proxy(
-        State(state),
+        State(state), crate::access::Caller::owner(),
         OriginalUri("/v1/chat/completions".parse().unwrap()),
         None,
         Bytes::from(
@@ -2610,6 +2635,7 @@ async fn an_image_request_for_an_unroutable_chat_model_is_refused_not_retried() 
         state.api.record_router_profile_sync_for_test(sync).unwrap();
         let response = handle_openai_proxy(
             State(state.clone()),
+            crate::access::Caller::owner(),
             OriginalUri("/v1/images/generations".parse().unwrap()),
             None,
             Bytes::from(
@@ -2649,6 +2675,7 @@ async fn an_image_request_with_an_unknown_field_names_it() {
 fn a_model_serves_its_endpoint_names_then_its_other_operations() {
     use crate::contract::model_operations::Capability;
     let facts = ModelListFacts {
+        narrowed: false,
         engine_name: None,
         engine_version: None,
         available: vec![

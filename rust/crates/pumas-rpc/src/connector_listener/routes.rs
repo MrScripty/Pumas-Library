@@ -1,7 +1,8 @@
 //! The listener's routes, key check and shared-call admission.
 
 use super::usage::{shared_answer, CallOutcome, CallRecord, InFlight, Tokens};
-use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared};
+use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared, SharedModel};
+use crate::access::Caller;
 use crate::http_transport::RequestDisconnect;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
@@ -154,9 +155,13 @@ fn openapi(config: &ConnectorListenerConfig) -> Value {
     })
 }
 
-/// The capability names an entry lists, narrowed to allowed endpoints.
-/// Torch's work labels name the same endpoints.
-fn narrowed_capabilities(entry: &Value, config: &ConnectorListenerConfig) -> Vec<&'static str> {
+/// The capability names an entry lists, narrowed to the endpoints the model
+/// is shared for. Torch's work labels name the same endpoints.
+fn narrowed_capabilities(
+    entry: &Value,
+    model: &SharedModel,
+    config: &ConnectorListenerConfig,
+) -> Vec<&'static str> {
     let mut names: Vec<&'static str> = Vec::new();
     for capability in entry["capabilities"].as_array().into_iter().flatten() {
         let endpoint = match capability.as_str() {
@@ -166,7 +171,10 @@ fn narrowed_capabilities(entry: &Value, config: &ConnectorListenerConfig) -> Vec
             Some("transcriptions" | "audio_transcription") => ConnectorEndpoint::Transcriptions,
             _ => continue,
         };
-        if config.endpoints.contains(&endpoint) && !names.contains(&endpoint.name()) {
+        if config.endpoints.contains(&endpoint)
+            && model.endpoints.contains(&endpoint)
+            && !names.contains(&endpoint.name())
+        {
             names.push(endpoint.name());
         }
     }
@@ -203,7 +211,7 @@ async fn models(shared: &Shared, config: &ConnectorListenerConfig) -> Response {
         if let Some(engine) = entry.get("engine") {
             listed["engine"] = engine.clone();
         }
-        let capabilities = narrowed_capabilities(entry, config);
+        let capabilities = narrowed_capabilities(entry, model, config);
         if !capabilities.is_empty() {
             listed["capabilities"] = json!(capabilities);
         }
@@ -464,6 +472,13 @@ async fn shared_call(
             "That model is not offered on this box; see /v1/models.",
         );
     };
+    if !model.endpoints.contains(&endpoint) {
+        return refuse(
+            StatusCode::FORBIDDEN,
+            "access_denied",
+            "That model is not offered for this endpoint; see /v1/models.",
+        );
+    }
     let served = shared
         .deps
         .serving
@@ -547,9 +562,9 @@ async fn shared_call(
     forwarded
         .extensions_mut()
         .insert(RequestDisconnect::from_signal(disconnect));
-    forwarded.extensions_mut().insert(ConnectorOrigin {
-        connector_id: config.connector_id.clone(),
-    });
+    forwarded
+        .extensions_mut()
+        .insert(Caller::connector(&config.connector_id));
 
     let mut preempt_head = preempt.clone();
     let response = tokio::select! {
@@ -596,11 +611,4 @@ async fn shared_call(
     parts.headers.remove(header::CONTENT_LENGTH);
     let body = shared_answer(&parts.headers, body, record, in_flight);
     Response::from_parts(parts, body)
-}
-
-/// Marks a request that arrived on a connector listener, for any stage that
-/// needs to tell shared calls from the owner's.
-#[derive(Clone, Debug)]
-pub(crate) struct ConnectorOrigin {
-    pub(crate) connector_id: String,
 }

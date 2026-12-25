@@ -10,6 +10,16 @@ import type {
   StaleInstanceReleaseResult,
 } from '@pumas/desktop-contract';
 import type {
+  AccessGrantResponse,
+  AccessPolicyResponse,
+  AccessSettingsResponse,
+  CheckAccessRequest,
+  CheckAccessResponse,
+  EndpointKeyResponse,
+  SetAccessGrantRequest,
+  SetAccessSettingsRequest,
+} from './api-access';
+import type {
   ConnectorCommandResponse,
   ConnectorVersionsResponse,
   GetConnectorStatusResponse,
@@ -113,6 +123,23 @@ export interface DesktopBridgeUtilityAPI {
   get_remote_catalog(providerId: string): Promise<RemoteCatalogOutcome>;
   /** Read the provider's model list and prices now */
   refresh_remote_catalog(providerId: string): Promise<RemoteProviderOutcome>;
+
+  // ========================================
+  // Access policy (ADR 0018 section 6)
+  // ========================================
+  /** Who may use which model: principals, grants and endpoint keys (without their values) */
+  get_access_policy(): Promise<AccessPolicyResponse>;
+  /** Grant models to a principal, replacing its grant of the same models */
+  set_access_grant(grant: SetAccessGrantRequest): Promise<AccessGrantResponse>;
+  remove_access_grant(grantId: string): Promise<AccessGrantResponse>;
+  /** Whether a principal may use a model, and why not */
+  check_access(query: CheckAccessRequest): Promise<CheckAccessResponse>;
+  set_access_settings(settings: SetAccessSettingsRequest): Promise<AccessSettingsResponse>;
+  /** Make an endpoint key. Its value is only in this answer. */
+  create_endpoint_key(label: string, user?: string): Promise<EndpointKeyResponse>;
+  /** Give a key a new value, only in this answer. The old one stops working. */
+  rotate_endpoint_key(keyId: string): Promise<EndpointKeyResponse>;
+  revoke_endpoint_key(keyId: string): Promise<EndpointKeyResponse>;
 
 
 

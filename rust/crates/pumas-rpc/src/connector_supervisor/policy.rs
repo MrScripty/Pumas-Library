@@ -2,7 +2,11 @@
 //! endpoints may be allowed, and the argument vectors that mirror it.
 
 use super::host::ServedModelFact;
+use crate::access::capability_names;
 use crate::connector_listener::{ConnectorEndpoint, SharedModel};
+use pumas_library::access::{
+    AccessPolicy, Grant, GrantRequest, ModelRef, ModelSelector, OperationName, Principal,
+};
 use pumas_library::connectors::process::{ConnectorSignal, SecretPipes};
 use pumas_library::connectors::settings::{ConnectorSettings, PickedModel};
 use pumas_library::connectors::template::{render, TemplateValues};
@@ -18,6 +22,149 @@ pub(super) fn routable_endpoints(manifest: &ConnectorManifest) -> BTreeSet<Conne
         .iter()
         .filter_map(|endpoint| ConnectorEndpoint::parse(endpoint.as_str()).ok())
         .collect()
+}
+
+/// A model the owner shares: a grant of the connector's principal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Pick {
+    /// The library model id.
+    pub(super) model_id: String,
+    /// The name the network sees.
+    pub(super) alias: String,
+    /// The endpoints it is shared for, of those the connector can route.
+    pub(super) endpoints: BTreeSet<ConnectorEndpoint>,
+    operations: Option<BTreeSet<OperationName>>,
+}
+
+/// The models granted to `principal`, in the order the owner chose them.
+pub(super) fn picks(
+    access: &AccessPolicy,
+    principal: &Principal,
+    routable: &BTreeSet<ConnectorEndpoint>,
+) -> Vec<Pick> {
+    let pick = |grant: Grant| {
+        let ModelSelector::Model {
+            model: ModelRef::Local(model_id),
+        } = &grant.selector
+        else {
+            return None;
+        };
+        let endpoints = routable
+            .iter()
+            .filter(|endpoint| grant.covers_operation(&capability_names(endpoint.capability())))
+            .copied()
+            .collect();
+        Some(Pick {
+            alias: grant
+                .alias
+                .clone()
+                .unwrap_or_else(|| default_alias(model_id)),
+            model_id: model_id.clone(),
+            endpoints,
+            operations: grant.operations.clone(),
+        })
+    };
+    access
+        .grants_of(principal)
+        .into_iter()
+        .filter_map(pick)
+        .collect()
+}
+
+/// The grant that shares `model` for `endpoints`.
+fn grant(
+    principal: &Principal,
+    model: &PickedModel,
+    operations: Option<BTreeSet<OperationName>>,
+) -> Result<GrantRequest, String> {
+    let model_ref = ModelRef::local(&model.model_id).map_err(|error| error.to_string())?;
+    let mut grant = GrantRequest::new(principal.clone(), ModelSelector::Model { model: model_ref })
+        .with_alias(&model.alias);
+    grant.operations = operations;
+    Ok(grant)
+}
+
+fn operations(endpoints: &[String]) -> Result<BTreeSet<OperationName>, String> {
+    endpoints
+        .iter()
+        .map(|name| OperationName::parse(name).map_err(|error| error.to_string()))
+        .collect()
+}
+
+/// The grants that `set_connector_policy` writes: the models it names, or
+/// the ones shared now, each for the endpoints it names. Without endpoints a
+/// model keeps the ones it is shared for, and a new one gets `allowed`.
+pub(super) fn grants(
+    principal: &Principal,
+    now: &[Pick],
+    picked: Option<Vec<PickedModel>>,
+    endpoints: Option<&[String]>,
+    allowed: &[String],
+) -> Result<Vec<GrantRequest>, String> {
+    let picked = picked.unwrap_or_else(|| {
+        now.iter()
+            .map(|pick| PickedModel {
+                model_id: pick.model_id.clone(),
+                alias: pick.alias.clone(),
+            })
+            .collect()
+    });
+    picked
+        .iter()
+        .map(|model| {
+            let kept = now.iter().find(|pick| pick.model_id == model.model_id);
+            let operations = match (endpoints, kept) {
+                (Some(endpoints), _) => Some(operations(endpoints)?),
+                (None, Some(pick)) => pick.operations.clone(),
+                (None, None) => Some(operations(allowed)?),
+            };
+            grant(principal, model, operations)
+        })
+        .collect()
+}
+
+/// Turn the models an earlier version kept in the connector's settings into
+/// grants, once. A model that cannot be granted is reported and left out; it
+/// stays in the file it came from only until the settings are next saved.
+pub(super) fn import_picks(
+    access: &AccessPolicy,
+    principal: &Principal,
+    connector_id: &str,
+    settings: &ConnectorSettings,
+) -> Result<(), String> {
+    let allowed = operations(&settings.allowed_endpoints)?;
+    let requests = settings
+        .picked_models
+        .iter()
+        .filter_map(
+            |model| match grant(principal, model, Some(allowed.clone())) {
+                Ok(request) => Some(request),
+                Err(reason) => {
+                    tracing::warn!(
+                        connector = connector_id,
+                        "a picked model was dropped: {reason}"
+                    );
+                    None
+                }
+            },
+        )
+        .collect();
+    access
+        .import_model_grants(&format!("connectors/{connector_id}"), principal, requests)
+        .map(drop)
+        .map_err(|error| error.to_string())
+}
+
+/// The name a model is shared under: `alias`, or the default one, or why it
+/// cannot be used.
+pub(crate) fn shared_name(model_id: &str, alias: Option<String>) -> Result<String, String> {
+    let alias = alias.unwrap_or_else(|| default_alias(model_id));
+    if !valid_alias(&alias) {
+        return Err(format!(
+            "the shared name {alias:?} must be 1 to 128 letters, digits, '-', '_', '.' or ':'"
+        ));
+    }
+    Ok(alias)
 }
 
 /// What sharing would serve now.
@@ -75,16 +222,18 @@ pub(super) fn vouched_only(manifest: &ConnectorManifest, settings: &ConnectorSet
 pub(super) fn effective(
     manifest: &ConnectorManifest,
     settings: &ConnectorSettings,
+    picks: &[Pick],
     served: &[ServedModelFact],
 ) -> Effective {
     let mut shared = Vec::new();
     let mut unserved = BTreeSet::new();
     let mut slots: Option<u32> = None;
-    for pick in &settings.picked_models {
+    for pick in picks {
         if let Some(fact) = served.iter().find(|fact| fact.model_id == pick.model_id) {
             shared.push(SharedModel {
                 alias: pick.alias.clone(),
                 served_id: fact.served_id.clone(),
+                endpoints: pick.endpoints.clone(),
             });
             let capacity = fact.slots.unwrap_or(1).max(1);
             slots = Some(slots.map_or(capacity, |slots| slots.max(capacity)));
@@ -167,15 +316,7 @@ pub(super) fn validate_picks(
         if !models.insert(model_id.to_owned()) {
             return Err(format!("{model_id} is picked twice"));
         }
-        let alias = pick
-            .alias
-            .clone()
-            .unwrap_or_else(|| default_alias(model_id));
-        if !valid_alias(&alias) {
-            return Err(format!(
-                "the shared name {alias:?} must be 1 to 128 letters, digits, '-', '_', '.' or ':'"
-            ));
-        }
+        let alias = shared_name(model_id, pick.alias.clone())?;
         if !aliases.insert(alias.clone()) {
             return Err(format!(
                 "the shared name {alias:?} names more than one model; give each its own"

@@ -1,0 +1,205 @@
+{
+  "manifestVersion": 1,
+  "kind": "remote_provider",
+  "id": "anthropic",
+  "displayName": "Anthropic",
+  "description": "Claude models run by Anthropic, through the Claude API",
+  "icon": "cloud",
+  "maintainer": "upstream",
+  "remote": {
+    "baseUrl": "https://api.anthropic.com",
+    "keysUrl": "https://platform.claude.com/settings/keys",
+    "terms": "https://www.anthropic.com/legal/commercial-terms",
+    "privacyPolicy": "https://www.anthropic.com/legal/privacy",
+    "credential": {
+      "header": "x-api-key",
+      "env": "ANTHROPIC_API_KEY"
+    },
+    "headers": {
+      "anthropic-version": "2026-10-21"
+    },
+    "catalog": {
+      "path": "/v1/models",
+      "query": {
+        "limit": "1000"
+      },
+      "credential": "required",
+      "entries": "/data",
+      "pagination": {
+        "parameter": "after_id",
+        "cursor": "/last_id",
+        "more": "/has_more"
+      },
+      "refreshIntervalSeconds": 86400,
+      "fields": {
+        "id": {
+          "pointer": "/id"
+        },
+        "name": "/display_name",
+        "created": "/created_at",
+        "contextLength": "/max_input_tokens",
+        "maxOutputTokens": "/max_tokens",
+        "inputModalities": {
+          "protocol": [
+            "text"
+          ],
+          "flags": {
+            "/capabilities/image_input/supported": "image"
+          }
+        },
+        "outputModalities": {
+          "protocol": [
+            "text"
+          ]
+        },
+        "lifecycle": "/lifecycle",
+        "expiresAt": "/retires_at",
+        "modelFamily": "/line"
+      }
+    },
+    "pricing": {
+      "source": "price_list",
+      "url": "https://platform.claude.com/docs/en/about-claude/pricing.md",
+      "format": "markdown",
+      "rows": {
+        "perTokens": 1000000,
+        "join": {
+          "field": "name"
+        },
+        "cells": {
+          "suffixes": [
+            "/ MTok",
+            "USD / MTok"
+          ]
+        },
+        "qualifiers": [
+          {
+            "text": "limited availability",
+            "prefix": true,
+            "note": true
+          },
+          {
+            "text": "retired",
+            "prefix": true,
+            "note": true
+          },
+          {
+            "text": "for prompts up to {tokens} tokens",
+            "promptUpTo": true
+          },
+          {
+            "text": "for prompts over {tokens} tokens",
+            "promptOver": true
+          }
+        ],
+        "tables": [
+          {
+            "heading": "Model pricing",
+            "modelColumn": "Model",
+            "columns": [
+              {
+                "header": "Base input tokens",
+                "unit": "input_token"
+              },
+              {
+                "header": "5m cache writes",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "5-minute cache",
+                  "cacheTtlSeconds": 300
+                }
+              },
+              {
+                "header": "1h cache writes",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "1-hour cache",
+                  "cacheTtlSeconds": 3600
+                }
+              },
+              {
+                "header": "Cache hits and refreshes",
+                "unit": "cached_input_token"
+              },
+              {
+                "header": "Output tokens",
+                "unit": "output_token"
+              }
+            ]
+          },
+          {
+            "heading": "Fast mode pricing",
+            "modelColumn": "Model",
+            "columns": [
+              {
+                "header": "Input",
+                "unit": "input_token"
+              },
+              {
+                "header": "Output",
+                "unit": "output_token"
+              }
+            ],
+            "condition": {
+              "description": "Fast mode",
+              "tier": "Fast mode"
+            }
+          },
+          {
+            "heading": "Batch processing",
+            "modelColumn": "Model",
+            "columns": [
+              {
+                "header": "Batch input",
+                "unit": "input_token"
+              },
+              {
+                "header": "Batch output",
+                "unit": "output_token"
+              }
+            ],
+            "condition": {
+              "description": "Batch",
+              "tier": "Batch"
+            }
+          }
+        ]
+      }
+    },
+    "currency": "USD"
+  },
+  "adapter": {
+    "tier": "custom",
+    "family": "anthropic_messages",
+    "tasks": [
+      "chat"
+    ],
+    "custom": {
+      "id": "anthropic-messages"
+    }
+  },
+  "pipeline": {
+    "errors": [
+      {
+        "status": 401,
+        "state": "missing_credential",
+        "reason": "the provider rejected the credential"
+      },
+      {
+        "status": 403,
+        "state": "provider_error",
+        "reason": "the provider refused access for this API key"
+      },
+      {
+        "status": 429,
+        "state": "rate_limited",
+        "reason": "the provider's rate limit was reached"
+      },
+      {
+        "status": 529,
+        "state": "provider_error",
+        "reason": "the provider is overloaded"
+      }
+    ]
+  }
+}

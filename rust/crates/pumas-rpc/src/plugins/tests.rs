@@ -83,8 +83,19 @@ fn the_registry_holds_the_embedded_plugins_in_builtin_order() {
         .collect();
     assert_eq!(ids, expected);
     expected.push("community-tokens");
+    expected.extend([
+        "openai",
+        "anthropic",
+        "gemini",
+        "openrouter",
+        "ollama-cloud",
+        "community-tokens-gateway",
+    ]);
     let ids: Vec<_> = registry.plugins().map(PluginManifest::id).collect();
-    assert_eq!(ids, expected, "connectors follow the inference backends");
+    assert_eq!(
+        ids, expected,
+        "connectors, then remote providers, follow the inference backends"
+    );
     assert_eq!(
         registry.get("basalt").is_some(),
         BASALT_EMBEDDED,

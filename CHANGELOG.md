@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Cloud providers as a new kind of plugin, `remote_provider`, with manifests
+  for OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama Cloud and Community
+  Tokens' gateway. A manifest says where a provider's model list and prices
+  are, and never holds a model name or a price. API keys get their own secret
+  kind, `pumas-library.provider-credential`. This is the groundwork for cloud
+  models; nothing contacts a provider yet.
 - **Parts**: connect the files of a model that is loaded from several, such as
   FLUX.3 with its text encoder and VAE. A model's details, and the panel that
   runs it, show the parts its engine needs, what is connected, and which

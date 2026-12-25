@@ -79,12 +79,14 @@ fn import_batches(cache_dir: &Path, store: &HfSearchCache, batches: usize) -> Re
             }
         }
     }
+    // No file larger than all that may be kept is worth reading.
+    let largest = store.get_config()?.max_size_bytes;
     let mut done = Imported::default();
     for names in names.chunks(BATCH).take(batches) {
         let batch: Vec<Legacy> = names
             .iter()
             .filter_map(|name| {
-                let read = read(&root, name);
+                let read = read(&root, name, largest);
                 if read.is_none() {
                     tracing::debug!(name, "Hugging Face cache file left: not readable here");
                     done.left += 1;
@@ -139,7 +141,8 @@ fn tree_revision(name: &str, repo_id: &str) -> Option<String> {
     }
 }
 
-fn read(root: &Dir, name: &str) -> Option<Legacy> {
+/// Read a file of at most `largest` bytes, or a detail's own limit.
+fn read(root: &Dir, name: &str, largest: u64) -> Option<Legacy> {
     let mut options = OpenOptions::new();
     options
         .read(true)
@@ -149,7 +152,7 @@ fn read(root: &Dir, name: &str) -> Option<Legacy> {
         use cap_std::fs::OpenOptionsExt;
         options.custom_flags(libc::O_NONBLOCK);
     }
-    let mut file = root.open_with(name, &options).ok()?;
+    let file = root.open_with(name, &options).ok()?;
     let metadata = file.metadata().ok()?;
     if !metadata.is_file() {
         return None;
@@ -158,8 +161,20 @@ fn read(root: &Dir, name: &str) -> Option<Legacy> {
     let written = identity
         .modified
         .map_or(DateTime::UNIX_EPOCH, |time| time.into_std().into());
+    let limit = if is_tree_name(name) {
+        largest
+    } else {
+        largest.min(metadata::DETAIL_RECORD_LIMIT as u64)
+    };
+    if identity.bytes > limit {
+        return None;
+    }
     let mut text = String::new();
-    file.read_to_string(&mut text).ok()?;
+    // It may have grown since: one byte more is enough to tell.
+    let read = file.take(limit.saturating_add(1)).read_to_string(&mut text);
+    if read.ok()? as u64 > limit {
+        return None;
+    }
     if is_tree_name(name) {
         let tree: ReadRepoFileTree = serde_json::from_str(&text).ok()?;
         metadata::validate_hf_repo_id(&tree.tree.repo_id).ok()?;

@@ -488,6 +488,13 @@ async fn what_one_access_learns_or_loses_leaves_the_others_answers() {
     assert!(client.get_model_info("small/unrelated-too").await.is_err());
     let known = answer(&api, "unrelated-too", false, HfLocalMatches::Only, None).await;
     assert_eq!(ids(&known.models), ["small/unrelated-too"]);
+    // Refused to both, it is gone.
+    client.set_metadata_fixture_auth(token()).await;
+    hub.answer_instead("404 Not Found", "");
+    assert!(client.get_model_info("small/unrelated-too").await.is_err());
+    client.set_metadata_fixture_auth(None).await;
+    let known = answer(&api, "unrelated-too", false, HfLocalMatches::Only, None).await;
+    assert!(known.models.is_empty());
     hub.taken();
     // Listed with the token: signed out, a lookup asks for itself.
     client.set_metadata_fixture_auth(token()).await;

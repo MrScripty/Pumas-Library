@@ -1,4 +1,4 @@
-import { CloudDownload, LibraryBig, Share2 } from 'lucide-react';
+import { Cloud, CloudDownload, LibraryBig, Share2 } from 'lucide-react';
 import { Tooltip } from '../ui';
 import { EngineGlyph } from './EngineGlyph';
 import { engineMemory, engineStateText, type Engine } from './engines';
@@ -12,6 +12,8 @@ interface RailProps {
   showEngines: boolean;
   /** Sharing serves models, so the library-only build has no such place. */
   showSharing?: boolean;
+  /** Cloud providers belong to serving too. */
+  showCloud?: boolean;
   onNavigate: (view: CalmView) => void;
 }
 
@@ -20,7 +22,7 @@ function share(bytes: number, total: number | null): number {
 }
 
 /** Places, then one glyph per registered engine. */
-export function Rail({ view, engines, ramTotalBytes, vramTotalBytes, showEngines, showSharing = false, onNavigate }: RailProps) {
+export function Rail({ view, engines, ramTotalBytes, vramTotalBytes, showEngines, showSharing = false, showCloud = false, onNavigate }: RailProps) {
   const place = (target: CalmView, label: string, icon: React.ReactNode) => {
     const current = placeOf(view) === target.kind;
     return (
@@ -42,6 +44,7 @@ export function Rail({ view, engines, ramTotalBytes, vramTotalBytes, showEngines
     <nav className="rail" aria-label="Places">
       {place({ kind: 'library' }, 'Library', <LibraryBig className="i lg" aria-hidden="true" />)}
       {place({ kind: 'discover' }, 'Find models', <CloudDownload className="i lg" aria-hidden="true" />)}
+      {showCloud && place({ kind: 'cloud' }, 'Cloud models', <Cloud className="i lg" aria-hidden="true" />)}
       {showSharing && place({ kind: 'sharing' }, 'Sharing', <Share2 className="i lg" aria-hidden="true" />)}
       {showEngines && engines.length > 0 && <span className="rail-sep" role="separator" />}
       {showEngines &&

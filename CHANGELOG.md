@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and its price with its age, or why there is none. When a read fails, the last
   list and prices stay, marked as old. The owner can enter a price of their
   own. The API key goes only to the origin it was entered for.
+- A **Cloud models** page in the desktop app: turn a provider on after its
+  notice, enter its API key, see its state, and browse its models with their
+  prices and how old those are. Models that do not run on this machine carry a
+  badge with the name of who runs them.
 - The desktop app can set up cloud providers: `get_remote_providers`,
   `set_remote_provider`, `get_remote_catalog` and `refresh_remote_catalog` over
   JSON-RPC, with state changes on `/events/remote-provider-updates`. No answer

@@ -55,6 +55,17 @@ describe('TryPanel', () => {
       output: 'pcm_s16le', options: { kind: 'speech', voice: 'bob' }, input: { kind: 'text', text: 'Hello there' } });
   });
 
+  it('says when the model runs somewhere else', async () => {
+    getCapabilities.mockResolvedValue({ ...capabilities(descriptor('chat_generation')), execution_location: 'remote' });
+    const { container, unmount } = render(<TryPanel model="served" profile="elsewhere" />);
+    await waitFor(() => expect(container.querySelector('.remote-badge')).toHaveTextContent('another machine'));
+    unmount();
+    getCapabilities.mockResolvedValue({ ...capabilities(descriptor('chat_generation')), execution_location: 'local' });
+    const local = render(<TryPanel model="served" profile="here" />);
+    await waitFor(() => expect(local.container.querySelector('[role="status"]')).toBeNull());
+    expect(local.container.querySelector('.remote-badge')).toBeNull();
+  });
+
   it('shows the backend refusal with its reason and code', async () => {
     getCapabilities.mockResolvedValue(capabilities(descriptor('rerank', { input_formats: ['rerank'], output_formats: ['relevance_scores'] })));
     runOperation.mockResolvedValue({ contract_version: 1, request_id: 'x',

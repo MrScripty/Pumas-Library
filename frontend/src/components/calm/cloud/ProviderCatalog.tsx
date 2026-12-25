@@ -202,7 +202,7 @@ function OwnerPriceForm({ entry, currency, busy, setOwnerPrice }: Omit<RowProps,
   const [input, setInput] = useState(savedAmount('input_token'));
   const [output, setOutput] = useState(savedAmount('output_token'));
   const [mode, setMode] = useState<OwnerPriceMode>(saved?.mode ?? 'fallback');
-  const action = useAction(setOwnerPrice);
+  const action = useAction(`${entry.id}/price`, setOwnerPrice);
   // Prices in units this form has no field for stay as they are.
   const others = (saved?.prices ?? []).filter(({ unit }) => unit !== 'input_token' && unit !== 'output_token');
   const prices = [
@@ -214,9 +214,10 @@ function OwnerPriceForm({ entry, currency, busy, setOwnerPrice }: Omit<RowProps,
     <form
       className="enrol-row"
       aria-label={`Your price for ${entry.name ?? entry.provider_model_id}`}
+      onChange={action.edited}
       onSubmit={(event) => {
         event.preventDefault();
-        void action.run({ mode, prices });
+        void action.run({ mode, prices }, 'Saved.');
       }}
     >
       <label className="cloud-own">
@@ -239,7 +240,7 @@ function OwnerPriceForm({ entry, currency, busy, setOwnerPrice }: Omit<RowProps,
       </button>
       {saved && (
         <button type="button" className="btn quiet" data-testid="cloud-own-remove" disabled={busy} onClick={() => {
-          void action.run(null).then((removed) => {
+          void action.run(null, 'Removed.').then((removed) => {
             if (!removed) return;
             setInput('');
             setOutput('');
@@ -252,7 +253,7 @@ function OwnerPriceForm({ entry, currency, busy, setOwnerPrice }: Omit<RowProps,
       {others.length > 0 && (
         <p className="note">Also yours: {others.map((price) => priceText(price, currency)).join(', ')}</p>
       )}
-      <FormResult action={action} saved="Saved." />
+      <FormResult action={action} />
     </form>
   );
 }

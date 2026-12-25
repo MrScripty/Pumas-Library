@@ -14,7 +14,7 @@ interface SetupProps {
 
 /** What the owner accepts before Pumas contacts the provider. */
 export function ProviderNotice({ provider, busy, change }: SetupProps) {
-  const accept = useAction(change);
+  const accept = useAction(`${provider.id}/accept`, change);
   return (
     <section className="section panel" aria-labelledby="cloud-notice-h" data-testid="cloud-notice">
       <div className="sec-h">
@@ -42,7 +42,7 @@ export function ProviderNotice({ provider, busy, change }: SetupProps) {
 /** The API key: where it comes from, and a field that is emptied once saved. */
 export function ProviderKey({ provider, busy, change }: SetupProps) {
   const [key, setKey] = useState('');
-  const action = useAction(change);
+  const action = useAction(`${provider.id}/key`, change);
   const { credential } = provider;
   const isSaved = Boolean(credential.saved_for);
   const cannotSave = credential.store_unavailable_reason;
@@ -65,7 +65,7 @@ export function ProviderKey({ provider, busy, change }: SetupProps) {
           className="enrol-row"
           onSubmit={(event) => {
             event.preventDefault();
-            void action.run({ api_key: key.trim() }).then((saved) => {
+            void action.run({ api_key: key.trim() }, 'Saved.').then((saved) => {
               if (saved) setKey('');
             });
           }}
@@ -79,7 +79,10 @@ export function ProviderKey({ provider, busy, change }: SetupProps) {
               spellCheck={false}
               value={key}
               data-testid="cloud-key-input"
-              onChange={(event) => setKey(event.target.value)}
+              onChange={(event) => {
+                setKey(event.target.value);
+                action.edited();
+              }}
             />
           </label>
           <button type="submit" className="btn" data-testid="cloud-key-save" disabled={busy || !key.trim()}>
@@ -92,14 +95,14 @@ export function ProviderKey({ provider, busy, change }: SetupProps) {
               className="btn quiet"
               data-testid="cloud-key-remove"
               disabled={busy}
-              onClick={() => void action.run({ remove_api_key: true })}
+              onClick={() => void action.run({ remove_api_key: true }, 'Removed.')}
             >
               Remove
             </button>
           )}
         </form>
       )}
-      <FormResult action={action} saved="Saved." />
+      <FormResult action={action} />
       {provider.keys_url && (
         <p className="note" style={{ margin: '8px 0 0' }}>
           <ExternalLink href={provider.keys_url}>Get a key from {provider.display_name}</ExternalLink>
@@ -113,7 +116,9 @@ export function ProviderKey({ provider, busy, change }: SetupProps) {
 export function ProviderSettings({ provider, busy, change }: SetupProps) {
   const [address, setAddress] = useState(provider.base_url);
   const [minutes, setMinutes] = useState(String(Math.round(provider.refresh_interval_seconds / 60)));
-  const [toAddress, toInterval, toControls] = [useAction(change), useAction(change), useAction(change)];
+  const toAddress = useAction(`${provider.id}/address`, change);
+  const toInterval = useAction(`${provider.id}/interval`, change);
+  const toControls = useAction(`${provider.id}/controls`, change);
   const id = `cloud-${provider.id}`;
   const interval = Number(minutes);
   return (
@@ -128,7 +133,7 @@ export function ProviderSettings({ provider, busy, change }: SetupProps) {
           onSubmit={(event) => {
             event.preventDefault();
             const wanted = address.trim();
-            void toAddress.run({ base_url: wanted && wanted !== provider.default_base_url ? wanted : null });
+            void toAddress.run({ base_url: wanted && wanted !== provider.default_base_url ? wanted : null }, 'Saved.');
           }}
         >
           <label htmlFor={`${id}-address`}>
@@ -142,18 +147,21 @@ export function ProviderSettings({ provider, busy, change }: SetupProps) {
               value={address}
               placeholder={provider.default_base_url}
               data-testid="cloud-address"
-              onChange={(event) => setAddress(event.target.value)}
+              onChange={(event) => {
+                setAddress(event.target.value);
+                toAddress.edited();
+              }}
             />
             <button type="submit" className="btn" disabled={busy || address.trim() === provider.base_url}>Save</button>
           </span>
-          <FormResult action={toAddress} saved="Saved." />
+          <FormResult action={toAddress} />
         </form>
       )}
       <form
         className="field"
         onSubmit={(event) => {
           event.preventDefault();
-          void toInterval.run({ refresh_interval_seconds: minutes.trim() ? interval * 60 : null });
+          void toInterval.run({ refresh_interval_seconds: minutes.trim() ? interval * 60 : null }, 'Saved.');
         }}
       >
         <label htmlFor={`${id}-interval`}>
@@ -167,7 +175,10 @@ export function ProviderSettings({ provider, busy, change }: SetupProps) {
             inputMode="numeric"
             value={minutes}
             data-testid="cloud-interval"
-            onChange={(event) => setMinutes(event.target.value)}
+            onChange={(event) => {
+              setMinutes(event.target.value);
+              toInterval.edited();
+            }}
           />
           <button
             type="submit"
@@ -178,7 +189,7 @@ export function ProviderSettings({ provider, busy, change }: SetupProps) {
             Save
           </button>
         </span>
-        <FormResult action={toInterval} saved="Saved." />
+        <FormResult action={toInterval} />
       </form>
       {provider.data_controls.map((control) => (
         <div className="field" key={control.id}>
@@ -191,14 +202,14 @@ export function ProviderSettings({ provider, busy, change }: SetupProps) {
             className="input"
             value={control.selected ?? ''}
             disabled={busy}
-            onChange={(event) => void toControls.run({ data_controls: { [control.id]: event.target.value || null } })}
+            onChange={(event) => void toControls.run({ data_controls: { [control.id]: event.target.value || null } }, 'Saved.')}
           >
             <option value="">Provider’s default</option>
             {control.options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
           </select>
         </div>
       ))}
-      {provider.data_controls.length > 0 && <FormResult action={toControls} saved="Saved." />}
+      {provider.data_controls.length > 0 && <FormResult action={toControls} />}
     </details>
   );
 }

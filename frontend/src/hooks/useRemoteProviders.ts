@@ -21,6 +21,8 @@ export interface RemoteProvidersState {
   loadError: string | null;
   /** Providers with a change under way. A refresh blocks none. */
   busy: ReadonlySet<string>;
+  /** Providers with a refresh asked for here and not answered yet. */
+  refreshing: ReadonlySet<string>;
   /** Both resolve to the backend's reason for refusing, or `null`. */
   change: (providerId: string, change: ProviderChange) => Promise<string | null>;
   refresh: (providerId: string) => Promise<string | null>;
@@ -28,6 +30,18 @@ export interface RemoteProvidersState {
 
 function message(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
+}
+
+type SetIds = (update: (current: ReadonlySet<string>) => ReadonlySet<string>) => void;
+
+/** Holds `id` in a set while `work` runs. */
+async function held<T>(setIds: SetIds, id: string, work: () => Promise<T>): Promise<T> {
+  setIds((current) => new Set(current).add(id));
+  try {
+    return await work();
+  } finally {
+    setIds((current) => new Set([...current].filter((other) => other !== id)));
+  }
 }
 
 /**
@@ -39,6 +53,7 @@ export function useRemoteProviders(): RemoteProvidersState {
   const [providers, setProviders] = useState<readonly RemoteProviderView[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
+  const [refreshing, setRefreshing] = useState<ReadonlySet<string>>(new Set());
   const mounted = useRef(true);
   // Counts streamed updates, so an older snapshot never replaces a newer one.
   const streamed = useRef(0);
@@ -105,26 +120,19 @@ export function useRemoteProviders(): RemoteProvidersState {
   }, []);
 
   const change = useCallback(
-    async (providerId: string, wanted: ProviderChange) => {
-      setBusy((current) => new Set(current).add(providerId));
-      const refusal = await run((api) => api.set_remote_provider({ provider_id: providerId, ...wanted }));
-      if (mounted.current) {
-        setBusy((current) => {
-          const next = new Set(current);
-          next.delete(providerId);
-          return next;
-        });
-      }
-      return refusal;
-    },
+    (providerId: string, wanted: ProviderChange) => held(setBusy, providerId, () => (
+      run((api) => api.set_remote_provider({ provider_id: providerId, ...wanted }))
+    )),
     [run],
   );
   const refresh = useCallback(
-    (providerId: string) => run((api) => api.refresh_remote_catalog(providerId)),
+    (providerId: string) => held(setRefreshing, providerId, () => (
+      run((api) => api.refresh_remote_catalog(providerId))
+    )),
     [run],
   );
 
-  return { providers, loadError, busy, change, refresh };
+  return { providers, loadError, busy, refreshing, change, refresh };
 }
 
 export interface RemoteCatalogState {

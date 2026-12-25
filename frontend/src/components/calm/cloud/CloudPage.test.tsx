@@ -140,6 +140,29 @@ describe('CloudPage', () => {
     expect(api.set_remote_provider).toHaveBeenLastCalledWith({ provider_id: 'openrouter', api_key: 'made-up-key' });
     expect(screen.queryByTestId('cloud-refusal')).not.toBeInTheDocument();
     expect(within(screen.getByTestId('cloud-key')).getByRole('status')).toHaveTextContent('Saved.');
+    fireEvent.change(field, { target: { value: 'next' } });
+    expect(within(screen.getByTestId('cloud-key')).getByRole('status')).toBeEmptyDOMElement();
+  });
+
+  it('keeps a refusal that arrives after the owner moved to another provider', async () => {
+    const { api } = install([on(), provider({ id: 'openai', display_name: 'OpenAI' })]);
+    let refuse: (outcome: unknown) => void = () => undefined;
+    api.set_remote_provider.mockReturnValue(new Promise((resolve) => { refuse = resolve; }));
+    render(<CloudPage theme="light" />);
+    fireEvent.click(await screen.findByTestId('cloud-key-remove'));
+    fireEvent.click(screen.getByTestId('cloud-pick-openai'));
+    await act(async () => refuse({ success: false, reason: 'The keychain is locked.' }));
+    expect(screen.queryByTestId('cloud-refusal')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('cloud-pick-openrouter'));
+    expect(within(screen.getByTestId('cloud-key')).getByTestId('cloud-refusal')).toHaveTextContent('The keychain is locked.');
+  });
+
+  it('shows no read failure for a provider that is off', async () => {
+    const failure = { at: READ_AT, reason: 'Not read.' };
+    install([provider({ catalog_failure: failure, pricing_failure: failure })]);
+    render(<CloudPage theme="light" />);
+    await screen.findByTestId('cloud-notice');
+    expect(screen.queryByText(/Not read\./)).not.toBeInTheDocument();
   });
 
   it('names the variable a key comes from and offers no way to remove it', async () => {
@@ -272,6 +295,7 @@ describe('CloudPage', () => {
     api.refresh_remote_catalog.mockReturnValue(new Promise(() => undefined));
     render(<CloudPage theme="light" />);
     fireEvent.click(await screen.findByTestId('cloud-refresh'));
+    expect(screen.getByTestId('cloud-refresh')).toBeDisabled();
     expect(screen.getByTestId('cloud-turn-off')).toBeEnabled();
     fireEvent.click(screen.getByTestId('cloud-turn-off'));
     await waitFor(() => expect(api.set_remote_provider).toHaveBeenCalledWith({ provider_id: 'openrouter', enabled: false }));
@@ -299,6 +323,7 @@ describe('CloudPage', () => {
     await waitFor(() => expect(within(row).getByTestId('cloud-own-remove')).toBeEnabled());
     fireEvent.click(within(row).getByTestId('cloud-own-remove'));
     await waitFor(() => expect(within(row).getByTestId('cloud-own-input')).toHaveValue(''));
+    expect(within(row).getByTestId('cloud-saved')).toHaveTextContent('Removed.');
   });
 
   it('offers to remove a saved key that is not in use', async () => {

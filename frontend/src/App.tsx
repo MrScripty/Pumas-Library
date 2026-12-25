@@ -6,6 +6,7 @@ import { getHeaderStatusInfo, selectHeaderInstall } from './components/HeaderSta
 import { ModelManager } from './components/ModelManager';
 import { ModelImportDialog } from './components/ModelImportDialog';
 import { ModelImportDropZone } from './components/ModelImportDropZone';
+import { LocalOllamaNotice } from './components/LocalOllamaNotice';
 import { StatusNoticesBanner } from './components/StatusNoticesBanner';
 import { EnginePage, type PresetSetup } from './components/calm/EnginePage';
 import { MemoryBand, type MemoryPreview } from './components/calm/MemoryBand';
@@ -22,7 +23,6 @@ import type { CalmView, EngineSetupNeed, LibraryFilter } from './components/calm
 import { useThemePreference } from './components/calm/useThemePreference';
 import { useStatus } from './hooks/useStatus';
 import { useDiskSpace } from './hooks/useDiskSpace';
-import { useOllamaProcess } from './hooks/useOllamaProcess';
 import { useTorchProcess } from './hooks/useTorchProcess';
 import { useModels } from './hooks/useModels';
 import { useActiveModelDownload } from './hooks/useActiveModelDownload';
@@ -99,7 +99,6 @@ export default function InferencePluginsApp() {
     openLauncherUpdate,
   } = useLauncherUpdates();
   const runningState = useMemo(() => getAppRunningState(status), [status]);
-  const ollama = useOllamaProcess(runningState.ollamaRunning);
   const torch = useTorchProcess(runningState.torchRunning);
   const { modelGroups, libraryLoadStatus, libraryDiagnostics, scanModels, fetchModels } = useModels();
   const { activeDownload, activeDownloadCount, activeDownloadError } = useActiveModelDownload();
@@ -118,11 +117,6 @@ export default function InferencePluginsApp() {
   const { handleImportComplete, handleImportDialogClose, handlePathsDropped, importPaths, showImportDialog } =
     useAppImportDialog({ onImportComplete: fetchModels });
   const { handleLaunchApp, handleOpenLog, handleStopApp } = useAppProcessActions({
-    ollamaRunning: runningState.ollamaRunning,
-    launchOllama: ollama.launchOllama,
-    stopOllama: ollama.stopOllama,
-    ollamaLaunchLogPath: ollama.launchLogPath,
-    openOllamaLogPath: ollama.openLogPath,
     torchRunning: runningState.torchRunning,
     launchTorch: torch.launchTorch,
     stopTorch: torch.stopTorch,
@@ -143,10 +137,9 @@ export default function InferencePluginsApp() {
     const state = (running: boolean, starting: boolean, error: string | null): AppIconState =>
       starting ? 'starting' : running ? 'running' : error ? 'error' : 'offline';
     return {
-      ollama: state(runningState.ollamaRunning, ollama.isStarting, ollama.launchError),
       torch: state(runningState.torchRunning, torch.isStarting, torch.launchError),
     };
-  }, [ollama.isStarting, ollama.launchError, runningState, torch.isStarting, torch.launchError]);
+  }, [runningState, torch.isStarting, torch.launchError]);
 
   const engines = useMemo(
     () =>
@@ -343,11 +336,9 @@ export default function InferencePluginsApp() {
     onOpenLog: () => void handleOpenLog(appId),
   });
   const legacyProcess =
-    engine?.appId === 'ollama'
-      ? legacy('ollama', runningState.ollamaRunning, ollama.isStarting || ollama.isStopping)
-      : engine?.appId === 'torch'
-        ? legacy('torch', runningState.torchRunning, torch.isStarting || torch.isStopping)
-        : null;
+    engine?.appId === 'torch'
+      ? legacy('torch', runningState.torchRunning, torch.isStarting || torch.isStopping)
+      : null;
 
   return (
     <div className="calm app calm-ground">
@@ -382,6 +373,7 @@ export default function InferencePluginsApp() {
       />
       <div className="notices">
         <StatusNoticesBanner notices={status?.notices ?? []} />
+        <LocalOllamaNotice onShowDetails={() => setView({ kind: 'maintenance' })} />
       </div>
       <Rail
         view={view}

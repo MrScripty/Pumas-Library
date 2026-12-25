@@ -62,7 +62,7 @@ describe('useManagedProcess', () => {
     });
 
     const { result } = renderHook(() => useManagedProcess({
-      appName: 'Ollama',
+      appName: 'Torch',
       isRunning: true,
       launch,
       stop,
@@ -73,7 +73,7 @@ describe('useManagedProcess', () => {
     });
 
     expect(result.current.isStopping).toBe(false);
-    expect(result.current.launchError).toBe('Failed to stop Ollama');
+    expect(result.current.launchError).toBe('Failed to stop Torch');
   });
 
   it('names why a stop left recorded processes running', async () => {

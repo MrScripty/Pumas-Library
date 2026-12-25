@@ -111,7 +111,7 @@ describe('useModelServingActions', () => {
     const { result } = renderHook(() =>
       useModelServingActions(
         'models/chat',
-        { profileId: 'llama-cpu', provider: 'ollama' },
+        { profileId: 'llama-cpu', provider: 'torch' },
         [status]
       )
     );
@@ -507,7 +507,7 @@ describe('useModelServingActions', () => {
         ...initialProps,
         ...(change === 'model' ? { modelId: 'models/other' } : {}),
         ...(change === 'profile' ? { profileId: 'other-profile' } : {}),
-        ...(change === 'provider' ? { provider: 'ollama' } : {}),
+        ...(change === 'provider' ? { provider: 'torch' } : {}),
         ...(change === 'mode' ? { providerMode: 'router' } : {}),
         ...(change === 'alias' ? { modelAlias: 'other-alias' } : {}),
       });

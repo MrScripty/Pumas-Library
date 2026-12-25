@@ -478,6 +478,7 @@ export function ModelManager({
       isShown={mode === 'maintenance'}
       activeVersion={activeVersion}
       onModelsImported={onModelsImported}
+      runsModels={Boolean(onServeModel)}
       onBack={() => {
         returnFocusToMaintenanceRef.current = true;
         onShowLibrary();

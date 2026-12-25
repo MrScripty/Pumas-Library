@@ -24,7 +24,6 @@ import { modelCategoryLabel } from '../../utils/modelCategories';
 import { getLogger } from '../../utils/logger';
 import { VersionManagementPanel } from '../app-panels/VersionManagementPanel';
 import { RuntimeProfileSettingsSection } from '../app-panels/sections/RuntimeProfileSettingsSection';
-import { OllamaModelSection } from '../app-panels/sections/OllamaModelSection';
 import { Tooltip } from '../ui';
 import { EngineGlyph, hueStyle } from './EngineGlyph';
 import { Fact } from './Fact';
@@ -54,7 +53,7 @@ interface EnginePageProps {
   diskSpacePercent: number | null;
   libraryModels: readonly ModelInfo[];
   excludedModels: Set<string>;
-  /** Engines the shell starts itself without a preset (legacy Ollama/Torch processes). */
+  /** Engines the shell starts itself without a preset (the legacy Torch process). */
   legacyProcess: { running: boolean; busy: boolean; onStart: () => void; onStop: () => void; onOpenLog: () => void } | null;
   /** Library link exclusions are kept per engine; the toggle shows them. */
   onToggleLink: (modelId: string) => void;
@@ -73,9 +72,7 @@ function placementIcon(row: ServedModelStatus) {
 
 /**
  * One engine: what it is doing, its facts, what it has loaded, which library
- * models it opens, its presets and versions. Everything is discovered; the
- * only engine-specific section is Ollama's own model list, which the
- * backend exposes as a separate API.
+ * models it opens, its presets and versions. Everything is discovered.
  */
 export function EnginePage({
   engine,
@@ -399,12 +396,6 @@ export function EnginePage({
           })}
         </ul>
       </section>
-
-      {engine.provider === 'ollama' && engine.endpointUrl && (
-        <section className="section" aria-label="Models registered in Ollama">
-          <OllamaModelSection connectionUrl={engine.endpointUrl} isRunning={running} modelGroups={[{ category: 'all', models: [...libraryModels] }]} />
-        </section>
-      )}
 
       <section ref={presetsRef} className="section" aria-labelledby="engine-presets">
         <div className="sec-h">

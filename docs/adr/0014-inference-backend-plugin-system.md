@@ -10,6 +10,8 @@ labels, secrets, and vLLM on WSL2 and CPU
 ([Decisions recorded](#decisions-recorded)). On 2026-12-16 the owner
 answered questions 12 (no `CODEOWNERS` for plugin paths) and 14 (newer
 upstream versions install like any other). The other questions stay open.
+Local Ollama was removed in v0.10.0 ([ADR 0018](0018-remote-providers-access-policy.md),
+section 11), so what this ADR plans for the local Ollama plugin no longer applies.
 
 ## Summary
 

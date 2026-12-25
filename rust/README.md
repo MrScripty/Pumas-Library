@@ -29,7 +29,7 @@ boundary rather than duplicating core policy.
 
 ## Provider Model
 
-Inference behavior is provider-scoped. Ollama and llama.cpp use managed
+Inference behavior is provider-scoped. llama.cpp uses managed
 external processes, ONNX Runtime runs in the Rust process, and Torch uses a
 Python sidecar. Runtime profiles, model routes, served-instance identity, and
 gateway capability checks remain separate contracts. See

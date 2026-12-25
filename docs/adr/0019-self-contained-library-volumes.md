@@ -1,7 +1,7 @@
 # ADR 0019: Self-contained library volumes
 
 Status: Accepted for v0.10.0 (2026-12-25, [owner decisions](#owner-decisions)).
-Not implemented yet.
+Being implemented in [phases](#phases); phase 1 is in the code.
 Issue: [#374](https://github.com/MrScripty/Pumas-Library/issues/374).
 
 This replaces [ADR 0013](0013-library-volumes.md) §1 (only weight files move)
@@ -31,15 +31,12 @@ Made on 2026-12-25:
 4. Rebuilding the index must never lose records, and the database must never
    grow without real changes
    ([#433](https://github.com/MrScripty/Pumas-Library/issues/433)).
-
-Two points are interpretations the owner may correct:
-
-- **Main drive.** The library stays at its current path, because other programs
-  use its files there. Only a small `.pumas-volume` marker at the top of that
-  drive points to it.
-- **Lost drive.** Decision 2 also refuses deletes, so the models of a dead
-  drive could never leave the list. **Forget this drive** (§3) is added for
-  that case.
+5. **Main drive.** The library stays at its current path, because other programs
+   use its files there. Only a small `.pumas-volume` marker at the top of that
+   drive points to it.
+6. **Lost drive.** Decision 2 also refuses deletes, so the models of a dead
+   drive could never leave the list. **Forget this drive** (§3) is added for
+   that case.
 
 ## What was measured
 
@@ -199,17 +196,29 @@ the move names those models, and a volume opened alone names what is missing.
 - **What happens:** the drive is offered, never added. It appears in
   `list_library_volumes` as an additive `found` list, with a code and reason.
   `volumes.json` remembers a dismissed offer.
+- **The marker at the top of the main drive** is written only if that folder is
+  writable; Pumas never asks for more rights. It is never put over another
+  library's marker, except one that points to a place on that drive where no
+  library is any more. An additional volume of another library cannot be
+  registered in the same folder; a folder inside it works.
 
 ### 8. A drive from someone else
 
 A found drive is untrusted and only read until the person adds it.
 
 - **Database.** Nothing is written to the drive. The database is opened in place
-  as immutable, or from a private copy if a journal is present. Pumas checks its
-  integrity, turns SQLite's trusted schema off, and refuses any table, trigger
-  or view that is not in its own schema. Search is rebuilt locally.
+  as immutable, or from a private copy if a journal is present. SQLite parses the
+  whole schema and reads statistics tables before the first query, so Pumas first
+  reads the schema itself from the file's pages, within limits, and refuses any
+  table, trigger or view that is not in its own schema. SQLite then checks and
+  reads only the `models` table and its indexes. No SQL kept in the file runs: not
+  a generated column, a column check or an index expression, because SQLite
+  cannot stop within a function that uses up memory or time. Search is rebuilt
+  locally. A journal that names another file is refused, because
+  SQLite would open, and could delete, that file on this computer.
 - **Records.** Model IDs must be plain relative paths, and stored absolute paths
-  are ignored. Markers and JSON have size limits. One bad model is left out with
+  are ignored. Markers, JSON, and the number of models, files and marked folders
+  taken from one drive have limits. One bad model is left out with
   a reason; the rest still open.
 - **Files.** Symlinks are not followed, and cards use the same sanitised view as
   any other. Model code runs only under the existing rules, after the drive has

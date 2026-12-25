@@ -299,6 +299,7 @@ def backend_environment(root, session_bus):
         XDG_STATE_HOME=str(root / "home" / "state"),
         PUMAS_REGISTRY_DB_PATH=str(root / "registry.db"),
         PUMAS_LAUNCHER_ROOT=str(root),
+        PUMAS_VOLUME_ROOTS="",  # looks at, and marks, no real drive
         TMPDIR=str(root / "tmp"),
         TMP=str(root / "tmp"),
         TEMP=str(root / "tmp"),

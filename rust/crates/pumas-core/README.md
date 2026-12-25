@@ -535,6 +535,20 @@ when no link in the library points into it. A volume belongs to one library;
 that cannot be checked only with `take_over`, and never one its owner still
 uses. See [ADR 0013](../../../docs/adr/0013-library-volumes.md).
 
+`start_library_volume_search(source)` looks for library drives this library
+does not use, now and whenever a drive is connected, and writes the marker at
+the top of the library's own drive. It is off until it is called.
+`MountSource::System` reads this computer's local drives;
+`MountSource::Folders` stands folders in for drives, for tests.
+`list_library_volumes` offers what was found in `found`, with a code and a
+reason, and says how far the search is in `found_search`.
+`find_library_volumes` looks again, `open_found_library_volume(found_id)` lists
+a drive's models, files, sizes and owner without changing anything on it, and
+`dismiss_found_library_volume(found_id, dismissed)` remembers a dismissed
+offer. `pumas-rpc` starts the search; `PUMAS_VOLUME_ROOTS` replaces the
+computer's drives with a list of folders, and empty means none. See
+[ADR 0019](../../../docs/adr/0019-self-contained-library-volumes.md).
+
 ### Secrets
 
 `secret_store` is the one place Pumas persists a secret: the OS keychain,

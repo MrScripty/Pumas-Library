@@ -1413,6 +1413,41 @@ async fn dispatch_admitted_command(
                 .map(Box::new)
                 .map(RpcOutcome::ModelMove)
         }
+        RpcCommand::FindLibraryVolumes => boxed(|| state.api.find_library_volumes())
+            .await
+            .map(crate::contract::LibraryVolumesOutcome::new)
+            .map(Box::new)
+            .map(RpcOutcome::LibraryVolumes),
+        RpcCommand::OpenFoundLibraryVolume { found_id } => {
+            // A drive that hangs may take minutes; closing Pumas does not
+            // wait for it. Nothing is lost: the look only reads.
+            let shutdown = state.shutdown_request.clone();
+            let opened = async {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.requested() => {
+                        Ok(pumas_library::model_library::OpenFoundVolumeOutcome::Refused {
+                            code: pumas_library::model_library::FoundVolumeCode::SearchOff,
+                            reason: "Pumas is closing".into(),
+                        })
+                    }
+                    opened = state.api.open_found_library_volume(&found_id) => opened,
+                }
+            };
+            boxed(|| opened)
+                .await
+                .map(crate::contract::OpenFoundLibraryVolumeOutcome::new)
+                .map(Box::new)
+                .map(RpcOutcome::OpenFoundLibraryVolume)
+        }
+        RpcCommand::DismissFoundLibraryVolume {
+            found_id,
+            dismissed,
+        } => boxed(|| state.api.dismiss_found_library_volume(&found_id, dismissed))
+            .await
+            .map(crate::contract::DismissFoundLibraryVolumeOutcome::new)
+            .map(Box::new)
+            .map(RpcOutcome::DismissFoundLibraryVolume),
         RpcCommand::CheckLibraryConsistency => boxed(|| state.api.check_library_consistency())
             .await
             .map(Box::new)
@@ -3030,6 +3065,22 @@ mod tests {
                 "code":-32601,"message":"The requested method is not supported.","data":{"class":"not_found"},
             }})
         );
+    }
+
+    /// A drive may hang for minutes; a call that waits for one must not hold
+    /// up the end of Pumas.
+    #[tokio::test]
+    async fn opening_a_found_drive_ends_when_pumas_closes() {
+        let temp = TempDir::new().unwrap();
+        let state = test_support::build_test_app_state(temp.path()).await;
+        state.shutdown_request.request();
+        let command = RpcCommand::OpenFoundLibraryVolume {
+            found_id: "f".into(),
+        };
+        let outcome = dispatch_admitted_command(&state, command).await;
+        let outcome = outcome.ok().unwrap();
+        let wire = outcome.into_value().unwrap();
+        assert!(wire.to_string().contains("Pumas is closing"), "{wire}");
     }
 
     #[tokio::test]

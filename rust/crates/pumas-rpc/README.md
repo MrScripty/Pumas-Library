@@ -93,6 +93,9 @@ project their outcomes.
   `--exit-on-stdin-eof` makes the server drain and exit normally when stdin
   reaches end of file, so a parent's exit or crash stops it; without the flag
   stdin is ignored.
+- `PUMAS_VOLUME_ROOTS` replaces this computer's drives, where the backend
+  looks for other library drives and marks its own (ADR 0019), with a list of
+  folders separated as in `PATH`. Empty means none; tests set it so.
 - Logging: a valid `RUST_LOG` selects the filter. Otherwise the default is
   `info`, and `--debug` raises only the Pumas crates to `debug`.
 - Routes: `/rpc` (JSON-RPC), `/health`, `/events/*` update streams, and with

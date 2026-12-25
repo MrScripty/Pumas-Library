@@ -86,6 +86,7 @@ class Rpc:
                "XDG_DATA_HOME": str(root / "data"), "XDG_STATE_HOME": str(root / "state"),
                "XDG_CACHE_HOME": str(root / "cache"), "HOME": str(root / "home"),
                "PUMAS_REGISTRY_DB_PATH": str(root / "registry.db"), "APPDATA": str(root / "config")}
+        env["PUMAS_VOLUME_ROOTS"] = ""  # looks at, and marks, no real drive
         # The backend reads saved tokens from the OS keychain at startup: never the
         # caller's Secret Service (ADR 0016).
         if sys.platform.startswith("linux"):

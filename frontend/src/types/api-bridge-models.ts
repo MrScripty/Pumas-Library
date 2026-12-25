@@ -1,7 +1,7 @@
 import type { DownloadLocationReport, DownloadResolutionRequest } from '@pumas/desktop-contract';
 import type { RefetchModelMetadataOutcome } from '@pumas/desktop-contract';
 import type { CardMediaSettingsOutcome, HfCacheSettingsOutcome } from '@pumas/desktop-contract';
-import type { LibraryVolumesOutcome, ModelMoveRequestOutcome, RegisterLibraryVolumeOutcome, UnregisterLibraryVolumeOutcome } from '@pumas/desktop-contract';
+import type { DismissFoundLibraryVolumeOutcome, LibraryVolumesOutcome, OpenFoundLibraryVolumeOutcome, ModelMoveRequestOutcome, RegisterLibraryVolumeOutcome, UnregisterLibraryVolumeOutcome } from '@pumas/desktop-contract';
 import type { S3TransferRetryParams, S3TransferRetryState, S3PersistedImportsWire, S3DiscoveryParams, S3AuthenticatedDiscoveryParams, S3DiscoveryOutcome } from '@pumas/desktop-contract';
 import type { S3BundleImportParams, S3AuthenticatedBundleImportParams, S3BundleImportObservation, S3ImportParams, S3AuthenticatedImportParams, S3ImportOutcome, S3ImportCancelOutcome } from '@pumas/desktop-contract';
 import type { BaseResponse } from './api-common';
@@ -172,6 +172,18 @@ export interface DesktopBridgeModelAPI {
 
   /** Cancel a running move before it switches. */
   cancel_model_move(modelId: string): Promise<ModelMoveRequestOutcome>;
+
+  /** Look at every connected drive again; `report.found_search` says how far it is. */
+  find_library_volumes(): Promise<LibraryVolumesOutcome>;
+
+  /** What a found drive holds. Nothing on the drive is changed (ADR 0019). */
+  open_found_library_volume(foundId: string): Promise<OpenFoundLibraryVolumeOutcome>;
+
+  /** Dismiss the offer of a found drive, or with `false` offer it again. */
+  dismiss_found_library_volume(
+    foundId: string,
+    dismissed: boolean
+  ): Promise<DismissFoundLibraryVolumeOutcome>;
 
   /**
    * Get metadata for a library model (both stored and embedded)

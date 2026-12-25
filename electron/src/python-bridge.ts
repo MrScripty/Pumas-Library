@@ -103,6 +103,9 @@ export function rpcRequestTimeoutMs(method: string): number {
   // reads the header of every library file, which may be on drives that are
   // asleep. The backend bounds the runtime; this only bounds an abandoned call.
   if (method === 'get_model_parts') return 900_000;
+  // A slow drive, and a database that must be copied before it is read: the
+  // backend gives up after five minutes and says why.
+  if (method === 'open_found_library_volume') return 330_000;
   return 60_000;
 }
 

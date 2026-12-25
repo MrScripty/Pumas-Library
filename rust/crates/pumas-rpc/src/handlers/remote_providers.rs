@@ -14,10 +14,28 @@ use futures::StreamExt;
 use pumas_library::remote_providers::RemoteProviders;
 use serde_json::Value;
 use std::convert::Infallible;
+use std::future::Future;
 use std::sync::Arc;
 
+/// Waits for `work`, but not past the start of a shutdown, which waits for
+/// every admitted request: a read can take minutes, and a keychain prompt as
+/// long as the owner likes.
+async fn until_shutdown<T>(
+    state: &AppState,
+    work: impl Future<Output = Result<T, String>>,
+) -> Result<T, String> {
+    tokio::select! {
+        done = work => done,
+        () = state.shutdown_request.clone().requested() => {
+            Err("Pumas is shutting down, so it did not wait for this to end".to_string())
+        }
+    }
+}
+
 pub(crate) async fn get_remote_providers(state: &AppState) -> pumas_library::Result<Value> {
-    let providers = state.remote_providers.list().await;
+    let providers = until_shutdown(state, async { Ok(state.remote_providers.list().await) })
+        .await
+        .map_err(pumas_library::PumasError::Other)?;
     Ok(serde_json::to_value(RemoteProvidersOutcome::new(
         providers,
     ))?)
@@ -30,7 +48,7 @@ pub(crate) async fn set_remote_provider(
     let params: SetRemoteProviderParams = parse_params("set_remote_provider", params)?;
     let id = params.provider_id.clone();
     let result = match params.into_change() {
-        Ok(change) => state.remote_providers.set(&id, change).await,
+        Ok(change) => until_shutdown(state, state.remote_providers.set(&id, change)).await,
         Err(reason) => Err(reason),
     };
     Ok(serde_json::to_value(RemoteProviderOutcome::from(result))?)
@@ -50,7 +68,8 @@ pub(crate) async fn refresh_remote_catalog(
     params: &Value,
 ) -> pumas_library::Result<Value> {
     let params: RemoteProviderIdParams = parse_params("refresh_remote_catalog", params)?;
-    let result = state.remote_providers.refresh(&params.provider_id).await;
+    let refresh = state.remote_providers.refresh(&params.provider_id);
+    let result = until_shutdown(state, refresh).await;
     Ok(serde_json::to_value(RemoteProviderOutcome::from(result))?)
 }
 
@@ -171,6 +190,51 @@ mod tests {
         assert_eq!(model["pricing"]["source"], "catalog");
         assert_eq!(model["headline_price"]["input"]["amount"], "2");
         assert!(!format!("{listed}{accepted}{read}{catalog}").contains(KEY));
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_waits_for_no_read() {
+        let root = tempfile::tempdir().unwrap();
+        // Accepts and never answers.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (asked, was_asked) = tokio::sync::oneshot::channel();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _open = listener.accept().await.unwrap();
+            asked.send(()).unwrap();
+            std::future::pending::<()>().await;
+        });
+        let mut manifest = crate::plugins::registry()
+            .remote_providers()
+            .find(|manifest| manifest.id == "openrouter")
+            .unwrap()
+            .clone();
+        manifest.remote.base_url = format!("http://{address}");
+        let mut state = build_test_app_state(root.path()).await;
+        state.remote_providers = RemoteProviders::with_manifests(
+            vec![manifest],
+            &state.api.launcher_data_dir(),
+            state.api.secret_store(),
+            Arc::new(|_| None),
+        );
+        let state = Arc::new(state);
+        let id = json!({"provider_id": "openrouter"});
+        let listed = get_remote_providers(&state).await.unwrap();
+        let notice = &listed["providers"][0]["notice"]["version"];
+        let on = json!({"provider_id": "openrouter", "enabled": true, "accept_notice": notice});
+        let accepted = set_remote_provider(&state, &on).await.unwrap();
+        assert_eq!(accepted["success"], true, "{accepted}");
+        was_asked.await.unwrap();
+        let (refused, ()) = tokio::join!(refresh_remote_catalog(&state, &id), async {
+            tokio::task::yield_now().await;
+            state.shutdown_request.request();
+        });
+        let refused = refused.unwrap();
+        assert_eq!(refused["success"], false);
+        assert!(refused["reason"]
+            .as_str()
+            .unwrap()
+            .contains("shutting down"));
     }
 
     #[tokio::test]

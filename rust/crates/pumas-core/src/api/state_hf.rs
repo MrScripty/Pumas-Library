@@ -87,42 +87,98 @@ pub(super) async fn search_hf_models_with_options(
     refresh: bool,
 ) -> std::result::Result<Vec<models::HuggingFaceModel>, PumasError> {
     let client = require_hf_client(primary)?;
-    // Explicit local discovery through the existing search caller. Ordinary HF
-    // search and all acquisition identity checks keep their existing live path.
     if let Some(query) = query.strip_prefix("cache:") {
-        return client
-            .search_cached_model_details(&model_library::HfSearchParams {
-                query: query.to_string(),
-                kind: kind.map(String::from),
-                limit: Some(limit),
-                ..Default::default()
-            })
-            .await;
+        return browse_local_catalog(client, query, kind, limit).await;
     }
+    let params = search_params(query, kind, limit, hydrate_limit, refresh);
+    let mut models = client.search_known(&params).await?;
+    describe_search_results(primary, &mut models).await;
+    Ok(models)
+}
+
+pub(super) async fn search_hf_models_answer(
+    primary: &PrimaryState,
+    params: &model_library::HfSearchParams,
+    options: &model_library::HfSearchOptions,
+) -> std::result::Result<model_library::HfSearchAnswer, PumasError> {
+    let client = require_hf_client(primary)?;
+    let limit = params.limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
+    if let Some(query) = params.query.strip_prefix("cache:") {
+        let models = browse_local_catalog(client, query, params.kind.as_deref(), limit).await?;
+        return Ok(model_library::HfSearchAnswer {
+            models,
+            answered_from: model_library::HfAnswerSource::Catalog,
+            observed_at: None,
+            notice: None,
+            superseded: false,
+        });
+    }
+    let hydrate_limit = params.hydrate_limit.unwrap_or(limit);
     let params = model_library::HfSearchParams {
+        limit: Some(limit),
+        hydrate_limit: Some(hydrate_limit.min(limit)),
+        ..params.clone()
+    };
+    let mut answer = client.search_answer(&params, options).await?;
+    describe_search_results(primary, &mut answer.models).await;
+    Ok(answer)
+}
+
+/// Results a search returns when its caller names no limit.
+const DEFAULT_SEARCH_LIMIT: usize = 20;
+
+fn search_params(
+    query: &str,
+    kind: Option<&str>,
+    limit: usize,
+    hydrate_limit: usize,
+    refresh: bool,
+) -> model_library::HfSearchParams {
+    model_library::HfSearchParams {
         query: query.to_string(),
         kind: kind.map(String::from),
         limit: Some(limit),
         hydrate_limit: Some(hydrate_limit.min(limit)),
         refresh,
         ..Default::default()
-    };
-    let mut models = client.search(&params).await?;
-    match_search_result_engines(primary, &mut models);
+    }
+}
+
+/// Explicit local discovery through the existing search caller. All
+/// acquisition identity checks keep their live path.
+async fn browse_local_catalog(
+    client: &model_library::HuggingFaceClient,
+    query: &str,
+    kind: Option<&str>,
+    limit: usize,
+) -> std::result::Result<Vec<models::HuggingFaceModel>, PumasError> {
+    client
+        .search_cached_model_details(&model_library::HfSearchParams {
+            query: query.to_string(),
+            kind: kind.map(String::from),
+            limit: Some(limit),
+            ..Default::default()
+        })
+        .await
+}
+
+/// Add what this library says about search results: the engines that could
+/// run them, and which download choices it already holds.
+async fn describe_search_results(primary: &PrimaryState, models: &mut [models::HuggingFaceModel]) {
+    match_search_result_engines(primary, models);
     if let Err(error) = primary
         .model_library
-        .mark_held_download_choices(&mut models)
+        .mark_held_download_choices(models)
         .await
     {
         // The choices stay unmarked (`library_model_ids` absent): not checked.
         tracing::warn!("search results were not checked against the library: {error}");
     }
-    Ok(models)
 }
 
-/// Every live result's engines, from the answer run options give the model
-/// once it is in the library. Cached discovery results are not matched: they
-/// grant no runtime until a live search confirms the repository.
+/// Every result's engines, from the answer run options give the model once it
+/// is in the library. Explicit local browsing (`cache:`) is not matched: it
+/// grants no runtime until a search lists the repository.
 fn match_search_result_engines(primary: &PrimaryState, models: &mut [models::HuggingFaceModel]) {
     let registry = primary.serving_service.provider_registry();
     for model in models {

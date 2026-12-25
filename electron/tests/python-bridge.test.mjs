@@ -19,6 +19,7 @@ import {
 test('managed-Python Torch requests have finite bridge deadlines', () => {
   assert.equal(rpcRequestTimeoutMs('preview_torch_runtime'), 900_000);
   assert.equal(rpcRequestTimeoutMs('trial_torch_runtime'), 90_000);
+  assert.equal(rpcRequestTimeoutMs('get_model_parts'), 900_000);
   assert.equal(rpcRequestTimeoutMs('install_version'), 60_000);
   assert.equal(rpcRequestTimeoutMs('run_model_operation'), 900_000);
   assert.equal(rpcRequestTimeoutMs('get_available_versions'), 900_000);

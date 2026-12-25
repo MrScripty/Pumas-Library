@@ -87,18 +87,34 @@ pub const COMPONENTS_RUNTIME: &str = "strata";
 /// Setup builds the draft layer (MTP) itself rather than reading a file, so
 /// it has no slot.
 pub const COMPONENT_SLOTS: &[crate::model_library::components::SlotSpec] = {
-    use crate::model_library::components::SlotSpec;
-    const fn role(id: &'static str, required: bool) -> SlotSpec {
+    use crate::model_library::components::{PartKind, SlotSpec};
+    const fn role(
+        id: &'static str,
+        required: bool,
+        accepts: &'static [PartKind],
+        what: &'static str,
+        shard: u32,
+    ) -> SlotSpec {
         SlotSpec {
             id,
             required,
             option: None,
+            accepts,
+            what,
+            shard,
         }
     }
+    const MODEL: &[PartKind] = &[PartKind::LanguageModel];
     &[
-        role("shard1", true),
-        role("shard2", false),
-        role("mmproj", false),
+        role("shard1", true, MODEL, "the model's first file", 1),
+        role("shard2", false, MODEL, "the model's second file", 2),
+        role(
+            "mmproj",
+            false,
+            &[PartKind::VisionProjector],
+            "a vision projector",
+            1,
+        ),
     ]
 };
 

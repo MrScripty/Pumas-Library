@@ -138,6 +138,19 @@ def _install_optional_dependency_stubs() -> None:
 _install_optional_dependency_stubs()
 
 
+def mounted_routes(app):
+    """Every route the app serves, with the path it is served at.
+
+    FastAPI 0.137 and newer keep an included router as one entry in
+    ``app.routes``; ``iter_route_contexts`` resolves it to its routes.
+    """
+    try:
+        from fastapi.routing import iter_route_contexts
+    except ImportError:
+        return list(app.routes)
+    return list(iter_route_contexts(app.routes))
+
+
 class TorchValidationTests(unittest.TestCase):
     def setUp(self):
         os.environ.pop("PUMAS_TORCH_ALLOW_LAN", None)
@@ -251,8 +264,8 @@ class TorchValidationTests(unittest.TestCase):
         first = self.serve.create_app()
         second = self.serve.create_app()
 
-        first_paths = [route.path for route in first.routes]
-        second_paths = [route.path for route in second.routes]
+        first_paths = [route.path for route in mounted_routes(first)]
+        second_paths = [route.path for route in mounted_routes(second)]
 
         self.assertIsNot(first, second)
         self.assertIsNot(first.state.model_manager, second.state.model_manager)

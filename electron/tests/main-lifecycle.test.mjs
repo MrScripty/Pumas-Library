@@ -325,12 +325,14 @@ for (const closeDuringUpgrade of [false, true]) {
       startServingStatusUpdateStream() {}
       startStatusTelemetryUpdateStream() {}
       startConnectorUpdateStream() {}
+    startRemoteProviderUpdateStream() {}
       stopModelLibraryUpdateStream() {}
       stopModelDownloadUpdateStream() {}
       stopRuntimeProfileUpdateStream() {}
       stopServingStatusUpdateStream() {}
       stopStatusTelemetryUpdateStream() {}
       stopConnectorUpdateStream() {}
+    stopRemoteProviderUpdateStream() {}
     }
     const harness = createMainHarness({ root,
       bridgeRuntime: { module: { PythonBridge: FixtureBridge } },
@@ -456,12 +458,14 @@ test('main IPC refuses senders other than the application document in the main f
     startServingStatusUpdateStream() {}
     startStatusTelemetryUpdateStream() {}
     startConnectorUpdateStream() {}
+    startRemoteProviderUpdateStream() {}
     stopModelLibraryUpdateStream() {}
     stopModelDownloadUpdateStream() {}
     stopRuntimeProfileUpdateStream() {}
     stopServingStatusUpdateStream() {}
     stopStatusTelemetryUpdateStream() {}
     stopConnectorUpdateStream() {}
+    stopRemoteProviderUpdateStream() {}
     async call(method) { calls.push(method); return { success: true }; }
   }
   const harness = createMainHarness({ root, bridgeRuntime: { module: { PythonBridge: FixtureBridge } } });
@@ -552,6 +556,7 @@ const UPDATE_STREAM_METHODS = {
   'serving-status': 'ServingStatus',
   'status-telemetry': 'StatusTelemetry',
   connector: 'Connector',
+  'remote-provider': 'RemoteProvider',
 };
 const UPDATE_STREAM_NAMES = Object.keys(UPDATE_STREAM_METHODS);
 

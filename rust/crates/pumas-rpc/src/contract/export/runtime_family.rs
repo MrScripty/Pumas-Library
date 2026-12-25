@@ -12,19 +12,19 @@ use super::super::model_operations::{
     CapabilityDescriptor, ChoiceOptionName, DecisionAnswer, ErrorCode, ErrorResponse, FinishReason,
     ImageRole, InputFormat, Modality, ModalitySet, ModelCapabilitiesReply, ModelLicense,
     ModelOperationReply, OperationError, OperationResponse, OperationResult, OptionBound,
-    OptionChoices, OptionName, OutputFormat, Rejection, RelevanceScore, SemanticTask,
-    UnavailableModality, CONTRACT_VERSION, MAX_BYTES, MAX_EVENT_BYTES,
+    OptionChoices, OptionName, OutputFormat, Rejection, RelevanceScore, RemoteModelStatus,
+    SemanticTask, UnavailableModality, CONTRACT_VERSION, MAX_BYTES, MAX_EVENT_BYTES,
 };
 use super::super::{
     AccessGrant, AccessGrantOutcome, AccessPolicyOutcome, AccessPrincipal, AccessSettingsOutcome,
     CheckAccessOutcome, ClearUsageOutcome, EndpointKeyOutcome, LauncherVersionOutcome,
     OllamaCreateModelOutcome, OllamaModelsOutcome, OllamaRunningModelsOutcome,
-    OperationStatusOutcome, PluginsOutcome, RuntimeProfileStopOutcome, UsageReportOutcome,
-    UsageSettingsOutcome,
+    OperationStatusOutcome, PluginsOutcome, RemoteCatalogOutcome, RemoteProviderOutcome,
+    RemoteProvidersOutcome, RuntimeProfileStopOutcome, UsageReportOutcome, UsageSettingsOutcome,
 };
 use pumas_library::access::{
-    DenialCode, EndpointKeyRecord, ModelRef, ModelSelector, OperationName, Principal,
-    OWNER_LOCAL_GRANT,
+    DenialCode, EndpointKeyRecord, ExecutionLocation, ModelRef, ModelSelector, OperationName,
+    Principal, OWNER_LOCAL_GRANT,
 };
 use pumas_library::launcher::{LauncherUpdater, UpdateCheckResult};
 use pumas_library::models::{
@@ -36,6 +36,7 @@ use pumas_library::models::{
     UnserveModelResponse,
 };
 use pumas_library::plugins::{ApiEndpoint, PanelSection};
+use pumas_library::remote_providers::{ProviderState, RemoteCatalogView, RemoteProviderView};
 use pumas_library::usage::{
     Outcome, UsageReport, UsageReportRow, UsageSettings, UsageTotals, UsageUnit,
 };
@@ -189,6 +190,88 @@ fn rename_references(value: &mut Value, renamed: &[String]) {
     }
 }
 
+/// A price with every field.
+fn pricing_fixture() -> Value {
+    let at = "2026-12-01T00:00:00Z";
+    let price = serde_json::json!({
+        "unit": "input_token", "per": 1_000_000, "amount": "0.25",
+        "condition": {
+            "description": "fixture", "tier": "batch", "modalities": ["text"],
+            "cache_ttl_seconds": 300, "prompt_tokens_up_to": 2000, "prompt_tokens_over": 1000,
+            "valid_from": "2026-12-01", "valid_through": "2026-12-31",
+            "utc_window": {"start": "01:00", "end": "02:00", "days": ["1"]},
+        },
+        "old": {"observed_at": at, "reason": "fixture"},
+    });
+    serde_json::json!({
+        "source": "price_list", "source_url": "https://example.com/pricing", "currency": "USD",
+        "observed_at": at, "prices": [price], "unread": ["fixture"], "stale_reason": "fixture",
+    })
+}
+
+/// A cloud provider and its catalog with every field present. The names and
+/// amounts are invented.
+fn remote_provider_fixtures() -> anyhow::Result<Value> {
+    let at = "2026-12-01T00:00:00Z";
+    let status = serde_json::json!({
+        "state": "rate_limited", "reason": "fixture", "retry_at": at, "observed_at": at,
+    });
+    let failure = serde_json::json!({"reason": "fixture", "at": at});
+    let provider: RemoteProviderView = serde_json::from_value(serde_json::json!({
+        "id": "fixture", "display_name": "Fixture", "description": "A fixture",
+        "image": "fixture.svg", "image_dark": "fixture-dark.svg", "image_credit": "fixture",
+        "enabled": true,
+        "notice": {
+            "version": "1", "lines": ["fixture"], "terms_url": "https://example.com/terms",
+            "privacy_policy_url": "https://example.com/privacy", "accepted": true,
+            "accepted_at": at,
+        },
+        "credential": {
+            "source": "saved", "reason": "fixture", "env": "FIXTURE_API_KEY",
+            "saved_for": "https://example.com",
+            "store_unavailable_reason": "fixture",
+        },
+        "keys_url": "https://example.com/keys",
+        "base_url": "https://gateway.example.com", "default_base_url": "https://example.com",
+        "base_url_editable": true, "status": status, "refreshing": true, "model_count": 1,
+        "priced_model_count": 1, "catalog_observed_at": at, "catalog_failure": failure,
+        "currency": "USD", "price_source": "price_list",
+        "price_source_url": "https://example.com/pricing", "pricing_failure": failure, "refresh_interval_seconds": 60,
+        "default_refresh_interval_seconds": 3600,
+        "data_controls": [{
+            "id": "fixture", "label": "Fixture", "help": "fixture",
+            "options": [{"id": "on", "label": "On"}], "selected": "on",
+        }],
+        "unavailable_reason": "fixture",
+    }))?;
+    let pricing = pricing_fixture();
+    let price = &pricing["prices"][0];
+    let catalog: RemoteCatalogView = serde_json::from_value(serde_json::json!({
+        "provider": "fixture", "status": status, "observed_at": at,
+        "source": "https://example.com/v1/models",
+        "models": [{
+            "id": "fixture:one", "provider_model_id": "one", "name": "One", "created": 1,
+            "context_length": 1000, "max_output_tokens": 100, "input_modalities": ["text"],
+            "output_modalities": ["text"], "category": "text",
+            "capabilities": ["chat_generation"], "lifecycle": "active",
+            "expires_at": at, "model_family": "example/one", "weights_repo": "example/one",
+            "alias_target": "one-1", "absent": ["name"], "unread": ["file"], "pricing": pricing,
+            "pricing_reason": "fixture",
+            "headline_price": {"input": price, "output": price, "other": price, "varies": true},
+            "owner_price": {"mode": "fallback", "prices": [price], "entered_at": at},
+            "provider_pricing": pricing,
+        }],
+    }))?;
+    let refused = || String::from("fixture");
+    Ok(serde_json::json!({
+        "providers": RemoteProvidersOutcome::new(vec![provider.clone()]),
+        "provider": RemoteProviderOutcome::from(Ok(provider)),
+        "provider_refused": RemoteProviderOutcome::from(Err(refused())),
+        "catalog": RemoteCatalogOutcome::from(Ok(catalog)),
+        "catalog_refused": RemoteCatalogOutcome::from(Err(refused())),
+    }))
+}
+
 /// Replies built by the production types and constructors, with optional
 /// fields populated, and requests serialized from the types Rust reads.
 pub(super) fn fixtures() -> anyhow::Result<Value> {
@@ -337,9 +420,25 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             ParserUnavailableReason::NoMatchingRule,
             "the model's chat template (tokenizer_config.json) and config.json (model_type \"example\") match none of the plugin's reasoning parser rules",
         )),
+        execution_location: ExecutionLocation::Remote,
+        remote: Some(RemoteModelStatus {
+            provider_name: "Fixture".into(),
+            provider_model_id: "one".into(),
+            state: ProviderState::RateLimited,
+            state_reason: Some("fixture".into()),
+            retry_at: Some("2026-12-01T00:00:00Z".into()),
+            lifecycle: Some("active".into()),
+            model_family: Some("example/one".into()),
+            weights_repo: Some("example/one".into()),
+            observed_at: "2026-12-01T00:00:00Z".into(),
+            source: "https://example.com/v1/models".into(),
+        }),
+        pricing: Some(serde_json::from_value(pricing_fixture())?),
+        pricing_reason: Some("fixture".into()),
+        data_controls: [("fixture".to_owned(), "on".to_owned())].into(),
     };
 
-    Ok(serde_json::json!({
+    let mut fixtures = serde_json::json!({
         "disk_space": DiskSpaceResponse {
             success: true,
             error: Some("fixture".into()),
@@ -376,8 +475,6 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         "connectors": serde_json::to_value(super::super::ConnectorsOutcome::from_registry(
             &crate::plugins::registry()
         ))?,
-        "access": access_fixtures()?,
-        "usage": usage_fixtures(),
         "operation_status_success": serde_json::to_value(OperationStatusOutcome::success())?,
         "operation_status_failed": serde_json::to_value(OperationStatusOutcome::failed())?,
         "operation_status_failed_because": serde_json::to_value(
@@ -542,7 +639,12 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             "provider": "ollama", "model_id": "llm/example/model", "profile_id": "ollama-default", "auto_load": true,
         }},
         "serve_model_request": {"request": serve_request},
-    }))
+    });
+    // Outside the macro, whose depth grows with every entry.
+    fixtures["remote"] = remote_provider_fixtures()?;
+    fixtures["access"] = access_fixtures()?;
+    fixtures["usage"] = usage_fixtures();
+    Ok(fixtures)
 }
 
 /// One reply of each usage ledger method.

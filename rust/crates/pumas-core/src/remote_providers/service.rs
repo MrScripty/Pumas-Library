@@ -193,6 +193,10 @@ pub struct CredentialView {
     /// The environment variable read when no key is saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
+    /// The origin a saved key was entered for, whether or not that key is the
+    /// one in use. Absent when none is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_for: Option<String>,
     /// Why a key cannot be saved on this host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_unavailable_reason: Option<String>,
@@ -264,9 +268,11 @@ pub struct RemoteProviderView {
     /// When the model list was last read. RFC 3339.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_observed_at: Option<String>,
-    /// Why the last read of the model list failed.
+    /// Why the last read of the model list failed, or what it left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_failure: Option<ReadFailure>,
+    /// The currency of this provider's prices, as a three-letter code.
+    pub currency: String,
     pub price_source: PriceOrigin,
     /// Where prices are read; for `free`, the page that says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -440,6 +446,8 @@ struct Runtime {
     /// The generation of the last read that was finished.
     read_generation: Option<u64>,
     refreshing: bool,
+    /// Pumas is shutting down, so no read starts.
+    stopped: bool,
     /// The credential as last looked up. `None` until the first look.
     credential: Option<CredentialView>,
 }
@@ -824,7 +832,8 @@ impl RemoteProviders {
 
     /// Reads each enabled provider when its interval is over, until `stop`
     /// is done. One that is slow, or waits on the keychain, holds up neither
-    /// the others nor the stop.
+    /// the others nor the stop. When this returns, no read is under way,
+    /// whoever asked for it, and none starts again.
     pub async fn run(&self, stop: impl std::future::Future<Output = ()>) {
         let schedules = self
             .inner
@@ -836,9 +845,26 @@ impl RemoteProviders {
             // Without providers there is still a stop to wait for.
             std::future::pending::<()>().await;
         };
+        tokio::pin!(all);
         tokio::select! {
             () = stop => {}
-            () = all => {}
+            () = &mut all => {}
+        }
+        // The schedules go on meanwhile, for one can be writing its catalog.
+        tokio::select! {
+            () = self.end_reads() => {}
+            () = &mut all => {}
+        }
+    }
+
+    async fn end_reads(&self) {
+        for provider in &self.inner.providers {
+            let mut state = provider.lock();
+            state.stopped = true;
+            state.outdate();
+        }
+        for provider in &self.inner.providers {
+            drop(provider.reading.lock().await);
         }
     }
 
@@ -887,9 +913,16 @@ impl RemoteProviders {
             Key::Found(_, source) => (Some(*source), None),
             Key::Missing(reason) => (None, Some(reason.clone())),
         };
+        let saved_for = provider
+            .lock()
+            .settings
+            .as_ref()
+            .ok()
+            .and_then(|settings| settings.credential_origin.clone());
         let view = CredentialView {
             source,
             reason,
+            saved_for,
             env: provider.manifest.remote.credential.env.clone(),
             store_unavailable_reason: match self
                 .inner
@@ -1101,6 +1134,7 @@ impl Provider {
                 generation: watch::channel(0).0,
                 read_generation: None,
                 refreshing: false,
+                stopped: false,
                 credential: None,
             }),
             reading: tokio::sync::Mutex::new(()),
@@ -1181,6 +1215,9 @@ impl Provider {
         let (generation, place) = self.key_place();
         let key_place = place?;
         let state = self.lock();
+        if state.stopped {
+            return Err("Pumas is shutting down".to_string());
+        }
         let settings = state.settings.as_ref().map_err(Clone::clone)?;
         if !is_on(&self.manifest, settings) {
             return Err(format!("{} is turned off", self.manifest.display_name));
@@ -1196,11 +1233,12 @@ impl Provider {
         })
     }
 
-    /// When this provider is to be read next. `None` while it is off.
+    /// When this provider is to be read next. `None` while it is off, and
+    /// during a shutdown.
     fn due(&self) -> Option<DateTime<Utc>> {
         let state = self.lock();
         let settings = state.settings.as_ref().ok()?;
-        if !is_on(&self.manifest, settings) {
+        if state.stopped || !is_on(&self.manifest, settings) {
             return None;
         }
         let catalog = &state.catalog;
@@ -1418,6 +1456,7 @@ impl Provider {
                 .count(),
             catalog_observed_at: state.catalog.observed_at.clone(),
             catalog_failure: state.catalog.catalog_failure.clone(),
+            currency: remote.currency.clone(),
             price_source,
             price_source_url: Some(price_source_url),
             pricing_failure: state.catalog.pricing_failure.clone(),
@@ -1552,11 +1591,12 @@ fn apply(
 /// Another gateway as a bare origin. The key goes there, so plain `http` is
 /// only for this machine.
 fn owner_origin(text: &str) -> Result<String, String> {
+    // The text can hold a key, typed into the wrong field, so it is not
+    // repeated.
     let refused = || {
-        format!(
-            "{:?} is not a server address such as https://gateway.example.org",
-            text.trim()
-        )
+        "this is not a server address such as https://gateway.example.org, without a user name, \
+         path or query"
+            .to_string()
     };
     let url = Url::parse(text.trim()).map_err(|_| refused())?;
     let bare = url.username().is_empty()

@@ -28,6 +28,7 @@ describe('Rail', () => {
   });
 
   it.each([
+    ['Cloud models', 'cloud'],
     ['Sharing', 'sharing'],
     ['Access', 'access'],
     ['Usage', 'usage'],
@@ -41,8 +42,15 @@ describe('Rail', () => {
 
   it('has no places about serving in the library-only build', () => {
     renderRail({ kind: 'library' });
-    for (const name of ['Sharing', 'Access', 'Usage']) {
+    for (const name of ['Cloud models', 'Access', 'Usage', 'Sharing']) {
       expect(screen.queryByRole('button', { name })).toBeNull();
     }
+  });
+
+  it('keeps the places about serving together, after those for models on this machine', () => {
+    renderRail({ kind: 'library' }, vi.fn(), true);
+    expect(screen.getAllByRole('button').map((place) => place.getAttribute('aria-label'))).toEqual([
+      'Library', 'Find models', 'Cloud models', 'Access', 'Usage', 'Sharing',
+    ]);
   });
 });

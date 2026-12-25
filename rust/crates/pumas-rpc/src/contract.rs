@@ -70,6 +70,11 @@ mod connector_status;
 #[allow(unused_imports)]
 pub(crate) use connector_status::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod remote_providers;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+#[allow(unused_imports)]
+pub(crate) use remote_providers::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod runtime_installs;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod runtime_providers;

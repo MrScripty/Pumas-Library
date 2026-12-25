@@ -5,7 +5,7 @@ use crate::server::AppState;
 use axum::body::Body;
 use axum::http::Request;
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::post;
 use axum::Router;
 use futures::future::BoxFuture;
 use serde_json::Value;
@@ -40,7 +40,6 @@ impl GatewayServingPath {
         // The same handlers `/v1` routes to; only the shareable ones, and
         // none of the gateway's admission layers.
         let routes = Router::new()
-            .route("/v1/models", get(crate::handlers::handle_openai_models))
             .route(
                 "/v1/chat/completions",
                 post(crate::handlers::handle_openai_proxy),
@@ -64,18 +63,11 @@ impl GatewayServingPath {
 
 impl ConnectorServingPath for GatewayServingPath {
     fn served_models(&self) -> BoxFuture<'static, Result<Vec<Value>, String>> {
-        let routes = self.routes.clone();
+        let state = self.state.clone();
         Box::pin(async move {
             // What this machine serves, for Pumas itself: the listener lists
             // only what is shared of it.
-            let request = Request::get("/v1/models")
-                .extension(crate::access::Caller::owner())
-                .body(Body::empty())
-                .map_err(|error| error.to_string())?;
-            let response = routes
-                .oneshot(request)
-                .await
-                .unwrap_or_else(|never| match never {});
+            let response = crate::handlers::served_model_list(state).await;
             if !response.status().is_success() {
                 return Err(format!("the model list answered {}", response.status()));
             }

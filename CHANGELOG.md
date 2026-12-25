@@ -13,8 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   for OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama Cloud and Community
   Tokens' gateway. A manifest says where a provider's model list and prices
   are, and never holds a model name or a price. API keys get their own secret
-  kind, `pumas-library.provider-credential`. This is the groundwork for cloud
-  models; nothing contacts a provider yet.
+  kind, `pumas-library.provider-credential`.
 - **Parts**: connect the files of a model that is loaded from several, such as
   FLUX.3 with its text encoder and VAE. A model's details, and the panel that
   runs it, show the parts its engine needs, what is connected, and which
@@ -29,6 +28,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and its price with its age, or why there is none. When a read fails, the last
   list and prices stay, marked as old. The owner can enter a price of their
   own. The API key goes only to the origin it was entered for.
+- A **Cloud models** page in the desktop app: turn a provider on after its
+  notice, enter its API key, see its state, and browse its models with their
+  prices and how old those are. Models that do not run on this machine carry a
+  badge with the name of who runs them.
+- Models of cloud providers in `/v1/models`, `/v1/served-models` and
+  `/v1/capabilities`, for callers the owner granted them, with the provider's
+  state, the price with its source and age, and when the facts were read. Every
+  entry now says where the work runs in `execution_location` (`local` or
+  `remote`); a model on an external server on another machine is `remote` too.
+  A request to a cloud model is still refused with the reason. A served alias
+  that begins with a cloud provider's id and `:` is refused.
+- The desktop app can set up cloud providers: `get_remote_providers`,
+  `set_remote_provider`, `get_remote_catalog` and `refresh_remote_catalog` over
+  JSON-RPC, with state changes on `/events/remote-provider-updates`. No answer
+  or event holds an API key.
 - Masks for image editing with stable-diffusion.cpp models. An image part of
   a `/v1/model-operations` prompt can have `"role": "mask"`: white changes,
   black is kept. Models list the roles they take in `image_roles`, and a mask

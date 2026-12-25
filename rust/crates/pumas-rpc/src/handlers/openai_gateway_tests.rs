@@ -72,6 +72,11 @@ async fn gateway_test_state_with_clients(
     let launcher_root = temp_dir.path().to_path_buf();
     let api = crate::handlers::test_support::build_test_api(&launcher_root).await;
     let onnx_session_manager = OnnxSessionManager::new(onnx_backend, 2).unwrap();
+    let remote_providers = pumas_library::remote_providers::RemoteProviders::new(
+        &crate::plugins::registry(),
+        &api.launcher_data_dir(),
+        api.secret_store(),
+    );
     let state = Arc::new(AppState {
         #[cfg(feature = "s3")]
         s3_imports: crate::s3_imports::S3Imports::unavailable(),
@@ -98,6 +103,7 @@ async fn gateway_test_state_with_clients(
         owner_activity: Default::default(),
         #[cfg(feature = "inference-plugins")]
         connectors: Default::default(),
+        remote_providers,
         trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
             reqwest::Client::new().into(),
             crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),
@@ -939,7 +945,8 @@ async fn models_list_keeps_healthy_routes_and_reports_a_lost_routers_models_unav
     // `data` keeps meaning "routable now": only the healthy model is in it.
     assert_eq!(
         body["data"],
-        json!([{"id":"healthy","object":"model","created":0,"owned_by":"pumas","profiles":["other"]}])
+        json!([{"id":"healthy","object":"model","created":0,"owned_by":"pumas","profiles":["other"],
+                "execution_location":"local","provider":"llama_cpp"}])
     );
     // The lost router's model is reported additively, with the reason.
     assert_eq!(
@@ -993,11 +1000,38 @@ async fn models_list_with_nothing_routable_while_a_router_reconnects_is_refused_
             observation,
             RouterCatalogState::Current,
         ));
-        let (status, headers, body) = json_response(openai_models_snapshot_response(value)).await;
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{observation:?}");
-        assert_eq!(headers[header::RETRY_AFTER], "1");
-        assert_eq!(body["error"]["code"], "endpoint_unavailable");
+        // Nor does a cloud model that cannot be used now make it a list.
+        let cloud = Err(json!({"id": "cloud:one", "code": "missing_credential"}));
+        for remote in [Vec::new(), vec![cloud]] {
+            let list = model_list_response(
+                partition_model_list(value.clone(), Vec::new()),
+                &std::collections::HashMap::new(),
+                &std::collections::HashMap::new(),
+                remote,
+            );
+            let (status, headers, body) = json_response(list).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{observation:?}");
+            assert_eq!(headers[header::RETRY_AFTER], "1");
+            assert_eq!(body["error"]["code"], "endpoint_unavailable");
+        }
     }
+}
+
+#[tokio::test]
+async fn a_cloud_model_with_a_served_models_name_is_not_listed_beside_it() {
+    let value = snapshot(vec![loaded_status("local", "profile", Some("cloud:one"))]);
+    let cloud = |id: &str| Ok(json!({"id": id, "provider": "cloud"}));
+    let list = model_list_response(
+        partition_model_list(value, Vec::new()),
+        &std::collections::HashMap::new(),
+        &std::collections::HashMap::new(),
+        vec![cloud("cloud:one"), cloud("cloud:two")],
+    );
+    let (_, _, body) = json_response(list).await;
+    let ids: Vec<_> = body["data"].as_array().unwrap().iter().collect();
+    assert_eq!(ids.len(), 2, "{body}");
+    assert_eq!(ids[0]["profiles"], json!(["profile"]), "{body}");
+    assert_eq!(ids[1]["id"], "cloud:two");
 }
 
 #[tokio::test]

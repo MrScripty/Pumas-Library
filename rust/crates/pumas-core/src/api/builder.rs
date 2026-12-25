@@ -852,8 +852,9 @@ impl PumasApiBuilder {
                 .join("launcher-data")
                 .join(crate::config::PathsConfig::METADATA_DIR_NAME);
             let secrets = self.secret_store.clone();
+            let lifetime = store_lifetime.clone();
             tokio::task::spawn_blocking(move || {
-                crate::access::AccessPolicy::open(&metadata_dir, secrets)
+                crate::access::AccessPolicy::open_owned(&metadata_dir, secrets, lifetime)
             })
             .await
             .map_err(|error| {

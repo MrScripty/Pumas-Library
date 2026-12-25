@@ -458,14 +458,19 @@ fn a_moved_model_is_not_opened_by_grants_left_from_a_model_that_is_gone() {
 #[tokio::test]
 async fn relocating_a_library_model_moves_its_grants() {
     let dir = tempfile::tempdir().unwrap();
-    let api = crate::PumasApi::builder(dir.path())
-        .auto_create_dirs(true)
-        .with_connectivity_probe(false)
-        .with_hf_client(false)
-        .with_process_manager(false)
-        .build()
-        .await
-        .unwrap();
+    let root = dir.path().join("pumas");
+    let start = || {
+        crate::PumasApi::builder(&root)
+            .auto_create_dirs(true)
+            .with_registry(
+                crate::registry::LibraryRegistry::open_at(&dir.path().join("registry.db")).unwrap(),
+            )
+            .with_connectivity_probe(false)
+            .with_hf_client(false)
+            .with_process_manager(false)
+            .build()
+    };
+    let api = start().await.unwrap();
     let policy = api.access_policy().unwrap();
     let plugin = community_tokens(&policy);
     policy
@@ -475,6 +480,35 @@ async fn relocating_a_library_model_moves_its_grants() {
         .notify_model_relocated("llm/a/b", "diffusion/a/b")
         .await;
     assert!(decide(&policy, &plugin, &local("diffusion/a/b"), &[]).is_allowed());
+
+    // While a handle is kept, nobody else can own the settings it writes.
+    drop(api);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    assert!(start().await.is_err());
+    drop(policy);
+    let api = start().await.unwrap();
+    assert_eq!(api.access_policy().unwrap().grants_of(&plugin).len(), 1);
+}
+
+#[test]
+fn a_move_that_cannot_be_saved_applies_and_is_saved_with_the_next_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let (policy, _) = open(dir.path());
+    let plugin = community_tokens(&policy);
+    policy
+        .set_grant(GrantRequest::new(plugin.clone(), one(local("llm/a/b"))))
+        .unwrap();
+    // The policy file becomes a directory, so it can no longer be replaced.
+    let file = dir.path().join(POLICY_FILE);
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    std::fs::write(file.join("x"), "x").unwrap();
+    assert!(policy.relocate_model("llm/a/b", "diffusion/a/b").is_err());
+    assert!(decide(&policy, &plugin, &local("diffusion/a/b"), &[]).is_allowed());
+    std::fs::remove_dir_all(&file).unwrap();
+    policy.set_require_endpoint_key(false).unwrap();
+    let (reopened, _) = open(dir.path());
+    assert_eq!(reopened.snapshot(), policy.snapshot());
 }
 
 #[tokio::test]
@@ -770,9 +804,11 @@ async fn a_keychain_that_does_not_answer_does_not_keep_a_revoked_key_working() {
         let (policy, id) = (policy.clone(), leaked.record.id.clone());
         async move { policy.revoke_endpoint_key(&id).await }
     });
-    // Its own checks wait together, and are told why they are refused.
+    // The checks of another key wait together for one read, and are told why
+    // they are refused.
     let checks =
         futures::future::join_all((0..8).map(|_| policy.authenticate(other.key.expose()))).await;
+    assert_eq!(policy.reads_in_flight(), 1);
     for check in checks {
         let refusal = check.unwrap_err();
         assert_eq!(refusal.code, KeyRefusalCode::Unverifiable);
@@ -793,6 +829,7 @@ async fn a_keychain_that_does_not_answer_does_not_keep_a_revoked_key_working() {
     unlock.send(()).unwrap();
     creating.await.unwrap().unwrap();
     policy.authenticate(other.key.expose()).await.unwrap();
+    assert_eq!(policy.reads_in_flight(), 0);
     policy.revoke_endpoint_key(&leaked.record.id).await.unwrap();
     assert!(memory
         .get(SecretKind::EndpointKey, &leaked.record.id)

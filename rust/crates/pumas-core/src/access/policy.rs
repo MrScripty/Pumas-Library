@@ -6,11 +6,13 @@ use super::{
     IssuedEndpointKey, KeyRefusal, KeyRefusalCode, ModelRef, ModelSelector, Principal,
     RevokedEndpointKey, OWNER_LOCAL_GRANT,
 };
+use crate::platform::store_lifetime::StoreLifetime;
 use crate::secret_store::{SecretKind, SecretStore};
 use futures::future::{BoxFuture, FutureExt, Shared};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -77,11 +79,17 @@ type KeyRead = Shared<BoxFuture<'static, Result<Option<KeyDigest>, AccessError>>
 struct Inner {
     path: PathBuf,
     secrets: SecretStore,
+    /// Keeps the launcher data ours while this policy may still write to it:
+    /// a handle kept, or a keychain prompt open, after its `PumasApi` is gone
+    /// must not write over the next owner's changes.
+    _store_lifetime: StoreLifetime,
     /// The saved policy, or why it cannot be read.
     state: RwLock<Result<Arc<PolicyDocument>, Unreadable>>,
     /// Held across a change and its save, so changes never interleave.
     /// Decisions read `state` and never wait for the disk.
     changing: Mutex<()>,
+    /// `state` has a change that could not be saved; the next one saves it.
+    unsaved: AtomicBool,
     /// Held across work on the keychain's endpoint keys.
     changing_keys: Mutex<()>,
     /// Keys being read from the secret store: one read for each, however
@@ -150,6 +158,15 @@ impl AccessPolicy {
     /// policy. A file that cannot be read is kept as it is: the policy then
     /// allows only what is built in, refuses changes, and says why.
     pub fn open(metadata_dir: &Path, secrets: SecretStore) -> Self {
+        Self::open_owned(metadata_dir, secrets, StoreLifetime::default())
+    }
+
+    /// [`Self::open`] in launcher data that `store_lifetime` holds.
+    pub(crate) fn open_owned(
+        metadata_dir: &Path,
+        secrets: SecretStore,
+        store_lifetime: StoreLifetime,
+    ) -> Self {
         let path = metadata_dir.join(POLICY_FILE);
         let state = read(&path).map(Arc::new);
         if let Err(unreadable) = &state {
@@ -159,8 +176,10 @@ impl AccessPolicy {
             inner: Arc::new(Inner {
                 path,
                 secrets,
+                _store_lifetime: store_lifetime,
                 state: RwLock::new(state),
                 changing: Mutex::new(()),
+                unsaved: AtomicBool::new(false),
                 changing_keys: Mutex::new(()),
                 reading: Mutex::default(),
                 verifiers: Mutex::default(),
@@ -190,31 +209,51 @@ impl AccessPolicy {
         &self,
         change: impl FnOnce(&mut PolicyDocument) -> Result<T, AccessError>,
     ) -> Result<T, AccessError> {
+        self.change_and(false, change)
+    }
+
+    /// [`Self::change`]; with `regardless`, a change that fails to save
+    /// applies all the same and is saved with the next one.
+    fn change_and<T>(
+        &self,
+        regardless: bool,
+        change: impl FnOnce(&mut PolicyDocument) -> Result<T, AccessError>,
+    ) -> Result<T, AccessError> {
         let _changing = lock(&self.inner.changing);
         let current = self.readable()?;
         let mut document = PolicyDocument::clone(&current);
         let result = change(&mut document)?;
-        if document != *current {
-            if let Err(error) =
-                crate::metadata::atomic_write_json(&self.inner.path, &document, false)
-            {
-                // The file may have been replaced and only its directory not
-                // synced. The change then is the saved policy, and applies.
-                if !read_document(&self.inner.path).is_ok_and(|saved| saved == document) {
-                    return Err(AccessError::unavailable(format!(
-                        "the access policy cannot be saved: {error}"
-                    )));
-                }
-                tracing::warn!("{error}");
-            }
+        let changed = document != *current;
+        if !changed && !self.inner.unsaved.load(Ordering::SeqCst) {
+            return Ok(result);
+        }
+        let saved = self.save(&document);
+        if saved.is_ok() || regardless {
+            self.inner.unsaved.store(saved.is_err(), Ordering::SeqCst);
             *self
                 .inner
                 .state
                 .write()
                 .unwrap_or_else(PoisonError::into_inner) = Ok(Arc::new(document));
-            self.changed();
+            if changed {
+                self.changed();
+            }
         }
-        Ok(result)
+        saved.map(|()| result)
+    }
+
+    fn save(&self, document: &PolicyDocument) -> Result<(), AccessError> {
+        if let Err(error) = crate::metadata::atomic_write_json(&self.inner.path, document, false) {
+            // The file may have been replaced and only its directory not
+            // synced. The change then is the saved policy, and applies.
+            if !read_document(&self.inner.path).is_ok_and(|saved| saved == *document) {
+                return Err(AccessError::unavailable(format!(
+                    "the access policy cannot be saved: {error}"
+                )));
+            }
+            tracing::warn!("{error}");
+        }
+        Ok(())
     }
 
     fn changed(&self) {
@@ -481,6 +520,8 @@ impl AccessPolicy {
     /// Follow a library model that moved: grants of `old` become grants of
     /// `new`. A model never moves onto another, so a grant that already names
     /// `new` was made for a model that is gone, and must not open this one.
+    /// The model has moved already, so this applies even if it cannot be
+    /// saved now.
     pub(crate) fn relocate_model(&self, old: &str, new: &str) -> Result<(), AccessError> {
         let one = |id| {
             Ok(ModelSelector::Model {
@@ -491,7 +532,7 @@ impl AccessPolicy {
         if old == new {
             return Ok(());
         }
-        self.change(|document| {
+        self.change_and(true, |document| {
             document.grants.retain(|grant| grant.selector != new);
             for grant in &mut document.grants {
                 if grant.selector == old {
@@ -690,13 +731,21 @@ impl AccessPolicy {
                 async move {
                     policy
                         .on_keychain(move |policy, secrets| {
-                            if let Some(known) = policy.known(&wanted) {
-                                return Ok(Some(known));
-                            }
-                            let key = secrets.load(SecretKind::EndpointKey, &wanted).map_err(
-                                |refusal| AccessError::unavailable(refusal.into_reason()),
-                            )?;
-                            Ok(key.map(|key| policy.remember(&wanted, key.expose())))
+                            let read = match policy.known(&wanted) {
+                                Some(known) => Ok(Some(known)),
+                                None => secrets
+                                    .load(SecretKind::EndpointKey, &wanted)
+                                    .map(|key| {
+                                        key.map(|key| policy.remember(&wanted, key.expose()))
+                                    })
+                                    .map_err(|refusal| {
+                                        AccessError::unavailable(refusal.into_reason())
+                                    }),
+                            };
+                            // Nobody may be waiting any more, and a later
+                            // check must not be given this answer.
+                            lock(&policy.inner.reading).remove(&wanted);
+                            read
                         })
                         .await
                 }
@@ -706,7 +755,7 @@ impl AccessPolicy {
             .clone();
         let answer = tokio::time::timeout(KEYCHAIN_WAIT, read.clone()).await;
         if answer.is_ok() {
-            // The next check reads again, unless one already does.
+            // Also when the read could not start.
             let mut reading = lock(&self.inner.reading);
             if reading.get(id).is_some_and(|now| now.ptr_eq(&read)) {
                 reading.remove(id);
@@ -751,6 +800,12 @@ impl AccessPolicy {
 
     fn known(&self, id: &str) -> Option<KeyDigest> {
         lock(&self.inner.verifiers).get(id).copied()
+    }
+
+    /// How many keys are being read from the secret store.
+    #[cfg(test)]
+    pub(super) fn reads_in_flight(&self) -> usize {
+        lock(&self.inner.reading).len()
     }
 
     fn forget(&self, id: &str) {

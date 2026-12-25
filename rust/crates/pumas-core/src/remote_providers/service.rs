@@ -8,6 +8,8 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -104,6 +106,9 @@ struct StoredCatalog {
     /// Reads that failed one after another.
     #[serde(default)]
     failures: u32,
+    /// Whether the last of them failed for the price list alone.
+    #[serde(default)]
+    only_prices_failed: bool,
     /// When the last read finished, whatever its result.
     #[serde(default)]
     last_read_at: Option<String>,
@@ -123,6 +128,7 @@ impl StoredCatalog {
             catalog_failure: None,
             pricing_failure: None,
             failures: 0,
+            only_prices_failed: false,
             last_read_at: None,
             pricing_retry_at: None,
         }
@@ -149,6 +155,7 @@ impl StoredCatalog {
             at: why.observed_at.clone(),
         });
         self.failures = self.failures.saturating_add(1);
+        self.only_prices_failed = false;
         self.last_read_at = Some(now_text());
         self.status = Some(status);
     }
@@ -419,6 +426,9 @@ struct Provider {
     changing: tokio::sync::Mutex<()>,
     /// Wakes the scheduler after a change or a read.
     wake: Notify,
+    /// Makes the next save fail once its file is in place.
+    #[cfg(test)]
+    fail_next_save: Arc<AtomicBool>,
 }
 
 struct Runtime {
@@ -722,26 +732,25 @@ impl RemoteProviders {
             .credential_origin
             .as_ref()
             .is_some_and(|saved_for| saved_for != origin);
+        let mut in_use = before.clone();
         if unbound {
             // Without the old key a failure could not be undone.
-            if let Err(reason) = &previous {
+            if let (Err(reason), CredentialChange::Save(_)) = (&previous, &credential) {
                 return Err(format!(
                     "the saved API key could not be read, so it was not replaced: {reason}"
                 ));
             }
-            let without = ProviderSettings {
-                credential_origin: None,
-                ..before.clone()
-            };
-            provider.save_over(&without, before).await?;
-            provider.use_settings(without);
+            in_use.credential_origin = None;
+            provider.save_over(&in_use, before).await?;
+            provider.use_settings(in_use.clone());
         }
         let wanted = match credential {
             CredentialChange::Save(secret) => Some(secret),
             CredentialChange::Remove => None,
         };
         let written = match self.write_key(id, wanted).await {
-            Ok(()) => provider.save_over(after, before).await,
+            // Not `before`, which would give the new key to the old origin.
+            Ok(()) => provider.save_over(after, &in_use).await,
             Err(reason) => Err(reason),
         };
         let Err(reason) = written else {
@@ -1092,6 +1101,8 @@ impl Provider {
             reading: tokio::sync::Mutex::new(()),
             changing: tokio::sync::Mutex::new(()),
             wake: Notify::new(),
+            #[cfg(test)]
+            fail_next_save: Arc::default(),
         }
     }
 
@@ -1103,7 +1114,12 @@ impl Provider {
 
     async fn save(&self, settings: &ProviderSettings) -> Result<(), String> {
         let (dir, settings) = (self.dir.clone(), settings.clone());
-        blocking(move || save(&dir, &settings)).await
+        blocking(move || save(&dir, &settings)).await?;
+        #[cfg(test)]
+        if self.fail_next_save.swap(false, Ordering::SeqCst) {
+            return Err("the settings file was written and not confirmed".into());
+        }
+        Ok(())
     }
 
     /// Saves `after`. A save can fail once its file is in place, so then the
@@ -1111,11 +1127,11 @@ impl Provider {
     async fn save_over(
         &self,
         after: &ProviderSettings,
-        before: &ProviderSettings,
+        in_use: &ProviderSettings,
     ) -> Result<(), String> {
         let saved = self.save(after).await;
         if saved.is_err() {
-            if let Err(error) = self.save(before).await {
+            if let Err(error) = self.save(in_use).await {
                 tracing::warn!(provider = %self.manifest.id, %error, "Settings not written back");
             }
         }
@@ -1200,6 +1216,7 @@ impl Provider {
                 // A retry for the prices alone would find their site waiting.
                 let retry = catalog
                     .prices_wait_until()
+                    .filter(|_| catalog.only_prices_failed)
                     .map_or(retry, |until| retry.max(until));
                 retry.min(after(interval))
             }
@@ -1765,13 +1782,16 @@ async fn read_catalog(
             return next;
         }
     };
-    next.failures = match status.state {
-        ProviderState::ProviderError | ProviderState::RateLimited => {
-            next.failures.saturating_add(1)
-        }
-        // A page that was fetched and not understood is not soon another.
-        _ if unfetched_prices => next.failures.saturating_add(1),
-        _ => 0,
+    let refused = matches!(
+        status.state,
+        ProviderState::ProviderError | ProviderState::RateLimited
+    );
+    // A page that was fetched and not understood is not soon another.
+    next.only_prices_failed = unfetched_prices && !refused;
+    next.failures = if refused || unfetched_prices {
+        next.failures.saturating_add(1)
+    } else {
+        0
     };
     next.status = Some(status);
     next.last_read_at = Some(now_text());

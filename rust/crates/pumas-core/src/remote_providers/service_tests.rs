@@ -845,6 +845,11 @@ async fn a_price_list_that_cannot_be_fetched_is_asked_for_again_soon() {
     );
     assert!(bench.page.seen().is_empty());
     assert!(!bench.api.seen().is_empty());
+    // A list that fails meanwhile is asked for again soon.
+    bench.api.on("/v1/models", answer(500, ""));
+    let view = bench.refreshed().await;
+    assert_eq!(state(&view).0, ProviderState::ProviderError);
+    assert!(wait() < 600, "{}", wait());
 }
 
 #[tokio::test]
@@ -1493,6 +1498,70 @@ async fn a_key_change_that_cannot_be_saved_is_undone() {
         .seen()
         .iter()
         .all(|seen| seen.headers["x-api-key"] == KEY));
+}
+
+#[tokio::test]
+async fn a_new_gateways_key_is_never_bound_to_the_old_one() {
+    let bench = Bench::new(shipped!("community-tokens-gateway")).await;
+    bench
+        .api
+        .on("/v1/models", ok(json!({"object": "list", "data": []})));
+    bench.turned_on().await;
+    // The settings file is written and the save fails, and then the old key
+    // cannot be put back.
+    let provider = bench.service.provider(bench.id()).unwrap();
+    let (fail_save, secrets) = (provider.fail_next_save.clone(), bench.secrets.clone());
+    bench.secrets.before_next_store(move || {
+        fail_save.store(true, Ordering::SeqCst);
+        secrets.fail_next(crate::secret_store::MemoryOperation::Load);
+    });
+    let change = RemoteProviderChange {
+        base_url: Some(Some("https://gateway.example.org".into())),
+        credential: Some(CredentialChange::Save("key-for-the-new-one".into())),
+        ..Default::default()
+    };
+    let refused = bench.set(change).await.unwrap_err();
+    assert!(refused.contains("must be entered again"), "{refused}");
+    let saved = bench
+        .secrets
+        .get(SecretKind::ProviderCredential, bench.id());
+    assert_eq!(saved.as_deref(), Some("key-for-the-new-one"));
+    let dir = bench.dir.path().join("remote-providers").join(bench.id());
+    assert_eq!(load(&dir).unwrap().credential_origin, None);
+    bench.settled().await;
+    bench.api.seen();
+    for service in [bench.service.clone(), bench.restarted()] {
+        let view = service.refresh(bench.id()).await.unwrap();
+        assert_eq!(state(&view).0, ProviderState::MissingCredential);
+    }
+    assert!(!format!("{:?}", bench.api.seen()).contains("key-for-the-new-one"));
+}
+
+#[tokio::test]
+async fn a_key_that_cannot_be_read_can_be_removed_after_the_gateway_changed() {
+    let bench = Bench::new(shipped!("community-tokens-gateway")).await;
+    bench
+        .api
+        .on("/v1/models", ok(json!({"object": "list", "data": []})));
+    bench.turned_on().await;
+    let other = RemoteProviderChange {
+        base_url: Some(Some("https://gateway.example.org".into())),
+        enabled: Some(false),
+        ..Default::default()
+    };
+    bench.set(other).await.unwrap();
+    bench
+        .secrets
+        .fail_next(crate::secret_store::MemoryOperation::Load);
+    let remove = RemoteProviderChange {
+        credential: Some(CredentialChange::Remove),
+        ..Default::default()
+    };
+    bench.set(remove).await.unwrap();
+    let saved = bench
+        .secrets
+        .get(SecretKind::ProviderCredential, bench.id());
+    assert_eq!(saved, None);
 }
 
 #[tokio::test]

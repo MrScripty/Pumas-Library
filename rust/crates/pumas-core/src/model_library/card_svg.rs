@@ -11,7 +11,7 @@
 
 use super::model_card::embedded_svg;
 use roxmltree::{Document, Node, NodeId, ParsingOptions};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// The largest SVG text that is checked, and so shown.
 pub(super) const MAX_SVG_BYTES: usize = 2 * 1024 * 1024;
@@ -31,6 +31,9 @@ const COVER_COST: usize = 512;
 /// step is counted again wherever its result is used.
 const FILTER_STEP_COST: usize = 4096;
 const MAX_FILTER_STEPS: usize = 16;
+
+/// The page looks up every font an image names again for each size of text.
+const MAX_FONTS: usize = 16;
 
 const MAX_DEPTH: usize = 256;
 
@@ -269,6 +272,14 @@ fn measure(document: &Document<'_>, nested_in: usize) -> Result<usize, String> {
             }
         }
         element.own = element.own.saturating_add(styles.bytes_for(node));
+        if node.tag_name().namespace() == Some(SVG_NAMESPACE) {
+            for attribute in node.attributes() {
+                match attribute.name() {
+                    "style" => styles.fonts.add_css(attribute.value())?,
+                    name => styles.fonts.add(name, attribute.value())?,
+                }
+            }
+        }
         for attribute in node.attributes() {
             element.own = element.own.saturating_add(attribute.value().len());
             if attribute.name() == "href" && node.tag_name().name() == "use" {
@@ -411,12 +422,47 @@ fn allow_element(node: Node<'_, '_>) -> Result<(), String> {
 struct Styles {
     /// The bytes of the rules that name a tag, class, id or `*`.
     named: HashMap<String, usize>,
+    fonts: Fonts,
+}
+
+/// The fonts an image names, in lower case.
+#[derive(Default)]
+struct Fonts(HashSet<String>);
+
+impl Fonts {
+    /// Add those of one property.
+    fn add(&mut self, property: &str, value: &str) -> Result<(), String> {
+        let property = property.trim();
+        if !["font", "font-family"]
+            .iter()
+            .any(|known| property.eq_ignore_ascii_case(known))
+        {
+            return Ok(());
+        }
+        let quotes = |character: char| character.is_whitespace() || "\"'".contains(character);
+        let names = value.split(',').map(|name| name.trim_matches(quotes));
+        for (at, name) in names.enumerate() {
+            self.0.insert(name.to_lowercase());
+            if at >= MAX_FONTS || self.0.len() > MAX_FONTS {
+                return Err(unsupported("too many fonts"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Add those of properties written as in a style.
+    fn add_css(&mut self, css: &str) -> Result<(), String> {
+        css.split(';')
+            .filter_map(|property| property.split_once(':'))
+            .try_for_each(|(name, value)| self.add(name, value))
+    }
 }
 
 impl Styles {
     /// Add a sheet. Its rules may name elements only by themselves, not by
     /// what stands around them.
     fn add(&mut self, sheet: &str) -> Result<(), String> {
+        let sheet = &with_theme_rules(sheet)?;
         allow_css(sheet)?;
         let mut rules = sheet.split('}').collect::<Vec<_>>();
         if rules.pop().is_some_and(|rest| !rest.trim().is_empty()) {
@@ -425,9 +471,10 @@ impl Styles {
         for rule in rules {
             let unusual = || unsupported("a style sheet written in an unusual way");
             let (selectors, properties) = rule.split_once('{').ok_or_else(unusual)?;
-            if properties.contains('{') || !ends_its_strings(properties) {
+            if properties.contains('{') {
                 return Err(unusual());
             }
+            self.fonts.add_css(properties)?;
             for selector in selectors.split(',').map(str::trim) {
                 let plain = |character: char| {
                     character.is_ascii_alphanumeric() || "-_.#*".contains(character)
@@ -468,14 +515,62 @@ impl Styles {
     }
 }
 
-/// Whether every quoted string ends on its own line.
-fn ends_its_strings(css: &str) -> bool {
+/// The sheet with the rules for a light or a dark theme written like the
+/// others. Icons use them, and every other `@` rule is refused later.
+fn with_theme_rules(sheet: &str) -> Result<String, String> {
+    let unusual = || unsupported("a style sheet written in an unusual way");
+    if !sheet.contains("@media") {
+        return Ok(sheet.to_owned());
+    }
+    // Braces are only what they seem without these.
+    if sheet.contains("/*") || sheet.contains('\\') || !has_plain_strings(sheet) {
+        return Err(unusual());
+    }
+    let mut flat = String::new();
+    let mut rest = sheet;
+    while let Some((before, media)) = rest.split_once("@media") {
+        if !before.trim_end().is_empty() && !before.trim_end().ends_with('}') {
+            return Err(unusual());
+        }
+        flat.push_str(before);
+        let (query, body) = media.split_once('{').ok_or_else(unusual)?;
+        let query = query.split_whitespace().collect::<String>();
+        if !["dark", "light"]
+            .iter()
+            .any(|theme| query == format!("(prefers-color-scheme:{theme})"))
+        {
+            return Err(unsupported("an \"@media\" rule"));
+        }
+        let mut open = 1_usize;
+        let end = body.find(|character| {
+            match character {
+                '{' => open += 1,
+                '}' => open -= 1,
+                _ => {}
+            }
+            open == 0
+        });
+        let end = end.ok_or_else(unusual)?;
+        let (body, after) = (&body[..end], &body[end + 1..]);
+        if !body.trim_end().is_empty() && !body.trim_end().ends_with('}') {
+            return Err(unusual());
+        }
+        flat.push_str(body);
+        rest = after;
+    }
+    flat.push_str(rest);
+    Ok(flat)
+}
+
+/// Whether every quoted string ends, and holds nothing that would end it or
+/// its property elsewhere.
+fn has_plain_strings(css: &str) -> bool {
     let mut quote = None;
     for character in css.chars() {
         match quote {
             None if matches!(character, '"' | '\'') => quote = Some(character),
             Some(open) if character == open => quote = None,
-            Some(_) if matches!(character, '\n' | '\r' | '\u{c}') => return false,
+            Some(_) if "\n\r\u{c};:{}()".contains(character) => return false,
             _ => {}
         }
     }
@@ -527,6 +622,9 @@ fn allow_css(css: &str) -> Result<(), String> {
     ];
     if let Some(word) = REFUSED.iter().find(|word| lower.contains(**word)) {
         return Err(unsupported(&format!("\"{word}\" in a style")));
+    }
+    if !has_plain_strings(css) {
+        return Err(unsupported("an unusual text in a style"));
     }
     let mut parts = lower.split('(').peekable();
     while let Some(part) = parts.next() {

@@ -47,6 +47,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `find_library_volumes`, `open_found_library_volume` and
   `dismiss_found_library_volume`; `list_library_volumes` also returns `found`,
   `found_search` and `main_drive_marker`.
+- **Library volumes** (Library maintenance) lists found library drives, says
+  what each one is or why it cannot be opened, shows what is inside, and can
+  dismiss an offer or look again.
 - Pumas puts a small `.pumas-volume` marker at the top of the drive the library
   is on, if it may write there, so another computer finds the library.
 - Find models shows matching models Pumas has already seen at once, and adds

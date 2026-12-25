@@ -3,7 +3,7 @@
  * holds the library's records, and folders on other drives registered to
  * hold model files. The backend finds each by its filesystem, reports it
  * offline with a reason when it is away, and refuses registrations and
- * removals with reasons.
+ * removals with reasons. Drives it found and does not use follow below.
  */
 import { useState } from 'react';
 import { HardDrive } from 'lucide-react';
@@ -11,14 +11,13 @@ import { modelsAPI } from '../api/models';
 import {
   offlineState,
   refreshLibraryVolumes,
-  useLibraryVolumes,
+  useLibraryVolumesAndDrives,
   type LibraryVolume,
   type LibraryVolumeIssue,
 } from '../hooks/useLibraryVolumes';
+import { FoundLibraryVolumes } from './FoundLibraryVolumes';
 import { formatGb } from './calm/format';
 
-const BUTTON_CLASS =
-  'rounded border border-[hsl(var(--border-default))] px-2 py-1 text-xs text-[hsl(var(--text-primary))] disabled:opacity-50';
 const INPUT_CLASS =
   'rounded border border-[hsl(var(--border-default))] bg-[hsl(var(--surface-control))] px-2 py-1 text-xs text-[hsl(var(--text-primary))]';
 
@@ -37,7 +36,7 @@ function spaceText(volume: LibraryVolume): string {
 }
 
 export function LibraryVolumesPanel() {
-  const { report, error } = useLibraryVolumes();
+  const { report, error } = useLibraryVolumesAndDrives();
   const [path, setPath] = useState('');
   const [label, setLabel] = useState('');
   const [busy, setBusy] = useState(false);
@@ -126,7 +125,7 @@ export function LibraryVolumesPanel() {
                   </span>
                   <button
                     type="button"
-                    className={BUTTON_CLASS}
+                    className="btn"
                     aria-label={`Remove ${volume.label}`}
                     disabled={busy}
                     onClick={() => void remove(volume)}
@@ -177,7 +176,7 @@ export function LibraryVolumesPanel() {
             onChange={(event) => setLabel(event.target.value)}
           />
         </label>
-        <button type="submit" className={BUTTON_CLASS} disabled={busy || path.trim() === ''}>
+        <button type="submit" className="btn" disabled={busy || path.trim() === ''}>
           Add volume
         </button>
       </form>
@@ -189,7 +188,7 @@ export function LibraryVolumesPanel() {
       {canTakeOver && (
         <button
           type="button"
-          className={BUTTON_CLASS}
+          className="btn"
           disabled={busy}
           onClick={() => {
             void register(true);
@@ -198,6 +197,7 @@ export function LibraryVolumesPanel() {
           That library is gone: take the volume over
         </button>
       )}
+      {report && <FoundLibraryVolumes report={report} />}
     </section>
   );
 }

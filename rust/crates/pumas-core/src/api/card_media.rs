@@ -45,7 +45,7 @@ pub(super) struct ArrivingCompanions {
 }
 
 pub(crate) struct CardMediaService {
-    settings_path: PathBuf,
+    pub(super) settings_path: PathBuf,
     /// Serializes changes to the settings file.
     settings_change: tokio::sync::Mutex<()>,
     queue: mpsc::UnboundedSender<String>,

@@ -1034,6 +1034,11 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         DismissRuntimeInstallFailureOutcome,
         ModelRunOptionsOutcome,
         ModelRunOptionsParams,
+        ModelPartsOutcome,
+        ModelPartsParams,
+        SetModelComponentsParams,
+        ModelComponentsOutcome,
+        ClearedModelComponentsOutcome,
         TorchPythonChoice,
         TorchVerifiedRuntime,
         TorchVerifiedPackage,
@@ -1359,11 +1364,25 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
         serving_task: Some(search_engines.0),
         observed_at: Some("2026-11-05T00:00:00Z".into()),
         cached: true,
+        seen_with: Some(pumas_library::model_library::HfSeenWith::Token),
     };
     Ok(serde_json::json!({
         "runtime_profiles_snapshot": serde_json::to_value(runtime_profiles)?,
         "serving_status": serde_json::to_value(serving)?,
-        "hf_model_search": serde_json::to_value(HfModelSearchOutcome::found(vec![model]))?,
+        "hf_model_search": serde_json::to_value(HfModelSearchOutcome::answered(
+            pumas_library::model_library::HfSearchAnswer {
+                models: vec![model],
+                answered_from: pumas_library::model_library::HfAnswerSource::CachedSearch,
+                observed_at: Some("2026-11-05T00:00:00Z".into()),
+                notice: Some(pumas_library::model_library::HfSearchNotice {
+                    code: pumas_library::model_library::HfSearchNoticeCode::RateLimited,
+                    message: "Hugging Face is limiting requests for now.".into(),
+                    retry_after_secs: Some(60),
+                }),
+                superseded: false,
+            },
+            true,
+        ))?,
         "hf_model_search_failed": serde_json::to_value(HfModelSearchOutcome::failed(
             &PumasError::Config { message: "private diagnostic".into() },
         ))?,
@@ -2231,6 +2250,9 @@ fn refine_named(name: &str, schema: &mut Value) {
             | "RuntimeInstallsOutcome"
             | "DismissRuntimeInstallFailureOutcome"
             | "ModelRunOptionsOutcome"
+            | "ModelPartsOutcome"
+            | "ModelComponentsOutcome"
+            | "ClearedModelComponentsOutcome"
             | "VersionRepairOutcome"
             | "RepairVersionStarted" => Some(true),
             "InstallVersionFailed"

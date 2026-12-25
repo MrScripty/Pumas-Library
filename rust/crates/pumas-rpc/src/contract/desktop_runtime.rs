@@ -163,7 +163,8 @@ impl LocalOllamaVersionsRemovedOutcome {
 }
 
 // The wire shapes the refused `ollama_*` methods had. They are exported until
-// the desktop app drops the calls; no handler builds or reads them.
+// the desktop app drops the calls; no handler builds or reads them, so the
+// requests' fields are dead code.
 
 /// A model registered in Ollama, as returned by `GET /api/tags`.
 #[cfg(feature = "export-contract")]
@@ -190,6 +191,7 @@ pub struct OllamaRunningModel {
 /// `ollama_list_models` and `ollama_list_running` request. Without
 /// `connection_url` the default Ollama endpoint is used.
 #[cfg(feature = "export-contract")]
+#[allow(dead_code)]
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct OllamaConnectionParams {
     #[serde(default, alias = "connectionUrl")]
@@ -199,6 +201,7 @@ pub(crate) struct OllamaConnectionParams {
 /// `ollama_create_model` request: register a library GGUF model in Ollama.
 /// Without `model_name` the name derives from the library model's name.
 #[cfg(feature = "export-contract")]
+#[allow(dead_code)]
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct OllamaCreateModelParams {
     #[serde(alias = "modelId")]
@@ -212,6 +215,7 @@ pub(crate) struct OllamaCreateModelParams {
 /// `ollama_delete_model`, `ollama_load_model` and `ollama_unload_model`
 /// request.
 #[cfg(feature = "export-contract")]
+#[allow(dead_code)]
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct OllamaModelNameParams {
     #[serde(alias = "modelName")]

@@ -1252,9 +1252,9 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
     use pumas_library::models::{
         DownloadOption, FileGroup, HuggingFaceModel, ModelRuntimeRoute, ModelServeError,
         ModelServeErrorCode, RuntimeDeviceMode, RuntimeEndpointUrl, RuntimeLifecycleState,
-        RuntimeProfileConfig, RuntimeProfileId, RuntimeProfileStatus, RuntimeProfilesSnapshot,
-        RuntimeProviderId, ServedModelLoadState, ServedModelStatus, ServingEndpointMode,
-        ServingEndpointStatus, ServingStatusSnapshot,
+        RuntimeProfileId, RuntimeProfileStatus, RuntimeProfilesSnapshot, RuntimeProviderId,
+        ServedModelLoadState, ServedModelStatus, ServingEndpointMode, ServingEndpointStatus,
+        ServingStatusSnapshot,
     };
     let endpoint =
         RuntimeEndpointUrl::parse("http://127.0.0.1:18080").map_err(anyhow::Error::msg)?;

@@ -81,6 +81,7 @@ fn what_repeats_or_changes_parts_is_refused() {
         r##"<style>rect{x:[}g rect{x:]}</style>"##,
         r##"<style>rect{x:/*}g rect{x:*/1}</style>"##,
         r##"<style>rect{fill:red</style>"##,
+        r##"<text style="-webkit-locale:'xx'"/>"##,
         r##"<style>g{--a:x;fill:var(--a)}</style>"##,
         r##"<style>g:has(rect){fill:red}</style>"##,
         r##"<rect style="--p: url(#g); fill: var(--p)"/>"##,
@@ -194,6 +195,10 @@ fn an_image_names_only_a_few_fonts() {
             .collect(),
         (0..17)
             .map(|at| format!(r#"<text font-family="'{}q'"/>"#, " ".repeat(at)))
+            .collect(),
+        ('\u{2000}'..='\u{200a}')
+            .chain('\u{3000}'..='\u{3006}')
+            .map(|space| format!(r#"<text font-family="{space}q"/>"#))
             .collect(),
         (0..17)
             .map(|at| format!(r#"<text font-weight="{}"/>"#, 100 + at))

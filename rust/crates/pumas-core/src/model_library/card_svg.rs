@@ -444,7 +444,9 @@ impl Fonts {
         if !named && !changes {
             return Ok(());
         }
-        for (at, value) in value.split(',').map(str::trim).enumerate() {
+        for (at, value) in value.split(',').enumerate() {
+            // Only these separate names in CSS; other spaces are part of one.
+            let value = value.trim_matches([' ', '\t', '\n', '\r', '\u{c}']);
             if !named && ["", "normal", "none"].contains(&value) {
                 continue;
             }
@@ -631,6 +633,7 @@ fn allow_css(css: &str) -> Result<(), String> {
         "dasharray",
         "animation",
         "--",
+        "-webkit-",
     ];
     if let Some(word) = REFUSED.iter().find(|word| lower.contains(**word)) {
         return Err(unsupported(&format!("\"{word}\" in a style")));

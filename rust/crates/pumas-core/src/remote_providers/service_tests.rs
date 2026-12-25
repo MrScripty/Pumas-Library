@@ -658,12 +658,13 @@ async fn a_key_for_a_new_gateway_never_reaches_the_old_one_when_saving_fails() {
         ..Default::default()
     };
     assert!(bench.set(change).await.is_err());
+    // The keychain is as before; the file that says whose key it is, is not.
     assert_eq!(
         bench
             .secrets
             .get(SecretKind::ProviderCredential, "community-tokens-gateway")
             .as_deref(),
-        Some("key-for-the-new-one")
+        Some(KEY)
     );
     std::fs::remove_file(&dir).unwrap();
     std::fs::rename(&moved, &dir).unwrap();
@@ -734,7 +735,8 @@ async fn a_failed_read_keeps_the_last_list_and_prices_with_their_age() {
     assert!(pricing.stale_reason.unwrap().contains("HTTP 500"));
     assert_eq!(bench.headline("example-large-1"), amounts("7", "35"));
 
-    // One column changed: the whole of the last price stays, not a mix.
+    // One column changed, so a table is not read: its last prices stay, each
+    // with its age, beside those of the other tables.
     bench.page.on(
         "/pricing",
         ok(ANTHROPIC_PAGE.replace("Base input tokens", "Input (new)")),
@@ -746,8 +748,15 @@ async fn a_failed_read_keeps_the_last_list_and_prices_with_their_age() {
         .reason
         .contains("does not declare"));
     let pricing = bench.entry("example-large-1").model.pricing.unwrap();
-    assert!(pricing.stale_reason.is_some());
+    assert!(pricing.stale_reason.is_none());
     assert_eq!(pricing.prices.len(), 9);
+    let old = |price: &Price| price.old.as_ref().map(|old| old.observed_at.clone());
+    let tier = |price: &Price| price.condition.as_ref().and_then(|c| c.tier.clone());
+    for price in &pricing.prices {
+        let expected = tier(price).is_none().then(|| price_at.clone());
+        assert_eq!(old(price), expected, "{price:?}");
+    }
+    assert_eq!(bench.headline("example-large-1"), amounts("7", "35"));
 
     bench.page.on("/pricing", ok(ANTHROPIC_PAGE));
     let view = bench.refreshed().await;
@@ -785,11 +794,63 @@ async fn a_rate_limit_gives_its_retry_time_and_a_network_failure_its_reason() {
     assert!(provider.due().unwrap() >= retry);
     let limited = bench.service.model("anthropic:example-large-1").unwrap();
     assert_eq!(limited.unavailable().unwrap().0, "rate_limited");
+    // Until then neither a refresh nor turning it off and on contacts it.
+    bench.api.seen();
+    let refused = bench.service.refresh("anthropic").await.unwrap_err();
+    assert!(refused.contains("asked not to be contacted before"));
+    for enabled in [false, true] {
+        let change = RemoteProviderChange {
+            enabled: Some(enabled),
+            ..Default::default()
+        };
+        assert!(!bench.set(change).await.unwrap().refreshing);
+    }
+    assert!(bench.api.seen().is_empty());
+    provider.lock().catalog.status.as_mut().unwrap().retry_at = None;
 
     bench.api.on("/v1/models", ok("not json"));
     let (failed, reason) = state(&bench.refreshed().await);
     assert_eq!(failed, ProviderState::ProviderError);
     assert!(reason.contains("not in a form Pumas knows"), "{reason}");
+}
+
+#[tokio::test]
+async fn a_price_list_that_cannot_be_fetched_is_asked_for_again_soon() {
+    let bench = anthropic().await;
+    bench.turned_on().await;
+    let provider = bench.service.provider("anthropic").unwrap();
+    let wait = || (provider.due().unwrap() - Utc::now()).num_seconds();
+    assert!(wait() > 3600);
+    bench.page.on("/pricing", answer(503, ""));
+    assert_eq!(state(&bench.refreshed().await).0, ProviderState::Reachable);
+    assert!((30..=61).contains(&wait()), "{}", wait());
+    bench.page.on(
+        "/pricing",
+        Answer {
+            headers: vec![("retry-after", "900".into())],
+            ..answer(429, "")
+        },
+    );
+    bench.refreshed().await;
+    assert!((800..=901).contains(&wait()), "{}", wait());
+    assert!(bench.service.refresh("anthropic").await.is_err());
+}
+
+#[tokio::test]
+async fn a_provider_turned_on_and_never_read_is_read_by_the_scheduler() {
+    let bench = anthropic().await;
+    bench.turned_on().await;
+    let path = bench
+        .dir
+        .path()
+        .join("remote-providers/anthropic/catalog.json");
+    std::fs::remove_file(path).unwrap();
+    bench.api.seen();
+    let service = bench.restarted();
+    tokio::select! {
+        () = service.run(std::future::pending()) => {}
+        () = bench.api.asked() => {}
+    }
 }
 
 #[tokio::test]
@@ -1274,6 +1335,12 @@ async fn a_rate_limit_ends_when_its_time_is_over() {
         limited("2020-01-01T00:00:00Z"),
         (ProviderState::Unknown, None)
     );
+    // Without a stated time the next request may be sent.
+    bench.api.on("/v1/models", answer(429, "{}"));
+    let view = bench.refreshed().await;
+    assert_eq!(state(&view).0, ProviderState::RateLimited);
+    let model = bench.service.model("anthropic:example-large-1").unwrap();
+    assert!(model.unavailable().is_none());
 }
 
 #[tokio::test]
@@ -1336,36 +1403,136 @@ async fn an_old_price_ends_once_the_new_one_is_read() {
     bench.turned_on().await;
     let input = "| Example Large 1 | $7 / MTok |";
     assert!(ANTHROPIC_PAGE.contains(input));
-    let has_old = || {
+    let prices = || {
         let pricing = bench.entry("example-large-1").model.pricing.unwrap();
-        (pricing.stale_reason, pricing.prices.len())
+        assert!(pricing.stale_reason.is_none());
+        let old = pricing.prices.iter().filter_map(|price| price.old.clone());
+        (pricing.prices.len(), old.collect::<Vec<_>>())
     };
-    // The input price is there and cannot be read: the last set stays.
-    bench.page.on(
-        "/pricing",
-        ok(ANTHROPIC_PAGE.replace(input, "| Example Large 1 | $7 / 2 MTok |")),
-    );
+    // The input price is there and cannot be read; output is new.
+    let unreadable = ANTHROPIC_PAGE
+        .replace(input, "| Example Large 1 | $7 / 2 MTok |")
+        .replace("$35 / MTok |", "$36 / MTok |");
+    bench.page.on("/pricing", ok(unreadable));
     for _ in 0..2 {
         bench.refreshed().await;
-        let (reason, count) = has_old();
-        assert!(reason.unwrap().contains("$7 / 2 MTok"));
-        assert_eq!(count, 9);
+        let (count, old) = prices();
+        assert_eq!((count, old.len()), (9, 1));
+        assert!(old[0].reason.contains("$7 / 2 MTok"));
+        assert_eq!(bench.headline("example-large-1"), amounts("7", "36"));
     }
     // One price is dropped and one changed: what is stated now holds.
     let changed =
         ANTHROPIC_PAGE.replace("$0.70 / MTok<sup>1</sup> | $35 / MTok |", " | $36 / MTok |");
-    assert_ne!(changed, ANTHROPIC_PAGE);
     bench.page.on("/pricing", ok(&changed));
     bench.refreshed().await;
-    assert_eq!(has_old(), (None, 8));
-    assert_eq!(bench.headline("example-large-1"), amounts("7", "36"));
-    // Its table is no longer found: old again, for that reason.
+    assert_eq!(prices(), (8, Vec::new()));
+    // A table is no longer found: its prices are old, and no others.
     bench.page.on(
         "/pricing",
-        ok(changed.replace("### Batch processing", "### Something else")),
+        ok(changed
+            .replace("### Batch processing", "### Something else")
+            .replace("$36 / MTok |", "$37 / MTok |")),
     );
     bench.refreshed().await;
-    assert!(has_old().0.unwrap().contains("no table was found"));
+    let (count, old) = prices();
+    assert_eq!((count, old.len()), (8, 2));
+    assert!(old[0].reason.contains("no table was found"));
+    assert_eq!(bench.headline("example-large-1"), amounts("7", "37"));
+    // A row with a cell too many leaves the standard prices old, and never
+    // shows another tier's as the model's.
+    bench.page.on(
+        "/pricing",
+        ok(ANTHROPIC_PAGE.replace(input, "| Example Large 1 | $1 | $7 / MTok |")),
+    );
+    bench.refreshed().await;
+    assert_eq!(bench.headline("example-large-1"), amounts("7", "37"));
+    let headline = bench.entry("example-large-1").headline_price.unwrap();
+    assert!(headline.input.unwrap().old.is_some());
+}
+
+#[tokio::test]
+async fn a_key_change_that_cannot_be_saved_is_undone() {
+    let bench = anthropic().await;
+    bench.turned_on().await;
+    let dir = bench.dir.path().join("remote-providers/anthropic");
+    let moved = dir.with_extension("moved");
+    let (from, to) = (dir.clone(), moved.clone());
+    bench.secrets.before_next_store(move || {
+        std::fs::rename(&from, &to).unwrap();
+        std::fs::write(&from, "in the way").unwrap();
+    });
+    let change = RemoteProviderChange {
+        credential: Some(CredentialChange::Save("another-key".into())),
+        ..Default::default()
+    };
+    let refused = bench.set(change).await.unwrap_err();
+    assert!(refused.contains("cannot be saved"), "{refused}");
+    std::fs::remove_file(&dir).unwrap();
+    std::fs::rename(&moved, &dir).unwrap();
+    let saved = bench
+        .secrets
+        .get(SecretKind::ProviderCredential, "anthropic");
+    assert_eq!(saved.as_deref(), Some(KEY));
+    bench.settled().await;
+    bench.api.seen();
+    assert_eq!(state(&bench.refreshed().await).0, ProviderState::Reachable);
+    assert!(bench
+        .api
+        .seen()
+        .iter()
+        .all(|seen| seen.headers["x-api-key"] == KEY));
+}
+
+#[tokio::test]
+async fn a_read_goes_on_when_its_caller_goes_away() {
+    let bench = anthropic().await;
+    bench.turned_on().await;
+    bench.api.seen();
+    let hold = Arc::new(Notify::new());
+    bench.api.on(
+        "/v1/models",
+        Answer {
+            hold: Some(hold.clone()),
+            ..ok(anthropic_list())
+        },
+    );
+    tokio::select! {
+        _ = bench.service.refresh("anthropic") => panic!("the answer is held"),
+        () = bench.api.asked() => {}
+    }
+    hold.notify_one();
+    assert!(!bench.settled().await.refreshing);
+}
+
+#[tokio::test]
+async fn settings_edited_by_hand_cannot_make_reads_race() {
+    let bench = Bench::new(shipped!("community-tokens-gateway")).await;
+    bench
+        .api
+        .on("/v1/models", ok(json!({"object": "list", "data": []})));
+    bench.turned_on().await;
+    let path = bench
+        .dir
+        .path()
+        .join("remote-providers/community-tokens-gateway/settings.json");
+    let saved: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let edited = |field: &str, value: Value| {
+        let mut settings = saved.clone();
+        settings[field] = value;
+        std::fs::write(&path, settings.to_string()).unwrap();
+        bench.restarted()
+    };
+    let quick = edited("refresh_interval_seconds", json!(0));
+    let provider = quick.provider(bench.id()).unwrap();
+    assert!(provider.due().unwrap() > Utc::now());
+    let wrong = edited("base_url", json!("not an address"));
+    let view = wrong.list().await.remove(0);
+    assert!(view
+        .unavailable_reason
+        .unwrap()
+        .contains("saved gateway address"));
+    assert!(wrong.provider(bench.id()).unwrap().due().is_none());
 }
 
 #[tokio::test]

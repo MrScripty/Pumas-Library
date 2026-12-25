@@ -9,7 +9,7 @@ use chrono::NaiveDate;
 
 use super::document::{flat, parse, plain, Block, Table};
 use super::price_list::{label, PriceListReading, PricedRow};
-use super::pricing::{note, Amount, Price, PriceCondition, Slot, PER_MILLION};
+use super::pricing::{clipped, note, Amount, Price, PriceCondition, Slot, PER_MILLION};
 use crate::plugins::remote_provider::{DocumentFormat, PriceUnit, RemoteModality};
 
 /// The label of the table that holds the standard price.
@@ -61,7 +61,7 @@ pub(super) fn read_price_list(text: &str, format: DocumentFormat) -> PriceListRe
                 } else {
                     unread_table(&table, prices, &condition)
                 };
-                held += ids.len() * (read.prices.len() + read.unread.notes.len());
+                held += ids.len() * (1 + read.prices.len() + read.unread.notes.len());
                 if held > MAX_PRICES {
                     return PriceListReading {
                         problems: vec!["the page has more prices than Pumas can hold".to_string()],
@@ -115,10 +115,11 @@ fn slot(feature: &str, tier: &Option<PriceCondition>) -> Option<Slot> {
 
 fn unread_table(table: &Table, prices: &str, tier: &Option<PriceCondition>) -> PricedRow {
     let mut row = PricedRow::default();
+    let prices = clipped(prices);
     for cells in &table.rows {
         if let (Some(feature), Some(cell)) = (cells.first(), cells.last()) {
             if cell.contains('$') {
-                let feature = plain(feature);
+                let feature = clipped(&plain(feature));
                 row.unread.add(
                     &format!("{feature}: {} ({prices})", plain(cell)),
                     slot(&feature, tier),
@@ -138,15 +139,17 @@ fn read_table(table: &Table, tier: &Option<PriceCondition>) -> PricedRow {
         if !cell.contains('$') {
             continue;
         }
-        let feature = plain(feature).trim_end_matches('*').to_string();
-        let known = feature_unit(&feature).filter(|_| cells.len() == table.header.len());
-        let Some((unit, modality)) = known else {
+        let feature = clipped(plain(feature).trim_end_matches('*'));
+        let known = feature_unit(&feature)
+            .filter(|_| cells.len() == table.header.len())
+            .and_then(|(unit, modality)| Some((unit, stated_modalities(&feature, modality)?)));
+        let Some((unit, modalities)) = known else {
             row.unread
                 .add(&format!("{feature}: {}", plain(cell)), slot(&feature, tier));
             continue;
         };
         for line in price_lines(cell) {
-            let read = read_line(&line, unit, modality).and_then(|(unit, amount, condition)| {
+            let read = read_line(&line, unit, &modalities).and_then(|(unit, amount, condition)| {
                 let condition = match (tier.clone(), condition) {
                     (Some(tier), Some(condition)) => Some(tier.and(condition).ok()?),
                     (tier, condition) => tier.or(condition),
@@ -163,6 +166,19 @@ fn read_table(table: &Table, tier: &Option<PriceCondition>) -> PricedRow {
         }
     }
     row
+}
+
+/// The modalities a row is for: by its name, or by what stands in parentheses
+/// after it. `None` for a remark that is not known, which may be a condition.
+fn stated_modalities(feature: &str, named: Option<RemoteModality>) -> Option<Vec<RemoteModality>> {
+    let remark = feature
+        .split_once(" (")
+        .map(|(_, remark)| remark.trim_end_matches(')'));
+    match (named, remark) {
+        (named, None | Some("including thinking tokens")) => Some(named.into_iter().collect()),
+        (None, Some(remark)) => modalities_in(remark),
+        (Some(_), Some(_)) => None,
+    }
 }
 
 /// The unit a row's prices are for, and the modality its name states.
@@ -207,13 +223,10 @@ type LinePrice = (PriceUnit, Amount, Option<PriceCondition>);
 
 /// One line such as `$2.00 (text / image), prompts <= 200k tokens`. `None`
 /// unless every part of it is understood.
-fn read_line(line: &str, unit: PriceUnit, modality: Option<RemoteModality>) -> Option<LinePrice> {
+fn read_line(line: &str, unit: PriceUnit, modalities: &[RemoteModality]) -> Option<LinePrice> {
     let (amount, mut rest) = dollars(line)?;
     let mut unit = unit;
-    let mut condition = PriceCondition {
-        modalities: modality.into_iter().collect(),
-        ..PriceCondition::default()
-    };
+    let mut condition = PriceCondition::default();
     let mut words: Vec<String> = Vec::new();
     // The same price per minute: `or $0.005/min`, `or ~$0.002/min`.
     if let Some(other) = rest.strip_prefix(" or ") {
@@ -245,11 +258,13 @@ fn read_line(line: &str, unit: PriceUnit, modality: Option<RemoteModality>) -> O
             if dollars(inner).is_some_and(|(_, after)| after.starts_with(" per ")) {
                 continue;
             }
-            let modalities = modalities(inner)?;
-            if !condition.modalities.is_empty() {
+            // What a line says holds before what its row's name says of all
+            // lines, unless the name is of one modality.
+            let stated = modalities_in(inner)?;
+            if !condition.modalities.is_empty() || (modalities.len() == 1 && stated != modalities) {
                 return None;
             }
-            condition.modalities = modalities;
+            condition.modalities = stated;
             words.push(inner.to_string());
         } else if let Some(after) = rest.strip_prefix("prompts ") {
             let (over, after) = if let Some(after) = after.strip_prefix("<= ") {
@@ -278,8 +293,11 @@ fn read_line(line: &str, unit: PriceUnit, modality: Option<RemoteModality>) -> O
             rest = after;
         }
     }
-    if let (true, Some(modality)) = (words.is_empty(), modality) {
-        words.push(format!("{modality:?}").to_lowercase());
+    if condition.modalities.is_empty() {
+        condition.modalities = modalities.to_vec();
+        if words.is_empty() {
+            words.extend(modalities.iter().map(|m| format!("{m:?}").to_lowercase()));
+        }
     }
     condition.description = words.join(", ");
     let condition = (condition != PriceCondition::default()).then_some(condition);
@@ -301,7 +319,7 @@ fn dollars(text: &str) -> Option<(Amount, &str)> {
 
 /// `text / image / video` or `text and thinking`; `None` for a word that is
 /// no modality.
-fn modalities(text: &str) -> Option<Vec<RemoteModality>> {
+fn modalities_in(text: &str) -> Option<Vec<RemoteModality>> {
     let mut found = Vec::new();
     for word in text.split(['/', ',']) {
         let modality = match word.trim() {
@@ -309,13 +327,15 @@ fn modalities(text: &str) -> Option<Vec<RemoteModality>> {
             "image" | "images" | "reference image" => RemoteModality::Image,
             "audio" => RemoteModality::Audio,
             "video" | "video at 1 FPS" => RemoteModality::Video,
+            // Named beside others only; Pumas has no modality for it.
+            "PDF" => continue,
             _ => return None,
         };
         if !found.contains(&modality) {
             found.push(modality);
         }
     }
-    Some(found)
+    (!found.is_empty()).then_some(found)
 }
 
 /// `200k` as 200000.

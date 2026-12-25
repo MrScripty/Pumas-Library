@@ -88,7 +88,7 @@ pub(super) fn effective_pricing(
     let current = model
         .pricing
         .as_ref()
-        .is_some_and(|pricing| pricing.stale_reason.is_none());
+        .is_some_and(|pricing| pricing.is_current(chrono::Utc::now()));
     match owner {
         Some(owner) if owner.mode == OwnerPriceMode::Override || !current => Some(ModelPricing {
             source: PriceOrigin::Owner,

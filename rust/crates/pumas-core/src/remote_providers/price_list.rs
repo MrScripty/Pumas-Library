@@ -11,7 +11,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 
 use super::document::{flat, parse, plain, Block, Table};
-use super::pricing::{consistent, note, ungrouped, Amount, Price, PriceCondition, Slot, Unread};
+use super::pricing::{
+    clipped, consistent, note, ungrouped, Amount, Price, PriceCondition, Slot, Unread,
+};
 use crate::plugins::remote_provider::{
     DocumentFormat, JoinField, PriceCells, PriceColumn, PriceRows, PriceTable, RowJoin,
     RowQualifier,
@@ -139,7 +141,7 @@ fn slot(table: &PriceTable, column: &PriceColumn) -> Slot {
 /// Where a table is on the page.
 #[derive(Debug, Default, Clone)]
 struct Place {
-    heading: Option<String>,
+    heading: Option<Rc<str>>,
     /// Shared, since a place is copied for each of its tables.
     anchors: Rc<Vec<String>>,
     label: Option<String>,
@@ -151,7 +153,7 @@ struct Place {
 impl Place {
     fn matches(&self, table: &PriceTable) -> bool {
         if let Some(heading) = &table.heading {
-            if self.heading.as_ref() != Some(heading) {
+            if self.heading.as_deref() != Some(heading.as_str()) {
                 return false;
             }
         }
@@ -173,9 +175,10 @@ impl Place {
     fn name(&self) -> String {
         let place = self
             .heading
-            .iter()
-            .chain(self.anchors.last())
-            .chain(&self.label)
+            .as_deref()
+            .into_iter()
+            .chain(self.anchors.last().map(String::as_str))
+            .chain(self.label.as_deref())
             .map(|name| format!("{name:?}"))
             .collect::<Vec<_>>()
             .join(", ");
@@ -195,10 +198,10 @@ fn tables(blocks: &[Block]) -> Vec<(&Table, Place)> {
         let mut is_anchor = false;
         match block {
             Block::Heading { text, anchor } => {
-                place.heading = Some(text.clone());
+                place.heading = Some(Rc::from(clipped(text)));
                 place.label_after_heading = false;
                 if let Some(anchor) = anchor {
-                    place.anchors = Rc::new(vec![anchor.clone()]);
+                    place.anchors = Rc::new(vec![clipped(anchor)]);
                     place.label_after_anchor = false;
                 }
             }
@@ -207,7 +210,7 @@ fn tables(blocks: &[Block]) -> Vec<(&Table, Place)> {
                 if !last_was_anchor {
                     place.anchors = Rc::default();
                 }
-                Rc::make_mut(&mut place.anchors).push(id.clone());
+                Rc::make_mut(&mut place.anchors).push(clipped(id));
                 place.label = None;
                 place.label_after_anchor = false;
                 is_anchor = true;
@@ -226,10 +229,14 @@ fn tables(blocks: &[Block]) -> Vec<(&Table, Place)> {
     found
 }
 
+/// Longer lines are no name. A label is copied for each of its tables.
+const MAX_LABEL: usize = 100;
+
 /// A line that stands alone as a name: a few words and no sentence.
 pub(super) fn label(paragraph: &str) -> Option<String> {
     let text = plain(paragraph);
     (!text.is_empty()
+        && text.len() <= MAX_LABEL
         && text.split(' ').count() <= 5
         && !paragraph.trim().contains('\n')
         && !text.ends_with(['.', ':', ',', ';', '!', '?'])
@@ -317,7 +324,7 @@ impl Reader<'_> {
         self.paragraphs.iter().find_map(|text| {
             let sentence = &text[text.find(begins)?..];
             let end = sentence.find(". ").unwrap_or(sentence.len());
-            Some(sentence[..end].trim_end_matches('.').to_string())
+            Some(clipped(sentence[..end].trim_end_matches('.')))
         })
     }
 
@@ -328,15 +335,23 @@ impl Reader<'_> {
         };
         for cells in &table.rows {
             if cells.len() != table.header.len() {
-                note(
-                    &mut reading.problems,
-                    &format!(
-                        "a row that starts with {:?} has {} cells under {} columns",
-                        cells.first().map(|cell| plain(cell)).unwrap_or_default(),
-                        cells.len(),
-                        table.header.len()
-                    ),
+                // Which cell is whose is unknown, the model's name included.
+                let reason = format!(
+                    "a row that starts with {:?} has {} cells under {} columns",
+                    cells
+                        .first()
+                        .map(|cell| clipped(&plain(cell)))
+                        .unwrap_or_default(),
+                    cells.len(),
+                    table.header.len()
                 );
+                note(&mut reading.problems, &reason);
+                for column in &map.columns {
+                    reading
+                        .missing
+                        .entry(slot(map, column))
+                        .or_insert_with(|| clipped(&reason));
+                }
                 continue;
             }
             let (name, qualifiers) = named(&plain(&cells[model_at]));

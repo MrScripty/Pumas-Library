@@ -95,3 +95,64 @@ fn a_page_without_the_known_columns_says_so() {
     assert!(reading.problems[0].contains("has no table with the columns"));
     assert!(reading.rows["example-flash"].prices.is_empty());
 }
+
+#[test]
+fn a_remark_on_a_row_that_is_not_known_leaves_it_unread() {
+    let page = PAGE.replace(
+        "<td>Output price</td>",
+        "<td>Output price (long context)</td>",
+    );
+    assert_ne!(page, PAGE);
+    let reading = read(&page);
+    let noted = reading.rows.values().any(|row| {
+        row.unread
+            .notes
+            .iter()
+            .any(|note| note.contains("long context"))
+    });
+    assert!(noted, "{reading:?}");
+}
+
+#[test]
+fn a_page_that_repeats_long_names_is_read_in_little_memory() {
+    let many = 20_000;
+    let long = "x".repeat(200_000);
+    let table = "| Feature | Free |\n| --- | --- |\n| a | b |\n\n";
+    let ids: String = (0..many).map(|at| format!("`m{at}`, ")).collect();
+    for page in [
+        format!("## {long}\n\n{}", table.repeat(many)),
+        format!(
+            "## One\n\n*[`one`](x) {ids}*\n\n{long}\n\n{}",
+            table.repeat(many)
+        ),
+    ] {
+        read(&page);
+    }
+}
+
+#[test]
+fn a_row_can_name_the_modalities_its_price_covers() {
+    use RemoteModality::{Audio, Image, Text, Video};
+    let page = PAGE.replace(
+        "<td>Output price</td>",
+        "<td>Output price (text, image, video, PDF)</td>",
+    );
+    let covered = read(&page)
+        .rows
+        .values()
+        .flat_map(|row| row.prices.clone())
+        .filter_map(|price| price.condition)
+        .any(|condition| condition.modalities == [Text, Image, Video]);
+    assert!(covered);
+    // A line says it more closely than its row's name.
+    let line = |text, row: &[RemoteModality]| {
+        let (_, _, condition) = read_line(text, PriceUnit::InputToken, row)?;
+        Some(condition?.modalities)
+    };
+    let row = [Text, Image, Video];
+    assert_eq!(line("$0.30 (audio)", &row), Some(vec![Audio]));
+    assert_eq!(line("$0.30", &row), Some(row.to_vec()));
+    assert_eq!(line("$0.30 (audio)", &[Image]), None);
+    assert_eq!(modalities_in("audio, PDF"), Some(vec![Audio]));
+    assert_eq!(modalities_in("PDF"), None);
+}

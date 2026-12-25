@@ -22,7 +22,8 @@ use super::catalog::{read_entry, read_prices, PriceReading, RemoteModel, LIFECYC
 use super::gemini;
 use super::price_list::{self, PriceListReading, PricedRow};
 use super::pricing::{
-    clipped, lost, Amount, HeadlinePrice, ModelPricing, Price, PriceOrigin, Slot, PER_MILLION,
+    clipped, with_unreadable, Amount, HeadlinePrice, ModelPricing, Price, PriceOrigin, Slot,
+    PER_MILLION,
 };
 use super::settings::{
     effective_pricing, load, notice_lines, notice_version, save, OwnerPrice, OwnerPriceMode,
@@ -106,6 +107,9 @@ struct StoredCatalog {
     /// When the last read finished, whatever its result.
     #[serde(default)]
     last_read_at: Option<String>,
+    /// When the site with the price list says to ask again.
+    #[serde(default)]
+    pricing_retry_at: Option<String>,
 }
 
 impl StoredCatalog {
@@ -120,7 +124,20 @@ impl StoredCatalog {
             pricing_failure: None,
             failures: 0,
             last_read_at: None,
+            pricing_retry_at: None,
         }
+    }
+
+    /// Until when the provider, or its price list's site, asked not to be
+    /// contacted. `None` when that is over.
+    fn waits_until(&self) -> Option<DateTime<Utc>> {
+        let provider = self.status.as_ref().and_then(|s| s.retry_at.as_deref());
+        [provider, self.pricing_retry_at.as_deref()]
+            .into_iter()
+            .flatten()
+            .filter_map(parsed)
+            .filter(|until| *until > Utc::now())
+            .max()
     }
 
     /// Records a read that got no list. `status` is what to show: a missing
@@ -324,7 +341,8 @@ impl DiscoveredRemoteModel {
                 "missing_credential",
                 format!("{name}: {}", reason("no API key")),
             )),
-            ProviderState::RateLimited => Some((
+            // Without a stated time the next request is sent.
+            ProviderState::RateLimited if self.status.retry_at.is_some() => Some((
                 "rate_limited",
                 format!("{name}: {}", reason("the provider asked to wait")),
             )),
@@ -461,8 +479,12 @@ struct KeyPlace {
     saved_for: Option<String>,
 }
 
+fn time_text(time: DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
 fn now_text() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+    time_text(Utc::now())
 }
 
 fn parsed(time: &str) -> Option<DateTime<Utc>> {
@@ -596,6 +618,19 @@ impl RemoteProviders {
         change: RemoteProviderChange,
     ) -> Result<RemoteProviderView, String> {
         let provider = self.provider(id)?.clone();
+        let service = self.clone();
+        // A change writes in two places, so it runs to its end even when the
+        // caller goes away.
+        tokio::spawn(async move { service.set_whole(&provider, change).await })
+            .await
+            .unwrap_or_else(|error| Err(format!("the change stopped: {error}")))
+    }
+
+    async fn set_whole(
+        &self,
+        provider: &Arc<Provider>,
+        change: RemoteProviderChange,
+    ) -> Result<RemoteProviderView, String> {
         let manifest = provider.manifest.clone();
         let _one_at_a_time = provider.changing.lock().await;
         let before = provider.lock().settings.clone()?;
@@ -611,44 +646,16 @@ impl RemoteProviders {
         };
         let origin = base_url(&manifest, &settings).to_string();
         let new_key = credential.is_some();
-        let mut unbound = None;
-        if new_key
-            && before
-                .credential_origin
-                .as_ref()
-                .is_some_and(|saved_for| *saved_for != origin)
-        {
-            // The new key replaces one for another origin. Should a later
-            // step fail, it must not count as a key for that origin.
-            let mut without = before.clone();
-            without.credential_origin = None;
-            provider.replace_settings(without).await?;
-            unbound = Some(before.clone());
-        }
-        if let Some(credential) = credential {
-            settings.credential_origin = match &credential {
-                CredentialChange::Save(_) => Some(origin.clone()),
-                CredentialChange::Remove => None,
-            };
-            if let Err((reason, unchanged)) = self.write_key(&manifest.id, credential).await {
-                return Err(match unbound {
-                    None => reason,
-                    // The key from before is still the saved one.
-                    Some(before) if unchanged => provider
-                        .replace_settings(before)
-                        .await
-                        .err()
-                        .map_or(reason.clone(), |also| {
-                            format!("{reason}; the key from before must be entered again: {also}")
-                        }),
-                    Some(_) => format!("{reason}; the key from before must be entered again"),
-                });
+        match credential {
+            None => provider.save(&settings).await?,
+            Some(credential) => {
+                settings.credential_origin = match &credential {
+                    CredentialChange::Save(_) => Some(origin.clone()),
+                    CredentialChange::Remove => None,
+                };
+                self.write_both(provider, credential, &before, &settings)
+                    .await?;
             }
-        }
-        {
-            let dir = provider.dir.clone();
-            let to_save = settings.clone();
-            blocking(move || save(&dir, &to_save)).await?;
         }
         let read_again = {
             let mut state = provider.lock();
@@ -662,7 +669,10 @@ impl RemoteProviders {
             if moved || new_key {
                 state.credential = None;
             }
-            let read_again = on && (!was_on || moved || new_key);
+            // Turning a provider on does not cut a wait it asked for short;
+            // another key or gateway has no such wait.
+            let read_again =
+                on && (moved || new_key || (!was_on && state.catalog.waits_until().is_none()));
             if moved || new_key || on != was_on {
                 state.outdate();
             }
@@ -670,14 +680,91 @@ impl RemoteProviders {
             state.settings = Ok(settings);
             read_again
         };
+        self.start(provider, read_again);
+        Ok(self.view(provider).await)
+    }
+
+    /// Tells listeners and the scheduler, and starts a read where wanted.
+    fn start(&self, provider: &Arc<Provider>, read: bool) {
         self.changed();
-        if read_again {
-            let service = self.clone();
-            let provider = provider.clone();
+        if read {
+            let (service, provider) = (self.clone(), provider.clone());
             tokio::spawn(async move { service.read(&provider, Because::Changed).await });
         }
         provider.wake.notify_one();
-        Ok(self.view(&provider).await)
+    }
+
+    /// Writes the key to the keychain and the settings to their file. When
+    /// the second fails, the first is undone.
+    async fn write_both(
+        &self,
+        provider: &Arc<Provider>,
+        credential: CredentialChange,
+        before: &ProviderSettings,
+        after: &ProviderSettings,
+    ) -> Result<(), String> {
+        let id = &provider.manifest.id;
+        let origin = base_url(&provider.manifest, after);
+        let previous = self.saved_key(id).await;
+        // The new key replaces one for another origin. Should a later step
+        // fail, it must not count as a key for that origin.
+        let unbound = before
+            .credential_origin
+            .as_ref()
+            .is_some_and(|saved_for| saved_for != origin);
+        if unbound {
+            let without = ProviderSettings {
+                credential_origin: None,
+                ..before.clone()
+            };
+            provider.save(&without).await?;
+            provider.use_settings(without);
+        }
+        let wanted = match credential {
+            CredentialChange::Save(secret) => Some(secret),
+            CredentialChange::Remove => None,
+        };
+        let written = match self.write_key(id, wanted).await {
+            Ok(()) => provider.save(after).await,
+            Err(reason) => Err(reason),
+        };
+        let Err(reason) = written else {
+            return Ok(());
+        };
+        let restored = async {
+            let previous = previous?;
+            let saved = self.saved_key(id).await?;
+            let text = |key: &Option<Secret>| key.as_ref().map(|key| key.expose().to_string());
+            if text(&saved) != text(&previous) {
+                self.write_key(id, previous).await?;
+            }
+            if unbound {
+                provider.save(before).await?;
+            }
+            Ok::<_, String>(())
+        }
+        .await;
+        if restored.is_ok() {
+            provider.use_settings(before.clone());
+        } else {
+            // What the keychain holds now is looked up again.
+            let settings = provider.lock().settings.clone()?;
+            provider.use_settings(settings);
+        }
+        let read = {
+            let mut state = provider.lock();
+            let read = is_on(&provider.manifest, before) && state.catalog.waits_until().is_none();
+            state.refreshing |= read;
+            read
+        };
+        self.start(provider, read);
+        Err(match (restored, before.credential_origin.is_some()) {
+            (Err(_), true) if unbound => {
+                format!("{reason}; the API key from before must be entered again")
+            }
+            (Err(_), true) => format!("{reason}; check the API key, it may have changed"),
+            _ => reason,
+        })
     }
 
     /// Reads an enabled provider's list and prices now, and waits for it.
@@ -689,7 +776,19 @@ impl RemoteProviders {
                 provider.manifest.display_name
             ));
         }
-        self.read(&provider, Because::Asked).await;
+        let waits_until = provider.lock().catalog.waits_until();
+        if let Some(until) = waits_until {
+            return Err(format!(
+                "{} asked not to be contacted before {}; Pumas reads it again after that",
+                provider.manifest.display_name,
+                until.format("%Y-%m-%d %H:%M:%S UTC")
+            ));
+        }
+        // The read goes on when the caller goes away: others may show it.
+        let (service, reads) = (self.clone(), provider.clone());
+        tokio::spawn(async move { service.read(&reads, Because::Asked).await })
+            .await
+            .map_err(|error| format!("the read stopped: {error}"))?;
         Ok(self.view(&provider).await)
     }
 
@@ -831,32 +930,18 @@ impl RemoteProviders {
             .map_err(|refusal| refusal.into_reason())
     }
 
-    /// Saves or removes the key. The refusal says whether the saved key is
-    /// still the one from before.
-    async fn write_key(&self, id: &str, change: CredentialChange) -> Result<(), (String, bool)> {
-        let account = id.to_string();
-        let (wanted, change) = match change {
-            CredentialChange::Save(secret) => (Some(secret.clone()), Some(secret)),
-            CredentialChange::Remove => (None, None),
-        };
-        let written = self
-            .inner
+    /// Saves the key, or removes it.
+    async fn write_key(&self, account: &str, key: Option<Secret>) -> Result<(), String> {
+        let account = account.to_string();
+        self.inner
             .secrets
-            .blocking(move |secrets| match &change {
-                Some(secret) => secrets.store(SecretKind::ProviderCredential, &account, secret),
+            .blocking(move |secrets| match &key {
+                Some(key) => secrets.store(SecretKind::ProviderCredential, &account, key),
                 None => secrets.delete(SecretKind::ProviderCredential, &account),
             })
             .await
-            .map_err(|error| error.to_string())
-            .and_then(|written| written.map_err(|refusal| refusal.into_reason()));
-        let Err(reason) = written else {
-            return Ok(());
-        };
-        let unchanged = match self.saved_key(id).await {
-            Ok(Some(saved)) => wanted.is_none_or(|wanted| wanted.expose() != saved.expose()),
-            _ => false,
-        };
-        Err((reason, unchanged))
+            .map_err(|error| error.to_string())?
+            .map_err(|refusal| refusal.into_reason())
     }
 
     /// One read of the list, the prices and, where declared, the key check.
@@ -955,7 +1040,15 @@ impl RemoteProviders {
 
 impl Provider {
     fn open(manifest: Arc<RemoteProviderManifest>, dir: PathBuf) -> Self {
-        let settings = load(&dir);
+        let settings = load(&dir).and_then(|mut settings| {
+            // The file may have been edited by hand.
+            if let Some(address) = settings.base_url.take() {
+                settings.base_url = Some(owner_origin(&address).map_err(|reason| {
+                    format!("this provider's saved gateway address cannot be used: {reason}")
+                })?);
+            }
+            Ok(settings)
+        });
         let base = settings
             .as_ref()
             .map(|settings| base_url(&manifest, settings).to_string())
@@ -992,15 +1085,18 @@ impl Provider {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Saves and uses other settings, and ends a read under the old ones.
-    async fn replace_settings(&self, settings: ProviderSettings) -> Result<(), String> {
-        let (dir, to_save) = (self.dir.clone(), settings.clone());
-        blocking(move || save(&dir, &to_save)).await?;
+    async fn save(&self, settings: &ProviderSettings) -> Result<(), String> {
+        let (dir, settings) = (self.dir.clone(), settings.clone());
+        blocking(move || save(&dir, &settings)).await
+    }
+
+    /// Takes over other settings or another key, and ends a read under the
+    /// old ones.
+    fn use_settings(&self, settings: ProviderSettings) {
         let mut state = self.lock();
         state.settings = Ok(settings);
         state.credential = None;
         state.outdate();
-        Ok(())
     }
 
     fn is_on(&self) -> bool {
@@ -1056,7 +1152,7 @@ impl Provider {
         }
         let catalog = &state.catalog;
         let Some(last) = catalog.last_read_at.as_deref().and_then(parsed) else {
-            return Some(Utc::now());
+            return Some(DateTime::<Utc>::MIN_UTC);
         };
         let interval = Duration::from_secs(self.interval(settings));
         let wait = match catalog.failures {
@@ -1069,18 +1165,14 @@ impl Provider {
             .ok()
             .and_then(|wait| last.checked_add_signed(wait))
             .unwrap_or(DateTime::<Utc>::MAX_UTC);
-        let not_before = catalog
-            .status
-            .as_ref()
-            .and_then(|status| status.retry_at.as_deref())
-            .and_then(parsed);
-        Some(not_before.map_or(at, |retry| at.max(retry)))
+        Some(catalog.waits_until().map_or(at, |until| at.max(until)))
     }
 
     fn interval(&self, settings: &ProviderSettings) -> u64 {
         settings
             .refresh_interval_seconds
             .unwrap_or(self.manifest.remote.catalog.refresh_interval_seconds)
+            .max(MIN_REFRESH_INTERVAL_SECONDS)
     }
 
     fn catalog_source(&self, settings: &ProviderSettings) -> String {
@@ -1499,7 +1591,7 @@ fn status_of(manifest: &RemoteProviderManifest, reply: &Reply) -> ProviderStatus
         retry_at: reply
             .retry_at
             .filter(|_| state == ProviderState::RateLimited)
-            .map(|time| time.to_rfc3339_opts(SecondsFormat::Secs, true)),
+            .map(time_text),
         observed_at: now_text(),
     }
 }
@@ -1583,13 +1675,25 @@ async fn read_catalog(
         let (entries, left_out) = read_list(manifest, transport, &plan.base, sent).await?;
         let observed_at = now_text();
         let last = next.models.clone();
-        let priced = price(manifest, transport, &plan.base, entries, last, &observed_at)
+        let page = match &manifest.remote.pricing {
+            PricingSource::PriceList(list) => Some(fetch_price_list(transport, list).await),
+            _ => None,
+        };
+        let unfetched = match &page {
+            Some(Err(failure)) => Some(failure.retry_at),
+            _ => None,
+        };
+        let page = page.map(|page| page.map_err(|failure| failure.reason));
+        let priced = price(manifest, &plan.base, page, entries, last, &observed_at)
             .await
             .map_err(provider_error)?;
-        Ok::<_, ProviderStatus>((priced, left_out, observed_at))
+        Ok::<_, ProviderStatus>((priced, unfetched, left_out, observed_at))
     };
+    let unfetched_prices;
     let status = match read.await {
-        Ok(((models, pricing_failure), left_out, observed_at)) => {
+        Ok(((models, pricing_failure), unfetched, left_out, observed_at)) => {
+            unfetched_prices = unfetched.is_some();
+            next.pricing_retry_at = unfetched.flatten().map(time_text);
             next.models = models;
             next.pricing_failure = pricing_failure;
             next.catalog_failure = left_out.map(|reason| ReadFailure {
@@ -1615,6 +1719,8 @@ async fn read_catalog(
         ProviderState::ProviderError | ProviderState::RateLimited => {
             next.failures.saturating_add(1)
         }
+        // A page that was fetched and not understood is not soon another.
+        _ if unfetched_prices => next.failures.saturating_add(1),
         _ => 0,
     };
     next.status = Some(status);
@@ -1767,22 +1873,16 @@ type Priced = (Vec<RemoteModel>, Option<ReadFailure>);
 /// one, with why. `Err` only when reading itself broke off.
 async fn price(
     manifest: &Arc<RemoteProviderManifest>,
-    transport: &Transport,
     base: &Url,
+    page: Option<Result<String, String>>,
     entries: Vec<(RemoteModel, Value)>,
     previous: Vec<RemoteModel>,
     observed_at: &str,
 ) -> Result<Priced, String> {
-    let (source_url, page) = match &manifest.remote.pricing {
-        PricingSource::Free(free) => (free.terms_url.clone(), None),
-        PricingSource::Catalog(_) => {
-            let list = api_url(base, &manifest.remote.catalog.path)?;
-            (list.to_string(), None)
-        }
-        PricingSource::PriceList(list) => {
-            let page = fetch_price_list(transport, list).await;
-            (list.url.clone(), Some(page))
-        }
+    let source_url = match &manifest.remote.pricing {
+        PricingSource::Free(free) => free.terms_url.clone(),
+        PricingSource::Catalog(_) => api_url(base, &manifest.remote.catalog.path)?.to_string(),
+        PricingSource::PriceList(list) => list.url.clone(),
     };
     let (manifest, observed_at) = (manifest.clone(), observed_at.to_string());
     // A page can be long and is not trusted, so it is not read on a thread
@@ -1856,6 +1956,7 @@ fn priced(
             (PriceOrigin::PriceList, readings)
         }
     };
+    let today = Utc::now().date_naive();
     let last: HashMap<&str, &ModelPricing> = previous
         .iter()
         .filter_map(|model| Some((model.id.as_str(), model.pricing.as_ref()?)))
@@ -1871,11 +1972,11 @@ fn priced(
                 }
                 (PriceReading::Unreadable(reason), Some(last)) => (Some(stale(last, reason)), None),
                 (PriceReading::Prices { prices, unread }, last) => {
-                    let kept = last.and_then(|last| {
-                        Some(stale(last, lost(last, &prices, &unread, &missing)?))
-                    });
-                    let read = || pricing(origin, prices, unread.notes);
-                    (Some(kept.unwrap_or_else(read)), None)
+                    let prices = match last {
+                        Some(last) => with_unreadable(prices, last, &unread, &missing, today),
+                        None => prices,
+                    };
+                    (Some(pricing(origin, prices, unread.notes)), None)
                 }
             };
             model
@@ -1895,13 +1996,29 @@ fn stale(last: &ModelPricing, reason: String) -> ModelPricing {
     }
 }
 
+/// Why a price list was not fetched, and when its site says to ask again.
+struct Unfetched {
+    reason: String,
+    retry_at: Option<DateTime<Utc>>,
+}
+
 /// The page, fetched without the key or any header of the provider's API.
-async fn fetch_price_list(transport: &Transport, list: &PriceListSource) -> Result<String, String> {
-    let url = Url::parse(&list.url).map_err(|error| error.to_string())?;
+async fn fetch_price_list(
+    transport: &Transport,
+    list: &PriceListSource,
+) -> Result<String, Unfetched> {
+    let failed = |reason| Unfetched {
+        reason,
+        retry_at: None,
+    };
+    let url = Url::parse(&list.url).map_err(|error| failed(error.to_string()))?;
     let host = url.host_str().unwrap_or_default().to_string();
-    let reply = transport.get(url, HeaderMap::new()).await?;
+    let reply = transport.get(url, HeaderMap::new()).await.map_err(failed)?;
     if !reply.is_success() {
-        return Err(format!("{host} answered HTTP {}", reply.status));
+        return Err(Unfetched {
+            reason: format!("{host} answered HTTP {}", reply.status),
+            retry_at: reply.retry_at,
+        });
     }
     Ok(reply.text())
 }

@@ -115,12 +115,14 @@ impl std::fmt::Display for Amount {
     }
 }
 
-/// `1,234,567` as `1234567`; `None` when the commas do not group thousands.
+/// `1,234,567` or `1234567` as `1234567`; `None` when the commas do not group
+/// thousands.
 pub(super) fn ungrouped(text: &str) -> Option<String> {
     let mut groups = text.split(',');
     let first = groups.next()?;
     let digits = |group: &str| group.bytes().all(|byte| byte.is_ascii_digit());
-    if first.is_empty() || first.len() > 3 || !digits(first) {
+    let grouped = first.len() < text.len();
+    if first.is_empty() || (grouped && first.len() > 3) || !digits(first) {
         return None;
     }
     let mut joined = first.to_string();
@@ -276,8 +278,14 @@ impl PriceCondition {
             text.as_deref()
                 .and_then(|text| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok())
         };
-        day(&self.valid_from).is_none_or(|from| today >= from)
-            && day(&self.valid_through).is_none_or(|through| today <= through)
+        day(&self.valid_from).is_none_or(|from| today >= from) && !self.is_over(today)
+    }
+
+    fn is_over(&self, today: NaiveDate) -> bool {
+        self.valid_through
+            .as_deref()
+            .and_then(|text| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok())
+            .is_some_and(|through| today > through)
     }
 }
 
@@ -291,6 +299,18 @@ pub struct Price {
     pub amount: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<PriceCondition>,
+    /// Present when this price could not be read again and is an earlier one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old: Option<OldPrice>,
+}
+
+/// When an earlier price was read, and why there is no newer one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct OldPrice {
+    /// RFC 3339.
+    pub observed_at: String,
+    pub reason: String,
 }
 
 impl Price {
@@ -312,6 +332,7 @@ impl Price {
             per,
             amount: amount.to_string(),
             condition,
+            old: None,
         })
     }
 
@@ -380,23 +401,41 @@ impl Unread {
     }
 }
 
-/// Why `read` must not replace `last`: the source still states a price that
-/// `last` has, and Pumas can no longer read it. A price that the source
-/// dropped or changed is no reason, so an old price ends with its cause.
-pub(super) fn lost(
+/// `read` with those of the last prices that the source still states and Pumas
+/// can no longer read. Each keeps its own age, so a new price always applies
+/// at once and an old one is never shown as new. One that the source dropped
+/// or changed is not kept.
+pub(super) fn with_unreadable(
+    mut read: Vec<Price>,
     last: &ModelPricing,
-    read: &[Price],
     unread: &Unread,
     missing: &BTreeMap<Slot, String>,
-) -> Option<String> {
-    let had: BTreeSet<Slot> = last.prices.iter().map(Price::slot).collect();
-    let has: BTreeSet<Slot> = read.iter().map(Price::slot).collect();
-    unread
-        .slots
+    today: NaiveDate,
+) -> Vec<Price> {
+    let known: BTreeSet<_> = read.iter().map(Price::key).collect();
+    let kept: Vec<Price> = last
+        .prices
         .iter()
-        .chain(missing)
-        .find(|(slot, _)| had.contains(slot) && !has.contains(slot))
-        .map(|(_, reason)| format!("part of the price could not be read: {reason}"))
+        .filter(|price| !price.is_zero() && !known.contains(&price.key()))
+        .filter(|price| !price.condition.as_ref().is_some_and(|c| c.is_over(today)))
+        .filter_map(|price| {
+            let slot = price.slot();
+            let reason = unread.slots.get(&slot).or_else(|| missing.get(&slot))?;
+            let observed_at = price
+                .old
+                .as_ref()
+                .map_or(&last.observed_at, |old| &old.observed_at);
+            Some(Price {
+                old: Some(OldPrice {
+                    observed_at: observed_at.clone(),
+                    reason: reason.clone(),
+                }),
+                ..price.clone()
+            })
+        })
+        .collect();
+    read.extend(kept);
+    read
 }
 
 /// Where a price came from.
@@ -433,7 +472,8 @@ pub struct ModelPricing {
     /// Prices the source states that Pumas could not read, with why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<String>,
-    /// Why these are the last prices read and not the current ones.
+    /// Why all of these are the last prices read and not the current ones.
+    /// Single ones say so in `old`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_reason: Option<String>,
 }
@@ -455,15 +495,25 @@ pub struct HeadlinePrice {
 }
 
 impl ModelPricing {
+    /// Whether the prices a request is judged by were read last time.
+    pub fn is_current(&self, now: DateTime<Utc>) -> bool {
+        let headline = self.headline(now);
+        self.stale_reason.is_none()
+            && [headline.input, headline.output, headline.other]
+                .iter()
+                .flatten()
+                .all(|price| price.old.is_none())
+    }
+
     /// The standard text price today. The shortest prompts' price is taken
     /// where the price depends on the prompt's length, and a price outside
     /// any time window before one inside it.
     pub fn headline(&self, now: DateTime<Utc>) -> HeadlinePrice {
         let today = now.date_naive();
-        let pick = |unit: PriceUnit| {
+        let pick = |wanted: &dyn Fn(&Price) -> bool| {
             self.prices
                 .iter()
-                .filter(|price| price.unit == unit)
+                .filter(|price| wanted(price))
                 .filter(|price| {
                     price.condition.as_ref().is_none_or(|condition| {
                         condition.tier.is_none()
@@ -473,31 +523,36 @@ impl ModelPricing {
                     })
                 })
                 .min_by_key(|price| {
-                    price.condition.as_ref().map_or((0, false, false), |c| {
-                        (
-                            c.prompt_tokens_over.unwrap_or(0),
-                            c.utc_window.is_some(),
-                            // Conditions known only by their wording (such
-                            // as an off-peak row) come after plain prices.
-                            !c.is_typed(),
-                        )
-                    })
+                    let old = price.old.is_some();
+                    price
+                        .condition
+                        .as_ref()
+                        .map_or((0, false, false, old), |c| {
+                            (
+                                c.prompt_tokens_over.unwrap_or(0),
+                                c.utc_window.is_some(),
+                                // Conditions known only by their wording (such
+                                // as an off-peak row) come after plain prices.
+                                !c.is_typed(),
+                                old,
+                            )
+                        })
                 })
                 .cloned()
         };
-        let (mut input, mut output) = (pick(PriceUnit::InputToken), pick(PriceUnit::OutputToken));
+        let mut input = pick(&|price| price.unit == PriceUnit::InputToken);
+        let mut output = pick(&|price| price.unit == PriceUnit::OutputToken);
         let mut other = None;
         // "0 in, 0 out" beside a real charge is not what the model costs.
-        if [&input, &output].into_iter().flatten().all(Price::is_zero) {
-            other = self.prices.iter().find(|price| !price.is_zero()).cloned();
-            if other.is_some() {
-                (input, output) = (None, None);
-            }
+        let tokens_cost_nothing = [&input, &output].into_iter().flatten().all(Price::is_zero);
+        if tokens_cost_nothing && self.prices.iter().any(|price| !price.is_zero()) {
+            other = pick(&|price| !price.is_zero());
+            (input, output) = (None, None);
         }
         let shown = [&input, &output, &other];
         let varies = self.prices.iter().any(|price| {
             let headline = matches!(price.unit, PriceUnit::InputToken | PriceUnit::OutputToken);
-            (headline || other.is_some() && !price.is_zero())
+            (headline || tokens_cost_nothing && !price.is_zero())
                 && !shown.iter().any(|shown| shown.as_ref() == Some(price))
         });
         HeadlinePrice {
@@ -620,6 +675,7 @@ mod tests {
             per: PER_MILLION,
             amount: amount.into(),
             condition,
+            old: None,
         }
     }
 
@@ -734,31 +790,78 @@ mod tests {
     }
 
     #[test]
-    fn only_a_price_that_is_still_stated_and_unreadable_keeps_the_last_ones() {
+    fn a_number_is_read_with_and_without_commas() {
+        for text in ["123,000", "123000"] {
+            assert_eq!(ungrouped(text).as_deref(), Some("123000"));
+        }
+        for text in ["", "1234,567", "12,34", "1,", ",123", "1 000"] {
+            assert_eq!(ungrouped(text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_price_is_kept_with_its_age_beside_the_new_ones() {
         use PriceUnit::{InputToken, OutputToken};
+        let day = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
         let last = pricing(vec![
             price(InputToken, "1", None),
             price(OutputToken, "4", None),
             price(OutputToken, "2", Some("batch")),
         ]);
-        let read = [price(InputToken, "3", None)];
+        let none = BTreeMap::new();
+        let shown = |prices: &[Price]| {
+            prices
+                .iter()
+                .map(|price| (price.amount.clone(), price.old.is_some()))
+                .collect::<Vec<_>>()
+        };
+        let new_input = || vec![price(InputToken, "3", None)];
+        // Output is no longer stated: gone, whatever else is unread.
         let mut unread = Unread::default();
         unread.add("something else: $5", []);
-        let none = BTreeMap::new();
-        assert_eq!(
-            lost(&last, &read, &unread, &none),
-            None,
-            "output was dropped"
-        );
+        let read = with_unreadable(new_input(), &last, &unread, &none, day);
+        assert_eq!(shown(&read), [("3".into(), false)]);
+        // It is stated and unreadable: the last one stays, marked.
         unread.add("Output: call us", [(OutputToken, None)]);
-        assert!(lost(&last, &read, &unread, &none)
-            .unwrap()
-            .contains("call us"));
+        let read = with_unreadable(new_input(), &last, &unread, &none, day);
+        assert_eq!(shown(&read), [("3".into(), false), ("4".into(), true)]);
+        assert!(read[1].old.as_ref().unwrap().reason.contains("call us"));
+        assert!(!pricing(read.clone()).is_current(Utc::now()));
+        // Its age is that of its own reading, however often this repeats.
+        let mut later = pricing(read);
+        later.observed_at = "2026-01-05T00:00:00Z".into();
+        let read = with_unreadable(new_input(), &later, &unread, &none, day);
+        assert_eq!(read[1].old.as_ref().unwrap().observed_at, last.observed_at);
+        // A table that is gone keeps only what it priced.
         let batch = BTreeMap::from([((OutputToken, Some("batch".into())), "no table".into())]);
-        let both = [price(InputToken, "3", None), price(OutputToken, "5", None)];
-        assert!(lost(&last, &both, &Unread::default(), &batch).is_some());
-        let other = BTreeMap::from([((OutputToken, Some("flex".into())), "no table".into())]);
-        assert_eq!(lost(&last, &both, &Unread::default(), &other), None);
+        let both = vec![price(InputToken, "3", None), price(OutputToken, "5", None)];
+        let read = with_unreadable(both, &last, &Unread::default(), &batch, day);
+        assert_eq!(
+            shown(&read),
+            [("3".into(), false), ("5".into(), false), ("2".into(), true)]
+        );
+        assert!(pricing(read).is_current(Utc::now()));
+    }
+
+    #[test]
+    fn an_off_peak_price_does_not_stand_in_for_an_unreadable_standard_one() {
+        let off_peak = PriceCondition {
+            description: "off-peak".into(),
+            ..PriceCondition::default()
+        };
+        let last = pricing(vec![price(PriceUnit::InputToken, "4", None)]);
+        let mut unread = Unread::default();
+        unread.add("Input: ask", [(PriceUnit::InputToken, None)]);
+        let read = vec![Price {
+            condition: Some(off_peak),
+            ..price(PriceUnit::InputToken, "1", None)
+        }];
+        let day = NaiveDate::from_ymd_opt(2026, 1, 2).unwrap();
+        let now = pricing(with_unreadable(read, &last, &unread, &BTreeMap::new(), day));
+        let input = now.headline(Utc::now()).input.unwrap();
+        assert_eq!(input.amount, "4");
+        assert!(input.old.is_some());
+        assert!(!now.is_current(Utc::now()));
     }
 
     #[test]
@@ -773,6 +876,13 @@ mod tests {
         .headline(Utc::now());
         assert_eq!((headline.input, headline.output), (None, None));
         assert_eq!(headline.other, Some(request));
+        let only_batch = pricing(vec![
+            price(PriceUnit::InputToken, "0", None),
+            price(PriceUnit::OutputToken, "2", Some("batch")),
+        ])
+        .headline(Utc::now());
+        assert_eq!((only_batch.input, only_batch.other), (None, None));
+        assert!(only_batch.varies);
         let free = pricing(vec![price(PriceUnit::InputToken, "0", None)]).headline(Utc::now());
         assert_eq!(free.input.unwrap().amount, "0");
         assert_eq!(free.other, None);

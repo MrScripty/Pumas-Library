@@ -725,11 +725,11 @@ impl AccessPolicy {
         keys::resembles_key(text)
     }
 
-    /// Whether a credential is meant as an endpoint key, valid or not: it
-    /// starts as every key does. Anything else (such as the placeholder many
-    /// OpenAI clients insist on sending) is not one.
-    pub fn claims_endpoint_key(credential: &str) -> bool {
-        keys::has_prefix(credential)
+    /// Whether an `Authorization` value is meant as an endpoint key, valid
+    /// or not: something in it starts as every key does. Anything else (such
+    /// as the placeholder many OpenAI clients insist on sending) is not one.
+    pub fn claims_endpoint_key(authorization: &str) -> bool {
+        keys::holds_key_start(authorization)
     }
 
     /// The principal a presented endpoint key establishes, or why it is

@@ -578,6 +578,7 @@ impl Actor {
                     } => Event::Usage,
                 }
             };
+            let mut access_changed = false;
             match event {
                 Event::Message(None) => {
                     self.stop_everything().await;
@@ -602,7 +603,8 @@ impl Actor {
                 }
                 Event::Served => self.refresh_served().await,
                 Event::Library => self.refresh_library().await,
-                Event::Access => self.read_picks(),
+                // The grants are read again below.
+                Event::Access => access_changed = true,
                 Event::Owner => {}
                 Event::Run(message) => self.on_run_message(message).await,
                 Event::Enrol(message) => self.on_enrol_message(message).await,
@@ -622,6 +624,9 @@ impl Actor {
                 Event::Usage => {}
             }
             self.retry_import();
+            if access_changed {
+                self.read_picks();
+            }
             self.checkpoint_usage();
             self.reconcile().await;
             self.publish();
@@ -742,7 +747,12 @@ impl Actor {
             .map(|endpoint| endpoint.name().to_owned())
             .collect();
         let mut changed = self.copy_picks();
-        if !self.picks.is_empty() && endpoints != self.settings.allowed_endpoints {
+        // Settings not taken over yet still say what the earlier version
+        // allowed.
+        if (self.imported || self.unreadable)
+            && !self.picks.is_empty()
+            && endpoints != self.settings.allowed_endpoints
+        {
             self.settings.allowed_endpoints = endpoints;
             changed = true;
         }
@@ -1085,11 +1095,11 @@ impl Actor {
             ));
         }
         if picks.is_some() || endpoints.is_some() {
-            let was_imported = self.imported;
-            self.import_picks()?;
-            if !was_imported {
+            if !self.imported {
+                let shown = self.picks.clone();
+                self.import_picks()?;
                 self.read_picks();
-                if picks.is_some() && !self.picks.is_empty() {
+                if picks.is_some() && self.picks != shown {
                     return Err(
                         "Pumas has only now taken over the models that an earlier version shared, so nothing was changed; look at the list and choose again"
                             .into(),

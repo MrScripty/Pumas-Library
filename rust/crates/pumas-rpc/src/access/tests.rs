@@ -286,6 +286,9 @@ async fn a_key_that_is_not_valid_is_401_on_every_route_and_never_the_owner() {
         format!("Bearer \"{revoked}\""),
         format!("Bearer {}", revoked.to_uppercase()),
         format!("Bearer {revoked}\u{e9}"),
+        format!("Bearer <{revoked}>"),
+        format!("Bearer:{revoked}"),
+        format!("Bearer \u{feff}{revoked}"),
         format!("Bearer {}", &revoked[..10]),
     ] {
         let answer = reqwest::Client::new()

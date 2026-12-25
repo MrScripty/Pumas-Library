@@ -1114,6 +1114,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     chat.context_size = Some(8192);
     let facts = ModelListFacts {
         narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("llama.cpp".into()),
         engine_version: Some("b9082+cuda-12".into()),
         available: vec![
@@ -1145,6 +1146,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     // is omitted rather than cut.
     let long = ModelListFacts {
         narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("llama.cpp".into()),
         engine_version: Some("v".repeat(65)),
         available: vec![],
@@ -1154,6 +1156,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     assert_eq!(entry["engine"], json!({"name": "llama.cpp"}));
     let exact = ModelListFacts {
         narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_version: Some("v".repeat(64)),
         ..long
     };
@@ -1161,6 +1164,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     assert_eq!(entry["engine"]["version"], json!("v".repeat(64)));
     let unnamed = ModelListFacts {
         narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("n".repeat(65)),
         engine_version: Some("1".into()),
         available: vec![],
@@ -1172,6 +1176,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     // Each field is omitted when unknown; OpenAI's fields never change.
     let unknown = ModelListFacts {
         narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("llama.cpp".into()),
         ..ModelListFacts::default()
     };
@@ -1194,6 +1199,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     // Where the model runs is listed only when known (ct-agent reads it).
     let on_cpu = ModelListFacts {
         narrowed: false,
+        not_by_endpoint: Vec::new(),
         device: Some("cpu"),
         ..ModelListFacts::default()
     };
@@ -1207,6 +1213,7 @@ fn model_entries_say_what_serves_the_model_and_what_it_can_do() {
     image.provider = RuntimeProviderId::Torch;
     let facts = ModelListFacts {
         narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("Torch".into()),
         engine_version: None,
         available: vec![Capability::ImageGeneration],
@@ -1323,6 +1330,7 @@ fn an_id_served_by_several_profiles_states_only_what_they_share() {
     large.context_size = Some(32768);
     let facts = |version: &str, available: Vec<Capability>| ModelListFacts {
         narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("llama.cpp".into()),
         engine_version: Some(version.into()),
         available,
@@ -1431,6 +1439,7 @@ fn a_torch_label_is_also_listed_in_operations() {
     embedding.provider = RuntimeProviderId::Torch;
     let facts = ModelListFacts {
         narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("Torch".into()),
         engine_version: None,
         available: vec![Capability::TextEmbedding],
@@ -1469,6 +1478,7 @@ fn work_labels_are_the_same_on_every_runtime() {
     ] {
         let facts = ModelListFacts {
             narrowed: false,
+            not_by_endpoint: Vec::new(),
             engine_name: None,
             engine_version: None,
             available,
@@ -1537,6 +1547,7 @@ fn a_trellis_mesh_model_lists_its_work_label() {
     use crate::contract::model_operations::Capability;
     let facts = ModelListFacts {
         narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: Some("trellis.cpp".to_owned()),
         engine_version: None,
         available: vec![Capability::MeshGeneration],
@@ -2379,9 +2390,9 @@ async fn image_admission_rejects_replaced_runtime_before_generation() {
     // endpoint no longer matches the admitted one, so the stale observation
     // is not admitted and generation is never reached.
     let generate_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let replacement_endpoint = format!("http://{}", closed.local_addr().unwrap());
-    drop(closed);
+    // Held to the end, so the first runtime cannot be given the same port.
+    let replacement = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let replacement_endpoint = format!("http://{}", replacement.local_addr().unwrap());
     let (_temp_dir, state) = gateway_test_state().await;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let primary_endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -2666,10 +2677,29 @@ async fn an_image_request_with_an_unknown_field_names_it() {
 }
 
 #[test]
+fn an_endpoint_is_listed_only_for_a_caller_its_route_lets_in() {
+    use crate::contract::model_operations::Capability;
+    let work = |granted: &str| {
+        let mut facts = ModelListFacts {
+            available: vec![Capability::ChatGeneration, Capability::ImageToText],
+            ..Default::default()
+        };
+        facts.narrow(|names| names.iter().any(|name| name.as_str() == granted));
+        served_work_names(&facts)
+    };
+    assert_eq!(work("chat"), ["chat"]);
+    assert_eq!(work("chat_generation"), ["chat"]);
+    // The chat route asks for chat, also when a request has an image.
+    assert_eq!(work("image_to_text"), ["image_to_text"]);
+    assert!(work("rerank").is_empty());
+}
+
+#[test]
 fn a_model_serves_its_endpoint_names_then_its_other_operations() {
     use crate::contract::model_operations::Capability;
     let facts = ModelListFacts {
         narrowed: false,
+        not_by_endpoint: Vec::new(),
         engine_name: None,
         engine_version: None,
         available: vec![

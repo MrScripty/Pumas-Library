@@ -14,7 +14,7 @@ use axum::http::Request;
 use axum::response::Response;
 use futures::future::BoxFuture;
 use pumas_library::access::{
-    AccessPolicy, Grant, GrantRequest, ModelRef, ModelSelector, Principal,
+    AccessPolicy, Grant, GrantRequest, ModelRef, ModelSelector, OperationName, Principal,
 };
 use pumas_library::secret_store::{MemorySecrets, SecretKind};
 use serde_json::{json, Value};
@@ -1964,20 +1964,36 @@ async fn a_takeover_that_cannot_be_saved_is_tried_again_and_loses_nothing() {
         );
     }
 
-    // Without a change by the owner, any event finishes the takeover.
+    // Without a choice by the owner, any event finishes the takeover. A
+    // grant made meanwhile does not change what the others are for.
     let harness = start_from_v0_9_0_after(block);
     harness
         .wait("the reason", |status| !status["last_error"].is_null())
         .await;
     std::fs::remove_dir(policy_file(harness.dir.parent().unwrap())).unwrap();
-    harness.host.serve(&["llm/meta/llama-3"]);
+    let other = GrantRequest::new(
+        Principal::plugin(CONNECTOR).unwrap(),
+        ModelSelector::Model {
+            model: ModelRef::local("llm/other/second").unwrap(),
+        },
+    )
+    .with_alias("second")
+    .with_operations([OperationName::parse("chat").unwrap()]);
+    harness.access.set_grant(other).unwrap();
     harness
         .wait("the models taken over", |status| {
             status["policy"]["picked_models"]
                 .as_array()
-                .is_some_and(|picks| picks.len() == 3)
+                .is_some_and(|picks| picks.len() == 4)
         })
         .await;
+    for grant in harness.grants() {
+        let endpoints = match grant.alias.as_deref() {
+            Some("second") => json!(["chat"]),
+            _ => json!(["chat", "images"]),
+        };
+        assert_eq!(serde_json::to_value(grant.operations).unwrap(), endpoints);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2010,9 +2026,12 @@ async fn settings_that_cannot_be_read_are_kept_until_the_owner_changes_one() {
         })
         .await;
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
-    harness.accept_notice().await;
+    harness.pick(&["llm/meta/llama-3"]).await;
     assert_eq!(harness.settings()["version"], 1);
-    assert_eq!(harness.granted().len(), 2);
+    assert_eq!(
+        harness.granted(),
+        [("llm/meta/llama-3".into(), "llama-3".into())]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

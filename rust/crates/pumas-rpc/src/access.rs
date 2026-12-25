@@ -121,6 +121,16 @@ pub(crate) fn capability_names(capability: Capability) -> Vec<OperationName> {
     .collect()
 }
 
+/// The names a capability is granted by at the OpenAI route that runs it. A
+/// route asks for the main capability of its endpoint, whatever the request
+/// holds, so a grant of another one that shares the endpoint does not open
+/// it.
+pub(crate) fn route_names(capability: Capability) -> Vec<OperationName> {
+    crate::handlers::openai_endpoint_name(capability)
+        .and_then(|endpoint| OperationName::parse(endpoint).ok())
+        .map_or_else(|| capability_names(capability), equivalent_names)
+}
+
 /// The names of the operation that goes by `name`: itself and, for the main
 /// capability of an OpenAI endpoint, that endpoint; or the reverse.
 pub(crate) fn equivalent_names(name: OperationName) -> Vec<OperationName> {
@@ -150,23 +160,20 @@ pub(crate) fn operation_names() -> std::collections::BTreeSet<OperationName> {
 /// carries one. A credential that does not start as a key is not one: many
 /// OpenAI clients send a placeholder, and `/v1` ignores it, as it always has.
 /// One that does, but is quoted, has no `Bearer` or is garbled, is a key that
-/// is not valid, never no key: it answers empty text, which no key is.
+/// is not valid, never no key.
 fn endpoint_key(headers: &HeaderMap) -> Option<&str> {
     headers
         .get_all(header::AUTHORIZATION)
         .iter()
-        .find_map(|value| {
-            let text = String::from_utf8_lossy(value.as_bytes());
-            let claimed = text
-                .split_whitespace()
-                .any(|part| AccessPolicy::claims_endpoint_key(part.trim_matches(['"', '\''])));
-            let bearer = value
+        .find(|value| AccessPolicy::claims_endpoint_key(&String::from_utf8_lossy(value.as_bytes())))
+        .map(|value| {
+            value
                 .to_str()
                 .ok()
                 .and_then(|text| text.trim().split_once(' '))
                 .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
-                .map(|(_, token)| token.trim());
-            claimed.then_some(bearer.unwrap_or_default())
+                // Empty text is no key's value.
+                .map_or("", |(_, token)| token.trim())
         })
 }
 

@@ -81,6 +81,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Security
 
+- zstd, which unpacks downloaded runtime archives, is updated to 1.6.0. It
+  fixes CVE-2026-124851, where damaged data could expose uninitialized memory,
+  and other memory errors. The JPEG decoder for image input gets two memory
+  safety fixes. The other Rust packages take their current compatible versions.
 - The desktop packaging and lint tools no longer use `tar`, `minimatch` and
   `semver` versions with known advisories. None of the three was part of an
   installed Pumas.

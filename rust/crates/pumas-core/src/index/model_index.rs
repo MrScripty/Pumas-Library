@@ -272,7 +272,7 @@ pub struct ModelIndex {
     fts5_config: FTS5Config,
     update_tx: broadcast::Sender<ModelLibraryUpdateEvent>,
     _store_lifetime: crate::platform::store_lifetime::StoreLifetime,
-    space_keeper: Arc<space::SpaceKeeper>,
+    last_postponed: Arc<space::LastPostponed>,
 }
 
 impl ModelIndex {
@@ -322,7 +322,7 @@ impl ModelIndex {
             conn: Arc::new(Mutex::new(conn)),
             fts5_config,
             update_tx,
-            space_keeper: Default::default(),
+            last_postponed: Default::default(),
         })
     }
 
@@ -341,7 +341,7 @@ impl ModelIndex {
             conn: Arc::new(Mutex::new(conn)),
             fts5_config: FTS5Config::default(),
             update_tx,
-            space_keeper: Default::default(),
+            last_postponed: Default::default(),
         })
     }
 

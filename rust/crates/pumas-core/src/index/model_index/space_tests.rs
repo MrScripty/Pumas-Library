@@ -241,52 +241,59 @@ fn a_bloated_index_shrinks_and_keeps_every_row() {
     }
 }
 
-#[tokio::test]
-async fn shrinking_starts_by_itself_and_does_not_block_readers() {
+/// Reviews, bindings and scans go on while the file shrinks, and none of them
+/// is refused.
+#[tokio::test(flavor = "multi_thread")]
+async fn work_on_the_index_goes_on_while_it_shrinks() {
     let (index, _temp) = index_with_profile();
-    bloat(&index, 20_000, false);
-    index.keep_file_small();
-    for _ in 0..600 {
-        assert!(index.get("model").unwrap().is_some());
-        if std::fs::metadata(index.db_path()).unwrap().len() < 1024 * 1024 {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    index.give_person_records("model");
+    bloat(&index, 60_000, true);
+    let shrinking = tokio::spawn({
+        let index = index.clone();
+        async move { index.keep_file_small().await }
+    });
+    let mut change = binding("person", "t");
+    let mut round = 0;
+    while round < 20 || !shrinking.is_finished() {
+        round += 1;
+        change.priority = 1_000 + round;
+        assert!(index.upsert_model_dependency_binding(&change).unwrap());
+        let mut model = record("model");
+        model.metadata["round"] = round.into();
+        assert!(index.upsert(&model).unwrap());
+        index
+            .apply_metadata_overlay_pending_projection(
+                "model",
+                &format!("overlay-{round}"),
+                &serde_json::json!({"notes": round}),
+                "person",
+                None,
+            )
+            .unwrap();
+        tokio::task::yield_now().await;
     }
-    panic!("the index was not shrunk");
+    shrinking.await.unwrap();
+    // A round that wrote while rows were removed is kept.
+    let shown = index.get("model").unwrap().unwrap();
+    assert_eq!(shown.metadata["round"], round);
+    // Whatever was written after the check stays small as well.
+    index.keep_file_small().await;
+    index.checkpoint_wal().unwrap();
+    let space = index.space().unwrap();
+    assert!(space.file_bytes < 8 * 1024 * 1024, "{space:?}");
 }
 
-#[cfg(unix)]
 #[test]
-fn an_index_that_cannot_be_shrunk_now_is_left_alone_with_a_reason() {
-    use std::os::unix::fs::PermissionsExt;
-    let (index, temp) = index_with_profile();
+fn an_index_that_cannot_be_shrunk_now_says_why() {
+    let (index, _temp) = index_with_profile();
     bloat(&index, 20_000, false);
-    let path = index.db_path().to_path_buf();
-    let size = std::fs::metadata(&path).unwrap().len();
-
     let room = index.space().unwrap();
-    let reason = index
+    let (reason, detail) = index
         .no_room_to_shrink(room, |_| Ok(room.content_bytes))
         .unwrap();
     assert!(reason.contains("free disk space"), "{reason}");
-
-    // Root may write to a read-only file; the case cannot be made then.
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
-    if std::fs::OpenOptions::new().write(true).open(&path).is_err() {
-        let outcome = index.maintain_space().unwrap();
-        assert!(
-            matches!(&outcome, IndexSpaceOutcome::Postponed { reason, .. } if reason.contains("read-only")),
-            "{outcome:?}"
-        );
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), size);
-    }
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    assert!(matches!(
-        index.maintain_space().unwrap(),
-        IndexSpaceOutcome::Shrunk { .. }
-    ));
-    drop(temp);
+    assert!(detail.contains(&room.content_bytes.to_string()), "{detail}");
+    assert!(index.no_room_to_shrink(room, |_| Ok(u64::MAX)).is_none());
 }
 
 /// Opening an unchanged index writes nothing, not even a row number.

@@ -68,11 +68,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Starting, scanning and rebuilding an unchanged library add no rows. Older
   versions could add one row per scan for some models; one library reached
   3.35 GB with 14 MB of contents.
-- A library database that is much larger than its contents shrinks by itself, in
-  the background, at the first start of this version. The log names the table
-  that grew. If there is not enough room for it, or the file is read-only, it
-  stays as it is, the log says why, and Pumas tries again at the next start or
-  rebuild.
+- A library database that is much larger than its contents shrinks by itself at
+  the first start of this version. That takes about a second, during which the
+  library may answer late. The log names the table that grew. If there is not
+  enough room for it, the database stays as it is, the log says why, and Pumas
+  tries again at the next start or rebuild.
 - The library update feed keeps only the latest event of each kind for each
   model. Programs that follow it still receive every change they have not seen,
   and are still told to read the library again when their cursor cannot be

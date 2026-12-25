@@ -1968,7 +1968,7 @@ impl ModelLibrary {
             }
         }
         self.index.checkpoint_wal()?;
-        self.index.keep_file_small();
+        self.index.keep_file_small().await;
         Ok(count)
     }
 

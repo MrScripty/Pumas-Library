@@ -2,7 +2,12 @@
 //!
 //! SQLite never returns the pages of deleted rows to the disk by itself. When
 //! more of the file is empty than in use, the file is rewritten without the
-//! empty pages (`VACUUM`), on a connection of its own, in the background.
+//! empty pages (`VACUUM`).
+//!
+//! It works on the index's own connection: a second one would make SQLite
+//! refuse writes that began by reading. Other work on the index waits for the
+//! rewrite, as it does for any large write. It is the last step of a library
+//! rebuild, so shutdown waits for it too.
 //!
 //! `VACUUM` rather than incremental auto-vacuum: an existing file would need a
 //! full `VACUUM` first to enable that, every write would maintain extra
@@ -14,14 +19,14 @@
 //! write-ahead log, and the file is cut only after that log is on the disk.
 //! Until then the old file is whole.
 use super::*;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::TryLockError;
 
 /// A file smaller than this is left alone; shrinking it would free nothing
 /// that matters.
 const WORTH_SHRINKING_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Rows deleted per transaction, so other writers wait only a moment and the
-/// write-ahead log stays small.
+/// Rows deleted per transaction. Other work on the index runs in between, and
+/// the write-ahead log stays small.
 const PRUNE_BATCH: i64 = 20_000;
 
 /// Automatic updates of an automatic binding. Its creation, and every row a
@@ -100,15 +105,16 @@ pub(crate) enum IndexSpaceOutcome {
         grew: String,
     },
     /// Left as it is, for this reason; the next start or rebuild tries again.
-    Postponed { reason: String, grew: String },
+    Postponed {
+        reason: &'static str,
+        detail: String,
+        grew: String,
+    },
 }
 
-/// One maintenance at a time, and one log line per reason to postpone it.
-#[derive(Default)]
-pub(super) struct SpaceKeeper {
-    running: AtomicBool,
-    postponed: Mutex<Option<String>>,
-}
+/// Held by the one maintenance that runs: why the last one was postponed, so
+/// that a reason is logged once.
+pub(super) type LastPostponed = Mutex<Option<&'static str>>;
 
 impl ModelIndex {
     /// The size of the index file and of its contents.
@@ -121,48 +127,46 @@ impl ModelIndex {
         table_space(&*self.lock_conn()?)
     }
 
-    /// Start maintenance in the background when the file is large enough to
-    /// matter. Reads three numbers from the file header; never waits.
-    pub(crate) fn keep_file_small(&self) {
+    /// Give empty space back to the disk when there is enough of it to matter,
+    /// and log what happened. Never fails: the index works at any size.
+    pub(crate) async fn keep_file_small(&self) {
+        let index = self.clone();
+        let done = self
+            ._store_lifetime
+            .spawn_blocking(move || index.keep_file_small_now())
+            .await;
+        if let Err(error) = done {
+            tracing::warn!(%error, "The check of the library index size did not finish");
+        }
+    }
+
+    fn keep_file_small_now(&self) {
+        let mut last = match self.last_postponed.try_lock() {
+            Ok(last) => last,
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
         let worth_it = self
             .space()
             .is_ok_and(|space| space.file_bytes >= WORTH_SHRINKING_BYTES);
-        if !worth_it || self.space_keeper.running.swap(true, Ordering::AcqRel) {
+        if !worth_it {
             return;
         }
-        let index = self.clone();
-        let task = move || {
-            let outcome = index.maintain_space();
-            index.space_keeper.running.store(false, Ordering::Release);
-            index.report_maintenance(outcome);
-        };
-        if tokio::runtime::Handle::try_current().is_ok() {
-            drop(self._store_lifetime.spawn_blocking(task));
-        } else {
-            task();
-        }
-    }
-}
-
-impl ModelIndex {
-    fn report_maintenance(&self, outcome: Result<IndexSpaceOutcome>) {
-        let outcome = outcome.unwrap_or_else(|error| IndexSpaceOutcome::Postponed {
-            reason: format!("shrinking the index failed: {error}"),
-            grew: String::new(),
-        });
-        let mut last = match self.space_keeper.postponed.lock() {
-            Ok(last) => last,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        match outcome {
-            IndexSpaceOutcome::NothingToDo => *last = None,
+        let outcome = self
+            .maintain_space()
+            .unwrap_or_else(|error| IndexSpaceOutcome::Postponed {
+                reason: "shrinking it failed",
+                detail: error.to_string(),
+                grew: String::new(),
+            });
+        *last = match outcome {
+            IndexSpaceOutcome::NothingToDo => None,
             IndexSpaceOutcome::Shrunk {
                 before,
                 after,
                 superseded_rows,
                 grew,
             } => {
-                *last = None;
                 tracing::warn!(
                     path = %self.db_path.display(),
                     before_bytes = before.file_bytes,
@@ -172,51 +176,50 @@ impl ModelIndex {
                     "The library index was much larger than its contents; its empty space went \
                      back to the disk"
                 );
+                None
             }
-            IndexSpaceOutcome::Postponed { reason, grew } => {
-                if last.as_deref() != Some(reason.as_str()) {
+            IndexSpaceOutcome::Postponed {
+                reason,
+                detail,
+                grew,
+            } => {
+                if *last != Some(reason) {
                     tracing::warn!(
                         path = %self.db_path.display(),
                         reason,
+                        detail,
                         grew,
                         "The library index stays larger than its contents; Pumas tries again at \
                          the next start or library rebuild"
                     );
-                    *last = Some(reason);
                 }
+                Some(reason)
             }
-        }
+        };
     }
 
     /// Remove superseded automatic rows, then rewrite the file when more of it
-    /// is empty than in use. Runs on a connection of its own, so readers of
-    /// this index never wait for it.
+    /// is empty than in use.
     pub(crate) fn maintain_space(&self) -> Result<IndexSpaceOutcome> {
-        let mut conn = Connection::open_with_flags(
-            &self.db_path,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?;
-        if conn.is_readonly(rusqlite::MAIN_DB)? {
-            return Ok(IndexSpaceOutcome::Postponed {
-                reason: "the index file is read-only".into(),
-                grew: String::new(),
-            });
-        }
-        Self::configure_connection(&conn)?;
-        // Deleting a superseded row touches no other table.
-        let superseded_rows = remove_superseded_rows(&mut conn)?;
+        let superseded_rows = self.remove_superseded_rows()?;
+        let conn = self.lock_conn()?;
         let before = IndexSpace::read(&conn)?;
         if !before.mostly_empty() {
             return Ok(IndexSpaceOutcome::NothingToDo);
         }
         let grew = what_grew(&table_space(&conn)?);
-        if let Some(reason) = self.no_room_to_shrink(before, |folder| fs2::available_space(folder))
+        if let Some((reason, detail)) =
+            self.no_room_to_shrink(before, |folder| fs2::available_space(folder))
         {
-            return Ok(IndexSpaceOutcome::Postponed { reason, grew });
+            return Ok(IndexSpaceOutcome::Postponed {
+                reason,
+                detail,
+                grew,
+            });
         }
         conn.execute_batch("VACUUM")?;
-        // Another reader may hold the old contents open. The next checkpoint
-        // then cuts the file instead.
+        // Something outside Pumas may hold the old contents open. The next
+        // checkpoint then cuts the file instead.
         let _: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
         Ok(IndexSpaceOutcome::Shrunk {
             before,
@@ -226,21 +229,63 @@ impl ModelIndex {
         })
     }
 
+    /// Delete automatic rows that a newer row of the same kind replaced.
+    /// Returns how many went. Writes nothing when there are none.
+    fn remove_superseded_rows(&self) -> Result<usize> {
+        let mut removed = 0;
+        for (table, removable, keep) in SUPERSEDED {
+            self.lock_conn()?.execute_batch(&format!(
+                "DROP TABLE IF EXISTS temp.superseded_rows;
+                 CREATE TEMP TABLE superseded_rows (event_id INTEGER PRIMARY KEY);
+                 INSERT INTO superseded_rows
+                   SELECT event_id FROM {table}
+                   WHERE {removable} AND event_id NOT IN ({keep});"
+            ))?;
+            loop {
+                let mut conn = self.lock_conn()?;
+                let last: Option<i64> = conn.query_row(
+                    "SELECT MAX(event_id) FROM
+                       (SELECT event_id FROM superseded_rows ORDER BY event_id LIMIT ?1)",
+                    params![PRUNE_BATCH],
+                    |row| row.get(0),
+                )?;
+                let Some(last) = last else {
+                    conn.execute_batch("DROP TABLE temp.superseded_rows")?;
+                    break;
+                };
+                let tx = conn.transaction()?;
+                removed += tx.execute(
+                    &format!(
+                        "DELETE FROM {table} WHERE event_id IN
+                           (SELECT event_id FROM superseded_rows WHERE event_id <= ?1)"
+                    ),
+                    params![last],
+                )?;
+                tx.execute(
+                    "DELETE FROM superseded_rows WHERE event_id <= ?1",
+                    params![last],
+                )?;
+                tx.commit()?;
+            }
+        }
+        Ok(removed)
+    }
+
     /// `VACUUM` builds the new contents in memory and writes them to the
     /// write-ahead log before the file is cut, so it needs both once.
     pub(super) fn no_room_to_shrink(
         &self,
         space: IndexSpace,
         available_space: impl Fn(&Path) -> std::io::Result<u64>,
-    ) -> Option<String> {
+    ) -> Option<(&'static str, String)> {
         // Frame headers, a checkpoint and other writers' pages on top.
         let needed = space.content_bytes.saturating_mul(2);
         let folder = self.db_path.parent().unwrap_or(Path::new("."));
         if let Ok(available) = available_space(folder) {
             if available < needed {
-                return Some(format!(
-                    "shrinking the index needs {needed} bytes of free disk space; {available} \
-                     are free"
+                return Some((
+                    "there is too little free disk space to shrink it",
+                    format!("needs {needed} bytes; {available} are free"),
                 ));
             }
         }
@@ -249,45 +294,12 @@ impl ModelIndex {
         let memory = system.available_memory();
         // 0 is how an unsupported platform reports it.
         (memory > 0 && memory < needed).then(|| {
-            format!("shrinking the index needs {needed} bytes of memory; {memory} are available")
+            (
+                "there is too little free memory to shrink it",
+                format!("needs {needed} bytes; {memory} are available"),
+            )
         })
     }
-}
-
-/// Delete automatic rows that a newer row of the same kind replaced. Returns
-/// how many went.
-fn remove_superseded_rows(conn: &mut Connection) -> Result<usize> {
-    let mut removed = 0;
-    for (table, removable, keep) in SUPERSEDED {
-        let (first, last): (Option<i64>, Option<i64>) = conn.query_row(
-            &format!("SELECT MIN(event_id), MAX(event_id) FROM {table}"),
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let (Some(first), Some(last)) = (first, last) else {
-            continue;
-        };
-        conn.execute_batch(&format!(
-            "DROP TABLE IF EXISTS temp.newest_rows;
-             CREATE TEMP TABLE newest_rows (event_id INTEGER PRIMARY KEY);
-             INSERT INTO newest_rows {keep};"
-        ))?;
-        // Rows written meanwhile are past `last` and stay out of this round.
-        let mut next = first;
-        while next <= last {
-            let end = next.saturating_add(PRUNE_BATCH).min(last.saturating_add(1));
-            removed += conn.execute(
-                &format!(
-                    "DELETE FROM {table} WHERE event_id >= ?1 AND event_id < ?2 AND {removable}
-                       AND event_id NOT IN (SELECT event_id FROM newest_rows)"
-                ),
-                params![next, end],
-            )?;
-            next = end;
-        }
-        conn.execute_batch("DROP TABLE temp.newest_rows")?;
-    }
-    Ok(removed)
 }
 
 fn table_space(conn: &Connection) -> Result<Vec<IndexTableSpace>> {

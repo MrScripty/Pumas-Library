@@ -99,8 +99,12 @@ cap-primitives = { workspace = true }
 # File system watching
 notify = { workspace = true }
 
-# Model card front matter (README.md YAML) read as a non-Hub package's own declarations.
+# Model cards (src/model_library/model_card.rs): the YAML front matter, and the
+# media and files the Markdown body and its raw HTML refer to. Parsing only;
+# the frontend renders the card.
 yaml-rust2 = { version = "=0.13.2", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false }
+html5gum = { version = "0.9", default-features = false }
 
 # Explicit S3 SDK protocol owner; transport stays on the existing reqwest pool.
 aws-sdk-s3 = { version = "=1.167.0", default-features = false, features = ["rt-tokio", "http-1x"], optional = true }

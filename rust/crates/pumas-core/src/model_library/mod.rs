@@ -23,7 +23,9 @@
 
 pub(crate) mod artifact_identity;
 mod artifact_load_target;
+pub(crate) mod card_assets;
 pub(crate) mod companion_files;
+pub use card_assets::OpenedCardAsset;
 pub mod components;
 pub mod declarations;
 mod dependencies;
@@ -46,7 +48,7 @@ mod hashing;
 mod hf;
 #[cfg(test)]
 pub(crate) use hf::download_transport_builder;
-pub(crate) use hf::DownloadInvocationContext;
+pub(crate) use hf::{DownloadInvocationContext, HF_HUB_BASE};
 mod basalt_pack;
 pub(crate) use hf::FileToDownload as SelectedDownloadFile;
 pub(crate) use package_selection::is_weight_index;
@@ -59,6 +61,7 @@ mod link_registry;
 mod mapper;
 pub mod merge;
 mod metadata_v2;
+pub(crate) mod model_card;
 mod model_type_resolver;
 mod mutation_authority;
 mod naming;

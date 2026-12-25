@@ -235,6 +235,124 @@ pub struct ModelDocument {
     pub source_url: Option<String>,
     /// File text, decoded as UTF-8 with invalid bytes replaced.
     pub content: String,
+    /// How the text is written. A `text` document is shown as it is.
+    #[serde(default)]
+    pub format: ModelDocumentFormat,
+    /// Markdown documents only: the text to render, which is `content`
+    /// without its front matter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// The document's YAML front matter as a JSON object. Absent when it has
+    /// none, or when `front_matter_error` says it could not be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_matter: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front_matter_error: Option<String>,
+    /// The images, video and audio the body embeds, and the files it links
+    /// to by a relative address, each with where it is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assets: Vec<ModelCardAsset>,
+}
+
+/// How a stored document is written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ModelDocumentFormat {
+    #[default]
+    Text,
+    Markdown,
+}
+
+/// What a document uses an asset for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ModelCardAssetUse {
+    Image,
+    Video,
+    Audio,
+    /// A link to a file by a relative address.
+    Link,
+}
+
+/// Where a document's asset is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ModelCardAssetKind {
+    /// The file is in the model's folder.
+    Stored,
+    /// A file of the model's repository that is not in its folder.
+    Repository,
+    /// A file somewhere else that is not in the model's folder.
+    Remote,
+}
+
+/// Why an asset cannot be shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ModelCardAssetMissingCode {
+    /// The file is not saved with the model.
+    NotStored,
+    /// The address is not one Pumas follows.
+    UnsupportedAddress,
+    /// The file is not an image, video or audio type Pumas shows.
+    UnsupportedType,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct ModelCardAssetMissing {
+    pub code: ModelCardAssetMissingCode,
+    /// The reason, for a person.
+    pub message: String,
+}
+
+/// A file that a model card embeds or links to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct ModelCardAsset {
+    /// Names the asset in the read-only asset route.
+    pub id: String,
+    /// The address as the document gives it.
+    pub reference: String,
+    pub used_as: ModelCardAssetUse,
+    pub kind: ModelCardAssetKind,
+    /// The stored file, relative to the model's folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The file on the web; a repository file at the recorded revision.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    /// The stored file's type, read from its bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+    /// Why an embedded file cannot be shown, or why a link leads nowhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing: Option<ModelCardAssetMissing>,
+}
+
+/// Why the asset route refused a request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModelCardAssetRefusalCode {
+    ModelNotFound,
+    /// The model's card embeds nothing under this id.
+    NotACardAsset,
+    /// The card embeds it, but no file Pumas can show is stored.
+    NotStored,
+    /// The model or the file could not be read.
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelCardAssetRefusal {
+    pub code: ModelCardAssetRefusalCode,
+    pub message: String,
 }
 
 /// A stored code file. Pumas lists it for inspection and never executes it.

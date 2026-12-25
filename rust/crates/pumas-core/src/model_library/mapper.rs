@@ -228,7 +228,8 @@ impl ModelMapper {
             })?;
 
         let excluded_ids = self.load_excluded_model_ids_async(app_id).await?;
-        let models = self.library.list_models().await?;
+        let mut models = self.library.list_models().await?;
+        models.retain(|model| !model.files_missing());
         let mapper = self.clone();
         let app_models_root = app_models_root.to_path_buf();
 

@@ -1696,6 +1696,11 @@ impl ModelLibrary {
                         message: "Migration target already exists".into(),
                     });
                 }
+                // Before the old ID in the metadata of a hand-moved folder is gone.
+                if let Err(error) = migration_library.carry_records_of_moved_folder(&old_model_id, &source_dir, &metadata) {
+                    mutation.finish_unstarted()?;
+                    return Err(error);
+                }
                 metadata.model_id = Some(target_model_id.clone());
                 apply_target_identity_to_metadata(&mut metadata, &target_model_id);
                 if let Some(category) = resolved_category.as_ref() {
@@ -1712,7 +1717,13 @@ impl ModelLibrary {
                     mutation.finish_unstarted()?;
                     return Err(error);
                 }
+                if !migration_library.identity_is_free(&target_model_id)? {
+                    mutation.finish_unstarted()?;
+                    return Err(stale_target_row(&target_model_id));
+                }
                 mutation.mark_started();
+                // Only a missing model that nobody recorded anything about is left here.
+                migration_index.delete(&target_model_id)?;
                 source.rename_model_directory_noreplace(&target)?;
                 migration_library.normalize_owned_move_metadata(&source_dir, &target, &mut metadata)?;
                 migration_library.notify_owned_move_destination(&target_for_record);
@@ -1866,7 +1877,7 @@ impl ModelLibrary {
 
                 if metadata_path.is_file() {
                     index_metadata_model_count += 1;
-                } else if !is_partial_download {
+                } else if !is_partial_download && !record.files_missing() {
                     index_stale_model_count += 1;
                     stale_ids.push(model_id);
                 }
@@ -2429,7 +2440,9 @@ enum PlannedMigrationOutcome {
 /// publication failure may follow a rename and must retain its error outcome.
 fn publication_preflight_outcome(error: PumasError) -> Result<PlannedMigrationOutcome> {
     match error {
-        PumasError::Validation { field, message } if field == "import_publication" => {
+        PumasError::Validation { field, message }
+            if field == "import_publication" || field == ANOTHER_MODELS_FOLDER =>
+        {
             Ok(PlannedMigrationOutcome::BlockedPublication(
                 PumasError::Validation { field, message }.to_string(),
             ))

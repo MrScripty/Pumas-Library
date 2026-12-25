@@ -164,9 +164,8 @@ fn row_to_selector_snapshot_row(
     let summary_package_facts_contract_version: Option<i64> = row.get(23)?;
     let summary_json: Option<String> = row.get(24)?;
     let metadata_json: String = row.get(25)?;
-    let import_ready = crate::models::copied_import_ready_value(
-        &serde_json::from_str(&metadata_json).unwrap_or_default(),
-    );
+    let metadata: serde_json::Value = serde_json::from_str(&metadata_json).unwrap_or_default();
+    let import_ready = crate::models::copied_import_ready_value(&metadata);
 
     let tags = parse_string_vec(&tags_json);
     let mut runtime_engine_hints =
@@ -218,6 +217,8 @@ fn row_to_selector_snapshot_row(
         });
     let artifact_state = if !import_ready {
         ModelArtifactState::Invalid
+    } else if super::model_records::marked_missing(&metadata) {
+        ModelArtifactState::Missing
     } else {
         derive_artifact_state(
             import_state.as_deref(),

@@ -4,7 +4,7 @@ use crate::api::RuntimeTasks;
 use crate::models::{ImportPublicationIdentity, ImportState};
 use tempfile::TempDir;
 
-async fn fixture() -> (TempDir, ModelLibrary, RuntimeTasks) {
+pub(super) async fn fixture() -> (TempDir, ModelLibrary, RuntimeTasks) {
     let temp = tempfile::tempdir().unwrap();
     let library = ModelLibrary::new(temp.path().join("library"))
         .await
@@ -22,7 +22,7 @@ async fn fixture() -> (TempDir, ModelLibrary, RuntimeTasks) {
     (temp, library, tasks)
 }
 
-fn pending_metadata() -> ModelMetadata {
+pub(super) fn pending_metadata() -> ModelMetadata {
     ModelMetadata {
         import_publication: Some(ImportPublicationIdentity {
             version: 1,
@@ -35,7 +35,7 @@ fn pending_metadata() -> ModelMetadata {
     }
 }
 
-fn insert_model(
+pub(super) fn insert_model(
     library: &ModelLibrary,
     id: &str,
     mut metadata: ModelMetadata,
@@ -313,7 +313,7 @@ async fn copied_import_record_observation_preserves_io_and_database_errors() {
 }
 
 #[tokio::test]
-async fn copied_import_rebuild_prunes_invalid_legacy_paths_and_retains_protocol_evidence() {
+async fn copied_import_rebuild_marks_legacy_rows_without_files_and_retains_protocol_evidence() {
     let (temp, library, tasks) = fixture().await;
     let mut protocol = metadata_to_record(
         "llm/review/retained",
@@ -330,16 +330,11 @@ async fn copied_import_rebuild_prunes_invalid_legacy_paths_and_retains_protocol_
         library.index.upsert(&record).unwrap();
     }
     library.rebuild_index().await.unwrap();
-    assert!(library
-        .index
-        .get("llm/review/stale-first")
-        .unwrap()
-        .is_none());
-    assert!(library
-        .index
-        .get("llm/review/stale-second")
-        .unwrap()
-        .is_none());
+    for id in ["llm/review/stale-first", "llm/review/stale-second"] {
+        assert!(library.index.get(id).unwrap().unwrap().files_missing());
+    }
+    // A missing model never stops a pass over the whole library.
+    assert_eq!(library.list_models().await.unwrap().len(), 3);
     let retained = library.index.get(&protocol.id).unwrap().unwrap();
     assert_eq!(retained.path, protocol.path);
     assert_eq!(

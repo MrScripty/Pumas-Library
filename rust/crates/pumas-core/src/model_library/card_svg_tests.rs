@@ -26,7 +26,7 @@ fn ordinary_images_are_shown() {
         // A drawing by Inkscape.
         svg(r##"<metadata><r:RDF xmlns:r="r:"/></metadata><linearGradient id="a"><stop style="stop-color:#fff"/></linearGradient><linearGradient id="b" xlink:href="#a"/><path style="fill:url(#b);stroke:none;stroke-dasharray:none;image-rendering:auto"/>"##),
         // Exports by Illustrator and Figma.
-        svg(r##"<style>.a,.b{fill:#fff}</style><path class="a" fill="url(#g) none"/><g mask="url(#m)"><path/></g><mask id="m"><path fill="url(#g)"/></mask><linearGradient id="g"><stop/></linearGradient>"##),
+        svg(r##"<style type="text/css"> .a , .b{fill:#fff;font-family:'A-B';} rect.a{fill:rgba(1, 2, 3, .5)} </style><path class="a" fill="url(#g) none"/><g mask="url(#m)"><path/></g><mask id="m"><path fill="url(#g)"/></mask><linearGradient id="g"><stop/></linearGradient>"##),
         // The blur in the badges of shields.io, and a shadow.
         svg(r##"<filter id="blur"><feGaussianBlur stdDeviation="16"/></filter><g filter="url(#blur)"><path/></g><filter id="d"><feGaussianBlur in="SourceAlpha" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter><rect style="filter:url(#d)"/>"##),
         // Letters drawn by Matplotlib.
@@ -64,6 +64,15 @@ fn what_repeats_or_changes_parts_is_refused() {
         r##"<style>g{FILTER: blur(9px)}</style>"##,
         r##"<style>path{stroke-dasharray:none;stroke-dasharray:.001}</style>"##,
         r##"<style>text{text-shadow:0 0 9px}</style>"##,
+        r##"<style>rect~rect{x:1}</style>"##,
+        r##"<style>g rect{x:1}</style>"##,
+        r##"<style>rect:nth-child(2){x:1}</style>"##,
+        r##"<style>rect{clip-path:polygon(0 0)}</style>"##,
+        r##"<style>rect{fill:rgb(}g rect{x:)}</style>"##,
+        r##"<style>rect{x:"}g rect{x:"}</style>"##,
+        r##"<style>rect{x:[}g rect{x:]}</style>"##,
+        r##"<style>rect{x:/*}g rect{x:*/1}</style>"##,
+        r##"<style>rect{fill:red</style>"##,
         r##"<style>g{--a:x;fill:var(--a)}</style>"##,
         r##"<style>g:has(rect){fill:red}</style>"##,
         r##"<rect style="--p: url(#g); fill: var(--p)"/>"##,
@@ -120,6 +129,18 @@ fn applying_a_part_counts_every_time() {
         format!(
             r##"<filter id="f"><feGaussianBlur/></filter>{}"##,
             uses(r##"filter="url(#f)""##)
+        ),
+        // A style applies to every element it names, and a sheet may have many.
+        format!("<style>{}</style>{shapes}", "rect{x:1}".repeat(1_000)),
+        format!(
+            r##"<style>{}</style>{}"##,
+            "*,#a,g.b.c{x:1}".repeat(1_000),
+            r##"<g class="c d"/>"##.repeat(1_000)
+        ),
+        format!(
+            r##"<filter id="f">{}</filter>{}"##,
+            "<feFlood/>".repeat(10_000),
+            r##"<g filter="url(#f)"/>"##.repeat(150)
         ),
         // Each step uses the one before twice.
         format!(

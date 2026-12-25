@@ -347,17 +347,19 @@ impl std::fmt::Display for RuntimeError {
 pub struct SdCppRuntimes {
     http: ProviderHttp,
     facts: Mutex<HashMap<RuntimeProfileId, Arc<ServedFacts>>>,
-    /// The recipes read last from an installed version, and which build they
-    /// came from. The lock is held while they are read, so a version is
+    /// The recipes read from each installed version, by its server file, and
+    /// which build they came from. The lock is held while they are read, so a version is
     /// started once for all who ask.
-    installed: tokio::sync::Mutex<Option<(InstalledBuild, Arc<Vec<Recipe>>)>>,
+    installed: tokio::sync::Mutex<InstalledRecipes>,
 }
+
+/// Recipes by the server file they were read from.
+type InstalledRecipes = HashMap<PathBuf, (InstalledBuild, Arc<Vec<Recipe>>)>;
 
 /// The server file recipes were read from: another version, or the same one
 /// installed again, is read again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct InstalledBuild {
-    server: PathBuf,
     bytes: u64,
     modified: Option<std::time::SystemTime>,
 }
@@ -440,27 +442,26 @@ impl SdCppRuntimes {
             .await
             .map_err(|error| format!("its server file cannot be read: {error}"))?;
         let build = InstalledBuild {
-            server,
             bytes: metadata.len(),
             modified: metadata.modified().ok(),
         };
         let mut installed = self.installed.lock().await;
-        if let Some((known, recipes)) = installed.as_ref() {
+        if let Some((known, recipes)) = installed.get(&server) {
             if *known == build {
                 return Ok(recipes.clone());
             }
         }
-        let server = RecipeServer::start(version_dir, hold)
+        let running = RecipeServer::start(version_dir, hold)
             .await
             .map_err(|error| error.to_string())?;
         let deadline = tokio::time::Instant::now() + RECIPES_BUDGET;
         let recipes = loop {
-            match self.recipes(server.endpoint(), server.key()).await {
+            match self.recipes(running.endpoint(), running.key()).await {
                 Ok(recipes) => break Arc::new(recipes),
                 Err(RuntimeError::Transport) => {}
                 Err(error) => return Err(error.to_string()),
             }
-            if let Some(reason) = server.ended() {
+            if let Some(reason) = running.ended() {
                 return Err(reason);
             }
             if tokio::time::Instant::now() >= deadline {
@@ -471,7 +472,7 @@ impl SdCppRuntimes {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
-        *installed = Some((build, recipes.clone()));
+        installed.insert(server, (build, recipes.clone()));
         Ok(recipes)
     }
 

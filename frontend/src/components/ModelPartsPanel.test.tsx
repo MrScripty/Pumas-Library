@@ -128,6 +128,16 @@ describe('ModelPartsPanel', () => {
     expect(getParts).toHaveBeenCalledTimes(2);
   });
 
+  it('keeps the picks when the answer after saving cannot be read', async () => {
+    getParts.mockResolvedValueOnce(answer([runtime()])).mockRejectedValueOnce(new Error('the library is busy'));
+    render(<ModelPartsPanel modelId={MODEL} />);
+    const vae = await screen.findByLabelText(/^VAE/);
+    fireEvent.change(vae, { target: { value: `${VAE}\nsplit/vae.safetensors` } });
+    fireEvent.click(screen.getByRole('button', { name: 'Connect parts' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('the library is busy');
+    expect(screen.getByLabelText(/^VAE/)).toHaveValue(`${VAE}\nsplit/vae.safetensors`);
+  });
+
   it('says which connected file is gone and keeps a refused choice', async () => {
     getParts.mockResolvedValue(
       answer([
@@ -135,7 +145,7 @@ describe('ModelPartsPanel', () => {
           state: 'invalid',
           parts: [
             part('llm', 'Text encoder', {
-              connected: { model_id: ENCODER, file: 'old.gguf', valid: false, reason: 'old.gguf is missing.' },
+              connected: { model_id: ENCODER, file: 'old.gguf', valid: false, fit: null, reason: 'old.gguf is missing.' },
               candidates: [{ file: 1, fit: 'unconfirmed', reason: 'Nothing says it is the one.' }],
             }),
           ],
@@ -147,6 +157,9 @@ describe('ModelPartsPanel', () => {
     render(<ModelPartsPanel modelId={MODEL} />);
     expect(await screen.findByText(/The connected file no longer works: old.gguf is missing./)).toBeInTheDocument();
     const encoder = screen.getByLabelText(/Text encoder/);
+    // The connection that no longer works is kept until the person changes it.
+    expect(encoder).toHaveValue(`${ENCODER}\nold.gguf`);
+    expect(screen.getByRole('button', { name: 'Connect parts' })).toBeDisabled();
     fireEvent.change(encoder, { target: { value: `${ENCODER}\nencoder.gguf` } });
     fireEvent.click(screen.getByRole('button', { name: 'Connect parts' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('slot llm: encoder.gguf is not a file');
@@ -160,7 +173,7 @@ describe('ModelPartsPanel', () => {
     getParts.mockResolvedValue(answer([runtime()]));
     render(<ModelPartsPanel modelId={MODEL} />);
     fireEvent.change(await screen.findByLabelText(/Recipe/), { target: { value: 'other' } });
-    expect(getParts).toHaveBeenLastCalledWith(MODEL, null, 'other');
+    expect(getParts).toHaveBeenLastCalledWith(MODEL, { candidates: true, recipe: 'other' });
     await waitFor(() => expect(screen.getByLabelText(/Recipe/)).toBeEnabled());
   });
 

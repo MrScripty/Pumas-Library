@@ -46,11 +46,16 @@ function fileLabel(file: PartFile): string {
   return `${name}, ${where}${file.bytes > 0 ? ` (${formatBytes(file.bytes)})` : ''}`;
 }
 
-/** The choice a part starts with: its working connection, else the only confirmed file. */
+/**
+ * The choice a part starts with: its working connection, else the only
+ * confirmed file, else the connection that no longer works. That one stays
+ * chosen, so saving another part never drops it without a word.
+ */
 function startingChoice(part: ModelPart, files: readonly PartFile[]): string {
   if (part.connected?.valid) return fileKey(part.connected);
   const proposed = part.proposed == null ? undefined : files[part.proposed];
-  return proposed ? fileKey(proposed) : '';
+  if (proposed) return fileKey(proposed);
+  return part.connected ? fileKey(part.connected) : '';
 }
 
 /** How many files are worth looking at, for a part nothing is chosen for. */
@@ -74,10 +79,11 @@ interface PartFieldProps {
   choice: string;
   /** Another part that can stand in for this one is chosen. */
   covered: boolean;
+  disabled: boolean;
   onChoose: (key: string) => void;
 }
 
-function PartField({ part, files, choice, covered, onChoose }: PartFieldProps) {
+function PartField({ part, files, choice, covered, disabled, onChoose }: PartFieldProps) {
   const id = useId();
   const chosen = part.candidates.find((candidate) => {
     const file = files[candidate.file];
@@ -103,6 +109,7 @@ function PartField({ part, files, choice, covered, onChoose }: PartFieldProps) {
         id={id}
         className="input"
         value={choice}
+        disabled={disabled}
         aria-describedby={`${id}-detail`}
         onChange={(event) => onChoose(event.target.value)}
       >
@@ -158,7 +165,8 @@ interface RuntimePartsFormProps {
   files: readonly PartFile[];
   busy: boolean;
   onRecipe: (recipe: string) => void;
-  onSaved: (notice: string) => void;
+  /** Resolves to whether the new answer is shown. */
+  onSaved: (notice: string) => Promise<boolean>;
 }
 
 function RuntimePartsForm({ modelId, runtime, files, busy, onRecipe, onSaved }: RuntimePartsFormProps) {
@@ -190,8 +198,8 @@ function RuntimePartsForm({ modelId, runtime, files, busy, onRecipe, onSaved }: 
     setError(null);
     try {
       await action();
-      setPicked({});
-      onSaved(notice);
+      // Until the new answer is shown, the picks are what was saved.
+      if (await onSaved(notice)) setPicked({});
     } catch (reason) {
       setError(errorText(reason));
     } finally {
@@ -274,6 +282,7 @@ function RuntimePartsForm({ modelId, runtime, files, busy, onRecipe, onSaved }: 
           files={files}
           choice={choiceOf(part)}
           covered={parts.some((other) => part.alternatives.includes(other.slot) && choiceOf(other) !== '')}
+          disabled={saving}
           onChoose={(key) => setPicked((current) => ({ ...current, [part.slot]: key }))}
         />
       ))}
@@ -313,19 +322,21 @@ interface ModelPartsPanelProps {
   modelId: string;
   /** Show only this engine's parts. */
   provider?: string | null;
+  /** The preset the model is to run with. */
+  profileId?: string | null | undefined;
   /** Called after the connections changed. */
   onChanged?: () => void;
 }
 
-export function ModelPartsPanel({ modelId, provider, onChanged }: ModelPartsPanelProps) {
-  const { read, ...answer } = useModelParts(modelId);
+export function ModelPartsPanel({ modelId, provider, profileId, onChanged }: ModelPartsPanelProps) {
+  const { read, ...answer } = useModelParts(modelId, { profileId });
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => setNotice(null), [modelId]);
   const saved = useCallback(
-    (text: string) => {
+    async (text: string) => {
       setNotice(text);
       onChanged?.();
-      void read();
+      return read();
     },
     [onChanged, read]
   );

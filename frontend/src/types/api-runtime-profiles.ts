@@ -13,6 +13,7 @@ import type {
   ModelRunOptions as DesktopModelRunOptions,
   ProviderRunOption as DesktopProviderRunOption,
   ModelPartsOutcome as DesktopModelPartsOutcome,
+  ModelPartsParams as DesktopModelPartsParams,
   ModelComponentsOutcome as DesktopModelComponentsOutcome,
   ClearedModelComponentsOutcome as DesktopClearedModelComponentsOutcome,
   PlacementEstimate as DesktopPlacementEstimate,
@@ -53,6 +54,8 @@ export type ParallelRequestsPlan = NonNullable<ProviderRunOption['parallel_reque
 // model's runtimes load it from, what is connected and what could be.
 export type ModelPartsResponse = DesktopModelPartsOutcome;
 export type ModelParts = ModelPartsResponse['parts'];
+/** What to ask beside the model; `candidates: false` leaves out the search for files that fit. */
+export type ModelPartsQuestion = Omit<DesktopModelPartsParams, 'model_id'>;
 export type RuntimeParts = ModelParts['runtimes'][number];
 export type ModelPart = RuntimeParts['parts'][number];
 export type PartFile = ModelParts['files'][number];

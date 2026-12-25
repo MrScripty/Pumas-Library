@@ -29,6 +29,7 @@ import type {
   ClearModelComponentsResponse,
   ModelComponents,
   ModelComponentsResponse,
+  ModelPartsQuestion,
   ModelPartsResponse,
   ModelRunOptionsDraft,
   ModelRunOptionsResponse,
@@ -117,8 +118,8 @@ export interface DesktopBridgeRuntimeAPI {
 
   // Local Runtime Profiles
   get_runtime_providers(): Promise<RuntimeProvidersResponse>;
-  /** The files a model's runtimes load it from; `recipe` asks about another recipe of `runtime`. */
-  get_model_parts(modelId: string, runtime?: string | null, recipe?: string | null): Promise<ModelPartsResponse>;
+  /** The files a model's runtimes load it from. */
+  get_model_parts(modelId: string, question?: ModelPartsQuestion): Promise<ModelPartsResponse>;
   set_model_components(modelId: string, components: ModelComponents): Promise<ModelComponentsResponse>;
   clear_model_components(modelId: string): Promise<ClearModelComponentsResponse>;
   /** With a draft, the draft's provider also answers for its context and parallel requests. */

@@ -194,3 +194,32 @@ fn a_file_that_cannot_be_placed_says_so_instead_of_guessing() {
     let broken = read("model.safetensors", b"not a header".to_vec());
     assert!(broken.unreadable.is_some());
 }
+
+#[test]
+fn a_header_that_is_not_a_tensor_table_says_so_and_is_read_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("model.safetensors");
+    let write = |header: &str| {
+        let mut bytes = (header.len() as u64).to_le_bytes().to_vec();
+        bytes.extend(header.as_bytes());
+        std::fs::write(&path, bytes).unwrap();
+        part_file_facts(&path)
+    };
+    let dimensions = vec!["1"; 40].join(",");
+    for header in [
+        format!(r#"{{"a":{{"shape":[{dimensions}]}}}}"#),
+        r#"{"a":[1,2]}"#.to_string(),
+        r#"{"a":{"shape":[1"#.to_string(),
+    ] {
+        assert_eq!(
+            write(&header).unreadable.as_deref(),
+            Some("not a safetensors file"),
+            "{header}"
+        );
+    }
+    // A failure is not remembered, and a file's notes are not a tensor.
+    let vae = write(
+        r#"{"__metadata__":{"shape":"x"},"decoder.conv_in.weight":{"dtype":"F16","shape":[512,32,3,3],"data_offsets":[0,1]}}"#,
+    );
+    assert_eq!((vae.kind, vae.width), (Some(PartKind::Vae), Some(32)));
+}

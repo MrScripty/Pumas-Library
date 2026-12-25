@@ -69,15 +69,19 @@ run the model. **Parts** shows:
   each with the reason;
 - what kind of file is missing when the library has none.
 
-The recipes come from the installed stable-diffusion.cpp version. The first
-time you ask, Pumas starts it without a model, on the CPU, and reads its
-catalog. Pumas compares each part with what the files' own headers say. A
-file that names the model or encoder the recipe asks for fits. A VAE does not
-name its model, so one whose channels match is offered as "Likely fits" and
-you choose it. Files Pumas cannot place are offered as unconfirmed.
+The recipes come from the stable-diffusion.cpp version your preset uses, or
+the active one in the model's details. The first time you ask, Pumas starts
+that version without a model, on the CPU, and reads its catalog. Pumas
+compares each part with what the files' own headers say. A file that names
+the model or encoder the recipe asks for fits. A VAE does not name its model,
+so one whose channels match is offered as "Likely fits" and you choose it.
+Files Pumas cannot place are offered as unconfirmed.
 
-`get_model_parts` (`model_id`, and optionally `runtime` and `recipe`) returns
-the same answer, for every runtime that loads a model from several files.
+`get_model_parts` returns the same answer, for every runtime that loads a
+model from several files. Beside `model_id` it takes `runtime`, `recipe`,
+`profile_id` (the preset whose runtime version decides) and `candidates`
+(`false` leaves out the search for files that fit, so only the model's own
+and connected files are read).
 
 ### Declare them through the API
 

@@ -114,6 +114,7 @@ fn ask(
         files,
         saved,
         replaces: None,
+        candidates: true,
     }
     .answer()
 }
@@ -290,6 +291,83 @@ fn an_unread_catalog_keeps_what_is_connected_and_says_why() {
     assert_eq!(answer.state, PartsState::Unknown);
     assert!(answer.reason.contains("no version is installed"));
     assert!(part(&answer, "diffusion_model").connected.is_some());
+
+    // A connection whose file is away is not called unused: nothing says so.
+    let away = resolved(&saved, Some(("diffusion_model", "Its volume is away.")));
+    let answer = ask(&library(), &unread, None, Some((&saved, away)));
+    let model = part(&answer, "diffusion_model");
+    assert_eq!(model.need, PartNeed::Optional);
+    assert!(!model.connected.as_ref().unwrap().valid);
+}
+
+#[test]
+fn every_group_of_a_recipe_needs_one_of_its_parts() {
+    let mut catalog = catalog();
+    catalog.recipes[1].slots.push(slot("clip_l", "CLIP", false));
+    catalog.recipes[1]
+        .slots
+        .push(slot("clip_g", "CLIP G", false));
+    catalog.recipes[1].required_any = vec![
+        vec!["vae".into(), "tae".into()],
+        vec!["vae".into(), "clip_l".into()],
+        vec!["clip_g".into()],
+    ];
+    let saved = declared(
+        &[
+            ("diffusion_model", None, "klein-Q8_0.gguf"),
+            ("llm", Some(ENCODER), "encoder-4b.gguf"),
+            ("tae", Some(VAE), "vae.safetensors"),
+        ],
+        "klein",
+    );
+    let answer = ask(
+        &library(),
+        &catalog,
+        None,
+        Some((&saved, resolved(&saved, None))),
+    );
+    assert_eq!(answer.state, PartsState::Incomplete);
+    assert!(
+        answer.reason.ends_with("To connect: CLIP G, VAE or CLIP."),
+        "{}",
+        answer.reason
+    );
+    assert_eq!(part(&answer, "clip_g").need, PartNeed::Required);
+}
+
+#[test]
+fn a_connected_file_of_another_kind_is_pointed_out_and_left_to_the_runtime() {
+    let saved = declared(
+        &[
+            ("diffusion_model", None, "klein-Q8_0.gguf"),
+            ("llm", Some(ENCODER), "encoder-4b.gguf"),
+            ("vae", Some(ENCODER), "encoder-4b.gguf"),
+        ],
+        "klein",
+    );
+    let answer = ask(
+        &library(),
+        &catalog(),
+        None,
+        Some((&saved, resolved(&saved, None))),
+    );
+    assert_eq!(answer.state, PartsState::Ready);
+    assert!(
+        answer.reason.contains("VAE may be the wrong file"),
+        "{}",
+        answer.reason
+    );
+    let vae = part(&answer, "vae").connected.as_ref().unwrap();
+    assert_eq!(vae.fit, Some(PartFit::Mismatch));
+
+    // A size no real file has is compared, not computed with blindly.
+    let mut files = library();
+    for file in &mut files {
+        if file.facts.kind == Some(PartKind::Vae) {
+            file.facts.width = Some(u64::MAX / 2);
+        }
+    }
+    ask(&files, &catalog(), None, None);
 }
 
 #[test]
@@ -312,6 +390,7 @@ fn ask_strata(files: &[LibraryFile]) -> RuntimeParts {
         files,
         saved: None,
         replaces: None,
+        candidates: true,
     }
     .answer()
 }

@@ -11,7 +11,8 @@ use crate::index::ModelRecord;
 use crate::model_library::components::{ModelComponents, RuntimeSlots, RUNTIME_SLOTS};
 use crate::model_library::part_files::{part_file_facts, PartKind};
 use crate::model_library::parts::{
-    split_position, LibraryFile, ModelParts, PartFile, PartsQuestion, RecipeCatalog, SavedSlot,
+    split_position, LibraryFile, ModelParts, PartFile, PartsQuestion, PartsScope, RecipeCatalog,
+    SavedSlot,
 };
 use crate::model_library::ModelLibrary;
 use crate::providers::{ProviderRegistry, ServingTask};
@@ -237,40 +238,54 @@ impl PumasApi {
 
     /// The parts `model_id`'s runtimes need, what is connected, and which
     /// library files could fill each part, every answer with its reason.
-    /// `catalogs` holds the installed runtimes' recipes, by `runtime`;
-    /// `recipe` answers for that recipe of `runtime` instead of the saved or
-    /// confirmed one. Reads the library only.
+    /// `catalogs` holds the installed runtimes' recipes, by `runtime`. Reads
+    /// the library only.
     pub async fn get_model_parts(
         &self,
         model_id: &str,
         catalogs: &HashMap<String, RecipeCatalog>,
-        runtime: Option<&str>,
-        recipe: Option<&str>,
+        scope: PartsScope<'_>,
     ) -> Result<ModelParts> {
         let (record, saved) = self.parts_model(model_id).await?;
-        let library = &self.primary().model_library;
         let task = super::serving::model_serving_task(Some(&record));
-        let mut records = library.list_models().await?;
-        records.retain(|other| other.id != model_id);
-        records.insert(0, record);
-        let files = self.package_files(records).await?;
-        let own: Vec<LibraryFile> = files
-            .iter()
-            .filter(|file| file.model_id == model_id)
-            .cloned()
-            .collect();
         let registry = self.primary().serving_service.provider_registry();
+        // The model's own files say whether any runtime takes parts for it,
+        // so the rest of the library is read only then.
+        let own = self.package_files(vec![record]).await?;
+        let takers: Vec<&RuntimeSlots> = RUNTIME_SLOTS
+            .iter()
+            .filter(|vocabulary| {
+                scope
+                    .runtime
+                    .is_none_or(|runtime| runtime == vocabulary.runtime)
+                    && takes_parts(vocabulary, &own, &task, saved.as_ref(), registry)
+            })
+            .collect();
+        if takers.is_empty() {
+            return Ok(ModelParts {
+                model_id: model_id.to_string(),
+                runtimes: Vec::new(),
+                files: Vec::new(),
+                reason: Some(unshared_reason(&own)),
+            });
+        }
+        let connected: std::collections::HashSet<&str> = saved
+            .iter()
+            .flat_map(|saved| &saved.slots)
+            .filter_map(|slot| slot.model_id.as_deref())
+            .collect();
+        let mut others = self.primary().model_library.list_models().await?;
+        others.retain(|other| {
+            other.id != model_id && (scope.candidates || connected.contains(other.id.as_str()))
+        });
+        let mut files = own;
+        files.extend(self.package_files(others).await?);
         let unread = RecipeCatalog {
             unavailable: Some("its recipes were not read".into()),
             ..Default::default()
         };
         let mut runtimes = Vec::new();
-        for vocabulary in RUNTIME_SLOTS {
-            if runtime.is_some_and(|runtime| runtime != vocabulary.runtime)
-                || !takes_parts(vocabulary, &own, &task, saved.as_ref(), registry)
-            {
-                continue;
-            }
+        for vocabulary in takers {
             let replaces = saved
                 .as_ref()
                 .filter(|saved| saved.runtime != vocabulary.runtime)
@@ -292,18 +307,18 @@ impl PumasApi {
                     model_id,
                     vocabulary,
                     catalog,
-                    recipe,
+                    recipe: scope.recipe,
                     files: &files,
                     saved,
                     replaces,
+                    candidates: scope.candidates,
                 }
                 .answer(),
             );
         }
-        let reason = runtimes.is_empty().then(|| unshared_reason(&own));
         Ok(ModelParts {
             model_id: model_id.to_string(),
-            files: if runtimes.is_empty() {
+            files: if !scope.candidates {
                 Vec::new()
             } else {
                 files
@@ -317,7 +332,7 @@ impl PumasApi {
                     .collect()
             },
             runtimes,
-            reason,
+            reason: None,
         })
     }
 
@@ -558,7 +573,9 @@ mod tests {
     #[tokio::test]
     async fn parts_are_offered_connected_and_checked_again() {
         use crate::model_library::part_files::tests::{gguf, safetensors};
-        use crate::model_library::parts::{PartFit, PartsRecipe, PartsRecipeSlot, PartsState};
+        use crate::model_library::parts::{
+            PartFit, PartsRecipe, PartsRecipeSlot, PartsScope, PartsState,
+        };
         let temp = tempfile::tempdir().unwrap();
         let api = recovery_api_fixture(temp.path(), None).await;
         const MODEL: &str = "diffusion/acme/painter";
@@ -631,7 +648,7 @@ mod tests {
         );
 
         let answer = api
-            .get_model_parts(MODEL, &catalogs, None, None)
+            .get_model_parts(MODEL, &catalogs, PartsScope::default())
             .await
             .unwrap();
         let [runtime] = answer.runtimes.as_slice() else {
@@ -661,14 +678,32 @@ mod tests {
         assert_eq!(chosen.slots[1].model_id.as_deref(), Some(TEXT));
         api.set_model_components(MODEL, chosen).await.unwrap();
         let ready = api
-            .get_model_parts(MODEL, &catalogs, None, None)
+            .get_model_parts(MODEL, &catalogs, PartsScope::default())
             .await
             .unwrap();
         assert_eq!(ready.runtimes[0].state, PartsState::Ready);
+        // Where the model stands is known without looking for other files.
+        let standing = api
+            .get_model_parts(
+                MODEL,
+                &catalogs,
+                PartsScope {
+                    candidates: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(standing.runtimes[0].state, PartsState::Ready);
+        assert_eq!(standing.runtimes[0].reason, ready.runtimes[0].reason);
+        assert!(standing.files.is_empty());
+        for part in &standing.runtimes[0].parts {
+            assert!(part.candidates.is_empty() && part.missing.is_none());
+        }
 
         std::fs::remove_file(root.join(VAE).join("vae.safetensors")).unwrap();
         let broken = api
-            .get_model_parts(MODEL, &catalogs, None, None)
+            .get_model_parts(MODEL, &catalogs, PartsScope::default())
             .await
             .unwrap();
         assert_eq!(broken.runtimes[0].state, PartsState::Invalid);
@@ -685,7 +720,7 @@ mod tests {
         )
         .unwrap();
         let part = api
-            .get_model_parts(VAE, &catalogs, None, None)
+            .get_model_parts(VAE, &catalogs, PartsScope::default())
             .await
             .unwrap();
         assert!(part.runtimes.is_empty());

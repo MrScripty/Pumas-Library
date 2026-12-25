@@ -136,7 +136,11 @@ pub(crate) fn part_file_facts(path: &Path) -> PartFileFacts {
         // Pickled checkpoints name their tensors only to code that runs them.
         _ => Err("this file format does not say what it holds".to_string()),
     };
-    let facts = read.unwrap_or_else(unreadable);
+    let facts = match read {
+        Ok(facts) => facts,
+        // Not remembered: what went wrong may pass without the file changing.
+        Err(reason) => return unreadable(reason),
+    };
     READ.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(path.to_path_buf(), (identity, facts.clone()));
@@ -240,10 +244,6 @@ const MAX_SAFETENSORS_HEADER_BYTES: u64 = 100_000_000;
 
 /// Tensor names and shapes of the safetensors file at `path`, from its header.
 fn safetensors_tensors(path: &Path) -> Result<Vec<(String, Vec<u64>)>, String> {
-    #[derive(serde::Deserialize)]
-    struct Tensor {
-        shape: Vec<u64>,
-    }
     let mut file = std::fs::File::open(path).map_err(|error| error.to_string())?;
     let mut length = [0_u8; 8];
     file.read_exact(&mut length)
@@ -252,21 +252,76 @@ fn safetensors_tensors(path: &Path) -> Result<Vec<(String, Vec<u64>)>, String> {
     if length > MAX_SAFETENSORS_HEADER_BYTES {
         return Err("not a safetensors file".into());
     }
-    let mut header = Vec::new();
-    file.take(length)
-        .read_to_end(&mut header)
-        .map_err(|error| error.to_string())?;
-    let entries: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_slice(&header).map_err(|_| "not a safetensors file".to_string())?;
-    entries
-        .into_iter()
-        .filter(|(name, _)| name != "__metadata__")
-        .map(|(name, value)| {
-            serde_json::from_value::<Tensor>(value)
-                .map(|tensor| (name, tensor.shape))
-                .map_err(|_| "not a safetensors file".to_string())
+    serde_json::from_reader(std::io::BufReader::new(file.take(length)))
+        .map(|TensorTable(tensors)| tensors)
+        .map_err(|error| {
+            if error.is_io() {
+                error.to_string()
+            } else {
+                "not a safetensors file".to_string()
+            }
         })
-        .collect()
+}
+
+/// A safetensors header's tensors, read one by one, so that a header made to
+/// be large costs no more than its own text.
+struct TensorTable(Vec<(String, Vec<u64>)>);
+
+impl<'de> serde::Deserialize<'de> for TensorTable {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+        /// Dimensions of the widest tensor read.
+        const MAX_DIMENSIONS: usize = 16;
+
+        struct Shape(Vec<u64>);
+        impl<'de> serde::Deserialize<'de> for Shape {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                struct Dimensions;
+                impl<'de> Visitor<'de> for Dimensions {
+                    type Value = Shape;
+                    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                        f.write_str("a tensor shape")
+                    }
+                    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Shape, A::Error> {
+                        let mut shape = Vec::new();
+                        while let Some(size) = seq.next_element()? {
+                            if shape.len() == MAX_DIMENSIONS {
+                                return Err(A::Error::custom("too many dimensions"));
+                            }
+                            shape.push(size);
+                        }
+                        Ok(Shape(shape))
+                    }
+                }
+                deserializer.deserialize_seq(Dimensions)
+            }
+        }
+        #[derive(serde::Deserialize)]
+        struct Tensor {
+            shape: Shape,
+        }
+
+        struct Table;
+        impl<'de> Visitor<'de> for Table {
+            type Value = TensorTable;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a safetensors header")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<TensorTable, A::Error> {
+                let mut tensors = Vec::new();
+                while let Some(name) = map.next_key::<String>()? {
+                    if name == "__metadata__" {
+                        map.next_value::<IgnoredAny>()?;
+                    } else {
+                        tensors.push((name, map.next_value::<Tensor>()?.shape.0));
+                    }
+                }
+                Ok(TensorTable(tensors))
+            }
+        }
+        deserializer.deserialize_map(Table)
+    }
 }
 
 /// Name fragments only a denoising model's tensors have: its time embedding,

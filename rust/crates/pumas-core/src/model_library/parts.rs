@@ -27,7 +27,8 @@ pub struct ModelParts {
     /// One entry per runtime that takes parts for this model; empty when
     /// none does, with `reason` saying why.
     pub runtimes: Vec<RuntimeParts>,
-    /// The library files the candidates refer to, by index.
+    /// The library files the candidates refer to, by index; empty when the
+    /// question left them out.
     pub files: Vec<PartFile>,
     /// Why no runtime takes parts for this model.
     pub reason: Option<String>,
@@ -116,7 +117,8 @@ pub struct ModelPart {
     /// is connected.
     pub note: Option<String>,
     pub connected: Option<ConnectedPart>,
-    /// The library files that could fill it, best first.
+    /// The library files that could fill it, best first; empty when the
+    /// question left them out.
     pub candidates: Vec<PartCandidate>,
     /// The only confirmed file, as an index into `files`, when the part has
     /// no working connection. A person still confirms it.
@@ -132,8 +134,11 @@ pub struct ConnectedPart {
     /// The library model that holds the file; absent for the model's own.
     pub model_id: Option<String>,
     pub file: String,
-    /// Whether the file is there and the runtime takes it.
+    /// Whether the file is there and the recipe has this part.
     pub valid: bool,
+    /// How well the file fits, when it could be read. A connected file that
+    /// does not seem to fit is still used: the runtime decides.
+    pub fit: Option<PartFit>,
     pub reason: String,
 }
 
@@ -262,6 +267,31 @@ pub(crate) struct PartsQuestion<'a> {
     pub saved: Option<(&'a ModelComponents, Vec<SavedSlot>)>,
     /// The runtime of a saved declaration that is not this one's.
     pub replaces: Option<String>,
+    /// Whether `files` is the whole library, so that what could fill a part
+    /// is known; otherwise only where the model stands is answered.
+    pub candidates: bool,
+}
+
+/// What a question about a model's parts covers.
+#[derive(Debug, Clone, Copy)]
+pub struct PartsScope<'a> {
+    /// Only this runtime (`sd-cpp`, `strata`).
+    pub runtime: Option<&'a str>,
+    /// This recipe instead of the saved or confirmed one.
+    pub recipe: Option<&'a str>,
+    /// Whether to look through the library for files that could fill the
+    /// parts. Without it only the model's own and connected files are read.
+    pub candidates: bool,
+}
+
+impl Default for PartsScope<'_> {
+    fn default() -> Self {
+        Self {
+            runtime: None,
+            recipe: None,
+            candidates: true,
+        }
+    }
 }
 
 /// Kinds whose files no other slot could load, so they are not offered there.
@@ -305,7 +335,7 @@ impl PartsQuestion<'_> {
             .collect();
         parts.extend(self.unused_parts(&asked));
         let recipe_id = self.recipe_id(&recipes);
-        let (state, reason) = self.state(&parts, &recipes, recipe_id.as_deref());
+        let (state, reason) = self.state(&parts, &recipes, recipe_id.as_deref(), recipe);
         RuntimeParts {
             runtime: self.vocabulary.runtime.to_string(),
             provider: self.vocabulary.provider,
@@ -405,31 +435,36 @@ impl PartsQuestion<'_> {
                 .collect()
         };
         match (self.catalog, recipe) {
-            (Some(_), Some(recipe)) => recipe
-                .slots
-                .iter()
-                .map(|slot| {
-                    let alternatives = group(&slot.id);
-                    AskedSlot {
-                        spec: self.vocabulary.slot(&slot.id),
-                        id: slot.id.clone(),
-                        label: slot
-                            .label
-                            .clone()
-                            .filter(|label| !label.is_empty())
-                            .unwrap_or_else(|| slot.id.clone()),
-                        need: if slot.required {
-                            PartNeed::Required
-                        } else if alternatives.is_empty() {
-                            PartNeed::Optional
-                        } else {
-                            PartNeed::OneOf
-                        },
-                        alternatives,
-                        note: None,
-                    }
-                })
-                .collect(),
+            (Some(_), Some(recipe)) => {
+                recipe
+                    .slots
+                    .iter()
+                    .map(|slot| {
+                        let alternatives = group(&slot.id);
+                        AskedSlot {
+                            spec: self.vocabulary.slot(&slot.id),
+                            id: slot.id.clone(),
+                            label: slot
+                                .label
+                                .clone()
+                                .filter(|label| !label.is_empty())
+                                .unwrap_or_else(|| slot.id.clone()),
+                            need: if slot.required
+                                || recipe.required_any.iter().any(
+                                    |group| matches!(group.as_slice(), [only] if *only == slot.id),
+                                ) {
+                                PartNeed::Required
+                            } else if alternatives.is_empty() {
+                                PartNeed::Optional
+                            } else {
+                                PartNeed::OneOf
+                            },
+                            alternatives,
+                            note: None,
+                        }
+                    })
+                    .collect()
+            }
             (Some(_), None) => Vec::new(),
             (None, _) => self
                 .vocabulary
@@ -516,7 +551,7 @@ impl PartsQuestion<'_> {
 
     fn part(&self, slot: &AskedSlot, asked: &Asked) -> ModelPart {
         let mut candidates: Vec<PartCandidate> = Vec::new();
-        if let Some(spec) = slot.spec {
+        if let Some(spec) = slot.spec.filter(|_| self.candidates) {
             for (index, file) in self.files.iter().enumerate() {
                 if !self.vocabulary.loads_file(&file.file) {
                     continue;
@@ -569,7 +604,13 @@ impl PartsQuestion<'_> {
                 "This version of Pumas cannot pass a {} file to {}.",
                 slot.id, self.vocabulary.label
             )),
-            Some(_) if offered || connected.as_ref().is_some_and(|part| part.valid) => None,
+            Some(_)
+                if !self.candidates
+                    || offered
+                    || connected.as_ref().is_some_and(|part| part.valid) =>
+            {
+                None
+            }
             Some(spec) => Some(format!(
                 "No file in the library is known to be {}{}. Add one to the library, then \
                  connect it here.",
@@ -597,17 +638,21 @@ impl PartsQuestion<'_> {
     fn connected(&self, slot: &AskedSlot, asked: &Asked) -> Option<ConnectedPart> {
         let (_, saved) = self.saved.as_ref()?;
         let saved = saved.iter().find(|saved| saved.slot.slot == slot.id)?;
-        let (valid, reason) = match &saved.problem {
-            Some(problem) => (false, problem.clone()),
+        let (valid, fit, reason) = match &saved.problem {
+            Some(problem) => (false, None, problem.clone()),
             None => match self.saved_file(&slot.id) {
-                Some(file) => (true, self.fit(slot, asked, file).1),
-                None => (true, "The file is in the library.".to_string()),
+                Some(file) => {
+                    let (fit, reason) = self.fit(slot, asked, file);
+                    (true, Some(fit), reason)
+                }
+                None => (true, None, "The file is in the library.".to_string()),
             },
         };
         Some(ConnectedPart {
             model_id: saved.slot.model_id.clone(),
             file: saved.slot.file.clone(),
             valid,
+            fit,
             reason,
         })
     }
@@ -627,7 +672,9 @@ impl PartsQuestion<'_> {
                     .slot(&saved.slot.slot)
                     .map_or_else(|| saved.slot.slot.clone(), |spec| sentence(bare(spec.what)));
                 let (need, valid, reason) = match (&saved.problem, asked.recipe) {
-                    (Some(problem), _) => (PartNeed::NotUsed, false, problem.clone()),
+                    // Without a recipe nothing says that the part is not used.
+                    (Some(problem), None) => (PartNeed::Optional, false, problem.clone()),
+                    (Some(problem), Some(_)) => (PartNeed::NotUsed, false, problem.clone()),
                     (None, Some(recipe)) => (
                         PartNeed::NotUsed,
                         false,
@@ -649,6 +696,7 @@ impl PartsQuestion<'_> {
                         model_id: saved.slot.model_id.clone(),
                         file: saved.slot.file.clone(),
                         valid,
+                        fit: None,
                         reason,
                     }),
                     candidates: Vec::new(),
@@ -827,7 +875,8 @@ impl PartsQuestion<'_> {
             (Some(channels), Some(main)) => {
                 let fits = [1, 4]
                     .iter()
-                    .any(|packed| main.facts.inputs.contains(&(channels * packed)));
+                    .filter_map(|packed| channels.checked_mul(*packed))
+                    .any(|taken| main.facts.inputs.contains(&taken));
                 if fits {
                     (
                         PartFit::Likely,
@@ -854,7 +903,8 @@ impl PartsQuestion<'_> {
         &self,
         parts: &[ModelPart],
         recipes: &[RecipeOption],
-        recipe: Option<&str>,
+        recipe_id: Option<&str>,
+        recipe: Option<&PartsRecipe>,
     ) -> (PartsState, String) {
         let label = self.vocabulary.label;
         let connected = |slot: &str| {
@@ -893,7 +943,7 @@ impl PartsQuestion<'_> {
                     format!("{checked}What {label} needs could not be read: {reason}"),
                 );
             }
-            let Some(recipe) = recipe else {
+            let Some(recipe) = recipe_id else {
                 let confirmed = recipes.iter().filter(|option| option.confirmed).count();
                 return (
                     PartsState::Incomplete,
@@ -917,29 +967,24 @@ impl PartsQuestion<'_> {
                 );
             }
         }
-        let mut open: Vec<String> = Vec::new();
-        let mut grouped: Vec<&str> = Vec::new();
-        for part in parts {
-            match part.need {
-                PartNeed::Required if !connected(&part.slot) => open.push(part.label.clone()),
-                PartNeed::OneOf if !grouped.contains(&part.slot.as_str()) => {
-                    grouped.push(&part.slot);
-                    grouped.extend(part.alternatives.iter().map(String::as_str));
-                    let filled = connected(&part.slot)
-                        || part.alternatives.iter().any(|slot| connected(slot));
-                    if !filled {
-                        let labels: Vec<&str> = std::iter::once(part.label.as_str())
-                            .chain(part.alternatives.iter().map(|slot| {
-                                parts
-                                    .iter()
-                                    .find(|other| other.slot == *slot)
-                                    .map_or(slot.as_str(), |other| other.label.as_str())
-                            }))
-                            .collect();
-                        open.push(labels.join(" or "));
-                    }
-                }
-                _ => {}
+        let mut open: Vec<String> = parts
+            .iter()
+            .filter(|part| part.need == PartNeed::Required && !connected(&part.slot))
+            .map(|part| part.label.clone())
+            .collect();
+        // Each group is checked by itself, as serving checks it.
+        for group in recipe.into_iter().flat_map(|recipe| &recipe.required_any) {
+            if group.len() > 1 && !group.iter().any(|slot| connected(slot)) {
+                let labels: Vec<&str> = group
+                    .iter()
+                    .map(|slot| {
+                        parts
+                            .iter()
+                            .find(|part| part.slot == *slot)
+                            .map_or(slot.as_str(), |part| part.label.as_str())
+                    })
+                    .collect();
+                open.push(labels.join(" or "));
             }
         }
         if !self.vocabulary.needs_declaration && self.saved.is_none() {
@@ -966,9 +1011,21 @@ impl PartsQuestion<'_> {
             }
         }
         if open.is_empty() {
+            // A header can be read wrongly, so a doubtful file is pointed out
+            // and the runtime decides.
+            let doubtful = parts.iter().find_map(|part| {
+                let connected = part.connected.as_ref()?;
+                (connected.fit == Some(PartFit::Mismatch)).then_some((part, connected))
+            });
             return (
                 PartsState::Ready,
-                format!("{label} has every part it needs."),
+                match doubtful {
+                    Some((part, connected)) => format!(
+                        "Every part is connected, but {} may be the wrong file. {}",
+                        part.label, connected.reason
+                    ),
+                    None => format!("{label} has every part it needs."),
+                },
             );
         }
         let how = if self.saved.is_none() {

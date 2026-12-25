@@ -658,7 +658,7 @@
 
 /* Parts: connecting the files a model is loaded from. Also shown in the
    model details dialog, which is outside the shell. */
-.calm.parts { background: none; font-size: 13px; }
+.calm.parts { margin-top: 8px; background: none; font-size: 13px; }
 .calm .parts-form { margin-top: 14px; }
 .calm .parts-form + .parts-form { padding-top: 14px; border-top: 1px solid var(--rule-soft); }
 .calm .parts-form h3 { font-weight: 600; font-size: 14px; }

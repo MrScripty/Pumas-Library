@@ -296,7 +296,7 @@ test('model parts carry the recipe asked for, and a choice is sent as it is save
     },
   };
   harness.respondWith(parts);
-  assert.deepEqual(toPlainValue(await harness.api.get_model_parts('diffusion/flux', null, 'flux')), parts);
+  assert.deepEqual(toPlainValue(await harness.api.get_model_parts('diffusion/flux', { recipe: 'flux', profile_id: undefined })), parts);
   assert.equal(harness.invocations.at(-1)?.[1], 'get_model_parts');
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { model_id: 'diffusion/flux', recipe: 'flux' });
   harness.respondWith({ ...parts, parts: { ...parts.parts, runtimes: [{ ...parts.parts.runtimes[0], state: 'maybe' }] } });

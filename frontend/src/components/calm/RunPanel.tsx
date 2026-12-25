@@ -270,7 +270,11 @@ export function RunPanel({
   const runOptions = useModelRunOptions(model.id, loadedKey, runOptionsDraft);
   const options = runOptions.options;
   // The files the chosen engine loads this model from, when it takes several.
-  const modelParts = useModelParts(model.id, loadedKey);
+  const modelParts = useModelParts(model.id, {
+    profileId: selectedProfile?.profile_id,
+    candidates: false,
+    revision: loadedKey,
+  });
   const engineParts = modelParts.parts?.runtimes.find((entry) => entry.provider === provider);
   const partsNeeded = engineParts?.state === 'incomplete' || engineParts?.state === 'invalid';
   const [connecting, setConnecting] = useState(false);
@@ -645,6 +649,7 @@ export function RunPanel({
           <ModelPartsPanel
             modelId={model.id}
             provider={provider}
+            profileId={selectedProfile?.profile_id}
             onChanged={() => void modelParts.read()}
           />
         </div>

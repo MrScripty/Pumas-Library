@@ -527,6 +527,8 @@ pub(crate) enum RpcCommand {
         model_id: String,
         runtime: Option<String>,
         recipe: Option<String>,
+        profile_id: Option<String>,
+        candidates: bool,
     },
     FinishRetainedImport {
         model_id: String,
@@ -7801,6 +7803,14 @@ struct ModelPartsParams {
     runtime: Option<String>,
     #[serde(default)]
     recipe: Option<String>,
+    /// The runtime profile the model is to run with: its runtime version's
+    /// recipes are read. Without one, the active version's are.
+    #[serde(default, alias = "profileId")]
+    profile_id: Option<String>,
+    /// Whether to look through the library for files that could fill the
+    /// parts; true when absent.
+    #[serde(default)]
+    candidates: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -8391,6 +8401,8 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
                 )?,
                 runtime: optional("runtime", params.runtime)?,
                 recipe: optional("recipe", params.recipe)?,
+                profile_id: optional("profile_id", params.profile_id)?,
+                candidates: params.candidates.unwrap_or(true),
             })
         }),
         "resolve_model_declarations" => parse_params::<ResolveModelDeclarationsParams>(params)

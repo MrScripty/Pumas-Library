@@ -12,6 +12,13 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
+/** The size of card media files, some of which a server gave no size for. */
+export function cardMediaSize(knownBytes: number, unknownFiles: number): string {
+  if (unknownFiles === 0) return formatBytes(knownBytes);
+  const unknown = `${unknownFiles} of unknown size`;
+  return knownBytes === 0 ? unknown : `${formatBytes(knownBytes)} and ${unknown}`;
+}
+
 /**
  * "3.83 GB downloaded · 183.0 KB/s": how far a download without a known
  * total has come. It never reads as a percentage, which would show 0% while

@@ -15,12 +15,12 @@ use pumas_library::model_library::{
 };
 use pumas_library::models::{
     AssetValidationError, AssetValidationState, BackendHintFacts, BackendHintLabel, BaseResponse,
-    CleanBrokenLinksResponse, CompanionBackfillFile, CompanionBackfillModelReport,
-    CompanionBackfillOutcome, CompanionBackfillReason, CompanionBackfillReport,
-    CompanionMetadataChange, CompanionMetadataChangeKind, CompanionRevisionBinding,
-    CustomCodeFacts, DeleteModelResponse, DiffusersComponentFacts, DiffusersComponentRole,
-    DiffusersPackageEvidence, DownloadOption, FileGroup, GenerationDefaultFacts,
-    GgufPackageEvidence, HuggingFaceModel, ImageGenerationFamilyEvidence,
+    CardMediaFile, CardMediaReport, CardMediaSkip, CleanBrokenLinksResponse, CompanionBackfillFile,
+    CompanionBackfillModelReport, CompanionBackfillOutcome, CompanionBackfillReason,
+    CompanionBackfillReport, CompanionMetadataChange, CompanionMetadataChangeKind,
+    CompanionRevisionBinding, CustomCodeFacts, DeleteModelResponse, DiffusersComponentFacts,
+    DiffusersComponentRole, DiffusersPackageEvidence, DownloadOption, FileGroup,
+    GenerationDefaultFacts, GgufPackageEvidence, HuggingFaceModel, ImageGenerationFamilyEvidence,
     ImageGenerationFamilyEvidenceSource, ImageGenerationFamilyLabel, LinkExclusionsResponse,
     ModelCardAsset, ModelCardAssetKind, ModelCardAssetMissing, ModelCardAssetMissingCode,
     ModelCardAssetUse, ModelCodeFile, ModelDocument, ModelDocumentFormat, ModelDocumentsResponse,
@@ -320,6 +320,7 @@ pub(super) fn fixtures(
             requires_custom_code: true,
             custom_code_sources: vec!["modeling_example.py".into()],
             backfill_available: true,
+            card_media_missing: true,
         })?,
     );
     put(
@@ -332,6 +333,7 @@ pub(super) fn fixtures(
             requires_custom_code: false,
             custom_code_sources: Vec::new(),
             backfill_available: false,
+            card_media_missing: false,
         })?,
     );
 
@@ -428,6 +430,24 @@ pub(super) fn fixtures(
                     after: Some(serde_json::json!({"spdx":"apache-2.0","list":[1,null]})),
                 }],
                 root_wait_ms: Some(15),
+                card_media: Some(CardMediaReport {
+                    files: vec![CardMediaFile {
+                        reference: "https://example.com/logo.png".into(),
+                        url: "https://example.com/logo.png".into(),
+                        size_bytes: None,
+                        media_type: "image/png".into(),
+                    }],
+                    total_bytes: 0,
+                    unknown_size_files: 1,
+                    stored_files: 2,
+                    skipped: vec![CardMediaSkip {
+                        reference: "http://localhost/x.png".into(),
+                        url: Some("http://localhost/x.png".into()),
+                        code: ModelCardAssetMissingCode::BlockedAddress,
+                        message: "The address is not on the public internet".into(),
+                    }],
+                    message: Some("Saving stopped".into()),
+                }),
             },
             CompanionBackfillModelReport {
                 model_id: "llm/example/offline".into(),
@@ -441,6 +461,7 @@ pub(super) fn fixtures(
                 moved_to: None,
                 metadata_changes: Vec::new(),
                 root_wait_ms: None,
+                card_media: None,
             },
         ],
     );

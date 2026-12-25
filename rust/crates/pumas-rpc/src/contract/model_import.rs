@@ -128,6 +128,18 @@ pub(crate) struct SetHfCacheSettingsParams {
     pub max_bytes: u64,
 }
 
+/// `set_card_media_settings` request: how much of the media its card embeds
+/// each model may store.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct SetCardMediaSettingsParams {
+    /// Bytes per model. 0 turns saving card media off.
+    pub max_bytes: u64,
+    /// Files per model.
+    pub max_files: u32,
+}
+
 /// `import_batch` result: one result per requested import.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -937,6 +949,11 @@ fn request_probes() -> Vec<Value> {
         ),
         legacy::<SetHfCacheSettingsParams>("set_hf_cache_settings", json!({"max_bytes": -1})),
         legacy::<SetHfCacheSettingsParams>("set_hf_cache_settings", json!({})),
+        legacy::<SetCardMediaSettingsParams>(
+            "set_card_media_settings",
+            json!({"max_bytes": 200_000_000, "max_files": 200}),
+        ),
+        legacy::<SetCardMediaSettingsParams>("set_card_media_settings", json!({"max_bytes": 1})),
         command(
             "start_model_download_from_hf",
             json!({"repo_id": "example/model", "family": "llama", "official_name": "Example",

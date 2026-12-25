@@ -294,6 +294,7 @@ async fn publish(
 
 pub(super) async fn dispatch_video(
     state: Arc<AppState>,
+    caller: &crate::access::Caller,
     disconnect: Option<Extension<RequestDisconnect>>,
     request: OperationRequest,
     served: &ServedModelStatus,
@@ -357,7 +358,7 @@ pub(super) async fn dispatch_video(
         }
         prepared.image = Some(serde_json::json!({"encoding": encoding, "data_base64": data}));
     }
-    let store = store(&state);
+    let store = store(&state).made_by(caller);
     let (artifact_id, staging) = match store.stage().await {
         Ok(staged) => staged,
         Err(error) => {

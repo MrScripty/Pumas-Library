@@ -1,4 +1,7 @@
 //! Closed public types. Provider envelopes never cross this boundary.
+use pumas_library::access::ExecutionLocation;
+use pumas_library::remote_providers::pricing::ModelPricing;
+use pumas_library::remote_providers::ProviderState;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -36,6 +39,21 @@ pub enum Capability {
     SpeechGeneration,
 }
 impl Capability {
+    pub const ALL: [Self; 13] = [
+        Self::ChatGeneration,
+        Self::TextGeneration,
+        Self::TextEmbedding,
+        Self::ImageGeneration,
+        Self::ImageToText,
+        Self::AudioTranscription,
+        Self::AudioClassification,
+        Self::MultimodalEmbedding,
+        Self::Decision,
+        Self::Rerank,
+        Self::VideoGeneration,
+        Self::MeshGeneration,
+        Self::SpeechGeneration,
+    ];
     pub fn path(self) -> Option<&'static str> {
         Some(match self {
             Self::ChatGeneration | Self::ImageToText => "/v1/chat/completions",
@@ -657,6 +675,12 @@ pub enum ErrorCode {
     RequestLimit,
     ResponseLimit,
     TransportLost,
+    /// The caller may not use the model, or not for this operation. Waiting
+    /// does not help; the owner of this Pumas decides it.
+    AccessDenied,
+    /// The request's endpoint key is missing where one is required, unknown
+    /// or revoked.
+    Unauthenticated,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -688,6 +712,8 @@ impl ErrorCode {
             Self::RequestLimit => "the request exceeds the accepted size",
             Self::ResponseLimit => "the provider response exceeds the accepted size",
             Self::TransportLost => "the connection to the caller or provider was lost",
+            Self::AccessDenied => "the caller may not use this model",
+            Self::Unauthenticated => "the endpoint key is missing or not valid",
         }
     }
 }
@@ -854,6 +880,21 @@ pub struct CapabilitiesResponse {
     /// runtimes where Pumas chooses the parser (vLLM, SGLang).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<pumas_library::models::ServedOutputParsing>,
+    /// Whether the model's work runs on this machine or elsewhere: at a
+    /// cloud provider, or at an external profile's server on another machine.
+    pub execution_location: ExecutionLocation,
+    /// The provider's state and facts. Present for a cloud provider's model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteModelStatus>,
+    /// What the provider charges, with its source and age.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<ModelPricing>,
+    /// Why a cloud provider's model has no `pricing`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing_reason: Option<String>,
+    /// The owner's data-handling choices for the provider, by control id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub data_controls: BTreeMap<String, String>,
 }
 /// The license terms the library records for a model's files. Pumas downloads
 /// weights for a caller and does not redistribute them; the terms are the
@@ -871,6 +912,32 @@ pub struct ModelLicense {
     /// the terms when `declared` is `other`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_card_file: Option<String>,
+}
+/// The state of a cloud provider's model, as last observed.
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize)]
+pub struct RemoteModelStatus {
+    pub provider_name: String,
+    /// The provider's own id for the model.
+    pub provider_model_id: String,
+    /// The provider's state. Consumers ignore states they do not know.
+    pub state: ProviderState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_reason: Option<String>,
+    /// When the provider says to ask again. RFC 3339.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_at: Option<String>,
+    /// `active`, `deprecated`, `retired`, or the provider's own word.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<String>,
+    /// For display and grouping only; it identifies nothing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_family: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weights_repo: Option<String>,
+    /// When the provider's model list was read (RFC 3339), and its URL.
+    pub observed_at: String,
+    pub source: String,
 }
 /// `GET /v1/served-models`: every served (model, profile) pair exactly once.
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
@@ -916,6 +983,21 @@ pub struct ServedModelEntry {
     /// runtimes where Pumas chooses the parser (vLLM, SGLang).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning: Option<pumas_library::models::ServedOutputParsing>,
+    /// Whether the model's work runs on this machine or elsewhere: at a
+    /// cloud provider, or at an external profile's server on another machine.
+    pub execution_location: ExecutionLocation,
+    /// The provider's state and facts. Present for a cloud provider's model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteModelStatus>,
+    /// What the provider charges, with its source and age.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<ModelPricing>,
+    /// Why a cloud provider's model has no `pricing`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pricing_reason: Option<String>,
+    /// The owner's data-handling choices for the provider, by control id.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub data_controls: BTreeMap<String, String>,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Serialize)]
@@ -1063,6 +1145,9 @@ impl AvailabilityReason {
             Self::RuntimeUnavailable => {
                 "runtime_unavailable: the serving runtime is not ready for this model"
             }
+            Self::MissingCredential => "missing_credential: the provider has no API key it accepts",
+            Self::RateLimited => "rate_limited: the provider asked to wait",
+            Self::Retired => "retired: the provider no longer serves this model",
         }
     }
     /// The explanation alone (the `detail` of an unavailable descriptor).
@@ -1081,6 +1166,12 @@ pub enum AvailabilityReason {
     UnknownModelTask,
     ModelTaskMismatch,
     RuntimeUnavailable,
+    /// The model's cloud provider has no API key, or rejected it.
+    MissingCredential,
+    /// The model's cloud provider asked to wait; see `remote.retry_at`.
+    RateLimited,
+    /// The model's cloud provider has retired it.
+    Retired,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Serialize)]
@@ -1335,6 +1426,9 @@ mod availability_tests {
             AvailabilityReason::UnknownModelTask,
             AvailabilityReason::ModelTaskMismatch,
             AvailabilityReason::RuntimeUnavailable,
+            AvailabilityReason::MissingCredential,
+            AvailabilityReason::RateLimited,
+            AvailabilityReason::Retired,
         ] {
             let value = serde_json::to_value(Availability::unavailable(reason)).unwrap();
             let code = serde_json::to_value(reason).unwrap();

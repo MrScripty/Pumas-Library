@@ -3,7 +3,7 @@
 
 use super::child::{self, ChildHandle, ChildMessage, ChildSpec};
 use super::host::{ConnectorHost, ServedModelFact};
-use super::policy::{self, Effective, StopDelivery};
+use super::policy::{self, Effective, Pick, StopDelivery};
 use super::{Command, Request};
 use crate::connector_listener::{
     ConnectorListener, ConnectorListenerConfig, ConnectorListenerHandle, ListenerState, PauseReason,
@@ -18,9 +18,12 @@ use pumas_app_manager::release_binary::{self, ReleaseBinarySpec};
 use pumas_app_manager::source_build::{
     self, BuildStage, GoSourceSpec, HostTools, SourceBuildReceipt,
 };
+use pumas_library::access::{AccessPolicy, Principal};
 use pumas_library::connectors::events::{BoundedLine, DecodedLine, EventRecord, LineDecoder};
 use pumas_library::connectors::process as connector_process;
-use pumas_library::connectors::settings::{self, ConnectorSettings, Enrolment, NoticeAcceptance};
+use pumas_library::connectors::settings::{
+    self, ConnectorSettings, Enrolment, NoticeAcceptance, PickedModel,
+};
 use pumas_library::connectors::template::{render, TemplateValues};
 use pumas_library::connectors::{notice_version, restart_delay};
 use pumas_library::network::GitHubClient;
@@ -124,6 +127,7 @@ enum Event {
     Message(Option<Message>),
     Served,
     Library,
+    Access,
     Owner,
     Run(Option<ChildMessage>),
     Enrol(Option<ChildMessage>),
@@ -146,6 +150,18 @@ pub(super) struct Actor {
     dir: PathBuf,
     host: Arc<dyn ConnectorHost>,
     secrets: SecretStore,
+    access: AccessPolicy,
+    /// Who the connector's callers are to the access policy.
+    principal: Principal,
+    /// The models granted to `principal`, read again whenever the policy
+    /// changes. The policy owns them; the settings file only keeps a copy.
+    picks: Vec<Pick>,
+    /// The picks an earlier version kept in the settings are in the policy.
+    /// Until they are, the settings file is their only copy.
+    imported: bool,
+    /// The settings file is there but could not be read. It is kept until
+    /// the owner changes a setting.
+    unreadable: bool,
     tools: HostTools,
     github: Option<Arc<GitHubClient>>,
     /// The stages the running install goes through.
@@ -219,12 +235,18 @@ pub(super) fn spawn(
             Some(error),
         ),
     };
+    let principal = Principal::Plugin(manifest.id.clone());
     let mut actor = Actor {
         id: manifest.id.clone(),
         manifest,
         dir,
         host,
         secrets: config.secrets.clone(),
+        access: config.access.clone(),
+        principal,
+        picks: Vec::new(),
+        imported: false,
+        unreadable: settings_error.is_some(),
         tools: config.tools.clone(),
         github: config.github.clone(),
         install_stages: &BuildStage::ALL,
@@ -262,10 +284,35 @@ pub(super) fn spawn(
         updates,
     };
     actor.read_install();
+    // Known to the policy first: only a known plugin is granted a model.
+    let ready = register(&actor.access, &actor.manifest, &actor.settings)
+        .and_then(|()| actor.import_picks());
+    if let Err(error) = ready {
+        actor.last_error = Some((None, error, now()));
+    }
+    actor.read_picks();
     let status = actor.status.subscribe();
     actor.publish();
     tokio::spawn(actor.run_loop(messages));
     (requests, status)
+}
+
+/// Tell the access policy whether this connector's callers can be allowed
+/// anything: only while the box is enrolled.
+fn register(
+    access: &AccessPolicy,
+    manifest: &ConnectorManifest,
+    settings: &ConnectorSettings,
+) -> Result<(), String> {
+    let not_current = settings.enrolment.is_none().then(|| {
+        format!(
+            "{} is not enrolled, so nobody can call through it",
+            manifest.display_name
+        )
+    });
+    access
+        .set_plugin(&manifest.id, not_current)
+        .map_err(|error| error.to_string())
 }
 
 /// Await a host read unless Pumas is quitting. The owners such a read
@@ -451,6 +498,10 @@ impl Actor {
         let mut served_changes = self.host.served_changes();
         let mut library_changes = self.host.library_changes();
         let mut owner = self.host.owner_activity().subscribe();
+        let mut access = self.access.subscribe();
+        // Whatever changed between the start and this subscription.
+        self.retry_import();
+        self.read_picks();
         self.refresh_served().await;
         self.refresh_library().await;
         self.reconcile().await;
@@ -495,6 +546,7 @@ impl Actor {
                         Event::Library
                     }
                     Ok(()) = owner.changed() => Event::Owner,
+                    Ok(()) = access.changed() => Event::Access,
                     message = next(run_messages) => Event::Run(message),
                     message = next(enrol_messages) => Event::Enrol(message),
                     message = next(install_messages) => Event::Install(message),
@@ -526,6 +578,7 @@ impl Actor {
                     } => Event::Usage,
                 }
             };
+            let mut access_changed = false;
             match event {
                 Event::Message(None) => {
                     self.stop_everything().await;
@@ -550,6 +603,8 @@ impl Actor {
                 }
                 Event::Served => self.refresh_served().await,
                 Event::Library => self.refresh_library().await,
+                // The grants are read again below.
+                Event::Access => access_changed = true,
                 Event::Owner => {}
                 Event::Run(message) => self.on_run_message(message).await,
                 Event::Enrol(message) => self.on_enrol_message(message).await,
@@ -567,6 +622,10 @@ impl Actor {
                 Event::InFlight => {}
                 // A call was recorded: the checkpoint below saves it.
                 Event::Usage => {}
+            }
+            self.retry_import();
+            if access_changed {
+                self.read_picks();
             }
             self.checkpoint_usage();
             self.reconcile().await;
@@ -652,7 +711,76 @@ impl Actor {
     }
 
     fn effective(&self) -> Effective {
-        policy::effective(&self.manifest, &self.settings, &self.served)
+        policy::effective(&self.manifest, &self.settings, &self.picks, &self.served)
+    }
+
+    /// Take over the picks an earlier version kept in the settings, once.
+    fn import_picks(&mut self) -> Result<(), String> {
+        if !self.imported && !self.unreadable {
+            policy::import_picks(&self.access, &self.principal, &self.id, &self.settings)?;
+            self.imported = true;
+        }
+        Ok(())
+    }
+
+    /// A takeover that could not be saved at the start is tried again, first
+    /// when this actor runs and then with each event.
+    fn retry_import(&mut self) {
+        if !self.imported && self.import_picks().is_ok() {
+            self.read_picks();
+        }
+    }
+
+    /// Read what is shared from the access policy. The endpoints the
+    /// connector relays are the ones a model is shared for; the setting
+    /// holds them, and says which to use while no model is shared.
+    fn read_picks(&mut self) {
+        let routable = policy::routable_endpoints(&self.manifest);
+        self.picks = policy::picks(&self.access.grants_of(&self.principal), &routable);
+        let endpoints: Vec<String> = routable
+            .into_iter()
+            .filter(|endpoint| {
+                self.picks
+                    .iter()
+                    .any(|pick| pick.endpoints.contains(endpoint))
+            })
+            .map(|endpoint| endpoint.name().to_owned())
+            .collect();
+        let mut changed = self.copy_picks();
+        // Settings not taken over yet still say what the earlier version
+        // allowed.
+        if (self.imported || self.unreadable)
+            && !self.picks.is_empty()
+            && endpoints != self.settings.allowed_endpoints
+        {
+            self.settings.allowed_endpoints = endpoints;
+            changed = true;
+        }
+        // Only the owner's own change replaces a file that cannot be read.
+        if changed && !self.unreadable {
+            if let Err(error) = self.save() {
+                self.last_error = Some((None, error, now()));
+            }
+        }
+    }
+
+    /// Keep a copy of what is shared in the settings, for an earlier version
+    /// of Pumas; this one reads the access policy. Whether it changed.
+    fn copy_picks(&mut self) -> bool {
+        if !self.imported || self.access.snapshot().unavailable.is_some() {
+            return false;
+        }
+        let copy: Vec<PickedModel> = self
+            .picks
+            .iter()
+            .map(|pick| PickedModel {
+                model_id: pick.model_id.clone(),
+                alias: pick.alias.clone(),
+            })
+            .collect();
+        let changed = copy != self.settings.picked_models;
+        self.settings.picked_models = copy;
+        changed
     }
 
     fn publish(&mut self) -> ConnectorStatus {
@@ -744,8 +872,7 @@ impl Actor {
                     .map(|notice| (notice.version.clone(), notice.accepted_at.clone())),
                 sharing: self.settings.sharing,
                 picked_models: self
-                    .settings
-                    .picked_models
+                    .picks
                     .iter()
                     .map(|pick| {
                         (
@@ -800,7 +927,7 @@ impl Actor {
             unknown_events: self.unknown_events,
             reconciled: self.reconciled.clone(),
             models_note: (self.run.is_some() && effective.shared.is_empty()).then(|| {
-                if self.settings.picked_models.is_empty() {
+                if self.picks.is_empty() {
                     "sharing runs with no models: no model is picked".to_string()
                 } else {
                     "sharing runs with no models served yet: no picked model is being served by a profile now".to_string()
@@ -813,8 +940,10 @@ impl Actor {
     }
 
     fn save(&mut self) -> Result<(), String> {
+        self.copy_picks();
         let saved = settings::save(&self.dir, &self.settings);
         self.unsaved = saved.is_err();
+        self.unreadable &= saved.is_err();
         saved
     }
 
@@ -965,8 +1094,30 @@ impl Actor {
                 self.manifest.display_name
             ));
         }
-        if let Some(picks) = picks {
-            self.settings.picked_models = picks;
+        if picks.is_some() || endpoints.is_some() {
+            if !self.imported {
+                let shown = self.picks.clone();
+                self.import_picks()?;
+                self.read_picks();
+                if picks.is_some() && self.picks != shown {
+                    return Err(
+                        "Pumas has only now taken over the models that an earlier version shared, so nothing was changed; look at the list and choose again"
+                            .into(),
+                    );
+                }
+            }
+            let routable = policy::routable_endpoints(&self.manifest);
+            self.access
+                .replace_model_grants(&self.principal, |now| {
+                    policy::grants(
+                        &self.principal,
+                        &policy::picks(now, &routable),
+                        picks,
+                        endpoints.as_deref(),
+                        &self.settings.allowed_endpoints,
+                    )
+                })
+                .map_err(|error| error.to_string())?;
         }
         if let Some(endpoints) = endpoints {
             self.settings.allowed_endpoints = endpoints;
@@ -977,6 +1128,7 @@ impl Actor {
         if let Some(vouched) = params.vouched_only {
             self.settings.controls.vouched_only = Some(vouched);
         }
+        self.read_picks();
         self.held = None;
         self.save()
     }
@@ -1444,6 +1596,9 @@ impl Actor {
         self.settings.usage = Default::default();
         self.enrol_state = EnrolState::None;
         self.held = None;
+        if let Err(reason) = register(&self.access, &self.manifest, &self.settings) {
+            self.last_error = Some((None, reason, now()));
+        }
         if let Err(reason) = self.save() {
             self.last_error = Some((None, reason, now()));
         }
@@ -1472,6 +1627,7 @@ impl Actor {
         let _ = std::fs::remove_dir_all(self.instance_dir());
         self.session_token = None;
         self.settings.enrolment = None;
+        register(&self.access, &self.manifest, &self.settings)?;
         self.settings.usage = Default::default();
         self.session = Default::default();
         self.enrol_state = EnrolState::None;

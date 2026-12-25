@@ -43,6 +43,46 @@ These rules apply to every route in this contract.
 - **Requests stay closed.** Pumas rejects unknown request fields, so a typo is
   reported instead of silently ignored.
 
+## Models at cloud providers
+
+A model of a cloud provider the owner turned on
+([ADR 0018](../adr/0018-remote-providers-access-policy.md)) is listed like a
+served model, only to callers the owner granted it. A fresh install grants
+none, not even to the owner.
+
+- Its id is `<provider id>:<the provider's model id>`, split at the first `:`.
+  A served alias cannot begin with a provider's id and `:`. Its `profile` is
+  the provider's id and is never required.
+- Every entry of `/v1/served-models` and `/v1/capabilities` has
+  `execution_location`: `local`, or `remote` when the work runs at a cloud
+  provider or at an external profile's server on another machine. Every entry
+  in the `data` of `/v1/models`, and each cloud model in its `unavailable`,
+  has it too, with `provider`; an ID whose profiles differ in one of them
+  omits it.
+- `load_state` is `remote`. `remote` holds the provider's name and `state`
+  (`reachable`, `missing_credential`, `rate_limited` with `retry_at`,
+  `provider_error`, `unknown`), the model's lifecycle, and when (`observed_at`)
+  and where (`source`) its facts were read.
+- `pricing` holds what the provider charges: exact decimal amounts per
+  `per` units, each with its condition, plus the source and `observed_at`.
+  `stale_reason`, or `old` on one price, marks a price that could not be read
+  again. Without a price, `pricing_reason` says why. `pricing.source` `free`
+  means that the provider charges nothing.
+- `capabilities` and `modalities` hold what the provider states of the model:
+  the work it names, or else what follows from its modalities.
+  A provider that states nothing leaves them empty.
+- In `/v1/models` a model whose provider has no accepted API key or asked to
+  wait, or that is retired, is in `unavailable` with the code
+  `missing_credential`, `rate_limited` or `retired`. Its capabilities are
+  unavailable for the same reason. A provider that asked to wait without
+  saying how long does not count: the next request can find out.
+- Reasons for an endpoint key name the state only. How the owner's API key is
+  set up is told to the owner.
+
+This version sends no request to a cloud provider: each capability is
+`unsupported_adapter`, and a request for such a model is refused with 503 and
+the reason.
+
 ## Request grammar
 
 `POST /v1/model-operations` has one request shape:
@@ -95,10 +135,42 @@ Every error response has the same shape:
   `request_id`, including schema rejections; otherwise it is `null`.
 
 The HTTP status matches the code: `invalid_request`, `unsupported_contract` →
-400; `model_not_found` → 404; `ambiguous_model`, `ambiguous_operation` → 409;
-`request_limit` → 413; `unsupported_modality` → 422; `capability_unavailable`
+400; `unauthenticated` → 401; `access_denied` → 403; `model_not_found` → 404;
+`ambiguous_model`, `ambiguous_operation` → 409; `request_limit` → 413; `unsupported_modality` → 422; `capability_unavailable`
 → 503; `provider_failure`, `invalid_provider_result`, `response_limit`,
 `transport_lost` → 502.
+
+## Authentication and access
+
+A request without an endpoint key runs as the owner of this Pumas, who may use
+every local model. The owner can also make endpoint keys, each limited to the
+models and operations it is granted
+([ADR 0018](../adr/0018-remote-providers-access-policy.md), section 6). A
+caller sends its key as `Authorization: Bearer <key>` on any `/v1` route.
+
+- An endpoint key starts with `pumas_`. A bearer token without a word that
+  starts so, such as the placeholder many OpenAI clients send, is not one and is
+  ignored.
+- `unauthenticated`: the key is unknown, incomplete, not sent as
+  `Bearer <key>`, rotated or revoked, or the owner requires a key and the
+  request has none. Such a request never runs as the owner. The response carries `WWW-Authenticate: Bearer`.
+- `access_denied`: the caller may not use the model, or not for this
+  operation. The message says which. A caller that is not the owner gets the
+  same answer for a model that is not served, where the owner gets
+  `model_not_found`.
+  Retrying does not help; the owner of this Pumas decides it.
+- `capability_unavailable`: also when Pumas cannot check the key now, for
+  example because the OS keychain is locked.
+- Discovery (`/v1/served-models`, `/v1/models`, `/v1/capabilities`) lists only
+  the models and capabilities the caller may use. A request that names another
+  model is refused; Pumas never substitutes one.
+- A key lists, reads and deletes only the generated artifacts it made
+  (`principal` in the artifact's record). One artifact can still be read
+  without a key by its id, also when the owner requires keys: the id is a
+  random 128-bit value that only its maker and the owner are given.
+- The OpenAI-compatible routes use the same codes and statuses in their own
+  error shape: `{"error": {"message", "type": "pumas_error", "code"}}`.
+- An endpoint key is refused with 403 on `/rpc` and `/events/*`.
 
 ## Endpoints
 
@@ -696,8 +768,8 @@ HTTP status.
 
 ### JSON-RPC
 
-The desktop reaches the same operations over JSON-RPC: `run_model_operation`
-(`{"request": <model operation request>}`), `get_served_models` and
+The desktop reaches the same operations over JSON-RPC, always as the owner:
+`run_model_operation` (`{"request": <model operation request>}`), `get_served_models` and
 `get_model_capabilities` (`{"model", "profile"?}`). Each returns the HTTP
 route's JSON body as its result, including the typed error envelope. A JSON-RPC
 reply is one value, so `stream: true` is refused there (`invalid_request`,
@@ -710,6 +782,28 @@ with the reason when it cannot (`invalid_request`, `artifact_not_found`,
 `artifact_store_unavailable`). The desktop reads an artifact's bytes through
 its main process, which streams `GET /v1/artifacts/{id}` to the renderer as
 `pumas-artifact://<id>` and saves one where the user chooses.
+
+The desktop manages access with these methods. Each answers `success`, and a
+refused change has its `reason`.
+
+| Method | Params | Answer |
+| --- | --- | --- |
+| `get_access_policy` | none | `principals`, `grants`, `keys` (without their values), `require_endpoint_key`, the `operations` a grant can name, and `unavailable_reason` when the saved policy cannot be read |
+| `set_access_grant` | `principal`, `selector`, `operations`?, `alias`? | `grant`; it replaces the grant of the same principal and selector |
+| `remove_access_grant` | `grant_id` | the removed `grant` |
+| `check_access` | `principal`, `model_id`, `operation`? | `allowed`, with `grant_id`, or `code` and `reason` |
+| `set_access_settings` | `require_endpoint_key`? | `require_endpoint_key` |
+| `create_endpoint_key` | `label`, `user`? | `key` and its `value`, given only here |
+| `rotate_endpoint_key` | `key_id` | `key` and its new `value`, given only here |
+| `revoke_endpoint_key` | `key_id` | `key` |
+
+A principal is `owner`, `plugin:<plugin id>` or `endpoint_key:<key id>`. A
+selector is `{"kind": "model", "model": <id>}`, `{"kind": "provider",
+"provider": <id>}`, `{"kind": "all_local"}` or `{"kind": "all_remote"}`. An
+operation is a capability of this contract, or an OpenAI endpoint name such as
+`chat`. Without `operations`, a grant covers everything the models do. An
+OpenAI route asks for the main capability of its endpoint: `/v1/chat/completions`
+needs `chat_generation` or `chat`, also when a request has an image.
 
 ## Basalt generation defaults
 

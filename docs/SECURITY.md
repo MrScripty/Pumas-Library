@@ -136,6 +136,11 @@ it is and allows only the owner's use of local models. If the owner required an
 endpoint key, or the file no longer says whether they did, a request without
 one is then refused too.
 
+`/v1` and model operations take a request without a key as the owner's, unless
+the owner requires one (off by default). A key that is unknown, rotated or
+revoked is refused with 401. The desktop's routes (`/rpc`, `/events/*`) refuse
+endpoint keys, and stay limited to loopback callers without a browser origin.
+
 ### Redaction
 
 Hugging Face tokens and other secrets must never appear in logs, errors, URLs,

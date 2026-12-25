@@ -87,9 +87,12 @@ import {
   type SearchHfModelsParams,
   type ServingStatusUpdateFeed,
   type StatusTelemetryUpdateNotification,
+  type CheckAccessParams,
   type ConnectorStatus,
   type RemoteProvidersOutcome,
   type SetRemoteProviderParams,
+  type SetAccessGrantParams,
+  type SetAccessSettingsParams,
 } from './desktop-contract';
 
 const launcherRootPresentationTimeoutListeners = new Set<() => void>();
@@ -884,6 +887,14 @@ const electronAPI = {
   set_remote_provider: (change: SetRemoteProviderParams) => apiCall('set_remote_provider', change),
   get_remote_catalog: (providerId: string) => apiCall('get_remote_catalog', { provider_id: providerId }),
   refresh_remote_catalog: (providerId: string) => apiCall('refresh_remote_catalog', { provider_id: providerId }),
+  get_access_policy: () => apiCall('get_access_policy'),
+  set_access_grant: (grant: SetAccessGrantParams) => apiCall('set_access_grant', grant),
+  remove_access_grant: (grantId: string) => apiCall('remove_access_grant', { grant_id: grantId }),
+  check_access: (query: CheckAccessParams) => apiCall('check_access', query),
+  set_access_settings: (settings: SetAccessSettingsParams) => apiCall('set_access_settings', settings),
+  create_endpoint_key: (label: string, user?: string) => apiCall('create_endpoint_key', { label, ...(user ? { user } : {}) }),
+  rotate_endpoint_key: (keyId: string) => apiCall('rotate_endpoint_key', { key_id: keyId }),
+  revoke_endpoint_key: (keyId: string) => apiCall('revoke_endpoint_key', { key_id: keyId }),
 
   // ========================================
   // Window Controls (Electron-specific)

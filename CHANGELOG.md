@@ -33,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   notice, enter its API key, see its state, and browse its models with their
   prices and how old those are. Models that do not run on this machine carry a
   badge with the name of who runs them.
+- Models of cloud providers in `/v1/models`, `/v1/served-models` and
+  `/v1/capabilities`, for callers the owner granted them, with the provider's
+  state, the price with its source and age, and when the facts were read. Every
+  entry now says where the work runs in `execution_location` (`local` or
+  `remote`); a model on an external server on another machine is `remote` too.
+  A request to a cloud model is still refused with the reason. A served alias
+  that begins with a cloud provider's id and `:` is refused.
 - The desktop app can set up cloud providers: `get_remote_providers`,
   `set_remote_provider`, `get_remote_catalog` and `refresh_remote_catalog` over
   JSON-RPC, with state changes on `/events/remote-provider-updates`. No answer
@@ -63,7 +70,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The library crate has one access policy (`pumas_library::access`): grants
   say which models the owner, a plugin or an endpoint key may use, for local
   models and for models of remote providers. Endpoint keys are kept in the OS
-  keychain. No route uses the policy yet, so nothing changes for callers.
+  keychain.
+- `/v1` and model operations accept endpoint keys. A key sees and uses only
+  the models and operations it is granted; anything else is refused with
+  `access_denied` and the reason. A revoked key gets 401. Requests without a
+  key work as before, unless you turn on `require_endpoint_key`.
+- JSON-RPC methods to manage access: `get_access_policy`, `set_access_grant`,
+  `remove_access_grant`, `check_access`, `set_access_settings`,
+  `create_endpoint_key`, `rotate_endpoint_key` and `revoke_endpoint_key`.
 
 - Find models shows matching models Pumas has already seen at once, and adds
   Hugging Face's own results when they arrive. Saved results say when they were
@@ -87,6 +101,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   earlier one is answered by it; identical searches at the same time share one
   request; and while Hugging Face asks for a pause, only **Refresh** still
   sends a search, and no file sizes are requested for results.
+- The models you share through a connector are now grants of the access policy,
+  so a model can be shared for some endpoints only. Your picked models, their
+  names and the allowed endpoints are taken over at the first start.
 - The interface no longer includes React Aria and `loglevel`; small hooks and
   a logger of its own replace them. Tooltips behave as before.
 - Pumas builds with Rust 1.99.1 (was 1.92.0). The code changes are lint fixes

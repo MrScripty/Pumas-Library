@@ -5,18 +5,13 @@
  * this panel only renders those results.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { modelsAPI } from '../api/models';
-import type { CompanionBackfillReport, ModelDocumentsResponse } from '../types/api';
+import type { CompanionBackfillReport, ModelDocument, ModelDocumentsResponse } from '../types/api';
 import { formatBytes } from '../utils/formatters';
-import { ModelNotesMarkdownPreview } from './ModelNotesMarkdownPreview';
-
-/** Card front matter is shown as stored metadata; render the prose only. */
-function withoutFrontMatter(markdown: string): string {
-  const match = /^---\r?\n[\s\S]*?\r?\n---\r?\n?/.exec(markdown);
-  return match ? markdown.slice(match[0].length) : markdown;
-}
+import { CardFacts } from './markdown/CardFacts';
+import { MarkdownDocument } from './markdown/MarkdownDocument';
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -56,6 +51,22 @@ function BackfillSummary({ report }: { report: CompanionBackfillReport }) {
   );
 }
 
+/** A Markdown document rendered, or a plain text one as it is written. */
+function DocumentText({ document, modelId }: { document: ModelDocument; modelId: string }) {
+  if (document.format === 'markdown') {
+    return (
+      <MarkdownDocument
+        markdown={document.body ?? document.content}
+        modelId={modelId}
+        assets={document.assets}
+      />
+    );
+  }
+  return (
+    <pre className="whitespace-pre-wrap text-xs text-[hsl(var(--text-secondary))]">{document.content}</pre>
+  );
+}
+
 export function ModelDocumentsPanel({ modelId }: { modelId: string }) {
   const [documents, setDocuments] = useState<ModelDocumentsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -63,20 +74,28 @@ export function ModelDocumentsPanel({ modelId }: { modelId: string }) {
   const [plan, setPlan] = useState<CompanionBackfillReport | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Only the newest load may change what is shown.
+  const generation = useRef(0);
+
   const load = useCallback(async () => {
+    const current = ++generation.current;
     setLoading(true);
     setError(null);
     try {
-      setDocuments(await modelsAPI.getModelDocuments(modelId));
+      const next = await modelsAPI.getModelDocuments(modelId);
+      if (current === generation.current) setDocuments(next);
     } catch (e) {
-      setError(errorText(e));
+      if (current === generation.current) setError(errorText(e));
     } finally {
-      setLoading(false);
+      if (current === generation.current) setLoading(false);
     }
   }, [modelId]);
 
   useEffect(() => {
     void load();
+    return () => {
+      generation.current += 1;
+    };
   }, [load]);
 
   const backfill = async (dryRun: boolean) => {
@@ -140,11 +159,15 @@ export function ModelDocumentsPanel({ modelId }: { modelId: string }) {
       <section className="space-y-2">
         <h3 className="text-sm font-medium text-[hsl(var(--text-primary))]">Model card</h3>
         {documents?.model_card ? (
-          <div className="text-sm">
+          <div className="space-y-3">
             <div className="text-xs font-mono text-[hsl(var(--text-muted))]">
               {documents.model_card.path}
             </div>
-            <ModelNotesMarkdownPreview markdown={withoutFrontMatter(documents.model_card.content)} />
+            <CardFacts
+              frontMatter={documents.model_card.front_matter}
+              error={documents.model_card.front_matter_error}
+            />
+            <DocumentText document={documents.model_card} modelId={modelId} />
           </div>
         ) : (
           <div className="text-sm text-[hsl(var(--text-muted))]">No model card is stored.</div>
@@ -159,9 +182,9 @@ export function ModelDocumentsPanel({ modelId }: { modelId: string }) {
               <summary className="text-xs font-mono cursor-pointer text-[hsl(var(--text-secondary))]">
                 {license.path}
               </summary>
-              <pre className="mt-1 max-h-64 overflow-auto whitespace-pre-wrap text-xs text-[hsl(var(--text-secondary))]">
-                {license.content}
-              </pre>
+              <div className="mt-1 max-h-64 overflow-auto">
+                <DocumentText document={license} modelId={modelId} />
+              </div>
             </details>
           ))
         ) : (

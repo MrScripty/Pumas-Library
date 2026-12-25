@@ -208,24 +208,26 @@ impl HfSearchCache {
         self.read("read model details", |conn| detail_text(conn, key))
     }
 
-    /// Delete the record under `key` if there is one and `admit` agrees, and
-    /// with it what `repo_id`'s catalog row owes to a lookup.
+    /// Delete the record under `key`, and what `repo_id`'s catalog row holds
+    /// for a lookup with the same `access`. `admit` may refuse for a record
+    /// that is there.
     pub(crate) fn remove_detail(
         &self,
         key: &str,
         repo_id: &str,
+        access: HfSeenWith,
         admit: impl FnOnce(&str) -> Result<()>,
     ) -> Result<()> {
         let mut admission = Ok(());
         self.write("remove model details", |tx| {
             if let Some(record) = detail_text(tx, key)? {
                 admission = admit(&record);
-                if admission.is_ok() {
-                    tx.execute("DELETE FROM model_details WHERE record_key = ?1", [key])?;
-                    super::catalog::forget_lookup(tx, repo_id)?;
+                if admission.is_err() {
+                    return Ok(());
                 }
+                tx.execute("DELETE FROM model_details WHERE record_key = ?1", [key])?;
             }
-            Ok(())
+            super::catalog::forget_lookup(tx, repo_id, access)
         })?;
         admission
     }

@@ -153,6 +153,33 @@ fn a_newer_stored_record_is_kept_and_its_older_file_still_goes() {
     assert!(legacy.files().is_empty());
 }
 
+#[cfg(unix)]
+#[test]
+fn files_that_cannot_be_deleted_do_not_keep_the_rest_out() {
+    use std::os::unix::fs::PermissionsExt;
+    let legacy = Legacy::new();
+    let total = BATCH + 1;
+    for index in 0..total {
+        let repo = format!("acme/m{index}");
+        legacy.write(
+            &format!("hf_acme_m{index}_files.json"),
+            &tree(&repo, "2026-09-03T00:00:00+00:00").to_string(),
+        );
+    }
+    let allow = |mode| {
+        std::fs::set_permissions(legacy.dir(), std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o500);
+    let store = legacy.store();
+    let done = import(&legacy.dir(), &store);
+    allow(0o700);
+    assert_eq!(done.unwrap().records, total);
+    for index in 0..total {
+        let repo = format!("acme/m{index}");
+        assert!(store.read_tree(&repo, "main").unwrap().is_some());
+    }
+}
+
 #[test]
 fn an_import_stopped_part_way_loses_nothing_and_the_next_run_finishes() {
     let legacy = Legacy::new();

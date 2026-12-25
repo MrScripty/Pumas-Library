@@ -244,6 +244,8 @@ fn observation_key(url: &str, seen_with: HfSeenWith) -> String {
 #[derive(Clone)]
 struct RecordRef {
     repo: String,
+    /// How the requests this record keeps are sent.
+    access: HfSeenWith,
     key: String,
     /// The key within this client's store, for in-process admission.
     slot: String,
@@ -254,6 +256,7 @@ impl RecordRef {
         let key = observation_key(url, seen_with);
         Self {
             repo: repo.to_owned(),
+            access: seen_with,
             slot: format!("{}|{key}", client.cache_dir.display()),
             key,
         }
@@ -494,19 +497,23 @@ impl HuggingFaceClient {
                 }
             }
         }
-        self.catalog_model_info(repo).await
+        self.catalog_model_info(repo, HfSeenWith::Token).await
     }
 
-    /// What a search's answer says about `repo`, when it carried the
-    /// repository's card data and so describes it as a lookup would. What a
-    /// lookup taught is its own record's to answer or, once that is evicted
-    /// or withdrawn, to ask again.
-    async fn catalog_model_info(&self, repo: &str) -> Option<HuggingFaceModel> {
+    /// What a search's answer says about `repo` to a lookup with `access`,
+    /// when it carried the repository's card data and so describes it as a
+    /// lookup would. An anonymous lookup never answers with what the token
+    /// learned. What only a lookup taught is its own record's to answer or,
+    /// once that is evicted or withdrawn, to ask again.
+    async fn catalog_model_info(&self, repo: &str, access: HfSeenWith) -> Option<HuggingFaceModel> {
         let repo = repo.to_owned();
         self.with_store(move |store| store.repo_row(&repo).ok().flatten())
             .await
             .flatten()
             .filter(|row| row.learned_from == Some(LearnedFrom::Search) && row.describes_model())
+            .filter(|row| {
+                access == HfSeenWith::Token || row.details.seen_with != Some(HfSeenWith::Token)
+            })
             .map(|row| {
                 let mut model = row.into_model();
                 // As a lookup returns it: download choices come from the tree.
@@ -557,7 +564,7 @@ impl HuggingFaceClient {
             }
         }
         if !force_refresh {
-            if let Some(model) = self.catalog_model_info(repo).await {
+            if let Some(model) = self.catalog_model_info(repo, HfSeenWith::Anonymous).await {
                 return Ok(model);
             }
         }
@@ -903,7 +910,7 @@ impl HuggingFaceClient {
                 let _admission = guard;
                 #[cfg(test)]
                 metadata_fixture_effect_gate(&record.slot);
-                store.remove_detail(&record.key, &record.repo, |stored| {
+                store.remove_detail(&record.key, &record.repo, record.access, |stored| {
                     admission::may_discard(&record.key, stored)
                 })
             })

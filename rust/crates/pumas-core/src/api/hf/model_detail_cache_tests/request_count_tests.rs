@@ -35,13 +35,18 @@ const REPOS: [(&str, &str, u64); 5] = [
 ];
 
 fn entry(repo: &str, kind: &str, downloads: u64) -> serde_json::Value {
-    serde_json::json!({
+    let mut entry = serde_json::json!({
         "modelId": repo, "sha": "a".repeat(40), "private": false, "gated": false,
         "lastModified": "2026-10-01T00:00:00.000Z", "downloads": downloads,
         "pipeline_tag": kind, "tags": ["gguf", format!("base_model:{repo}")],
         "siblings": [{"rfilename": "Tiny-Q4_K_M.gguf"}],
         "cardData": {"license": "apache-2.0"},
-    })
+    });
+    // The Hub leaves the card out for a repository without one.
+    if repo == "other/qwen-image" {
+        entry.as_object_mut().unwrap().remove("cardData");
+    }
+    entry
 }
 
 impl Hub {
@@ -194,6 +199,11 @@ async fn repeating_a_search_and_opening_what_it_listed_ask_nothing_again() {
         .await
         .unwrap();
     assert_eq!(details.license.as_deref(), Some("apache-2.0"));
+    let without_card = client
+        .get_model_info_cached("other/qwen-image")
+        .await
+        .unwrap();
+    assert_eq!(without_card.model_card, None);
     assert_eq!(hub.count(), 0);
     client
         .set_metadata_fixture_auth(Some("owned-fixture-a".into()))
@@ -416,6 +426,89 @@ async fn without_hugging_face_a_search_answers_from_the_catalog_and_says_so() {
         })
         .await
         .is_err());
+    api.shutdown_downloads().await.unwrap();
+}
+
+#[tokio::test]
+async fn what_one_access_learns_or_loses_leaves_the_others_answers() {
+    let hub = Hub::new().await;
+    let root = tempfile::tempdir().unwrap();
+    let api = hub.api(root.path()).await;
+    let client = api.primary().hf_client.as_ref().unwrap();
+    let token = || Some("owned-fixture-a".to_owned());
+    // Listed anonymously, then refetched with the token: still known after
+    // sign-out.
+    search(&api, "qwen", 25).await;
+    client.set_metadata_fixture_auth(token()).await;
+    client.get_model_info("acme/qwen-large").await.unwrap();
+    // The token being refused takes nothing the anonymous search learned.
+    hub.answer_instead("401 Unauthorized", "");
+    assert!(client.get_model_info("acme/tiny-qwen-GGUF").await.is_err());
+    client.set_metadata_fixture_auth(None).await;
+    hub.taken();
+    for repo in ["acme/qwen-large", "acme/tiny-qwen-GGUF"] {
+        client.get_model_info_cached(repo).await.unwrap();
+    }
+    assert_eq!(hub.count(), 0);
+    // Gone for the access that listed it, also when no lookup kept a record:
+    // its card no longer answers, and the search that listed it still does.
+    hub.answer_instead("404 Not Found", "");
+    assert!(client.get_model_info("acme/tiny-qwen-GGUF").await.is_err());
+    hub.taken();
+    assert_eq!(search(&api, "qwen", 25).await.len(), 3);
+    assert_eq!(hub.count(), 0);
+    client
+        .get_model_info_cached("acme/tiny-qwen-GGUF")
+        .await
+        .unwrap();
+    assert_eq!(hub.count(), 1);
+    // Listed with the token: signed out, a lookup asks for itself.
+    client.set_metadata_fixture_auth(token()).await;
+    search(&api, "unrelated", 25).await;
+    client
+        .get_model_info_cached("other/unrelated")
+        .await
+        .unwrap();
+    assert_eq!(hub.count(), 1);
+    client.set_metadata_fixture_auth(None).await;
+    client
+        .get_model_info_cached("other/unrelated")
+        .await
+        .unwrap();
+    assert_eq!(hub.count(), 1);
+    api.shutdown_downloads().await.unwrap();
+}
+
+#[tokio::test]
+async fn adding_file_sizes_to_results_stops_when_hugging_face_wants_a_pause() {
+    let hub = Hub::new().await;
+    let root = tempfile::tempdir().unwrap();
+    let api = hub.api(root.path()).await;
+    search(&api, "qwen", 25).await;
+    hub.taken();
+    // Three results lack their sizes: the first refusal is the last request.
+    hub.answer_instead("429 Too Many Requests", "Retry-After: 120\r\n");
+    for _ in 0..2 {
+        let models = api
+            .search_hf_models_with_hydration("qwen", None, 25, 25)
+            .await
+            .unwrap();
+        assert_eq!(models.len(), 3);
+    }
+    assert_eq!(hub.count(), 1);
+    // A new search waits too; a menu a person opens still asks, and its
+    // answer ends the pause.
+    let waiting = answer(&api, "large", false, HfLocalMatches::None, None).await;
+    assert_eq!(
+        waiting.notice.unwrap().code,
+        HfSearchNoticeCode::RateLimited
+    );
+    assert_eq!(hub.count(), 0);
+    api.get_hf_download_details("acme/qwen-large", &[])
+        .await
+        .unwrap();
+    answer(&api, "large", false, HfLocalMatches::None, None).await;
+    assert_eq!(hub.count(), 2);
     api.shutdown_downloads().await.unwrap();
 }
 

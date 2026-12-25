@@ -117,7 +117,20 @@ impl Fixture {
             server,
         }
     }
+    /// An API whose searches do not say whether a repository has a card, as
+    /// those stored before 0.10.0 do not: a lookup asks for its details.
     async fn api(&self, root: &std::path::Path) -> Arc<PumasApi> {
+        drop(store(root));
+        let forget = "BEGIN UPDATE repo_details SET model_card = NULL WHERE id = new.id; END;";
+        rusqlite::Connection::open(root.join("cache/search.sqlite"))
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TRIGGER IF NOT EXISTS test_card_insert AFTER INSERT ON repo_details \
+                     WHEN new.learned_from = 'search' {forget}
+                 CREATE TRIGGER IF NOT EXISTS test_card_update AFTER UPDATE ON repo_details \
+                     WHEN new.learned_from = 'search' {forget}"
+            ))
+            .unwrap();
         let api = Arc::new(super::tests::recovery_api_fixture(root, Some(self.base.clone())).await);
         api.primary()
             .hf_client
@@ -607,7 +620,7 @@ async fn offline_view_lists_search_rows_and_details_seen_with_and_without_a_toke
         .is_empty());
 
     // Signed in: a search lists acme/tiny and acme/other, the download menu
-    // fetches acme/tiny's tree, and a detail lookup fetches its details.
+    // fetches acme/tiny's tree, and a refetch its details.
     client
         .set_metadata_fixture_auth(Some("owned-fixture-a".into()))
         .await;
@@ -616,7 +629,7 @@ async fn offline_view_lists_search_rows_and_details_seen_with_and_without_a_toke
         .await
         .unwrap();
     api.get_hf_download_details("acme/tiny", &[]).await.unwrap();
-    client.get_model_info_cached("acme/tiny").await.unwrap();
+    client.get_model_info("acme/tiny").await.unwrap();
     // Signed out: another search sees acme/tiny anonymously.
     client.set_metadata_fixture_auth(None).await;
     fixture.state.search_mode.store(0, Ordering::SeqCst);

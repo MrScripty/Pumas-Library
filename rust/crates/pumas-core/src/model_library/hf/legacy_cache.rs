@@ -97,7 +97,15 @@ fn import_batches(cache_dir: &Path, store: &HfSearchCache, batches: usize) -> Re
         for legacy in &batch {
             // Rewritten meanwhile by an earlier build: a newer record, taken
             // up by the next run.
-            remove_if_unchanged(&root, &legacy.name, &legacy.identity).map_err(at)?;
+            // One that cannot be deleted must not keep the rest out.
+            if let Err(error) = remove_if_unchanged(&root, &legacy.name, &legacy.identity) {
+                tracing::warn!(
+                    name = legacy.name,
+                    %error,
+                    "Imported Hugging Face cache file could not be deleted"
+                );
+                done.left += 1;
+            }
         }
     }
     if done.records > 0 {

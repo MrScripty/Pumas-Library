@@ -338,22 +338,13 @@ impl HuggingFaceClient {
     /// share one request; none is sent while it asked for a pause, unless the
     /// user refreshes.
     async fn ask(&self, params: &HfSearchParams, cached: Option<CachedSearch>) -> Outcome {
-        let authenticated = self.auth_header_value().await.is_some();
-        let source = format!(
-            "{} {}",
-            self.api_base_url(),
-            HfSeenWith::from_auth(authenticated.then_some(&())).as_str()
-        );
+        let source = self.pause_source(HfSeenWith::from_auth(
+            self.auth_header_value().await.as_ref(),
+        ));
         if !params.refresh {
-            let now = Utc::now();
-            let paused = source.clone();
-            let until = self
-                .with_store(move |store| store.cooldown(&paused, now).ok().flatten())
-                .await
-                .flatten();
-            if let Some(until) = until {
+            if let Some(seconds) = self.paused_for(source.clone()).await {
                 return Err(SearchFailure::RateLimited {
-                    retry_after_secs: Some(super::super::metadata::remaining_seconds(until, now)),
+                    retry_after_secs: Some(seconds),
                 });
             }
         }

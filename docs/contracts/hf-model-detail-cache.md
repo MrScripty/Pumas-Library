@@ -21,7 +21,7 @@ admission and inference compatibility keep their own live checks.
 | Typing in one search box (`session`) | 1, for the last query, 300 ms after typing stops |
 | The same search from several callers at once | 1, shared |
 | **Refresh** (`refresh: true`) | 1, always |
-| Details of a model any earlier search listed (`get_model_info_cached`) | 0 |
+| Details of a model any earlier search listed (`get_model_info_cached`) | 0; 1 the first time when signed out and only a search with the token listed it |
 | Details of a model never seen | 1, then 0 |
 | Metadata **Refetch** (`get_model_info`) | 1, always |
 | The download menu of a repository, first time | 1 (its file tree; Hugging Face's search reports no file sizes) |
@@ -72,10 +72,11 @@ and nothing is kept.
 | `cache_config` | The size bound |
 
 A repository row records what taught it (`learned_from`: `search`, `detail` or
-`tree`). A row that a search or lookup taught carries the repository's card
-data, so opening its details needs no request. A write that learned less keeps
-what the row knows; once `lastModified` moves, files and card known before are
-dropped.
+`tree`); a lookup adds to a row a search listed without making it its own. A
+row that a search or lookup taught carries the repository's card data, or that
+it has none, so opening its details needs no request. A write that learned less
+keeps what the row knows; once `lastModified` moves, files and card known
+before are dropped.
 
 Local matching: every word of the query must appear in the name, kind,
 formats, quants or tags. Repositories whose name contains the query as typed
@@ -117,9 +118,11 @@ directory (`launcher-data/cache/hf`: `hf_<repo>_files.json` and
   two do not.
 - A lookup reads the record of its own access first; a signed-in lookup then
   takes an anonymous record, and both then take the row a search taught.
-  Anonymous lookups never read a token-seen record.
-- HTTP 401/403/404 delete the record of the access that got it. Other
-  failures keep it and return the error.
+  Anonymous lookups never read a token-seen record or row.
+- HTTP 401/403/404 delete the record of the access that got it, and the card
+  of a catalog row that access taught. The row itself goes only when no search
+  listed the repository, so stored searches stay whole. Other failures keep it
+  and return the error.
 
 ## Conditional requests
 
@@ -134,9 +137,11 @@ directory (`launcher-data/cache/hf`: `hf_<repo>_files.json` and
 
 - HTTP 429 records a cooldown for that API address and access: `Retry-After`
   (seconds or HTTP date), else the rate-limit reset, else 5 minutes; capped at
-  24 hours. Searches during it are answered from the store with the time left.
-  **Refresh** still asks; an answer ends the cooldown. There are no automatic
-  retries.
+  24 hours. Searches and file trees both record it. During it, searches are
+  answered from the store with the time left, and no file sizes are requested
+  for their results. What a person asks for by itself still asks: **Refresh**,
+  a download menu, a download. An answer without a pause ends the cooldown.
+  There are no automatic retries.
 - Model details keep their cooldown per repository, as before.
 - Concurrent refreshes of one detail record are serialized. At most 64
   distinct records and 32 participants per record are in flight; beyond that,
@@ -147,7 +152,9 @@ directory (`launcher-data/cache/hf`: `hf_<repo>_files.json` and
 
 - Every record says how it was seen: `seen_with` is `anonymous`, `token`, or
   empty for one written before the tag existed. A repository row is `token`
-  when anything on it was learned with the token.
+  while anything on it was learned with the token. A lookup with the token
+  leaves a row alone that an anonymous response already described in the same
+  state; its own record holds what it learned.
 - They stay after sign-out, and when a different token is set, still tagged
   (owner decision on #376). They are shown to this user, and never sent
   anywhere.

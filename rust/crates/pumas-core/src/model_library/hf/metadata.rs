@@ -284,7 +284,7 @@ impl HuggingFaceClient {
         revision: &DownloadRevision,
         use_cache: bool,
     ) -> Result<RepoFileTree> {
-        self.repo_files_at_revision_observed(repo_id, revision, use_cache, None)
+        self.repo_files_at_revision_observed(repo_id, revision, use_cache, None, false)
             .await
             .map(|(tree, _)| tree)
     }
@@ -292,13 +292,15 @@ impl HuggingFaceClient {
     /// The tree and how it was seen: the stored tag on a cache hit (`None`
     /// for a tree cached before tags existed), else how this request was sent.
     /// `changed_at` is when the caller saw the repository last change; a
-    /// cached tree from before then is fetched again.
+    /// cached tree from before then is fetched again. An `optional` tree is
+    /// not asked for while Hugging Face wants a pause.
     pub(super) async fn repo_files_at_revision_observed(
         &self,
         repo_id: &str,
         revision: &DownloadRevision,
         use_cache: bool,
         changed_at: Option<chrono::DateTime<chrono::Utc>>,
+        optional: bool,
     ) -> Result<(RepoFileTree, Option<HfSeenWith>)> {
         // The ID names both the cache record and the authenticated API path.
         validate_hf_repo_id(repo_id)?;
@@ -331,6 +333,15 @@ impl HuggingFaceClient {
         let mut request = self.client.get(&url);
         let auth = self.auth_header_value().await;
         let seen_with = HfSeenWith::from_auth(auth.as_ref());
+        let source = self.pause_source(seen_with);
+        if optional {
+            if let Some(seconds) = self.paused_for(source.clone()).await {
+                return Err(PumasError::RateLimited {
+                    service: "huggingface".into(),
+                    retry_after_secs: Some(seconds),
+                });
+            }
+        }
         // Ask only whether it changed when both the stored tree and this
         // request are anonymous: a validator learned with a token is not sent.
         let known = cached
@@ -347,6 +358,7 @@ impl HuggingFaceClient {
             message: format!("Failed to fetch repo tree: {}", e),
             cause: None,
         })?;
+        self.record_pause(source, &response).await;
 
         if response.status() == reqwest::StatusCode::NOT_MODIFIED {
             if let Some((etag, mut tree)) = known {
@@ -430,6 +442,46 @@ impl HuggingFaceClient {
         self.store_repo_tree(&tree, revision, seen_with, etag).await;
 
         Ok((tree, Some(seen_with)))
+    }
+
+    /// What a pause Hugging Face asks for applies to: this API address and
+    /// access.
+    pub(super) fn pause_source(&self, seen_with: HfSeenWith) -> String {
+        format!("{} {}", self.api_base_url(), seen_with.as_str())
+    }
+
+    /// How many more seconds Hugging Face wants no requests from `source`.
+    pub(super) async fn paused_for(&self, source: String) -> Option<u64> {
+        let now = chrono::Utc::now();
+        self.with_store(move |store| store.cooldown(&source, now).ok().flatten())
+            .await
+            .flatten()
+            .map(|until| remaining_seconds(until, now))
+    }
+
+    /// Record the pause `response` asks for, or that there is none any more.
+    /// Returns its seconds.
+    pub(super) async fn record_pause(
+        &self,
+        source: String,
+        response: &reqwest::Response,
+    ) -> Option<u64> {
+        let limited = response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS;
+        let now = chrono::Utc::now();
+        let pause = requested_pause(response.headers(), limited, now);
+        let recorded = self
+            .with_store(move |store| {
+                let until = pause.map(|(until, _)| until);
+                if until.is_some() || store.cooldown(&source, now)?.is_some() {
+                    store.set_cooldown(&source, until)?;
+                }
+                Result::Ok(())
+            })
+            .await;
+        if let Some(Err(error)) = recorded {
+            tracing::warn!(%error, "Failed to record Hugging Face's rate limit");
+        }
+        pause.map(|(_, seconds)| seconds)
     }
 
     /// The stored tree, if this build can read it and its format is current.

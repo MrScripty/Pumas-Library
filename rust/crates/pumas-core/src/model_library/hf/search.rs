@@ -396,25 +396,9 @@ impl HuggingFaceClient {
                 cause: e.to_string(),
             })?;
 
-        let limited = response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS;
-        let now = chrono::Utc::now();
-        let pause = super::metadata::requested_pause(response.headers(), limited, now);
-        let recorded = self
-            .with_store(move |store| {
-                let until = pause.map(|(until, _)| until);
-                if until.is_some() || store.cooldown(&source, now)?.is_some() {
-                    store.set_cooldown(&source, until)?;
-                }
-                Result::Ok(())
-            })
-            .await;
-        if let Some(Err(error)) = recorded {
-            warn!("Failed to record Hugging Face's rate limit: {error}");
-        }
-        if limited {
-            return Err(SearchFailure::RateLimited {
-                retry_after_secs: pause.map(|(_, seconds)| seconds),
-            });
+        let retry_after_secs = self.record_pause(source, &response).await;
+        if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(SearchFailure::RateLimited { retry_after_secs });
         }
         if etag.is_some() && response.status() == reqwest::StatusCode::NOT_MODIFIED {
             return Ok(SearchReply::Unchanged);
@@ -584,7 +568,7 @@ impl HuggingFaceClient {
                 .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
                 .map(|value| value.with_timezone(&chrono::Utc));
             match self
-                .download_details_observed(&model.repo_id, &model.quants, changed_at)
+                .download_details_observed(&model.repo_id, &model.quants, changed_at, true)
                 .await
             {
                 Ok((details, seen_with)) => {
@@ -891,19 +875,21 @@ impl HuggingFaceClient {
         repo_id: &str,
         quants: &[String],
     ) -> Result<crate::models::HfDownloadDetails> {
-        self.download_details_observed(repo_id, quants, None)
+        self.download_details_observed(repo_id, quants, None, false)
             .await
             .map(|(details, _)| details)
     }
 
     /// Download details and how the tree they come from was seen. A cached
     /// tree from before `changed_at` (a fresh search's `lastModified`) is
-    /// fetched again.
+    /// fetched again. `optional` ones are not asked for while Hugging Face
+    /// wants a pause.
     async fn download_details_observed(
         &self,
         repo_id: &str,
         quants: &[String],
         changed_at: Option<chrono::DateTime<chrono::Utc>>,
+        optional: bool,
     ) -> Result<(crate::models::HfDownloadDetails, Option<HfSeenWith>)> {
         let (tree, seen_with) = self
             .repo_files_at_revision_observed(
@@ -911,6 +897,7 @@ impl HuggingFaceClient {
                 &crate::model_library::artifact_identity::DownloadRevision::legacy_main(),
                 true,
                 changed_at,
+                optional,
             )
             .await?;
         let download_options = Self::extract_download_options_from_tree(&tree, quants);

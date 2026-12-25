@@ -150,7 +150,8 @@ pub(crate) struct RepoRow {
 
 impl RepoRow {
     /// Whether the row holds what a model lookup would return: a response
-    /// with the repository's card data taught it.
+    /// with the repository's card data taught it. An empty card is such an
+    /// answer too: the repository has none.
     pub(crate) fn describes_model(&self) -> bool {
         self.model_card.is_some()
     }
@@ -158,7 +159,7 @@ impl RepoRow {
     pub(crate) fn into_model(self) -> HuggingFaceModel {
         HuggingFaceModel {
             license: self.license,
-            model_card: self.model_card,
+            model_card: self.model_card.filter(|card| !card.is_empty()),
             ..self.details.into()
         }
     }
@@ -254,11 +255,39 @@ fn as_json(value: &impl serde::Serialize) -> Option<String> {
     serde_json::to_string(value).ok()
 }
 
+/// Whether an anonymous response already described this state of the
+/// repository.
+fn described_anonymously(tx: &Transaction<'_>, model: &HuggingFaceModel) -> rusqlite::Result<bool> {
+    tx.prepare(
+        "SELECT 1 FROM repo_details WHERE repo_id = ?1 AND last_modified IS ?2 \
+         AND seen_with = 'anonymous' AND model_card IS NOT NULL",
+    )?
+    .exists(params![model.repo_id, model.release_date])
+}
+
 /// Write a repository's row; returns how many bytes it grew the store by.
+///
+/// - A row stays `token` while anything the token taught remains on it, and
+///   a lookup with the token leaves alone what anonymous lookups can already
+///   answer from.
+/// - A row a search listed stays the search's when a lookup adds to it:
+///   stored searches need it.
 pub(super) fn put_repo(tx: &Transaction<'_>, write: &RepoWrite<'_>) -> rusqlite::Result<i64> {
     let RepoWrite { model, facts, .. } = write;
+    if write.learned_from == LearnedFrom::Detail
+        && write.seen_with == Some(HfSeenWith::Token)
+        && described_anonymously(tx, model)?
+    {
+        return Ok(0);
+    }
     let replaced = row_bytes(tx, &model.repo_id)?;
     let now = Utc::now();
+    // What a response says about the card, also that there is none.
+    let model_card = match (&model.model_card, facts) {
+        (Some(card), _) => as_json(card),
+        (None, Some(_)) => Some("{}".to_owned()),
+        (None, None) => None,
+    };
     let list = |values: &[String]| as_json(&values).unwrap_or_else(|| "[]".into());
     tx.execute(
         "INSERT INTO repo_details (repo_id, last_modified, name, developer, kind, formats, \
@@ -277,7 +306,11 @@ pub(super) fn put_repo(tx: &Transaction<'_>, write: &RepoWrite<'_>) -> rusqlite:
              quants = excluded.quants, url = excluded.url, downloads = excluded.downloads, \
              cached_at = CASE WHEN ?21 THEN excluded.cached_at ELSE cached_at END, \
              last_accessed = excluded.last_accessed, \
-             seen_with = COALESCE(excluded.seen_with, seen_with), \
+             seen_with = CASE WHEN seen_with = 'token' \
+                 AND ((NOT ?22 AND tags IS NOT NULL) OR (?8 IS NULL \
+                     AND excluded.last_modified IS last_modified \
+                     AND COALESCE(download_options, '[]') <> '[]')) \
+                 THEN seen_with ELSE COALESCE(excluded.seen_with, seen_with) END, \
              tags = CASE WHEN ?22 THEN excluded.tags ELSE tags END, \
              license = CASE WHEN ?22 THEN excluded.license \
                  ELSE COALESCE(excluded.license, license) END, \
@@ -285,7 +318,9 @@ pub(super) fn put_repo(tx: &Transaction<'_>, write: &RepoWrite<'_>) -> rusqlite:
                  THEN excluded.model_card ELSE COALESCE(excluded.model_card, model_card) END, \
              visibility = CASE WHEN ?22 THEN excluded.visibility ELSE visibility END, \
              revision = CASE WHEN ?22 THEN excluded.revision ELSE revision END, \
-             learned_from = CASE WHEN ?21 THEN excluded.learned_from ELSE learned_from END",
+             learned_from = CASE WHEN NOT ?21 \
+                     OR (learned_from = 'search' AND excluded.learned_from = 'detail') \
+                 THEN learned_from ELSE excluded.learned_from END",
         params![
             model.repo_id,
             model.release_date,
@@ -307,7 +342,7 @@ pub(super) fn put_repo(tx: &Transaction<'_>, write: &RepoWrite<'_>) -> rusqlite:
             write.seen_with.map(HfSeenWith::as_str),
             facts.map(|facts| list(&facts.tags)),
             model.license,
-            model.model_card.as_ref().and_then(as_json),
+            model_card,
             facts.map(|facts| facts.visibility.as_str()),
             facts.and_then(|facts| facts.revision.as_deref()),
             write.learned_from.as_str(),
@@ -335,16 +370,24 @@ pub(super) fn insert_unknown_repo(
 }
 
 /// Hugging Face withdrew a repository's details (gone, or no longer visible)
-/// or asked that they not be kept. A row only a lookup taught goes with them;
-/// one a search listed stays, without the card a lookup would answer from.
-pub(super) fn forget_lookup(tx: &Transaction<'_>, repo_id: &str) -> rusqlite::Result<()> {
+/// or asked that they not be kept, answering a request sent with `access`.
+/// A row only a lookup taught goes with them; one a search listed stays,
+/// without the card a lookup would answer from. What the other access learned
+/// stays as it is.
+pub(super) fn forget_lookup(
+    tx: &Transaction<'_>,
+    repo_id: &str,
+    access: HfSeenWith,
+) -> rusqlite::Result<()> {
     tx.execute(
-        "DELETE FROM repo_details WHERE repo_id = ?1 AND learned_from = 'detail'",
-        [repo_id],
+        "DELETE FROM repo_details WHERE repo_id = ?1 AND learned_from = 'detail' \
+         AND COALESCE(seen_with, ?2) = ?2",
+        [repo_id, access.as_str()],
     )?;
     tx.execute(
-        "UPDATE repo_details SET model_card = NULL WHERE repo_id = ?1",
-        [repo_id],
+        "UPDATE repo_details SET model_card = NULL WHERE repo_id = ?1 \
+         AND COALESCE(seen_with, ?2) = ?2",
+        [repo_id, access.as_str()],
     )?;
     Ok(())
 }

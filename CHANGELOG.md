@@ -37,8 +37,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Fewer Hugging Face requests: details of a model that any earlier search
   listed need none, signed in or not; a search for fewer results than an
   earlier one is answered by it; identical searches at the same time share one
-  request; and nothing but **Refresh** is sent while Hugging Face asks for a
-  pause.
+  request; and while Hugging Face asks for a pause, only **Refresh** still
+  sends a search, and no file sizes are requested for results.
 - The interface no longer includes React Aria and `loglevel`; small hooks and
   a logger of its own replace them. Tooltips behave as before.
 - Pumas builds with Rust 1.99.1 (was 1.92.0). The code changes are lint fixes

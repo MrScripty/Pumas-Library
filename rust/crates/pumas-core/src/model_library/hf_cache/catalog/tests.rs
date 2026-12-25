@@ -257,3 +257,53 @@ fn a_write_that_learned_less_keeps_what_is_known() {
     let row = write(&bare, None, None, LearnedFrom::Search);
     assert!(row.details.download_options.is_empty() && !row.describes_model());
 }
+
+#[test]
+fn a_row_stays_token_seen_while_the_tokens_files_are_on_it() {
+    let catalog = Catalog::new();
+    let store = catalog.open();
+    let listed = model("acme/m", "text-generation", 1);
+    let options = [DownloadOption {
+        quant: "Q4_K_M".into(),
+        size_bytes: Some(4),
+        file_group: None,
+        companion_size_bytes: None,
+        library_model_ids: None,
+    }];
+    let facts = RepoFacts::default();
+    let write = |options, seen_with, learned_from| {
+        store
+            .put_repo(&RepoWrite {
+                model: &listed,
+                download_options: options,
+                seen_with: Some(seen_with),
+                facts: Some(&facts),
+                learned_from,
+                observed_at: Some(Utc::now()),
+            })
+            .unwrap();
+        let row = store.repo_row("acme/m").unwrap().unwrap();
+        (row.details.seen_with, row.learned_from)
+    };
+    let (token, anonymous) = (HfSeenWith::Token, HfSeenWith::Anonymous);
+    let searched = Some(LearnedFrom::Search);
+    assert_eq!(
+        write(Some(&options), token, LearnedFrom::Search),
+        (Some(token), searched)
+    );
+    // An anonymous lookup keeps the files the token listed, so the tag too.
+    assert_eq!(
+        write(None, anonymous, LearnedFrom::Detail),
+        (Some(token), searched)
+    );
+    // An anonymous search that replaces them replaces the tag.
+    assert_eq!(
+        write(Some(&[]), anonymous, LearnedFrom::Search),
+        (Some(anonymous), searched)
+    );
+    // A lookup with the token then leaves the row to anonymous lookups.
+    assert_eq!(
+        write(None, token, LearnedFrom::Detail),
+        (Some(anonymous), searched)
+    );
+}

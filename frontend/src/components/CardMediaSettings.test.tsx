@@ -54,5 +54,15 @@ describe('CardMediaSettings', () => {
     read.mockResolvedValue({ success: false, error: 'The setting file is damaged' });
     render(<CardMediaSettings />);
     expect(await screen.findByRole('alert')).toHaveTextContent('The setting file is damaged');
+
+    // New limits replace the damaged ones.
+    write.mockResolvedValue({ success: true, settings });
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Size per model (MB)'), { target: { value: '5' } });
+    fireEvent.change(screen.getByLabelText('Files per model'), { target: { value: '3' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByRole('status')).toHaveTextContent('Saved.');
+    expect(write).toHaveBeenCalledWith(5_000_000, 3);
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

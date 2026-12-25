@@ -185,7 +185,7 @@ export function ModelDocumentsPanel({ modelId }: { modelId: string }) {
   }
 
   const planned = plan?.dry_run
-    && (plan.models[0]?.outcome === 'planned' || (plan.card_media_files ?? 0) > 0);
+    && (plan.models[0]?.outcome === 'planned' || plan.card_media_files > 0);
 
   return (
     <div className="space-y-4">

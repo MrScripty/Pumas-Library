@@ -3,7 +3,7 @@
  * backend owns the limits and applies them; this shows and changes them.
  */
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type SubmitEvent } from 'react';
 import { api } from '../api/adapter';
 import type { CardMediaSettingsOutcome } from '../types/api';
 
@@ -58,7 +58,7 @@ export function CardMediaSettings() {
   const maxFiles = Number(files);
   const valid = megabytes.trim() !== '' && Number.isSafeInteger(maxBytes) && maxBytes >= 0
     && files.trim() !== '' && Number.isInteger(maxFiles) && maxFiles >= 0 && maxFiles <= 0xffff_ffff;
-  const save = (event: FormEvent) => {
+  const save = (event: SubmitEvent) => {
     event.preventDefault();
     if (valid) void run(() => api.set_card_media_settings(maxBytes, maxFiles), true);
   };
@@ -72,7 +72,8 @@ export function CardMediaSettings() {
         imports, and to the fetch above. 0 MB saves none; what is already saved stays.
       </p>
       {error && <p className="message error" role="alert">{error}</p>}
-      {settings && (
+      {/* Saving new limits also repairs a setting that cannot be read. */}
+      {(settings !== null || error !== null) && (
         <form className="flex items-center gap-3 flex-wrap" onSubmit={save}>
           <label className="flex items-center gap-2">
             <span>Size per model (MB)</span>
@@ -97,7 +98,7 @@ export function CardMediaSettings() {
             />
           </label>
           <button type="submit" className="btn" disabled={busy || !valid}>Save</button>
-          <button
+          {settings && <button
             type="button"
             className="btn quiet"
             disabled={busy || isDefault}
@@ -107,7 +108,7 @@ export function CardMediaSettings() {
             )}
           >
             Use default ({settings.default_max_bytes / BYTES_PER_MB} MB, {settings.default_max_files} files)
-          </button>
+          </button>}
           {saved && <span role="status" className="note">Saved.</span>}
         </form>
       )}

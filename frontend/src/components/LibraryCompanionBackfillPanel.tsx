@@ -12,10 +12,13 @@ import type { CompanionBackfillReport } from '../types/api';
 import { CardMediaSettings } from './CardMediaSettings';
 import { cardMediaSize, formatBytes } from '../utils/formatters';
 
-function countBy(report: CompanionBackfillReport, key: 'outcome' | 'reason'): [string, number][] {
+function countBy(
+  report: CompanionBackfillReport,
+  read: (model: CompanionBackfillReport['models'][number]) => string | null | undefined,
+): [string, number][] {
   const counts = new Map<string, number>();
   for (const model of report.models) {
-    const value = model[key];
+    const value = read(model);
     if (value) counts.set(value, (counts.get(value) ?? 0) + 1);
   }
   return [...counts.entries()].sort(([left], [right]) => left.localeCompare(right));
@@ -41,8 +44,9 @@ export function LibraryCompanionBackfillPanel() {
     }
   };
 
+  const mediaProblems = report ? countBy(report, (model) => model.card_media?.message) : [];
   const canFetch = report?.dry_run === true
-    && report.file_count + (report.card_media_files ?? 0) > 0;
+    && report.file_count + report.card_media_files > 0;
 
   return (
     <div className="bg-[hsl(var(--launcher-bg-tertiary)/0.3)] rounded-lg border border-[hsl(var(--launcher-border)/0.5)]">
@@ -87,7 +91,7 @@ export function LibraryCompanionBackfillPanel() {
                 onClick={() => void run(false)}
                 className="px-3 py-1.5 rounded text-sm bg-[hsl(var(--launcher-accent-primary)/0.2)]"
               >
-                Fetch {report.file_count + (report.card_media_files ?? 0)} file(s)
+                Fetch {report.file_count + report.card_media_files} file(s)
               </button>
             )}
           </div>
@@ -102,23 +106,28 @@ export function LibraryCompanionBackfillPanel() {
                 {report.dry_run ? 'Would fetch' : 'Fetched'} {report.file_count} file(s),{' '}
                 {formatBytes(report.total_bytes)}, across {report.models.length} model(s).
               </div>
-              {((report.card_media_files ?? 0) > 0 || (report.card_media_skipped ?? 0) > 0) && (
+              {(report.card_media_files > 0 || report.card_media_skipped > 0) && (
                 <div>
-                  {report.dry_run ? 'Would save' : 'Saved'} {report.card_media_files ?? 0} image or media file(s) from
-                  model cards, {cardMediaSize(report.card_media_bytes ?? 0, report.card_media_unknown_size_files ?? 0)}.
-                  {(report.card_media_skipped ?? 0) > 0
+                  {report.dry_run ? 'Would save' : 'Saved'} {report.card_media_files} image or media file(s) from
+                  model cards, {cardMediaSize(report.card_media_bytes, report.card_media_unknown_size_files)}.
+                  {report.card_media_skipped > 0
                     && ` ${report.card_media_skipped} cannot be saved; each model's Card & License tab says why.`}
                 </div>
               )}
+              {mediaProblems.map(([message, count]) => (
+                <div key={message}>
+                  Media of {count} model card(s) {report.dry_run ? 'would not be' : 'was not'} saved: {message}
+                </div>
+              ))}
               <div>
-                {countBy(report, 'outcome')
+                {countBy(report, (model) => model.outcome)
                   .map(([outcome, count]) => `${outcome.replace(/_/g, ' ')}: ${count}`)
                   .join(' · ')}
               </div>
-              {countBy(report, 'reason').length > 0 && (
+              {countBy(report, (model) => model.reason).length > 0 && (
                 <div>
                   Reasons:{' '}
-                  {countBy(report, 'reason')
+                  {countBy(report, (model) => model.reason)
                     .map(([reason, count]) => `${reason.replace(/_/g, ' ')} (${count})`)
                     .join(', ')}
                 </div>

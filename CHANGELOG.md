@@ -79,9 +79,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `session` (one search box, whose typing sends only the last search). Its
   answer says where it comes from (`answered_from`, `observed_at`) and why
   Hugging Face did not answer (`notice`).
+- A usage ledger: Pumas records each request that runs a model, with who asked,
+  the model, how it ended and the tokens, images or audio seconds the answer
+  reported. It keeps no prompt or answer text. `get_usage_report` gives totals
+  by principal, user, app, group, provider, model, operation or day. Records
+  are kept until you set a retention (`set_usage_settings`) or clear them
+  (`clear_usage_records`). Requests may name their app and group in the
+  `X-Pumas-App` and `X-Pumas-Group` headers.
+- **Access** page: shows who may use the models Pumas serves, and lets you make,
+  replace and revoke endpoint keys, choose what each key may use, and refuse
+  apps that send no key.
+- **Usage** page: requests, tokens, images and audio by model, caller, user,
+  app, group, use, engine or day. It also sets how long records are kept and
+  clears them.
 
 ### Changed
 
+- The usage totals of a connector are now read from the usage ledger. Counts
+  from earlier versions are taken over at the first start.
+  A shared call whose stream reports an error now counts as failed, not as
+  completed.
 - The models you share through a connector are now grants of the access policy,
   so a model can be shared for some endpoints only. Your picked models, their
   names and the allowed endpoints are taken over at the first start.

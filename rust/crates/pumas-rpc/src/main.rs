@@ -34,6 +34,8 @@ mod plugins;
 #[cfg(feature = "inference-plugins")]
 mod provider_clients;
 mod public_text;
+#[cfg(feature = "inference-plugins")]
+mod request_record;
 #[cfg(feature = "s3")]
 mod s3_imports;
 #[cfg(feature = "s3")]

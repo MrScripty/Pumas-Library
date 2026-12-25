@@ -167,7 +167,7 @@ pub(super) struct Effective {
     pub(super) shared: Vec<SharedModel>,
     /// The aliases of picked models no profile serves now: the listener
     /// refuses their calls as unavailable for now, not as unknown.
-    pub(super) unserved: BTreeSet<String>,
+    pub(super) unserved: BTreeMap<String, String>,
     /// Allowed endpoints that a shared model's capabilities give.
     pub(super) endpoints: BTreeSet<ConnectorEndpoint>,
     /// `--slots`: the largest capacity among shared models (1 when unknown),
@@ -219,19 +219,20 @@ pub(super) fn effective(
     served: &[ServedModelFact],
 ) -> Effective {
     let mut shared = Vec::new();
-    let mut unserved = BTreeSet::new();
+    let mut unserved = BTreeMap::new();
     let mut slots: Option<u32> = None;
     for pick in picks {
         if let Some(fact) = served.iter().find(|fact| fact.model_id == pick.model_id) {
             shared.push(SharedModel {
                 alias: pick.alias.clone(),
                 served_id: fact.served_id.clone(),
+                model_id: fact.model_id.clone(),
                 endpoints: pick.endpoints.clone(),
             });
             let capacity = fact.slots.unwrap_or(1).max(1);
             slots = Some(slots.map_or(capacity, |slots| slots.max(capacity)));
         } else {
-            unserved.insert(pick.alias.clone());
+            unserved.insert(pick.alias.clone(), pick.model_id.clone());
         }
     }
     // Sharing starts with zero served models (owner decision 2026-12-17):

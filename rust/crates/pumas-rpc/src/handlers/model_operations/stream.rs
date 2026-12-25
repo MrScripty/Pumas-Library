@@ -2,6 +2,8 @@
 //! No producer task can outlive the original gateway body/transport custody.
 use super::super::gateway_stream::GenerationCancellation;
 use super::types::*;
+use crate::access::Caller;
+use crate::request_record::RequestRecord;
 use axum::{
     body::{Body, Bytes},
     http::header,
@@ -138,6 +140,7 @@ struct Projection {
     done: bool,
     eof: bool,
     terminal: bool,
+    caller: Caller,
 }
 impl Projection {
     fn payload(&mut self, data: String) -> Result<Option<StreamEvent>, ErrorCode> {
@@ -156,6 +159,7 @@ impl Projection {
         if value.get("error").is_some() {
             return Err(ErrorCode::ProviderFailure);
         }
+        self.caller.record(|record| record.report_answer(&value));
         let choices = value
             .get("choices")
             .and_then(Value::as_array)
@@ -268,6 +272,7 @@ pub fn response(
     profile: &str,
     provider: RuntimeProviderId,
     cancellation: Option<GenerationCancellation>,
+    caller: Caller,
 ) -> Response {
     let projection = Projection {
         upstream: Some(Box::pin(response.into_body().into_data_stream())),
@@ -289,6 +294,7 @@ pub fn response(
         done: false,
         eof: false,
         terminal: false,
+        caller,
     };
     let stream = futures::stream::unfold(projection, |mut state| async move {
         if state.terminal {
@@ -296,7 +302,7 @@ pub fn response(
         }
         let next = match state.cancellation.clone() {
             Some(mut cancellation) => {
-                tokio::select! { biased; () = cancellation.cancelled() => Err(ErrorCode::TransportLost), event = state.event() => event }
+                tokio::select! { biased; () = cancellation.cancelled() => { state.caller.record(RequestRecord::stopped); Err(ErrorCode::TransportLost) } event = state.event() => event }
             }
             None => state.event().await,
         };

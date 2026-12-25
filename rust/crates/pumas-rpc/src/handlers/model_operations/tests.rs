@@ -1,4 +1,5 @@
 use super::*;
+use crate::access::Caller;
 use axum::{
     body::Body,
     routing::{get, post},
@@ -44,6 +45,7 @@ async fn typed_stream(bytes: Vec<u8>) -> String {
         "llama-cpu",
         RuntimeProviderId::LlamaCpp,
         None,
+        Caller::owner(),
     );
     String::from_utf8(
         to_bytes(response.into_body(), MAX_BYTES)
@@ -250,6 +252,7 @@ async fn basalt_stream_publishes_answer_text_without_private_reasoning() {
         "inkling",
         RuntimeProviderId::Basalt,
         None,
+        Caller::owner(),
     );
     let bytes = to_bytes(response.into_body(), MAX_BYTES).await.unwrap();
     let output = std::str::from_utf8(&bytes).unwrap();
@@ -292,6 +295,7 @@ async fn stream_event_limit_and_truncated_transport_are_failures() {
                 "cpu",
                 RuntimeProviderId::LlamaCpp,
                 None,
+                Caller::owner(),
             )
             .into_body(),
             MAX_BYTES,
@@ -330,6 +334,7 @@ async fn stream_progresses_without_eof_and_holds_original_body_until_completion_
         "cpu",
         RuntimeProviderId::LlamaCpp,
         None,
+        Caller::owner(),
     )
     .into_body()
     .into_data_stream();
@@ -379,6 +384,7 @@ async fn projection_fault_immediately_drops_provider_and_body_disposal_closes_si
             "cpu",
             RuntimeProviderId::LlamaCpp,
             None,
+            Caller::owner(),
         )
         .into_body()
         .into_data_stream();
@@ -1521,6 +1527,7 @@ async fn typed_event_bound_includes_added_correlation_and_framing() {
             "cpu",
             RuntimeProviderId::LlamaCpp,
             None,
+            Caller::owner(),
         )
         .into_body(),
         MAX_BYTES,
@@ -1572,6 +1579,7 @@ async fn stop_and_shutdown_gate_buffered_typed_events_and_release_original_permi
             "cpu",
             RuntimeProviderId::LlamaCpp,
             Some(cancellation),
+            Caller::owner(),
         )
         .into_body()
         .into_data_stream();

@@ -741,6 +741,11 @@ pub struct HuggingFaceModel {
     /// than fetched from HuggingFace for this request.
     #[serde(default)]
     pub cached: bool,
+    /// How a cached result was seen. With the user's token it can describe a
+    /// private or gated repository, and it stays after sign-out. Absent for a
+    /// live result and for a record from before this was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen_with: Option<crate::model_library::HfSeenWith>,
 }
 
 /// Exact download details derived from a repository file tree.

@@ -1359,6 +1359,7 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
         serving_task: Some(search_engines.0),
         observed_at: Some("2026-11-05T00:00:00Z".into()),
         cached: true,
+        seen_with: Some(pumas_library::model_library::HfSeenWith::Token),
     };
     Ok(serde_json::json!({
         "runtime_profiles_snapshot": serde_json::to_value(runtime_profiles)?,

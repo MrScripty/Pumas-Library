@@ -87,6 +87,8 @@ export interface HuggingFaceModel {
   observedAt?: string;
   /** True when the result came from the local search cache rather than a live fetch. */
   cached?: boolean;
+  /** How a cached result was seen; `token` can be a private or gated repository. */
+  seenWith?: 'anonymous' | 'token';
 }
 
 export type HfAuthStatusResponse = HfAuthOutcome;

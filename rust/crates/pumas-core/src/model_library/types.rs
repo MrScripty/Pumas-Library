@@ -893,6 +893,7 @@ pub struct RepoFileTree {
 /// A token-seen record can describe a gated or private repository. It is kept
 /// after sign-out and is tagged so a consumer can say how it was learned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum HfSeenWith {
     /// The request carried no Hugging Face credential.

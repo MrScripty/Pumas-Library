@@ -152,7 +152,11 @@ export function useRemoteModelSearch({
           }).catch((error: unknown) => {
             logger.warn('Known models are unavailable', { error: error instanceof Error ? error.message : error });
           });
-          result = await api.search_hf_models(trimmedQuery, null, 25, 0, refresh, { local: 'include', session });
+          // Superseded while still the current search: calls overtook each
+          // other on the way, so ask again.
+          do {
+            result = await api.search_hf_models(trimmedQuery, null, 25, 0, refresh, { local: 'include', session });
+          } while (result.superseded && isCurrent());
           answered = result.success;
         }
         if (!isCurrent()) {

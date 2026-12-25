@@ -268,7 +268,8 @@ mod tests {
         assert_eq!(offline["models"].as_array().unwrap().len(), 1);
         let nothing = ask(json!({"query": "zzz", "hydrate_limit": 0})).await;
         assert_eq!(nothing["success"], false);
-        assert_eq!(nothing["error"], nothing["notice"]["message"]);
+        assert_eq!(nothing["error"], "Hugging Face could not be reached.");
+        assert_eq!(nothing["notice"]["code"], "offline");
         let nothing = ask(json!({"query": "zzz", "hydrate_limit": 0, "local": "include"})).await;
         assert_eq!(nothing["success"], true);
         assert_eq!(nothing["notice"]["code"], "offline");

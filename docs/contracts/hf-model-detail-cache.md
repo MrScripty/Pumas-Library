@@ -58,7 +58,8 @@ answer still gets `success: false`, now with the `notice` as well.
 
 The desktop's **Find models** asks twice for each search: `only`, shown at
 once, and `include` with its session, which replaces it. A saved result says
-when it was last seen; a notice stands above the results.
+when it was last seen, and whether with the token (`seenWith`); a notice stands
+above the results.
 
 A search whose request Hugging Face refuses (HTTP 4xx other than 429) stays an
 error: it is about the request, not the connection.

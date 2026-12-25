@@ -1419,7 +1419,7 @@ pub(crate) struct HfModelSearchOutcome {
 impl HfModelSearchOutcome {
     /// `asked_for_local` says the caller knows of local answers. Others are
     /// told of a search that found nothing because Hugging Face did not
-    /// answer as the failure it always was.
+    /// answer as the failure it always was, without word of known models.
     pub(crate) fn answered(
         answer: pumas_library::model_library::HfSearchAnswer,
         asked_for_local: bool,
@@ -1428,7 +1428,15 @@ impl HfModelSearchOutcome {
             .notice
             .as_ref()
             .filter(|_| !asked_for_local && answer.models.is_empty())
-            .map(|notice| notice.message.clone());
+            .map(|notice| {
+                use pumas_library::model_library::HfSearchNoticeCode as Code;
+                match notice.code {
+                    Code::Offline => "Hugging Face could not be reached.",
+                    Code::RateLimited => "Hugging Face is limiting requests for now.",
+                    Code::Unavailable => "Hugging Face gave no usable answer.",
+                }
+                .to_owned()
+            });
         Self {
             success: unanswered.is_none(),
             models: answer.models,

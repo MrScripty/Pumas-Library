@@ -387,6 +387,9 @@ describe('FindModelRow', () => {
     const observed = { observedAt: '2026-11-01T12:00:00Z' };
     const { rerender } = render(<Row props={callbacks()} model={createModel({ ...observed, cached: true })} />);
     expect(screen.getByText(/^Saved, last seen/).querySelector('time')).toHaveAttribute('datetime', observed.observedAt);
+    expect(screen.getByText(/^Saved, last seen/)).not.toHaveTextContent('token');
+    rerender(<Row props={callbacks()} model={createModel({ ...observed, cached: true, seenWith: 'token' })} />);
+    expect(screen.getByText(/^Saved, last seen/)).toHaveTextContent(/with your Hugging Face token$/);
     rerender(<Row props={callbacks()} model={createModel({ ...observed, cached: false })} />);
     expect(screen.queryByText(/^Saved, last seen/)).not.toBeInTheDocument();
   });

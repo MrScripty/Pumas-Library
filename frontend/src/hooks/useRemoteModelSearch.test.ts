@@ -135,6 +135,20 @@ describe('useRemoteModelSearch', () => {
     expect(result.current.results[1]?.downloadOptions?.[0]?.sizeBytes).toBe(4096);
   });
 
+  it('asks again when the current search was taken for an older one', async () => {
+    const live = baseRemoteModel({ repoId: 'acme/live' });
+    const answers = [
+      { success: true, models: [], answered_from: 'catalog', superseded: true },
+      { success: true, models: [live], answered_from: 'huggingface' },
+    ];
+    answerWith([], () => answers.shift());
+    const { result } = renderHook(() => useRemoteModelSearch({ enabled: true, searchQuery: 'live' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(searches()).toHaveLength(2);
+    expect(result.current.results.map((model) => model.repoId)).toEqual(['acme/live']);
+    expect(result.current.isLoading).toBe(false);
+  });
+
   it('says why only known models are shown, and keeps them below a failure', async () => {
     const known = baseRemoteModel({ cached: true });
     answerWith([known], () => ({ success: true, models: [known], answered_from: 'catalog',

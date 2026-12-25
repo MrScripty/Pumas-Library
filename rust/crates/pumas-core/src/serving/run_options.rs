@@ -12,7 +12,9 @@
 
 use serde::Serialize;
 
-use super::engine_match::{provider_model_refusal, ModelArtifacts, ModelServingTask};
+use super::engine_match::{
+    provider_model_refusal, ModelArtifacts, ModelServingTask, PrimaryFileFacts,
+};
 use super::parallel_requests::{
     kv_bytes, plan_slots, ParallelRequestsPlan, SlotMemoryFacts, SlotRequest, SlotRuntime,
 };
@@ -27,7 +29,8 @@ use crate::providers::{ExecutableArtifactFormat, ProviderBehavior, ProviderRegis
 pub struct RunOptionFacts {
     pub model_id: String,
     pub primary_artifact_format: Option<ExecutableArtifactFormat>,
-    pub reranker_without_ranking_head: bool,
+    /// What the model's primary file shows beyond its format.
+    pub primary_file: PrimaryFileFacts,
     /// The model's task, which a provider must serve to be runnable.
     pub model_task: ModelServingTask,
     /// Bytes of the model package, when the library recorded them.
@@ -176,7 +179,7 @@ pub fn plan_model_run_options(
             let refusal = provider_model_refusal(
                 ModelArtifacts::Primary(facts.primary_artifact_format),
                 &facts.model_task,
-                facts.reranker_without_ranking_head,
+                &facts.primary_file,
                 behavior,
             )
             .map(|refusal| {
@@ -334,7 +337,7 @@ mod tests {
         RunOptionFacts {
             model_id: "llm/qwen".into(),
             primary_artifact_format: format,
-            reranker_without_ranking_head: false,
+            primary_file: Default::default(),
             model_task: ModelServingTask::resolve("llm", [Some("text-generation")]),
             package_bytes: bytes,
             trained_context_tokens: Some(32_768),
@@ -452,7 +455,7 @@ mod tests {
     #[test]
     fn a_headless_reranker_is_refused_only_by_reranking_runtimes() {
         let mut facts = facts(Some(ExecutableArtifactFormat::Gguf), Some(GIB));
-        facts.reranker_without_ranking_head = true;
+        facts.primary_file.reranker_without_ranking_head = true;
         let options = plan_model_run_options(&facts, &ProviderRegistry::builtin());
         assert!(!provider(&options, RuntimeProviderId::LlamaCpp).runnable);
         assert!(provider(&options, RuntimeProviderId::Ollama).runnable);

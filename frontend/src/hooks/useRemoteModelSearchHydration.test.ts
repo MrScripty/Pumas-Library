@@ -53,7 +53,7 @@ function requireRemoteModel(model: RemoteModelInfo | undefined): RemoteModelInfo
 }
 
 async function renderResults(models: RemoteModelInfo[]) {
-  searchHfModelsMock.mockResolvedValueOnce({ success: true, models });
+  searchHfModelsMock.mockResolvedValue({ success: true, models });
   const hook = renderHook(() => useRemoteModelSearch({ enabled: true, searchQuery: 'fixture' }));
   await act(async () => {
     await vi.advanceTimersByTimeAsync(300);
@@ -248,7 +248,7 @@ describe('useRemoteModelSearch hydration', () => {
   it('hydrates missing download details once per repo and tracks hydration state', async () => {
     const hydrationDeferred = createDeferred<GetHFDownloadDetailsResponse>();
 
-    searchHfModelsMock.mockResolvedValueOnce({
+    searchHfModelsMock.mockResolvedValue({
       success: true,
       models: [
         baseRemoteModel({
@@ -327,34 +327,17 @@ describe('useRemoteModelSearch hydration', () => {
   it('ignores stale hydration results after a new search generation starts', async () => {
     const hydrationDeferred = createDeferred<GetHFDownloadDetailsResponse>();
 
-    searchHfModelsMock
-      .mockResolvedValueOnce({
-        success: true,
-        models: [
-          baseRemoteModel({
-            repoId: 'acme/original',
-            downloadOptions: [
-              {
-                quant: 'Q4_K_M',
-                sizeBytes: null,
-                fileGroup: null,
-              },
-            ],
-            totalSizeBytes: null,
-          }),
-        ],
-      })
-      .mockResolvedValueOnce({
-        success: true,
-        models: [
-          baseRemoteModel({
-            repoId: 'acme/new-search',
-            name: 'New Search',
-            kind: 'embedding',
-            totalSizeBytes: 1234,
-          }),
-        ],
-      });
+    const firstSearch = [
+      baseRemoteModel({
+        repoId: 'acme/original',
+        downloadOptions: [{ quant: 'Q4_K_M', sizeBytes: null, fileGroup: null }],
+        totalSizeBytes: null,
+      }),
+    ];
+    const secondSearch = [
+      baseRemoteModel({ repoId: 'acme/new-search', name: 'New Search', kind: 'embedding', totalSizeBytes: 1234 }),
+    ];
+    searchHfModelsMock.mockResolvedValue({ success: true, models: firstSearch });
 
     getHfDownloadDetailsMock.mockReturnValueOnce(hydrationDeferred.promise);
 
@@ -381,6 +364,7 @@ describe('useRemoteModelSearch hydration', () => {
       await Promise.resolve();
     });
 
+    searchHfModelsMock.mockResolvedValue({ success: true, models: secondSearch });
     rerender({ searchQuery: 'second' });
 
     await act(async () => {

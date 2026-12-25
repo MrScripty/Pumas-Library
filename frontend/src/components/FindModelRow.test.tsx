@@ -383,6 +383,18 @@ describe('FindModelRow', () => {
     expect(screen.getByRole('button', { name: 'Hold to cancel the existing download' })).toBeInTheDocument();
   });
 
+  it('marks a result Pumas saved earlier with when it was last seen, and only that one', () => {
+    const observed = { observedAt: '2026-11-01T12:00:00Z' };
+    const { rerender } = render(<Row props={callbacks()} model={createModel({ ...observed, cached: true })} />);
+    expect(screen.getByText(/^Saved, last seen/).querySelector('time')).toHaveAttribute('datetime', observed.observedAt);
+    expect(screen.queryByText('Seen with your Hugging Face token')).not.toBeInTheDocument();
+    rerender(<Row props={callbacks()} model={createModel({ ...observed, cached: true, seenWith: 'token' })} />);
+    expect(screen.getByText('Seen with your Hugging Face token')).toBeInTheDocument();
+    rerender(<Row props={callbacks()} model={createModel({ ...observed, cached: false, seenWith: 'token' })} />);
+    expect(screen.queryByText('Seen with your Hugging Face token')).not.toBeInTheDocument();
+    expect(screen.queryByText(/^Saved, last seen/)).not.toBeInTheDocument();
+  });
+
   it('reaches every control by keyboard, the reveal-on-hover one included', () => {
     render(<Row props={callbacks()} model={createModel({ downloadOptions: exactOptions })} hasHydratedDetails />);
     const row = screen.getByRole('listitem');

@@ -10369,9 +10369,7 @@ mod tests {
         lfs_files: Vec<LfsFileInfo>,
         regular_files: Vec<String>,
     ) {
-        let repo_id = cache_key
-            .split_once('@')
-            .map_or(cache_key, |(repo, _)| repo);
+        let (repo_id, revision) = cache_key.split_once('@').unwrap_or((cache_key, "main"));
         let tree = RepoFileTree {
             repo_id: repo_id.to_string(),
             lfs_files,
@@ -10381,11 +10379,7 @@ mod tests {
             last_modified: None,
             cache_version: crate::model_library::types::REPO_FILE_TREE_VERSION,
         };
-        std::fs::write(
-            client.get_cache_path(cache_key, "files"),
-            serde_json::to_vec(&tree).unwrap(),
-        )
-        .unwrap();
+        client.seed_test_tree(revision, &tree);
     }
 
     #[test]
@@ -15066,13 +15060,10 @@ mod tests {
             .unwrap()
             .queue_admissions
             .contains_key(&download_id));
-        let pinned_tree_cache = client.get_cache_path(
-            &format!("acme/model@{}", using.manifest.source().revision().value()),
-            "files",
-        );
+        client
+            .test_store()
+            .remove_test_tree("acme/model", using.manifest.source().revision().value());
         drop(client);
-        std::fs::remove_file(&pinned_tree_cache).unwrap();
-        assert!(!pinned_tree_cache.exists());
 
         let mut reopened = HuggingFaceClient::new(temp.path().join("cache")).unwrap();
         reopened
@@ -23652,12 +23643,7 @@ mod tests {
             last_modified: None,
             cache_version: crate::model_library::types::REPO_FILE_TREE_VERSION,
         };
-        let cache_repo_id = format!("{repo_id}@{}", revision.as_str());
-        std::fs::write(
-            client.get_cache_path(&cache_repo_id, "files"),
-            serde_json::to_vec(&tree).unwrap(),
-        )
-        .unwrap();
+        client.seed_test_tree(revision.as_str(), &tree);
     }
 
     async fn read_pinned_test_request(socket: &mut tokio::net::TcpStream) -> String {
@@ -24965,11 +24951,7 @@ mod tests {
             last_modified: None,
             cache_version: crate::model_library::types::REPO_FILE_TREE_VERSION,
         };
-        std::fs::write(
-            client.get_cache_path(&format!("acme/model@{commit}"), "files"),
-            serde_json::to_vec(&tree).unwrap(),
-        )
-        .unwrap();
+        client.seed_test_tree(commit, &tree);
         let destination = temp.path().join("library/model");
         let request = recovery_test_request("acme/model", &["model.safetensors".into()]);
         let download_id = client
@@ -25172,13 +25154,12 @@ mod tests {
         let request = recovery_test_request("acme/model", &["weights.gguf".into()]);
         // Execution validation precedes the worker's evidence observation.
         // Remove only then, after admission has consumed the cached tree.
-        let cache_path =
-            client.get_cache_path(&format!("acme/model@{}", revision.as_str()), "files");
+        let store = client.test_store();
         client
             .download_tasks
             .set_blocking_observer(Some(Arc::new(move |operation| {
                 if operation == "validate current download execution" {
-                    std::fs::remove_file(&cache_path).unwrap();
+                    store.remove_test_tree("acme/model", COMMIT);
                 }
             })));
         let download_id = client
@@ -25412,11 +25393,7 @@ mod tests {
             let mut client = configured_download_client(cache.clone()).unwrap();
             client.set_test_download_base_url(base_url.clone());
             *client.auth_token.write().await = None;
-            std::fs::write(
-                client.get_cache_path(&format!("acme/model@{commit}"), "files"),
-                serde_json::to_vec(&tree).unwrap(),
-            )
-            .unwrap();
+            client.seed_test_tree(commit, &tree);
             let download_id = client
                 .start_download_at_revision(
                     &request,
@@ -25583,11 +25560,7 @@ mod tests {
         *client.auth_token.write().await = None;
         let revision = DownloadRevision::from_commit(COMMIT).unwrap();
         let tree = quantized_tree(QUANTIZED);
-        std::fs::write(
-            client.get_cache_path(&format!("acme/model@{COMMIT}"), "files"),
-            serde_json::to_vec(&tree).unwrap(),
-        )
-        .unwrap();
+        client.seed_test_tree(COMMIT, &tree);
         let destination = temp.path().join("library/model");
         let mut request = recovery_test_request("acme/model", &[]);
         request.filenames = None;

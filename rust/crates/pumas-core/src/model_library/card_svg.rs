@@ -32,7 +32,8 @@ const COVER_COST: usize = 512;
 const FILTER_STEP_COST: usize = 4096;
 const MAX_FILTER_STEPS: usize = 16;
 
-/// The page looks up every font an image names again for each size of text.
+/// The page looks up every font an image names again for each size, weight and
+/// language of text, so names, weights and the like count together.
 const MAX_FONTS: usize = 16;
 
 const MAX_DEPTH: usize = 256;
@@ -108,7 +109,7 @@ const COVER: &[&str] = &["clip-path", "mask"];
 /// Whether the page can draw the image in reasonable time. The error is the
 /// reason, for a person.
 pub(crate) fn check_svg(bytes: &[u8]) -> Result<(), String> {
-    drawn_bytes(bytes, 0).map(|_| ())
+    drawn_bytes(bytes, 0, &mut Fonts::default()).map(|_| ())
 }
 
 fn unreadable(reason: &str) -> String {
@@ -120,7 +121,7 @@ fn unsupported(what: &str) -> String {
 }
 
 /// How much the image draws, when that is within the limit.
-fn drawn_bytes(bytes: &[u8], nested_in: usize) -> Result<usize, String> {
+fn drawn_bytes(bytes: &[u8], nested_in: usize, fonts: &mut Fonts) -> Result<usize, String> {
     if bytes.len() > MAX_SVG_BYTES {
         return Err(format!(
             "The SVG image is larger than {} MiB, so it is not shown",
@@ -156,7 +157,7 @@ fn drawn_bytes(bytes: &[u8], nested_in: usize) -> Result<usize, String> {
         },
     )
     .map_err(|error| unreadable(&error.to_string()))?;
-    let drawn = measure(&document, nested_in)?;
+    let drawn = measure(&document, nested_in, fonts)?;
     if drawn > DRAWN_BYTES.saturating_add(bytes.len().saturating_mul(DRAWN_PER_BYTE)) {
         return Err("The SVG image applies its parts too many times to be drawn".into());
     }
@@ -197,7 +198,7 @@ struct Element {
     own: usize,
 }
 
-fn measure(document: &Document<'_>, nested_in: usize) -> Result<usize, String> {
+fn measure(document: &Document<'_>, nested_in: usize, fonts: &mut Fonts) -> Result<usize, String> {
     let mut ids = HashMap::new();
     let mut styles = Styles::default();
     let mut text_bytes = 0_usize;
@@ -213,7 +214,10 @@ fn measure(document: &Document<'_>, nested_in: usize) -> Result<usize, String> {
         }
         if node.has_tag_name((SVG_NAMESPACE, "style")) {
             let sheet = node.children().filter(Node::is_text);
-            styles.add(&sheet.filter_map(|child| child.text()).collect::<String>())?;
+            styles.add(
+                &sheet.filter_map(|child| child.text()).collect::<String>(),
+                fonts,
+            )?;
         }
         if let Some(id) = node.attribute("id") {
             ids.entry(id).or_insert(node);
@@ -275,8 +279,8 @@ fn measure(document: &Document<'_>, nested_in: usize) -> Result<usize, String> {
         if node.tag_name().namespace() == Some(SVG_NAMESPACE) {
             for attribute in node.attributes() {
                 match attribute.name() {
-                    "style" => styles.fonts.add_css(attribute.value())?,
-                    name => styles.fonts.add(name, attribute.value())?,
+                    "style" => fonts.add_css(attribute.value())?,
+                    name => fonts.add(name, attribute.value())?,
                 }
             }
         }
@@ -287,10 +291,12 @@ fn measure(document: &Document<'_>, nested_in: usize) -> Result<usize, String> {
                     .own
                     .saturating_add(repeated_shape(attribute.value(), &ids)?);
             } else if attribute.name() == "href" {
-                element.own =
-                    element
-                        .own
-                        .saturating_add(check_address(node, attribute.value(), nested_in)?);
+                element.own = element.own.saturating_add(check_address(
+                    node,
+                    attribute.value(),
+                    nested_in,
+                    fonts,
+                )?);
             }
         }
         total = total.saturating_add(size(&element));
@@ -422,27 +428,35 @@ fn allow_element(node: Node<'_, '_>) -> Result<(), String> {
 struct Styles {
     /// The bytes of the rules that name a tag, class, id or `*`.
     named: HashMap<String, usize>,
-    fonts: Fonts,
 }
 
-/// The fonts an image names, in lower case.
+/// What an image, with those inside it, chooses fonts by, in lower case.
 #[derive(Default)]
-struct Fonts(HashSet<String>);
+struct Fonts(HashSet<(String, String)>);
 
 impl Fonts {
     /// Add those of one property.
     fn add(&mut self, property: &str, value: &str) -> Result<(), String> {
-        let property = property.trim();
-        if !["font", "font-family"]
-            .iter()
-            .any(|known| property.eq_ignore_ascii_case(known))
-        {
+        let property = property.trim().to_ascii_lowercase();
+        let named = ["font", "font-family"].contains(&property.as_str());
+        let changes =
+            (property.starts_with("font-") && property != "font-size") || property == "lang";
+        if !named && !changes {
             return Ok(());
         }
-        let quotes = |character: char| character.is_whitespace() || "\"'".contains(character);
-        let names = value.split(',').map(|name| name.trim_matches(quotes));
-        for (at, name) in names.enumerate() {
-            self.0.insert(name.to_lowercase());
+        for (at, value) in value.split(',').enumerate() {
+            // Only these separate names in CSS; other spaces are part of one.
+            let value = value.trim_matches([' ', '\t', '\n', '\r', '\u{c}']);
+            if !named && ["", "normal", "none"].contains(&value) {
+                continue;
+            }
+            // Spaces inside the quotes are part of the name.
+            let name = ['"', '\'']
+                .iter()
+                .find_map(|quote| value.strip_prefix(*quote)?.strip_suffix(*quote))
+                .unwrap_or(value);
+            let kind = if named { "" } else { property.as_str() };
+            self.0.insert((kind.to_owned(), name.to_lowercase()));
             if at >= MAX_FONTS || self.0.len() > MAX_FONTS {
                 return Err(unsupported("too many fonts"));
             }
@@ -461,7 +475,7 @@ impl Fonts {
 impl Styles {
     /// Add a sheet. Its rules may name elements only by themselves, not by
     /// what stands around them.
-    fn add(&mut self, sheet: &str) -> Result<(), String> {
+    fn add(&mut self, sheet: &str, fonts: &mut Fonts) -> Result<(), String> {
         let sheet = &with_theme_rules(sheet)?;
         allow_css(sheet)?;
         let mut rules = sheet.split('}').collect::<Vec<_>>();
@@ -474,7 +488,7 @@ impl Styles {
             if properties.contains('{') {
                 return Err(unusual());
             }
-            self.fonts.add_css(properties)?;
+            fonts.add_css(properties)?;
             for selector in selectors.split(',').map(str::trim) {
                 let plain = |character: char| {
                     character.is_ascii_alphanumeric() || "-_.#*".contains(character)
@@ -619,6 +633,7 @@ fn allow_css(css: &str) -> Result<(), String> {
         "dasharray",
         "animation",
         "--",
+        "-webkit-",
     ];
     if let Some(word) = REFUSED.iter().find(|word| lower.contains(**word)) {
         return Err(unsupported(&format!("\"{word}\" in a style")));
@@ -725,7 +740,12 @@ fn is_plain_id(id: &str) -> bool {
 
 /// Check what an `href` leads to. The answer is the size of an SVG image
 /// inside this one.
-fn check_address(node: Node<'_, '_>, address: &str, nested_in: usize) -> Result<usize, String> {
+fn check_address(
+    node: Node<'_, '_>,
+    address: &str,
+    nested_in: usize,
+    fonts: &mut Fonts,
+) -> Result<usize, String> {
     // A link is followed only by a click, and an image has none.
     if node.tag_name().name() == "a" {
         return Ok(0);
@@ -740,7 +760,7 @@ fn check_address(node: Node<'_, '_>, address: &str, nested_in: usize) -> Result<
         Some(_) if nested_in >= MAX_NESTED_IMAGES => {
             Err(unsupported("images inside images inside images"))
         }
-        Some(image) => drawn_bytes(&image, nested_in + 1),
+        Some(image) => drawn_bytes(&image, nested_in + 1, fonts),
         None => Ok(0),
     }
 }

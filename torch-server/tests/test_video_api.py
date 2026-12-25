@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_validation_and_app import (  # noqa: E402
     _install_optional_dependency_stubs as _install_dependency_stubs,
+    mounted_routes,
 )
 
 _install_dependency_stubs()
@@ -281,7 +282,7 @@ class LoadPathTests(unittest.TestCase):
 
     def test_route_is_private_and_capability_follows_diffusers(self):
         app = serve.create_app()
-        self.assertIn("/api/videos/generate", [route.path for route in app.routes])
+        self.assertIn("/api/videos/generate", [route.path for route in mounted_routes(app)])
         with patch.object(serve, "_installed", side_effect=lambda name: name == "diffusers"):
             self.assertIn("video_generation", serve.torch_capabilities())
         with patch.object(serve, "_installed", return_value=False):

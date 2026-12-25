@@ -11,6 +11,7 @@ import {
   type OperationResult,
 } from '../../api/modelOperations';
 import { formatBytes } from '../../utils/formatters';
+import { RemoteBadge } from './cloud/RemoteBadge';
 import { FileField } from './FileField';
 import { MaskEditor } from './MaskEditor';
 import {
@@ -43,7 +44,7 @@ interface TryPanelProps {
 type CapabilitiesState =
   | { status: 'loading' }
   | { status: 'failed'; message: string }
-  | { status: 'ready'; maxRequestBytes: number; usable: CapabilityDescriptor[]; unavailable: CapabilityDescriptor[] };
+  | { status: 'ready'; maxRequestBytes: number; remoteProvider: string | null; usable: CapabilityDescriptor[]; unavailable: CapabilityDescriptor[] };
 
 type RunState =
   | { status: 'idle' }
@@ -355,6 +356,7 @@ export function TryPanel({ model, profile }: TryPanelProps) {
         setCapabilities({
           status: 'ready',
           maxRequestBytes: decoded.value.max_request_bytes,
+          remoteProvider: decoded.value.remote_provider,
           usable: offered.filter((descriptor) => descriptor.availability.state === 'available'),
           unavailable: offered.filter((descriptor) => descriptor.availability.state !== 'available'),
         });
@@ -418,6 +420,7 @@ export function TryPanel({ model, profile }: TryPanelProps) {
       <h3 id={`try-${model}`}>
         <FlaskConical className="i sm" aria-hidden="true" />
         Try it
+        {capabilities.status === 'ready' && capabilities.remoteProvider && <RemoteBadge provider={capabilities.remoteProvider} />}
       </h3>
       {capabilities.status === 'loading' && (
         <p className="note" role="status">

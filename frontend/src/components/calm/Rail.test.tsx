@@ -1,12 +1,12 @@
-import { render, screen } from '@testing-library/react';
+import { cleanup, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { Rail } from './Rail';
 import type { CalmView } from './navigation';
 
-function renderRail(view: CalmView, onNavigate = vi.fn(), showSharing = false) {
+function renderRail(view: CalmView, onNavigate = vi.fn(), showSharing = false, showCloud = false) {
   render(
-    <Rail view={view} engines={[]} showEngines={false} showSharing={showSharing} ramTotalBytes={null} vramTotalBytes={null} onNavigate={onNavigate} />
+    <Rail view={view} engines={[]} showEngines={false} showSharing={showSharing} showCloud={showCloud} ramTotalBytes={null} vramTotalBytes={null} onNavigate={onNavigate} />
   );
   return onNavigate;
 }
@@ -33,5 +33,16 @@ describe('Rail', () => {
     expect(sharing).toHaveAttribute('aria-current', 'page');
     await userEvent.click(sharing);
     expect(onNavigate).toHaveBeenCalledWith({ kind: 'sharing' });
+  });
+
+  it('offers Cloud models as a place only where it is shown', async () => {
+    const onNavigate = renderRail({ kind: 'cloud' }, vi.fn(), false, true);
+    const cloud = screen.getByRole('button', { name: 'Cloud models' });
+    expect(cloud).toHaveAttribute('aria-current', 'page');
+    await userEvent.click(cloud);
+    expect(onNavigate).toHaveBeenCalledWith({ kind: 'cloud' });
+    cleanup();
+    renderRail({ kind: 'library' });
+    expect(screen.queryByRole('button', { name: 'Cloud models' })).toBeNull();
   });
 });

@@ -193,6 +193,10 @@ pub struct CredentialView {
     /// The environment variable read when no key is saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<String>,
+    /// The origin a saved key was entered for, whether or not that key is the
+    /// one in use. Absent when none is saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub saved_for: Option<String>,
     /// Why a key cannot be saved on this host.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_unavailable_reason: Option<String>,
@@ -264,9 +268,11 @@ pub struct RemoteProviderView {
     /// When the model list was last read. RFC 3339.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_observed_at: Option<String>,
-    /// Why the last read of the model list failed.
+    /// Why the last read of the model list failed, or what it left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub catalog_failure: Option<ReadFailure>,
+    /// The currency of this provider's prices, as a three-letter code.
+    pub currency: String,
     pub price_source: PriceOrigin,
     /// Where prices are read; for `free`, the page that says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -907,9 +913,16 @@ impl RemoteProviders {
             Key::Found(_, source) => (Some(*source), None),
             Key::Missing(reason) => (None, Some(reason.clone())),
         };
+        let saved_for = provider
+            .lock()
+            .settings
+            .as_ref()
+            .ok()
+            .and_then(|settings| settings.credential_origin.clone());
         let view = CredentialView {
             source,
             reason,
+            saved_for,
             env: provider.manifest.remote.credential.env.clone(),
             store_unavailable_reason: match self
                 .inner
@@ -1443,6 +1456,7 @@ impl Provider {
                 .count(),
             catalog_observed_at: state.catalog.observed_at.clone(),
             catalog_failure: state.catalog.catalog_failure.clone(),
+            currency: remote.currency.clone(),
             price_source,
             price_source_url: Some(price_source_url),
             pricing_failure: state.catalog.pricing_failure.clone(),

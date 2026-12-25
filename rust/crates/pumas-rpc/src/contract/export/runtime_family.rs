@@ -200,14 +200,15 @@ fn remote_provider_fixtures() -> anyhow::Result<Value> {
         },
         "credential": {
             "source": "saved", "reason": "fixture", "env": "FIXTURE_API_KEY",
+            "saved_for": "https://example.com",
             "store_unavailable_reason": "fixture",
         },
         "keys_url": "https://example.com/keys",
         "base_url": "https://gateway.example.com", "default_base_url": "https://example.com",
         "base_url_editable": true, "status": status, "refreshing": true, "model_count": 1,
         "priced_model_count": 1, "catalog_observed_at": at, "catalog_failure": failure,
-        "price_source": "price_list", "price_source_url": "https://example.com/pricing",
-        "pricing_failure": failure, "refresh_interval_seconds": 60,
+        "currency": "USD", "price_source": "price_list",
+        "price_source_url": "https://example.com/pricing", "pricing_failure": failure, "refresh_interval_seconds": 60,
         "default_refresh_interval_seconds": 3600,
         "data_controls": [{
             "id": "fixture", "label": "Fixture", "help": "fixture",

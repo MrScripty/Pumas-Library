@@ -130,6 +130,35 @@ describe('found drives', () => {
     expect(screen.getByRole('button', { name: 'Close Old drive' })).toHaveFocus();
   });
 
+  it('drops the reason with the drive when it was about something else', async () => {
+    vi.useFakeTimers();
+    respond([placed]);
+    openFoundLibraryVolume.mockResolvedValue({
+      success: false, result: { outcome: 'refused', code: 'in_use', reason: 'another program is changing it' },
+    });
+    render(<LibraryVolumesPanel isShown />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    fireEvent.click(screen.getByRole('button', { name: 'Look inside Old drive' }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.getByRole('alert')).toHaveTextContent('another program is changing it');
+    respond([]);
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('leaves focus where the person went meanwhile', async () => {
+    respond([placed]);
+    dismissFoundLibraryVolume.mockImplementation(async () => {
+      respond([{ ...placed, dismissed: true }]);
+      return { success: true, result: { outcome: 'recorded', volume: { ...placed, dismissed: true } } };
+    });
+    render(<LibraryVolumesPanel isShown />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Dismiss Old drive' }));
+    screen.getByLabelText('Folder on another drive').focus();
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'Found drives' })).toBeNull());
+    expect(screen.getByLabelText('Folder on another drive')).toHaveFocus();
+  });
+
   it('shows what failed when the backend does not answer an action', async () => {
     respond([placed]);
     openFoundLibraryVolume.mockRejectedValue(new Error('no answer'));
@@ -232,6 +261,20 @@ describe('found drives', () => {
     expect(listLibraryVolumes).toHaveBeenCalledTimes(calls + 1);
     unmount();
     await vi.advanceTimersByTimeAsync(20_000);
+    expect(listLibraryVolumes).toHaveBeenCalledTimes(calls + 1);
+  });
+
+  it('does not ask while the window is minimised', async () => {
+    vi.useFakeTimers();
+    respond([]);
+    render(<LibraryVolumesPanel isShown />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    const calls = listLibraryVolumes.mock.calls.length;
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
+    expect(listLibraryVolumes).toHaveBeenCalledTimes(calls);
+    hidden.mockRestore();
+    await act(() => vi.advanceTimersByTimeAsync(5000));
     expect(listLibraryVolumes).toHaveBeenCalledTimes(calls + 1);
   });
 

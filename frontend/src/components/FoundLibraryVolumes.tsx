@@ -84,11 +84,21 @@ function Contents({ contents }: { contents: FoundVolumeContents }) {
   );
 }
 
+interface Refusal {
+  reason: string;
+  /** The drive has left, so its row goes and the reason stays. */
+  gone: boolean;
+}
+
+function refused({ code, reason }: { code: FoundVolume['code']; reason: string }): Refusal {
+  return { reason, gone: code === 'not_found' };
+}
+
 interface FoundDriveProps {
   volume: FoundVolume;
   refusal: string | null;
   /** Kept outside the row: a refused drive may have left the list. */
-  onRefusal: (reason: string | null) => void;
+  onRefusal: (refusal: Refusal | null) => void;
   /** The row moved to the other list, so its buttons are gone. */
   onMoved: () => void;
 }
@@ -99,28 +109,28 @@ function FoundDrive({ volume, refusal, onRefusal, onMoved }: FoundDriveProps) {
 
   const run = async (
     kind: 'looking' | 'saving',
-    action: () => Promise<string | null>,
+    action: () => Promise<Refusal | null>,
     fallback: string
   ): Promise<boolean> => {
     if (busy) return false;
     setBusy(kind);
     onRefusal(null);
-    let reason: string | null;
+    let outcome: Refusal | null;
     try {
-      reason = await action();
+      outcome = await action();
     } catch (cause) {
-      reason = describe(cause, fallback);
+      outcome = { reason: describe(cause, fallback), gone: false };
     }
-    onRefusal(reason);
+    onRefusal(outcome);
     setBusy(null);
     await refreshAfterAction();
-    return reason === null;
+    return outcome === null;
   };
 
   const look = () =>
     run('looking', async () => {
       const { result } = await modelsAPI.openFoundLibraryVolume(volume.found_id);
-      if (result.outcome === 'refused') return result.reason;
+      if (result.outcome === 'refused') return refused(result);
       setContents(result.contents);
       return null;
     }, 'The drive could not be opened.');
@@ -128,7 +138,7 @@ function FoundDrive({ volume, refusal, onRefusal, onMoved }: FoundDriveProps) {
   const dismiss = async () => {
     const saved = await run('saving', async () => {
       const { result } = await modelsAPI.dismissFoundLibraryVolume(volume.found_id, !volume.dismissed);
-      return result.outcome === 'refused' ? result.reason : null;
+      return result.outcome === 'refused' ? refused(result) : null;
     }, 'The choice could not be saved.');
     if (saved) onMoved();
   };
@@ -190,7 +200,7 @@ export function FoundLibraryVolumes({ report }: { report: LibraryVolumesReport }
   const [asking, setAsking] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [showDismissed, setShowDismissed] = useState(false);
-  const [refusals, setRefusals] = useState<Record<string, { label: string; reason: string }>>({});
+  const [refusals, setRefusals] = useState<Record<string, Refusal & { label: string }>>({});
   const headingRef = useRef<HTMLHeadingElement>(null);
   const { found, found_search: search, main_drive_marker: marker } = report;
   if (search.state === 'off') return null;
@@ -200,6 +210,7 @@ export function FoundLibraryVolumes({ report }: { report: LibraryVolumesReport }
   const searching = asking || search.state === 'searching';
 
   const lookForDrives = async () => {
+    if (searching) return;
     setAsking(true);
     setFailure(null);
     setRefusals({});
@@ -218,17 +229,22 @@ export function FoundLibraryVolumes({ report }: { report: LibraryVolumesReport }
       key={volume.found_id}
       volume={volume}
       refusal={refusals[volume.found_id]?.reason ?? null}
-      onRefusal={(reason) =>
+      onRefusal={(refusal) =>
         setRefusals((before) => {
           const others = Object.fromEntries(Object.entries(before).filter(([id]) => id !== volume.found_id));
-          return reason ? { ...others, [volume.found_id]: { label: volume.label, reason } } : others;
+          return refusal ? { ...others, [volume.found_id]: { label: volume.label, ...refusal } } : others;
         })
       }
-      onMoved={() => headingRef.current?.focus({ preventScroll: true })}
+      onMoved={() => {
+        // Only focus that went with the row, not where the person is now.
+        if (document.activeElement === document.body) headingRef.current?.focus({ preventScroll: true });
+      }}
     />
   );
   // Why a drive was refused stays readable when the drive is gone.
-  const gone = Object.entries(refusals).filter(([id]) => !found.some((volume) => volume.found_id === id));
+  const gone = Object.entries(refusals).filter(
+    ([id, refusal]) => refusal.gone && !found.some((volume) => volume.found_id === id)
+  );
 
   return (
     <section aria-labelledby="found-drives-heading" className="flex flex-col gap-2">
@@ -236,7 +252,12 @@ export function FoundLibraryVolumes({ report }: { report: LibraryVolumesReport }
         <h4 id="found-drives-heading" ref={headingRef} tabIndex={-1} className="font-medium text-[hsl(var(--text-primary))]">
           Found drives
         </h4>
-        <button type="button" className="btn" disabled={searching} onClick={() => void lookForDrives()}>
+        <button
+          type="button"
+          className={`btn${searching ? ' opacity-50' : ''}`}
+          aria-disabled={searching}
+          onClick={() => void lookForDrives()}
+        >
           Look for drives
         </button>
         <span role="status" className={`text-xs ${MUTED}`}>

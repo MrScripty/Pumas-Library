@@ -268,6 +268,22 @@ fn a_gguf_that_is_not_a_language_model_is_refused_with_the_engine_that_runs_it()
         "{message}"
     );
 
+    // Its tensors show what it is, also when its header names no architecture.
+    let unnamed = write(
+        "unnamed.gguf",
+        gguf(
+            &[],
+            &[],
+            &[("double_blocks.0.img_attn.qkv.weight", &[8, 8])],
+        ),
+    );
+    let task = ModelServingTask::resolve("unknown", [None]);
+    let reason = gguf_not_a_language_model(&unnamed, &task, &registry).unwrap();
+    assert!(
+        reason.starts_with("its file holds another kind of model (image or video model), not a"),
+        "{reason}"
+    );
+
     // A language model, a header that says too little to tell and a file that
     // cannot be read are left to the engine.
     let thin = write(
@@ -284,7 +300,15 @@ fn a_gguf_that_is_not_a_language_model_is_refused_with_the_engine_that_runs_it()
     );
     let unreadable = write("broken.gguf", b"GGUF".to_vec());
     let task = ModelServingTask::resolve("llm", [None]);
-    for path in [language, thin, unreadable] {
+    let untold = write(
+        "untold.gguf",
+        gguf(
+            &[("general.architecture", "llama")],
+            &[],
+            &[("embed_tokens.weight", &[8, 8])],
+        ),
+    );
+    for path in [language, thin, untold, unreadable] {
         assert_eq!(gguf_not_a_language_model(&path, &task, &registry), None);
     }
 }

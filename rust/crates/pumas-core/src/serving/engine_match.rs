@@ -264,7 +264,6 @@ pub(crate) fn gguf_not_a_language_model(
     registry: &ProviderRegistry,
 ) -> Option<String> {
     let facts = crate::model_library::part_files::part_file_facts(path);
-    let architecture = facts.architecture.as_deref()?;
     // llama.cpp's loader needs a context length and a vocabulary; a vision
     // projector is loaded beside a language model, never as one.
     if facts.unreadable.is_some()
@@ -273,8 +272,11 @@ pub(crate) fn gguf_not_a_language_model(
         return None;
     }
     // A header that says too little is no evidence: the engine decides.
-    let kind = facts.kind?;
-    let what = kind.label();
+    let kind = facts.kind.filter(|kind| *kind != PartKind::LanguageModel)?;
+    let what = match facts.architecture.as_deref() {
+        Some(architecture) => format!("is a `{architecture}` {}", kind.label()),
+        None => format!("holds another kind of model ({})", kind.label()),
+    };
     let engines: Vec<&ProviderBehavior> = RUNTIME_SLOTS
         .iter()
         .filter(|runtime| runtime.loads_as_model(kind))
@@ -298,9 +300,7 @@ pub(crate) fn gguf_not_a_language_model(
             format!("Run it on {}{category}.", names.join(" or "))
         }
     };
-    Some(format!(
-        "its file is a `{architecture}` {what}, not a language model. {advice}"
-    ))
+    Some(format!("its file {what}, not a language model. {advice}"))
 }
 
 pub(crate) const MISSING_ARTIFACT: ProviderRefusal = ProviderRefusal {

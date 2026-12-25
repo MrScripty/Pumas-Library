@@ -446,6 +446,8 @@ struct Runtime {
     /// The generation of the last read that was finished.
     read_generation: Option<u64>,
     refreshing: bool,
+    /// Pumas is shutting down, so no read starts.
+    stopped: bool,
     /// The credential as last looked up. `None` until the first look.
     credential: Option<CredentialView>,
 }
@@ -830,7 +832,8 @@ impl RemoteProviders {
 
     /// Reads each enabled provider when its interval is over, until `stop`
     /// is done. One that is slow, or waits on the keychain, holds up neither
-    /// the others nor the stop.
+    /// the others nor the stop. When this returns, no read is under way,
+    /// whoever asked for it, and none starts again.
     pub async fn run(&self, stop: impl std::future::Future<Output = ()>) {
         let schedules = self
             .inner
@@ -842,9 +845,26 @@ impl RemoteProviders {
             // Without providers there is still a stop to wait for.
             std::future::pending::<()>().await;
         };
+        tokio::pin!(all);
         tokio::select! {
             () = stop => {}
-            () = all => {}
+            () = &mut all => {}
+        }
+        // The schedules go on meanwhile, for one can be writing its catalog.
+        tokio::select! {
+            () = self.end_reads() => {}
+            () = &mut all => {}
+        }
+    }
+
+    async fn end_reads(&self) {
+        for provider in &self.inner.providers {
+            let mut state = provider.lock();
+            state.stopped = true;
+            state.outdate();
+        }
+        for provider in &self.inner.providers {
+            drop(provider.reading.lock().await);
         }
     }
 
@@ -1114,6 +1134,7 @@ impl Provider {
                 generation: watch::channel(0).0,
                 read_generation: None,
                 refreshing: false,
+                stopped: false,
                 credential: None,
             }),
             reading: tokio::sync::Mutex::new(()),
@@ -1194,6 +1215,9 @@ impl Provider {
         let (generation, place) = self.key_place();
         let key_place = place?;
         let state = self.lock();
+        if state.stopped {
+            return Err("Pumas is shutting down".to_string());
+        }
         let settings = state.settings.as_ref().map_err(Clone::clone)?;
         if !is_on(&self.manifest, settings) {
             return Err(format!("{} is turned off", self.manifest.display_name));
@@ -1209,11 +1233,12 @@ impl Provider {
         })
     }
 
-    /// When this provider is to be read next. `None` while it is off.
+    /// When this provider is to be read next. `None` while it is off, and
+    /// during a shutdown.
     fn due(&self) -> Option<DateTime<Utc>> {
         let state = self.lock();
         let settings = state.settings.as_ref().ok()?;
-        if !is_on(&self.manifest, settings) {
+        if state.stopped || !is_on(&self.manifest, settings) {
             return None;
         }
         let catalog = &state.catalog;

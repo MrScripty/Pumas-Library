@@ -27,3 +27,9 @@ pub use schema::{
     ApiEndpoint, AppCapabilities, ConnectionConfig, InstallationType, ModelCompatibility,
     PanelSection, PluginConfig, VersionFilter,
 };
+
+/// Whether `value` can be the id of a plugin manifest: `[a-z][a-z0-9-]*`, at
+/// most 64 characters. It never holds `:`.
+pub fn is_manifest_id(value: &str) -> bool {
+    manifest::is_app_id(value)
+}

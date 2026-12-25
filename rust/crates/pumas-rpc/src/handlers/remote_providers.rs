@@ -238,6 +238,48 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_running_server_routes_the_methods_and_the_stream() {
+        let root = tempfile::tempdir().unwrap();
+        let api = crate::handlers::test_support::build_test_api(root.path()).await;
+        let server = crate::server::tests::start_test_server(api, root.path())
+            .await
+            .unwrap();
+        let base = format!("http://{}", server.addr());
+        let client = reqwest::Client::new();
+        let call = |method: &'static str, params: Value| {
+            let request = client
+                .post(format!("{base}/rpc"))
+                .json(&json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}));
+            async move { request.send().await.unwrap().json::<Value>().await.unwrap() }
+        };
+        // Every provider is off, so nothing outside this machine is asked.
+        let listed = call("get_remote_providers", json!({})).await;
+        let providers = listed["result"]["providers"].as_array().unwrap();
+        assert_eq!(providers.len(), 6, "{listed}");
+        let id = json!({"provider_id": "anthropic"});
+        for method in [
+            "set_remote_provider",
+            "get_remote_catalog",
+            "refresh_remote_catalog",
+        ] {
+            let mut params = id.clone();
+            if method == "set_remote_provider" {
+                params["enabled"] = json!(true);
+            }
+            let refused = call(method, params).await;
+            assert_eq!(refused["result"]["success"], false, "{method}: {refused}");
+            assert!(refused["result"]["reason"].is_string(), "{refused}");
+        }
+        let stream = client.get(format!("{base}/events/remote-provider-updates"));
+        let mut stream = stream.send().await.unwrap().error_for_status().unwrap();
+        let first = stream.chunk().await.unwrap().unwrap();
+        let first = String::from_utf8(first.to_vec()).unwrap();
+        assert!(first.contains("event: remote-provider-update"), "{first}");
+        drop(stream);
+        server.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn the_stream_sends_every_provider_first_and_after_a_change() {
         let root = tempfile::tempdir().unwrap();
         let state = state(root.path()).await;

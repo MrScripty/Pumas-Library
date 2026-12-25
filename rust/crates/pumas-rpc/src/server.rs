@@ -911,7 +911,7 @@ fn build_ollama_client_factory() -> anyhow::Result<OllamaClientFactory> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[tokio::test]
     async fn shutdown_request_is_idempotent_and_visible_to_late_subscribers() {
         let request = super::ShutdownRequest::default();
@@ -1194,7 +1194,7 @@ mod tests {
         })
     }
 
-    pub(super) async fn start_test_server(
+    pub(crate) async fn start_test_server(
         api: PumasApi,
         launcher_root: &std::path::Path,
     ) -> anyhow::Result<ServerHandle> {

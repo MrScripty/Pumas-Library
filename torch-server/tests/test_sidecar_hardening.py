@@ -23,7 +23,10 @@ TORCH_SERVER_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TORCH_SERVER_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_validation_and_app import _install_optional_dependency_stubs  # noqa: E402
+from test_validation_and_app import (  # noqa: E402
+    _install_optional_dependency_stubs,
+    mounted_routes,
+)
 
 _install_optional_dependency_stubs()
 
@@ -145,7 +148,7 @@ class TextGenerationLeaseTests(unittest.IsolatedAsyncioTestCase):
         model = _ControlledModel()
         manager = _manager_with_text_model(model)
         request = _request(manager)
-        health = next(r.endpoint for r in serve.create_app().routes if r.path == "/health")
+        health = next(r.endpoint for r in mounted_routes(serve.create_app()) if r.path == "/health")
 
         task = asyncio.create_task(openai_api.completions(_completion(), request))
         try:

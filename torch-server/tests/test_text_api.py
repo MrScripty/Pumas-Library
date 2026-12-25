@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_validation_and_app import (  # noqa: E402
     _install_optional_dependency_stubs as _install_dependency_stubs,
+    mounted_routes,
 )
 
 _install_dependency_stubs()
@@ -142,7 +143,7 @@ def route_request(lease, disconnected=False):
 
 class RouteTests(unittest.TestCase):
     def test_routes_are_mounted_and_text_capabilities_follow_installed_packages(self):
-        paths = {route.path for route in serve.create_app().routes}
+        paths = {route.path for route in mounted_routes(serve.create_app())}
         self.assertTrue({"/api/text/embeddings", "/api/text/rerank"} <= paths)
         with patch.object(serve, "_installed", return_value=True):
             self.assertIn("rerank", serve.torch_capabilities())

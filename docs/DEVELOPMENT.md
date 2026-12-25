@@ -216,16 +216,17 @@ installs them. They can block that local Git operation, but Git bypass remains
 operator authority and the hooks do not establish repository acceptance.
 
 The `Build` workflow runs on pull requests targeting every branch, pushes to
-`main`, `v*` tag pushes, and manual dispatches. Source quality and contract jobs
+`main` and `dev/` branches, `v*` tag pushes, and manual dispatches. Source quality and contract jobs
 run for every trigger, except that a pull request runs only the jobs its
 changed paths can affect and skips the macOS legs, the optimized inference
 candidate and the Arm64 legs unless asked
 ([below](#pull-request-job-selection)). A *candidate run* is a `v*` tag push or a manual dispatch
 with `build_candidates=true` (which also requires `expected_source`): only
 candidate runs build optimized releases, packages, package smoke checks and the
-release candidate. Pull requests, pushes to `main` and ordinary manual
+release candidate. Pull requests, branch pushes and ordinary manual
 dispatches instead run the bounded review jobs, so the merged commit gets the
-same gates as its pull request. A failing step blocks its workflow and dependants; whether
+same gates as its pull request (a `dev/` push leaves out
+`review-inference-linux`). A failing step blocks its workflow and dependants; whether
 a workflow is required to merge is external branch-protection state and is not
 asserted here.
 
@@ -282,7 +283,7 @@ refuses to touch a release that is already published. See
 The first job, `changes` ("Classify changed paths"), runs
 `scripts/ci/classify_changes.py` on the paths a pull request changes since the
 merge base of its base and head, and on the pull request's current labels. It
-answers five questions; pushes to `main`, `v*` tags and manual dispatches
+answers five questions; branch pushes, `v*` tags and manual dispatches
 (including `build_candidates`) get `true` for all five without diffing, so
 they run every job, macOS included. Shared jobs wait for `changes` alone: under
 load each extra job in a chain is another wait for a runner.
@@ -361,12 +362,14 @@ A new push to a pull request cancels that pull request's running Build
 (`concurrency` keyed on the workflow and pull request number). Tags and
 dispatches each get their own group and are never cancelled.
 
-Pushes to `main` share one group. A running `main` build is never stopped, but
-of the builds waiting behind it GitHub keeps only the newest and marks the
-others *cancelled*. The newest contains every merge before it, so all merged
-code is still tested. A failure can therefore come from any merge since the last
-completed `main` build; to find which, dispatch the Build workflow on a branch
-at the commit in question.
+Pushes to `main`, and to each `dev/` integration branch, share one group per
+branch. A running build of the branch is never stopped, but of the builds
+waiting behind it GitHub keeps only the newest and marks the others
+*cancelled*. The newest contains every merge before it, so all merged code is
+still tested. A failure can therefore come from any merge since the branch's
+last completed build; to find which, dispatch the Build workflow on a branch at
+the commit in question. Two things stay with `main`: a `dev/` push does not run
+`review-inference-linux`, and it reads the Rust build caches without saving any.
 
 ### Pending Higher-Fidelity Claims
 

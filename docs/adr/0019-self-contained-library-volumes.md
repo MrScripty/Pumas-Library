@@ -207,14 +207,18 @@ the move names those models, and a volume opened alone names what is missing.
 A found drive is untrusted and only read until the person adds it.
 
 - **Database.** Nothing is written to the drive. The database is opened in place
-  as immutable, or from a private copy if a journal is present. Pumas checks its
-  integrity, turns SQLite's trusted schema off, and refuses any table, trigger
-  or view that is not in its own schema. The search tables are neither read nor
-  checked, because that would run the search extension on untrusted data; search
-  is rebuilt locally. A journal that names another file is refused, because
+  as immutable, or from a private copy if a journal is present. SQLite parses the
+  whole schema and reads statistics tables before the first query, so Pumas first
+  reads the schema itself from the file's pages, within limits, and refuses any
+  table, trigger or view that is not in its own schema. SQLite then checks and
+  reads only the `models` table and its indexes. No SQL kept in the file runs: not
+  a generated column, a column check or an index expression, because SQLite
+  cannot stop within a function that uses up memory or time. Search is rebuilt
+  locally. A journal that names another file is refused, because
   SQLite would open, and could delete, that file on this computer.
 - **Records.** Model IDs must be plain relative paths, and stored absolute paths
-  are ignored. Markers and JSON have size limits. One bad model is left out with
+  are ignored. Markers, JSON, and the number of models, files and marked folders
+  taken from one drive have limits. One bad model is left out with
   a reason; the rest still open.
 - **Files.** Symlinks are not followed, and cards use the same sanitised view as
   any other. Model code runs only under the existing rules, after the drive has

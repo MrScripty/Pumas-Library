@@ -13,6 +13,10 @@ async fn start_public_gateway(
     let app = Router::new()
         .route("/v1/chat/completions", post(handle_openai_proxy))
         .route("/v1/completions", post(handle_openai_proxy))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::access::authenticate,
+        ))
         .with_state(state);
     let owner = tokio::spawn(http_transport::serve(
         listener,
@@ -352,7 +356,7 @@ async fn saturated_generation_admission_rejects_before_any_provider_wire_effect(
             provider_eof(&mut socket).await;
             assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
         });
-        let response = handle_openai_proxy(State(state), OriginalUri("/v1/completions".parse().unwrap()), None,
+        let response = handle_openai_proxy(State(state), crate::access::Caller::owner(), OriginalUri("/v1/completions".parse().unwrap()), None,
             Bytes::from(json!({"model":"llama","prompt":"hi","stream":true}).to_string())).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(permits.available_permits(), 0, "unpolled stream escaped the admission bound");

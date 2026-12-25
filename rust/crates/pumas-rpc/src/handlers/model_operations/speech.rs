@@ -12,7 +12,7 @@
 //! session is checked again right before the request is sent. Nothing is
 //! replayed; once sent, a failure's outcome is unknown.
 use super::super::gateway_stream::{self, GenerationTransport};
-use super::super::openai_gateway::{self, OpenAiServedModelLookup, TorchWork};
+use super::super::openai_gateway::{self, AccessTo, OpenAiServedModelLookup, TorchWork};
 use super::types::*;
 use super::{audio, error, parts};
 use crate::{http_transport::RequestDisconnect, server::AppState};
@@ -30,6 +30,7 @@ use std::sync::Arc;
 /// capability descriptor lists.
 pub(super) async fn dispatch(
     state: Arc<AppState>,
+    access: AccessTo<'_>,
     disconnect: Option<Extension<RequestDisconnect>>,
     request: &OperationRequest,
     served: &ServedModelStatus,
@@ -84,10 +85,26 @@ pub(super) async fn dispatch(
                     "llama.cpp transcription takes no options.max_output_tokens; omit it".into(),
                 );
             }
-            llama_cpp(state, disconnect, request, served, LlamaSpeech::Transcribe).await
+            llama_cpp(
+                state,
+                access,
+                disconnect,
+                request,
+                served,
+                LlamaSpeech::Transcribe,
+            )
+            .await
         }
         (Capability::SpeechGeneration, RuntimeProviderId::LlamaCpp) => {
-            llama_cpp(state, disconnect, request, served, LlamaSpeech::Speak(body)).await
+            llama_cpp(
+                state,
+                access,
+                disconnect,
+                request,
+                served,
+                LlamaSpeech::Speak(body),
+            )
+            .await
         }
         (capability, provider) => unavailable(format!(
             "{} has no adapter for provider {provider:?}",
@@ -218,13 +235,14 @@ fn output_encoding(request: &OperationRequest) -> audio::SampleFormat {
 
 async fn llama_cpp(
     state: Arc<AppState>,
+    access: AccessTo<'_>,
     disconnect: Option<Extension<RequestDisconnect>>,
     request: &OperationRequest,
     served: &ServedModelStatus,
     work: LlamaSpeech,
 ) -> Response {
     let id = Some(request.request_id.clone());
-    match llama_cpp_result(&state, disconnect, request, served, work).await {
+    match llama_cpp_result(&state, access, disconnect, request, served, work).await {
         Ok(result) => success(request, result),
         Err(failure) => failure.response(id),
     }
@@ -232,6 +250,7 @@ async fn llama_cpp(
 
 async fn llama_cpp_result(
     state: &AppState,
+    access: AccessTo<'_>,
     disconnect: Option<Extension<RequestDisconnect>>,
     request: &OperationRequest,
     served: &ServedModelStatus,
@@ -318,7 +337,7 @@ async fn llama_cpp_result(
             LlamaSpeech::Speak(_) => super::vision::speech_ready(state, served).await,
         };
         live && matches!(
-            openai_gateway::find_selected_served_model(state, &request.model, request.profile.as_deref()).await,
+            openai_gateway::find_selected_served_model(state, access, &request.model, request.profile.as_deref()).await,
             Ok(OpenAiServedModelLookup::Found(fresh))
                 if openai_gateway::same_selection(&fresh, served) && fresh.loaded_at == served.loaded_at
         )

@@ -223,3 +223,208 @@ fn a_read_past_its_time_limit_stops() {
     let error = read_found_index(&path, FoundIndexAccess::InPlace, Instant::now()).unwrap_err();
     assert_eq!(error.problem, FoundIndexProblem::TimedOut);
 }
+
+/// One call of this uses about 1.4 GB, and one of `SLOW` runs for minutes.
+fn huge() -> String {
+    format!(
+        "length(max({}))",
+        vec!["hex(zeroblob(8000000))"; 60].join(",")
+    )
+}
+const SLOW: &str = "instr(hex(zeroblob(4000000)), hex(zeroblob(1999999)) || 'x')";
+
+/// SQLite cannot stop within a function, so SQL kept in the file must not
+/// run at all, wherever it is.
+#[test]
+fn sql_kept_in_the_file_never_runs() {
+    for code in [huge(), SLOW.to_string()] {
+        // A table that is not read. Its column is swapped after the row is
+        // there, because adding a row runs the SQL too.
+        let temp = tempfile::tempdir().unwrap();
+        let path = index(&temp);
+        change(
+            &path,
+            &format!(
+                "PRAGMA foreign_keys=OFF; DROP TABLE model_dependency_bindings; \
+                 CREATE TABLE model_dependency_bindings (a, b TEXT AS (1)); \
+                 INSERT INTO model_dependency_bindings (a) VALUES (1); \
+                 PRAGMA writable_schema=ON; UPDATE sqlite_schema \
+                 SET sql = replace(sql, 'AS (1)', 'AS ({})') \
+                 WHERE name = 'model_dependency_bindings'; PRAGMA writable_schema=OFF;",
+                code.replace('\'', "''")
+            ),
+        );
+        let start = Instant::now();
+        assert_eq!(read(&path).unwrap(), ["llm/acme/tiny"]);
+        assert!(start.elapsed() < Duration::from_secs(2));
+
+        // A column check of the table that is.
+        let temp = tempfile::tempdir().unwrap();
+        let path = index(&temp);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!(
+            "PRAGMA writable_schema=ON; UPDATE sqlite_schema \
+             SET sql = replace(sql, 'id TEXT PRIMARY KEY', 'id TEXT PRIMARY KEY CHECK ({})') \
+             WHERE name = 'models'; PRAGMA writable_schema=OFF;",
+            code.replace('\'', "''")
+        ))
+        .unwrap();
+        conn.close().unwrap();
+        let start = Instant::now();
+        assert_eq!(read(&path).unwrap(), ["llm/acme/tiny"]);
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+}
+
+/// The table and name beside an index's SQL are only text in the file.
+#[test]
+fn an_index_that_hides_which_table_it_is_of_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = index(&temp);
+    let conn = Connection::open(&path).unwrap();
+    let (name, table): (String, String) = conn
+        .query_row(
+            "SELECT name, tbl_name FROM sqlite_schema \
+             WHERE type = 'index' AND tbl_name <> 'models' AND sql IS NOT NULL LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    conn.execute_batch(&format!(
+        "DROP INDEX {name}; CREATE INDEX extra ON models (abs(length(id))); \
+         PRAGMA writable_schema=ON; UPDATE sqlite_schema \
+         SET name = '{name}', tbl_name = '{table}' WHERE name = 'extra'; \
+         PRAGMA writable_schema=OFF;"
+    ))
+    .unwrap();
+    conn.close().unwrap();
+    assert!(matches!(
+        read(&path).unwrap_err(),
+        FoundIndexProblem::UnknownSchema | FoundIndexProblem::Damaged
+    ));
+}
+
+/// SQLite reads these tables while it loads the schema, before any query.
+#[test]
+fn statistics_tables_are_refused_before_sqlite_reads_them() {
+    for table in ["sqlite_stat1", "sqlite_stat4"] {
+        for code in [huge(), SLOW.to_string()] {
+            let temp = tempfile::tempdir().unwrap();
+            let path = index(&temp);
+            change(&path, "ANALYZE");
+            change(
+                &path,
+                &format!(
+                    "PRAGMA writable_schema=ON; DELETE FROM sqlite_schema WHERE name = '{table}'; \
+                     INSERT INTO sqlite_schema \
+                     SELECT type, '{table}', '{table}', rootpage, \
+                     'CREATE TABLE {table}(tbl, idx, stat AS ({}))' \
+                     FROM sqlite_schema WHERE name = 'models'; PRAGMA writable_schema=OFF;",
+                    code.replace('\'', "''")
+                ),
+            );
+            let start = Instant::now();
+            assert_eq!(read(&path).unwrap_err(), FoundIndexProblem::UnknownSchema);
+            assert!(start.elapsed() < Duration::from_secs(2), "{table}");
+        }
+    }
+}
+
+#[test]
+fn a_schema_too_large_to_be_pumas_s_is_refused_before_sqlite_reads_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let long = index(&temp);
+    change(
+        &long,
+        &format!(
+            "PRAGMA foreign_keys=OFF; DROP TABLE model_dependency_bindings; \
+             CREATE TABLE model_dependency_bindings (a DEFAULT '{}')",
+            "x".repeat(100_000)
+        ),
+    );
+    assert_eq!(read(&long).unwrap_err(), FoundIndexProblem::UnknownSchema);
+
+    let temp = tempfile::tempdir().unwrap();
+    let many = index(&temp);
+    let tables: String = (0..5000)
+        .map(|number| format!("CREATE TABLE t{number} (a);"))
+        .collect();
+    change(&many, &format!("BEGIN; {tables} COMMIT;"));
+    assert_eq!(read(&many).unwrap_err(), FoundIndexProblem::UnknownSchema);
+}
+
+/// The reader and SQLite agree on every row, also with small pages, where
+/// the schema fills many of them and long statements overflow.
+#[test]
+fn schema_rows_are_what_sqlite_reads() {
+    for page_size in [512, 1024, 4096, 65_536] {
+        let temp = tempfile::tempdir().unwrap();
+        let path = index(&temp);
+        change(
+            &path,
+            &format!(
+                "PRAGMA journal_mode=DELETE; PRAGMA page_size={page_size}; VACUUM; \
+                 PRAGMA user_version = 1;"
+            ),
+        );
+        let conn = Connection::open(&path).unwrap();
+        let expected: Vec<(String, String, String, Option<String>)> = conn
+            .prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY 1, 2")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        conn.close().unwrap();
+        let schema = read_rows(&path, expected.len()).unwrap();
+        assert_eq!((schema.user_version, schema.utf8), (1, true));
+        let mut rows: Vec<_> = schema
+            .rows
+            .into_iter()
+            .map(|row| (row.kind, row.name, row.table, row.sql))
+            .collect();
+        rows.sort();
+        assert_eq!(rows, expected, "{page_size}");
+    }
+}
+
+/// Damage anywhere on the first pages gives an answer, never a panic or an
+/// endless walk.
+#[test]
+fn damaged_schema_pages_are_survived() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = index(&temp);
+    let whole = std::fs::read(&path).unwrap();
+    let limits = Limits {
+        newest_version: i64::MAX,
+        rows: 200,
+        row_bytes: 65_536,
+    };
+    for at in 0..8192.min(whole.len()) {
+        for value in [0, 1, 0x7f, 0xff] {
+            let mut damaged = whole.clone();
+            damaged[at] = value;
+            let _ = read_schema(&mut std::io::Cursor::new(damaged), &limits);
+        }
+    }
+}
+
+/// The folder for private copies is this computer's own (`/var` on macOS is
+/// a link).
+#[cfg(unix)]
+#[test]
+fn a_private_copy_may_be_behind_a_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let real = folder(&temp).join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::rename(index(&temp), real.join("models.db")).unwrap();
+    let link = folder(&temp).join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let path = link.join("models.db");
+    let models = read_found_index(&path, FoundIndexAccess::PrivateCopy, soon()).unwrap();
+    assert_eq!(models.len(), 1);
+    // On its drive, the same link is refused.
+    assert!(read(&path).is_err());
+}

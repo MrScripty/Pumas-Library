@@ -1024,15 +1024,18 @@ pub(super) struct MountEntry {
 #[cfg(target_os = "linux")]
 pub(super) fn mount_entry(path: &Path) -> Option<MountEntry> {
     let path = path.canonicalize().ok()?;
-    let text = std::fs::read_to_string("/proc/self/mountinfo").ok()?;
-    text.lines()
+    let table = std::fs::read("/proc/self/mountinfo").ok()?;
+    table
+        .split(|byte| *byte == b'\n')
         .filter_map(|line| {
-            let point = PathBuf::from(unescape_mountinfo(line.split(' ').nth(4)?));
-            let (_, after) = line.split_once(" - ")?;
-            let mut fields = after.split(' ');
-            let fstype = unescape_mountinfo(fields.next()?);
-            let source = unescape_mountinfo(fields.next()?);
-            Some((point, fstype, source))
+            let mut fields = line.split(|byte| *byte == b' ');
+            let point = PathBuf::from(unescape_mountinfo(fields.nth(4)?));
+            let mut after = fields.skip_while(|field| *field != b"-").skip(1);
+            let mut text = || {
+                let field = unescape_mountinfo(after.next()?);
+                Some(field.to_string_lossy().into_owned())
+            };
+            Some((point, text()?, text()?))
         })
         .filter(|(point, _, _)| path.starts_with(point))
         .max_by_key(|(point, _, _)| point.as_os_str().len())
@@ -1070,12 +1073,12 @@ fn same_filesystem(left: &Path, right: &Path) -> Result<bool> {
 /// Mount points from `/proc/self/mountinfo` (Linux), longest first.
 #[cfg(target_os = "linux")]
 fn mount_points() -> Vec<PathBuf> {
-    let Ok(text) = std::fs::read_to_string("/proc/self/mountinfo") else {
+    let Ok(table) = std::fs::read("/proc/self/mountinfo") else {
         return Vec::new();
     };
-    let mut points: Vec<PathBuf> = text
-        .lines()
-        .filter_map(|line| line.split(' ').nth(4))
+    let mut points: Vec<PathBuf> = table
+        .split(|byte| *byte == b'\n')
+        .filter_map(|line| line.split(|byte| *byte == b' ').nth(4))
         .map(|field| PathBuf::from(unescape_mountinfo(field)))
         .collect();
     points.sort_by_key(|point| std::cmp::Reverse(point.as_os_str().len()));
@@ -1088,10 +1091,10 @@ fn mount_points() -> Vec<PathBuf> {
     Vec::new()
 }
 
-/// mountinfo escapes space, tab, newline and backslash as `\ooo`.
+/// mountinfo escapes space, tab, newline and backslash as `\ooo`; every
+/// other byte of a name is as it is, valid Unicode or not.
 #[cfg(any(target_os = "linux", test))]
-pub(super) fn unescape_mountinfo(field: &str) -> String {
-    let bytes = field.as_bytes();
+pub(super) fn unescape_mountinfo(bytes: &[u8]) -> std::ffi::OsString {
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
@@ -1109,7 +1112,11 @@ pub(super) fn unescape_mountinfo(field: &str) -> String {
         out.push(bytes[index]);
         index += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    #[cfg(unix)]
+    let name = std::os::unix::ffi::OsStringExt::from_vec(out);
+    #[cfg(not(unix))]
+    let name = String::from_utf8_lossy(&out).into_owned().into();
+    name
 }
 
 fn mount_relative(root: &Path) -> Option<PathBuf> {
@@ -1501,8 +1508,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn mountinfo_escapes_decode() {
-        assert_eq!(unescape_mountinfo("/media/a\\040b"), "/media/a b");
-        assert_eq!(unescape_mountinfo("/plain"), "/plain");
+        assert_eq!(unescape_mountinfo(b"/media/a\\040b"), "/media/a b");
+        assert_eq!(unescape_mountinfo(b"/plain"), "/plain");
         assert!(!mount_points().is_empty());
     }
 

@@ -56,6 +56,9 @@ struct State {
     next_look: u64,
     finished_at: Option<String>,
     main_drive_marker: Option<MainDriveMarker>,
+    /// A thread is at the marker of the library's own drive. While it hangs
+    /// no other is started.
+    marking: bool,
 }
 
 #[derive(Default)]
@@ -105,6 +108,15 @@ impl Drop for RunningLook {
         if let Some(drive) = lock(&self.state).drives.get_mut(&self.drive) {
             drive.running.remove(&self.look);
         }
+    }
+}
+
+/// Ends the marking in the shared state, also when its thread panics.
+struct RunningMark(Arc<Mutex<State>>);
+
+impl Drop for RunningMark {
+    fn drop(&mut self) {
+        lock(&self.0).marking = false;
     }
 }
 
@@ -198,11 +210,13 @@ impl VolumeFinder {
         let drives = mounts.drives();
         let mounts = Arc::new(mounts);
         let mut due = Vec::new();
-        let first_reading;
+        let mark;
         {
             let mut state = lock(&self.state);
-            first_reading = state.main_drive_marker.is_none();
             let all = !state.listed;
+            // Again on request: the person may have changed its permissions.
+            mark = (all || state.main_drive_marker.is_none()) && !state.marking;
+            state.marking |= mark;
             state.listed = true;
             state.list_error = None;
             state.mounts = Arc::clone(&mounts);
@@ -218,7 +232,7 @@ impl VolumeFinder {
         for drive in due {
             self.start_look(drive, Arc::clone(&mounts));
         }
-        if first_reading {
+        if mark {
             self.start_marking(mounts);
         }
     }
@@ -268,14 +282,14 @@ impl VolumeFinder {
     }
 
     fn start_marking(&self, mounts: Arc<MountList>) {
-        let state = Arc::clone(&self.state);
+        let marking = RunningMark(Arc::clone(&self.state));
         let library_root = self.library_root.clone();
         let spawned = std::thread::Builder::new()
             .name("pumas-mark-drive".into())
             .spawn(move || {
                 let marker = mark_main_drive(&mounts, &library_root);
                 tracing::debug!(?marker, "Looked at the marker of the library's own drive");
-                lock(&state).main_drive_marker = Some(marker);
+                lock(&marking.0).main_drive_marker = Some(marker);
             });
         if let Err(error) = spawned {
             tracing::warn!(%error, "The library's own drive could not be marked");
@@ -288,15 +302,16 @@ impl VolumeFinder {
         &self,
         own: &OwnVolumes<'_>,
     ) -> (Vec<FoundVolume>, FoundVolumeSearch, Option<MainDriveMarker>) {
-        let (sightings, search, marker) = {
+        let (sightings, mounts, search, marker) = {
             let state = lock(&self.state);
             (
                 state.sightings(),
+                Arc::clone(&state.mounts),
                 state.search(),
                 state.main_drive_marker.clone(),
             )
         };
-        let found = offers(&sightings, own)
+        let found = offers(&sightings, &mounts, own)
             .into_iter()
             .map(|(_, offer)| offer)
             .collect();
@@ -309,14 +324,14 @@ impl VolumeFinder {
         found_id: &str,
         own: &OwnVolumes<'_>,
     ) -> Result<(FoundVolume, PathBuf), LookRefusal> {
-        let sightings = {
+        let (sightings, mounts) = {
             let state = lock(&self.state);
             if state.source.is_none() {
                 return Err(search_off());
             }
-            state.sightings()
+            (state.sightings(), Arc::clone(&state.mounts))
         };
-        offers(&sightings, own)
+        offers(&sightings, &mounts, own)
             .into_iter()
             .find(|(_, offer)| offer.found_id == found_id)
             .map(|(sighting, offer)| (offer, sighting.marked.path.clone()))
@@ -425,10 +440,8 @@ impl State {
     }
 }
 
-/// Keep what a finished look found. The models are read again when a person
-/// opens the offer, so only their number and size stay in memory.
-fn record(running: &RunningLook, mut found: DriveLook) {
-    found.sightings.iter_mut().for_each(summarise);
+/// Keep what a finished look found.
+fn record(running: &RunningLook, found: DriveLook) {
     let mut state = lock(&running.state);
     state.finished_at = Some(chrono::Utc::now().to_rfc3339());
     if let Some(drive) = state.drives.get_mut(&running.drive) {
@@ -449,16 +462,10 @@ fn record_one(running: &RunningLook, marked: &Path, now: Option<&Sighting>) {
         .retain(|sighting| sighting.marked.path != marked);
     if let Some(now) = now {
         let mut now = now.clone();
-        summarise(&mut now);
-        drive.sightings.push(Arc::new(now));
-    }
-}
-
-fn summarise(sighting: &mut Sighting) {
-    if let Ok(contents) = &mut sighting.contents {
-        for model in &mut contents.models {
-            model.files = Vec::new();
+        if let Ok(contents) = &mut now.contents {
+            contents.summarise();
         }
+        drive.sightings.push(Arc::new(now));
     }
 }
 
@@ -490,6 +497,7 @@ pub(crate) fn opened(
 /// several drives with one volume ID only the first can be opened.
 fn offers<'a>(
     sightings: &'a [Arc<Sighting>],
+    mounts: &MountList,
     own: &OwnVolumes<'_>,
 ) -> Vec<(&'a Sighting, FoundVolume)> {
     let mut sightings: Vec<&Sighting> = sightings.iter().map(Arc::as_ref).collect();
@@ -498,16 +506,20 @@ fn offers<'a>(
     let mut taken: HashMap<&str, Place> = HashMap::new();
     for (volume, resolution) in own.registered.iter().zip(own.resolutions) {
         if let Some(root) = resolution.online_root() {
-            taken.insert(&volume.volume_id, Place::of(root));
+            taken.insert(&volume.volume_id, Place::of(&mounts.as_searched(root)));
         }
     }
-    let library = Place::of(own.library_root);
+    let library = Place::of(&mounts.as_searched(own.library_root));
+    let own_roots: Vec<(&str, PathBuf)> = own
+        .registered
+        .iter()
+        .map(|volume| (volume.volume_id.as_str(), mounts.as_searched(&volume.root)))
+        .collect();
     let mut places: Vec<&Place> = Vec::new();
     let mut offers = Vec::new();
     for sighting in sightings {
-        let listed = own.registered.iter().any(|volume| {
-            Some(volume.volume_id.as_str()) == volume_id(sighting)
-                && same_path(&volume.root, &sighting.marked.path)
+        let listed = own_roots.iter().any(|(id, root)| {
+            Some(*id) == volume_id(sighting) && same_path(root, &sighting.marked.path)
         });
         let twin = volume_id(sighting).and_then(|id| taken.get(id)).cloned();
         let in_use = twin.as_ref().is_some_and(|twin| twin.is(&sighting.marked));
@@ -543,9 +555,10 @@ fn offer(sighting: &Sighting, twin: Option<&Path>, own: &OwnVolumes<'_>) -> Foun
         .contents
         .as_ref()
         .ok()
-        .filter(|contents| !contents.not_listed);
-    let models = contents.map(|contents| contents.models.len());
-    let left_out = contents.map_or(0, |contents| contents.left_out.len());
+        .filter(|contents| !contents.not_listed)
+        .map(Contents::totals);
+    let models = contents.map(|totals| totals.models);
+    let left_out = contents.map_or(0, |totals| totals.left_out);
     let owner = sighting.marker.as_ref().map(|marker| FoundVolumeOwner {
         library_root: marker
             .library_root
@@ -577,13 +590,7 @@ fn offer(sighting: &Sighting, twin: Option<&Path>, own: &OwnVolumes<'_>) -> Foun
         volume_id: volume_id(sighting).map(str::to_string),
         owner,
         model_count: models.map(|models| u32::try_from(models).unwrap_or(u32::MAX)),
-        payload_bytes: contents.map(|contents| {
-            contents
-                .models
-                .iter()
-                .map(|model| model.payload_bytes)
-                .fold(0, u64::saturating_add)
-        }),
+        payload_bytes: contents.map(|totals| totals.payload_bytes),
         can_open: code == FoundVolumeCode::Ready,
         code,
         reason,

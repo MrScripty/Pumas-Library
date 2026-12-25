@@ -22,9 +22,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Deserialize;
 
 use super::manifest::{
-    identity_violations, is_app_id, is_shipped_image, release_violations, variant_violations,
-    Identity, License, Maintainer, PluginKind, Qualification, Release, StorageNames, Variant,
-    VariantOs,
+    identity_violations, is_app_id, presentation_mark_violations, release_violations,
+    variant_violations, Identity, License, Maintainer, PluginKind, Qualification, Release,
+    StorageNames, Variant, VariantOs,
 };
 use crate::providers::OpenAiGatewayEndpoint;
 
@@ -745,38 +745,14 @@ impl ConnectorManifest {
                 display_name: &self.display_name,
                 description: &self.description,
                 icon: self.icon.as_deref(),
-                license: &self.license,
+                license: Some(&self.license),
             },
             &mut fail,
         );
         release_violations(&self.release, &mut fail);
         variant_violations(&self.variants, &self.release, &mut fail);
         if let Some(presentation) = &self.presentation {
-            for (field, image) in [
-                ("image", &presentation.image),
-                ("imageDark", &presentation.image_dark),
-            ] {
-                if let Some(image) = image {
-                    if !is_shipped_image(image) {
-                        fail(format!(
-                            "presentation.{field} {image:?} must be a shipped file name such as \
-                             \"community-tokens-icon.png\""
-                        ));
-                    }
-                }
-            }
-            if presentation.image.is_none()
-                && (presentation.image_dark.is_some() || presentation.credit.is_some())
-            {
-                fail("presentation.imageDark and presentation.credit need an image".to_string());
-            }
-            if let Some(credit) = &presentation.credit {
-                if !is_one_line_text(credit) {
-                    fail(format!(
-                        "presentation.credit {credit:?} must be one line of text"
-                    ));
-                }
-            }
+            presentation_mark_violations(presentation, &mut fail);
         }
         if let Some(storage) = &self.storage {
             if storage.versions_dir.is_some()
@@ -842,7 +818,7 @@ fn is_snake_name(value: &str) -> bool {
         && chars.all(|ch| matches!(ch, 'a'..='z' | '0'..='9' | '_'))
 }
 
-fn is_https_url(value: &str) -> bool {
+pub(super) fn is_https_url(value: &str) -> bool {
     value
         .strip_prefix("https://")
         .is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
@@ -852,7 +828,7 @@ fn is_https_url(value: &str) -> bool {
 }
 
 /// Text the desktop shows as one line: not blank, no control characters.
-fn is_one_line_text(value: &str) -> bool {
+pub(super) fn is_one_line_text(value: &str) -> bool {
     !value.trim().is_empty() && !value.chars().any(char::is_control)
 }
 

@@ -1,12 +1,15 @@
 //! JSON-RPC request handlers, split by domain.
 
 #[cfg(feature = "inference-plugins")]
+mod access;
+#[cfg(feature = "inference-plugins")]
 pub(crate) mod connectors;
 mod conversion;
 #[cfg(feature = "inference-plugins")]
 mod gateway_stream;
 mod intent;
 pub(crate) mod links;
+pub(crate) mod model_card_assets;
 #[cfg(feature = "inference-plugins")]
 mod model_operations;
 mod models;
@@ -115,11 +118,13 @@ pub use artifacts::{handle_delete_artifact, handle_get_artifact, handle_list_art
 #[cfg(feature = "inference-plugins")]
 pub(crate) use gateway_stream::ACTIVE_GENERATIONS;
 #[cfg(feature = "inference-plugins")]
+pub(crate) use model_operations::capability_name;
+#[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
-pub(crate) use openai_gateway::openai_gateway_generates;
-#[cfg(feature = "inference-plugins")]
 pub use openai_gateway::{handle_openai_models, handle_openai_proxy};
+#[cfg(feature = "inference-plugins")]
+pub(crate) use openai_gateway::{openai_endpoint_name, openai_gateway_generates};
 #[cfg(feature = "inference-plugins")]
 pub use openai_gateway_audio::{handle_audio_speech, handle_audio_transcriptions};
 #[cfg(feature = "inference-plugins")]
@@ -1408,7 +1413,22 @@ async fn dispatch_admitted_command(
             .map(Box::new)
             .map(RpcOutcome::LibraryVolumes),
         RpcCommand::OpenFoundLibraryVolume { found_id } => {
-            boxed(|| state.api.open_found_library_volume(&found_id))
+            // A drive that hangs may take minutes; closing Pumas does not
+            // wait for it. Nothing is lost: the look only reads.
+            let shutdown = state.shutdown_request.clone();
+            let opened = async {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.requested() => {
+                        Ok(pumas_library::model_library::OpenFoundVolumeOutcome::Refused {
+                            code: pumas_library::model_library::FoundVolumeCode::SearchOff,
+                            reason: "Pumas is closing".into(),
+                        })
+                    }
+                    opened = state.api.open_found_library_volume(&found_id) => opened,
+                }
+            };
+            boxed(|| opened)
                 .await
                 .map(crate::contract::OpenFoundLibraryVolumeOutcome::new)
                 .map(Box::new)
@@ -2337,6 +2357,22 @@ async fn dispatch_method(
         #[cfg(feature = "inference-plugins")]
         "get_plugin" => boxed(|| plugins::get_plugin(state, params)).await,
         #[cfg(feature = "inference-plugins")]
+        "get_access_policy" => boxed(|| access::get_access_policy(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_access_grant" => boxed(|| access::set_access_grant(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "remove_access_grant" => boxed(|| access::remove_access_grant(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "check_access" => boxed(|| access::check_access(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_access_settings" => boxed(|| access::set_access_settings(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "create_endpoint_key" => boxed(|| access::create_endpoint_key(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "rotate_endpoint_key" => boxed(|| access::rotate_endpoint_key(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "revoke_endpoint_key" => boxed(|| access::revoke_endpoint_key(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
         "get_connectors" => boxed(|| plugins::get_connectors(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "get_connector_status" => boxed(|| connectors::get_connector_status(state, params)).await,
@@ -3048,6 +3084,22 @@ mod tests {
                 "code":-32601,"message":"The requested method is not supported.","data":{"class":"not_found"},
             }})
         );
+    }
+
+    /// A drive may hang for minutes; a call that waits for one must not hold
+    /// up the end of Pumas.
+    #[tokio::test]
+    async fn opening_a_found_drive_ends_when_pumas_closes() {
+        let temp = TempDir::new().unwrap();
+        let state = test_support::build_test_app_state(temp.path()).await;
+        state.shutdown_request.request();
+        let command = RpcCommand::OpenFoundLibraryVolume {
+            found_id: "f".into(),
+        };
+        let outcome = dispatch_admitted_command(&state, command).await;
+        let outcome = outcome.ok().unwrap();
+        let wire = outcome.into_value().unwrap();
+        assert!(wire.to_string().contains("Pumas is closing"), "{wire}");
     }
 
     #[tokio::test]

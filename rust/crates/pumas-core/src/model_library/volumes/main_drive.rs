@@ -7,13 +7,13 @@
 //! marker that is another library's.
 
 use super::journal::sync_dir;
-use super::look::shown;
+use super::look::{read_small_file, same_device, shown, MAX_MARKER_BYTES};
 use super::mounts::MountList;
 use super::registry::{library_identity, marker_path, VolumeMarker};
 use super::types::{MainDriveMarker, MainDriveMarkerState};
 use super::{INDEX_FILENAME, VOLUME_STATE_DIR};
-use crate::metadata::atomic_write_json;
 use crate::platform::platform_display_path;
+use std::io::Write;
 use std::path::{Component, Path};
 
 /// Mark the top of the drive holding `library_root`, or say why it is not.
@@ -27,7 +27,16 @@ pub(crate) fn mark_main_drive(mounts: &MountList, library_root: &Path) -> MainDr
             ),
         };
     };
-    let outcome = mark(&drive.point, &relative, library_root);
+    let outcome = if same_device(&drive.point, library_root) {
+        mark(&drive.point, &relative, library_root)
+    } else {
+        Err((
+            MainDriveMarkerState::Unavailable,
+            "the library is in a subvolume of its own on this drive, which a marker at the top \
+             cannot lead to"
+                .into(),
+        ))
+    };
     let (state, reason) = match outcome {
         Ok(()) => (MainDriveMarkerState::Marked, None),
         Err((state, reason)) => (state, Some(shown(&reason))),
@@ -49,13 +58,35 @@ fn mark(top: &Path, relative: &Path, library_root: &Path) -> Result<(), NotMarke
     let set_id = crate::model_library::library_id_at(library_root)
         .ok_or_else(|| unavailable("the library has no ID yet".into()))?
         .to_string();
+    // Another Pumas may mark the same drive for its library now. A marker is
+    // only ever put where none is, so whoever comes second finds the first
+    // one's and decides again.
+    for _ in 0..MARK_ATTEMPTS {
+        if let Some(outcome) = mark_once(top, library_root, &set_id, &library_path)? {
+            return Ok(outcome);
+        }
+    }
+    Err(unavailable(
+        "another program keeps changing the marker of this drive".into(),
+    ))
+}
+
+const MARK_ATTEMPTS: usize = 5;
+
+/// `None` when another program put a marker there meanwhile.
+fn mark_once(
+    top: &Path,
+    library_root: &Path,
+    set_id: &str,
+    library_path: &str,
+) -> Result<Option<()>, NotMarked> {
     let path = marker_path(top);
     let existing = existing_marker(top, &path)?;
-    let volume_id = match existing {
+    let volume_id = match &existing {
         Some(marker) => {
-            let ours = marker.set_id.as_deref() == Some(set_id.as_str());
-            if ours && marker.library_path.as_deref() == Some(library_path.as_str()) {
-                return Ok(());
+            let ours = marker.set_id.as_deref() == Some(set_id);
+            if ours && marker.library_path.as_deref() == Some(library_path) {
+                return Ok(Some(()));
             }
             let Some(other) = &marker.library_path else {
                 return Err((
@@ -78,7 +109,7 @@ fn mark(top: &Path, relative: &Path, library_root: &Path) -> Result<(), NotMarke
                 ));
             }
             // This library was moved on its drive: the drive stays the same.
-            ours.then_some(marker.volume_id)
+            ours.then(|| marker.volume_id.clone())
         }
         None => None,
     };
@@ -86,8 +117,8 @@ fn mark(top: &Path, relative: &Path, library_root: &Path) -> Result<(), NotMarke
         volume_id: volume_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
         library_root: Some(library_root.to_path_buf()),
         library_identity: library_identity(library_root),
-        set_id: Some(set_id),
-        library_path: Some(library_path),
+        set_id: Some(set_id.to_string()),
+        library_path: Some(library_path.to_string()),
     };
     let state = top.join(VOLUME_STATE_DIR);
     let created = match std::fs::create_dir(&state) {
@@ -95,16 +126,137 @@ fn mark(top: &Path, relative: &Path, library_root: &Path) -> Result<(), NotMarke
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
         Err(error) => return Err(not_written(top, &error.to_string())),
     };
-    if let Err(error) = atomic_write_json(&path, &marker, false) {
-        if created {
-            let _ = std::fs::remove_dir(&state);
+    match put(&state, &path, &marker, existing.as_ref()) {
+        Ok(true) => {}
+        Ok(false) => return Ok(None),
+        Err(error) => {
+            if created {
+                let _ = std::fs::remove_dir(&state);
+            }
+            return Err(not_written(top, &error.to_string()));
         }
-        return Err(not_written(top, &error.to_string()));
     }
-    if let Err(error) = sync_dir(top) {
-        tracing::debug!(%error, "The marker of the main drive may not survive a power loss");
+    for folder in [state.as_path(), top] {
+        if let Err(error) = sync_dir(folder) {
+            tracing::debug!(%error, "The marker of the main drive may not survive a power loss");
+        }
     }
-    Ok(())
+    Ok(Some(()))
+}
+
+/// Put `marker` at `path` in place of `stale`, or of nothing. `false` when
+/// something else is there now; it stays.
+fn put(
+    state: &Path,
+    path: &Path,
+    marker: &VolumeMarker,
+    stale: Option<&VolumeMarker>,
+) -> std::io::Result<bool> {
+    let bytes = serde_json::to_vec_pretty(marker)?;
+    let Some(stale) = stale else {
+        return place(state, path, &bytes);
+    };
+    // Moved aside, not replaced: a move takes whatever is there, so what it
+    // took is compared, and put back when it is not the stale marker.
+    let aside = tempfile::Builder::new().prefix(".old-").tempdir_in(state)?;
+    let old = aside.path().join("volume.json");
+    match std::fs::rename(path, &old) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    let put_back = |aside: tempfile::TempDir| {
+        let back = std::fs::read(&old).and_then(|taken| place(state, path, &taken));
+        if back.is_err() {
+            // Never lose it: the folder it was moved to stays.
+            let _ = aside.keep();
+        }
+        back
+    };
+    let taken = read_small_file(&old, MAX_MARKER_BYTES).ok().flatten();
+    let taken = taken.and_then(|bytes| serde_json::from_slice::<VolumeMarker>(&bytes).ok());
+    if taken.as_ref() != Some(stale) {
+        put_back(aside)?;
+        return Ok(false);
+    }
+    let placed = place(state, path, &bytes);
+    if placed.is_err() {
+        let _ = put_back(aside);
+    }
+    placed
+}
+
+/// Put a marker of `bytes` at `path`. `false` when something is there; it
+/// stays.
+fn place(state: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    match written(state, bytes)?.persist_noclobber(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) if cannot_refuse(&error.error) => reserve(path, error.path),
+        Err(error) => Err(error.error),
+    }
+}
+
+/// A complete file beside the marker, with its rights.
+fn written(state: &Path, bytes: &[u8]) -> std::io::Result<tempfile::TempPath> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".volume.json-");
+    // Other computers and users read it.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o644));
+    }
+    let mut file = builder.tempfile_in(state)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    Ok(file.into_temp_path())
+}
+
+/// Whether the filesystem has no rename that refuses to replace: exFAT and
+/// FAT on macOS, whose code for it Rust does not call unsupported.
+fn cannot_refuse(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ENOTSUP) {
+        return true;
+    }
+    error.kind() == std::io::ErrorKind::Unsupported
+}
+
+/// Like [`place`], where the filesystem has no such rename: take the name
+/// with an empty file, then put the complete one over it.
+fn reserve(path: &Path, complete: tempfile::TempPath) -> std::io::Result<bool> {
+    match std::fs::File::create_new(path) {
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    complete.persist(path).map(|()| true).map_err(|error| {
+        let _ = std::fs::remove_file(path);
+        error.error
+    })
+}
+
+/// How long an empty marker may be another Pumas's [`reserve`]. After that
+/// it is what an interrupted one left, and holds nothing.
+const RESERVED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn clear_reserved(path: &Path) -> Result<(), NotMarked> {
+    let left = std::fs::symlink_metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= RESERVED_FOR));
+    let unavailable = |reason: String| (MainDriveMarkerState::Unavailable, reason);
+    if !left {
+        return Err(unavailable(
+            "another Pumas is marking this drive now".into(),
+        ));
+    }
+    std::fs::remove_file(path).map_err(|error| {
+        unavailable(format!(
+            "{} is empty and cannot be removed: {error}",
+            platform_display_path(path)
+        ))
+    })
 }
 
 fn existing_marker(top: &Path, path: &Path) -> Result<Option<VolumeMarker>, NotMarked> {
@@ -135,7 +287,14 @@ fn existing_marker(top: &Path, path: &Path) -> Result<Option<VolumeMarker>, NotM
             platform_display_path(path)
         ))
     };
-    let bytes = std::fs::read(path).map_err(|error| unread(error.to_string()))?;
+    let Some(bytes) = read_small_file(path, MAX_MARKER_BYTES)
+        .map_err(|refusal| unavailable(format!("{}, so it is left as it is", refusal.reason)))?
+    else {
+        return Ok(None);
+    };
+    if bytes.is_empty() {
+        return clear_reserved(path).map(|()| None);
+    }
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|error| unread(error.to_string()))
@@ -356,5 +515,102 @@ mod tests {
             MainDriveMarkerState::Unavailable
         );
         assert!(!top.join(VOLUME_STATE_DIR).exists());
+    }
+
+    /// Two Pumas start at once, each with its own library on one drive.
+    #[test]
+    fn of_two_libraries_marking_one_drive_at_once_one_wins_and_one_is_told() {
+        for stale in [false, true] {
+            for _ in 0..20 {
+                let (_temp, top, mounts) = drive();
+                let roots = [library(&top, "a/models"), library(&top, "b/models")];
+                if stale {
+                    let gone = library(&top, "gone/models");
+                    mark_main_drive(&mounts, &gone);
+                    std::fs::remove_dir_all(&gone).unwrap();
+                }
+                let barrier = std::sync::Barrier::new(2);
+                let states = std::thread::scope(|scope| {
+                    let marking = [&roots[0], &roots[1]].map(|root| {
+                        let (barrier, mounts) = (&barrier, &mounts);
+                        scope.spawn(move || {
+                            barrier.wait();
+                            mark_main_drive(mounts, root).state
+                        })
+                    });
+                    marking.map(|thread| thread.join().unwrap())
+                });
+                let winner = states
+                    .iter()
+                    .position(|state| *state == MainDriveMarkerState::Marked)
+                    .unwrap();
+                assert_eq!(states[1 - winner], MainDriveMarkerState::OtherLibrary);
+                assert_eq!(
+                    read(&top).library_path.as_deref(),
+                    Some(["a/models", "b/models"][winner])
+                );
+                let left = std::fs::read_dir(top.join(VOLUME_STATE_DIR)).unwrap();
+                assert_eq!(left.count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_marker_too_large_to_be_one_is_not_read_and_stays() {
+        let (_temp, top, mounts) = drive();
+        let root = library(&top, "pumas/models");
+        std::fs::create_dir(top.join(VOLUME_STATE_DIR)).unwrap();
+        let file = std::fs::File::create(marker_path(&top)).unwrap();
+        file.set_len(1 << 20).unwrap();
+        let marker = mark_main_drive(&mounts, &root);
+        assert_eq!(marker.state, MainDriveMarkerState::Unavailable);
+        assert_eq!(std::fs::metadata(marker_path(&top)).unwrap().len(), 1 << 20);
+    }
+
+    #[test]
+    fn a_marker_is_made_whole_and_never_over_another_on_any_filesystem() {
+        let temp = tempfile::tempdir().unwrap();
+        for (name, put) in [
+            ("renamed", place as fn(&Path, &Path, &[u8]) -> _),
+            ("reserved", |state, path, bytes| {
+                reserve(path, written(state, bytes)?)
+            }),
+        ] {
+            let path = temp.path().join(name);
+            assert!(put(temp.path(), &path, b"first").unwrap());
+            assert!(!put(temp.path(), &path, b"second").unwrap());
+            assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        }
+        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 2);
+        assert!(cannot_refuse(&std::io::ErrorKind::Unsupported.into()));
+        #[cfg(unix)]
+        assert!(cannot_refuse(&std::io::Error::from_raw_os_error(
+            libc::ENOTSUP
+        )));
+        assert!(!cannot_refuse(&std::io::ErrorKind::PermissionDenied.into()));
+    }
+
+    /// What an interrupted marking leaves is empty. A new one waits for it
+    /// only as long as it could still be going on.
+    #[test]
+    fn an_empty_marker_left_behind_is_made_again() {
+        let (_temp, top, mounts) = drive();
+        let root = library(&top, "pumas/models");
+        std::fs::create_dir(top.join(VOLUME_STATE_DIR)).unwrap();
+        let empty = std::fs::File::create(marker_path(&top)).unwrap();
+        assert_eq!(
+            mark_main_drive(&mounts, &root).state,
+            MainDriveMarkerState::Unavailable
+        );
+        assert_eq!(std::fs::metadata(marker_path(&top)).unwrap().len(), 0);
+        empty
+            .set_modified(std::time::SystemTime::now() - 2 * RESERVED_FOR)
+            .unwrap();
+        drop(empty);
+        assert_eq!(
+            mark_main_drive(&mounts, &root).state,
+            MainDriveMarkerState::Marked
+        );
+        assert_eq!(read(&top).library_path.as_deref(), Some("pumas/models"));
     }
 }

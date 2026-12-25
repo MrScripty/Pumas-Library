@@ -10,7 +10,7 @@ use crate::platform::store_lifetime::StoreLifetime;
 use crate::secret_store::{SecretKind, SecretStore};
 use futures::future::{BoxFuture, FutureExt, Shared};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
@@ -36,6 +36,10 @@ struct PolicyDocument {
     keys: Vec<EndpointKeyRecord>,
     #[serde(default)]
     require_endpoint_key: bool,
+    /// Settings of earlier versions already turned into grants, by the name
+    /// of where they came from. Each is taken over once.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    imported: BTreeSet<String>,
 }
 
 impl Default for PolicyDocument {
@@ -45,6 +49,7 @@ impl Default for PolicyDocument {
             grants: Vec::new(),
             keys: Vec::new(),
             require_endpoint_key: false,
+            imported: BTreeSet::new(),
         }
     }
 }
@@ -452,31 +457,15 @@ impl AccessPolicy {
         })
     }
 
-    /// Replace every single-model grant of `principal` with `requests`, in
-    /// their order, in one change. Its other grants stay.
+    /// Replace every single-model grant of `principal` with the ones that
+    /// `next` makes of them, in its order, in one change: no other change
+    /// comes between. Its other grants stay. An error of `next` is the
+    /// reason nothing changed.
     pub fn replace_model_grants(
         &self,
         principal: &Principal,
-        requests: Vec<GrantRequest>,
+        next: impl FnOnce(&[Grant]) -> Result<Vec<GrantRequest>, String>,
     ) -> Result<Vec<Grant>, AccessError> {
-        for request in &requests {
-            request.validate()?;
-            if request.principal != *principal
-                || !matches!(request.selector, ModelSelector::Model { .. })
-            {
-                return Err(AccessError::invalid(
-                    "only single-model grants of one principal can be replaced together",
-                ));
-            }
-        }
-        for (index, request) in requests.iter().enumerate() {
-            if requests[..index]
-                .iter()
-                .any(|earlier| earlier.selector == request.selector)
-            {
-                return Err(AccessError::invalid("a model is granted twice"));
-            }
-        }
         self.change(|document| {
             self.check_principal(principal)?;
             let is_replaced = |grant: &Grant| {
@@ -486,6 +475,23 @@ impl AccessPolicy {
             let (old, kept) = document.grants.drain(..).partition(is_replaced);
             document.grants = kept;
             let old: Vec<Grant> = old;
+            let requests = next(&old).map_err(AccessError::invalid)?;
+            for (index, request) in requests.iter().enumerate() {
+                request.validate()?;
+                if request.principal != *principal
+                    || !matches!(request.selector, ModelSelector::Model { .. })
+                {
+                    return Err(AccessError::invalid(
+                        "only single-model grants of one principal can be replaced together",
+                    ));
+                }
+                if requests[..index]
+                    .iter()
+                    .any(|earlier| earlier.selector == request.selector)
+                {
+                    return Err(AccessError::invalid("a model is granted twice"));
+                }
+            }
             let first = document.grants.len();
             for request in requests {
                 let earlier = old.iter().find(|grant| grant.selector == request.selector);
@@ -498,6 +504,35 @@ impl AccessPolicy {
                 }
             }
             Ok(document.grants[first..].to_vec())
+        })
+    }
+
+    /// Take over the models an earlier version kept for `principal` in the
+    /// settings `source`, in one change. Done once per source: later calls
+    /// change nothing and answer `false`, whatever the grants are by then.
+    pub fn import_model_grants(
+        &self,
+        source: &str,
+        principal: &Principal,
+        requests: Vec<GrantRequest>,
+    ) -> Result<bool, AccessError> {
+        for request in &requests {
+            request.validate()?;
+            if request.principal != *principal {
+                return Err(AccessError::invalid(
+                    "only one principal's grants can be taken over together",
+                ));
+            }
+        }
+        self.change(|document| {
+            self.check_principal(principal)?;
+            if !document.imported.insert(source.to_owned()) {
+                return Ok(false);
+            }
+            for request in requests {
+                upsert(document, request)?;
+            }
+            Ok(true)
         })
     }
 
@@ -682,6 +717,19 @@ impl AccessPolicy {
             record,
             not_removed,
         })
+    }
+
+    /// Whether text holds an endpoint key, or most of one, so it must not be
+    /// shown.
+    pub fn is_endpoint_key(text: &str) -> bool {
+        keys::resembles_key(text)
+    }
+
+    /// Whether an `Authorization` value is meant as an endpoint key, valid
+    /// or not: something in it starts as every key does. Anything else (such
+    /// as the placeholder many OpenAI clients insist on sending) is not one.
+    pub fn claims_endpoint_key(authorization: &str) -> bool {
+        keys::holds_key_start(authorization)
     }
 
     /// The principal a presented endpoint key establishes, or why it is

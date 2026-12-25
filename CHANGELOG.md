@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Cloud providers as a new kind of plugin, `remote_provider`, with manifests
+  for OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama Cloud and Community
+  Tokens' gateway. A manifest says where a provider's model list and prices
+  are, and never holds a model name or a price. API keys get their own secret
+  kind, `pumas-library.provider-credential`. This is the groundwork for cloud
+  models; nothing contacts a provider yet.
 - **Parts**: connect the files of a model that is loaded from several, such as
   FLUX.3 with its text encoder and VAE. A model's details, and the panel that
   runs it, show the parts its engine needs, what is connected, and which
@@ -17,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the library does not have is named by the kind of file that is missing. It
   works for stable-diffusion.cpp and Strata. `get_model_parts` returns the
   same answer.
+- Pumas can read the model lists and prices of cloud providers. Nothing is
+  contacted until the owner accepts a provider's notice and turns it on. Each
+  model keeps the facts the provider states, the time and place they were read,
+  and its price with its age, or why there is none. When a read fails, the last
+  list and prices stay, marked as old. The owner can enter a price of their
+  own. The API key goes only to the origin it was entered for.
 - Masks for image editing with stable-diffusion.cpp models. An image part of
   a `/v1/model-operations` prompt can have `"role": "mask"`: white changes,
   black is kept. Models list the roles they take in `image_roles`, and a mask
@@ -33,11 +45,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   change, on models that start from one.
 - Image-to-image models without reference images, such as FLUX.1 Fill and
   SDXL inpainting, now accept an image to edit.
+- Model cards are shown formatted, with headings, lists, wide tables, code and
+  the images stored with the model. The facts at the top of a card (license,
+  base model, languages and so on) are listed by name. Markdown licenses and
+  your own notes use the same display. Nothing loads from the web when you
+  open a card; a file that is not stored shows a placeholder with the reason.
+- `get_model_documents` also returns each document's `format`, `body`,
+  `front_matter` and `assets`. `content` is unchanged.
 - The library crate has one access policy (`pumas_library::access`): grants
   say which models the owner, a plugin or an endpoint key may use, for local
   models and for models of remote providers. Endpoint keys are kept in the OS
-  keychain. No route uses the policy yet, so nothing changes for callers.
-
+  keychain.
+- `/v1` and model operations accept endpoint keys. A key sees and uses only
+  the models and operations it is granted; anything else is refused with
+  `access_denied` and the reason. A revoked key gets 401. Requests without a
+  key work as before, unless you turn on `require_endpoint_key`.
+- JSON-RPC methods to manage access: `get_access_policy`, `set_access_grant`,
+  `remove_access_grant`, `check_access`, `set_access_settings`,
+  `create_endpoint_key`, `rotate_endpoint_key` and `revoke_endpoint_key`.
 - Pumas looks for library drives it does not use yet: at startup, on request and
   when a drive is connected. It offers them and never adds one by itself; a
   dismissed offer stays dismissed. A found library or v0.9.0 volume can be
@@ -63,6 +88,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The models you share through a connector are now grants of the access policy,
+  so a model can be shared for some endpoints only. Your picked models, their
+  names and the allowed endpoints are taken over at the first start.
 - Everything Pumas keeps from Hugging Face (searches, models, file lists and
   details) is now in one searchable database, under the one size limit. What
   earlier versions saved is moved into it at the first start.
@@ -98,6 +126,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Before, only requests with an image did.
 - The **Try it** panel no longer shows Width and Height twice for models that
   take an image.
+- Rescanning or rebuilding the library no longer loses your review edits, their
+  history, dependency choices or link exclusions. Before, a deep scan removed
+  them for every model, and a normal start or rescan removed them for any model
+  whose folder was away for a moment, for example with its drive unplugged.
+- A model whose files are missing stays in the list, marked **Files missing**
+  with the reason, and returns to normal when its files do. It can be deleted,
+  and a new download or import may take its place. Before, it disappeared with
+  everything you had recorded about it.
+- A model folder you move by hand keeps its review edits, dependency choices and
+  link exclusions at the new place.
+- Downloading or importing a missing model again keeps your review edits and
+  their history. The list shows the details of the new files until you review
+  the model again.
+- An interrupted download no longer leaves its temporary details behind as the
+  model's original ones.
+- A model folder renamed onto a missing model is not joined with it when you
+  have recorded something about both. The log says how to settle it.
+- The library consistency report no longer lists a model that is marked as
+  missing under `stale_index_rows`.
+- Automatic duplicate cleanup leaves a copy in place, and reports it, when you
+  have recorded something about that copy.
+- The library database (`models.db`) no longer grows while nothing changes.
+  Starting, scanning and rebuilding an unchanged library add no rows. Older
+  versions could add one row per scan for some models; one library reached
+  3.35 GB with 14 MB of contents.
+- A library database that is much larger than its contents shrinks by itself
+  right after the first start of this version. The start does not wait for it.
+  The library may answer late for about a second, longer on a slow disk. The
+  log names the table that grew. If there is not enough room for it, the
+  database stays as it is, the log says why, and Pumas tries again at the next
+  start or full reconciliation.
+- The library update feed keeps only the latest event of each kind for each
+  model. Programs that follow it still receive every change they have not seen,
+  and are still told to read the library again when their cursor cannot be
+  answered.
 - Moving the pointer off a hold-to-delete button now cancels the delete. It
   used to carry on, and deleted the model or cancelled the download even
   though the pointer had left the button.

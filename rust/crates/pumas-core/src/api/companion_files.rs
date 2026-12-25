@@ -6,19 +6,23 @@
 //! (`selected_artifact_id`, `selected_artifact_files`, `expected_files`,
 //! `upstream_revision`) or the model directory name.
 
+use crate::model_library::card_assets::{card_assets, open_card_asset, OpenedCardAsset};
 use crate::model_library::companion_files::{
-    custom_code_sources, model_files, names_custom_code, record_repository_rename, scan_companions,
-    sha256_of_file, CompanionInventory, CompanionKind, CompanionRecord, CompanionSource,
+    custom_code_sources, document_format, model_files, names_custom_code, record_repository_rename,
+    scan_companions, sha256_of_file, CompanionInventory, CompanionKind, CompanionRecord,
+    CompanionSource,
 };
+use crate::model_library::model_card::{split_card, CardRepository};
 use crate::model_library::{
     companion_plan_key, place_companions, CompanionBackfillTarget, CompanionFetchPlan,
     CompanionPlanOutcome, DownloadDestinationRoot, HuggingFaceClient, LocalWeight, MetadataRewrite,
-    ModelLibrary, RootExecutionGrant, COMPANION_STAGE_PREFIX, TEMP_IMPORT_PREFIX,
+    ModelLibrary, RootExecutionGrant, COMPANION_STAGE_PREFIX, HF_HUB_BASE, TEMP_IMPORT_PREFIX,
 };
 use crate::models::{
     CompanionBackfillFile, CompanionBackfillModelReport, CompanionBackfillOutcome,
     CompanionBackfillReason, CompanionBackfillReport, CompanionMetadataChange,
-    CompanionMetadataChangeKind, MetadataArtifactRef, ModelCodeFile, ModelDocument,
+    CompanionMetadataChangeKind, MetadataArtifactRef, ModelCardAssetRefusal,
+    ModelCardAssetRefusalCode, ModelCodeFile, ModelDocument, ModelDocumentFormat,
     ModelDocumentsResponse, ModelMetadata, StorageKind,
 };
 use crate::{PumasApi, PumasError, Result};
@@ -38,6 +42,48 @@ impl PumasApi {
         tokio::task::spawn_blocking(move || model_documents(&library, &model_id, &model_dir))
             .await
             .map_err(|error| PumasError::Other(format!("Model document read failed: {error}")))?
+    }
+
+    /// Open a file that a library model's card embeds, for reading. The
+    /// asset is looked up in the stored card every time, so nothing else in
+    /// the model's folder can be read this way.
+    pub async fn open_model_card_asset(
+        &self,
+        model_id: &str,
+        asset_id: &str,
+    ) -> Result<std::result::Result<OpenedCardAsset, ModelCardAssetRefusal>> {
+        let primary = self.try_primary()?;
+        let library = primary.model_library.clone();
+        let model_dir = match existing_model_dir(&library, model_id).await {
+            Ok(model_dir) => model_dir,
+            Err(PumasError::ModelNotFound { model_id }) => {
+                return Ok(Err(ModelCardAssetRefusal {
+                    code: ModelCardAssetRefusalCode::ModelNotFound,
+                    message: format!("The library has no model {model_id}"),
+                }))
+            }
+            Err(error) => return Err(error),
+        };
+        let asset_id = asset_id.to_string();
+        tokio::task::spawn_blocking(move || {
+            let metadata = library.load_metadata(&model_dir)?.unwrap_or_default();
+            let inventory = scan_companions(&model_dir)?;
+            let documents = inventory
+                .model_card()
+                .into_iter()
+                .chain(inventory.of_kind(CompanionKind::License))
+                .map(|document| document.path.as_str())
+                .filter(|path| document_format(path) == ModelDocumentFormat::Markdown)
+                .collect::<Vec<_>>();
+            open_card_asset(
+                &model_dir,
+                &documents,
+                CardRepository::of(&metadata, HF_HUB_BASE).as_ref(),
+                &asset_id,
+            )
+        })
+        .await
+        .map_err(|error| PumasError::Other(format!("Model card asset read failed: {error}")))?
     }
 
     /// Fetch the model card, license, code and metadata files one library
@@ -99,6 +145,7 @@ impl PumasApi {
             .list_models()
             .await?
             .into_iter()
+            .filter(|record| !record.files_missing())
             .map(|record| record.id)
             .collect::<Vec<_>>();
         model_ids.sort();
@@ -200,15 +247,36 @@ fn read_document(
     path: &str,
     size_bytes: u64,
     recorded: Option<&MetadataArtifactRef>,
+    repository: Option<&CardRepository>,
 ) -> Result<ModelDocument> {
     let bytes = std::fs::read(model_dir.join(path))?;
     let recorded = recorded.filter(|artifact| artifact.path.as_deref() == Some(path));
+    let content = String::from_utf8_lossy(&bytes).into_owned();
+    let format = document_format(path);
+    let (body, front_matter, front_matter_error, assets) = match format {
+        ModelDocumentFormat::Text => (None, None, None, Vec::new()),
+        ModelDocumentFormat::Markdown => {
+            let card = split_card(&content);
+            let assets = card_assets(model_dir, path, card.body, repository)?;
+            (
+                Some(card.body.to_string()),
+                card.front_matter,
+                card.front_matter_error,
+                assets,
+            )
+        }
+    };
     Ok(ModelDocument {
         path: path.to_string(),
         size_bytes,
         sha256: recorded.and_then(|artifact| artifact.sha256.clone()),
         source_url: recorded.and_then(|artifact| artifact.source_url.clone()),
-        content: String::from_utf8_lossy(&bytes).into_owned(),
+        content,
+        format,
+        body,
+        front_matter,
+        front_matter_error,
+        assets,
     })
 }
 
@@ -219,6 +287,7 @@ fn model_documents(
 ) -> Result<ModelDocumentsResponse> {
     let metadata = library.load_metadata(model_dir)?.unwrap_or_default();
     let inventory = scan_companions(model_dir)?;
+    let repository = CardRepository::of(&metadata, HF_HUB_BASE);
     let model_card = inventory
         .model_card()
         .map(|card| {
@@ -227,6 +296,7 @@ fn model_documents(
                 &card.path,
                 card.size_bytes,
                 metadata.model_card_artifact.as_ref(),
+                repository.as_ref(),
             )
         })
         .transpose()?;
@@ -239,6 +309,7 @@ fn model_documents(
                 &license.path,
                 license.size_bytes,
                 metadata.license_artifact.as_ref(),
+                repository.as_ref(),
             )
         })
         .collect::<Result<Vec<_>>>()?;

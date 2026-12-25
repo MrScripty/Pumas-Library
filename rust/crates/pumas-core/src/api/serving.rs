@@ -7,10 +7,11 @@ use crate::models::{
     ServingStatusSnapshot, ServingStatusUpdateFeed, ServingStatusUpdateFeedResponse,
 };
 use crate::providers::ExecutableArtifactFormat;
+use crate::serving::engine_match::gguf_not_a_language_model;
 use crate::serving::parallel_requests::{slot_count_refusal, slot_memory_refusal, SlotRuntime};
 use crate::serving::{
-    plan_model_run_options, ModelRunOptions, ModelServingTask, RunOptionFacts, RunOptionProfile,
-    RunOptionsDraft, ServingValidationContext, ServingValidationProfile,
+    plan_model_run_options, ModelRunOptions, ModelServingTask, PrimaryFileFacts, RunOptionFacts,
+    RunOptionProfile, RunOptionsDraft, ServingValidationContext, ServingValidationProfile,
 };
 use crate::{PumasApi, PumasError, Result};
 
@@ -18,13 +19,13 @@ use crate::{PumasApi, PumasError, Result};
 struct ModelArtifactFacts {
     primary_path: Option<std::path::PathBuf>,
     format: Option<ExecutableArtifactFormat>,
-    reranker_without_ranking_head: bool,
+    primary_file: PrimaryFileFacts,
     task: ModelServingTask,
 }
 
 /// A library model's task: its category, narrowed by the task its metadata
 /// records (the library's classification first, then the Hugging Face tag).
-fn model_serving_task(model: Option<&crate::index::ModelRecord>) -> ModelServingTask {
+pub(super) fn model_serving_task(model: Option<&crate::index::ModelRecord>) -> ModelServingTask {
     let Some(record) = model else {
         return ModelServingTask::resolve("unknown", [None]);
     };
@@ -72,9 +73,8 @@ impl PumasApi {
         } else {
             primary.model_library.get_model(model_id).await?
         };
-        let artifact = self.model_artifact_facts(model_id, model.as_ref());
+        let artifact = self.model_artifact_facts(model_id, model.as_ref()).await?;
         let primary_artifact_format = artifact.format;
-        let reranker_without_ranking_head = artifact.reranker_without_ranking_head;
 
         let runtime_snapshot = self.get_runtime_profiles_snapshot().await?.snapshot;
         let preset_slots = runtime_snapshot
@@ -109,7 +109,7 @@ impl PumasApi {
         let context = ServingValidationContext {
             model_exists: model.is_some(),
             primary_artifact_format,
-            reranker_without_ranking_head,
+            primary_file: artifact.primary_file,
             model_task: artifact.task,
             profile,
             served_models: primary
@@ -228,7 +228,7 @@ impl PumasApi {
                 model_id: model_id.to_string(),
             });
         };
-        let artifact = self.model_artifact_facts(model_id, Some(&model));
+        let artifact = self.model_artifact_facts(model_id, Some(&model)).await?;
         let trained_context_tokens = match (artifact.format, artifact.primary_path.clone()) {
             (Some(ExecutableArtifactFormat::Gguf), Some(path)) => {
                 tokio::task::spawn_blocking(move || {
@@ -267,7 +267,7 @@ impl PumasApi {
         let facts = RunOptionFacts {
             model_id: model_id.to_string(),
             primary_artifact_format: artifact.format,
-            reranker_without_ranking_head: artifact.reranker_without_ranking_head,
+            primary_file: artifact.primary_file,
             model_task: artifact.task,
             package_bytes: serving_slots::package_bytes(primary, model_id).await,
             trained_context_tokens,
@@ -283,31 +283,46 @@ impl PumasApi {
         ))
     }
 
-    fn model_artifact_facts(
+    async fn model_artifact_facts(
         &self,
         model_id: &str,
         model: Option<&crate::index::ModelRecord>,
-    ) -> ModelArtifactFacts {
+    ) -> Result<ModelArtifactFacts> {
         let primary = self.primary();
         let primary_path =
             model.and_then(|_| primary.model_library.get_primary_model_file(model_id));
         let format = primary_path
             .as_deref()
             .and_then(ExecutableArtifactFormat::from_path);
-        // An unreadable header is left to the runtime, which reports its own reason.
-        let reranker_without_ranking_head = model
-            .is_some_and(|record| record.model_type.eq_ignore_ascii_case("reranker"))
-            && format == Some(ExecutableArtifactFormat::Gguf)
-            && primary_path
-                .as_deref()
-                .and_then(crate::model_library::gguf_package_has_ranking_head)
-                == Some(false);
-        ModelArtifactFacts {
+        let task = model_serving_task(model);
+        let primary_file = match (&primary_path, format) {
+            (Some(path), Some(ExecutableArtifactFormat::Gguf)) => {
+                let path = path.clone();
+                let task = task.clone();
+                let registry = primary.serving_service.provider_registry().clone();
+                let reranker =
+                    model.is_some_and(|record| record.model_type.eq_ignore_ascii_case("reranker"));
+                // An unreadable header is left to the runtime, which reports
+                // its own reason.
+                tokio::task::spawn_blocking(move || PrimaryFileFacts {
+                    reranker_without_ranking_head: reranker
+                        && crate::model_library::gguf_package_has_ranking_head(&path)
+                            == Some(false),
+                    not_a_language_model: gguf_not_a_language_model(&path, &task, &registry),
+                })
+                .await
+                .map_err(|error| {
+                    PumasError::Other(format!("reading the model's header failed: {error}"))
+                })?
+            }
+            _ => PrimaryFileFacts::default(),
+        };
+        Ok(ModelArtifactFacts {
             primary_path,
             format,
-            reranker_without_ranking_head,
-            task: model_serving_task(model),
-        }
+            primary_file,
+            task,
+        })
     }
 
     pub fn begin_serving_load(

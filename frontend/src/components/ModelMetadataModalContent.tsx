@@ -13,6 +13,7 @@ import {
 } from './ModelMetadataFieldConfig';
 import { ModelBundleManifestPanel } from './ModelBundleManifestPanel';
 import { ModelDocumentsPanel } from './ModelDocumentsPanel';
+import { ModelPartsPanel } from './ModelPartsPanel';
 import { ModelPreparedFilesPanel } from './ModelPreparedFilesPanel';
 import { ModelInferenceSettingsEditor } from './ModelInferenceSettingsEditor';
 import { ModelMetadataGrid } from './ModelMetadataGrid';
@@ -242,6 +243,8 @@ export function ModelMetadataModalContent({
           modelName={modelName}
           primaryFile={primaryFile}
         />
+      ) : __FEATURE_INFERENCE_PLUGINS__ && activeSource === 'parts' ? (
+        <ModelPartsPanel modelId={modelId} />
       ) : activeSource === 'notes' ? (
         <ModelNotesEditor
           notesDraft={notesDraft}

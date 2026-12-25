@@ -70,7 +70,7 @@ fn an_unknown_task_is_reported_and_matched_on_format_only() {
     let matches = match_providers(
         ModelArtifacts::Primary(Some(ExecutableArtifactFormat::Gguf)),
         &task,
-        false,
+        &PrimaryFileFacts::default(),
         &ProviderRegistry::builtin(),
     );
     assert!(runnable(&matches).contains(&RuntimeProviderId::TrellisCpp));
@@ -91,7 +91,7 @@ fn a_category_no_engine_serves_is_refused_by_every_engine_with_the_reason() {
     let matches = match_providers(
         ModelArtifacts::Primary(Some(ExecutableArtifactFormat::Safetensors)),
         &task,
-        false,
+        &PrimaryFileFacts::default(),
         &ProviderRegistry::builtin(),
     );
     assert!(runnable(&matches).is_empty());
@@ -209,4 +209,106 @@ fn a_search_result_without_an_engine_format_is_refused_with_that_reason() {
             .map(|refusal| refusal.message.as_str())
             == Some("the repository lists no artifact format an engine loads")
     }));
+}
+
+#[test]
+fn a_gguf_that_is_not_a_language_model_is_refused_with_the_engine_that_runs_it() {
+    use crate::model_library::part_files::tests::gguf;
+    let folder = tempfile::tempdir().unwrap();
+    let write = |name: &str, bytes: Vec<u8>| {
+        let path = folder.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    };
+    let flux = write(
+        "flux.gguf",
+        gguf(
+            &[("general.architecture", "flux")],
+            &[],
+            &[("double_blocks.0.img_attn.qkv.weight", &[8, 8])],
+        ),
+    );
+    let registry = ProviderRegistry::builtin();
+    let refusals = |category: &str| {
+        let task = ModelServingTask::resolve(category, [None]);
+        let file = PrimaryFileFacts {
+            not_a_language_model: gguf_not_a_language_model(&flux, &task, &registry),
+            ..Default::default()
+        };
+        match_providers(
+            ModelArtifacts::Primary(Some(ExecutableArtifactFormat::Gguf)),
+            &task,
+            &file,
+            &registry,
+        )
+    };
+    // No category: the task cannot refuse it, so the file's header does.
+    let unknown = refusals("unknown");
+    let reason = |matches: &[RuntimeProviderMatch], id| {
+        matches
+            .iter()
+            .find(|entry| entry.provider == id)
+            .and_then(|entry| entry.refusal.as_ref())
+            .map(|refusal| refusal.message.clone())
+            .expect("refused provider")
+    };
+    let message = reason(&unknown, RuntimeProviderId::LlamaCpp);
+    assert!(message.starts_with("llama.cpp cannot run"), "{message}");
+    assert!(message.contains("`flux`"), "{message}");
+    assert!(
+        message.contains("Run it on stable-diffusion.cpp."),
+        "{message}"
+    );
+    assert!(runnable(&unknown).contains(&RuntimeProviderId::SdCpp));
+
+    // A wrong category would refuse the right engine, so the reason says so.
+    let message = reason(&refusals("llm"), RuntimeProviderId::LlamaCpp);
+    assert!(
+        message.contains("after setting the model's category"),
+        "{message}"
+    );
+
+    // Its tensors show what it is, also when its header names no architecture.
+    let unnamed = write(
+        "unnamed.gguf",
+        gguf(
+            &[],
+            &[],
+            &[("double_blocks.0.img_attn.qkv.weight", &[8, 8])],
+        ),
+    );
+    let task = ModelServingTask::resolve("unknown", [None]);
+    let reason = gguf_not_a_language_model(&unnamed, &task, &registry).unwrap();
+    assert!(
+        reason.starts_with("its file holds another kind of model (image or video model), not a"),
+        "{reason}"
+    );
+
+    // A language model, a header that says too little to tell and a file that
+    // cannot be read are left to the engine.
+    let thin = write(
+        "thin.gguf",
+        gguf(&[("general.architecture", "llama")], &[], &[]),
+    );
+    let language = write(
+        "llama.gguf",
+        gguf(
+            &[("general.architecture", "llama")],
+            &[("llama.context_length", 4096)],
+            &[],
+        ),
+    );
+    let unreadable = write("broken.gguf", b"GGUF".to_vec());
+    let task = ModelServingTask::resolve("llm", [None]);
+    let untold = write(
+        "untold.gguf",
+        gguf(
+            &[("general.architecture", "llama")],
+            &[],
+            &[("embed_tokens.weight", &[8, 8])],
+        ),
+    );
+    for path in [language, thin, untold, unreadable] {
+        assert_eq!(gguf_not_a_language_model(&path, &task, &registry), None);
+    }
 }

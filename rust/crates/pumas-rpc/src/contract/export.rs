@@ -1034,6 +1034,11 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         DismissRuntimeInstallFailureOutcome,
         ModelRunOptionsOutcome,
         ModelRunOptionsParams,
+        ModelPartsOutcome,
+        ModelPartsParams,
+        SetModelComponentsParams,
+        ModelComponentsOutcome,
+        ClearedModelComponentsOutcome,
         TorchPythonChoice,
         TorchVerifiedRuntime,
         TorchVerifiedPackage,
@@ -2245,6 +2250,9 @@ fn refine_named(name: &str, schema: &mut Value) {
             | "RuntimeInstallsOutcome"
             | "DismissRuntimeInstallFailureOutcome"
             | "ModelRunOptionsOutcome"
+            | "ModelPartsOutcome"
+            | "ModelComponentsOutcome"
+            | "ClearedModelComponentsOutcome"
             | "VersionRepairOutcome"
             | "RepairVersionStarted" => Some(true),
             "InstallVersionFailed"

@@ -228,6 +228,22 @@ pub(super) async fn serve_llama_cpp_router_model(
     )
     .await
     {
+        // A model that did not start leaves the router as it was, so it goes
+        // on serving its other models.
+        let settled = failed_load_settled(
+            &state.llama_cpp_router_client,
+            endpoint.as_str(),
+            &router_model_id,
+            load_deadline,
+            ownership_matches,
+            owns_listener,
+        )
+        .await;
+        if let Some(operation) = operation.filter(|_| settled) {
+            if let Err(error) = operation.finish() {
+                warn!(%error, "llama.cpp router operation could not be released after a failed load");
+            }
+        }
         return non_critical_failure_response(state, error).await;
     }
     if let Some(context) = request.config.context_size {
@@ -439,15 +455,21 @@ async fn load_router_model(
             .load_model(endpoint, readiness.model_id, readiness.deadline)
             .await
     };
-    if tokio::time::timeout_at(readiness.deadline, load)
-        .await
-        .map_or(true, |result| result.is_err())
-    {
-        return Err(serving_error(
-            ModelServeErrorCode::ProviderLoadFailed,
-            "llama.cpp router could not load the selected model",
-            request,
-        ));
+    let refused =
+        |message: String| serving_error(ModelServeErrorCode::ProviderLoadFailed, message, request);
+    match tokio::time::timeout_at(readiness.deadline, load).await {
+        Ok(Ok(())) => {}
+        Ok(Err(reason)) => {
+            return Err(refused(format!(
+                "llama.cpp router could not load the selected model: {reason}"
+            )))
+        }
+        Err(_) => {
+            return Err(refused(
+                "llama.cpp router could not load the selected model: it did not answer in time"
+                    .into(),
+            ))
+        }
     }
     router_endpoint_after_launch(
         client,
@@ -458,6 +480,28 @@ async fn load_router_model(
         owns_listener,
     )
     .await
+}
+
+/// Whether a load that failed is over: the router Pumas still owns reports
+/// the model unloaded. A load that ran out of time may still be going on, so
+/// its outcome stays unknown.
+async fn failed_load_settled(
+    client: &crate::provider_clients::LlamaCppRouterClient,
+    endpoint: &str,
+    model_id: &str,
+    load_deadline: tokio::time::Instant,
+    ownership_matches: impl Fn() -> Result<bool, String>,
+    owns_listener: impl Fn() -> Result<bool, String>,
+) -> bool {
+    let owned = || matches!((ownership_matches(), owns_listener()), (Ok(true), Ok(true)));
+    if tokio::time::Instant::now() >= load_deadline || !owned() {
+        return false;
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    let unloaded = client
+        .router_model_unloaded(endpoint, model_id, deadline)
+        .await;
+    matches!(unloaded, Ok(true)) && owned()
 }
 
 async fn router_endpoint_after_launch(

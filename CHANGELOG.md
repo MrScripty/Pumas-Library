@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Parts**: connect the files of a model that is loaded from several, such as
+  FLUX.3 with its text encoder and VAE. A model's details, and the panel that
+  runs it, show the parts its engine needs, what is connected, and which
+  library files fit each part, with the reason. When exactly one file is
+  confirmed to fit a part, it is suggested; you still save the choice. A part
+  the library does not have is named by the kind of file that is missing. It
+  works for stable-diffusion.cpp and Strata. `get_model_parts` returns the
+  same answer.
 - Masks for image editing with stable-diffusion.cpp models. An image part of
   a `/v1/model-operations` prompt can have `"role": "mask"`: white changes,
   black is kept. Models list the roles they take in `image_roles`, and a mask
@@ -64,6 +72,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- llama.cpp and other language model engines refuse a GGUF whose header shows
+  another kind of model, such as a FLUX diffusion model, before anything
+  starts. The reason names the engine that can run it. Before, llama.cpp took
+  the file and failed to load it.
+- A model llama.cpp fails to load no longer leaves its router needing a
+  restart when the router confirms that the model is not loaded. The error now
+  includes the router's reason.
 - Text-to-image requests to stable-diffusion.cpp models accept `steps`,
   `guidance`, `sampling_method` and `scheduler`, as their capabilities say.
   Before, only requests with an image did.

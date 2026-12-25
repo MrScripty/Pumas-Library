@@ -277,6 +277,42 @@ test('model run options send the model id and reject malformed verdicts', async 
   });
 });
 
+test('model parts carry the recipe asked for, and a choice is sent as it is saved', async () => {
+  const harness = loadCompiledPreload();
+  const parts = {
+    success: true,
+    parts: {
+      model_id: 'diffusion/flux', reason: null,
+      files: [{ model_id: null, model_name: 'Flux', file: 'flux.gguf', bytes: 7 }],
+      runtimes: [{
+        runtime: 'sd-cpp', provider: 'sd_cpp', label: 'stable-diffusion.cpp', state: 'incomplete',
+        reason: 'To connect: VAE.', has_recipes: true, recipe: 'flux', connected: null, replaces: null,
+        recipes: [{ id: 'flux', name: 'Flux', description: null, confirmed: true, reason: 'Named.' }],
+        parts: [{
+          slot: 'diffusion_model', label: 'Diffusion model', need: 'required', alternatives: [], note: null,
+          connected: null, candidates: [{ file: 0, fit: 'confirmed', reason: 'Its own.' }], proposed: 0, missing: null,
+        }],
+      }],
+    },
+  };
+  harness.respondWith(parts);
+  assert.deepEqual(toPlainValue(await harness.api.get_model_parts('diffusion/flux', { recipe: 'flux', profile_id: undefined })), parts);
+  assert.equal(harness.invocations.at(-1)?.[1], 'get_model_parts');
+  assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { model_id: 'diffusion/flux', recipe: 'flux' });
+  harness.respondWith({ ...parts, parts: { ...parts.parts, runtimes: [{ ...parts.parts.runtimes[0], state: 'maybe' }] } });
+  await assert.rejects(harness.api.get_model_parts('diffusion/flux'), { name: 'DesktopContractError', status: 'invalid' });
+
+  const components = {
+    runtime: 'sd-cpp', recipe: 'flux',
+    slots: [{ slot: 'diffusion_model', file: 'flux.gguf' }, { slot: 'vae', model_id: 'diffusion/vae', file: 'vae.safetensors' }],
+  };
+  harness.respondWith({ success: true, components });
+  assert.deepEqual(toPlainValue(await harness.api.set_model_components('diffusion/flux', components)), { success: true, components });
+  assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { model_id: 'diffusion/flux', components });
+  harness.respondWith({ success: true, cleared: true });
+  assert.deepEqual(toPlainValue(await harness.api.clear_model_components('diffusion/flux')), { success: true, cleared: true });
+});
+
 test('Torch preview decodes ready and all typed rejection outcomes without reading message wording', async () => {
   const harness = loadCompiledPreload();
   const request = { tag: 'v2.10.0', build: 'cpu', python: 'python3.12', extras: [] };

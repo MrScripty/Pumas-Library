@@ -2422,9 +2422,49 @@ fn embedding_validation_has_no_provider_independent_batch_cap() {
     );
 }
 
+/// Engine matching serves these on the engines of their category, so the
+/// served model offers that work too.
+#[test]
+fn a_tag_engine_matching_reads_offers_the_same_work() {
+    for (capability, task, model_type) in [
+        (Capability::ChatGeneration, "summarization", "llm"),
+        (Capability::TextGeneration, "translation", "llm"),
+        (Capability::ImageGeneration, "image-to-image", "diffusion"),
+        (Capability::ImageGeneration, "image-inpainting", "diffusion"),
+    ] {
+        assert_eq!(
+            semantic_match(
+                capability,
+                Some(task),
+                Some(model_type),
+                RuntimeProviderId::Torch
+            ),
+            Some(true),
+            "{task}"
+        );
+    }
+    // 3D generation takes an image, so a text-to-3D model does not offer it.
+    assert_eq!(
+        semantic_match(
+            Capability::MeshGeneration,
+            Some("text-to-3d"),
+            Some("diffusion"),
+            RuntimeProviderId::TrellisCpp
+        ),
+        Some(false)
+    );
+}
+
 #[test]
 fn vision_language_models_support_chat_and_image_to_text() {
-    for task in ["image-text-to-text", "text+image->text", "any-to-any"] {
+    for task in [
+        "image-text-to-text",
+        "text+image->text",
+        "any-to-any",
+        "visual-question-answering",
+        "document-question-answering",
+        "video-text-to-text",
+    ] {
         for capability in [
             Capability::ChatGeneration,
             Capability::TextGeneration,

@@ -209,13 +209,14 @@ impl HfSearchCache {
     }
 
     /// Delete the record under `key`, and what `repo_id`'s catalog row holds
-    /// for a lookup with the same `access`. `admit` may refuse for a record
-    /// that is there.
+    /// for a lookup with the same `access`. `other_key` is the record of the
+    /// other access. `admit` may refuse for a record that is there.
     pub(crate) fn remove_detail(
         &self,
         key: &str,
         repo_id: &str,
         access: HfSeenWith,
+        other_key: &str,
         admit: impl FnOnce(&str) -> Result<()>,
     ) -> Result<()> {
         let mut admission = Ok(());
@@ -227,7 +228,7 @@ impl HfSearchCache {
                 }
                 tx.execute("DELETE FROM model_details WHERE record_key = ?1", [key])?;
             }
-            super::catalog::forget_lookup(tx, repo_id, access)
+            super::catalog::forget_lookup(tx, repo_id, access, other_key)
         })?;
         admission
     }

@@ -371,18 +371,20 @@ pub(super) fn insert_unknown_repo(
 
 /// Hugging Face withdrew a repository's details (gone, or no longer visible)
 /// or asked that they not be kept, answering a request sent with `access`.
-/// A row only a lookup taught goes with them; one a search listed stays,
-/// without the card a lookup would answer from. What the other access learned
-/// stays as it is.
+/// A row only a lookup taught goes with them, unless the other access still
+/// has details (`other_key`); one a search listed stays, without the card a
+/// lookup would answer from. What the other access learned stays as it is.
 pub(super) fn forget_lookup(
     tx: &Transaction<'_>,
     repo_id: &str,
     access: HfSeenWith,
+    other_key: &str,
 ) -> rusqlite::Result<()> {
     tx.execute(
         "DELETE FROM repo_details WHERE repo_id = ?1 AND learned_from = 'detail' \
-         AND COALESCE(seen_with, ?2) = ?2",
-        [repo_id, access.as_str()],
+         AND COALESCE(seen_with, ?2) = ?2 \
+         AND NOT EXISTS (SELECT 1 FROM model_details WHERE record_key = ?3)",
+        [repo_id, access.as_str(), other_key],
     )?;
     tx.execute(
         "UPDATE repo_details SET model_card = NULL WHERE repo_id = ?1 \

@@ -62,6 +62,7 @@ pub mod plugins;
 pub mod process;
 pub mod providers;
 pub mod registry;
+pub mod remote_providers;
 pub mod runtime_profiles;
 pub mod sd_cpp_distribution;
 pub mod secret_store;

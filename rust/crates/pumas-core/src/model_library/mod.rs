@@ -140,6 +140,7 @@ pub use importer::{
 pub(crate) use library::is_weak_category_source;
 pub use library::license_status_unresolved;
 pub(crate) use library::MetadataRewrite;
+pub(crate) use library::{has_download_leftovers, has_importable_model_files};
 pub use library::{
     ConsistencyBlockCode, ConsistencyRepair, ConsistencyRepairAction, ConsistencyRepairOutcome,
     DownloadWithoutModel, LibraryConsistencyReport, MisfiledModel,
@@ -168,7 +169,7 @@ pub use model_type_resolver::{
     resolve_model_type_from_huggingface_evidence, resolve_model_type_with_rules,
     ModelTypeResolution,
 };
-pub(crate) use mutation_authority::{CustodyRefusal, MutationTargets};
+pub(crate) use mutation_authority::{CustodyRefusal, MutationTargets, ANOTHER_MODELS_FOLDER};
 pub use naming::normalize_name;
 #[cfg(test)]
 pub(crate) use package_facts::gguf::test_gguf_with_string_keys;

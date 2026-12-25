@@ -1,0 +1,88 @@
+{
+  "manifestVersion": 1,
+  "kind": "remote_provider",
+  "id": "gemini",
+  "displayName": "Google Gemini",
+  "description": "Gemini models run by Google, through the Gemini API",
+  "icon": "cloud",
+  "maintainer": "upstream",
+  "remote": {
+    "baseUrl": "https://generativelanguage.googleapis.com",
+    "keysUrl": "https://aistudio.google.com/api-keys",
+    "terms": "https://aistudio.google.com/docs/terms",
+    "privacyPolicy": "https://policies.google.com/privacy",
+    "notice": [
+      "On the unpaid tier, Google may use prompts and answers to improve its products."
+    ],
+    "credential": {
+      "header": "x-goog-api-key",
+      "env": "GEMINI_API_KEY"
+    },
+    "catalog": {
+      "path": "/v1beta/models",
+      "query": {
+        "pageSize": "1000"
+      },
+      "credential": "required",
+      "entries": "/models",
+      "pagination": {
+        "parameter": "pageToken",
+        "cursor": "/nextPageToken"
+      },
+      "refreshIntervalSeconds": 86400,
+      "fields": {
+        "id": {
+          "pointer": "/name",
+          "stripPrefix": "models/"
+        },
+        "name": "/displayName",
+        "contextLength": "/inputTokenLimit",
+        "maxOutputTokens": "/outputTokenLimit"
+      }
+    },
+    "pricing": {
+      "source": "price_list",
+      "url": "https://aistudio.google.com/docs/pricing.md",
+      "format": "markdown"
+    },
+    "currency": "USD"
+  },
+  "adapter": {
+    "tier": "custom",
+    "family": "gemini",
+    "tasks": [
+      "chat"
+    ],
+    "custom": {
+      "id": "gemini",
+      "parts": [
+        "price_list"
+      ]
+    }
+  },
+  "pipeline": {
+    "errors": [
+      {
+        "status": 400,
+        "bodyContains": "API_KEY_INVALID",
+        "state": "missing_credential",
+        "reason": "the provider rejected the credential"
+      },
+      {
+        "status": 401,
+        "state": "missing_credential",
+        "reason": "the provider rejected the credential"
+      },
+      {
+        "status": 403,
+        "state": "missing_credential",
+        "reason": "the provider refused this API key"
+      },
+      {
+        "status": 429,
+        "state": "rate_limited",
+        "reason": "the provider's rate limit was reached"
+      }
+    ]
+  }
+}

@@ -1,0 +1,158 @@
+{
+  "manifestVersion": 1,
+  "kind": "remote_provider",
+  "id": "ollama-cloud",
+  "displayName": "Ollama",
+  "description": "Models run in Ollama's cloud",
+  "icon": "cloud",
+  "maintainer": "upstream",
+  "presentation": {
+    "image": "ollama-icon.svg"
+  },
+  "remote": {
+    "baseUrl": "https://ollama.com",
+    "keysUrl": "https://ollama.com/settings/keys",
+    "terms": "https://ollama.com/terms",
+    "privacyPolicy": "https://ollama.com/privacy",
+    "credential": {
+      "header": "Authorization",
+      "scheme": "Bearer",
+      "env": "OLLAMA_API_KEY"
+    },
+    "catalog": {
+      "path": "/api/tags",
+      "credential": "none",
+      "entries": "/models",
+      "refreshIntervalSeconds": 21600,
+      "fields": {
+        "id": {
+          "pointer": "/model"
+        },
+        "name": "/name",
+        "inputModalities": {
+          "list": "/capabilities",
+          "map": {
+            "completion": "text",
+            "decision": "text",
+            "embedding": "text",
+            "vision": "image",
+            "audio": "audio"
+          },
+          "notModalities": [
+            "tools",
+            "thinking",
+            "insert"
+          ]
+        },
+        "outputModalities": {
+          "list": "/capabilities",
+          "map": {
+            "completion": "text",
+            "decision": "json",
+            "embedding": "vector"
+          },
+          "notModalities": [
+            "tools",
+            "thinking",
+            "insert",
+            "vision",
+            "audio"
+          ]
+        },
+        "category": {
+          "list": "/capabilities",
+          "map": {
+            "decision": "decision"
+          }
+        }
+      }
+    },
+    "availabilityProbe": {
+      "path": "/api/balance"
+    },
+    "pricing": {
+      "source": "price_list",
+      "url": "https://ollama.com/pricing",
+      "format": "html",
+      "rows": {
+        "perTokens": 1000000,
+        "scaleText": "Prices are per million tokens",
+        "join": {
+          "field": "id",
+          "withoutTag": true
+        },
+        "cells": {
+          "none": [
+            "-"
+          ]
+        },
+        "qualifiers": [
+          {
+            "text": "Off-Peak",
+            "condition": {
+              "description": "Off-Peak",
+              "statedIn": "Off-peak pricing"
+            }
+          }
+        ],
+        "tables": [
+          {
+            "heading": "Model pricing",
+            "modelColumn": "Model",
+            "columns": [
+              {
+                "header": "Input",
+                "unit": "input_token"
+              },
+              {
+                "header": "Cached input",
+                "unit": "cached_input_token"
+              },
+              {
+                "header": "Output",
+                "unit": "output_token"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "currency": "USD"
+  },
+  "adapter": {
+    "tier": "openai_compatible",
+    "family": "openai_compatible",
+    "tasks": [
+      "chat",
+      "completion"
+    ],
+    "endpoints": {
+      "chat": "/v1/chat/completions",
+      "completion": "/v1/completions"
+    }
+  },
+  "pipeline": {
+    "errors": [
+      {
+        "status": 401,
+        "state": "missing_credential",
+        "reason": "the provider rejected the credential"
+      },
+      {
+        "status": 402,
+        "state": "provider_error",
+        "reason": "the account needs credit or a payment"
+      },
+      {
+        "status": 403,
+        "state": "provider_error",
+        "reason": "the provider refused this account"
+      },
+      {
+        "status": 429,
+        "state": "rate_limited",
+        "reason": "the provider's rate limit was reached"
+      }
+    ]
+  }
+}

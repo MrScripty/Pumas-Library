@@ -1011,13 +1011,18 @@ pub(crate) fn authority_unavailable(message: &str) -> PumasError {
     }
 }
 
+/// The field of the refusal to change a model whose folder is another model's.
+pub(crate) const ANOTHER_MODELS_FOLDER: &str = "model_library.folder";
+
 /// Carry ordinary refusals as an owned result value so they do not poison the
 /// runtime owner. Unexpected storage/effect failures remain owner failures.
 pub(crate) fn owned_mutation_outcome<T>(result: Result<T>) -> Result<Result<T>> {
     match result {
         Err(error @ PumasError::DownloadRootBusy)
         | Err(error @ PumasError::ModelNotFound { .. }) => Ok(Err(error)),
-        Err(PumasError::Validation { field, message }) if field == "model_library.mutation" => {
+        Err(PumasError::Validation { field, message })
+            if field == "model_library.mutation" || field == ANOTHER_MODELS_FOLDER =>
+        {
             Ok(Err(PumasError::Validation { field, message }))
         }
         result => result.map(Ok),

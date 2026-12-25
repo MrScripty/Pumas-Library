@@ -109,8 +109,9 @@ Linux), through one store in `pumas_library::secret_store`
 (`pumas-library.huggingface-token`), a saved GitHub API token
 (`pumas-library.github-token`), S3 source credentials
 (`pumas-library.s3-source`), connector enrolment tokens
-(`pumas-library.connector-token`) and endpoint keys
-(`pumas-library.endpoint-key`). No secret is written to a file in plain text.
+(`pumas-library.connector-token`), endpoint keys (`pumas-library.endpoint-key`)
+and one API key per remote provider (`pumas-library.provider-credential`). No
+secret is written to a file in plain text.
 Without a keychain, saving is refused with the reason and the alternatives
 (`HF_TOKEN` or the Hugging Face CLI login, `PUMAS_GITHUB_TOKEN`, AWS profiles
 or one-off S3 credentials); there is no plain-text fallback.

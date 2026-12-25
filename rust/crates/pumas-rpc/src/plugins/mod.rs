@@ -6,7 +6,9 @@
 //! order, which matches `ProviderRegistry::builtin()`: Ollama, llama.cpp,
 //! ONNX Runtime, Torch, trellis.cpp, stable-diffusion.cpp, Strata, then Basalt, then the
 //! Tier 1 servers that have no builtin constructor (vLLM, SGLang), then the
-//! connectors (Community Tokens). `basalt.json` is
+//! connectors (Community Tokens), then the remote providers (OpenAI,
+//! Anthropic, Gemini, OpenRouter, Ollama Cloud, Community Tokens' gateway).
+//! `basalt.json` is
 //! embedded only where Basalt is distributed (the `basalt` feature on a Linux
 //! x86_64 build), so other builds list no Basalt plugin. The launcher root's
 //! copy of these files is not read.
@@ -43,6 +45,14 @@ pub(crate) fn embedded_manifests() -> Vec<ManifestSource<'static>> {
     // Connectors (ADR 0017) follow the inference backends. They are never
     // engines: the registry's engine lookups and `get_plugins` leave them out.
     manifests.push(manifest!("community-tokens.json"));
+    // Remote providers (ADR 0018). Peers, listed in no order of preference,
+    // and never engines.
+    manifests.push(manifest!("openai.json"));
+    manifests.push(manifest!("anthropic.json"));
+    manifests.push(manifest!("gemini.json"));
+    manifests.push(manifest!("openrouter.json"));
+    manifests.push(manifest!("ollama-cloud.json"));
+    manifests.push(manifest!("community-tokens-gateway.json"));
     manifests
 }
 

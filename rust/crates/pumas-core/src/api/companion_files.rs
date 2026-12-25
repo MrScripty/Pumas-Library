@@ -146,6 +146,7 @@ impl PumasApi {
             .list_models()
             .await?
             .into_iter()
+            .filter(|record| !record.files_missing())
             .map(|record| record.id)
             .collect::<Vec<_>>();
         model_ids.sort();

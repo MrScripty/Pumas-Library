@@ -219,11 +219,8 @@ impl HuggingFaceClient {
         params: &HfSearchParams,
         options: &HfSearchOptions,
     ) -> Result<(HfSearchAnswer, Option<SearchFailure>)> {
-        let turn = match options.local {
-            // Answers from what is stored; nothing to supersede.
-            HfLocalMatches::Only => None,
-            _ => self.searches.enter(options.session.as_deref()),
-        };
+        // Also for a local one: it is what the search box wants now.
+        let turn = self.searches.enter(options.session.as_deref());
         let cached = self.cached_search(params).await;
         if let (Some(cached), false) = (&cached, params.refresh) {
             let observed_at = cached.searched_at;
@@ -372,7 +369,7 @@ impl HfSearchAnswer {
         params: &HfSearchParams,
         options: &HfSearchOptions,
     ) -> Self {
-        if options.local == HfLocalMatches::Include && params.offset.unwrap_or(0) == 0 {
+        if options.local != HfLocalMatches::None && params.offset.unwrap_or(0) == 0 {
             let known = client.known_matches(params).await;
             let listed: HashSet<String> = self
                 .models

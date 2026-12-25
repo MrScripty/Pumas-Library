@@ -280,6 +280,11 @@ async fn a_new_search_shows_what_is_known_then_adds_hugging_faces_own() {
     );
     assert!(extra.models.iter().all(|model| model.cached));
     assert_eq!(hub.count(), 1);
+    // Asked for alone they are the same, though that search's own stored
+    // answer is empty.
+    let alone = answer(&api, "base_model acme", false, HfLocalMatches::Only, None).await;
+    assert_eq!(ids(&alone.models), ids(&extra.models));
+    assert_eq!(hub.count(), 0);
     // Asked again, both parts come from the store.
     let again = answer(&api, "qwen", false, HfLocalMatches::Include, None).await;
     assert_eq!(again.answered_from, HfAnswerSource::CachedSearch);
@@ -308,6 +313,17 @@ async fn typing_and_identical_searches_share_one_request() {
     let requests = hub.taken();
     assert_eq!(requests.len(), 1, "{requests:?}");
     assert!(requests[0].contains("search=qwen&"));
+    // Cleared or closed before the search was sent: it is not.
+    let abandoned = {
+        let api = api.clone();
+        tokio::spawn(async move {
+            answer(&api, "image", false, HfLocalMatches::Include, Some("box")).await
+        })
+    };
+    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    answer(&api, "", false, HfLocalMatches::Only, Some("box")).await;
+    assert!(abandoned.await.unwrap().superseded);
+    assert_eq!(hub.count(), 0);
     // Another box does not supersede it; identical searches share a request.
     *hub.delay.lock().unwrap() = std::time::Duration::from_millis(200);
     let same = ["a", "b", "c"].map(|session| {

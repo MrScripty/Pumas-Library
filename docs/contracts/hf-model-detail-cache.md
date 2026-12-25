@@ -47,9 +47,10 @@ or a run keeps its live checks.
 
 `HfSearchOptions.local` asks for known models as well: `only` answers with
 them at once and sends nothing; `include` adds the ones the search does not
-list after its own results, so none appears twice. `HfSearchOptions.session`
+list after its own results (as `only` does after a stored answer), so none appears twice. `HfSearchOptions.session`
 names a search box; a search replaced by a later one of its session before it
-was sent returns `superseded`.
+was sent returns `superseded`. One with `only` replaces it too, so a search box
+that is cleared or closed can call off a search that still waits.
 
 Over RPC, `search_hf_models` takes both as optional fields and adds
 `answered_from`, `observed_at`, `notice` and `superseded` to its answer. A

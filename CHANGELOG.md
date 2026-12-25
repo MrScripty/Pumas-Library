@@ -78,7 +78,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - JSON-RPC methods to manage access: `get_access_policy`, `set_access_grant`,
   `remove_access_grant`, `check_access`, `set_access_settings`,
   `create_endpoint_key`, `rotate_endpoint_key` and `revoke_endpoint_key`.
-
 - Find models shows matching models Pumas has already seen at once, and adds
   Hugging Face's own results when they arrive. Saved results say when they were
   last seen, and no model is listed twice.
@@ -90,6 +89,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The models you share through a connector are now grants of the access policy,
+  so a model can be shared for some endpoints only. Your picked models, their
+  names and the allowed endpoints are taken over at the first start.
 - Everything Pumas keeps from Hugging Face (searches, models, file lists and
   details) is now in one searchable database, under the one size limit. What
   earlier versions saved is moved into it at the first start.
@@ -101,9 +103,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   earlier one is answered by it; identical searches at the same time share one
   request; and while Hugging Face asks for a pause, only **Refresh** still
   sends a search, and no file sizes are requested for results.
-- The models you share through a connector are now grants of the access policy,
-  so a model can be shared for some endpoints only. Your picked models, their
-  names and the allowed endpoints are taken over at the first start.
 - The interface no longer includes React Aria and `loglevel`; small hooks and
   a logger of its own replace them. Tooltips behave as before.
 - Pumas builds with Rust 1.99.1 (was 1.92.0). The code changes are lint fixes

@@ -56,10 +56,32 @@ install the `cuda` build there. The NVIDIA driver is the operating system's:
 a CUDA build is refused on a driver older than its CUDA runtime, with
 NVIDIA's download link.
 
-## Declare the components
+## Connect the parts
 
-stable-diffusion.cpp loads a model from several files. Record which file
-fills each slot of the runtime's recipe for that model:
+stable-diffusion.cpp loads a model from several files: the diffusion model,
+its text encoders, a VAE. In the app, choose which library file is each one
+under **Parts** in the model's details, or with **Connect parts** where you
+run the model. **Parts** shows:
+
+- the parts the model's recipe needs, and which are optional;
+- what is connected, and why a connected file no longer works;
+- the library files that could fill each part, grouped by how well they fit,
+  each with the reason;
+- what kind of file is missing when the library has none.
+
+The recipes come from the installed stable-diffusion.cpp version. The first
+time you ask, Pumas starts it without a model, on the CPU, and reads its
+catalog. Pumas compares each part with what the files' own headers say. A
+file that names the model or encoder the recipe asks for fits. A VAE does not
+name its model, so one whose channels match is offered as "Likely fits" and
+you choose it. Files Pumas cannot place are offered as unconfirmed.
+
+`get_model_parts` (`model_id`, and optionally `runtime` and `recipe`) returns
+the same answer, for every runtime that loads a model from several files.
+
+### Declare them through the API
+
+Record which file fills each slot of the runtime's recipe for that model:
 
 ```json
 {"jsonrpc": "2.0", "id": 1, "method": "set_model_components", "params": {
@@ -72,8 +94,7 @@ fills each slot of the runtime's recipe for that model:
 ```
 
 A slot without `model_id` names a file in the model's own package. Recipe ids
-and slots are the runtime's (`GET /sdcpp/v1/recipes` of a running server, or
-upstream's [model guides](https://github.com/leejet/stable-diffusion.cpp/tree/master/docs/models)).
+and slots are the runtime's (`get_model_parts`, or upstream's [model guides](https://github.com/leejet/stable-diffusion.cpp/tree/master/docs/models)).
 Serving refuses a declaration the recipe does not accept and names the slot.
 
 ### Example: MiniMax-H3-Image

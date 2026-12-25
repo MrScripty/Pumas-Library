@@ -102,7 +102,9 @@ returned by `GET /v1/served-models`.
 ## Files kept in another package
 
 When a file Strata loads is in another library model's package, such as a
-vision projector, record it with `set_model_components`. The slots are
+vision projector, choose it under **Parts** in the model's details
+(`get_model_parts` returns what it shows), or record it with
+`set_model_components`. The slots are
 the files Strata's setup takes by role: `shard1` (required in a
 declaration), `shard2` and `mmproj`. A declared slot replaces the file Strata's scan chose for
 that role; a Qwen4 GGUF build's second shard can be kept once in another

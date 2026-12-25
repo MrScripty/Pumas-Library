@@ -81,6 +81,7 @@ import {
   type ModelDownloadUpdateOutcome,
   type ModelLibraryUpdateNotification,
   type RuntimeProfileUpdateFeed,
+  type SearchHfModelsParams,
   type ServingStatusUpdateFeed,
   type StatusTelemetryUpdateNotification,
   type ConnectorStatus,
@@ -439,10 +440,14 @@ const electronAPI = {
     kind?: string | null,
     limit?: number,
     hydrateLimit?: number,
-    refresh?: boolean
+    refresh?: boolean,
+    options?: Pick<SearchHfModelsParams, 'local' | 'session'>
   ) =>
     apiCall('search_hf_models',
-      withoutUndefined({ query, kind, limit, hydrate_limit: hydrateLimit, refresh })),
+      withoutUndefined({
+        query, kind, limit, hydrate_limit: hydrateLimit, refresh,
+        local: options?.local, session: options?.session,
+      })),
   get_card_media_settings: () => apiCall('get_card_media_settings', {}),
   set_card_media_settings: (maxBytes: number, maxFiles: number) =>
     apiCall('set_card_media_settings', { max_bytes: maxBytes, max_files: maxFiles }),

@@ -2,7 +2,7 @@ import type { GitHubTokenOutcome, HfAuthOutcome } from '@pumas/desktop-contract'
 import type { BaseResponse } from './api-common';
 import type { ModelServingTask, RuntimeProviderMatch } from './apps';
 import type {
-  DownloadListOutcome, DownloadStartedOutcome, DownloadStatusOutcome, HfDownloadDetailsOutcome, InferenceSettingsOutcome, ModelDownloadSnapshotOutcome as DesktopModelDownloadSnapshotOutcome, ModelDownloadUpdateOutcome as DesktopModelDownloadUpdateOutcome, ModelsOutcome, PartialDownloadOutcome, UpdateInferenceSettingsOutcome, UpdateModelNotesOutcome, ModelCategoryOutcome,
+  DownloadListOutcome, DownloadStartedOutcome, DownloadStatusOutcome, HfAnswerSource, HfDownloadDetailsOutcome, HfLocalMatches, HfSearchNotice, InferenceSettingsOutcome, ModelDownloadSnapshotOutcome as DesktopModelDownloadSnapshotOutcome, ModelDownloadUpdateOutcome as DesktopModelDownloadUpdateOutcome, ModelsOutcome, PartialDownloadOutcome, UpdateInferenceSettingsOutcome, UpdateModelNotesOutcome, ModelCategoryOutcome,
 } from '@pumas/desktop-contract';
 
 // ============================================================================
@@ -87,6 +87,8 @@ export interface HuggingFaceModel {
   observedAt?: string;
   /** True when the result came from the local search cache rather than a live fetch. */
   cached?: boolean;
+  /** How a cached result was seen; `token` can be a private or gated repository. */
+  seenWith?: 'anonymous' | 'token';
 }
 
 export type HfAuthStatusResponse = HfAuthOutcome;
@@ -140,8 +142,20 @@ export type UpdateInferenceSettingsResponse = UpdateInferenceSettingsOutcome;
 export type UpdateModelNotesResponse = UpdateModelNotesOutcome;
 export type SetModelCategoryResponse = ModelCategoryOutcome;
 
+/** How `search_hf_models` uses the models Pumas has already seen. */
+export interface HfSearchOptions {
+  /** `only` them, sending no request, or `include` them after the search's own results. */
+  local?: HfLocalMatches;
+  /** One search box: while its searches keep coming the backend sends only the last. */
+  session?: string;
+}
+
 export interface SearchHFModelsResponse extends BaseResponse {
   models: HuggingFaceModel[];
+  answered_from?: HfAnswerSource;
+  observed_at?: string;
+  notice?: HfSearchNotice;
+  superseded?: boolean;
 }
 
 export interface RelatedModelsResponse extends BaseResponse {

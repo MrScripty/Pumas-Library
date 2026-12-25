@@ -1,6 +1,6 @@
 /**
- * The Find models results: one calm row per Hugging Face search result, or
- * the search's loading, failure and empty states.
+ * The Find models results: one calm row per search result, with the search's
+ * progress, failure or notice above them, or its empty state.
  */
 
 import { useState } from 'react';
@@ -16,6 +16,8 @@ interface FindModelsListProps {
   models: RemoteModelInfo[];
   isLoading: boolean;
   error: string | null;
+  /** Why the results are only models Pumas has seen before. */
+  notice?: string | null;
   searchQuery: string;
   downloadStatusByRepo: Record<string, DownloadStatus>;
   downloadErrors: Record<string, string>;
@@ -55,6 +57,7 @@ export function FindModelsList({
   models,
   isLoading,
   error,
+  notice = null,
   searchQuery,
   downloadStatusByRepo,
   downloadErrors,
@@ -78,88 +81,96 @@ export function FindModelsList({
   // File groups chosen per repository in the download menu's multi-select.
   const [selectedGroups, setSelectedGroups] = useState<Record<string, Set<string>>>({});
 
-  if (isLoading) {
-    return (
-      <p className="note" role="status">
-        <Search className="i xs" aria-hidden="true" />{' '}
-        {isCachedSearch ? 'Searching cached details...' : 'Searching Hugging Face...'}
-      </p>
-    );
-  }
+  const status = (
+    <>
+      {isLoading && (
+        <p className="note" role="status">
+          <Search className="i xs" aria-hidden="true" />{' '}
+          {isCachedSearch ? 'Searching cached details...' : 'Searching Hugging Face...'}
+        </p>
+      )}
+      {error && <div className="message error" role="alert">{error}</div>}
+      {notice && <p className="note" role="status">{notice}</p>}
+    </>
+  );
 
-  if (error) {
-    return <div className="message error" role="alert">{error}</div>;
-  }
+  if (models.length === 0 && (isLoading || error)) return status;
 
   if (models.length === 0) {
     return (
-      <EmptyState
-        icon={<Search />}
-        message={isCachedSearch ? 'No retained public details match this search.' : searchQuery.trim()
-          ? 'No Hugging Face models match your search.'
-          : 'Type to search Hugging Face models.'}
-        action={(searchQuery.trim() || selectedKind !== 'all') && onClearFilters ? {
-          label: 'Clear filters',
-          onClick: onClearFilters,
-        } : undefined}
-      />
+      <>
+        {status}
+        <EmptyState
+          icon={<Search />}
+          message={isCachedSearch ? 'No retained public details match this search.' : !searchQuery.trim()
+            ? 'Type to search Hugging Face models.'
+            : notice ? 'No saved models match your search.' : 'No Hugging Face models match your search.'}
+          action={(searchQuery.trim() || selectedKind !== 'all') && onClearFilters ? {
+            label: 'Clear filters',
+            onClick: onClearFilters,
+          } : undefined}
+        />
+      </>
     );
   }
 
   return (
-    <ul className="list results" aria-label="Hugging Face models">
-      {models.map((model) => {
-        const repoDownloads = findDownloadsForRepo(downloadStatusByRepo, model.repoId);
-        const [downloadKey, downloadStatus] = repoDownloads[0] ?? [model.repoId, undefined];
-        const downloadOptions = getRemoteDownloadOptions(model);
-        const activeArtifactLabels = [...new Set(
-          repoDownloads
-            .map(([, status]) => getRemoteDownloadArtifactLabel(status, downloadOptions))
-            .filter((label): label is string => Boolean(label))
-        )];
-        return (
-          <FindModelRow
-            key={model.repoId}
-            model={model}
-            downloadKey={downloadKey}
-            downloadStatus={downloadStatus}
-            activeArtifactLabels={activeArtifactLabels}
-            modelError={downloadErrors[downloadKey] ?? downloadErrors[model.repoId]}
-            isHydratingDetails={hydratingRepoIds.has(model.repoId)}
-            hasHydratedDetails={hydratedRepoIds?.has(model.repoId) ?? false}
-            hydrationError={hydrationErrors?.[model.repoId]}
-            isCached={isCachedSearch}
-            isMenuOpen={openMenuRepoId === model.repoId}
-            selectedGroups={selectedGroups[model.repoId] ?? new Set<string>()}
-            onToggleMenu={() => setOpenMenuRepoId((prev) => (prev === model.repoId ? null : model.repoId))}
-            onCloseMenu={() => setOpenMenuRepoId(null)}
-            onToggleGroup={(label) => {
-              setSelectedGroups((prev) => {
-                const current = new Set(prev[model.repoId] ?? []);
-                if (current.has(label)) current.delete(label);
-                else current.add(label);
-                return { ...prev, [model.repoId]: current };
-              });
-            }}
-            onClearSelection={() => {
-              setSelectedGroups((prev) => {
-                const next = { ...prev };
-                delete next[model.repoId];
-                return next;
-              });
-            }}
-            onHydrateModelDetails={onHydrateModelDetails}
-            onStartDownload={onStartDownload}
-            onCancelDownload={onCancelDownload}
-            onPauseDownload={onPauseDownload}
-            onResumeDownload={onResumeDownload}
-            onOpenUrl={onOpenUrl}
-            onSearchDeveloper={onSearchDeveloper}
-            onHfAuthClick={onHfAuthClick}
-            engineInfo={engineInfo}
-          />
-        );
-      })}
-    </ul>
+    <>
+      {status}
+      <ul className="list results" aria-label="Hugging Face models">
+        {models.map((model) => {
+          const repoDownloads = findDownloadsForRepo(downloadStatusByRepo, model.repoId);
+          const [downloadKey, downloadStatus] = repoDownloads[0] ?? [model.repoId, undefined];
+          const downloadOptions = getRemoteDownloadOptions(model);
+          const activeArtifactLabels = [...new Set(
+            repoDownloads
+              .map(([, status]) => getRemoteDownloadArtifactLabel(status, downloadOptions))
+              .filter((label): label is string => Boolean(label))
+          )];
+          return (
+            <FindModelRow
+              key={model.repoId}
+              model={model}
+              downloadKey={downloadKey}
+              downloadStatus={downloadStatus}
+              activeArtifactLabels={activeArtifactLabels}
+              modelError={downloadErrors[downloadKey] ?? downloadErrors[model.repoId]}
+              isHydratingDetails={hydratingRepoIds.has(model.repoId)}
+              hasHydratedDetails={hydratedRepoIds?.has(model.repoId) ?? false}
+              hydrationError={hydrationErrors?.[model.repoId]}
+              isCached={isCachedSearch}
+              isMenuOpen={openMenuRepoId === model.repoId}
+              selectedGroups={selectedGroups[model.repoId] ?? new Set<string>()}
+              onToggleMenu={() => setOpenMenuRepoId((prev) => (prev === model.repoId ? null : model.repoId))}
+              onCloseMenu={() => setOpenMenuRepoId(null)}
+              onToggleGroup={(label) => {
+                setSelectedGroups((prev) => {
+                  const current = new Set(prev[model.repoId] ?? []);
+                  if (current.has(label)) current.delete(label);
+                  else current.add(label);
+                  return { ...prev, [model.repoId]: current };
+                });
+              }}
+              onClearSelection={() => {
+                setSelectedGroups((prev) => {
+                  const next = { ...prev };
+                  delete next[model.repoId];
+                  return next;
+                });
+              }}
+              onHydrateModelDetails={onHydrateModelDetails}
+              onStartDownload={onStartDownload}
+              onCancelDownload={onCancelDownload}
+              onPauseDownload={onPauseDownload}
+              onResumeDownload={onResumeDownload}
+              onOpenUrl={onOpenUrl}
+              onSearchDeveloper={onSearchDeveloper}
+              onHfAuthClick={onHfAuthClick}
+              engineInfo={engineInfo}
+            />
+          );
+        })}
+      </ul>
+    </>
   );
 }

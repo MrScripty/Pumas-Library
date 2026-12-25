@@ -50,6 +50,21 @@ describe('FindModelsList', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Hugging Face search failed: rate limited');
   });
 
+  it('keeps known models in view while searching, below a failure or a notice', () => {
+    const { rerender } = render(<FindModelsList {...baseProps} models={[createModel()]} isLoading />);
+    expect(screen.getByRole('status')).toHaveTextContent('Searching Hugging Face...');
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    rerender(<FindModelsList {...baseProps} models={[createModel()]} error="Refused" />);
+    expect(screen.getByRole('alert')).toHaveTextContent('Refused');
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    rerender(<FindModelsList {...baseProps} models={[createModel()]} notice="Hugging Face could not be reached." />);
+    expect(screen.getByRole('status')).toHaveTextContent('Hugging Face could not be reached.');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('listitem')).toHaveLength(1);
+    rerender(<FindModelsList {...baseProps} models={[]} notice="Hugging Face could not be reached." />);
+    expect(screen.getByText('No saved models match your search.')).toBeInTheDocument();
+  });
+
   it('distinguishes an empty search from no query and clears filters', () => {
     const onClearFilters = vi.fn();
     const { rerender } = render(<FindModelsList {...baseProps} models={[]} onClearFilters={onClearFilters} />);

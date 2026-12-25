@@ -22,12 +22,14 @@ mod companion_backfill;
 mod companions;
 mod download;
 pub(crate) mod gguf_header;
+mod legacy_cache;
 mod lifecycle;
 mod metadata;
 mod package_selection;
 mod search;
 pub(crate) use search::file_quant_token;
 mod st_package;
+mod store;
 mod transfer_rate;
 mod types;
 mod user_resume;
@@ -118,7 +120,8 @@ pub struct HuggingFaceClient {
     pub(super) client: Client,
     /// HTTP client for downloads (connect timeout only, no total timeout)
     pub(super) download_client: crate::acquisition::AcquisitionHttpClient,
-    /// Cache directory for LFS file info (legacy JSON cache)
+    /// Where earlier builds kept trees and details as files, and where a
+    /// client without an attached store keeps its own.
     pub(super) cache_dir: PathBuf,
     /// Active downloads
     pub(super) downloads: Arc<RwLock<HashMap<String, DownloadState>>>,
@@ -139,8 +142,11 @@ pub struct HuggingFaceClient {
     /// Per-destination transfer effects and deletion/admission exclusion.
     pub(super) dest_locks:
         Arc<RwLock<HashMap<super::download_recovery::DestinationIdentity, Arc<DestinationLocks>>>>,
-    /// SQLite search cache (optional)
+    /// The store the application attached (see `store`)
     pub(super) search_cache: Option<Arc<HfSearchCache>>,
+    ready_store: store::ReadyStore,
+    /// Searches under way, to share requests and settle typing.
+    searches: Arc<search::SearchCoordination>,
     /// Download persistence for crash recovery (optional)
     pub(super) persistence: Option<Arc<DownloadPersistence>>,
     /// Required metadata/index mutation for configured ordinary downloads.
@@ -437,6 +443,8 @@ impl HuggingFaceClient {
             destination_executions: self.destination_executions.clone(),
             dest_locks: self.dest_locks.clone(),
             search_cache: self.search_cache.clone(),
+            ready_store: self.ready_store.clone(),
+            searches: self.searches.clone(),
             persistence: self.persistence.clone(),
             download_importer: self.download_importer.clone(),
             completion_callback: self.completion_callback.clone(),
@@ -724,6 +732,8 @@ impl HuggingFaceClient {
             destination_executions: Arc::new(DestinationExecutionOwner::new()),
             dest_locks: Arc::new(RwLock::new(HashMap::new())),
             search_cache: None,
+            ready_store: Default::default(),
+            searches: Default::default(),
             persistence: None,
             download_importer: None,
             completion_callback: None,
@@ -747,20 +757,21 @@ impl HuggingFaceClient {
     ///
     /// # Arguments
     ///
-    /// * `cache_dir` - Directory for caching API responses (legacy JSON)
-    /// * `search_cache` - SQLite search cache for intelligent caching
+    /// * `cache_dir` - Directory whose earlier cache files are imported
+    /// * `search_cache` - The Hugging Face store
     pub fn with_cache(
         cache_dir: impl Into<PathBuf>,
         search_cache: Arc<HfSearchCache>,
     ) -> Result<Self> {
         let mut client = Self::new(cache_dir)?;
-        client.search_cache = Some(search_cache);
+        client.set_search_cache(search_cache);
         Ok(client)
     }
 
     /// Set the search cache after construction.
     pub fn set_search_cache(&mut self, cache: Arc<HfSearchCache>) {
         self.search_cache = Some(cache);
+        self.ready_store = Default::default();
     }
 
     /// Get a reference to the search cache if available.
@@ -996,16 +1007,6 @@ impl HuggingFaceClient {
             .as_ref()
             .map(|token| format!("Bearer {}", token.expose()))
     }
-
-    // ========================================
-    // Cache Helpers
-    // ========================================
-
-    pub(super) fn get_cache_path(&self, repo_id: &str, suffix: &str) -> PathBuf {
-        let safe_name = repo_id.replace('/', "_");
-        self.cache_dir
-            .join(format!("hf_{}_{}.json", safe_name, suffix))
-    }
 }
 
 /// Create the cache directory readable by this user only. It holds details
@@ -1060,15 +1061,13 @@ impl CacheStrategy for HuggingFaceClient {
 #[async_trait]
 impl WebSource for HuggingFaceClient {
     fn has_cache(&self, key: &str) -> bool {
-        // Check if we have cached file tree for this repo
-        let cache_path = self.get_cache_path(key, "files");
-        cache_path.exists()
+        self.has_stored_tree(key)
     }
 
     fn is_cache_fresh(&self, key: &str) -> bool {
         // Cached trees do not expire by age; they are reused until the HF
         // cache size bound evicts them.
-        self.get_cache_path(key, "files").exists()
+        self.has_stored_tree(key)
     }
 
     async fn on_network_restored(&self) {
@@ -1553,18 +1552,6 @@ mod tests {
         // No match
         let confidence = HuggingFaceClient::compute_filename_confidence("gpt", "llama");
         assert!(confidence < 0.3);
-    }
-
-    #[test]
-    fn test_cache_path() {
-        let (_temp, client) = setup();
-
-        let path = client.get_cache_path("TheBloke/Llama-2-7B-GGUF", "files");
-        assert!(path
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .contains("TheBloke_Llama-2-7B-GGUF"));
     }
 
     #[tokio::test]

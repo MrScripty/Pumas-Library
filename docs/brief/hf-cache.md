@@ -1,10 +1,11 @@
 # Hugging Face Discovery Cache Brief
 
-**Status:** Direction. The local parts below are partly implemented as of 0.8.0
-(explicit `cache:` browse of retained details and search without detail
-hydration; see [Existing Local Cache](#existing-local-cache)). The shared online
-cache, bulk index, other catalog sources and peer sharing are not started and
-not authorized.
+**Status:** Direction. The local parts are implemented as of 0.10.0: one store
+with a full-text catalog, which answers repeated searches, known models and
+searches made offline; see the
+[Hugging Face cache contract](../contracts/hf-model-detail-cache.md). The shared
+online cache, bulk index, other catalog sources and peer sharing are not started
+and not authorized.
 
 ## Purpose
 
@@ -26,50 +27,11 @@ Hugging Face remains authoritative, but should become the last discovery source 
 
 ## Existing Local Cache
 
-Pumas already maintains a SQLite-backed Hugging Face cache containing:
-
-* exact cached search queries and result repository IDs;
-* cached repository details;
-* configurable search-result TTLs;
-* repository-detail freshness checks;
-* cache size limits and eviction;
-* compatibility and extracted download information.
-
-The current search cache is primarily an **exact request cache**. Query text, filters, pagination, and limits form part of the cache identity. As a result, a previously discovered repository does not necessarily help answer a different search query.
-
-Cached search results may also be re-enriched with repository/download information, which can still cause Hugging Face API traffic when repository-detail cache entries are unavailable, stale, or considered incomplete.
-
-Implemented in 0.8.0:
-
-* a query prefixed `cache:` (for example `cache:acme multilingual`) passed to the existing `search_hf_models` API browses or searches retained anonymous public repository details with zero upstream requests. Results carry reserved `model_card.pumas_discovery` provenance (source URL, observation time, freshness) and no download options; the desktop exposes this as an explicit cached-search source;
-* ordinary desktop search requests no detail hydration (`hydrate_limit = 0`); opening one repository's download menu fetches that repository's missing details.
-
-This is bounded browse/search of retained detail records, not the FTS-backed local discovery catalog proposed below, and records learned only from search are not included.
-
-The local cache should remain the fastest and most private cache layer, but its role should expand from exact-request reuse toward a local discovery catalog.
-
-## Local Discovery Catalog
-
-Repository records learned from any source should be retained in a locally searchable catalog.
-
-Useful indexed fields may include:
-
-* Hugging Face repository ID;
-* author or organization;
-* model name;
-* task or pipeline type;
-* tags;
-* supported formats;
-* known quantizations;
-* parameter or artifact size information where available;
-* download and popularity metadata;
-* last-modified information;
-* Pumas compatibility and package facts;
-* source and observation timestamp.
-
-SQLite FTS can provide immediate local search over previously discovered models.
-
-An interactive search should therefore first search accumulated local repository records rather than only checking for an identical historical query.
+Implemented. What is stored, when Hugging Face is asked and how known models
+answer a search are described in the
+[Hugging Face cache contract](../contracts/hf-model-detail-cache.md). Each
+repository's artifact sizes are known only once its file tree was fetched, and
+Pumas compatibility is worked out when a result is shown, not stored.
 
 ## Search and Hydration Separation
 

@@ -45,8 +45,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   models and for models of remote providers. Endpoint keys are kept in the OS
   keychain. No route uses the policy yet, so nothing changes for callers.
 
+- Find models shows matching models Pumas has already seen at once, and adds
+  Hugging Face's own results when they arrive. Saved results say when they were
+  last seen, and no model is listed twice.
+- `search_hf_models` takes `local` (`only` for the models Pumas has seen,
+  without a request; `include` to add them after the search's own results) and
+  `session` (one search box, whose typing sends only the last search). Its
+  answer says where it comes from (`answered_from`, `observed_at`) and why
+  Hugging Face did not answer (`notice`).
+
 ### Changed
 
+- Everything Pumas keeps from Hugging Face (searches, models, file lists and
+  details) is now in one searchable database, under the one size limit. What
+  earlier versions saved is moved into it at the first start.
+- A search that cannot reach Hugging Face, or that Hugging Face refuses because
+  of too many requests, now answers with the matching models Pumas has seen and
+  says so. Before, it was an error.
+- Fewer Hugging Face requests: details of a model that any earlier search
+  listed need none, signed in or not; a search for fewer results than an
+  earlier one is answered by it; identical searches at the same time share one
+  request; and while Hugging Face asks for a pause, only **Refresh** still
+  sends a search, and no file sizes are requested for results.
 - The interface no longer includes React Aria and `loglevel`; small hooks and
   a logger of its own replace them. Tooltips behave as before.
 - Pumas builds with Rust 1.99.1 (was 1.92.0). The code changes are lint fixes

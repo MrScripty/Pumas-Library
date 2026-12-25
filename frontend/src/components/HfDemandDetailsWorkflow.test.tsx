@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RemoteModelInfo } from '../types/apps';
 import { ModelManager } from './ModelManager';
 import { APIError } from '../errors';
-import type { GetHFDownloadDetailsResponse, SearchHFModelsResponse } from '../types/api-models';
+import type { GetHFDownloadDetailsResponse, HfSearchOptions, SearchHFModelsResponse } from '../types/api-models';
 const mocks = vi.hoisted(() => ({ search: vi.fn(), details: vi.fn(), start: vi.fn(), admit: vi.fn() }));
 vi.mock('../api/adapter', () => ({ api: { search_hf_models: mocks.search, get_hf_download_details: mocks.details, start_model_download_from_hf: mocks.admit }, isAPIAvailable: () => true }));
 vi.mock('../hooks/useDownloadCompletionRefresh', () => ({
@@ -128,7 +128,7 @@ describe('mounted demand-only HF details', () => {
     let release!: (value: ReturnType<typeof details>) => void;
     mocks.details.mockReturnValueOnce(new Promise(resolve => { release = resolve; }));
     mount(); await screen.findByText('Second');
-    expect(mocks.search).toHaveBeenCalledWith('demand-fixture', null, 25, 0);
+    expect(mocks.search).toHaveBeenCalledWith('demand-fixture', null, 25, 0, false, expect.objectContaining({ local: 'include' }));
     expect(mocks.details).not.toHaveBeenCalled();
     fireEvent.click(trigger(1));
     const menu = screen.getByRole('dialog', { name: 'Download options for Second' });
@@ -174,12 +174,12 @@ describe('mounted demand-only HF details', () => {
     expect(mocks.start).not.toHaveBeenCalled();
   });
   it.skipIf(!rpcBase)('defers real RPC detail requests until selection and retries only the chosen repository', async () => {
-    mocks.search.mockImplementation((query: string, kind: string | null, limit: number, hydrateLimit: number) =>
-      rpc<SearchHFModelsResponse>('search_hf_models', { query, kind, limit, hydrate_limit: hydrateLimit }));
+    mocks.search.mockImplementation((query: string, kind: string | null, limit: number, hydrateLimit: number, refresh?: boolean, options?: HfSearchOptions) =>
+      rpc<SearchHFModelsResponse>('search_hf_models', { query, kind, limit, hydrate_limit: hydrateLimit, refresh, ...options }));
     mocks.details.mockImplementation((repoId: string, quants: string[]) =>
       rpc<GetHFDownloadDetailsResponse>('get_hf_download_details', { repo_id: repoId, quants }));
     mount(); await screen.findByText('Second');
-    expect(mocks.search).toHaveBeenCalledWith('demand-fixture', null, 25, 0);
+    expect(mocks.search).toHaveBeenCalledWith('demand-fixture', null, 25, 0, false, expect.objectContaining({ local: 'include' }));
     expect(mocks.details).not.toHaveBeenCalled();
     fireEvent.click(trigger(1));
     const menu = screen.getByRole('dialog', { name: 'Download options for Second' });

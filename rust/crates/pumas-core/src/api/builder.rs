@@ -668,9 +668,10 @@ impl PumasApiBuilder {
             .await
             {
                 Ok(Ok(mut client)) => {
-                    // Attach search cache if available
-                    if let Some(cache) = search_cache {
-                        client.set_search_cache(cache);
+                    // The one Hugging Face store; without it nothing is cached
+                    match search_cache {
+                        Some(cache) => client.set_search_cache(cache),
+                        None => client.disable_store(),
                     }
                     // Attach download persistence
                     client.set_persistence(download_persistence.clone());

@@ -39,6 +39,7 @@ import type {
   RelatedModelsResponse,
   ResumePartialDownloadResponse,
   ScanSharedStorageResponse,
+  HfSearchOptions,
   SearchHFModelsResponse,
   UpdateInferenceSettingsResponse,
   UpdateModelNotesResponse,
@@ -80,7 +81,8 @@ export interface DesktopBridgeModelAPI {
     kind?: string | null,
     limit?: number,
     hydrateLimit?: number,
-    refresh?: boolean
+    refresh?: boolean,
+    options?: HfSearchOptions
   ): Promise<SearchHFModelsResponse>;
   /** How much card media each model may store. 0 bytes turns saving it off. */
   get_card_media_settings(): Promise<CardMediaSettingsOutcome>;

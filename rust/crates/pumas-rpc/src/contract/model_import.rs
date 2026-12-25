@@ -107,6 +107,16 @@ pub(crate) struct SearchHfModelsParams {
     /// user refresh). Cached results never expire by age.
     #[serde(default)]
     pub refresh: Option<bool>,
+    /// Models Pumas has seen that match: `only` answers with them at once and
+    /// sends no request; `include` adds those the search does not list after
+    /// its own results. By default (`none`) they answer only when Hugging
+    /// Face does not.
+    #[serde(default)]
+    pub local: Option<pumas_library::model_library::HfLocalMatches>,
+    /// Names one search box. While its searches keep coming only the last is
+    /// sent to Hugging Face; the others return `superseded`.
+    #[serde(default)]
+    pub session: Option<String>,
 }
 
 /// `set_hf_cache_settings` request: the size bound over the Hugging Face
@@ -924,6 +934,14 @@ fn request_probes() -> Vec<Value> {
         legacy::<SearchHfModelsParams>(
             "search_hf_models",
             json!({"query": "llama", "limit": 5, "refresh": true}),
+        ),
+        legacy::<SearchHfModelsParams>(
+            "search_hf_models",
+            json!({"query": "llama", "local": "include", "session": "find-models"}),
+        ),
+        legacy::<SearchHfModelsParams>(
+            "search_hf_models",
+            json!({"query": "llama", "local": "sometimes"}),
         ),
         legacy::<SetHfCacheSettingsParams>(
             "set_hf_cache_settings",

@@ -71,8 +71,10 @@ Manager on Windows, a Secret Service such as GNOME Keyring or KWallet on
 Linux), through one store in `pumas_library::secret_store`
 ([ADR 0016](adr/0016-one-secret-store.md)). It holds the Hugging Face token
 (`pumas-library.huggingface-token`), a saved GitHub API token
-(`pumas-library.github-token`) and S3 source credentials
-(`pumas-library.s3-source`). No secret is written to a file in plain text.
+(`pumas-library.github-token`), S3 source credentials
+(`pumas-library.s3-source`), connector enrolment tokens
+(`pumas-library.connector-token`) and endpoint keys
+(`pumas-library.endpoint-key`). No secret is written to a file in plain text.
 Without a keychain, saving is refused with the reason and the alternatives
 (`HF_TOKEN` or the Hugging Face CLI login, `PUMAS_GITHUB_TOKEN`, AWS profiles
 or one-off S3 credentials); there is no plain-text fallback.
@@ -99,6 +101,16 @@ with `cfg(test)` or the `isolated-secrets` feature (implied by `test-support`
 and enabled for `pumas-core`'s own integration tests) the default store
 reports no keychain and the Hugging Face client reads no token file or
 variable; tests supply an in-memory store.
+
+### Access policy
+
+Who may use which model is decided in one place, `pumas_library::access`
+([ADR 0018](adr/0018-remote-providers-access-policy.md), section 6). Grants
+and the records of endpoint keys (id, label, user, dates) are in
+`launcher-data/metadata/access_policy.json`. A key's value, or a digest of
+it, is never in that file: the value is in the OS keychain and in the one
+answer that makes or rotates it. A policy file that cannot be read is left as
+it is and allows only the owner's use of local models.
 
 ### Redaction
 

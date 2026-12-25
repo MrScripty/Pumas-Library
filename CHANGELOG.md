@@ -25,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   change, on models that start from one.
 - Image-to-image models without reference images, such as FLUX.1 Fill and
   SDXL inpainting, now accept an image to edit.
+- The library crate has one access policy (`pumas_library::access`): grants
+  say which models the owner, a plugin or an endpoint key may use, for local
+  models and for models of remote providers. Endpoint keys are kept in the OS
+  keychain. No route uses the policy yet, so nothing changes for callers.
 
 ### Changed
 

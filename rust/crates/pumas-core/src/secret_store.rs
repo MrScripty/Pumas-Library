@@ -76,6 +76,10 @@ pub enum SecretKind {
     /// [`connector_token_account`]. It reaches the connector on a pipe and is
     /// never written to a file, a log, an event or the desktop contract.
     ConnectorToken,
+    /// An endpoint key the owner made (ADR 0018 section 6), presented by a
+    /// client on `/v1`; the account is the key's id. Its value is otherwise
+    /// only in the answer that makes or rotates it.
+    EndpointKey,
 }
 
 impl SecretKind {
@@ -88,6 +92,7 @@ impl SecretKind {
             Self::HuggingFaceToken => "pumas-library.huggingface-token",
             Self::GitHubToken => "pumas-library.github-token",
             Self::ConnectorToken => "pumas-library.connector-token",
+            Self::EndpointKey => "pumas-library.endpoint-key",
         }
     }
 
@@ -103,6 +108,9 @@ impl SecretKind {
             Self::GitHubToken => "set the PUMAS_GITHUB_TOKEN environment variable instead",
             Self::ConnectorToken => {
                 "a connector's credential is kept only in the keychain, so enrol once a keychain is available"
+            }
+            Self::EndpointKey => {
+                "an endpoint key is kept only in the keychain, so make or use one once a keychain is available"
             }
         }
     }

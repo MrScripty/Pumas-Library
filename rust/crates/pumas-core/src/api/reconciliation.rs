@@ -1938,6 +1938,14 @@ async fn reconcile_model_scope(
     }
 
     if path_exists(&model_dir.join("metadata.json")).await? {
+        if let Some(reason) = primary
+            .model_library
+            .refusal_of_another_models_folder(model_id)
+            .await?
+        {
+            tracing::warn!(model_id, reason, "Reconcile(model): left as it is");
+            return Ok(Vec::new());
+        }
         if primary
             .model_library
             .model_scope_is_current(&model_dir)

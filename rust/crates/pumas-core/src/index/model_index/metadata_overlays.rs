@@ -23,8 +23,8 @@ impl ModelIndex {
         Ok(())
     }
 
-    pub(super) fn mark_metadata_projection_pending(
-        tx: &rusqlite::Connection,
+    fn mark_metadata_projection_pending(
+        tx: &rusqlite::Transaction<'_>,
         model_id: &str,
         now: &str,
     ) -> Result<String> {
@@ -477,7 +477,7 @@ impl ModelIndex {
 }
 
 /// Apply RFC 7396-style JSON Merge Patch.
-pub(super) fn apply_merge_patch(target: &mut Value, patch: &Value) {
+fn apply_merge_patch(target: &mut Value, patch: &Value) {
     match patch {
         Value::Object(patch_map) => {
             if !target.is_object() {

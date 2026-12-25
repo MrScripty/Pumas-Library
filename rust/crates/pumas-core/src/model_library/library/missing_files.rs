@@ -179,6 +179,53 @@ impl ModelLibrary {
         Ok(true)
     }
 
+    /// The model whose folder a person put in the place of the missing model
+    /// `model_id`, when both models have records. Joining them would show the
+    /// edits of one on the files of the other, so neither is touched: the
+    /// folder can move back, or the missing model can be deleted.
+    pub(crate) fn another_models_folder(
+        &self,
+        model_id: &str,
+        metadata: &ModelMetadata,
+    ) -> Result<Option<String>> {
+        let Some(other) = metadata.model_id.as_deref().filter(|id| *id != model_id) else {
+            return Ok(None);
+        };
+        let stands_in = self.index.get(other)?.is_some()
+            && matches!(self.library_root.join(other).try_exists(), Ok(false))
+            && self
+                .index
+                .get(model_id)?
+                .is_some_and(|record| record.files_missing())
+            && !self.identity_is_free(model_id)?;
+        Ok(stands_in.then(|| other.to_string()))
+    }
+
+    /// Why the folder of `model_id` is not indexed, when it is another model's.
+    pub(crate) async fn refusal_of_another_models_folder(
+        &self,
+        model_id: &str,
+    ) -> Result<Option<String>> {
+        let model_dir = self.library_root.join(model_id);
+        let Ok(Some(metadata)) = load_model_metadata_async(self.clone(), model_dir).await else {
+            return Ok(None);
+        };
+        Ok(self
+            .another_models_folder(model_id, &metadata)?
+            .map(|other| Self::another_models_folder_error(model_id, &other).to_string()))
+    }
+
+    pub(super) fn another_models_folder_error(model_id: &str, other: &str) -> PumasError {
+        PumasError::Validation {
+            field: "model_library.folder".into(),
+            message: format!(
+                "The folder of the missing model {model_id} holds {other}, and both have a \
+                 person's records. Neither was changed; move the folder back, or delete the \
+                 missing model {model_id} to give {other} its place"
+            ),
+        }
+    }
+
     /// Whether another model may take the identity `model_id`: nothing is
     /// indexed there, or only a missing model nobody recorded anything about.
     pub(super) fn identity_is_free(&self, model_id: &str) -> Result<bool> {

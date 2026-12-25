@@ -2176,6 +2176,10 @@ impl ModelLibrary {
                     .await?
                 {
                     expected = self.index.get(&id)?;
+                } else if let Some(other) = self.another_models_folder(&id, &metadata)? {
+                    let error = Self::another_models_folder_error(&id, &other);
+                    result.errors.push((model_dir.clone(), error.to_string()));
+                    continue;
                 }
             }
             let _publication_grant = match self
@@ -2633,6 +2637,12 @@ impl ModelLibrary {
         reindex: bool,
     ) -> Result<()> {
         let model_dir = self.library_root.join(model_id);
+        if let Some(message) = self.refusal_of_another_models_folder(model_id).await? {
+            return Err(PumasError::Validation {
+                field: "model_library.folder".into(),
+                message,
+            });
+        }
         if let Some(metadata) =
             load_effective_metadata_by_id_async(self.clone(), model_id.to_string()).await?
         {
@@ -3262,7 +3272,13 @@ impl ModelLibrary {
                 Ok::<_, PumasError>((mutation, destination, storage_kind, placed_payloads))
             })
             .await??;
-        let has_folder = model_dir.exists();
+        // Another model's folder may stand in this one's place. It stays, and
+        // the next scan gives that model the ID that is free then.
+        let has_folder = model_dir.exists()
+            && match load_model_metadata_async(self.clone(), model_dir.clone()).await {
+                Ok(Some(metadata)) => self.another_models_folder(model_id, &metadata)?.is_none(),
+                _ => true,
+            };
         if !has_folder && self.index.get(model_id)?.is_none() {
             context
                 .run_blocking("release unstarted model deletion", move || {
@@ -5757,6 +5773,19 @@ impl ModelLibrary {
                 mutation.mark_started();
                 let mut unresolved = false;
 
+                // Before a copy is judged by its records, and before the old ID
+                // in its metadata is gone.
+                for entry in entries.iter().filter(|entry| entry.model_dir.exists()) {
+                    let folder = authority.root().resolve(&entry.model_dir)?;
+                    if let Some(metadata) = folder.read_model_metadata()? {
+                        mutated |= self.carry_records_of_moved_folder(
+                            &entry.model_id,
+                            &entry.model_dir,
+                            &metadata,
+                        )?;
+                    }
+                }
+
                 for duplicate in entries.iter().skip(1) {
                     if !duplicate.model_dir.exists() {
                         if let Some(record) = self.index.get(&duplicate.model_id)? {
@@ -5836,12 +5865,12 @@ impl ModelLibrary {
                     let Some(mut metadata) = destination.read_model_metadata()? else {
                         continue;
                     };
-                    // Before the old ID in the metadata is gone.
-                    mutated |= self.carry_records_of_moved_folder(
-                        &retained.model_id,
-                        &retained.model_dir,
-                        &metadata,
-                    )?;
+                    if self
+                        .another_models_folder(&retained.model_id, &metadata)?
+                        .is_some()
+                    {
+                        continue;
+                    }
                     let expected_index = self.index.get(&retained.model_id)?;
                     if metadata.model_id.as_deref() != Some(&retained.model_id) {
                         metadata.model_id = Some(retained.model_id.clone());
@@ -6203,6 +6232,8 @@ impl ModelLibrary {
             .await?
         {
             expected = self.index.get(&model_id)?;
+        } else if let Some(other) = self.another_models_folder(&model_id, &metadata)? {
+            return Err(Self::another_models_folder_error(&model_id, &other));
         }
         let mut publication_grant = self
             .protect_unacknowledged_publication_observation(expected.as_ref(), Some(&metadata))?;

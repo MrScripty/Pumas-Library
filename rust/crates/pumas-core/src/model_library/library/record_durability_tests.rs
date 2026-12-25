@@ -342,20 +342,56 @@ async fn downloading_a_missing_model_again_renews_what_its_edits_apply_to() {
     }
 }
 
-/// The hashes do not have to be known: the new metadata lacks the edits.
+/// A review also holds the values its other fields had at that time. They must
+/// not come back over later changes when the files do.
 #[tokio::test]
-async fn importing_a_missing_model_again_shows_its_edits_after_a_scan() {
-    let (_temp, library, tasks) = fixture().await;
-    insert_model(&library, ID, ModelMetadata::default(), true);
-    library.index.give_person_records(ID);
+async fn returned_files_keep_what_changed_after_a_review() {
+    let (temp, library, tasks) = fixture().await;
+    let path = insert_model(&library, ID, with_hash("same"), true);
+    // Every start takes a baseline for the models that have none.
+    drop(ModelIndex::new(library.index.db_path()).unwrap());
+    library
+        .submit_model_review(ID, serde_json::json!({"notes": "reviewed"}), "person", None)
+        .await
+        .unwrap();
+    library
+        .update_metadata(&path, |metadata| {
+            metadata.official_name = Some("Chosen later".into());
+            metadata.tags = Some(vec!["fetched later".into()]);
+        })
+        .await
+        .unwrap();
     library.rebuild_index().await.unwrap();
-    lose_the_files(&library, ID).await;
-
-    insert_model(&library, ID, ModelMetadata::default(), true);
+    let file = std::fs::read(path.join(METADATA_FILENAME)).unwrap();
+    let rows = library.index.record_rows(ID);
+    let away = temp.path().join("away");
+    std::fs::rename(&path, &away).unwrap();
     library.rebuild_index().await.unwrap();
+    std::fs::rename(&away, &path).unwrap();
 
+    rebuild_every_way(&library).await;
+
+    assert_eq!(std::fs::read(path.join(METADATA_FILENAME)).unwrap(), file);
+    assert_eq!(library.index.record_rows(ID), rows);
     let shown = library.index.get(ID).unwrap().unwrap();
-    assert_eq!(shown.metadata["notes"], "a person wrote this");
+    assert_eq!(shown.official_name, "Chosen later");
+    tasks.shutdown_owned().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_finished_download_does_not_take_a_baseline_that_was_not_there() {
+    let (_temp, library, tasks) = fixture().await;
+    let partial = ModelMetadata {
+        match_source: Some("download_partial".into()),
+        ..Default::default()
+    };
+    insert_model(&library, ID, partial, false);
+    insert_model(&library, ID, ModelMetadata::default(), true);
+    assert!(library
+        .index
+        .get_baseline_metadata_json(ID)
+        .unwrap()
+        .is_none());
     tasks.shutdown_owned().await.unwrap();
 }
 
@@ -458,6 +494,64 @@ async fn a_folder_renamed_onto_a_missing_model_keeps_its_own_records() {
 
     assert_eq!(library.index.record_rows(other), before);
     assert!(library.index.get(ID).unwrap().is_none());
+    tasks.shutdown_owned().await.unwrap();
+}
+
+/// Both models have a person's records: nothing is joined, and deleting the
+/// missing one frees its place without touching the other's files.
+#[tokio::test]
+async fn a_folder_renamed_onto_an_edited_missing_model_joins_nothing() {
+    let (_temp, library, tasks) = fixture().await;
+    let other = "llm/review/other";
+    insert_model(&library, other, ModelMetadata::default(), true);
+    library.index.give_person_records(other);
+    lose_the_files(&library, other).await;
+    let path = insert_model(&library, ID, ModelMetadata::default(), true);
+    library.index.give_person_records(ID);
+    library.rebuild_index().await.unwrap();
+    let (rows, other_rows) = (
+        library.index.record_rows(ID),
+        library.index.record_rows(other),
+    );
+    let place = library.library_root().join(other);
+    let file = std::fs::read(path.join(METADATA_FILENAME)).unwrap();
+    std::fs::rename(&path, &place).unwrap();
+
+    rebuild_every_way(&library).await;
+    library.cleanup_duplicate_repo_entries().unwrap();
+
+    assert_eq!(library.index.record_rows(ID), rows);
+    assert_eq!(library.index.record_rows(other), other_rows);
+    assert!(library.index.get(other).unwrap().unwrap().files_missing());
+    assert_eq!(std::fs::read(place.join(METADATA_FILENAME)).unwrap(), file);
+
+    library.delete_model(other, true).await.unwrap();
+    assert!(place.join("model.onnx").exists());
+    library.rebuild_index().await.unwrap();
+    assert_eq!(library.index.record_rows(other), rows);
+    assert!(library.index.get(ID).unwrap().is_none());
+    tasks.shutdown_owned().await.unwrap();
+}
+
+/// The moved folder is the copy that cleanup would remove.
+#[tokio::test]
+async fn duplicate_cleanup_keeps_a_hand_moved_copy_with_records() {
+    let (_temp, library, tasks) = fixture().await;
+    let metadata = ModelMetadata {
+        repo_id: Some("example/duplicate".into()),
+        ..Default::default()
+    };
+    insert_model(&library, "llm/review/canonical", metadata.clone(), true);
+    let path = insert_model(&library, "unknown/review/copy", metadata, true);
+    library.index.give_person_records("unknown/review/copy");
+    let before = library.index.record_rows("unknown/review/copy");
+    let moved = "unknown/review/moved";
+    std::fs::rename(&path, library.library_root().join(moved)).unwrap();
+
+    let report = library.cleanup_duplicate_repo_entries().unwrap();
+
+    assert_eq!(report.unresolved_duplicate_dirs, 1);
+    assert_eq!(library.index.record_rows(moved), before);
     tasks.shutdown_owned().await.unwrap();
 }
 

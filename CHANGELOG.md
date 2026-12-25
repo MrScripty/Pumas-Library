@@ -54,8 +54,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A model folder you move by hand keeps its review edits, dependency choices and
   link exclusions at the new place.
 - Downloading or importing a missing model again keeps your review edits and
-  applies them to the new files' details at the next scan. An interrupted
-  download no longer leaves its temporary details behind as the original ones.
+  their history. The list shows the details of the new files until you review
+  the model again.
+- An interrupted download no longer leaves its temporary details behind as the
+  model's original ones.
+- A model folder renamed onto a missing model is not joined with it when you
+  have recorded something about both. The log says how to settle it.
 - The library consistency report no longer lists a model that is marked as
   missing under `stale_index_rows`.
 - Automatic duplicate cleanup leaves a copy in place, and reports it, when you

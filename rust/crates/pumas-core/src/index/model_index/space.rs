@@ -27,12 +27,9 @@ use std::sync::TryLockError;
 /// that matters.
 const WORTH_SHRINKING_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Rows looked at per step. Other work on the index runs in
-/// between, and the write-ahead log stays small.
+/// Rows looked at per step. Other work on the index runs in between, and the
+/// write-ahead log stays small.
 const PRUNE_BATCH: i64 = 5_000;
-
-/// Between two batches, so that whoever waits for the index gets it.
-const PRUNE_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// Automatic updates of an automatic binding. Its creation, and every row a
 /// person caused, is not among them.
@@ -273,8 +270,9 @@ impl ModelIndex {
         let mut removed = 0;
         let mut oldest_seen = i64::MAX;
         loop {
-            {
+            let took = {
                 let conn = self.lock_conn()?;
+                let started = std::time::Instant::now();
                 let step = conn
                     .prepare(&rows)?
                     .query_map(params![oldest_seen, PRUNE_BATCH], |row| {
@@ -296,11 +294,13 @@ impl ModelIndex {
                     removed +=
                         conn.execute(&delete, params![serde_json::to_string(&superseded)?])?;
                 }
-            }
+                started.elapsed()
+            };
             if stopping() {
                 return Ok(None);
             }
-            std::thread::sleep(PRUNE_PAUSE);
+            // Whoever waits for the index gets as much of it as this work.
+            std::thread::sleep(took);
         }
     }
 

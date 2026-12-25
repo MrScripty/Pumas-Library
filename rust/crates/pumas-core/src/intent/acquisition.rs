@@ -618,8 +618,10 @@ fn select_artifact(
                 })
         })
         .collect::<Vec<_>>();
-    // `Q6_K` is also part of `Q6_K_L`: files of exactly the stated quant win.
-    if let Some(quantization) = &requirement.quantization {
+    let required_id = non_empty(requirement.selected_artifact_id.as_deref());
+    // `Q6_K` is also part of `Q6_K_L`: files of exactly the stated quant win,
+    // unless the requirement names its artifact.
+    if let (Some(quantization), None) = (&requirement.quantization, required_id) {
         let exactly = |filename: &str| {
             file_quant_token(filename)
                 .is_some_and(|token| normalized_token(token) == normalized_token(quantization))
@@ -630,7 +632,7 @@ fn select_artifact(
     }
     matches.sort_by(|left, right| left.0.filename.cmp(&right.0.filename));
 
-    if let Some(required_id) = non_empty(requirement.selected_artifact_id.as_deref()) {
+    if let Some(required_id) = required_id {
         matches.retain(|(file, kind)| {
             let request = download_request(repository_id, *kind, &file.filename);
             SelectedArtifactIdentity::from_download_request_at_revision(
@@ -981,6 +983,31 @@ mod tests {
         assert_eq!(
             selected.request.filename.as_deref(),
             Some("model-Q6_K.gguf")
+        );
+        // An artifact chosen by its id is taken as named.
+        let request =
+            download_request("acme/model", PackageArtifactKind::Gguf, "model-Q6_K_L.gguf");
+        let id = SelectedArtifactIdentity::from_download_request_at_revision(
+            &request,
+            Some(vec!["model-Q6_K_L.gguf".to_string()]),
+            &revision,
+        )
+        .artifact_id;
+        let selected = select_artifact(
+            "acme/model",
+            &ArtifactRequirement {
+                quantization: Some("Q6_K".to_string()),
+                selected_artifact_id: Some(id),
+                ..ArtifactRequirement::default()
+            },
+            &longer,
+            &[],
+            &revision,
+        )
+        .unwrap();
+        assert_eq!(
+            selected.request.filename.as_deref(),
+            Some("model-Q6_K_L.gguf")
         );
 
         assert!(matches!(

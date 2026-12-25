@@ -33,7 +33,7 @@ fn quant_token_regex() -> Option<&'static regex::Regex> {
     static RE: OnceLock<Option<regex::Regex>> = OnceLock::new();
     RE.get_or_init(|| {
         regex::Regex::new(
-            r"(?i)(?:^|[._/-])((?:UD-)?(?:IQ\d+_[A-Z0-9_]+|Q\d+_[A-Z0-9_]+)|fp16|fp32|bf16|int8|int4)(?:$|[._/-])",
+            r"(?i)(?:^|[._/-])((?:UD-)?(?:IQ\d+_[A-Z0-9_]+|Q\d+_[A-Z0-9_]+)|fp16|fp32|bf16|f16|f32|int8|int4)(?:$|[._/-])",
         )
         .ok()
     })
@@ -46,21 +46,31 @@ fn quant_token_regex() -> Option<&'static regex::Regex> {
 /// The last one in the name counts: a model can have a quant in its own name
 /// (`gemma-qat-q4_0-unquantized.Q4_K_M.gguf`). A name without one takes its
 /// folder's (`Q4_K_M/model-00001-of-00003.gguf`).
+///
+/// A last `F16` or `F32` is no choice of search, since projectors carry it
+/// too, but the quant before it is still not the file's.
 pub(crate) fn file_quant_token(filename: &str) -> Option<&str> {
     let pattern = quant_token_regex()?;
-    filename.rsplit('/').find_map(|part| {
-        let mut last = None;
-        let mut from = 0;
-        while let Some(quant) = pattern
-            .captures_at(part, from)
-            .and_then(|found| found.get(1))
-        {
-            // The separator after one quant can be the one before the next.
-            from = quant.end();
-            last = Some(quant.as_str());
-        }
-        last
-    })
+    filename
+        .rsplit('/')
+        .find_map(|part| {
+            let mut last = None;
+            let mut from = 0;
+            while let Some(quant) = pattern
+                .captures_at(part, from)
+                .and_then(|found| found.get(1))
+            {
+                // The separator after one quant can be the one before the next.
+                from = quant.end();
+                last = Some(quant.as_str());
+            }
+            last
+        })
+        .filter(|quant| {
+            !["f16", "f32"]
+                .iter()
+                .any(|full| quant.eq_ignore_ascii_case(full))
+        })
 }
 
 /// Whether a repository file belongs to a quant choice: its name carries
@@ -1088,9 +1098,14 @@ mod tests {
             ("Q6_K_L/model-00001-of-00002.gguf", Some("Q6_K_L")),
             ("q4_0/model-Q6_K.gguf", Some("Q6_K")),
             ("model.gguf", None),
+            ("g-it-qat-q4_0-unquantized.F16.gguf", None),
+            ("mmproj-model-f16.gguf", None),
         ] {
             assert_eq!(file_quant_token(filename), quant, "{filename}");
         }
+        let full = "g-it-qat-q4_0-unquantized.F16.gguf";
+        assert!(file_carries_quant(full, "F16"));
+        assert!(!file_carries_quant(full, "Q4_0"));
     }
 
     #[test]

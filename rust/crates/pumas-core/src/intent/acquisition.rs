@@ -1,7 +1,8 @@
 use super::types::*;
 use crate::model_library::artifact_identity::DownloadRevision;
 use crate::model_library::{
-    DownloadRequest, HuggingFaceClient, LfsFileInfo, ModelLibrary, SelectedArtifactIdentity,
+    file_quant_token, DownloadRequest, HuggingFaceClient, LfsFileInfo, ModelLibrary,
+    SelectedArtifactIdentity,
 };
 use crate::models::{DownloadStatus, PackageArtifactKind, PumasModelRef};
 use crate::{PumasApi, PumasError, Result};
@@ -617,6 +618,16 @@ fn select_artifact(
                 })
         })
         .collect::<Vec<_>>();
+    // `Q6_K` is also part of `Q6_K_L`: files of exactly the stated quant win.
+    if let Some(quantization) = &requirement.quantization {
+        let exactly = |filename: &str| {
+            file_quant_token(filename)
+                .is_some_and(|token| normalized_token(token) == normalized_token(quantization))
+        };
+        if matches.iter().any(|(file, _)| exactly(&file.filename)) {
+            matches.retain(|(file, _)| exactly(&file.filename));
+        }
+    }
     matches.sort_by(|left, right| left.0.filename.cmp(&right.0.filename));
 
     if let Some(required_id) = non_empty(requirement.selected_artifact_id.as_deref()) {
@@ -954,6 +965,22 @@ mod tests {
         assert_eq!(
             selected.request.filename.as_deref(),
             Some("model-Q4_K_M.gguf")
+        );
+        let longer = [lfs("model-Q6_K.gguf"), lfs("model-Q6_K_L.gguf")];
+        let selected = select_artifact(
+            "acme/model",
+            &ArtifactRequirement {
+                quantization: Some("Q6_K".to_string()),
+                ..ArtifactRequirement::default()
+            },
+            &longer,
+            &[],
+            &revision,
+        )
+        .unwrap();
+        assert_eq!(
+            selected.request.filename.as_deref(),
+            Some("model-Q6_K.gguf")
         );
 
         assert!(matches!(

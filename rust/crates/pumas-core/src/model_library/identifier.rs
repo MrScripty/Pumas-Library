@@ -56,9 +56,10 @@ pub struct ModelTypeInfo {
 }
 
 impl ModelTypeInfo {
-    /// Whether the file was long enough to hold its format's header. A local
-    /// import takes a shorter file and validation reports it; an acquired one
-    /// is refused.
+    /// Whether the file was long enough to hold its format's header: the magic
+    /// and, for GGUF, its fixed 24 bytes. It says nothing of what follows. A
+    /// local import takes a shorter file and validation reports it; an acquired
+    /// one is refused.
     pub(crate) fn header_was_read(&self) -> bool {
         match self.format {
             FileFormat::Unknown => false,

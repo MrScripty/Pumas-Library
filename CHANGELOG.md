@@ -93,11 +93,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 - Downloading a quant such as `Q6_K` no longer also fetches a longer-named one
   (`Q6_K_L`) from the same repository, and its size counts only its own files.
-- An S3 import whose main GGUF file is empty or cut off before its header ends
-  is refused with that reason. It used to be added to the library.
+- An S3 import whose main GGUF file is empty or shorter than a GGUF header is
+  refused with that reason. It used to be added to the library.
 - Package facts list a package's named chat templates. They looked in
   `chat_templates/`, but Transformers keeps them in
-  `additional_chat_templates/`.
+  `additional_chat_templates/`. Downloads of one quant or of chosen files now
+  bring that folder too.
 - Served models tagged with tasks such as `visual-question-answering`,
   `summarization` or `image-to-image` now offer the operations their engine
   runs. Serving accepted them, but typed operations refused them.

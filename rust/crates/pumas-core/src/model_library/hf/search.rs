@@ -42,11 +42,25 @@ fn quant_token_regex() -> Option<&'static regex::Regex> {
 
 /// The quant a weight file's name carries, as search groups download choices
 /// by it (`Q6_K_L`, never its prefix `Q6_K`).
+///
+/// The last one in the name counts: a model can have a quant in its own name
+/// (`gemma-qat-q4_0-unquantized.Q4_K_M.gguf`). A name without one takes its
+/// folder's (`Q4_K_M/model-00001-of-00003.gguf`).
 pub(crate) fn file_quant_token(filename: &str) -> Option<&str> {
-    quant_token_regex()?
-        .captures(filename)?
-        .get(1)
-        .map(|quant| quant.as_str())
+    let pattern = quant_token_regex()?;
+    filename.rsplit('/').find_map(|part| {
+        let mut last = None;
+        let mut from = 0;
+        while let Some(quant) = pattern
+            .captures_at(part, from)
+            .and_then(|found| found.get(1))
+        {
+            // The separator after one quant can be the one before the next.
+            from = quant.end();
+            last = Some(quant.as_str());
+        }
+        last
+    })
 }
 
 /// Whether a repository file belongs to a quant choice: its name carries
@@ -644,10 +658,13 @@ impl HuggingFaceClient {
                     .map(String::as_str)
             });
             if let Some(quant) = quant {
-                quant_files
-                    .entry(quant.to_string())
-                    .or_default()
-                    .push(lfs_file.clone());
+                // A quant is the same in any case, as when files are selected.
+                let quant = quant_files
+                    .keys()
+                    .find(|known| known.eq_ignore_ascii_case(quant))
+                    .cloned()
+                    .unwrap_or_else(|| quant.to_string());
+                quant_files.entry(quant).or_default().push(lfs_file.clone());
             }
         }
 
@@ -800,10 +817,6 @@ impl HuggingFaceClient {
     fn extract_quants_from_filenames(siblings: &[HfSibling]) -> Vec<String> {
         use std::collections::HashSet;
 
-        let Some(quant_pattern) = quant_token_regex() else {
-            return Vec::new();
-        };
-
         let mut quants: HashSet<String> = HashSet::new();
 
         for sibling in siblings {
@@ -813,11 +826,7 @@ impl HuggingFaceClient {
                 || filename.ends_with(".safetensors")
                 || filename.ends_with(".bin")
             {
-                for cap in quant_pattern.captures_iter(filename) {
-                    if let Some(m) = cap.get(1) {
-                        quants.insert(m.as_str().to_string());
-                    }
-                }
+                quants.extend(file_quant_token(filename).map(str::to_string));
             }
         }
 
@@ -1068,6 +1077,39 @@ mod tests {
             .find(|option| option.quant == "Q8_0")
             .unwrap();
         assert_eq!(q8.companion_size_bytes, Some(50));
+    }
+
+    #[test]
+    fn the_last_quant_of_a_file_name_is_its_quant() {
+        for (filename, quant) in [
+            ("g-it-qat-q4_0-unquantized.Q4_K_M.gguf", Some("Q4_K_M")),
+            ("g-it-qat-q4_0-unquantized.Q4_0.gguf", Some("Q4_0")),
+            ("model-fp16-Q8_0.gguf", Some("Q8_0")),
+            ("Q6_K_L/model-00001-of-00002.gguf", Some("Q6_K_L")),
+            ("q4_0/model-Q6_K.gguf", Some("Q6_K")),
+            ("model.gguf", None),
+        ] {
+            assert_eq!(file_quant_token(filename), quant, "{filename}");
+        }
+    }
+
+    #[test]
+    fn files_that_differ_in_the_case_of_a_quant_stay_separate_choices() {
+        let tree = RepoFileTree {
+            repo_id: "acme/model-GGUF".to_string(),
+            lfs_files: vec![lfs("a-Q4_K_M.gguf", 4_000), lfs("a-q4_k_m.gguf", 5_000)],
+            regular_files: vec![],
+            regular_file_details: None,
+            cached_at: "2026-01-01T00:00:00Z".to_string(),
+            last_modified: None,
+            cache_version: crate::model_library::types::REPO_FILE_TREE_VERSION,
+        };
+        let options = HuggingFaceClient::extract_download_options_from_tree(&tree, &[]);
+        let files: Vec<_> = options
+            .iter()
+            .map(|option| option.file_group.as_ref().unwrap().filenames.clone())
+            .collect();
+        assert_eq!(files, [["a-Q4_K_M.gguf"], ["a-q4_k_m.gguf"]]);
     }
 
     #[test]

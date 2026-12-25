@@ -92,13 +92,34 @@ describe('found drives', () => {
     expect(openFoundLibraryVolume).toHaveBeenCalledWith('placed');
     expect(within(models).getByText('llm/acme/tiny')).toBeInTheDocument();
     expect(within(models).getByText('2 files, 3.00 GB')).toBeInTheDocument();
-    expect(within(models).getByText('missing')).toBeInTheDocument();
+    expect(within(models).queryByText('missing')).toBeNull();
+    fireEvent.click(within(models).getByText('llm/acme/tiny'));
+    expect(await within(models).findByText('missing')).toBeInTheDocument();
     expect(screen.getByText(/nothing on this drive is changed/)).toHaveTextContent(OWNER);
     expect(screen.getByRole('list', { name: 'Left out of Old drive' })).toHaveTextContent(
       'notes: it is not a folder Pumas makes'
     );
     fireEvent.click(screen.getByRole('button', { name: 'Close Old drive' }));
     expect(screen.queryByRole('list', { name: 'Models on Old drive' })).toBeNull();
+  });
+
+  it('makes the rows of a large drive a part at a time', async () => {
+    respond([placed]);
+    const models = Array.from({ length: 450 }, (_, index) => ({
+      model_id: `llm/acme/m${index}`, name: 'm', payload_bytes: 0, files: [],
+    }));
+    openFoundLibraryVolume.mockResolvedValue({
+      success: true, result: { outcome: 'opened', contents: { ...contents, models } },
+    });
+    render(<LibraryVolumesPanel isShown />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Look inside Old drive' }));
+    const list = await screen.findByRole('list', { name: 'Models on Old drive' });
+    expect(screen.getByText('450 models listed')).toBeInTheDocument();
+    expect(within(list).getAllByText(/llm\/acme/)).toHaveLength(200);
+    fireEvent.click(within(list).getByRole('button', { name: 'Show 200 more models (250 left)' }));
+    fireEvent.click(within(list).getByRole('button', { name: 'Show 50 more models (50 left)' }));
+    expect(within(list).getAllByText(/llm\/acme/)).toHaveLength(450);
+    expect(within(list).queryByRole('button', { name: /more/ })).toBeNull();
   });
 
   it('shows the reason when a drive is refused after all, also when the drive is gone', async () => {

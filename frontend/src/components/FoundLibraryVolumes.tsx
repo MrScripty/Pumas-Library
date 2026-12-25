@@ -16,7 +16,8 @@ import { formatBytes } from '../utils/formatters';
 
 const MUTED = 'text-[hsl(var(--text-muted))]';
 
-type FoundFile = FoundVolumeContents['models'][number]['files'][number];
+type FoundModel = FoundVolumeContents['models'][number];
+type FoundFile = FoundModel['files'][number];
 
 const FILE_STATES: Record<FoundFile['state'], string | null> = {
   present: null,
@@ -34,8 +35,61 @@ function counted(count: number, one: string): string {
   return count === 1 ? `1 ${one}` : `${count} ${one}s`;
 }
 
+/** Rows made at a time: a drive may hold many thousands of models or files. */
+const ROWS = 200;
+
+/** The first rows of a long list, and a button for more. */
+function useRows<T>(items: readonly T[], one: string) {
+  const [shown, setShown] = useState(ROWS);
+  const left = items.length - shown;
+  const more = left > 0 && (
+    <li>
+      <button type="button" className="btn quiet" onClick={() => setShown(shown + ROWS)}>
+        Show {counted(Math.min(left, ROWS), `more ${one}`)} ({left} left)
+      </button>
+    </li>
+  );
+  return { rows: items.slice(0, shown), more };
+}
+
+function Files({ model }: { model: FoundModel }) {
+  const { rows, more } = useRows(model.files, 'file');
+  return (
+    <ul className="ml-4 flex flex-col" aria-label={`Files of ${model.model_id}`}>
+      {rows.map((file) => (
+        <li key={file.path} className={MUTED}>
+          <span className="break-all">{file.path}</span>
+          {file.size_bytes != null && <span className="ml-2">{formatBytes(file.size_bytes)}</span>}
+          {FILE_STATES[file.state] && (
+            <span className="ml-2 text-[hsl(var(--accent-warning))]">{FILE_STATES[file.state]}</span>
+          )}
+        </li>
+      ))}
+      {more}
+    </ul>
+  );
+}
+
+function Model({ model }: { model: FoundModel }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <li>
+      <details onToggle={(event) => setOpen(event.currentTarget.open)}>
+        <summary className="cursor-pointer text-[hsl(var(--text-primary))]">
+          <span className="break-all">{model.model_id}</span>
+          <span className={`ml-2 ${MUTED}`}>
+            {counted(model.files.length, 'file')}, {formatBytes(model.payload_bytes)}
+          </span>
+        </summary>
+        {open && <Files model={model} />}
+      </details>
+    </li>
+  );
+}
+
 function Contents({ contents }: { contents: FoundVolumeContents }) {
   const { volume, models, left_out: leftOut } = contents;
+  const { rows, more } = useRows(models, 'model');
   return (
     <div className="flex flex-col gap-2 border-l border-[hsl(var(--border-default))] pl-3">
       <p className={MUTED}>
@@ -44,29 +98,10 @@ function Contents({ contents }: { contents: FoundVolumeContents }) {
       </p>
       {models.length === 0 && <p className={MUTED}>No models.</p>}
       <ul className="flex max-h-80 flex-col gap-1 overflow-y-auto" aria-label={`Models on ${volume.label}`}>
-        {models.map((model) => (
-          <li key={model.model_id}>
-            <details>
-              <summary className="cursor-pointer text-[hsl(var(--text-primary))]">
-                <span className="break-all">{model.model_id}</span>
-                <span className={`ml-2 ${MUTED}`}>
-                  {counted(model.files.length, 'file')}, {formatBytes(model.payload_bytes)}
-                </span>
-              </summary>
-              <ul className="ml-4 flex flex-col" aria-label={`Files of ${model.model_id}`}>
-                {model.files.map((file) => (
-                  <li key={file.path} className={MUTED}>
-                    <span className="break-all">{file.path}</span>
-                    {file.size_bytes != null && <span className="ml-2">{formatBytes(file.size_bytes)}</span>}
-                    {FILE_STATES[file.state] && (
-                      <span className="ml-2 text-[hsl(var(--accent-warning))]">{FILE_STATES[file.state]}</span>
-                    )}
-                  </li>
-                ))}
-              </ul>
-            </details>
-          </li>
+        {rows.map((model) => (
+          <Model key={model.model_id} model={model} />
         ))}
+        {more}
       </ul>
       {leftOut.length > 0 && (
         <>

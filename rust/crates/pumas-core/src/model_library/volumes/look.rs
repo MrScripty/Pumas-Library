@@ -27,8 +27,9 @@ use std::time::Instant;
 pub(super) const MAX_MARKER_BYTES: u64 = 64 * 1024;
 /// A payload record holds about 300 bytes for each file.
 const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
-/// Files listed for one drive, over all its models.
-const MAX_FILES: usize = 100_000;
+/// Models and files listed for one drive, together. The app takes a reply of
+/// a million JSON values, and a model is at most six of them, a file four.
+const MAX_LISTED: usize = 100_000;
 /// Text kept of one drive's models and files. Names may be 4 KiB each.
 const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 /// Marked folders offered from one drive.
@@ -625,7 +626,7 @@ impl Look<'_> {
                 format!("its ID is not a plain path: {why}"),
             )
         })?;
-        kept.text(model_id)?;
+        kept.model(model_id)?;
         let mut folder = library.to_path_buf();
         for step in steps {
             folder.push(step);
@@ -768,7 +769,7 @@ impl Look<'_> {
             )
         };
         plain_path(&manifest.model_id).map_err(|why| unsafe_path("names a model", why))?;
-        kept.text(&manifest.model_id)?;
+        kept.model(&manifest.model_id)?;
         let mut files = Vec::new();
         for file in &manifest.files {
             self.deadline.check()?;
@@ -859,24 +860,29 @@ fn stops_the_look(refusal: &LookRefusal) -> bool {
         || (refusal.code == FoundVolumeCode::TooLarge && refusal.reason == TOO_MANY_FILES)
 }
 
-const TOO_MANY_FILES: &str = "it holds more files than Pumas lists for a found drive";
+const TOO_MANY_FILES: &str = "it holds more models and files than Pumas lists for a found drive";
 
 /// What one drive's list may take up in memory.
 #[derive(Default)]
 struct Kept {
-    files: usize,
+    listed: usize,
     text: usize,
 }
 
 impl Kept {
+    fn model(&mut self, model_id: &str) -> Looked<()> {
+        self.listed += 1;
+        self.text(model_id)
+    }
+
     fn file(&mut self, path: &str) -> Looked<()> {
-        self.files += 1;
+        self.listed += 1;
         self.text(path)
     }
 
     fn text(&mut self, text: &str) -> Looked<()> {
         self.text = self.text.saturating_add(text.len());
-        if self.files > MAX_FILES || self.text > MAX_TEXT_BYTES {
+        if self.listed > MAX_LISTED || self.text > MAX_TEXT_BYTES {
             return Err(LookRefusal::new(FoundVolumeCode::TooLarge, TOO_MANY_FILES));
         }
         Ok(())

@@ -10,6 +10,10 @@ fn refused(content: &str) -> bool {
     check_svg(svg(content).as_bytes()).is_err()
 }
 
+fn embedded(image: &str) -> String {
+    format!("data:image/svg+xml,{}", urlencoding::encode(image))
+}
+
 /// Groups of ten references each, `levels` deep.
 fn nested(levels: usize, reference: impl Fn(usize) -> String) -> String {
     let mut content = String::from(r#"<rect id="a0" width="1" height="1"/>"#);
@@ -35,6 +39,8 @@ fn ordinary_images_are_shown() {
         svg(r##"<style>.cls-1,.cls-2{fill:url(#p);} .b{fill:red}</style><linearGradient id="p"><stop/></linearGradient><linearGradient id="q" xlink:href="#p"/><path class="cls-1"/>"##),
         // Arrow heads.
         svg(r##"<marker id="m"><path d="M0 0"/></marker><path marker-end="url(#m)" d="M0 0L9 9"/>"##),
+        // A badge with a logo, which is an SVG of its own.
+        svg(&format!(r##"<image href="{}"/>"##, embedded(&svg("<path/>")))),
         // Large but flat.
         svg(&"<rect/>".repeat(250_000)),
     ] {
@@ -67,6 +73,24 @@ fn images_that_repeat_their_parts_without_end_are_refused() {
     assert!(refused(&format!(
         r##"<marker id="m">{many}</marker><path marker-mid="url(#m)" d="M0 0{line}"/>"##
     )));
+    // In an image inside the image, and images inside images.
+    let bomb = svg(&nested(8, |level| format!(r##"<use href="#a{level}"/>"##)));
+    assert!(refused(&format!(
+        r##"<image href="{}"/>"##,
+        embedded(&bomb)
+    )));
+    for address in [
+        format!(" {}", embedded(&bomb)),
+        embedded(&bomb).replace("data", "da&#10;ta"),
+        "data:image/svg+xml;base64,not base64!".to_owned(),
+    ] {
+        assert!(refused(&format!(r##"<image href="{address}"/>"##)));
+    }
+    let mut inside = svg("");
+    for _ in 0..4 {
+        inside = svg(&format!(r##"<image href="{}"/>"##, embedded(&inside)));
+    }
+    assert!(check_svg(inside.as_bytes()).is_err());
     // Through a style sheet.
     let mut sheet = String::new();
     let mut content = String::from(r#"<g id="a0"><rect/></g>"#);
@@ -89,7 +113,8 @@ fn what_the_check_cannot_follow_is_refused() {
         r##"<use href="other.svg#a"/>"##,
         r##"<use><set attributeName="href" to="#a"/></use>"##,
         r##"<rect><animate attributeName="fill" values="url(#a);red"/></rect>"##,
-        r##"<image href="data:image/svg+xml,%3Csvg/%3E"/>"##,
+        r##"<use href="data:image/svg+xml,%3Csvg/%3E"/>"##,
+        r##"<rect style="mask: url('data:image/s&#9;vg+xml,x')"/>"##,
         r##"<foreignObject><p xmlns="http://www.w3.org/1999/xhtml">x</p></foreignObject>"##,
         r##"<style>rect{fill:url(#a)}</style>"##,
         r##"<style>.a{x:"}.b{";fill:url(#a)}</style>"##,

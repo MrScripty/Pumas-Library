@@ -5,6 +5,7 @@
 //! other parts let a kilobyte ask for billions of shapes. Such an image is
 //! refused before the page sees it.
 
+use super::model_card::{embedded_svg, is_data_address};
 use roxmltree::{Document, Node, NodeId, ParsingOptions};
 use std::collections::HashMap;
 
@@ -16,11 +17,23 @@ pub(super) const MAX_SVG_BYTES: usize = 16 * 1024 * 1024;
 const MAX_DRAWN: u64 = 200_000;
 const MAX_DRAWN_PER_ELEMENT: u64 = 10;
 
+/// How deep SVG images may contain each other.
+const MAX_NESTED_IMAGES: usize = 2;
+
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
 
 /// Whether the page can draw the image in reasonable time. The error is the
 /// reason, for a person.
 pub(crate) fn check_svg(bytes: &[u8]) -> Result<(), String> {
+    let (drawn, elements) = measure(bytes, 0)?;
+    if drawn > MAX_DRAWN.max(elements.saturating_mul(MAX_DRAWN_PER_ELEMENT)) {
+        return Err("The SVG image repeats its parts too many times to be drawn".into());
+    }
+    Ok(())
+}
+
+/// How many elements the image draws, and how many it contains.
+fn measure(bytes: &[u8], nested_in: usize) -> Result<(u64, u64), String> {
     if bytes.len() > MAX_SVG_BYTES {
         return Err(format!(
             "The SVG image is larger than {} MiB, so it is not shown",
@@ -46,12 +59,9 @@ pub(crate) fn check_svg(bytes: &[u8]) -> Result<(), String> {
         },
     )
     .map_err(|error| unreadable(&error.to_string()))?;
-    let drawn = Drawing::of(&document)?.size(document.root_element().id())?;
+    let drawn = Drawing::of(&document, nested_in)?.size(document.root_element().id())?;
     let elements = document.descendants().filter(Node::is_element).count() as u64;
-    if drawn > MAX_DRAWN.max(elements.saturating_mul(MAX_DRAWN_PER_ELEMENT)) {
-        return Err("The SVG image repeats its parts too many times to be drawn".into());
-    }
-    Ok(())
+    Ok((drawn, elements))
 }
 
 /// The encoding named by the XML declaration.
@@ -86,6 +96,8 @@ struct Drawing<'a, 'input> {
     /// The most points one shape of the image may have: a marker is drawn at
     /// each of them.
     points: u64,
+    /// How many other SVG images this one is inside.
+    nested_in: usize,
 }
 
 /// The parts one element refers to.
@@ -93,6 +105,8 @@ struct Drawing<'a, 'input> {
 struct Parts {
     /// Drawn once, in place of the element: `href`.
     once: Vec<NodeId>,
+    /// The size of an SVG image inside this one.
+    image: u64,
     /// Paint, masks, markers and filters, with how often each may be drawn for
     /// one shape. The elements inside inherit paint, so these count for each
     /// of them.
@@ -100,7 +114,7 @@ struct Parts {
 }
 
 impl<'a, 'input> Drawing<'a, 'input> {
-    fn of(document: &'a Document<'input>) -> Result<Self, String> {
+    fn of(document: &'a Document<'input>, nested_in: usize) -> Result<Self, String> {
         let mut ids = HashMap::new();
         let mut points = 1;
         for node in document.descendants() {
@@ -129,6 +143,7 @@ impl<'a, 'input> Drawing<'a, 'input> {
             ids,
             classes: HashMap::new(),
             points,
+            nested_in,
         };
         for style in document
             .descendants()
@@ -197,8 +212,10 @@ impl<'a, 'input> Drawing<'a, 'input> {
     /// The parts that `url(#id)` names in a CSS value or sheet.
     fn parts_in_css(&self, css: &str) -> Result<Vec<(NodeId, u64)>, String> {
         let lower = css.to_ascii_lowercase();
-        if lower.contains("image/svg") {
-            return Err(unsupported("another SVG image"));
+        // A `data:` address is read without its line breaks and tabs.
+        let joined = lower.replace(['\t', '\n', '\r'], "");
+        if joined.contains("image/svg") {
+            return Err(unsupported("an SVG image in a style"));
         }
         let mut parts = Vec::new();
         for (at, _) in lower.match_indices("url(") {
@@ -230,7 +247,7 @@ impl<'a, 'input> Drawing<'a, 'input> {
         let address = address.trim();
         let Some(id) = address.strip_prefix('#') else {
             // An image loads no other file, but this could be its own address.
-            return if address.contains('#') && !address.starts_with("data:") {
+            return if address.contains('#') && !is_data_address(address) {
                 Err(unsupported("a reference to another file"))
             } else {
                 Ok(None)
@@ -253,12 +270,14 @@ impl<'a, 'input> Drawing<'a, 'input> {
         for attribute in node.attributes() {
             let value = attribute.value();
             if attribute.name() == "href" {
-                if value.to_ascii_lowercase().contains("image/svg") {
-                    return Err(unsupported("another SVG image"));
-                }
-                // A link is followed only by a click, and an image has none.
-                if node.tag_name().name() != "a" {
-                    parts.once.extend(self.part(value)?);
+                match (node.tag_name().name(), embedded_svg(value)) {
+                    // A link is followed only by a click, and an image has none.
+                    ("a", _) => {}
+                    ("image" | "feImage", Some(image)) if self.nested_in < MAX_NESTED_IMAGES => {
+                        parts.image = measure(&image, self.nested_in + 1)?.0;
+                    }
+                    (_, Some(_)) => return Err(unsupported("another SVG image in an unusual way")),
+                    (_, None) => parts.once.extend(self.part(value)?),
                 }
             } else if attribute.namespace().is_none() && attribute.name() == "class" {
                 for class in value.split_whitespace() {
@@ -321,7 +340,9 @@ impl<'a, 'input> Drawing<'a, 'input> {
                     let inside = self.document.get_node(id).into_iter().flat_map(elements_in);
                     let own = inside
                         .chain(parts.once)
-                        .fold(1_u64, |total, id| total.saturating_add(size(&id)));
+                        .fold(parts.image.saturating_add(1), |total, id| {
+                            total.saturating_add(size(&id))
+                        });
                     let each = parts.each.iter().fold(1_u64, |total, (id, times)| {
                         total.saturating_add(size(id).saturating_mul(*times))
                     });

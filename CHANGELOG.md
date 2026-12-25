@@ -78,8 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   install gets. It had stayed on Starlette 0.50.0, which has five known
   advisories. What Pumas installs is unchanged.
 - The desktop app moves from Electron 45.7.0 to 45.8.2, with Chromium
-  156.0.8078.159 and Electron's backported fixes for Chromium, V8, Skia, PDFium
-  and ANGLE.
+  156.0.8078.159, Node 24.24.0 and Electron's backported fixes for Chromium, V8,
+  Skia, PDFium and ANGLE.
 
 ## [0.9.0] - 2026-12-23
 

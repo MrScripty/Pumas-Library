@@ -63,6 +63,7 @@ async fn capabilities(state: Arc<AppState>) -> Value {
     json_body(
         handle_capabilities(
             State(state),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "speech".into(),
                 profile: None,
@@ -183,6 +184,7 @@ async fn openai_speech_route_answers_wav_from_the_typed_operation() {
     let (_root, state) = torch_audio_state(&endpoint, "audio").await;
     let response = super::super::openai_gateway_audio::handle_audio_speech(
         State(state.clone()),
+        crate::access::Caller::owner(),
         None,
         Ok(Json(
             serde_json::from_str(r#"{"model":"speech","input":"hi","response_format":"wav"}"#)
@@ -204,6 +206,7 @@ async fn openai_speech_route_answers_wav_from_the_typed_operation() {
         async move {
             super::super::openai_gateway_audio::handle_audio_speech(
                 State(state),
+                crate::access::Caller::owner(),
                 None,
                 Ok(Json(body.as_object().unwrap().clone())),
             )
@@ -249,6 +252,7 @@ async fn openai_speech_route_answers_wav_from_the_typed_operation() {
     ] {
         let response = super::super::openai_gateway_audio::handle_audio_speech(
             State(state.clone()),
+            crate::access::Caller::owner(),
             None,
             Ok(Json(serde_json::from_str(body).unwrap())),
         )
@@ -269,6 +273,10 @@ async fn post_form(state: Arc<AppState>, form: Vec<u8>) -> Response {
             "/v1/audio/transcriptions",
             axum::routing::post(super::super::openai_gateway_audio::handle_audio_transcriptions),
         )
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::access::authenticate,
+        ))
         .with_state(state)
         .oneshot(
             axum::http::Request::post("/v1/audio/transcriptions")

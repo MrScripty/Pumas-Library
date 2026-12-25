@@ -14,4 +14,5 @@ export * from './api-serving';
 export * from './api-window';
 export * from './api-bridge';
 export * from './api-plugins';
+export * from './api-access';
 export * from './api-electron';

@@ -16,9 +16,15 @@ use super::super::model_operations::{
     UnavailableModality, CONTRACT_VERSION, MAX_BYTES, MAX_EVENT_BYTES,
 };
 use super::super::{
-    LauncherVersionOutcome, LocalOllamaRemovalOutcome, LocalOllamaVersionsRemovedOutcome,
-    OllamaCreateModelOutcome, OllamaModel, OllamaModelsOutcome, OllamaRunningModel,
-    OllamaRunningModelsOutcome, OperationStatusOutcome, PluginsOutcome, RuntimeProfileStopOutcome,
+    AccessGrant, AccessGrantOutcome, AccessPolicyOutcome, AccessPrincipal, AccessSettingsOutcome,
+    CheckAccessOutcome, EndpointKeyOutcome, LauncherVersionOutcome, LocalOllamaRemovalOutcome,
+    LocalOllamaVersionsRemovedOutcome, OllamaCreateModelOutcome, OllamaModel, OllamaModelsOutcome,
+    OllamaRunningModel, OllamaRunningModelsOutcome, OperationStatusOutcome, PluginsOutcome,
+    RuntimeProfileStopOutcome,
+};
+use pumas_library::access::{
+    DenialCode, EndpointKeyRecord, ModelRef, ModelSelector, OperationName, Principal,
+    OWNER_LOCAL_GRANT,
 };
 use pumas_library::launcher::{LauncherUpdater, UpdateCheckResult};
 use pumas_library::models::{
@@ -325,6 +331,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         file: "mesh.glb".into(),
         created_unix: 1_764_000_000,
         facts: serde_json::json!({"capability": "mesh_generation", "seed": 7, "nested": [1.5, null]}),
+        principal: None,
     };
     let artifact = ArtifactRef {
         id: record.id.clone(),
@@ -443,6 +450,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         "connectors": serde_json::to_value(super::super::ConnectorsOutcome::from_registry(
             &crate::plugins::registry()
         ))?,
+        "access": access_fixtures()?,
         "operation_status_success": serde_json::to_value(OperationStatusOutcome::success())?,
         "operation_status_failed": serde_json::to_value(OperationStatusOutcome::failed())?,
         "operation_status_failed_because": serde_json::to_value(
@@ -610,4 +618,97 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         }},
         "serve_model_request": {"request": serve_request},
     }))
+}
+
+/// One reply of each access policy method.
+fn access_fixtures() -> anyhow::Result<Value> {
+    Ok(serde_json::json!({
+        "policy": access_policy_fixture()?,
+        "grant_refused": AccessGrantOutcome {
+            success: false,
+            grant: None,
+            reason: Some("fixture".into()),
+        },
+        "allowed": CheckAccessOutcome {
+            success: true,
+            allowed: true,
+            grant_id: Some(OWNER_LOCAL_GRANT.into()),
+            code: None,
+            reason: None,
+        },
+        "denied": CheckAccessOutcome {
+            success: true,
+            allowed: false,
+            grant_id: None,
+            code: Some(DenialCode::ModelNotGranted),
+            reason: Some("fixture".into()),
+        },
+        "settings": AccessSettingsOutcome {
+            success: true,
+            require_endpoint_key: true,
+            reason: None,
+        },
+        "key_issued": EndpointKeyOutcome {
+            success: true,
+            key: Some(endpoint_key_fixture()),
+            value: Some("fixture".into()),
+            reason: None,
+        },
+    }))
+}
+
+fn endpoint_key_fixture() -> EndpointKeyRecord {
+    EndpointKeyRecord {
+        id: "0123456789abcdef".into(),
+        label: "Laptop".into(),
+        user: Some("Sam".into()),
+        created_at: "2026-12-25T00:00:00Z".into(),
+        rotated_at: None,
+        revoked_at: None,
+    }
+}
+
+/// The default policy with one key and a grant of each kind of selector.
+fn access_policy_fixture() -> anyhow::Result<AccessPolicyOutcome> {
+    let key = endpoint_key_fixture();
+    let principal = Principal::EndpointKey(key.id.clone());
+    let selectors = [
+        ModelSelector::Model {
+            model: ModelRef::local("llm/example/model")?,
+        },
+        ModelSelector::Model {
+            model: ModelRef::remote("ollama-cloud", "gemma4:31b")?,
+        },
+        ModelSelector::Provider {
+            provider: "openrouter".into(),
+        },
+        ModelSelector::AllLocal {},
+        ModelSelector::AllRemote {},
+    ];
+    let operations: BTreeSet<_> = [OperationName::parse("chat")?].into();
+    Ok(AccessPolicyOutcome {
+        success: true,
+        principals: vec![AccessPrincipal {
+            principal: principal.clone(),
+            name: key.label.clone(),
+            shares_by_name: false,
+        }],
+        grants: selectors
+            .into_iter()
+            .enumerate()
+            .map(|(index, selector)| AccessGrant {
+                id: format!("grant-{index}"),
+                principal: principal.clone(),
+                selector,
+                operations: Some(operations.clone()),
+                alias: Some("model".into()),
+                created_at: Some("2026-12-25T00:00:00Z".into()),
+                built_in: false,
+            })
+            .collect(),
+        keys: vec![key],
+        require_endpoint_key: false,
+        operations,
+        unavailable_reason: Some("fixture".into()),
+    })
 }

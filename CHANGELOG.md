@@ -45,11 +45,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   change, on models that start from one.
 - Image-to-image models without reference images, such as FLUX.1 Fill and
   SDXL inpainting, now accept an image to edit.
+- Model cards are shown formatted, with headings, lists, wide tables, code and
+  the images stored with the model. The facts at the top of a card (license,
+  base model, languages and so on) are listed by name. Markdown licenses and
+  your own notes use the same display. Nothing loads from the web when you
+  open a card; a file that is not stored shows a placeholder with the reason.
+- `get_model_documents` also returns each document's `format`, `body`,
+  `front_matter` and `assets`. `content` is unchanged.
 - The library crate has one access policy (`pumas_library::access`): grants
   say which models the owner, a plugin or an endpoint key may use, for local
   models and for models of remote providers. Endpoint keys are kept in the OS
-  keychain. No route uses the policy yet, so nothing changes for callers.
-
+  keychain.
+- `/v1` and model operations accept endpoint keys. A key sees and uses only
+  the models and operations it is granted; anything else is refused with
+  `access_denied` and the reason. A revoked key gets 401. Requests without a
+  key work as before, unless you turn on `require_endpoint_key`.
+- JSON-RPC methods to manage access: `get_access_policy`, `set_access_grant`,
+  `remove_access_grant`, `check_access`, `set_access_settings`,
+  `create_endpoint_key`, `rotate_endpoint_key` and `revoke_endpoint_key`.
 - Find models shows matching models Pumas has already seen at once, and adds
   Hugging Face's own results when they arrive. Saved results say when they were
   last seen, and no model is listed twice.
@@ -61,6 +74,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The models you share through a connector are now grants of the access policy,
+  so a model can be shared for some endpoints only. Your picked models, their
+  names and the allowed endpoints are taken over at the first start.
 - Everything Pumas keeps from Hugging Face (searches, models, file lists and
   details) is now in one searchable database, under the one size limit. What
   earlier versions saved is moved into it at the first start.
@@ -84,6 +100,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A llama.cpp router you run yourself, used as an external preset, no longer
+  needs a llama.cpp version installed by Pumas.
 - llama.cpp and other language model engines refuse a GGUF whose header shows
   another kind of model, such as a FLUX diffusion model, before anything
   starts. The reason names the engine that can run it. Before, llama.cpp took
@@ -147,6 +165,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Removed
 
+- **Local Ollama.** Pumas no longer installs, starts, stops, imports into or
+  serves through a local Ollama. llama.cpp runs the GGUF models in your
+  library, and Ollama's own models are available through Ollama Cloud under
+  cloud models. An install that used Ollama is told once, and keeps
+  everything:
+  - each model that ran on Ollama gets a llama.cpp preset proposed with the
+    same device, settings and name for clients. Nothing changes until you
+    accept it, and a model llama.cpp cannot run says why;
+  - old Ollama presets stay until you delete them, and refuse to start with
+    the reason;
+  - the Ollama versions Pumas installed are shown with their size and removed
+    only when you ask. Ollama's own models are never touched;
+  - an Ollama that Pumas itself had started is stopped at the first start. One
+    you started is left alone, and you can keep using it directly.
+- The methods for local Ollama (`launch_ollama`, `stop_ollama`,
+  `is_ollama_running` and `ollama_*`) answer with the reason, and
+  `ollama_running` is always `false`. New methods show and settle what is
+  left: `get_local_ollama_removal`, `accept_local_ollama_proposal`,
+  `acknowledge_local_ollama_removal` and `remove_local_ollama_versions`.
+- For Rust callers, `RuntimeProfileConfig::default_ollama`,
+  `ProviderBehavior::ollama`, `AppId::Ollama`, `OllamaClient` and
+  `VersionManager::launch_version` are gone. `RuntimeProfileConfig::managed`
+  makes a preset for any engine.
 - The `.spdx.json` package lists (SBOMs) in each release. They named the
   packages a build could draw on, not what each download contains, and
   nothing read them. The third-party notices, `LICENSE.txt` and checksums

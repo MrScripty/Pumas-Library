@@ -8,6 +8,8 @@
 #![cfg_attr(not(feature = "inference-plugins"), allow(dead_code, unused_imports))]
 
 #[cfg(feature = "inference-plugins")]
+mod access;
+#[cfg(feature = "inference-plugins")]
 mod artifacts;
 mod catalog_projection;
 #[cfg(feature = "inference-plugins")]

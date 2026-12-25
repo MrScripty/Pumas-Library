@@ -357,8 +357,10 @@ def run_group(group, host):
                 + "; a renamed or removed test must be updated here"
             )
         print(f"{len(runnable)} tests match {len(filters)} filters", flush=True)
-        print("+ " + " ".join([*command, "--", *group.test_args, *filters]), flush=True)
-        executed = subprocess.run([*command, "--", *group.test_args, *filters], cwd=ROOT)
+        # Every test binary runs, so one failure does not hide those after it.
+        run = [*command, "--no-fail-fast", "--", *group.test_args, *filters]
+        print("+ " + " ".join(run), flush=True)
+        executed = subprocess.run(run, cwd=ROOT)
         if executed.returncode != 0:
             raise SystemExit(f"{group.title}: tests failed with exit status {executed.returncode}")
     finally:

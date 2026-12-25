@@ -128,7 +128,8 @@ fn redact_word(word: &str, redact_next: &mut bool) -> String {
     }
     let credential_prefix = ["hf_", "sk-", "ghp_", "github_pat_", "xoxb-"]
         .iter()
-        .any(|prefix| bare.starts_with(prefix) && bare.len() >= prefix.len() + 6);
+        .any(|prefix| bare.starts_with(prefix) && bare.len() >= prefix.len() + 6)
+        || pumas_library::access::AccessPolicy::is_endpoint_key(bare);
     if credential_prefix {
         return word.replace(bare, "[redacted]");
     }

@@ -466,6 +466,7 @@ pub(crate) async fn start_server_with_startup(
                 connectors_dir: state.api.launcher_data_dir().join("connectors"),
                 registry: state.plugin_registry.clone(),
                 secrets: state.api.secret_store(),
+                access: state.api.access_policy()?,
                 tools: pumas_app_manager::source_build::HostTools::detect(),
                 // The cache every version manager's GitHub client shares.
                 github: pumas_library::network::GitHubClient::new(
@@ -488,6 +489,8 @@ pub(crate) async fn start_server_with_startup(
         .allow_methods([Method::GET, Method::POST])
         .allow_headers([
             header::CONTENT_TYPE,
+            // An endpoint key.
+            header::AUTHORIZATION,
             axum::http::HeaderName::from_static(
                 pumas_library::discovery::HTTP_INSTANCE_GENERATION_HEADER,
             ),
@@ -523,6 +526,10 @@ pub(crate) async fn start_server_with_startup(
             "/events/status-telemetry-updates",
             get(handle_status_telemetry_update_events),
         )
+        .route(
+            crate::handlers::model_card_assets::MODEL_CARD_ASSETS_PATH,
+            get(crate::handlers::model_card_assets::handle_model_card_asset),
+        )
         .route("/rpc", post(handle_rpc_route));
 
     #[cfg(feature = "inference-plugins")]
@@ -545,6 +552,8 @@ pub(crate) async fn start_server_with_startup(
     // inference and one for artifact transfers, so no one kind of in-flight
     // work can take another's share of the listener.
     let app = app.layer(ConcurrencyLimitLayer::new(MAX_IN_FLIGHT_RPC_REQUESTS));
+    #[cfg(feature = "inference-plugins")]
+    let app = app.route_layer(middleware::from_fn(crate::access::refuse_endpoint_keys));
 
     #[cfg(feature = "inference-plugins")]
     let inference = Router::new()
@@ -562,11 +571,15 @@ pub(crate) async fn start_server_with_startup(
             post(handle_audio_transcriptions),
         )
         .route("/v1/audio/speech", post(handle_audio_speech))
-        // Every `/v1` generation is the owner's; connector listeners pause
-        // while one is in flight. Their own calls never pass this layer.
+        // A `/v1` generation without a key is the owner's; connector listeners
+        // pause while one is in flight. Their own calls never pass this layer.
         .route_layer(middleware::from_fn_with_state(
             state.owner_activity.clone(),
             crate::connector_listener::track_owner_generation,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::access::authenticate,
         ));
     #[cfg(feature = "inference-plugins")]
     let artifacts = Router::new()
@@ -575,7 +588,11 @@ pub(crate) async fn start_server_with_startup(
             "/v1/artifacts/{id}",
             get(crate::handlers::handle_get_artifact)
                 .delete(crate::handlers::handle_delete_artifact),
-        );
+        )
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::access::authenticate,
+        ));
     #[cfg(feature = "inference-plugins")]
     let gateway = crate::gateway_admission::admitted(inference, artifacts);
     #[cfg(feature = "inference-plugins")]
@@ -870,7 +887,7 @@ fn build_provider_http_client() -> anyhow::Result<ProviderHttp> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     #[tokio::test]
     async fn shutdown_request_is_idempotent_and_visible_to_late_subscribers() {
         let request = super::ShutdownRequest::default();
@@ -1153,7 +1170,7 @@ mod tests {
         })
     }
 
-    pub(super) async fn start_test_server(
+    pub(crate) async fn start_test_server(
         api: PumasApi,
         launcher_root: &std::path::Path,
     ) -> anyhow::Result<ServerHandle> {

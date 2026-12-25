@@ -12,6 +12,7 @@
 //! answered as WAV or raw PCM without FFmpeg, or encoded into MP3, Opus,
 //! FLAC or AAC with it.
 use super::model_operations::{audio, ffmpeg, handle_model_operations};
+use crate::access::Caller;
 use crate::{http_transport::RequestDisconnect, server::AppState};
 use axum::{
     body::{to_bytes, Bytes},
@@ -75,11 +76,12 @@ fn request_id(route: &str) -> String {
 /// projection of its typed error (same status, code, outcome and reason).
 async fn run_operation(
     state: Arc<AppState>,
+    caller: Caller,
     disconnect: Option<Extension<RequestDisconnect>>,
     operation: Value,
 ) -> Result<Value, Response> {
     let body = Bytes::from(serde_json::to_vec(&operation).expect("operation is serializable"));
-    let response = handle_model_operations(State(state), disconnect, Ok(body)).await;
+    let response = handle_model_operations(State(state), caller, disconnect, Ok(body)).await;
     let status = response.status();
     let bytes = to_bytes(response.into_body(), MAX_OPERATION_RESPONSE_BYTES)
         .await
@@ -121,6 +123,7 @@ fn utf8(name: &str, value: &[u8]) -> Result<String, String> {
 /// `response_format` (`json` or `text`).
 pub async fn handle_audio_transcriptions(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     disconnect: Option<Extension<RequestDisconnect>>,
     form: Result<Multipart, MultipartRejection>,
 ) -> Response {
@@ -202,7 +205,7 @@ pub async fn handle_audio_transcriptions(
         "output": "text",
         "options": options,
     });
-    match run_operation(state, disconnect, operation).await {
+    match run_operation(state, caller, disconnect, operation).await {
         Ok(result) => {
             let text = result["text"].as_str().unwrap_or_default().to_owned();
             if as_text == Some(true) {
@@ -229,6 +232,7 @@ enum SpeechFormat {
 /// and `speed` (`1`). The audio is at the model's own sample rate.
 pub async fn handle_audio_speech(
     State(state): State<Arc<AppState>>,
+    caller: Caller,
     disconnect: Option<Extension<RequestDisconnect>>,
     body: Result<Json<Map<String, Value>>, JsonRejection>,
 ) -> Response {
@@ -287,7 +291,7 @@ pub async fn handle_audio_speech(
         "output": "pcm_s16le",
         "options": options,
     });
-    let result = match run_operation(state, disconnect, operation).await {
+    let result = match run_operation(state, caller, disconnect, operation).await {
         Ok(result) => result,
         Err(response) => return response,
     };

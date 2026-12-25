@@ -492,45 +492,44 @@ pub(crate) fn asset_id(document_path: &str, reference: &CardReference) -> String
     hex::encode(&hasher.finalize()[..16])
 }
 
-fn is_data_address(reference: &str) -> bool {
+pub(crate) fn is_data_address(reference: &str) -> bool {
     reference
         .get(..5)
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
 }
 
-/// The SVG image written into a document as a `data:` address.
+/// The SVG image written into a document as a `data:` address. One whose data
+/// cannot be decoded is empty, so it is refused where it would be shown.
 pub(crate) fn embedded_svg(reference: &str) -> Option<Vec<u8>> {
-    use base64::Engine;
-    if !is_data_address(reference) {
-        return None;
-    }
+    use base64::engine::{general_purpose::GeneralPurpose, DecodePaddingMode};
+    use base64::{alphabet, engine::GeneralPurposeConfig, Engine};
+    // As lenient as the page is.
+    const BASE64: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_allow_trailing_bits(true)
+            .with_decode_padding_mode(DecodePaddingMode::Indifferent),
+    );
     // Read as the page would: without line breaks and without a fragment.
     let url = Url::parse(reference).ok()?;
-    let address = url[url::Position::BeforePath..url::Position::AfterQuery].to_owned();
+    if url.scheme() != "data" {
+        return None;
+    }
+    let address = &url[url::Position::BeforePath..url::Position::AfterQuery];
     let (description, data) = address.split_once(',')?;
     let mut parameters = description.split(';').map(str::trim);
     if !parameters.next()?.eq_ignore_ascii_case("image/svg+xml") {
         return None;
     }
-    let data = urlencoding::decode_binary(data.as_bytes()).into_owned();
+    let mut data = urlencoding::decode_binary(data.as_bytes()).into_owned();
     if parameters
         .next_back()
         .is_some_and(|last| last.eq_ignore_ascii_case("base64"))
     {
-        let text = data
-            .into_iter()
-            .filter(|byte| !byte.is_ascii_whitespace())
-            .collect::<Vec<_>>();
-        let end = text
-            .iter()
-            .rposition(|byte| *byte != b'=')
-            .map_or(0, |at| at + 1);
-        base64::engine::general_purpose::STANDARD_NO_PAD
-            .decode(&text[..end])
-            .ok()
-    } else {
-        Some(data)
+        data.retain(|byte| !byte.is_ascii_whitespace());
+        data = BASE64.decode(&data).unwrap_or_default();
     }
+    Some(data)
 }
 
 /// How much of a file [`media_type`] needs to see.

@@ -580,7 +580,11 @@ async fn router_context_preparation_reloads_once_before_one_load_and_runtime_pro
                     snapshot.served_models[0].load_state,
                     ServedModelLoadState::Loading
                 );
-                ensure_router_context_change_allowed(&snapshot, &request.config.profile_id)?;
+                ensure_router_context_change_allowed(
+                    &snapshot,
+                    &request.config.profile_id,
+                    &request.model_id,
+                )?;
                 events.lock().unwrap().push("preset");
                 Ok(())
             },
@@ -615,14 +619,56 @@ async fn router_context_preparation_reloads_once_before_one_load_and_runtime_pro
     assert_eq!(events.last(), Some(&"props"));
 }
 
+/// Serve `app` on a loopback port until the returned sender stops it.
+async fn mock_router(
+    app: axum::Router,
+) -> (
+    String,
+    tokio::sync::oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app)
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await
+            .unwrap();
+    });
+    (endpoint, stop, server)
+}
+
+async fn prepare_selected_context(
+    endpoint: &str,
+    mutations: &std::cell::Cell<usize>,
+) -> Result<(), String> {
+    let client = crate::provider_clients::LlamaCppRouterClient::new(reqwest::Client::new());
+    prepare_router_context(
+        &client,
+        endpoint,
+        18000,
+        RouterReadiness {
+            model_id: "selected",
+            deadline: tokio::time::Instant::now() + Duration::from_secs(2),
+            require_loaded: false,
+        },
+        || Ok(true),
+        || Ok(true),
+        || async {
+            mutations.set(mutations.get() + 1);
+            Ok(())
+        },
+    )
+    .await
+}
+
 #[tokio::test]
-async fn router_context_preparation_rejects_active_or_malformed_catalog_without_mutation() {
-    use std::cell::Cell;
+async fn router_context_preparation_rejects_malformed_catalog_without_mutation() {
     let selected = serde_json::json!({"id":"selected","status":{"value":"unloaded","args":["llama-server","--ctx-size","4096"]}});
     let mut catalogs = [
-        serde_json::json!({"id":"other","status":{"value":"loaded"}}),
-        serde_json::json!({"id":"other","status":{"value":"loading"}}),
-        serde_json::json!({"id":"other","status":{"value":"sleeping"}}),
         serde_json::json!({"id":"other","status":{"value":"invalid"}}),
         serde_json::json!({"id":"selected","status":{"value":"unloaded"}}),
     ]
@@ -642,40 +688,163 @@ async fn router_context_preparation_rejects_active_or_malformed_catalog_without_
                 async move { axum::Json(catalog) }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let server = axum::serve(listener, app).with_graceful_shutdown(async {
-            let _ = stopped.await;
-        });
-        let mutations = Cell::new(0);
-        let check = async {
-            let client = crate::provider_clients::LlamaCppRouterClient::new(reqwest::Client::new());
-            let result = prepare_router_context(
-                &client,
-                &endpoint,
-                18000,
-                RouterReadiness {
-                    model_id: "selected",
-                    deadline: tokio::time::Instant::now() + Duration::from_secs(2),
-                    require_loaded: false,
-                },
-                || Ok(true),
-                || Ok(true),
-                || async {
-                    mutations.set(mutations.get() + 1);
-                    Ok(())
-                },
-            )
-            .await;
-            stop.send(()).unwrap();
-            result
-        };
-        let (served, result) = tokio::join!(server, check);
-        served.unwrap();
+        let mutations = std::cell::Cell::new(0);
+        let (endpoint, stop, server) = mock_router(app).await;
+        let result = prepare_selected_context(&endpoint, &mutations).await;
+        stop.send(()).unwrap();
+        server.await.unwrap();
         assert!(result.is_err());
         assert_eq!(mutations.get(), 0);
     }
+}
+
+/// The reload would unload the selected model, so it is refused while that
+/// model runs at another context, with the context it runs at and the cure.
+#[tokio::test]
+async fn router_context_preparation_refuses_running_selected_model_without_mutation() {
+    for (state, args, named) in [
+        (
+            "loaded",
+            serde_json::json!(["llama-server", "--ctx-size", "4096"]),
+            "context 4096",
+        ),
+        (
+            "loading",
+            serde_json::json!(["llama-server", "-c", "4096"]),
+            "context 4096",
+        ),
+        (
+            "sleeping",
+            serde_json::json!(["llama-server"]),
+            "its default context",
+        ),
+    ] {
+        let catalog = serde_json::json!({"data":[
+            {"id":"selected","status":{"value":state,"args":args}},
+        ]});
+        let app = axum::Router::new().route(
+            "/v1/models",
+            axum::routing::get(move || {
+                let catalog = catalog.clone();
+                async move { axum::Json(catalog) }
+            }),
+        );
+        let mutations = std::cell::Cell::new(0);
+        let (endpoint, stop, server) = mock_router(app).await;
+        let error = prepare_selected_context(&endpoint, &mutations).await;
+        stop.send(()).unwrap();
+        server.await.unwrap();
+        let error = error.unwrap_err();
+        assert_eq!(
+            error,
+            format!("llama.cpp router is running this model with {named}; unload it before serving it with context 18000, because applying a new context reloads the model"),
+            "{state}"
+        );
+        assert_eq!(mutations.get(), 0);
+    }
+}
+
+/// A second model gets its own context while the first stays loaded: the
+/// preset reload replaces only the selected model's entry.
+#[tokio::test]
+async fn router_context_preparation_applies_context_beside_running_models() {
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    for other in ["loaded", "loading", "sleeping"] {
+        let reloads = Arc::new(AtomicUsize::new(0));
+        let observed = reloads.clone();
+        let app = axum::Router::new().route(
+            "/v1/models",
+            axum::routing::get(
+                move |query: axum::extract::Query<std::collections::HashMap<String, String>>| {
+                    let reloads = observed.clone();
+                    async move {
+                        if query.get("reload").map(String::as_str) == Some("1") {
+                            reloads.fetch_add(1, Ordering::SeqCst);
+                        }
+                        let selected = if reloads.load(Ordering::SeqCst) > 0 {
+                            serde_json::json!(["llama-server", "--ctx-size", "18000"])
+                        } else {
+                            serde_json::json!(["llama-server"])
+                        };
+                        axum::Json(serde_json::json!({"data":[
+                            {"id":"other","status":{"value":other,"args":["llama-server","--ctx-size","8192"]}},
+                            {"id":"selected","status":{"value":"unloaded","args":selected}},
+                        ]}))
+                    }
+                },
+            ),
+        );
+        let mutations = std::cell::Cell::new(0);
+        let (endpoint, stop, server) = mock_router(app).await;
+        let result = prepare_selected_context(&endpoint, &mutations).await;
+        stop.send(()).unwrap();
+        server.await.unwrap();
+        assert_eq!(result, Ok(()), "other model {other}");
+        assert_eq!(mutations.get(), 1);
+        assert_eq!(reloads.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn router_context_change_is_blocked_only_by_the_same_published_model() {
+    let request = request();
+    let serving = pumas_library::serving::ServingService::with_provider_registry(
+        pumas_library::ProviderRegistry::builtin(),
+    );
+    let loaded = |model_id: &str| ServedModelStatus {
+        model_id: model_id.into(),
+        model_alias: Some(model_id.into()),
+        provider: RuntimeProviderId::LlamaCpp,
+        profile_id: request.config.profile_id.clone(),
+        load_state: ServedModelLoadState::Loaded,
+        device_mode: RuntimeDeviceMode::Cpu,
+        device_id: None,
+        gpu_layers: None,
+        tensor_split: None,
+        context_size: Some(8192),
+        keep_loaded: true,
+        endpoint_url: None,
+        memory_bytes: None,
+        loaded_at: None,
+        last_error: None,
+        tool_calls: None,
+        reasoning: None,
+    };
+
+    let snapshot = serving
+        .record_loaded_model(loaded("models/other.gguf"))
+        .await;
+    assert_eq!(
+        ensure_router_context_change_allowed(
+            &snapshot,
+            &request.config.profile_id,
+            &request.model_id
+        ),
+        Ok(())
+    );
+
+    let snapshot = serving.record_loaded_model(loaded(&request.model_id)).await;
+    let error = ensure_router_context_change_allowed(
+        &snapshot,
+        &request.config.profile_id,
+        &request.model_id,
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("already serves this model with context 8192")
+            && error.contains("unload it before changing its context size"),
+        "{error}"
+    );
+
+    // Published ids keep the request's padding; the router and validation trim it.
+    let padded = format!(" {} ", request.model_id);
+    assert!(
+        ensure_router_context_change_allowed(&snapshot, &request.config.profile_id, &padded)
+            .is_err()
+    );
 }
 
 #[test]

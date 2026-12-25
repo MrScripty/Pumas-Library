@@ -63,6 +63,17 @@ Python environment. It needs no adapter code; see
   `memoryFraction` (`args` with `{value}`, and the `headroom` kept free on a
   GPU, and optionally on the CPU, as a `fraction` below 1 and `bytes`,
   whichever is larger).
+- `worker.launch.toolCalls` and `worker.launch.reasoning` (optional) declare
+  the server's output parsers. Each gives the `args` that pass a parser
+  (`{value}` and nothing else), ordered `rules`, and `otherParsers`: names a
+  preset may choose that no rule selects. A rule names its `parser` and at
+  least one fact the model must have: `modelTypes` or `architectures` from
+  its `config.json`, or `chatTemplateContains`, text its chat template must
+  contain. Every fact a rule names must hold, and the first rule that
+  matches wins. Parser names are ASCII letters, digits, `_`, `.` and `-`,
+  at most 64 characters: each becomes a preset choice id.
+  Each kind becomes a preset option (`tool_call_parser`,
+  `reasoning_parser`), so `placement.presetOptions` may not use those ids.
 - `placement.controls.<control>.args` renders the control's value
   (`{value}`), for example `--max-model-len {value}`.
 - `release.builds` lists the builds a release installs as, each with an `id`
@@ -132,8 +143,13 @@ list and the engine choices leave it out, and `get_connectors` lists it.
 - `controls` (`concurrency` with its `max`, `allowTools`, `vouchedOnly`) emit
   arguments. A switch is off unless it declares `"default": true`.
 - `events` map the connector's JSON-lines event types to Pumas's closed event
-  set; each Pumas event carries only its own fields. `results` lists which
-  error codes need the user and which may be retried; `stop` names the drain
+  set; each Pumas event carries only its own fields. `reconnecting` may carry
+  the connector's `reason` (why the connection ended, shown in the status)
+  and `tokenRefused` (a boolean that is true when the network refused the
+  box token). `results` lists which error codes need the user and which may
+  be retried, and `tokenRefused` the terminal codes that mean the network
+  refused the box token; for those the status tells the owner to remove the
+  enrolment and enrol again. `stop` names the drain
   and abort signals. `stop.drain.windowsEvent` (only `CTRL_BREAK_EVENT`)
   is the console event that drains it on Windows, where it runs in a
   console process group of its own; a connector with a Windows variant that
@@ -148,6 +164,18 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   declares Go in `release.buildTools` with its floor read from the fetched
   `go.mod`'s `go` line, never written in the manifest. No other tool or host
   is accepted.
+- A connector with published releases installs from a `github_release`
+  source with the `release_binary` installer. The source names the
+  release's checksum file (`checksums`, such as `SHA256SUMS`), and each
+  variant that installs from it names its `asset`, upstream's file name for
+  that platform. An asset is installed only when its SHA-256 matches the
+  digest GitHub publishes for it and the checksum file's line for it. Every
+  release is listed, prereleases included (`list_connector_versions`), and
+  any of them installs (`install_connector` with a `version`).
+- Several variants may target one host. Pumas uses the first `qualified`
+  one, in manifest order, else the first; a connector lists its release
+  variant before a source-build fallback, so the release takes over once
+  its evidence qualifies it.
 
 ## Changing a manifest
 

@@ -1,5 +1,7 @@
 import type { LucideIcon } from 'lucide-react';
 import type { CatalogRecoveryIdentity, CatalogRecoveryUnavailable } from '@pumas/desktop-contract';
+import type { ModelServeError } from './api-serving';
+import type { RuntimeProviderId } from './api-runtime-profiles';
 
 export type AppStatus = 'idle' | 'running' | 'installing' | 'error';
 export type AppIconState = 'running' | 'offline' | 'uninstalled' | 'error' | 'starting' | 'stopping';
@@ -83,12 +85,39 @@ export interface ModelCategory {
 
 export type RemoteSearchSource = 'huggingface' | 'cached';
 
+/** Which local store an offline record came from. */
+export type CachedDiscoverySource = 'anonymous-hf-detail-cache' | 'authenticated-hf-detail-cache' | 'hf-search-cache';
+/** Access the record reported when it was observed; search rows do not record it. */
+export type CachedDiscoveryVisibility = 'public-ungated' | 'gated' | 'private' | 'unknown';
+/** Whether the request that learned the record carried the user's Hugging Face token. */
+export type CachedDiscoverySeenWith = 'anonymous' | 'token';
+
 export interface CachedDiscoveryPresentation {
+  source: CachedDiscoverySource;
+  /** `null` when the record predates tagging. */
+  seenWith: CachedDiscoverySeenWith | null;
+  visibilityObserved: CachedDiscoveryVisibility;
   sourceUrl: string;
   observedAt: string;
   freshness: 'fresh' | 'stale';
   freshUntil: string | null;
   revisionObserved: string | null;
+}
+
+/** One engine's answer for a search result, owned by the backend's engine match. */
+export interface RuntimeProviderMatch {
+  provider: RuntimeProviderId;
+  display_name: string;
+  runnable: boolean;
+  refusal?: ModelServeError | null;
+}
+
+export interface ModelServingTask {
+  state: 'known' | 'unserved' | 'unknown';
+  tasks: string[];
+  category: string;
+  declared_task?: string | null;
+  reason: string;
 }
 
 export interface RemoteModelInfo {
@@ -110,14 +139,20 @@ export interface RemoteModelInfo {
       shardCount: number;
       label: string;
     } | null;
+    /** Library models that already hold this choice; absent when the library was not checked. */
+    libraryModelIds?: readonly string[] | null;
   }>;
   url: string;
   releaseDate?: string;
   downloads?: number | null;
   totalSizeBytes?: number | null;
   quantSizes?: Record<string, number>;
-  /** Compatible inference engines based on model formats */
+  /** Deprecated: a fixed format-to-engine table; read `runtimeProviders`. */
   compatibleEngines?: string[];
+  /** Every registered engine's backend answer for this repository: its task and formats. */
+  runtimeProviders?: RuntimeProviderMatch[];
+  /** The task the engines were matched on; absent when the result was not matched. */
+  servingTask?: ModelServingTask | null;
   modelCard?: Record<string, unknown> | null;
   /** When HuggingFace was observed (RFC 3339): the original search time for a cached result. */
   observedAt?: string;

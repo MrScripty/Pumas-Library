@@ -140,7 +140,10 @@ vi.mock('./hooks/useModels', () => ({
 vi.mock('./hooks/useActiveModelDownload', () => ({
   useActiveModelDownload: () => ({ activeDownload: null, activeDownloadCount: 0, activeDownloadError: null }),
 }));
-vi.mock('./hooks/useRuntimeInstalls', () => ({ useRuntimeInstalls: () => ({ installs: [], error: null }) }));
+vi.mock('./hooks/useRuntimeInstalls', () => ({
+  useRuntimeInstalls: () => ({ installs: [], failures: [], error: null }),
+  dismissRuntimeInstallFailure: vi.fn(),
+}));
 vi.mock('./hooks/useAppImportDialog', () => ({
   useAppImportDialog: () => ({ importPaths: [], showImportDialog: false }),
 }));
@@ -172,6 +175,13 @@ function runOptions(): ModelRunOptions {
   return {
     model_id: MODEL.id,
     trained_context_tokens: 32768,
+    serving_task: {
+      state: 'known',
+      tasks: ['chat', 'completion'],
+      category: 'llm',
+      declared_task: 'text-generation',
+      reason: 'llm models (text-generation) need an engine that serves chat or completion',
+    },
     estimate: { bytes: 5 * 1024 ** 3, basis: 'package_size_without_context' },
     memory: { ram_free_bytes: null, ram_total_bytes: null, vram_free_bytes: null, vram_total_bytes: null },
     providers: [{ provider: 'strata', runnable: true, refusal: null, placements: [placement], parallel_requests: null }],

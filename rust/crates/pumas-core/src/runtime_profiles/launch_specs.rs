@@ -14,8 +14,7 @@ use crate::models::{
 };
 use crate::providers::{ProviderBehavior, ProviderRegistry};
 use crate::serving::parallel_requests::{
-    basalt_slot_args, inherited_ollama_slots, llama_cpp_slot_args, AGENT_CLIENT_SLOTS,
-    OLLAMA_NUM_PARALLEL_ENV,
+    inherited_ollama_slots, llama_cpp_slot_args, AGENT_CLIENT_SLOTS, OLLAMA_NUM_PARALLEL_ENV,
 };
 use crate::{PumasError, Result};
 
@@ -195,6 +194,8 @@ pub(super) fn derive_managed_profile_launch_specs(
             device: profile.device.clone(),
             automatic_placement: preset.automatic_placement,
             host_slots: preset.host_slots,
+            preset_choices: preset.choices,
+            output_parsers: None,
         });
     }
 
@@ -411,19 +412,12 @@ fn profile_runtime_extra_args(
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::BasaltServe,
         ) => {
+            // No `--gpu`: the profile's device visibility selects the card
+            // (see `basalt_distribution::prepare_launch`). The slot flags are
+            // added at launch in the form the installed release declares.
             let mut args = vec!["-B".into(), "-m".into(), "serve.server".into()];
             args.extend(runtime_listener_args(endpoint_url, port)?);
-            args.extend([
-                "--gpu".into(),
-                "auto".into(),
-                "--vision".into(),
-                "dynamic".into(),
-            ]);
-            // Unset keeps Basalt's own default of one slot and passes nothing,
-            // so a Basalt without `--parallel` still starts.
-            if let Some(slots) = profile.scheduler.parallel_requests {
-                args.extend(basalt_slot_args(slots));
-            }
+            args.extend(["--vision".into(), "dynamic".into()]);
             Ok(args)
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(
@@ -1133,6 +1127,52 @@ mod onnx_host_tests {
 }
 
 #[cfg(test)]
+mod sd_serve_tests {
+    use super::*;
+    use crate::models::{RuntimeProviderId, RuntimeProviderMode};
+
+    /// An `sd_serve` profile launches `sd-server` with its own listener
+    /// option names on the profile's loopback endpoint, inside the profile's
+    /// runtime directory; the model's arguments are added at launch.
+    #[test]
+    fn an_sd_serve_profile_listens_with_sd_servers_own_options() {
+        let mut config = RuntimeProfilesConfigFile::default_seed();
+        let profile = &mut config.profiles[0];
+        profile.provider = RuntimeProviderId::SdCpp;
+        profile.provider_mode = RuntimeProviderMode::SdServe;
+        profile.endpoint_url = None;
+        profile.port = None;
+        let launcher_root = Path::new("fixture-root");
+        let specs = derive_managed_profile_launch_specs(
+            launcher_root,
+            &config,
+            &ProviderRegistry::builtin(),
+        )
+        .unwrap();
+        let [spec] = specs.as_slice() else {
+            panic!("expected one managed profile")
+        };
+        assert_eq!(
+            spec.launch_strategy,
+            RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::SdServe)
+        );
+        let port = spec.port.value().to_string();
+        assert_eq!(
+            spec.extra_args,
+            ["--listen-ip", "127.0.0.1", "--listen-port", port.as_str()]
+        );
+        assert_eq!(
+            spec.endpoint_url.as_str().trim_end_matches('/'),
+            format!("http://127.0.0.1:{port}")
+        );
+        assert!(spec
+            .runtime_dir
+            .starts_with(launcher_root.join("launcher-data").join("runtime-profiles")));
+        assert!(spec.log_file.starts_with(&spec.runtime_dir));
+    }
+}
+
+#[cfg(test)]
 #[path = "launch_specs_parallel_tests.rs"]
 mod parallel_request_tests;
 
@@ -1170,9 +1210,20 @@ mod openai_server_tests {
         device: RuntimeDeviceMode,
         behavior: ProviderBehavior,
     ) -> RuntimeProfileLaunchSpec {
+        spec_with_options(provider, mode, device, behavior, Default::default())
+    }
+
+    fn spec_with_options(
+        provider: RuntimeProviderId,
+        mode: RuntimeProviderMode,
+        device: RuntimeDeviceMode,
+        behavior: ProviderBehavior,
+        options: std::collections::BTreeMap<String, crate::models::PresetOptionValue>,
+    ) -> RuntimeProfileLaunchSpec {
         let mut config = RuntimeProfilesConfigFile::default_seed();
         config.profiles.truncate(1);
         let profile = &mut config.profiles[0];
+        profile.options = options;
         profile.provider = provider;
         profile.provider_mode = mode;
         profile.device.mode = device;
@@ -1215,6 +1266,70 @@ mod openai_server_tests {
             );
         }
         assert!(!spec.env_vars.contains_key("CUDA_VISIBLE_DEVICES"));
+    }
+
+    /// Each parser kind is passed exactly once when Automatic or a named
+    /// parser chooses it, and not at all when the preset turns it off: the
+    /// preset option's own arguments and the model's rules never both pass
+    /// one.
+    #[tokio::test]
+    async fn a_parser_reaches_the_launch_once_whatever_chooses_it() {
+        use crate::models::PresetOptionValue;
+        let package = tempfile::tempdir().unwrap();
+        std::fs::write(
+            package.path().join("tokenizer_config.json"),
+            serde_json::json!({"chat_template": "<tool_call> {% if enable_thinking %}<think>"})
+                .to_string(),
+        )
+        .unwrap();
+        let format = crate::providers::output_parsers::ModelFormat::read(package.path()).await;
+        let launch = behavior("vllm").openai_server.unwrap().launch;
+        for (tool_choice, expected) in [
+            (None, Some("hermes")),
+            (Some("auto"), Some("hermes")),
+            (Some("llama3_json"), Some("llama3_json")),
+            (Some("off"), None),
+        ] {
+            let options = tool_choice
+                .map(|choice| {
+                    std::collections::BTreeMap::from([(
+                        "tool_call_parser".to_string(),
+                        PresetOptionValue::Choice(choice.to_string()),
+                    )])
+                })
+                .unwrap_or_default();
+            let spec = spec_with_options(
+                RuntimeProviderId::Vllm,
+                RuntimeProviderMode::VllmServe,
+                RuntimeDeviceMode::Gpu,
+                behavior("vllm"),
+                options,
+            );
+            let (parser_args, _) = launch.output_parsers("vLLM", &format, &spec.preset_choices);
+            let args: Vec<String> = parser_args.into_iter().chain(spec.extra_args).collect();
+            let passed: Vec<_> = args
+                .iter()
+                .enumerate()
+                .filter(|(_, arg)| *arg == "--tool-call-parser")
+                .map(|(index, _)| args[index + 1].as_str())
+                .collect();
+            assert_eq!(
+                passed,
+                expected.into_iter().collect::<Vec<_>>(),
+                "{tool_choice:?}"
+            );
+            let auto_choice = args
+                .iter()
+                .filter(|arg| *arg == "--enable-auto-tool-choice")
+                .count();
+            assert_eq!(auto_choice, passed.len(), "{tool_choice:?}");
+            // The reasoning parser is still chosen from the model.
+            let reasoning = args
+                .iter()
+                .filter(|arg| *arg == "--reasoning-parser")
+                .count();
+            assert_eq!(reasoning, 1, "{tool_choice:?}");
+        }
     }
 
     #[test]

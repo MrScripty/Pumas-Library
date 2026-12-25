@@ -2,13 +2,15 @@
 //! stable-diffusion.cpp runtime.
 //!
 //! What a served model accepts comes from its runtime: the recipe declared for
-//! it (reference images for editing, a start frame for image-to-video, size
-//! and frame alignment, defaults) and the loaded model's capabilities. Video
-//! carries sound when the model's declaration fills the audio VAE slot.
+//! it (reference images and masks for editing, a start frame for
+//! image-to-video, size and frame alignment, defaults) and the loaded model's
+//! capabilities. Video carries sound when the model's declaration fills the
+//! audio VAE slot.
 //!
 //! A generation is an `sd-server` job. Pumas submits it, streams its progress,
 //! and cancels it through the job API when the caller leaves. Images return as
 //! PNG; videos are checked and published into the generated-artifact store.
+use super::parts::{check_images, checked_strength, image_prompt, ImagePrompt};
 use super::{error, reject, stream, types::*};
 use crate::artifacts::{retention::Limit, ArtifactStore, PublishError};
 use crate::handlers::artifacts::store;
@@ -97,17 +99,37 @@ pub(super) fn modalities(facts: &ServedFacts) -> (Vec<Modality>, Vec<Modality>) 
     (input, output)
 }
 
-/// Whether the capability takes an image: reference images for image
-/// generation (editing), a start frame for video.
+/// Whether the capability takes an image: for image generation, as a
+/// reference or as the source of a masked edit; for video, a start frame.
 pub(super) fn accepts_image(facts: &ServedFacts, capability: Capability) -> bool {
     match capability {
-        Capability::ImageGeneration => {
-            facts.supports(Mode::Image) && facts.feature(Mode::Image, "ref_images")
-        }
+        Capability::ImageGeneration => takes_references(facts) || takes_masks(facts),
         Capability::VideoGeneration => {
             facts.supports(Mode::Video) && facts.feature(Mode::Video, "init_image")
         }
         _ => false,
+    }
+}
+
+/// Whether an image to edit guides the generation as a reference.
+fn takes_references(facts: &ServedFacts) -> bool {
+    facts.supports(Mode::Image) && facts.feature(Mode::Image, "ref_images")
+}
+
+/// Whether a generation can start from a source image and change only what a
+/// mask marks. The runtime needs both: it refuses a mask without a source.
+fn takes_masks(facts: &ServedFacts) -> bool {
+    facts.supports(Mode::Image)
+        && facts.starts_from_image()
+        && facts.feature(Mode::Image, "mask_image")
+}
+
+/// The roles an image part may have for the capability.
+pub(super) fn image_roles(facts: &ServedFacts, capability: Capability) -> Vec<ImageRole> {
+    if capability == Capability::ImageGeneration && takes_masks(facts) {
+        vec![ImageRole::Mask]
+    } else {
+        Vec::new()
     }
 }
 
@@ -173,7 +195,8 @@ fn guidance_bound(facts: &ServedFacts, mode: Mode) -> OptionBound {
 }
 
 /// Bounds of image generation: sizes in the recipe's increment within the
-/// runtime's limits, steps, guidance, a seed, and the prompt bound.
+/// runtime's limits, steps, guidance, a seed, the prompt bound, and the
+/// strength of an edit that starts from its source image.
 pub(super) fn image_bounds(facts: &ServedFacts) -> Vec<OptionBound> {
     let mut bounds = vec![
         size_bound(facts, OptionName::Width, Mode::Image),
@@ -187,6 +210,12 @@ pub(super) fn image_bounds(facts: &ServedFacts) -> Vec<OptionBound> {
             MAX_PROMPT_CHARACTERS as f64,
         ),
     ];
+    if takes_masks(facts) {
+        bounds.push(OptionBound {
+            default: facts.default_f64(Mode::Image, "strength"),
+            ..plain(OptionName::Strength, 0., 1.)
+        });
+    }
     if accepts_image(facts, Capability::ImageGeneration) {
         bounds.extend(super::parts::image_bounds(1, false));
     }
@@ -280,12 +309,28 @@ fn choice(
     Ok(Some(value.clone()))
 }
 
+/// An encoded image as the request carries it.
+type Picture = (ImageEncoding, String);
+
+/// What the runtime does with a request's image.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ImageUse {
+    /// The generation starts from it (`init_image`).
+    source: bool,
+    /// It guides the generation (`ref_images`).
+    reference: bool,
+}
+
 /// A checked request ready for the runtime.
 #[derive(Debug, Clone, PartialEq)]
 struct Prepared {
     mode: Mode,
     prompt: String,
-    image: Option<(ImageEncoding, String)>,
+    image: Option<Picture>,
+    image_use: ImageUse,
+    /// White where the image may change.
+    mask: Option<Picture>,
+    strength: Option<f64>,
     width: u32,
     height: u32,
     frames: Option<u32>,
@@ -323,30 +368,11 @@ fn prepare(
             "the served model's runtime does not offer this generation mode",
         ));
     }
-    let (prompt, image) = match &request.input {
-        OperationInput::Text { text } => (text.clone(), None),
-        OperationInput::Prompt { parts } => {
-            let mut texts = Vec::new();
-            let mut image = None;
-            for part in parts {
-                match part {
-                    ContentPart::Text { text } => texts.push(text.as_str()),
-                    ContentPart::Image {
-                        encoding,
-                        data_base64,
-                    } if image.is_none() => image = Some((*encoding, data_base64.clone())),
-                    _ => {
-                        return Err(Rejection::new(
-                            ErrorCode::UnsupportedModality,
-                            "the prompt takes text parts and at most one image part",
-                        ))
-                    }
-                }
-            }
-            (texts.join("\n"), image)
-        }
-        _ => return Err(Rejection::invalid("generation takes text or a prompt")),
-    };
+    let ImagePrompt {
+        text: prompt,
+        image,
+        mask,
+    } = image_prompt(&request.input)?;
     if prompt.trim().is_empty() || prompt.chars().count() > MAX_PROMPT_CHARACTERS {
         return Err(Rejection::invalid(format!(
             "the prompt must be 1-{MAX_PROMPT_CHARACTERS} characters"
@@ -358,6 +384,52 @@ fn prepare(
             "this model's runtime declares no image input for this capability; send text only",
         ));
     }
+    if mask.is_some() && image_roles(facts, request.capability).is_empty() {
+        return Err(Rejection::new(
+            ErrorCode::UnsupportedModality,
+            "this model's runtime declares no masked editing for this capability; send the image \
+             without a mask",
+        ));
+    }
+    if mask.is_some() && image.is_none() {
+        return Err(Rejection::invalid(
+            "a mask needs the image it applies to, as an image part without a role",
+        ));
+    }
+    let image_use = match mode {
+        Mode::Video => ImageUse {
+            source: true,
+            reference: false,
+        },
+        // An unmasked edit stays a reference where the model takes one. With
+        // a mask the picture is also what the unmasked area is kept from.
+        Mode::Image => {
+            let reference = takes_references(facts);
+            ImageUse {
+                source: mask.is_some() || !reference,
+                reference,
+            }
+        }
+    };
+    let strength = match &request.options {
+        OperationOptions::ImageGeneration { strength, .. } => *strength,
+        _ => None,
+    };
+    if let Some(strength) = strength {
+        // The runtime ignores a strength it has no source image for.
+        if !takes_masks(facts) {
+            return Err(Rejection::invalid(
+                "this model does not start from a source image; omit options.strength",
+            ));
+        }
+        checked_strength(strength, image.is_some())?;
+        if !image_use.source {
+            return Err(Rejection::invalid(
+                "this model takes an image without a mask as a reference, which has no strength; \
+                 send a mask or omit options.strength",
+            ));
+        }
+    }
     let (width, height, seed, frames, fps, steps, guidance, sampling_method, scheduler) =
         match &request.options {
             OperationOptions::ImageGeneration {
@@ -368,6 +440,7 @@ fn prepare(
                 guidance,
                 sampling_method,
                 scheduler,
+                strength: _,
             } if mode == Mode::Image => (
                 *width,
                 *height,
@@ -470,6 +543,9 @@ fn prepare(
         mode,
         prompt,
         image,
+        image_use,
+        mask,
+        strength,
         width,
         height,
         frames,
@@ -483,15 +559,19 @@ fn prepare(
     })
 }
 
+fn data_url((encoding, data): &Picture) -> String {
+    let media = match encoding {
+        ImageEncoding::Png => "image/png",
+        ImageEncoding::Jpeg => "image/jpeg",
+    };
+    format!("data:{media};base64,{data}")
+}
+
 /// The native job request for a checked request.
 fn job_body(prepared: &Prepared) -> serde_json::Value {
-    let image = prepared.image.as_ref().map(|(encoding, data)| {
-        let media = match encoding {
-            ImageEncoding::Png => "image/png",
-            ImageEncoding::Jpeg => "image/jpeg",
-        };
-        format!("data:{media};base64,{data}")
-    });
+    let image = prepared.image.as_ref().map(data_url);
+    let source = image.clone().filter(|_| prepared.image_use.source);
+    let reference = image.filter(|_| prepared.image_use.reference);
     let mut body = serde_json::json!({
         "prompt": prepared.prompt,
         "width": prepared.width,
@@ -527,16 +607,22 @@ fn job_body(prepared: &Prepared) -> serde_json::Value {
         Mode::Image => {
             body["batch_count"] = 1.into();
             body["output_format"] = "png".into();
-            body["ref_images"] = serde_json::json!(image.into_iter().collect::<Vec<_>>());
+            body["ref_images"] = serde_json::json!(reference.into_iter().collect::<Vec<_>>());
+            if let Some(mask) = &prepared.mask {
+                body["mask_image"] = data_url(mask).into();
+            }
+            if let Some(strength) = prepared.strength {
+                body["strength"] = strength.into();
+            }
         }
         Mode::Video => {
             body["video_frames"] = prepared.frames.into();
             body["fps"] = prepared.fps.into();
             body["output_format"] = VIDEO_FORMAT.into();
-            if let Some(image) = image {
-                body["init_image"] = image.into();
-            }
         }
+    }
+    if let Some(source) = source {
+        body["init_image"] = source.into();
     }
     body
 }
@@ -590,14 +676,10 @@ pub(super) async fn dispatch(
         Ok(prepared) => prepared,
         Err(rejection) => return reject(id, rejection),
     };
-    if let Some((encoding, data)) = prepared.image.clone() {
-        let checked =
-            tokio::task::spawn_blocking(move || super::parts::checked_image(encoding, &data)).await;
-        match checked {
-            Ok(Ok(())) => {}
-            Ok(Err(rejection)) => return reject(id, rejection),
-            Err(_) => return reject(id, Rejection::invalid("image decoding failed")),
-        }
+    let size = (prepared.width, prepared.height);
+    if let Err(rejection) = check_images(prepared.image.clone(), prepared.mask.clone(), size).await
+    {
+        return reject(id, rejection);
     }
     let store = store(&state);
     let max_bytes = match store.retention().await {

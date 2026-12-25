@@ -21,6 +21,27 @@ function createModel(overrides: Partial<RemoteModelInfo> = {}): RemoteModelInfo 
     downloads: 1234,
     totalSizeBytes: null,
     compatibleEngines: ['llama.cpp', 'ollama'],
+    servingTask: {
+      state: 'known',
+      tasks: ['chat', 'completion'],
+      category: 'llm',
+      declared_task: 'text-generation',
+      reason: 'llm models (text-generation) need an engine that serves chat or completion',
+    },
+    runtimeProviders: [
+      { provider: 'ollama', display_name: 'Ollama', runnable: true, refusal: null },
+      { provider: 'llama_cpp', display_name: 'llama.cpp', runnable: true, refusal: null },
+      {
+        provider: 'trellis_cpp',
+        display_name: 'trellis.cpp',
+        runnable: false,
+        refusal: {
+          code: 'unsupported_task',
+          severity: 'non_critical',
+          message: 'trellis.cpp serves 3D generation, not llm models (text-generation)',
+        },
+      },
+    ],
     ...overrides,
   };
 }
@@ -106,7 +127,50 @@ describe('FindModelRow', () => {
     expect(within(row).getByText('Q4_K_M, Q8_0')).toBeInTheDocument();
     expect(within(row).getByLabelText(`${(1234).toLocaleString()} downloads`)).toBeInTheDocument();
     expect(within(row).getByText(/^Updated /)).toBeInTheDocument();
-    expect(within(row).getByText('llama.cpp, ollama')).toHaveAttribute('title', 'Engines that load these formats');
+  });
+
+  it('names the engines the backend says run the result, not the deprecated format table', () => {
+    render(<Row props={callbacks()} engineInfo={(provider) => ({ name: provider, iconSrc: `/${provider}.svg` })} />);
+    const row = screen.getByRole('listitem');
+    expect(within(row).getByText('Runs on Ollama, llama.cpp')).toBeInTheDocument();
+    expect(within(row).getByText('llama.cpp').closest('.engines-meta')).toHaveAttribute(
+      'title',
+      'llm models (text-generation) need an engine that serves chat or completion',
+    );
+    expect(within(row).queryByText('trellis.cpp')).not.toBeInTheDocument();
+    expect(within(row).queryByText('llama.cpp, ollama')).not.toBeInTheDocument();
+  });
+
+  it('labels engines matched on format only when the backend could not read the task', () => {
+    const reason = 'the repository declares no task, so engines are matched on artifact format only';
+    render(
+      <Row
+        props={callbacks()}
+        model={createModel({
+          kind: 'unknown',
+          servingTask: { state: 'unknown', tasks: [], category: 'unknown', declared_task: null, reason },
+        })}
+      />,
+    );
+    expect(screen.getByText('Loads its format, task unknown: Ollama, llama.cpp')).toBeInTheDocument();
+    expect(screen.getByText('Loads its format:').closest('.engines-meta')).toHaveAttribute('title', reason);
+    expect(screen.queryByText(/^Runs on/)).not.toBeInTheDocument();
+  });
+
+  it('shows no engines when the backend matched none', () => {
+    render(<Row props={callbacks()} model={createModel({ runtimeProviders: [] })} />);
+    expect(screen.queryByText(/^Runs on/)).not.toBeInTheDocument();
+  });
+
+  it('marks a choice the library already holds instead of offering it', () => {
+    const props = callbacks();
+    const options = exactOptions.map((option) =>
+      option.quant === 'Q4_K_M' ? { ...option, libraryModelIds: ['llm/org/test-model-q4'] } : option,
+    );
+    render(<Row props={props} model={createModel({ downloadOptions: options })} hasHydratedDetails />);
+    expect(screen.getByLabelText('Q4_K_M, already in your library')).toHaveClass('qbtn', 'have');
+    expect(screen.queryByRole('button', { name: /^Download Q4_K_M/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Download Q8_0, 4.00 GB' })).toBeInTheDocument();
   });
 
   it('searches by developer and opens the model page', () => {
@@ -289,6 +353,9 @@ describe('FindModelRow', () => {
   it('shows a saved observation without download choices but keeps existing download controls', () => {
     const props = callbacks();
     const cachedDiscovery = {
+      source: 'authenticated-hf-detail-cache' as const,
+      seenWith: 'token' as const,
+      visibilityObserved: 'gated' as const,
       freshness: 'stale' as const,
       sourceUrl: 'https://huggingface.co/api/models/org/test-model',
       observedAt: '2026-11-01T00:00:00Z',
@@ -306,6 +373,8 @@ describe('FindModelRow', () => {
     const observation = screen.getByLabelText('Cached discovery observation');
     expect(observation).toHaveTextContent('Cached observation · stale');
     expect(observation).toHaveTextContent('Revision observed: Not recorded');
+    expect(observation).toHaveTextContent('Seen: with your Hugging Face token');
+    expect(observation).toHaveTextContent('Access when observed: gated');
     expect(screen.getByText('Switch to Hugging Face search for current download details.')).toBeInTheDocument();
     expect(screen.getByText('Download details require online check')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /download options|queue another/i })).not.toBeInTheDocument();

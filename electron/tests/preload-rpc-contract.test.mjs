@@ -185,7 +185,11 @@ test('runtime provider discovery sends no parameters and rejects malformed descr
 
 test('runtime installs decode the backend list and reject malformed ones', async () => {
   const harness = loadCompiledPreload();
-  const valid = { success: true, installs: [{ app_id: 'torch', tag: '2.11.0', progress: null }] };
+  const valid = {
+    success: true,
+    installs: [{ app_id: 'torch', tag: '2.11.0', progress: null }],
+    failures: [{ app_id: 'llama-cpp', tag: 'b2', started_at: '2026-12-22T10:00:00+00:00', error: 'refused' }],
+  };
   harness.respondWith(valid);
   assert.deepEqual(toPlainValue(await harness.api.list_runtime_installs()), valid);
   assert.equal(harness.invocations.at(-1)?.[1], 'list_runtime_installs');
@@ -193,10 +197,32 @@ test('runtime installs decode the backend list and reject malformed ones', async
     { ...valid, installs: [{ app_id: 'torch', progress: null }] },
     { ...valid, installs: [{ app_id: 7, tag: '2.11.0', progress: null }] },
     { ...valid, installs: 'none' },
+    { ...valid, failures: [{ app_id: 'llama-cpp', tag: 'b2', error: 'refused' }] },
+    { success: true, installs: [] },
     { ...valid, success: false },
   ]) {
     harness.respondWith(invalid);
     await assert.rejects(harness.api.list_runtime_installs(), {
+      name: 'DesktopContractError', status: 'invalid',
+    });
+  }
+});
+
+test('runtime install failure dismissal sends the attempt and reports a reason when nothing is cleared', async () => {
+  const harness = loadCompiledPreload();
+  const notKept = { success: true, dismissed: false, reason: 'llama.cpp keeps no failed install that started at x' };
+  harness.respondWith(notKept);
+  assert.deepEqual(
+    toPlainValue(await harness.api.dismiss_runtime_install_failure('llama-cpp', '2026-12-22T10:00:00+00:00')),
+    notKept
+  );
+  assert.equal(harness.invocations.at(-1)?.[1], 'dismiss_runtime_install_failure');
+  assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), {
+    app_id: 'llama-cpp', started_at: '2026-12-22T10:00:00+00:00',
+  });
+  for (const invalid of [{ success: true }, { success: true, dismissed: 1 }, { ...notKept, extra: true }]) {
+    harness.respondWith(invalid);
+    await assert.rejects(harness.api.dismiss_runtime_install_failure('llama-cpp', 'x'), {
       name: 'DesktopContractError', status: 'invalid',
     });
   }
@@ -225,6 +251,18 @@ test('model run options send the model id and reject malformed verdicts', async 
   assert.deepEqual(toPlainValue(await harness.api.get_model_run_options('llm/qwen')), valid);
   assert.equal(harness.invocations.at(-1)?.[1], 'get_model_run_options');
   assert.deepEqual(toPlainValue(harness.invocations.at(-1)?.[2]), { model_id: 'llm/qwen' });
+  // The task the engines were matched on is optional, so replies from
+  // backends that predate it still decode.
+  const withTask = { ...valid, options: { ...valid.options, serving_task: {
+    state: 'known', tasks: ['chat', 'completion'], category: 'llm', declared_task: 'text-generation',
+    reason: 'llm models (text-generation) need an engine that serves chat or completion',
+  } } };
+  harness.respondWith(withTask);
+  assert.deepEqual(toPlainValue(await harness.api.get_model_run_options('llm/qwen')), withTask);
+  harness.respondWith({ ...withTask, options: { ...withTask.options, serving_task: { ...withTask.options.serving_task, state: 'maybe' } } });
+  await assert.rejects(harness.api.get_model_run_options('llm/qwen'), {
+    name: 'DesktopContractError', status: 'invalid',
+  });
   // A draft run travels with the model id.
   const draft = { profile_id: 'llama-gpu', device_mode: 'gpu', context_size: 4096, parallel_requests: 2 };
   harness.respondWith(valid);

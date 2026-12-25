@@ -162,8 +162,12 @@ async fn public_new_query_and_browse_work_after_upstream_stop_and_preserve_prove
         found.iter().map(|m| m.repo_id.as_str()).collect::<Vec<_>>(),
         ["acme/Alpha", "acme/Beta"]
     );
-    assert_eq!(provenance(&found[0])["freshness"], "fresh");
-    assert_eq!(provenance(&found[1])["freshness"], "stale");
+    // Nothing expires by age: a two-day-old record is as fresh as a new one
+    // and has no end time.
+    for model in &found {
+        assert_eq!(provenance(model)["freshness"], "fresh");
+        assert!(provenance(model)["fresh_until"].is_null());
+    }
     for model in &found {
         let evidence = provenance(model);
         assert_eq!(evidence["source"], "anonymous-hf-detail-cache");
@@ -172,7 +176,7 @@ async fn public_new_query_and_browse_work_after_upstream_stop_and_preserve_prove
             format!("{}/models/{}", source.base, model.repo_id)
         );
         assert!(evidence["observed_at"].as_str().is_some());
-        assert!(evidence["fresh_until"].as_str().is_some());
+        assert!(evidence["fresh_until"].is_null());
         assert_eq!(evidence["revision_observed"], "a".repeat(40));
         assert_eq!(evidence["discovery_only"], true);
         assert_eq!(evidence["visibility_observed"], "public-ungated");
@@ -211,7 +215,90 @@ async fn public_new_query_and_browse_work_after_upstream_stop_and_preserve_prove
 }
 
 #[tokio::test]
-async fn public_browse_excludes_private_gated_unknown_disabled_and_duplicate_visibility() {
+async fn a_detail_left_out_of_the_listing_does_not_return_through_its_search_row() {
+    let bodies = [
+        (
+            "acme/disabled",
+            "\"private\":false,\"gated\":false,\"disabled\":true",
+        ),
+        ("acme/malformed", "\"private\":\"false\",\"gated\":false"),
+        ("acme/public", "\"private\":false,\"gated\":false"),
+    ]
+    .into_iter()
+    .map(|(repo, visibility)| {
+        (
+            repo.to_string(),
+            format!(
+                r#"{{"modelId":"{repo}","sha":"{}",{visibility}}}"#,
+                "a".repeat(40)
+            ),
+        )
+    })
+    .collect();
+    let mut source = LocalSource::new(bodies, "max-age=3600").await;
+    let root = tempfile::tempdir().unwrap();
+    let cache =
+        Arc::new(model_library::HfSearchCache::new(root.path().join("search.sqlite")).unwrap());
+    // Each repository also has a search row, as after an ordinary search.
+    for repo in [
+        "acme/disabled",
+        "acme/malformed",
+        "acme/public",
+        "acme/searched",
+    ] {
+        cache
+            .cache_repo_details(&models::HuggingFaceModel {
+                repo_id: repo.into(),
+                name: repo.into(),
+                developer: "acme".into(),
+                kind: "text-generation".into(),
+                formats: vec![],
+                quants: vec![],
+                download_options: vec![],
+                url: String::new(),
+                release_date: None,
+                model_card: None,
+                license: None,
+                downloads: None,
+                total_size_bytes: None,
+                quant_sizes: None,
+                compatible_engines: vec![],
+                runtime_providers: Vec::new(),
+                serving_task: None,
+                observed_at: None,
+                cached: false,
+            })
+            .unwrap();
+    }
+    let api = super::super::tests::recovery_api_fixture_with_search_cache(
+        root.path(),
+        Some(source.base.clone()),
+        Some(cache),
+    )
+    .await;
+    let client = api.primary().hf_client.as_ref().unwrap();
+    client.set_metadata_fixture_auth(None).await;
+    learn(&api, &["acme/disabled", "acme/malformed", "acme/public"]).await;
+    source.stop().await;
+    let found = api.search_hf_models("cache:", None, 100).await.unwrap();
+    assert_eq!(
+        found
+            .iter()
+            .map(|model| (
+                model.repo_id.as_str(),
+                provenance(model)["source"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("acme/public", "anonymous-hf-detail-cache"),
+            ("acme/searched", "hf-search-cache"),
+        ]
+    );
+    api.shutdown_downloads().await.unwrap();
+}
+
+#[tokio::test]
+async fn browse_lists_observed_visibility_and_excludes_disabled_and_malformed_visibility() {
     let variants = [
         ("public", "\"private\":false,\"gated\":false"),
         ("private", "\"private\":true,\"gated\":false"),
@@ -259,25 +346,39 @@ async fn public_browse_excludes_private_gated_unknown_disabled_and_duplicate_vis
     let before = snapshot(root.path());
     source.stop().await;
     let found = api.search_hf_models("cache:", None, 100).await.unwrap();
+    // Gated and private records stay listed, labelled with what was observed.
+    // Disabled repositories and bodies whose visibility cannot be read
+    // (wrong types, duplicate fields) are not listed.
     assert_eq!(
         found
             .iter()
-            .map(|model| model.repo_id.as_str())
+            .map(|model| (
+                model.repo_id.as_str(),
+                provenance(model)["visibility_observed"].as_str().unwrap()
+            ))
             .collect::<Vec<_>>(),
-        ["acme/public"]
+        [
+            ("acme/boolgated", "gated"),
+            ("acme/gated", "gated"),
+            ("acme/missing", "unknown"),
+            ("acme/missingprivate", "unknown"),
+            ("acme/null", "unknown"),
+            ("acme/private", "private"),
+            ("acme/public", "public-ungated"),
+        ]
     );
     assert_eq!(before, snapshot(root.path()));
     api.shutdown_downloads().await.unwrap();
 }
 
 #[tokio::test]
-async fn authenticated_details_never_enter_public_cache_browse_or_replace_anonymous_cards() {
+async fn signed_in_and_anonymous_details_both_appear_offline_and_stay_after_sign_out() {
     let mut source =
         LocalSource::new(records(&["acme/public", "acme/private"]), "max-age=3600").await;
     let root = tempfile::tempdir().unwrap();
     let api = source.api(root.path()).await;
     learn(&api, &["acme/public"]).await;
-    let before = snapshot(root.path());
+    let anonymous = std::fs::read(cache_path(root.path(), &source.base, "acme/public")).unwrap();
     let client = api.primary().hf_client.as_ref().unwrap();
     client
         .set_metadata_fixture_auth(Some("owned-local-fixture".into()))
@@ -287,16 +388,52 @@ async fn authenticated_details_never_enter_public_cache_browse_or_replace_anonym
         private.model_card.unwrap()["context"],
         "authenticated-private"
     );
-    assert_eq!(before, snapshot(root.path()));
-    source.stop().await;
-    let found = api.search_hf_models("cache:", None, 100).await.unwrap();
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0].repo_id, "acme/public");
+    // A signed-in lookup of a repository already seen anonymously is
+    // recorded apart and never replaces the anonymous card.
+    client.get_model_info_cached("acme/public").await.unwrap();
     assert_eq!(
-        found[0].model_card.as_ref().unwrap()["context"],
-        "anonymous-public"
+        anonymous,
+        std::fs::read(cache_path(root.path(), &source.base, "acme/public")).unwrap()
     );
-    assert_eq!(source.count(), 2);
+    assert!(!cache_path(root.path(), &source.base, "acme/private").exists());
+    client.set_metadata_fixture_auth(None).await;
+    source.stop().await;
+    let before = snapshot(root.path());
+    let found = api.search_hf_models("cache:", None, 100).await.unwrap();
+    let listed: Vec<_> = found
+        .iter()
+        .map(|model| {
+            (
+                model.repo_id.as_str(),
+                provenance(model)["source"].as_str().unwrap(),
+                provenance(model)["seen_with"].as_str().unwrap(),
+                provenance(model)["visibility_observed"].as_str().unwrap(),
+                model.model_card.as_ref().unwrap()["context"]
+                    .as_str()
+                    .unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                "acme/private",
+                "authenticated-hf-detail-cache",
+                "token",
+                "private",
+                "authenticated-private"
+            ),
+            (
+                "acme/public",
+                "anonymous-hf-detail-cache",
+                "anonymous",
+                "public-ungated",
+                "anonymous-public"
+            ),
+        ]
+    );
+    assert_eq!(source.count(), 3);
     assert_eq!(before, snapshot(root.path()));
     api.shutdown_downloads().await.unwrap();
 }
@@ -441,7 +578,8 @@ async fn public_limits_and_native_pagination_and_filters_are_deterministic() {
         .await
         .unwrap();
     assert_eq!(gamma[0].repo_id, "acme/Gamma");
-    assert_eq!(provenance(&gamma[0])["freshness"], "stale");
+    // A no-cache record is retained and reused like any other.
+    assert_eq!(provenance(&gamma[0])["freshness"], "fresh");
     assert!(provenance(&gamma[0])["revision_observed"].is_null());
     assert!(api
         .search_hf_models("cache:", None, 0)
@@ -468,38 +606,35 @@ async fn public_limits_and_native_pagination_and_filters_are_deterministic() {
         client.search_cached_model_details(&params).await.unwrap()[0].repo_id,
         "acme/Beta"
     );
+    // Paging past the retained rows returns none rather than an error.
     let params = model_library::HfSearchParams {
         offset: Some(257),
         ..Default::default()
     };
-    assert!(client.search_cached_model_details(&params).await.is_err());
+    assert!(client
+        .search_cached_model_details(&params)
+        .await
+        .unwrap()
+        .is_empty());
     api.shutdown_downloads().await.unwrap();
 }
 
 #[tokio::test]
-async fn public_discovery_refuses_incomplete_and_over_record_inventory() {
+async fn public_discovery_reads_past_the_former_record_and_scan_limits() {
+    // Detail records share the HF cache size bound and have no count or scan
+    // limit of their own: unreadable records, many other files and an
+    // oversized record are skipped, not refused.
     let mut source = LocalSource::new(records(&["acme/public"]), "max-age=3600").await;
     let root = tempfile::tempdir().unwrap();
     let api = source.api(root.path()).await;
     learn(&api, &["acme/public"]).await;
     source.stop().await;
-    for index in 0..256 {
+    for index in 0..300 {
         std::fs::write(
             root.path()
                 .join("cache")
                 .join(format!("hf_{index:064x}_metadata_v1.json")),
             b"{}",
-        )
-        .unwrap();
-    }
-    let before = snapshot(root.path());
-    assert!(api.search_hf_models("cache:", None, 100).await.is_err());
-    assert_eq!(before, snapshot(root.path()));
-    for index in 0..256 {
-        std::fs::remove_file(
-            root.path()
-                .join("cache")
-                .join(format!("hf_{index:064x}_metadata_v1.json")),
         )
         .unwrap();
     }
@@ -510,28 +645,24 @@ async fn public_discovery_refuses_incomplete_and_over_record_inventory() {
         )
         .unwrap();
     }
-    assert!(api.search_hf_models("cache:", None, 100).await.is_err());
-    assert_eq!(
-        std::fs::read_dir(root.path().join("cache"))
-            .unwrap()
-            .count(),
-        4097
-    );
-    for index in 0..4096 {
-        std::fs::remove_file(root.path().join("cache").join(format!("foreign-{index}"))).unwrap();
-    }
     let oversized = root
         .path()
         .join("cache")
         .join(format!("hf_{}_metadata_v1.json", "f".repeat(64)));
-    let file = std::fs::File::create(&oversized).unwrap();
-    file.set_len(model_library::HuggingFaceClient::MODEL_DETAIL_CACHE_BYTE_LIMIT)
+    std::fs::File::create(&oversized)
+        .unwrap()
+        .set_len(8 * 1024 * 1024)
         .unwrap();
-    assert!(api.search_hf_models("cache:", None, 100).await.is_err());
+    let before = snapshot(root.path());
+    let found = api.search_hf_models("cache:", None, 100).await.unwrap();
     assert_eq!(
-        std::fs::metadata(oversized).unwrap().len(),
-        model_library::HuggingFaceClient::MODEL_DETAIL_CACHE_BYTE_LIMIT
+        found
+            .iter()
+            .map(|model| model.repo_id.as_str())
+            .collect::<Vec<_>>(),
+        ["acme/public"]
     );
+    assert_eq!(before, snapshot(root.path()));
     api.shutdown_downloads().await.unwrap();
 }
 

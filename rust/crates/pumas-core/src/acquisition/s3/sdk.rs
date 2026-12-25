@@ -237,7 +237,8 @@ pub(super) enum Identity {
     Anonymous,
     /// Explicit request-scoped credentials; never cached or refreshed.
     Static(Credentials),
-    /// An ambient provider; the SDK's lazy identity cache refreshes it.
+    /// An ambient provider. The SDK's default identity cache refreshes it, and
+    /// keeps the last credentials of an instance role when a refresh fails.
     Provider(aws_credential_types::provider::SharedCredentialsProvider),
 }
 
@@ -259,7 +260,7 @@ pub(super) fn build(
             S3Addressing::VirtualHosted => endpoint.as_str().trim_end_matches('/').to_owned(),
         };
         let mut sdk = aws_sdk_s3::Config::builder()
-            .behavior_version(BehaviorVersion::v2026_01_12())
+            .behavior_version(BehaviorVersion::v2026_12_14())
             .region(Region::new(config.region.clone()))
             .endpoint_resolver(FixedEndpoint {
                 url,
@@ -287,9 +288,7 @@ pub(super) fn build(
             Identity::Static(credentials) => sdk
                 .identity_cache(IdentityCache::no_cache())
                 .credentials_provider(ExplicitProvider(credentials)),
-            Identity::Provider(provider) => sdk
-                .identity_cache(IdentityCache::lazy().build())
-                .credentials_provider(provider),
+            Identity::Provider(provider) => sdk.credentials_provider(provider),
             Identity::Anonymous => sdk
                 .identity_cache(IdentityCache::no_cache())
                 .allow_no_auth(),

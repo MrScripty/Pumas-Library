@@ -190,6 +190,76 @@ async fn llama_cpp_completions_receive_sampling_without_thinking() {
     assert_eq!(body["n_predict"], 4);
 }
 
+/// The body the gateway sends to Strata for `request`, after merging the
+/// model's saved settings. Strata runs only as a Pumas-owned process, which
+/// the proxy checks before it forwards, so this drives the gateway's merge
+/// step for the served Strata model directly; the forward that follows is
+/// the same for every runtime (see the llama.cpp tests above).
+async fn strata_body(state: &AppState, request: Value) -> Value {
+    let mut served = loaded_status("llm/test/thinker", "strata-profile", Some("thinker"));
+    served.provider = RuntimeProviderId::Strata;
+    served.endpoint_url = Some(RuntimeEndpointUrl::parse("http://127.0.0.1:9").unwrap());
+    let mut body = request;
+    apply_saved_settings(
+        state,
+        &served,
+        OpenAiGatewayEndpoint::ChatCompletions,
+        &mut body,
+    )
+    .await
+    .unwrap();
+    body
+}
+
+#[tokio::test]
+async fn strata_chat_receives_saved_sampling_and_template_thinking() {
+    let (_temp_dir, state) = gateway_test_state().await;
+    saved_text_model(&state).await;
+    let body = strata_body(
+        &state,
+        json!({"model": "llm/test/thinker", "messages": [], "max_completion_tokens": 32}),
+    )
+    .await;
+    assert_eq!(
+        body,
+        json!({
+            "model": "llm/test/thinker",
+            "messages": [],
+            // Stated by the request under the name Strata reads first: it
+            // wins over the saved 256.
+            "max_completion_tokens": 32,
+            "chat_template_kwargs": {"enable_thinking": true, "reasoning_effort": "high"},
+            "temperature": 0.3,
+            "top_k": 20,
+            "min_p": 0.05,
+            "repeat_penalty": 1.15,
+            "presence_penalty": 0.5,
+            "seed": 11
+        })
+    );
+}
+
+#[tokio::test]
+async fn strata_chat_receives_saved_thinking_off_and_a_stated_level_wins() {
+    let (_temp_dir, state) = gateway_test_state().await;
+    saved_text_model(&state).await;
+    save_settings(
+        &state,
+        "llm/test/thinker",
+        &[("reasoning_effort", json!("none"))],
+    )
+    .await;
+    let body = strata_body(&state, json!({"messages": []})).await;
+    assert_eq!(
+        body["chat_template_kwargs"],
+        json!({"enable_thinking": false})
+    );
+    assert!(body.get("reasoning_effort").is_none(), "{body}");
+    let body = strata_body(&state, json!({"messages": [], "reasoning_effort": "low"})).await;
+    assert!(body.get("chat_template_kwargs").is_none(), "{body}");
+    assert_eq!(body["reasoning_effort"], "low");
+}
+
 #[tokio::test]
 async fn ollama_chat_receives_only_the_fields_its_openai_endpoint_takes() {
     let body = sent_body(
@@ -254,6 +324,229 @@ async fn ollama_completions_receive_sampling_without_thinking() {
     );
 }
 
+/// A Transformers model folder whose own `tokenizer_config.json` template
+/// switches thinking (`enable_thinking`), as Qwen3's does, with saved
+/// settings.
+async fn saved_transformers_model(state: &AppState) {
+    save_library_model(
+        state,
+        "llm/test/thinker",
+        ("model.safetensors", b"fixture".to_vec()),
+        json!({"model_id": "llm/test/thinker", "model_type": "llm"}),
+    );
+    let directory = state
+        .api
+        .model_library()
+        .library_root()
+        .join("llm/test/thinker");
+    std::fs::write(
+        directory.join("config.json"),
+        json!({"model_type": "qwen3"}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        directory.join("tokenizer_config.json"),
+        json!({
+            "chat_template": "{%- if enable_thinking is defined and enable_thinking is false %}<think>\n\n</think>{%- endif %}"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    // The template switches thinking on and off; it takes no effort level.
+    let settings = state
+        .api
+        .get_inference_settings("llm/test/thinker")
+        .await
+        .unwrap();
+    let thinking = settings
+        .iter()
+        .find(|setting| setting.key == "reasoning_effort")
+        .unwrap();
+    let levels: Vec<_> = thinking
+        .constraints
+        .as_ref()
+        .and_then(|constraints| constraints.allowed_values.clone())
+        .unwrap()
+        .into_iter()
+        .map(|level| level["value"].clone())
+        .collect();
+    assert_eq!(levels, [json!("none"), json!("on")]);
+    save_settings(
+        state,
+        "llm/test/thinker",
+        &[
+            ("reasoning_effort", json!("none")),
+            ("temperature", json!(0.6)),
+            ("top_k", json!(0)),
+            ("repetition_penalty", json!(1.05)),
+            ("max_tokens", json!(256)),
+        ],
+    )
+    .await;
+}
+
+/// The gateway merges a Tier 1 server's saved settings into the request it
+/// forwards. A managed server needs a live owned session to proxy, so the
+/// merge is checked where the proxy calls it.
+#[tokio::test]
+async fn vllm_and_sglang_chat_receive_the_saved_thinking_and_sampling() {
+    for (provider, top_k) in [
+        (RuntimeProviderId::Vllm, json!(0)),
+        // SGLang refuses 0 and takes -1 for every token.
+        (RuntimeProviderId::Sglang, json!(-1)),
+    ] {
+        let (_temp_dir, state) = gateway_test_state().await;
+        saved_transformers_model(&state).await;
+        let mut served = loaded_status("llm/test/thinker", "text-profile", Some("thinker"));
+        served.provider = provider;
+        let mut body = json!({"model": "thinker", "messages": [], "max_completion_tokens": 64});
+        apply_saved_settings(
+            &state,
+            &served,
+            OpenAiGatewayEndpoint::ChatCompletions,
+            &mut body,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "model": "thinker",
+                "messages": [],
+                // The caller stated its own length.
+                "max_completion_tokens": 64,
+                "chat_template_kwargs": {"enable_thinking": false},
+                "temperature": 0.6,
+                "top_k": top_k,
+                "repetition_penalty": 1.05
+            }),
+            "{provider:?}"
+        );
+        // Completions take no chat template, so no thinking level.
+        let mut body = json!({"model": "thinker", "prompt": "hi"});
+        apply_saved_settings(
+            &state,
+            &served,
+            OpenAiGatewayEndpoint::Completions,
+            &mut body,
+        )
+        .await
+        .unwrap();
+        assert!(body.get("chat_template_kwargs").is_none(), "{body}");
+        assert_eq!(body["max_tokens"], 256);
+    }
+}
+
+#[tokio::test]
+async fn a_template_that_became_unreadable_still_gets_sampling_but_no_thinking() {
+    let (_temp_dir, state) = gateway_test_state().await;
+    saved_transformers_model(&state).await;
+    let directory = state
+        .api
+        .model_library()
+        .library_root()
+        .join("llm/test/thinker");
+    std::fs::write(directory.join("tokenizer_config.json"), "{not json").unwrap();
+    let mut served = loaded_status("llm/test/thinker", "text-profile", Some("thinker"));
+    served.provider = RuntimeProviderId::Vllm;
+    let mut body = json!({"model": "thinker", "messages": []});
+    apply_saved_settings(
+        &state,
+        &served,
+        OpenAiGatewayEndpoint::ChatCompletions,
+        &mut body,
+    )
+    .await
+    .unwrap();
+    assert!(body.get("chat_template_kwargs").is_none(), "{body}");
+    assert_eq!(body["temperature"], 0.6);
+    assert_eq!(body["max_tokens"], 256);
+}
+
+#[tokio::test]
+async fn an_unreadable_transformers_template_is_refused_by_the_editor_with_its_reason() {
+    let (_temp_dir, state) = gateway_test_state().await;
+    save_library_model(
+        &state,
+        "llm/test/thinker",
+        ("model.safetensors", b"fixture".to_vec()),
+        json!({"model_id": "llm/test/thinker", "model_type": "llm"}),
+    );
+    let directory = state
+        .api
+        .model_library()
+        .library_root()
+        .join("llm/test/thinker");
+    std::fs::write(directory.join("tokenizer_config.json"), "{not json").unwrap();
+    let error = state
+        .api
+        .get_inference_settings("llm/test/thinker")
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("could not be read (tokenizer_config.json: not valid JSON ("),
+        "{error}"
+    );
+}
+
+/// The Thinking Level choices the editor offers for a model.
+async fn thinking_levels(state: &AppState, model_id: &str) -> Result<Vec<Value>, String> {
+    let settings = state
+        .api
+        .get_inference_settings(model_id)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(settings
+        .iter()
+        .find(|setting| setting.key == "reasoning_effort")
+        .and_then(|setting| setting.constraints.as_ref())
+        .and_then(|constraints| constraints.allowed_values.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .map(|level| level["value"].clone())
+        .collect())
+}
+
+#[tokio::test]
+async fn a_changed_or_repaired_transformers_template_is_read_again() {
+    let (_temp_dir, state) = gateway_test_state().await;
+    saved_transformers_model(&state).await;
+    let template = state
+        .api
+        .model_library()
+        .library_root()
+        .join("llm/test/thinker/tokenizer_config.json");
+    // A new template is read, not the kept one.
+    std::fs::write(
+        &template,
+        json!({"chat_template": "{{ reasoning_effort }}"}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        thinking_levels(&state, "llm/test/thinker").await.unwrap(),
+        [json!("low"), json!("medium"), json!("high")]
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |bits| std::fs::Permissions::from_mode(bits);
+        std::fs::set_permissions(&template, mode(0o000)).unwrap();
+        // A privileged user reads the file whatever its mode.
+        if std::fs::read(&template).is_err() {
+            let error = thinking_levels(&state, "llm/test/thinker")
+                .await
+                .unwrap_err();
+            assert!(error.contains("tokenizer_config.json: "), "{error}");
+        }
+        std::fs::set_permissions(&template, mode(0o644)).unwrap();
+        assert_eq!(
+            thinking_levels(&state, "llm/test/thinker").await.unwrap(),
+            [json!("low"), json!("medium"), json!("high")]
+        );
+    }
+}
+
 #[tokio::test]
 async fn embeddings_and_unowned_models_receive_no_saved_settings() {
     let (endpoint, received) = spawn_recording_engine().await;
@@ -278,7 +571,9 @@ async fn embeddings_and_unowned_models_receive_no_saved_settings() {
     save_library_model(
         &state,
         "llm/test/thinker",
-        ("thinker.safetensors", b"fixture".to_vec()),
+        // A pickle checkpoint: no runtime Pumas serves it with applies
+        // saved settings.
+        ("thinker.bin", b"fixture".to_vec()),
         json!({
             "model_id": "llm/test/thinker",
             "model_type": "llm",

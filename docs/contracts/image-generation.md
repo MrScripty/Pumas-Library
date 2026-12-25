@@ -103,9 +103,12 @@ are not forwarded. Private additive result fields are never projected publicly;
 the public shape owns exactly `data[].b64_json` plus `metadata` with `seed`,
 `steps`, `guidance`, `memory_policy`, and `duration_seconds`.
 
+This endpoint takes no image. A model that only edits images is refused here with
+`400` `unsupported_input`. To edit an image, with or without a mask, use the
+[model operations contract](model-operations-v1.md#masks).
+
 The adapter loads any library Diffusers package whose `model_index.json`
-declares a text-to-image pipeline, or an image-to-image pipeline that diffusers
-maps to text-to-image, from the pipeline and component classes the index names
+declares an image pipeline this runtime can drive, from the pipeline and component classes the index names
 (each must be a class the installed `diffusers` or `transformers` exports;
 repository code is never run). Quantization comes from each component's own
 `quantization_config`. A package of single-file transformers (for example a

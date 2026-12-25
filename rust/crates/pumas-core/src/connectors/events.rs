@@ -83,6 +83,8 @@ pub struct EventRecord {
     pub engine: Option<Value>,
     pub capabilities: Vec<String>,
     pub retry_in_ms: Option<u64>,
+    /// Whether the network refused the box token (`reconnecting`).
+    pub token_refused: bool,
     pub outcome: Option<String>,
     /// The endpoint a `call` names, translated from its path.
     pub endpoint: Option<ConnectorEndpoint>,
@@ -205,6 +207,7 @@ fn map_event(mapping: &EventMapping, source_type: String, value: &Value) -> Even
         engine: None,
         capabilities: Vec::new(),
         retry_in_ms: None,
+        token_refused: false,
         outcome: None,
         endpoint: None,
         unmapped_endpoint: None,
@@ -239,6 +242,12 @@ fn map_event(mapping: &EventMapping, source_type: String, value: &Value) -> Even
         .as_deref()
         .and_then(|pointer| value.pointer(pointer))
         .and_then(Value::as_u64);
+    record.token_refused = detailed
+        .token_refused
+        .as_deref()
+        .and_then(|pointer| value.pointer(pointer))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     record.outcome = string_at(value, detailed.outcome.as_deref());
     if let Some(endpoint) = &detailed.endpoint {
         if let Some(path) = string_at(value, Some(&endpoint.field)) {
@@ -318,6 +327,31 @@ mod tests {
         };
         assert_eq!(retry.event, ConnectorEvent::Reconnecting);
         assert_eq!(retry.retry_in_ms, Some(1500));
+        assert_eq!(retry.reason, None);
+        assert!(!retry.token_refused);
+
+        // ct-agent's `disconnected` (internal/agent/event): why the
+        // connection ended, and whether the gateway refused the box token.
+        let DecodedLine::Event(off) = decoder.decode(
+            br#"{"v":1,"type":"disconnected","time":"t","reason":"box switched off by the gateway steward","was_connected":true,"token_refused":false,"retry_in_ms":1000}"#,
+            false,
+        ) else {
+            panic!("a disconnected event");
+        };
+        assert_eq!(
+            off.reason.as_deref(),
+            Some("box switched off by the gateway steward")
+        );
+        assert!(!off.token_refused);
+        assert!(!off.terminal_reason);
+        let DecodedLine::Event(refused) = decoder.decode(
+            br#"{"v":1,"type":"disconnected","reason":"the gateway refused the box token","was_connected":false,"token_refused":true,"retry_in_ms":2000}"#,
+            false,
+        ) else {
+            panic!("a disconnected event");
+        };
+        assert!(refused.token_refused);
+        assert_eq!(refused.retry_in_ms, Some(2000));
     }
 
     #[test]

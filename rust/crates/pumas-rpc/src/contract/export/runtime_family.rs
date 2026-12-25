@@ -10,10 +10,10 @@ use super::super::generated_artifacts::{
 use super::super::model_operations::{
     ArtifactRef, Availability, AvailabilityReason, CapabilitiesResponse, Capability,
     CapabilityDescriptor, ChoiceOptionName, DecisionAnswer, ErrorCode, ErrorResponse, FinishReason,
-    InputFormat, Modality, ModalitySet, ModelCapabilitiesReply, ModelLicense, ModelOperationReply,
-    OperationError, OperationResponse, OperationResult, OptionBound, OptionChoices, OptionName,
-    OutputFormat, Rejection, RelevanceScore, SemanticTask, UnavailableModality, CONTRACT_VERSION,
-    MAX_BYTES, MAX_EVENT_BYTES,
+    ImageRole, InputFormat, Modality, ModalitySet, ModelCapabilitiesReply, ModelLicense,
+    ModelOperationReply, OperationError, OperationResponse, OperationResult, OptionBound,
+    OptionChoices, OptionName, OutputFormat, Rejection, RelevanceScore, SemanticTask,
+    UnavailableModality, CONTRACT_VERSION, MAX_BYTES, MAX_EVENT_BYTES,
 };
 use super::super::{
     LauncherVersionOutcome, OllamaCreateModelOutcome, OllamaModelsOutcome,
@@ -22,9 +22,10 @@ use super::super::{
 use pumas_library::launcher::{LauncherUpdater, UpdateCheckResult};
 use pumas_library::models::{
     CommitInfo, DiskSpaceResponse, LaunchResponse, ModelServeError, ModelServeErrorCode,
-    ModelServeValidationResponse, ModelServingConfig, OllamaModel, OllamaRunningModel, ReleaseSize,
-    RuntimeDeviceMode, RuntimeProfileConfig, RuntimeProfileMutationResponse, RuntimeProviderId,
-    ServeModelRequest, ServeModelResponse, ServedModelStatus, ServingStatusSnapshot,
+    ModelServeValidationResponse, ModelServingConfig, OllamaModel, OllamaRunningModel,
+    ParserChoiceSource, ParserUnavailableReason, ReleaseSize, RuntimeDeviceMode,
+    RuntimeProfileConfig, RuntimeProfileMutationResponse, RuntimeProviderId, ServeModelRequest,
+    ServeModelResponse, ServedModelStatus, ServedOutputParsing, ServingStatusSnapshot,
     UnserveModelResponse,
 };
 use pumas_library::plugins::{ApiEndpoint, PanelSection};
@@ -293,6 +294,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             values: vec!["webp".into(), "png".into()],
             default: Some("webp".into()),
         }],
+        image_roles: vec![ImageRole::Mask],
     };
     let capabilities = CapabilitiesResponse {
         supported_contract_versions: vec![CONTRACT_VERSION],
@@ -316,6 +318,14 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             }],
         },
         capabilities: vec![descriptor],
+        tool_calls: Some(ServedOutputParsing::selected(
+            "hermes",
+            ParserChoiceSource::Model,
+        )),
+        reasoning: Some(ServedOutputParsing::unavailable(
+            ParserUnavailableReason::NoMatchingRule,
+            "the model's chat template (tokenizer_config.json) and config.json (model_type \"example\") match none of the plugin's reasoning parser rules",
+        )),
     };
 
     Ok(serde_json::json!({

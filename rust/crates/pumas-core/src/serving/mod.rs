@@ -6,6 +6,7 @@
 //! are preserved for consumers; new non-suspending receipt methods are synchronous.
 //! Poisoned state fails closed and is never replaced with an empty snapshot.
 
+pub mod engine_match;
 mod gateway_alias;
 mod observation;
 mod operation;
@@ -28,6 +29,8 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::broadcast;
 
+use engine_match::{ModelArtifacts, ProviderRefusal};
+pub use engine_match::{ModelServingTask, ModelTaskState, RuntimeProviderMatch};
 pub use gateway_alias::{effective_gateway_model_alias, MAX_GATEWAY_ALIAS_BYTES};
 use gateway_alias::{validate_gateway_alias_contract, validate_gateway_alias_is_unique};
 use placement::validate_provider_placement;
@@ -39,7 +42,7 @@ use crate::models::{
     ServingStatusEventKind, ServingStatusResponse, ServingStatusSnapshot, ServingStatusUpdateFeed,
     ServingStatusUpdateFeedResponse,
 };
-use crate::providers::{ExecutableArtifactFormat, ProviderBehavior, ProviderRegistry, ServingTask};
+use crate::providers::{ExecutableArtifactFormat, ProviderRegistry};
 
 const SERVING_STATUS_UPDATE_CHANNEL_CAPACITY: usize = 64;
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +66,8 @@ pub struct ServingValidationContext {
     /// (`cls.output.weight`), so a reranking runtime would score it with
     /// meaningless values.
     pub reranker_without_ranking_head: bool,
+    /// The model's task, which the provider must serve.
+    pub model_task: ModelServingTask,
     pub profile: Option<ServingValidationProfile>,
     pub served_models: Vec<ServedModelStatus>,
 }
@@ -564,17 +569,18 @@ fn validate_provider_artifact_compatibility(
 ) -> Vec<ModelServeError> {
     // A missing artifact is reported before the registry lookup.
     let refusal = if context.primary_artifact_format.is_none() {
-        Some(MISSING_ARTIFACT)
+        Some(engine_match::MISSING_ARTIFACT)
     } else if let Some(behavior) = provider_registry.get(request.config.provider) {
-        provider_artifact_refusal(
-            context.primary_artifact_format,
+        engine_match::provider_model_refusal(
+            ModelArtifacts::Primary(context.primary_artifact_format),
+            &context.model_task,
             context.reranker_without_ranking_head,
             behavior,
         )
     } else {
-        Some(ArtifactRefusal {
+        Some(ProviderRefusal {
             code: ModelServeErrorCode::UnsupportedProvider,
-            message: "selected provider is not registered",
+            message: "selected provider is not registered".into(),
         })
     };
     refusal
@@ -586,48 +592,6 @@ fn validate_provider_artifact_compatibility(
         })
         .into_iter()
         .collect()
-}
-
-/// Why a provider cannot execute a model's primary artifact.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ArtifactRefusal {
-    pub code: ModelServeErrorCode,
-    pub message: &'static str,
-}
-
-const MISSING_ARTIFACT: ArtifactRefusal = ArtifactRefusal {
-    code: ModelServeErrorCode::ModelNotExecutable,
-    message: "model has no executable primary artifact",
-};
-
-/// The artifact half of serving validation: whether `behavior` can execute a
-/// model whose primary artifact has `format`. Request validation and run-option
-/// discovery share it, so the run panel offers exactly what serving accepts.
-pub(crate) fn provider_artifact_refusal(
-    format: Option<ExecutableArtifactFormat>,
-    reranker_without_ranking_head: bool,
-    behavior: &ProviderBehavior,
-) -> Option<ArtifactRefusal> {
-    let Some(format) = format else {
-        return Some(MISSING_ARTIFACT);
-    };
-    if !behavior.supports_artifact_format(format) {
-        return Some(ArtifactRefusal {
-            code: ModelServeErrorCode::InvalidFormat,
-            message: "selected provider does not support this model artifact format",
-        });
-    }
-    if reranker_without_ranking_head && behavior.supports_serving_task(ServingTask::Reranking) {
-        return Some(ArtifactRefusal {
-            code: ModelServeErrorCode::InvalidFormat,
-            message: "this reranker GGUF has no ranking head (cls.output.weight), so llama.cpp \
-                 would return meaningless relevance scores; derive one with the \
-                 gguf_to_ranking_gguf conversion, use a GGUF converted for reranking, such as \
-                 ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF, or change the model's category if it \
-                 is a generative model",
-        });
-    }
-    None
 }
 
 fn profile_accepts_serving_operation(
@@ -663,7 +627,7 @@ mod tests {
         ModelServeErrorSeverity, ModelServingConfig, RuntimeDeviceMode, RuntimeProfileId,
         ServedModelLoadState,
     };
-    use crate::providers::ProviderBehavior;
+    use crate::providers::{ProviderBehavior, ServingTask};
 
     #[test]
     fn canonical_mutations_count_only_current_loaded_rows() {
@@ -721,6 +685,7 @@ mod tests {
             model_exists: true,
             primary_artifact_format: Some(ExecutableArtifactFormat::Gguf),
             reranker_without_ranking_head: false,
+            model_task: ModelServingTask::resolve("llm", [Some("text-generation")]),
             profile: Some(ServingValidationProfile {
                 provider: RuntimeProviderId::Ollama,
                 provider_mode: RuntimeProviderMode::OllamaServe,
@@ -847,6 +812,7 @@ mod tests {
             model_exists: true,
             primary_artifact_format: Some(ExecutableArtifactFormat::Onnx),
             reranker_without_ranking_head: false,
+            model_task: ModelServingTask::resolve("embedding", [Some("feature-extraction")]),
             profile: Some(ServingValidationProfile {
                 provider: RuntimeProviderId::OnnxRuntime,
                 provider_mode: RuntimeProviderMode::OnnxServe,
@@ -894,6 +860,8 @@ mod tests {
             memory_bytes: None,
             loaded_at: None,
             last_error: None,
+            tool_calls: None,
+            reasoning: None,
         }
     }
 
@@ -963,6 +931,8 @@ mod tests {
             memory_bytes: None,
             loaded_at: None,
             last_error: None,
+            tool_calls: None,
+            reasoning: None,
         };
 
         let loaded = service.record_loaded_model(status.clone()).await;
@@ -1209,6 +1179,36 @@ mod tests {
     }
 
     #[test]
+    fn validation_refuses_a_provider_that_does_not_serve_the_models_task() {
+        // trellis.cpp loads GGUF but serves only 3D generation (#286).
+        let service = ServingService::with_provider_registry(ProviderRegistry::from_behaviors([
+            ProviderBehavior::ollama(),
+            ProviderBehavior::trellis_cpp(),
+        ]));
+        let mut request = request();
+        request.config.provider = RuntimeProviderId::TrellisCpp;
+        let mut context = valid_context();
+        if let Some(profile) = context.profile.as_mut() {
+            profile.provider = RuntimeProviderId::TrellisCpp;
+            profile.provider_mode = RuntimeProviderMode::TrellisServe;
+        }
+
+        let response = service.validate_request(&request, &context);
+
+        assert!(!response.valid);
+        let error = response
+            .errors
+            .iter()
+            .find(|error| error.code == ModelServeErrorCode::UnsupportedTask)
+            .expect("task refusal");
+        assert_eq!(
+            error.message,
+            "trellis.cpp serves 3D generation, not llm models (text-generation); change the \
+             model's category if it is wrong"
+        );
+    }
+
+    #[test]
     fn reranking_runtimes_refuse_a_reranker_gguf_without_a_ranking_head() {
         let mut context = valid_context();
         context.reranker_without_ranking_head = true;
@@ -1435,8 +1435,10 @@ mod tests {
         assert!(response.valid);
     }
 
-    #[test]
-    fn validation_rejects_llama_cpp_router_context_change_with_loaded_models() {
+    fn router_context_request_and_context(
+        loaded_model: &str,
+        loaded_context: Option<u32>,
+    ) -> (ServeModelRequest, ServingValidationContext) {
         let mut request = request();
         request.config.provider = RuntimeProviderId::LlamaCpp;
         request.config.profile_id = RuntimeProfileId::parse("llama-router").unwrap();
@@ -1455,17 +1457,58 @@ mod tests {
             tensor_split: None,
             cpu_moe_layers: None,
         });
-        let mut loaded = loaded_status("models/loaded", "llama-router", Some("loaded"));
-        loaded.context_size = Some(4096);
+        let mut loaded = loaded_status(loaded_model, "llama-router", Some("loaded"));
+        loaded.context_size = loaded_context;
         context.served_models = vec![loaded];
+        (request, context)
+    }
 
-        let response = validate(&request, &context);
+    /// Each router model keeps its own preset context, so another loaded
+    /// model's context, or its default one, does not block this model's.
+    #[test]
+    fn validation_accepts_llama_cpp_router_context_beside_other_loaded_models() {
+        for (loaded_model, loaded_context) in [
+            ("models/loaded", Some(4096)),
+            ("models/loaded", None),
+            ("models/example", Some(8192)),
+        ] {
+            let (request, context) =
+                router_context_request_and_context(loaded_model, loaded_context);
 
-        assert!(!response.valid);
-        assert!(response.errors.iter().any(|error| {
-            error.code == ModelServeErrorCode::UnsupportedPlacement
-                && error.message.contains("cannot be changed")
-        }));
+            let response = validate(&request, &context);
+
+            assert!(
+                response.valid,
+                "{loaded_model} at {loaded_context:?}: {:?}",
+                response.errors
+            );
+        }
+    }
+
+    #[test]
+    fn validation_rejects_llama_cpp_router_context_change_of_the_loaded_model() {
+        for (loaded_context, named) in [(Some(4096), "context 4096"), (None, "its default context")]
+        {
+            let (request, context) =
+                router_context_request_and_context("models/example", loaded_context);
+
+            let response = validate(&request, &context);
+
+            assert!(!response.valid);
+            assert!(
+                response.errors.iter().any(|error| {
+                    error.code == ModelServeErrorCode::UnsupportedPlacement
+                        && error
+                            .message
+                            .contains(&format!("already serves this model with {named}"))
+                        && error
+                            .message
+                            .contains("unload it before serving it with context 8192")
+                }),
+                "{:?}",
+                response.errors
+            );
+        }
     }
 
     #[test]

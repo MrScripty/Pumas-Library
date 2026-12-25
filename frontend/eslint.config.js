@@ -84,7 +84,7 @@ export default tseslint.config(
       '@typescript-eslint/require-await': 'off',
       '@typescript-eslint/no-unnecessary-type-conversion': 'off',
 
-      // Prevent generic Error usage and enforce React Aria patterns
+      // Prevent generic Error usage and enforce the shared hover hook
       'no-restricted-syntax': [
         'error',
         {
@@ -104,26 +104,26 @@ export default tseslint.config(
           message:
             'Do not call window.open. Use openExternalUrl from components/ui/openExternalUrl, which opens the system browser through the desktop bridge.',
         },
-        // React Aria rules
+        // Hover rules
         {
           selector: 'JSXAttribute[name.name="onMouseEnter"]',
           message:
-            'Avoid using onMouseEnter. Use React Aria\'s useHover hook from @react-aria/interactions for robust, accessible hover interactions.',
+            'Avoid using onMouseEnter. Use useHover from src/hooks/useHover, which ignores touch and ends when the element is removed.',
         },
         {
           selector: 'JSXAttribute[name.name="onMouseLeave"]',
           message:
-            'Avoid using onMouseLeave. Use React Aria\'s useHover hook from @react-aria/interactions for robust, accessible hover interactions.',
+            'Avoid using onMouseLeave. Use useHover from src/hooks/useHover, which ignores touch and ends when the element is removed.',
         },
         {
           selector: 'JSXAttribute[name.name="onMouseOver"]',
           message:
-            'Avoid using onMouseOver. Use React Aria\'s useHover hook from @react-aria/interactions for robust, accessible hover interactions.',
+            'Avoid using onMouseOver. Use useHover from src/hooks/useHover, which ignores touch and ends when the element is removed.',
         },
         {
           selector: 'JSXAttribute[name.name="onMouseOut"]',
           message:
-            'Avoid using onMouseOut. Use React Aria\'s useHover hook from @react-aria/interactions for robust, accessible hover interactions.',
+            'Avoid using onMouseOut. Use useHover from src/hooks/useHover, which ignores touch and ends when the element is removed.',
         },
       ],
 

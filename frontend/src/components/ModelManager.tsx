@@ -5,7 +5,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CloudDownload, Folder, Layers, Search, Database, KeyRound, Download, Wrench } from 'lucide-react';
+import { CloudDownload, Folder, Layers, Search, Database, KeyRound, Download, Wrench, RefreshCw } from 'lucide-react';
 import type { ModelCategory, ModelInfo, RemoteModelInfo, RemoteSearchSource } from '../types/apps';
 import type { RouterProfileSyncStatus, ServedModelStatus, ServingEndpointStatus } from '../types/api-serving';
 import type { ServingControlObservation } from '../hooks/useServingStatus';
@@ -48,7 +48,7 @@ import { modelsAPI } from '../api/models';
 import { categoryIcon } from './calm/kinds';
 import { formatGb } from './calm/format';
 import type { LibraryFilter } from './calm/navigation';
-import type { RuntimeInstallView } from './RuntimeInstallRow';
+import type { RuntimeInstallFailureView, RuntimeInstallView } from './RuntimeInstallRow';
 
 export type ModelWorkspaceMode = 'library' | 'maintenance' | 'discover';
 
@@ -76,8 +76,12 @@ export interface ModelManagerProps {
   onChooseExistingLibrary?: () => Promise<void> | void;
   /** Runtime installations in progress, listed with the downloads. */
   runtimeInstalls?: readonly RuntimeInstallView[];
+  /** Failed runtime install attempts, listed with the downloads until dismissed. */
+  runtimeInstallFailures?: readonly RuntimeInstallFailureView[];
   /** Opens a runtime's version manager, where its install's progress is. */
   onOpenRuntimeInstall?: (appId: string) => void;
+  /** Asks the backend to forget a failed attempt; resolves to the reason it did not. */
+  onDismissRuntimeInstallFailure?: (appId: string, startedAt: string) => Promise<string | null>;
   /** Why the runtime install list could not be read again, if it could not. */
   runtimeInstallsError?: string | null;
 }
@@ -132,7 +136,9 @@ export function ModelManager({
   activeVersion,
   onChooseExistingLibrary,
   runtimeInstalls = [],
+  runtimeInstallFailures = [],
   onOpenRuntimeInstall,
+  onDismissRuntimeInstallFailure,
   runtimeInstallsError = null,
 }: ModelWorkspaceProps) {
   const [showS3Import, setShowS3Import] = useState(false);
@@ -202,7 +208,10 @@ export function ModelManager({
     hydratedRepoIds,
     hydrationErrors,
     hydrateModelDetails,
+    refreshDownloadDetails,
     isCachedSearch,
+    refresh: refreshRemoteSearch,
+    canRefresh: canRefreshRemoteSearch,
   } = useRemoteModelSearch({
     enabled: isDownloadMode,
     searchQuery: remoteQuery,
@@ -245,7 +254,8 @@ export function ModelManager({
     return onModelsImported?.();
   }, [clearRecoveryRefusal, onModelsImported, setDownloadErrors]);
   const { closeHfAuth, isHfAuthOpen, openHfAuth } = useHfAuthPrompt({ downloadErrors, isAuthRequiredError });
-  useDownloadCompletionRefresh({ downloadStatusByRepo, onModelsImported });
+  // A finished download changes which choices the library holds; ask again.
+  useDownloadCompletionRefresh({ downloadStatusByRepo, onModelsImported, onReposDownloaded: refreshDownloadDetails });
 
   const libraryModels = useMemo(
     () => localModelGroups.flatMap((group) => group.models).filter((model) => model.provenance !== 'activity'),
@@ -275,16 +285,20 @@ export function ModelManager({
   const downloadCount =
     visibleModels.filter((model) => model.isDownloading || model.provenance === 'activity').length +
     runtimeInstalls.length;
+  // A failed runtime install is listed in Downloads (with its reason) but is
+  // not a download in progress, so it shows the filter without counting.
+  const listedRuntimeFailureCount = onDismissRuntimeInstallFailure ? runtimeInstallFailures.length : 0;
   // Runtime installs do not depend on the library: the Downloads view lists
   // them while the library loads or a search matches no model.
-  const listsRuntimeInstalls = filter === 'downloads' && runtimeInstalls.length > 0;
+  const listsRuntimeInstalls = filter === 'downloads'
+    && runtimeInstalls.length + listedRuntimeFailureCount > 0;
   const filterGroups: LibraryFilterGroup[] = [
     {
       label: 'Show',
       options: [
         { filter: 'all', label: 'All', count: visibleModels.length, icon: <Layers className="i sm" aria-hidden="true" /> },
         { filter: 'running', label: 'Running', count: runningCount, icon: <span className="live" aria-hidden="true" /> },
-        ...(downloadCount > 0 || filter === 'downloads'
+        ...(downloadCount > 0 || listedRuntimeFailureCount > 0 || filter === 'downloads'
           ? [{ filter: 'downloads' as const, label: 'Downloading', count: downloadCount, icon: <Download className="i sm" aria-hidden="true" /> }]
           : []),
       ],
@@ -447,7 +461,9 @@ export function ModelManager({
             onChooseExistingLibrary={onChooseExistingLibrary ? chooseExistingLibrary : undefined}
             isChoosingExistingLibrary={isChoosingExistingLibrary}
             runtimeInstalls={runtimeInstalls}
+            runtimeInstallFailures={runtimeInstallFailures}
             onOpenRuntimeInstall={onOpenRuntimeInstall}
+            onDismissRuntimeInstallFailure={onDismissRuntimeInstallFailure}
             runtimeInstallsError={runtimeInstallsError}
           />
         )
@@ -526,6 +542,18 @@ export function ModelManager({
           <Database className="i sm" aria-hidden="true" />
           <span className="w">Saved details (offline)</span>
         </button>
+        {remoteSearchSource === 'huggingface' && (
+          <button
+            type="button"
+            className="chip"
+            disabled={!canRefreshRemoteSearch || isRemoteLoading}
+            onClick={refreshRemoteSearch}
+            title="Search Hugging Face again instead of reusing the saved result"
+          >
+            <RefreshCw className="i sm" aria-hidden="true" />
+            <span className="w">Refresh</span>
+          </button>
+        )}
         {remoteKinds.length > 1 && <span className="rail-sep" style={{ width: 1, height: 22, margin: '4px 4px' }} />}
         {remoteKinds.length > 1 &&
           ['all', ...remoteKinds.filter((kind) => kind !== 'all')].map((kind) => (
@@ -542,7 +570,7 @@ export function ModelManager({
           ))}
       </div>
       {remoteSearchSource === 'cached' && (
-        <p className="note">Saved public observations. No live refresh. Current access and downloads require an online check.</p>
+        <p className="note">Saved Hugging Face observations, including ones seen with your token; they stay after sign-out. No live refresh. Current access and downloads require an online check.</p>
       )}
       <FindModelsList
         models={filteredRemoteResults}
@@ -568,6 +596,7 @@ export function ModelManager({
         selectedKind={selectedKind}
         onHfAuthClick={openHfAuth}
         isCachedSearch={isCachedSearch}
+        engineInfo={engineInfo}
       />
     </>
   );

@@ -428,6 +428,18 @@ pub(super) async fn fixture(endpoint: &str, task: Option<&str>) -> (TempDir, Arc
     (root, state)
 }
 pub(super) async fn record(state: &AppState, endpoint: &str, profile: &str, alias: &str) {
+    record_with(state, endpoint, profile, alias, Default::default()).await
+}
+
+/// Record `alias` as served on `profile`, with the output parsers its
+/// launch chose.
+async fn record_with(
+    state: &AppState,
+    endpoint: &str,
+    profile: &str,
+    alias: &str,
+    parsers: pumas_library::models::ServedOutputParsers,
+) {
     let mut config = RuntimeProfileConfig::default_ollama();
     config.profile_id = RuntimeProfileId::parse(profile).unwrap();
     config.provider = RuntimeProviderId::LlamaCpp;
@@ -454,6 +466,8 @@ pub(super) async fn record(state: &AppState, endpoint: &str, profile: &str, alia
             memory_bytes: None,
             loaded_at: None,
             last_error: None,
+            tool_calls: parsers.tool_calls,
+            reasoning: parsers.reasoning,
         })
         .await
         .unwrap();
@@ -550,6 +564,64 @@ async fn capabilities_are_selected_semantic_truthful_and_audio_fails_before_wire
     assert_eq!(error["error"]["outcome"], "not_admitted");
     assert_eq!(error["request_id"], "request-17");
     assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+}
+#[tokio::test]
+async fn capabilities_and_served_models_report_the_servings_output_parsers() {
+    use pumas_library::models::{
+        ParserChoiceSource, ParserUnavailableReason, ServedOutputParsers, ServedOutputParsing,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (_root, state) = fixture(&endpoint, Some("text->text")).await;
+    let capabilities = |state: Arc<AppState>| async move {
+        json_body(
+            handle_capabilities(
+                State(state),
+                Ok(Query(CapabilityQuery {
+                    model: "llama".into(),
+                    profile: None,
+                })),
+            )
+            .await,
+        )
+        .await
+    };
+    // A runtime for which Pumas chooses no parser states nothing.
+    let caps = capabilities(state.clone()).await;
+    assert!(caps.get("tool_calls").is_none(), "{caps}");
+    assert!(caps.get("reasoning").is_none(), "{caps}");
+
+    let unavailable = "the model's chat template (tokenizer_config.json) matches none of \
+                       the vLLM plugin's reasoning parser rules";
+    record_with(
+        &state,
+        &endpoint,
+        "llama-cpu",
+        "llama",
+        ServedOutputParsers {
+            tool_calls: Some(ServedOutputParsing::selected(
+                "hermes",
+                ParserChoiceSource::Model,
+            )),
+            reasoning: Some(ServedOutputParsing::unavailable(
+                ParserUnavailableReason::NoMatchingRule,
+                unavailable,
+            )),
+        },
+    )
+    .await;
+    let caps = capabilities(state.clone()).await;
+    assert_eq!(
+        caps["tool_calls"],
+        json!({"state": "available", "parser": "hermes", "chosen_by": "model"})
+    );
+    assert_eq!(
+        caps["reasoning"],
+        json!({"state": "unavailable", "reason": "no_matching_rule", "detail": unavailable})
+    );
+    let served = json_body(handle_served_models(State(state.clone())).await).await;
+    assert_eq!(served["models"][0]["tool_calls"], caps["tool_calls"]);
+    assert_eq!(served["models"][0]["reasoning"], caps["reasoning"]);
 }
 #[tokio::test]
 async fn audio_output_semantics_are_validated_before_runtime_admission() {
@@ -704,6 +776,8 @@ pub(super) async fn torch_audio_state(
             memory_bytes: None,
             loaded_at: None,
             last_error: None,
+            tool_calls: None,
+            reasoning: None,
         })
         .await
         .unwrap();
@@ -1214,6 +1288,8 @@ async fn controlled_embedding_state() -> (TempDir, Arc<AppState>) {
             memory_bytes: None,
             loaded_at: None,
             last_error: None,
+            tool_calls: None,
+            reasoning: None,
         })
         .await
         .unwrap();
@@ -1755,6 +1831,7 @@ fn declared(capability: Capability, available: bool) -> CapabilityDescriptor {
         option_bounds: vec![],
         voices: vec![],
         option_choices: vec![],
+        image_roles: vec![],
     }
 }
 #[test]

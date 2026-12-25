@@ -100,11 +100,12 @@
 /* Rail */
 .calm .rail {
   grid-area: rail;
-  display: flex; flex-direction: column; align-items: center; gap: 6px;
-  padding: 12px 0;
+  /* Aligned to the start, so a scrollbar does not shift the buttons or clip the current-page bar. */
+  display: flex; flex-direction: column; align-items: flex-start; gap: 6px;
+  padding: 12px 0 12px 9px;
   border-right: 1px solid var(--rule-soft);
-  /* Visible so right-hand tooltips are not clipped. */
-  overflow: visible;
+  /* A short window cannot hold every engine, so the rail scrolls. */
+  overflow: hidden auto; scroll-padding: 12px;
   z-index: 5;
 }
 .calm .rail-btn {
@@ -114,9 +115,9 @@
 .calm .rail-btn:hover { color: var(--text); background: var(--shelf); }
 .calm .rail-btn[aria-current="page"] { color: var(--text); background: var(--shelf-2); }
 .calm .rail-btn[aria-current="page"]::before {
-  content: ""; position: absolute; left: -10px; top: 12px; bottom: 12px; width: 3px; border-radius: 0 3px 3px 0; background: var(--text-2);
+  content: ""; position: absolute; left: -9px; top: 12px; bottom: 12px; width: 3px; border-radius: 0 3px 3px 0; background: var(--text-2);
 }
-.calm .rail-sep { width: 28px; height: 1px; background: var(--rule); margin: 6px 0; }
+.calm .rail-sep { flex: none; width: 28px; height: 1px; background: var(--rule); margin: 6px 10px; }
 
 /* Engine glyph: plugin icon in a ring that carries state.
    Left arc = system memory share, right arc = GPU memory share. */
@@ -256,6 +257,7 @@
 .calm .name { min-width: 0; text-align: left; }
 .calm .name .n1 { display: block; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .calm .name .n2 { display: block; color: var(--text-3); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.calm .name .n2.error { color: var(--error); }
 .calm button.name:hover .n1 { text-decoration: underline; text-underline-offset: 3px; }
 .calm .cell { color: var(--text-2); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .calm .cell.fmt { font-weight: 600; font-size: 11.5px; letter-spacing: 0.03em; color: var(--text-3); }
@@ -294,8 +296,8 @@
 .calm .act {
   position: relative; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; color: var(--text-3);
 }
-.calm .act:hover:not(:disabled) { background: var(--shelf-2); color: var(--text); }
-.calm .act:disabled { opacity: 0.4; }
+.calm .act:hover:not(:disabled):not([aria-disabled="true"]) { background: var(--shelf-2); color: var(--text); }
+.calm .act:disabled, .calm .act[aria-disabled="true"] { opacity: 0.4; }
 .calm .act.reveal { opacity: 0; }
 .calm .row:hover .act.reveal, .calm .row:focus-within .act.reveal, .calm .act.reveal:focus-visible { opacity: 1; }
 .calm .act.go { color: var(--text-2); border: 1px solid var(--rule); }
@@ -449,6 +451,23 @@
 .calm .try-code { font-size: 11.5px; opacity: 0.8; }
 .calm .try-save { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
 
+/* The mask of an image to edit: marks painted over the image itself. */
+.calm .mask { margin: 12px 0 0; padding: 0; border: 0; min-width: 0; display: grid; gap: 8px; }
+.calm .mask legend { padding: 0; margin-bottom: 4px; font-size: 13px; color: var(--text-2); }
+.calm .mask .note { margin: 0; }
+.calm .mask-tools { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.calm .mask-tools .seg-option { flex-direction: row; gap: 6px; padding: 7px 12px; }
+.calm .mask-size { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 12px; font-size: 13px; color: var(--text-2); }
+.calm .mask-size .note { display: inline-block; min-width: 52px; font-variant-numeric: tabular-nums; }
+.calm .mask-size input[type=range] { width: 100%; margin: 0; height: 32px; accent-color: var(--hue, var(--text)); }
+.calm .mask-stage { position: relative; overflow: hidden; border-radius: 8px; line-height: 0; }
+.calm .mask-stage img { width: 100%; }
+.calm .mask-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0.55; cursor: crosshair; touch-action: none; }
+.calm .mask-stage:has(canvas:focus-visible) { outline: 2px solid var(--focus); outline-offset: 2px; }
+/* The key help shows while the image has keyboard focus; it always describes it. */
+.calm .mask:not(:has(canvas:focus-visible)) .mask-keys { display: none; }
+.calm .mask-cursor { position: absolute; aspect-ratio: 1; border-radius: 50%; border: 1.5px solid #fff; box-shadow: 0 0 0 1px rgb(0 0 0 / 0.7), inset 0 0 0 1px rgb(0 0 0 / 0.7); transform: translate(-50%, -50%); pointer-events: none; }
+
 /* Engine page */
 .calm .p-head { display: flex; align-items: center; gap: 16px; margin-bottom: 20px; flex-wrap: wrap; }
 .calm .p-head .engine { width: 56px; height: 56px; }
@@ -535,6 +554,9 @@
 .calm .result .meta { color: var(--text-3); font-size: 12.5px; display: flex; gap: 4px 14px; flex-wrap: wrap; margin-top: 2px; }
 .calm .result .meta span, .calm .result .meta button { display: inline-flex; gap: 4px; align-items: center; }
 .calm .result .meta .fmt { font-weight: 600; font-size: 11.5px; letter-spacing: 0.03em; }
+.calm .result .meta .engines-meta { gap: 10px; }
+.calm .result .meta .emeta .engine-mark, .calm .result .meta .emeta img { width: 14px; height: 14px; }
+.calm .result .meta .emeta .engine-mark { background-color: var(--hue); }
 .calm .result .meta button.dev { color: var(--text-2); border-radius: 4px; }
 .calm .result .meta button.dev:hover { color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .calm .result .status:has(.prog) { width: 190px; }
@@ -613,7 +635,8 @@
 }
 @media (max-width: 720px) {
   .calm.app { grid-template-columns: 1fr; grid-template-rows: 46px auto auto minmax(0, 1fr) auto; grid-template-areas: "title" "notice" "rail" "main" "band"; }
-  .calm .rail { flex-direction: row; justify-content: center; padding: 6px 16px; border-right: 0; border-bottom: 1px solid var(--rule-soft); overflow-x: auto; }
+  /* `safe`: when the row is wider than the window, its first places stay reachable. */
+  .calm .rail { flex-direction: row; align-items: center; justify-content: safe center; padding: 6px 16px; border-right: 0; border-bottom: 1px solid var(--rule-soft); overflow: auto hidden; }
   .calm .rail-btn[aria-current="page"]::before { left: 12px; right: 12px; top: auto; bottom: -6px; width: auto; height: 3px; }
   .calm .rail-sep { width: 1px; height: 28px; margin: 0 4px; }
   .calm .title .search { display: none; }

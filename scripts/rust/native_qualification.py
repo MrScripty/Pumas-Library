@@ -20,6 +20,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = "rust/Cargo.toml"
+# Hosted CI runs Windows and macOS only: scripts/rust/check.sh and the headless
+# job run every one of these tests on Linux, where this stays a local check.
 HOSTS = ("Linux", "Windows", "macOS")
 ALL = HOSTS
 UNIX = ("Linux", "macOS")
@@ -83,6 +85,15 @@ GROUPS = (
             f("native_"),
             # Upstream's Windows trellis.cpp zips install the server beside its DLLs.
             f("trellis_cpp_windows_zips_install_the_server_beside_its_dlls", WINDOWS),
+            # stable-diffusion.cpp from fixtures of upstream's zips (no real
+            # build is downloaded): this host's zips extract with the server
+            # Pumas launches (sd-server.exe on Windows) beside its libraries,
+            # and a zip without it or a tag without a build is refused.
+            f("version_manager::installer::sd_cpp::tests"),
+            # This host's Strata Control archive, of upstream's layout and asset
+            # name, unpacks and installs each engine through its own launcher
+            # (a stand-in; no real Strata package is downloaded or run).
+            f("version_manager::installer::strata::tests"),
         ),
     ),
     Group(
@@ -108,11 +119,12 @@ GROUPS = (
             # passes it, and refuses a path outside them.
             f("runtime_profiles::launch_specs::torch_tests::torch_model_roots_admit"),
             f("runtime_profiles::launch_specs::torch_tests::joined_model_roots"),
-            # trellis.cpp and llama.cpp (dedicated and router) profiles'
-            # process trees start, own their listener, restart and stop with
-            # nothing left running (Unix process groups, Windows Jobs); a
-            # router commits a preset edit through its owning worker, and
-            # refuses one once its server has exited; macOS refuses
+            # trellis.cpp, llama.cpp (dedicated and router), Ollama,
+            # stable-diffusion.cpp and Strata (through its own launcher)
+            # profiles' process trees start, own their listener, restart and
+            # stop with nothing left running (Unix process groups, Windows
+            # Jobs); a router commits a preset edit through its owning worker,
+            # and refuses one once its server has exited; macOS refuses
             # trellis.cpp with the reason.
             f("runtime_profiles::process_owner::platform_tests::"),
             # A router preset replaced by rename (NTFS creation-time
@@ -124,6 +136,30 @@ GROUPS = (
             # The trellis.cpp restart policy reads process and host memory.
             f("system::memory::tests"),
             f("trellis_cpp_distribution::tests"),
+            # stable-diffusion.cpp: asset selection by OS, arch and GPU against
+            # upstream's current and past asset names, the driver refusal, the
+            # sd_serve listener and the command line Pumas builds (server,
+            # components, scratch and key). Its stand-in lifecycle runs with
+            # process_owner::platform_tests above. No GPU or model is used.
+            f("sd_cpp_distribution::tests"),
+            f("runtime_profiles::launch_specs::sd_serve_tests"),
+            f("api::state_runtime_profiles::tests::sd_cpp_"),
+            # Upstream's exact Ollama archive names per host (Windows zips;
+            # add-ons and installers never selected).
+            f("ollama_distribution::tests"),
+            # Basalt on every platform it publishes: the archive by OS and
+            # arch, the server requirements its archive declares, the slot
+            # flags its help declares, and a launch refused before Basalt runs
+            # when the host lacks cuBLAS or the Visual C++ runtime the engine
+            # links (stub engines: a PE on Windows, an ELF on Linux).
+            f("basalt_distribution::tests"),
+            f("a_windows_launch_without_cublas_or_the_msvc_runtime", WINDOWS),
+            # Reading the libraries a native file links (ELF and PE).
+            f("native_links::tests"),
+            # Strata's packages for every platform from feeds with upstream's
+            # exact asset names, and the AMD targets read from KFD topology.
+            f("strata_distribution::tests"),
+            f("platform::amd_gpu::tests"),
             # Library volumes (ADR 0013): filesystem facts (FAT, network,
             # read-only), the symbolic-link probe, links replacing files in
             # one rename (Windows file symbolic links), native libraries
@@ -199,12 +235,17 @@ GROUPS = (
             # A connector's secrets on inherited pipe handles and its
             # Ctrl-Break drain in a console process group of its own.
             f("connectors::process::windows_tests", WINDOWS),
-            # Binary profile launches through the API: llama.cpp spawns on
-            # every host, and Windows and macOS refuse an unqualified provider
-            # (Ollama) with the platform's reason.
+            # Binary profile launches through the API: llama.cpp and Ollama
+            # spawn on every host (a missing binary fails the spawn with the
+            # profile's reason).
             f("api_tests::test_launch_runtime_profile_reports_profile_scoped_failure"),
             f("api_tests::test_launch_llama_cpp_router_profile_reports_profile_scoped_failure"),
             f("api_tests::test_launch_llama_cpp_dedicated_profile_requires_model_binding"),
+            # A stand-in `ollama serve` (ollama.exe on Windows) launched
+            # through the profile API: command line, OLLAMA_HOST, the
+            # inherited OLLAMA_MODELS, health and API answers, and a stop
+            # that ends it and its runner. Never upstream's Ollama.
+            f("managed_ollama_launches_answers_and_stops_with_its_whole_tree"),
         ),
         test_args=("--nocapture",),
     ),
@@ -221,7 +262,9 @@ GROUPS = (
             # API's watcher to stop while another test was reading a directory.
             f("s3_acquisition::", WINDOWS),
         ),
-        features=("--no-default-features", "--features", "s3"),
+        # One feature set for this shard's library, shared with its
+        # acquisition joins step: another one compiles the library again.
+        features=("--no-default-features", "--features", "s3,hf-client"),
     ),
     Group(
         "inference-disabled",
@@ -229,7 +272,7 @@ GROUPS = (
         "pumas-library",
         TESTS,
         (f("retained_location"),),
-        features=("--no-default-features",),
+        features=("--no-default-features", "--features", "s3,hf-client"),
     ),
     Group(
         "default-features",
@@ -248,7 +291,14 @@ GROUPS = (
                 "integration_tests::tests::unix_termination_signals_complete_the_owned_shutdown",
                 UNIX,
             ),
+            # The sd-server serve path against a loopback stand-in: it reads
+            # the recipe and capabilities with a bearer key, and refuses a
+            # declaration the recipe does not fit with the reason.
+            f("handlers::serving_sd_cpp::tests"),
+            f("sd_cpp_runtime::tests"),
         ),
+        # As the shutdown step before it builds this package.
+        features=("--features", "test-support"),
     ),
     Group(
         "inference-disabled",
@@ -256,11 +306,14 @@ GROUPS = (
         "pumas-rpc",
         TESTS,
         (f("http_transport::tests"),),
-        features=("--no-default-features",),
+        # As the shutdown step before it builds this package.
+        features=("--no-default-features", "--features", "test-support"),
     ),
 )
 
 SHARDS = tuple(dict.fromkeys(group.shard for group in GROUPS))
+# Every shard in one job, for a host whose runners are scarce.
+ALL_SHARDS = "all"
 
 
 def host_name(system=None):
@@ -322,7 +375,7 @@ def run_group(group, host):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--shard", choices=SHARDS, required=True)
+    parser.add_argument("--shard", choices=(*SHARDS, ALL_SHARDS), required=True)
     args = parser.parse_args()
     host = host_name()
     if host not in HOSTS:
@@ -330,7 +383,7 @@ def main():
     # A CI run is long: run every group and report every failure together.
     failures = []
     for group in GROUPS:
-        if group.shard == args.shard:
+        if args.shard in (group.shard, ALL_SHARDS):
             try:
                 run_group(group, host)
             except SystemExit as failure:

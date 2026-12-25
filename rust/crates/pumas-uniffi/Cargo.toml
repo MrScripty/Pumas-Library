@@ -24,7 +24,6 @@ uniffi = { workspace = true, features = ["tokio"] }
 tokio = { workspace = true, features = ["rt", "sync"], optional = true }
 
 # Serialization (for HashMap/Value → JSON string conversion at FFI boundary)
-serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 
 # Error handling
@@ -35,17 +34,13 @@ name = "pumas-uniffi-bindgen"
 path = "src/bin/uniffi_bindgen.rs"
 required-features = ["cli"]
 
-[build-dependencies]
-uniffi = { workspace = true, features = ["build"] }
-
 [dev-dependencies]
-uniffi = { workspace = true, features = ["bindgen-tests"] }
 # Tests never reach the developer's keychain or token files (ADR 0016).
 pumas-library = { path = "../pumas-core", default-features = false, features = ["isolated-secrets"] }
 
 [features]
 default = ["bindings"]
-bindings = ["dep:pumas-library", "dep:tokio", "dep:serde", "dep:serde_json", "dep:thiserror"]
+bindings = ["dep:pumas-library", "dep:tokio", "dep:serde_json", "dep:thiserror"]
 cli = ["uniffi/cli"]
 
 [lints]

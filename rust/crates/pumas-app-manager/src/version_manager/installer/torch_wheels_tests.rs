@@ -191,7 +191,7 @@ impl Owner {
         ))));
         let consumer = Arc::new(service.open_consumer(TORCH_WHEEL_CONSUMER).unwrap());
         let acquisition = TorchWheelAcquisition {
-            label: "Torch",
+            label: Arc::from("Torch"),
             consumer,
             root: std::fs::canonicalize(&wheel_root).unwrap(),
             lease: Arc::new(()),

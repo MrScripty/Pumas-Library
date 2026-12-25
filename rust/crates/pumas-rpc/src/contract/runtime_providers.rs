@@ -279,6 +279,10 @@ fn run_options_fixture(registry: &ProviderRegistry, sampled: bool) -> ModelRunOp
             model_id: "llm/qwen/qwen3-8b".into(),
             primary_artifact_format: Some(ExecutableArtifactFormat::Gguf),
             reranker_without_ranking_head: false,
+            model_task: pumas_library::serving::ModelServingTask::resolve(
+                "llm",
+                [Some("text-generation")],
+            ),
             package_bytes: Some(5 * GIB),
             trained_context_tokens: sampled.then_some(32_768),
             kv_bytes_per_token: some(128 * 1024),

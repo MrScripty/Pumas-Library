@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { checkArtifacts, checkGitHubRelease, checkReleaseAssets, releaseAssetNames } from './check-artifacts.mjs';
 
 const version = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url))).version;
@@ -130,7 +132,6 @@ test('inference inventory is mandatory and separately selectable', t => {
  assert.equal(checkArtifacts(directory, 'headless-inference-linux').length, 1);
 });
 
-const SOURCE = 'a'.repeat(40);
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 
 /** A complete release as write-release-metadata.py lays it out. */
@@ -141,58 +142,56 @@ function releaseFixture(t) {
   const write = (name, bytes) => fs.writeFileSync(path.join(directory, name), bytes);
   for (const artifact of artifacts) {
     write(artifact, `${artifact} bytes`);
-    write(`${artifact}.spdx.json`, JSON.stringify({
-      spdxVersion: 'SPDX-2.3',
-      SPDXID: 'SPDXRef-DOCUMENT',
-      name: artifact,
-      packages: [{ SPDXID: 'SPDXRef-Pumas', checksums: [{ algorithm: 'SHA256', checksumValue: sha(`${artifact} bytes`) }] }],
-      relationships: [{ spdxElementId: 'SPDXRef-DOCUMENT', relationshipType: 'DESCRIBES', relatedSpdxElement: 'SPDXRef-Pumas' }],
-    }));
   }
-  const [checksums, notices, provenance, license] = metadata;
+  const [checksums, notices, license] = metadata;
   write(notices, 'notices');
   write(license, 'license');
-  write(provenance, `${JSON.stringify({
-    _type: 'https://in-toto.io/Statement/v1',
-    predicateType: 'https://slsa.dev/provenance/v1',
-    subject: artifacts.map(name => ({ name, digest: { sha256: sha(`${name} bytes`) } })),
-    predicate: { buildDefinition: { resolvedDependencies: [{ uri: 'git+https://example.invalid', digest: { gitCommit: SOURCE } }] } },
-  })}\n`);
   const sums = () => fs.readdirSync(directory).filter(name => name !== checksums).sort()
     .map(name => `${sha(fs.readFileSync(path.join(directory, name)))}  ${name}\n`).join('');
   write(checksums, sums());
-  return { directory, artifacts, checksums, provenance, write, resum: () => write(checksums, sums()) };
+  return { directory, artifacts, checksums, notices, write };
 }
 
-test('release assets: the plan lists an SBOM per artifact, provenance, notices, license and checksums', () => {
-  const { artifacts, perArtifact, metadata } = releaseAssetNames();
+test('release assets: the plan lists notices, license and checksums, and no SBOM or provenance', () => {
+  const { artifacts, metadata } = releaseAssetNames();
   assert.equal(artifacts.length, 16);
-  assert.deepEqual(perArtifact, artifacts.map(name => `${name}.spdx.json`));
   assert.deepEqual(metadata, [
     `PumasLibrary_${version}_Checksums_SHA256.txt`,
     `PumasLibrary_${version}_ThirdPartyNotices.txt`,
-    `PumasLibrary_${version}_Provenance.jsonl`,
     'LICENSE.txt',
   ]);
 });
 
-test('release assets: a complete candidate passes and names its source', async t => {
+test('release assets: a complete candidate passes', async t => {
   const { directory } = releaseFixture(t);
-  const summary = await checkReleaseAssets(directory, { expectedSource: SOURCE });
-  assert.deepEqual(summary, { assets: 36, artifacts: 16, source: SOURCE });
-  await assert.rejects(checkReleaseAssets(directory, { expectedSource: 'b'.repeat(40) }), /names source a+, not b+/);
+  assert.deepEqual(await checkReleaseAssets(directory), { assets: 19, artifacts: 16 });
 });
 
-test('release assets: a missing SBOM or provenance, or a stale extra asset, is refused', async t => {
+test('release assets: missing notices, a stale extra asset, or a leftover SBOM or provenance file is refused', async t => {
   const fixture = releaseFixture(t);
-  fs.renameSync(path.join(fixture.directory, `${fixture.artifacts[0]}.spdx.json`), path.join(os.tmpdir(), `pumas-moved-${process.pid}.spdx.json`));
-  await assert.rejects(checkReleaseAssets(fixture.directory), /Invalid release asset set\. Missing \[".*\.spdx\.json"\]/);
-  fs.renameSync(path.join(os.tmpdir(), `pumas-moved-${process.pid}.spdx.json`), path.join(fixture.directory, `${fixture.artifacts[0]}.spdx.json`));
-  fs.rmSync(path.join(fixture.directory, fixture.provenance));
-  await assert.rejects(checkReleaseAssets(fixture.directory), /Missing \[".*_Provenance\.jsonl"\]/);
-  fixture.write(fixture.provenance, 'x');
+  fs.rmSync(path.join(fixture.directory, fixture.notices));
+  await assert.rejects(checkReleaseAssets(fixture.directory), /Missing \[".*_ThirdPartyNotices\.txt"\]/);
+  fixture.write(fixture.notices, 'notices');
   fixture.write('PumasLibrary_0.0.1_Setup_Linux_x86_64.deb', 'stale');
   await assert.rejects(checkReleaseAssets(fixture.directory), /unexpected \["PumasLibrary_0\.0\.1_Setup_Linux_x86_64\.deb"\]/);
+  fs.rmSync(path.join(fixture.directory, 'PumasLibrary_0.0.1_Setup_Linux_x86_64.deb'));
+  // The release no longer carries SBOMs or provenance; a leftover one is a stale asset.
+  fixture.write(`${fixture.artifacts[0]}.spdx.json`, '{}\n');
+  await assert.rejects(checkReleaseAssets(fixture.directory), /unexpected \[".*\.spdx\.json"\]/);
+  fs.rmSync(path.join(fixture.directory, `${fixture.artifacts[0]}.spdx.json`));
+  fixture.write(`PumasLibrary_${version}_Provenance.jsonl`, '{}\n');
+  await assert.rejects(checkReleaseAssets(fixture.directory), /unexpected \[".*_Provenance\.jsonl"\]/);
+});
+
+test('release assets: the command refuses a source commit it can no longer check', t => {
+  const { directory } = releaseFixture(t);
+  const script = fileURLToPath(new URL('./check-artifacts.mjs', import.meta.url));
+  const passed = spawnSync(process.execPath, [script, directory, 'release-assets'], { encoding: 'utf8' });
+  assert.equal(passed.status, 0, passed.stderr);
+  assert.match(passed.stdout, /Verified 19 release assets/);
+  const refused = spawnSync(process.execPath, [script, directory, 'release-assets', 'a'.repeat(40)], { encoding: 'utf8' });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /release-assets takes no source commit .*no provenance statement/);
 });
 
 test('release assets: checksums cover every other asset with its current digest', async t => {
@@ -202,23 +201,6 @@ test('release assets: checksums cover every other asset with its current digest'
   const lines = fs.readFileSync(path.join(fixture.directory, fixture.checksums), 'utf8').split('\n').filter(Boolean);
   fixture.write(fixture.checksums, `${lines.slice(1).join('\n')}\n`);
   await assert.rejects(checkReleaseAssets(fixture.directory), /Checksums must cover every other asset/);
-});
-
-test('release assets: an SBOM or provenance that does not describe the artifact bytes is refused', async t => {
-  const fixture = releaseFixture(t);
-  fixture.write(fixture.artifacts[1], 'rebuilt bytes');
-  fixture.resum();
-  await assert.rejects(checkReleaseAssets(fixture.directory), /does not describe the bytes of/);
-
-  const other = releaseFixture(t);
-  const statement = JSON.parse(fs.readFileSync(path.join(other.directory, other.provenance), 'utf8'));
-  statement.subject.pop();
-  other.write(other.provenance, `${JSON.stringify(statement)}\n`);
-  other.resum();
-  await assert.rejects(checkReleaseAssets(other.directory), /subjects must be exactly the release artifacts/);
-  other.write(other.provenance, `${JSON.stringify(statement)}\n${JSON.stringify(statement)}\n`);
-  other.resum();
-  await assert.rejects(checkReleaseAssets(other.directory), /must hold one in-toto v1 statement/);
 });
 
 /** A fake `gh` serving `directory` as one GitHub release's assets. */
@@ -249,13 +231,13 @@ test('release assets: a GitHub draft is checked by its stored digests without do
     t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
     return path.join(parent, 'metadata');
   };
-  const options = gh => ({ expectedSource: SOURCE, repository: 'owner/repo', gh });
+  const options = gh => ({ repository: 'owner/repo', gh });
   const github = fakeGitHub(fixture.directory, 'v9.9.9');
-  assert.deepEqual(await checkGitHubRelease('v9.9.9', work(), options(github.gh)), { assets: 36, artifacts: 16, source: SOURCE });
-  assert.equal(github.downloaded.length, 20);
+  assert.deepEqual(await checkGitHubRelease('v9.9.9', work(), options(github.gh)), { assets: 19, artifacts: 16 });
+  assert.equal(github.downloaded.length, 3);
   assert.ok(github.downloaded.every(name => !fixture.artifacts.includes(name)));
 
-  const tampered = fakeGitHub(fixture.directory, 'v9.9.9', { tamper: fixture.provenance });
+  const tampered = fakeGitHub(fixture.directory, 'v9.9.9', { tamper: fixture.notices });
   await assert.rejects(checkGitHubRelease('v9.9.9', work(), options(tampered.gh)), /does not match its GitHub digest/);
 
   const undigested = fakeGitHub(fixture.directory, 'v9.9.9');

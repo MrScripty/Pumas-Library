@@ -82,10 +82,15 @@ class ModelSlot:
             "ram_memory_bytes": self.ram_memory_bytes,
             "model_type": self.model_type,
         }
-        # A loaded video slot reports the generation facts its package declares.
-        facts = getattr(getattr(self._loaded, "model", None), "facts", None)
+        # A loaded video slot reports the generation facts its package
+        # declares, and an image slot the inputs its pipelines take.
+        model = getattr(self._loaded, "model", None)
+        facts = getattr(model, "facts", None)
         if self.model_type == DIFFUSERS_VIDEO and facts is not None:
             slot["generation"] = facts.to_dict()
+        slot_facts = getattr(model, "slot_facts", None)
+        if self.model_type == DIFFUSERS_IMAGE and slot_facts is not None:
+            slot["image_generation"] = slot_facts()
         return slot
 
 

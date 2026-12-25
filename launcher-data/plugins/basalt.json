@@ -23,9 +23,13 @@
 
   "variants": [
     {"id": "linux-x86-64", "os": "linux", "arch": "x86_64", "qualification": "qualified",
-     "evidence": "legacy-platform-qualification"},
-    {"id": "windows", "os": "windows", "qualification": "planned",
-     "reason": "Basalt support on Windows is planned: Basalt publishes Windows x64 builds, which Pumas does not offer yet"},
+     "evidence": "basalt-linux-x86_64"},
+    {"id": "linux-aarch64", "os": "linux", "arch": "aarch64", "qualification": "qualified",
+     "evidence": "basalt-linux-aarch64"},
+    {"id": "windows-x86-64", "os": "windows", "arch": "x86_64", "qualification": "qualified",
+     "evidence": "basalt-windows-x86_64"},
+    {"id": "windows-aarch64", "os": "windows", "arch": "aarch64", "qualification": "qualified",
+     "evidence": "basalt-windows-aarch64"},
     {"id": "macos", "os": "macos", "arch": "aarch64", "qualification": "out_of_scope",
      "reason": "Basalt is out of scope on macOS: Basalt publishes no macOS build"}
   ],

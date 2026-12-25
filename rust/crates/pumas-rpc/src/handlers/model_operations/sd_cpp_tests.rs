@@ -17,12 +17,39 @@ fn klein() -> ServedFacts {
         serde_json::json!({
             "id": "flux3-klein",
             "size_multiple": 16,
-            "effective_features": {"ref_images": true, "flow_shift": true},
+            "effective_features": {
+                "img2img": true, "mask_image": true, "ref_images": true, "flow_shift": true
+            },
             "defaults": {"width": 1024, "height": 1024, "steps": 16}
         }),
         serde_json::json!({
             "supported_modes": ["img_gen"],
-            "features_by_mode": {"img_gen": {"ref_images": true}},
+            "features_by_mode": {"img_gen": {
+                "init_image": true, "mask_image": true, "ref_images": true
+            }},
+            "defaults_by_mode": {"img_gen": {"strength": null}},
+            "limits": {"min_width": 64, "max_width": 4096, "min_height": 64, "max_height": 4096}
+        }),
+        false,
+    )
+}
+
+/// FLUX.1 Fill as the runtime declares it: an inpainting model that starts
+/// from a source image and a mask and takes no reference images.
+fn flux1_fill() -> ServedFacts {
+    facts(
+        serde_json::json!({
+            "id": "flux1-fill",
+            "size_multiple": 16,
+            "effective_features": {"img2img": true, "mask_image": true, "distilled_guidance": true},
+            "defaults": {"width": 1024, "height": 1024, "steps": 20, "strength": 1.0}
+        }),
+        serde_json::json!({
+            "supported_modes": ["img_gen"],
+            "features_by_mode": {"img_gen": {
+                "init_image": true, "mask_image": true, "ref_images": false
+            }},
+            "defaults_by_mode": {"img_gen": {"strength": null}},
             "limits": {"min_width": 64, "max_width": 4096, "min_height": 64, "max_height": 4096}
         }),
         false,
@@ -79,6 +106,7 @@ fn edit_prompt() -> OperationInput {
             ContentPart::Image {
                 encoding: ImageEncoding::Png,
                 data_base64: "iVBORw0KGgo=".into(),
+                role: None,
             },
         ],
     }
@@ -118,6 +146,7 @@ fn an_edit_is_an_image_generation_with_a_reference_image() {
                 guidance: None,
                 sampling_method: None,
                 scheduler: None,
+                strength: None,
             },
         ),
         &klein(),
@@ -131,6 +160,200 @@ fn an_edit_is_an_image_generation_with_a_reference_image() {
     assert_eq!(body["ref_images"][0], "data:image/png;base64,iVBORw0KGgo=");
     assert_eq!(body["output_format"], "png");
     assert!(body.get("sample_params").is_none());
+}
+
+const SOURCE: &str = "data:image/png;base64,iVBORw0KGgo=";
+const MASK: &str = "data:image/png;base64,bWFzaw==";
+
+fn masked_prompt() -> OperationInput {
+    let OperationInput::Prompt { mut parts } = edit_prompt() else {
+        unreachable!("the edit is a prompt")
+    };
+    parts.push(ContentPart::Image {
+        encoding: ImageEncoding::Png,
+        data_base64: "bWFzaw==".into(),
+        role: Some(ImageRole::Mask),
+    });
+    OperationInput::Prompt { parts }
+}
+
+fn edit_with(
+    facts: &ServedFacts,
+    input: OperationInput,
+    strength: Option<f64>,
+) -> Result<serde_json::Value, Rejection> {
+    let mut options = image_options(None, None, None);
+    if let OperationOptions::ImageGeneration {
+        strength: value, ..
+    } = &mut options
+    {
+        *value = strength;
+    }
+    prepare(
+        &request(Capability::ImageGeneration, input, options),
+        facts,
+        &[],
+        || unreachable!("the request states its seed"),
+    )
+    .map(|prepared| job_body(&prepared))
+}
+
+#[test]
+fn an_edit_without_a_mask_sends_what_it_did_before_masks() {
+    assert_eq!(
+        edit_with(&klein(), edit_prompt(), None).unwrap(),
+        serde_json::json!({
+            "prompt": "make the sky orange", "width": 1024, "height": 1024, "seed": 1,
+            "preview": "none", "batch_count": 1, "output_format": "png", "ref_images": [SOURCE]
+        })
+    );
+    assert_eq!(
+        edit_with(
+            &klein(),
+            OperationInput::Text {
+                text: "a fox".into()
+            },
+            None
+        )
+        .unwrap(),
+        serde_json::json!({
+            "prompt": "a fox", "width": 1024, "height": 1024, "seed": 1,
+            "preview": "none", "batch_count": 1, "output_format": "png", "ref_images": []
+        })
+    );
+}
+
+#[test]
+fn a_masked_edit_starts_from_the_source_and_references_it_where_the_model_does() {
+    let body = edit_with(&klein(), masked_prompt(), None).unwrap();
+    assert_eq!(body["init_image"], SOURCE);
+    assert_eq!(body["mask_image"], MASK);
+    assert_eq!(body["ref_images"], serde_json::json!([SOURCE]));
+    // The runtime's own strength applies unless the caller states one.
+    assert!(body.get("strength").is_none());
+    let body = edit_with(&klein(), masked_prompt(), Some(1.0)).unwrap();
+    assert_eq!(body["strength"], 1.0);
+    // An inpainting model takes the source and mask only.
+    let body = edit_with(&flux1_fill(), masked_prompt(), None).unwrap();
+    assert_eq!(body["init_image"], SOURCE);
+    assert_eq!(body["mask_image"], MASK);
+    assert_eq!(body["ref_images"], serde_json::json!([]));
+    // Without a mask it is a plain image-to-image generation.
+    let body = edit_with(&flux1_fill(), edit_prompt(), Some(0.5)).unwrap();
+    assert_eq!(body["init_image"], SOURCE);
+    assert!(body.get("mask_image").is_none());
+    assert_eq!(body["strength"], 0.5);
+}
+
+#[tokio::test]
+async fn a_masked_request_has_its_mask_checked_against_its_image() {
+    const RED_BLUE: &[u8] = include_bytes!("../../../tests/fixtures/image-text/red-blue.png");
+    let image = (ImageEncoding::Png, STANDARD.encode(RED_BLUE));
+    let request = request(
+        Capability::ImageGeneration,
+        masked_prompt(),
+        image_options(None, None, None),
+    );
+    let prepared = prepare(&request, &klein(), &[], || 0).unwrap();
+    let size = (prepared.width, prepared.height);
+    // Without its mask the image passes; red and blue are both darker than
+    // half brightness, so as a mask it marks nothing.
+    check_images(Some(image.clone()), None, size).await.unwrap();
+    let refused = check_images(Some(image.clone()), Some(image), size)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message.contains("marks nothing to change"),
+        "{}",
+        refused.message
+    );
+}
+
+#[test]
+fn image_input_and_the_mask_role_follow_the_runtime_declaration() {
+    let image = Capability::ImageGeneration;
+    for facts in [klein(), flux1_fill()] {
+        assert!(accepts_image(&facts, image));
+        assert_eq!(image_roles(&facts, image), [ImageRole::Mask]);
+        assert_eq!(modalities(&facts).0, [Modality::Text, Modality::Image]);
+    }
+    assert!(image_roles(&ltx(), Capability::VideoGeneration).is_empty());
+    let strength = |facts: &ServedFacts| {
+        image_bounds(facts)
+            .into_iter()
+            .find(|bound| matches!(bound.option, OptionName::Strength))
+            .map(|bound| (bound.minimum, bound.maximum, bound.default))
+    };
+    // The runtime does not say what it uses when no recipe default is set.
+    assert_eq!(strength(&klein()), Some((0., 1., None)));
+    assert_eq!(strength(&flux1_fill()), Some((0., 1., Some(1.0))));
+    // Both the recipe and the loaded model must offer the source and mask.
+    type Withdraw = fn(&mut ServedFacts);
+    let withdrawals: [Withdraw; 4] = [
+        |facts| {
+            facts.recipe.effective_features.remove("img2img");
+        },
+        |facts| {
+            facts.recipe.effective_features.remove("mask_image");
+        },
+        |facts| {
+            let features = facts.capabilities.features_by_mode.get_mut("img_gen");
+            features.unwrap().remove("init_image");
+        },
+        |facts| {
+            let features = facts.capabilities.features_by_mode.get_mut("img_gen");
+            features.unwrap().remove("mask_image");
+        },
+    ];
+    for withdraw in withdrawals {
+        let (mut reference, mut inpainting) = (klein(), flux1_fill());
+        withdraw(&mut reference);
+        withdraw(&mut inpainting);
+        assert!(accepts_image(&reference, image));
+        assert!(!accepts_image(&inpainting, image));
+        for facts in [reference, inpainting] {
+            assert!(image_roles(&facts, image).is_empty());
+            assert_eq!(strength(&facts), None);
+            let refused = edit_with(&facts, masked_prompt(), None).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::UnsupportedModality);
+        }
+    }
+}
+
+#[test]
+fn a_strength_the_runtime_would_ignore_is_refused_with_the_reason() {
+    let text = || OperationInput::Text {
+        text: "a fox".into(),
+    };
+    let mut reference_only = klein();
+    reference_only.recipe.effective_features.remove("img2img");
+    for (facts, input, strength, reason) in [
+        (
+            klein(),
+            masked_prompt(),
+            1.5,
+            "a number from 0 to 1; got 1.5",
+        ),
+        (klein(), masked_prompt(), -0.1, "a number from 0 to 1"),
+        (klein(), masked_prompt(), f64::NAN, "a number from 0 to 1"),
+        (klein(), text(), 0.5, "send an image or omit it"),
+        (
+            klein(),
+            edit_prompt(),
+            0.5,
+            "as a reference, which has no strength",
+        ),
+        (
+            reference_only,
+            edit_prompt(),
+            0.5,
+            "does not start from a source image",
+        ),
+    ] {
+        let refused = edit_with(&facts, input, Some(strength)).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidRequest);
+        assert!(refused.message.contains(reason), "{}", refused.message);
+    }
 }
 
 #[test]
@@ -156,6 +379,7 @@ fn saved_settings_fill_what_the_request_leaves_out() {
                 guidance: None,
                 sampling_method: None,
                 scheduler: None,
+                strength: None,
             },
         )
     };
@@ -242,6 +466,10 @@ fn requests_the_runtime_does_not_declare_are_refused_with_the_reason() {
         .recipe
         .effective_features
         .insert("ref_images".into(), false);
+    text_only
+        .recipe
+        .effective_features
+        .insert("mask_image".into(), false);
     let refused = prepare(
         &request(
             Capability::ImageGeneration,
@@ -254,6 +482,7 @@ fn requests_the_runtime_does_not_declare_are_refused_with_the_reason() {
                 guidance: None,
                 sampling_method: None,
                 scheduler: None,
+                strength: None,
             },
         ),
         &text_only,
@@ -333,6 +562,7 @@ fn image_options(
         guidance: None,
         sampling_method: sampling_method.map(str::to_owned),
         scheduler: scheduler.map(str::to_owned),
+        strength: None,
     }
 }
 
@@ -545,6 +775,7 @@ async fn image_generation(
             guidance: None,
             sampling_method: None,
             scheduler: None,
+            strength: None,
         },
     );
     let prepared = prepare(&request, &facts, &[], || 0).unwrap();

@@ -32,3 +32,25 @@ def finish_device_work(device, failure: BaseException | None) -> None:
         if failure is None:
             raise
         logger.warning("CUDA synchronize failed after an earlier failure", exc_info=True)
+
+
+class SharedOffload:
+    """Model CPU offload for pipelines built over the same modules.
+
+    The hooks live on the modules, not on a pipeline, so the pipeline about to
+    run installs its own first when another one ran last; each pipeline's
+    ``maybe_free_model_hooks`` then re-arms its own after a call.
+    """
+
+    def __init__(self, device, armed):
+        self.device = device
+        # The pipeline whose hooks are installed on the shared modules.
+        self._armed = armed
+
+    def arm(self, pipeline) -> None:
+        if getattr(self.device, "type", None) == "cpu" or self._armed is pipeline:
+            return
+        # Installing removes every other pipeline's hooks first, even when it fails.
+        self._armed = None
+        pipeline.enable_model_cpu_offload(device=self.device)
+        self._armed = pipeline

@@ -1027,7 +1027,7 @@ class AdapterGenerationTests(unittest.TestCase):
         self.assertEqual(adapter.memory_policy, "cpu")
         self.assertEqual(adapter.facts.to_dict()["memory_policy"], "cpu")
         # Running never installs offload hooks on a CPU pipeline.
-        adapter._arm_offload(object())
+        adapter._offload.arm(object())
 
     def test_a_quantized_package_that_needs_a_gpu_is_refused_on_the_cpu_by_method(self):
         class WanPipeline:

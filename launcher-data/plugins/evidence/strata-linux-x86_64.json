@@ -1,0 +1,82 @@
+{
+  "id": "strata-linux-x86_64",
+  "description": "The Strata plugin's linux-x86_64 variant (ADR 0012): official Niko1221/Strata release packages (the headless Control package and every engine package that fits the host, chosen from the release's update feed), installed by Pumas's own install_version with nothing built, serving a library Qwen4-35B-A3B GGUF through the strata_serve mode and the gateway. Before ADR 0012 the plugin built the alesha-pro/Strata fork from source; the fork run and two official runs are recorded here side by side.",
+  "plugin": "strata",
+  "variant": "linux-x86_64",
+  "source": {
+    "kind": "github_release",
+    "repo": "Niko1221/Strata",
+    "release": "v0.2.38",
+    "published": "2026-12-22T08:24:13Z",
+    "draft": false,
+    "prerelease": false,
+    "feedSequence": 164,
+    "feedSha256": "4fbdd86b6bb9201f4bdbac94b78143442e5099c18b5c23ed7f48e350a5c091ec",
+    "checksums": "Every asset's SHA-256 in the release's SHA256SUMS.txt equals the digest GitHub publishes for it (32 of 32). Pumas checked each installed package against the feed and GitHub's digest.",
+    "packages": [
+      {"component": "control", "version": "0.1.90", "asset": "strata-control-0.1.90-linux-x86_64.tar.gz", "bytes": 97069698, "sha256": "811e0df9a549e74b2dcc5f3e906e72f6a3fe67b11c00a294a4c4900fd157e664"},
+      {"component": "strata-engine", "version": "0.1.84", "asset": "v0.2.34/strata-engine-0.1.84-linux-x86_64-cuda-cuda13.tar.gz", "bytes": 648208822, "sha256": "795996ff0d4f898b98787f64796f189d7ca868287444a2b5678756da54c1ee28"},
+      {"component": "strata-glimmer", "version": "0.1.90", "asset": "strata-glimmer-0.1.90-linux-x86_64-cuda-cuda13.tar.gz", "bytes": 576795122, "sha256": "a6c59bc1463a82ebde35705f8244b663bcb1cd840653910cbc58122d1fc12825"},
+      {"component": "strata-hy4", "version": "0.1.83", "asset": "v0.2.33/strata-hy4-0.1.83-linux-x86_64-cuda-cuda13.tar.gz", "bytes": 447775688, "sha256": "70564e0ed272ac68e3ca3a84fc15c0e9c47e85fed957982f47851547893b647e"},
+      {"component": "strata-inkling", "version": "0.1.83", "asset": "v0.2.33/strata-inkling-0.1.83-linux-x86_64-cuda-cuda13.tar.gz", "bytes": 467466071, "sha256": "d2122af7192c21bc59660f2582f84bfb0232dca13b22f5d19103661e88e54e3a"},
+      {"component": "strata-ling32", "version": "0.1.83", "asset": "v0.2.33/strata-ling32-0.1.83-linux-x86_64-cuda-cuda13.tar.gz", "bytes": 53905012, "sha256": "1651e35c220a65a66128c80ea9a659bf7778bdbd1640b1a132ac6f414182c110"},
+      {"component": "strata-nemochonk", "version": "0.1.88", "asset": "v0.2.36/strata-nemochonk-0.1.88-linux-x86_64-cuda-cuda13.tar.gz", "bytes": 557143674, "sha256": "172e55f55de290b88f393c1427e5ae12bc1093a4c5be543acc7aeebe6c46660d"},
+      {"component": "strata-q4-lite", "version": "0.1.89", "asset": "v0.2.37/strata-q4-lite-0.1.89-linux-x86_64-cuda-cuda13.tar.gz", "bytes": 585684602, "sha256": "f047c8529385eecd36a1b8707513f7ca0d3df1b1d94407f9f09bbeb07f1f8c0e"}
+    ]
+  },
+  "host": {
+    "os": "Linux Mint (Ubuntu 24.04 base), kernel 7.0.0-31, glibc 2.39",
+    "gpu": "NVIDIA GeForce RTX 5090 Laptop GPU (compute capability 12.0), 24 GB, driver 595.84, shared with other processes",
+    "ram": "62 GiB"
+  },
+  "tested": {
+    "dates": ["2026-12-22"],
+    "procedure": "scripts/acceptance/strata_acceptance.py on a scratch Pumas (debug pumas-rpc, scratch HOME, XDG, TMPDIR, registry and launcher root, no D-Bus session): install lists the releases and installs the newest installable one through install_version, then activates it; link hard-links the library's Qwen4-35B-A3B abliterated UD-Q4_K_M GGUF (two shards, 35 GB) read-only into the scratch library; serve saves a managed strata_serve profile on GPU 0, serves the model with serve_model, chats once without and once with streaming through POST /v1/chat/completions, then unserve_model. The GPU session ran under the shared GPU lock. No model files were downloaded.",
+    "result": "installed, served and answered correctly (18) in both chats; the owner's model files kept their size, mtime and inode; the GPU went back to its starting use"
+  },
+  "runs": [
+    {
+      "name": "before: alesha-pro/Strata fork, source build",
+      "date": "2026-12-13",
+      "source": "alesha-pro/Strata feat/looped-qwen4exp at aebf1cfa9b40, built from source (CMake, CUDA 13 toolkit wheels, sm_120)",
+      "install": "built on this host (2026-12-03): 5 min 50 s of compiling with 8 jobs",
+      "serve": "refused after 5.8 s: the fork's pack tool does not know the GGUF's qwen4 pre-tokenizer. With official Strata's tokenizer mapping patched into the scratch copy only, the engine started and exited before ready ('native experts: expert geometry is not whole blocks'), refused in 9.3 s",
+      "tokensPerSecond": null,
+      "record": "https://github.com/MrScripty/Pumas-Library/pull/236"
+    },
+    {
+      "name": "after: official release v0.2.31 (when ADR 0012 was accepted)",
+      "date": "2026-12-15",
+      "install": "630 s; 2,457,857,288 bytes (Control 0.1.80 and 5 engines); nothing built",
+      "loadSeconds": 106.9,
+      "context": 131072,
+      "vramMiB": 22006,
+      "tokensPerSecond": {"nonStreamed": 77.8, "streamedDecode": 102.6},
+      "record": "https://github.com/MrScripty/Pumas-Library/pull/236"
+    },
+    {
+      "name": "after: official release v0.2.38 (newest on 2026-12-22)",
+      "date": "2026-12-22",
+      "install": "1650 s (download at 2-8 MB/s); 3,434,048,689 bytes (Control 0.1.90 and 7 engines, none skipped); nothing built; the installed version is 4.9 GB",
+      "loadSeconds": 243.0,
+      "loadNote": "a first serve: the scan, setup's SHA-256 check of both shards and its preparation of the model view, then the engine load (35.3 GB read)",
+      "engine": "strata-q4-lite 0.1.89 (Qwen4-35B-A3B), chosen by setup from the model's geometry",
+      "context": 131072,
+      "gpuFreeMiBBefore": 22355,
+      "vramMiB": 21700,
+      "peakRssGiB": 25.37,
+      "tokensPerSecond": {"nonStreamed": 51.4, "streamedDecode": 104.2},
+      "timeToFirstTokenSeconds": 0.03,
+      "setupChoices": "Loop off, MTP off, pictures off (setup's own fetch of the picture reader was stopped by Pumas's offline proxy)"
+    }
+  ],
+  "unproven": [
+    "Loop (looped-core adapters) is not offered by Pumas and was not run. The released engines compile the adapter (--loop-adapter, --loop-passes; the names the fork used) into the q4_lite engine only, for Strata's Qwen4-35B-A3B-Loop.safetensors, which is not in the library. The library's Looped-Qwen3.8-Flash-Next adapter (ckpt_final.safetensors) needs a Qwen3.8-Flash-Next base model, which is not in the library, and no official release builds Loop into the engine that runs Flash-Next.",
+    "Strata's AMD (HIP), Intel (SYCL), Windows and macOS packages: Pumas does not launch them (other variants)."
+  ],
+  "flagsChecked": {
+    "against": "the engine binaries of v0.2.38 as installed, and docs/LOOPED_ADAPTER.md and engine/cmake/strata_geometry.cmake at the v0.2.38 tag",
+    "flags": ["--loop-adapter", "--loop-passes", "--loop-coda", "--loop-cd-omega", "--loop-cd-thinking", "--loop-cd-think-ids"],
+    "foundIn": "strata-q4-lite 0.1.89 (strata); absent from strata-engine 0.1.84 and the other shape engines"
+  }
+}

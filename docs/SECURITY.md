@@ -269,8 +269,7 @@ so their rows were dropped.
 
 | Dependency | Advisory | Why it is accepted |
 | --- | --- | --- |
-| `lru` 0.16.4 | RUSTSEC-2026-0253 (unsound) | Only in `s3` builds, through `aws-sdk-s3` 1.137.0. The trigger is absent: the key is a `String` with no custom `Drop`, and `pop` is never called. Ignored in `rust/deny.toml`. |
-| `bincode` 1.3.3, `instant` 0.1.13, `paste` 1.0.15, `basic-toml` 0.1.10, `pin-utils` 0.1.0 | Unmaintained notices (RUSTSEC-2026-0374 for `basic-toml`, RUSTSEC-2026-0441 for `pin-utils`) | Pulled in by UniFFI tooling, `notify`, macro dependencies, UniFFI's `askama` templates and the S3 SDK's `aws-smithy-http` respectively; no known vulnerability. `rust/deny.toml` does not fail on unmaintained notices. |
+| `bincode` 1.3.3, `paste` 1.0.15, `basic-toml` 0.1.10 | Unmaintained notices (RUSTSEC-2026-0374 for `basic-toml`) | Pulled in by UniFFI tooling, macro dependencies and UniFFI's `askama` templates respectively; no known vulnerability. `rust/deny.toml` does not fail on unmaintained notices. |
 
 ### Dependency currency
 
@@ -285,7 +284,7 @@ license outside `rust/deny.toml`.
 An older major version is acceptable while it still receives fixes and the
 scan reports nothing against it. A gating finding with no fix on the current
 major makes the upgrade release-blocking. Known older majors at the last
-review: `axum` 0.7, `rusqlite` 0.32, `sysinfo` 0.32, `notify` 7, `governor` 0.7,
+review: `axum` 0.7, `rusqlite` 0.32, `sysinfo` 0.32, `notify` 7,
 `dirs` 5, `uniffi` 0.28 and `rustler` 0.34. The lock also carries several
 `rand` and `windows-sys` majors through transitive dependencies.
 

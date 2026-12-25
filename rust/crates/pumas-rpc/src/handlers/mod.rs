@@ -1448,6 +1448,12 @@ async fn dispatch_admitted_command(
             .await
             .map(RpcOutcome::RuntimeInstalls),
         #[cfg(feature = "inference-plugins")]
+        RpcCommand::DismissRuntimeInstallFailure { app_id, started_at } => {
+            boxed(|| versions::dismiss_runtime_install_failure(state, &app_id, &started_at))
+                .await
+                .map(RpcOutcome::RuntimeInstallFailureDismissed)
+        }
+        #[cfg(feature = "inference-plugins")]
         RpcCommand::GetModelRunOptions { model_id, draft } => {
             boxed(|| state.api.get_model_run_options_for_draft(&model_id, draft))
                 .await
@@ -2112,6 +2118,8 @@ async fn dispatch_method(
         // Model Library
         "import_model" => boxed(|| models::import_model(state, params)).await,
         "search_hf_models" => boxed(|| models::search_hf_models(state, params)).await,
+        "get_hf_cache_settings" => boxed(|| models::get_hf_cache_settings(state)).await,
+        "set_hf_cache_settings" => boxed(|| models::set_hf_cache_settings(state, params)).await,
         "get_related_models" => boxed(|| models::get_related_models(state, params)).await,
         "import_batch" => boxed(|| models::import_batch(state, params)).await,
         "import_external_diffusers_directory" => {
@@ -2265,6 +2273,10 @@ async fn dispatch_method(
         "get_connector_status" => boxed(|| connectors::get_connector_status(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "install_connector" => boxed(|| connectors::install_connector(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "list_connector_versions" => {
+            boxed(|| connectors::list_connector_versions(state, params)).await
+        }
         #[cfg(feature = "inference-plugins")]
         "start_connector_enrollment" => {
             boxed(|| connectors::start_connector_enrollment(state, params)).await
@@ -3055,7 +3067,8 @@ mod tests {
             }))
             .unwrap(),
         );
-        let response = handle_rpc(State(Arc::new(state)), request)
+        let state = Arc::new(state);
+        let response = handle_rpc(State(state.clone()), request)
             .await
             .into_response();
         assert_eq!(response.status(), StatusCode::OK);
@@ -3066,10 +3079,53 @@ mod tests {
         #[cfg(feature = "inference-plugins")]
         assert_eq!(
             wire,
-            json!({"jsonrpc":"2.0","id":"installs","result":{"success":true,"installs":[]}})
+            json!({"jsonrpc":"2.0","id":"installs","result":{
+                "success":true,"installs":[],"failures":[],
+            }})
         );
         #[cfg(not(feature = "inference-plugins"))]
         assert_eq!(wire["error"]["code"], -32601);
+
+        // Dismissing a failure the manager does not keep says why.
+        let call = |params: Value| {
+            let state = state.clone();
+            async move {
+                let request = Bytes::from(
+                    serde_json::to_vec(&json!({
+                        "jsonrpc":"2.0","id":"dismiss",
+                        "method":"dismiss_runtime_install_failure","params":params,
+                    }))
+                    .unwrap(),
+                );
+                let response = handle_rpc(State(state), request).await.into_response();
+                let body = axum::body::to_bytes(response.into_body(), 65_536)
+                    .await
+                    .unwrap();
+                serde_json::from_slice::<Value>(&body).unwrap()
+            }
+        };
+        let not_kept =
+            call(json!({"app_id":"torch","started_at":"2026-12-22T10:00:00+00:00"})).await;
+        #[cfg(feature = "inference-plugins")]
+        {
+            let result = &not_kept["result"];
+            assert_eq!(result["success"], true);
+            assert_eq!(result["dismissed"], false);
+            assert!(result["reason"]
+                .as_str()
+                .unwrap()
+                .contains("keeps no failed install that started at 2026-12-22T10:00:00+00:00"));
+            // An incomplete or unknown-field request is refused as invalid.
+            for params in [
+                json!({"app_id":"torch"}),
+                json!({"app_id":"torch","started_at":""}),
+                json!({"app_id":"torch","started_at":"x","extra":1}),
+            ] {
+                assert_eq!(call(params).await["error"]["code"], -32602);
+            }
+        }
+        #[cfg(not(feature = "inference-plugins"))]
+        assert_eq!(not_kept["error"]["code"], -32601);
     }
 
     #[tokio::test]
@@ -3579,8 +3635,8 @@ mod tests {
         let model_id = "llm/fixture/Exact Model";
         let model_dir = state.api.model_library().library_root().join(model_id);
         std::fs::create_dir_all(&model_dir).unwrap();
-        // A safetensors text model: Pumas keeps its settings for other apps.
-        std::fs::write(model_dir.join("weights.safetensors"), b"fixture").unwrap();
+        // A pickle text checkpoint: Pumas keeps its settings for other apps.
+        std::fs::write(model_dir.join("weights.bin"), b"fixture").unwrap();
         let settings = vec![pumas_library::models::InferenceParamSchema {
             key: "temperature".into(),
             label: "Temperature".into(),

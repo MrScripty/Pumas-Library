@@ -32,7 +32,10 @@ merged by `2cb5d083`.
 The version bump ([#360]) merged at `8c279f42`. The Community Tokens
 upstream build ([#368]) merged after it at `dec7b1e6`; its CHANGELOG entry is
 already under `[0.9.0]` and it changes no version, so the bump still covers
-every change.
+every change. The vLLM and SGLang plugins ([#369]) merged at `da206260` with
+the owner's approval. Their CHANGELOG entry moved from `[Unreleased]` into
+`[0.9.0]`. The Sharing redesign ([#363]) merged at `e48fd0a5`, its entry
+under `[0.9.0]`.
 
 **Exactly one next slice:** run the final candidate rehearsal on `main` and
 the release-artifact check, then the owner's tag.
@@ -65,7 +68,7 @@ Code:
 - [x] **R-GUI:** calm GUI M6, the Find models result rows ([#356], merged
   2026-12-18; CG-I5 in the [calm GUI issues](../calm-gui/issues.md),
   closed). Its follow-up, task-aware engines for search results and run
-  options (CG-I8, CG-I9), is [#357] and is not in 0.9.0.
+  options (CG-I8, CG-I9, [#357]), merged in [#387].
 
 Release:
 
@@ -78,8 +81,39 @@ Release:
   download tests flaked because their fixture's repository tree named the
   cache key (`repo@commit`), which the worker's pinned revalidation refuses
   when it runs before the test's assertion.
-- [ ] Run the final candidate rehearsal (workflow_dispatch Build with
-  candidates) on `main` (after [#360] and [#368]). The rehearsal on `8193bca9`
+- [x] [#390] merged (`fed373f0`): the release no longer carries the
+  in-toto provenance file, so a candidate has 35 assets.
+- [x] [#397] merged (`f3b10746`): stable-diffusion.cpp on Windows and macOS.
+- [x] [#385] merged (`443432d6`): any published Strata release installs on
+  Linux (x86-64 and ARM64), Windows and Apple silicon macOS.
+- [x] [#415] merged (`0570eb61`): sharing stops, instead of restarting, when
+  the network refuses ct-agent as too old (`unsupported_version`).
+- [x] [#417] merged (`e91cabbb`): the side rail scrolls in a short window.
+  The rehearsal on `0570eb61`
+  ([51378781141](https://github.com/MrScripty/Pumas-Library/actions/runs/51378781141))
+  found it: Rust release (windows-2025) GUI acceptance failed because the
+  13-button rail overflowed the 720 px window. The same run also hit a test
+  race in `a_usage_save_that_failed_is_tried_again_on_the_next_event`, fixed
+  by [#416] (test only, merged `89ad984e`). The run was cancelled.
+- [x] [#418] merged (`292d49b5`), part of [#386]: installer messages shared
+  by several runtimes take the runtime's name from its plugin manifest.
+  Literal names remain in single-runtime installer code. It is the last
+  0.9.0 code PR.
+- [x] [#419] merged (`e83d10d5`, tests only): the rehearsal on `292d49b5`
+  ([51411173692](https://github.com/MrScripty/Pumas-Library/actions/runs/51411173692))
+  failed in Rust release (windows-2025) on two `python_server` tests that
+  expected `/` paths, and twice in Rust quality on
+  `http_elapsed_budget_zero_preserves_gated_success`, whose one-second limit
+  was too tight for a slow runner disk. [#419] fixes both tests.
+- [x] Run the final candidate rehearsal (workflow_dispatch Build with
+  candidates) on the final `main`, `e83d10d5`:
+  [51437665107](https://github.com/MrScripty/Pumas-Library/actions/runs/51437665107)
+  (2026-12-23). Its first attempt had no real failure, Rust release
+  (windows-2025) GUI acceptance included. macOS jobs that got no runner
+  ("not acquired by Runner") were rerun. This pull request merges only after
+  the run passes and the candidate passes the 35-asset check
+  (`check-artifacts.mjs release-candidate release-assets`). Earlier
+  rehearsals, for the record: the rehearsal on `8193bca9`
   ([50387601771](https://github.com/MrScripty/Pumas-Library/actions/runs/50387601771),
   2026-12-18) passed every job, macOS included, except **Rust release
   (windows-2025)**. There, `image_layers_keep_the_server_and_honour_whiteouts`
@@ -94,7 +128,15 @@ Release:
   merged after it with its CHANGELOG entry under `[0.9.0]`. The rehearsal
   started on `8c279f42`
   ([51008863196](https://github.com/MrScripty/Pumas-Library/actions/runs/51008863196))
-  was cancelled because it did not include [#368].
+  was cancelled because it did not include [#368]. The rehearsal on
+  `da8781d4`
+  ([51021216716](https://github.com/MrScripty/Pumas-Library/actions/runs/51021216716))
+  was cancelled at attempt 4 because it did not include [#369]. Every job
+  that got a runner passed, including Rust release (windows-2025), the
+  macOS packages and the other macOS QA jobs. Rust release tests (macos-15)
+  and Native QA (macos-15, torch) found no hosted macOS arm64 runner in
+  attempts 1 to 3 ("not acquired by Runner … even after multiple
+  attempts"), which is GitHub capacity, not a test failure.
 - [ ] Release notes: draft in [release-notes-draft.md](release-notes-draft.md)
   ([#353]), drawn from CHANGELOG `[Unreleased]` and the known limitations
   below; the owner reviews it. Then tag; run the release-artifact check on the draft
@@ -127,7 +169,7 @@ Status values: `pending` (work not merged), `in review` (open PR),
 | R-FOLLOWUP | Standards and audit follow-ups marked gating | [Standards follow-ups](../standards-follow-ups-2026-12/issues.md): SF-01 (scoped to the methods the calm GUI calls), SF-02, SF-03, SF-04, SF-05, SF-07 (copy), SF-08 | Yes | `verifying`. Satisfied in the SF table: SF-01 ([#255], with [#249]), SF-02 ([#244]), SF-03 ([#245]), SF-04 ([#243]), SF-07 copy ([#247]) and, since 2026-12-17, SF-08 ([#250]; all six `gui-acceptance-*` jobs green on candidate run [49110128622](https://github.com/MrScripty/Pumas-Library/actions/runs/49110128622)). SF-05 is open until the 0.9.0 draft exists; it closes with R-REL. |
 | R-FOLLOWUP-NG | The other follow-ups | [Standards follow-ups](../standards-follow-ups-2026-12/issues.md): SF-09 to SF-18, and the SF-07 `usage`/`finish_reason` part | No | — |
 | R-DLR | Download-location reconciliation C1/C6 composed probes | [Download-location reconciliation](../download-location-reconciliation/plan.md) | No (shipped in 0.8.0; evidence only) | `pending` (C1 and C6 probes not run) |
-| R-REL | The release artifacts carry the assets the artifact plan lists, built from the tagged commit, and the release notes state the known limitations | [RELEASING.md](../../../RELEASING.md), SF-05 (the channel decision, SF-06, is closed: full releases marked Latest) | Yes | `pending`. The release-artifact check ([#246]) is on `main`; it passes on the published v0.8.2 (36 assets). [#253] and [#284] fixed the Windows and macOS candidate failures. Candidate rehearsals since: [49110128622](https://github.com/MrScripty/Pumas-Library/actions/runs/49110128622) (`9df3ed81`, 2026-12-13) **assembled a candidate**; [49707543375](https://github.com/MrScripty/Pumas-Library/actions/runs/49707543375) (`bb2f96c7`, 2026-12-16) failed in Rust release (windows-2025); [49760955699](https://github.com/MrScripty/Pumas-Library/actions/runs/49760955699) (`79c7407a`, 2026-12-16) passed every job that ran, but two macOS jobs were never given a runner ("not acquired … after multiple attempts") and were cancelled, so no candidate was assembled. All three commits are in `main`. Pushes to `main` on 2026-12-18 also lost macOS runners once ([50296395496](https://github.com/MrScripty/Pumas-Library/actions/runs/50296395496)) and hit one flaky Rust test, `pinned_recovery_adopts_only_a_tracked_download_for_its_commit` ([50283340719](https://github.com/MrScripty/Pumas-Library/actions/runs/50283340719): `Error`, expected `Queued`). The rehearsal on `8193bca9` ([50387601771](https://github.com/MrScripty/Pumas-Library/actions/runs/50387601771), 2026-12-18) got every macOS runner but failed in Rust release (windows-2025) on an sd.cpp test that cannot pass off unix; [#354] fixes the test. A candidate on the final `main` is still needed. |
+| R-REL | The release artifacts carry the assets the artifact plan lists, built from the tagged commit, and the release notes state the known limitations | [RELEASING.md](../../../RELEASING.md), SF-05 (the channel decision, SF-06, is closed: full releases marked Latest) | Yes | `verifying`. The final rehearsal on `e83d10d5` ([51437665107](https://github.com/MrScripty/Pumas-Library/actions/runs/51437665107)) gates this plan's merge, with the 35-asset check on its candidate ([#390] removed the provenance file); the tag follows on `main`. The release-artifact check ([#246]) is on `main`; it passed on the published v0.8.2 (36 assets). [#253] and [#284] fixed the Windows and macOS candidate failures. Candidate rehearsals since: [49110128622](https://github.com/MrScripty/Pumas-Library/actions/runs/49110128622) (`9df3ed81`, 2026-12-13) **assembled a candidate**; [49707543375](https://github.com/MrScripty/Pumas-Library/actions/runs/49707543375) (`bb2f96c7`, 2026-12-16) failed in Rust release (windows-2025); [49760955699](https://github.com/MrScripty/Pumas-Library/actions/runs/49760955699) (`79c7407a`, 2026-12-16) passed every job that ran, but two macOS jobs were never given a runner ("not acquired … after multiple attempts") and were cancelled, so no candidate was assembled. All three commits are in `main`. Pushes to `main` on 2026-12-18 also lost macOS runners once ([50296395496](https://github.com/MrScripty/Pumas-Library/actions/runs/50296395496)) and hit one flaky Rust test, `pinned_recovery_adopts_only_a_tracked_download_for_its_commit` ([50283340719](https://github.com/MrScripty/Pumas-Library/actions/runs/50283340719): `Error`, expected `Queued`). The rehearsal on `8193bca9` ([50387601771](https://github.com/MrScripty/Pumas-Library/actions/runs/50387601771), 2026-12-18) got every macOS runner but failed in Rust release (windows-2025) on an sd.cpp test that cannot pass off unix; [#354] fixes the test. Later rehearsals are listed under Remaining before the tag. |
 
 Not in 0.9.0: [runtime installations and model adapters](../runtime-installations-and-model-adapters/plan.md)
 (R1 is gated by AQ-HTTP), the shared/bulk
@@ -160,6 +202,11 @@ evidence in its PR; the release notes should list them.
 - **Prepared files:** show and remove a model's prepared files [#340].
 - **Ollama on macOS:** upstream's darwin archive on Apple Silicon [#336];
   managed Ollama offered on Apple Silicon Macs [#343].
+- **Ollama on Windows:** managed Ollama offered on Windows (upstream's
+  standard zips); verified in Windows CI against a stub only [#399].
+- **stable-diffusion.cpp on Windows and macOS:** installs and launches on
+  Windows x64 and Apple silicon macOS; verified in Windows and macOS CI
+  against a stub only, with fixtures and no download [#397].
 - **Work labels:** runtime-neutral generation work labels [#338];
   `mesh_generation` in the `/v1/models` labels [#342].
 - Also: library volumes ([ADR 0013](../../adr/0013-library-volumes.md),
@@ -180,17 +227,35 @@ evidence in its PR; the release notes should list them.
   (L6). The owner accepted both as known limitations on 2026-12-18; no such
   hardware is available. The Vulkan, ROCm and SYCL builds are listed but
   were not run.
-- **Strata:** serves on Linux with an NVIDIA GPU only ([#236]).
-- **Community Tokens on Windows and macOS:** both connector variants are
-  `planned`; sharing is qualified on Linux x86_64 only ([#365]).
+- **Strata:** run live on Linux x86-64 with an NVIDIA GPU only ([#236]);
+  Windows and Apple silicon macOS are verified in CI against a stub, and
+  Linux ARM64 has only its package selection checked (no ARM64 CI host);
+  none has run on real Strata or a GPU there
+  ([#385](https://github.com/MrScripty/Pumas-Library/pull/385)).
+- **vLLM and SGLang:** fixture-tested only, with no live install or serve.
+  An install whose pip report has a dependency with no SHA-256 is refused.
+  Neither runs on Windows or macOS ([#369]).
+- **Community Tokens on Windows, macOS and Linux arm64:** ct-agent installs
+  from upstream's published releases, and every release variant is
+  `planned` until upstream publishes its first release. Linux x86_64 shares
+  from a source build of upstream `main` meanwhile. Pumas's Windows side is
+  checked by the Windows CI job `community-tokens-windows-e2e` ([#365],
+  [#380]).
 - **Intel Macs:** runtime builds for Intel Macs are no longer offered
   ([#323]).
-- **Basalt on Windows and macOS, trellis.cpp and Strata on macOS, Strata
-  on Windows:** not managed there; Pumas refuses their profiles. Basalt
-  publishes Windows builds, but Pumas has not qualified them.
-- **Ollama on Windows and on Intel Macs:** not managed there; Pumas refuses
-  its profiles. Managed Ollama is offered on Apple Silicon Macs ([#343]),
-  proven by macOS CI only (no Mac host).
+- **Basalt and trellis.cpp on macOS:** not managed there; Pumas refuses
+  their profiles. Neither publishes a macOS build. Basalt on Windows x64,
+  Windows Arm64 and Linux Arm64 is verified in CI against a stub only, and
+  has never run on real Basalt or a Blackwell GPU there ([#388](https://github.com/MrScripty/Pumas-Library/issues/388)).
+- **Ollama on Intel Macs:** not managed there; Pumas refuses its profiles.
+  Managed Ollama is offered on Apple Silicon Macs ([#343]), proven by macOS
+  CI only (no Mac host).
+- **Ollama on Windows** ([#399]): Pumas's install, launch, health and stop
+  handling verified in Windows CI against a stub; never run on real Ollama or
+  a GPU. Upstream's ROCm and MLX add-ons are not offered.
+- **stable-diffusion.cpp on Windows and macOS** ([#397]): Pumas's install,
+  launch, health and stop handling verified in CI against a stub; never run
+  on real sd.cpp or a GPU on these platforms.
 - **Import A2b:** a truncated file has been resumed live only at 1 MB (owner
   accepted, 2026-12-18).
 - **stable-diffusion.cpp:** LTX-2.5 video and MiniMax-H3-Image ship without a
@@ -198,19 +263,16 @@ evidence in its PR; the release notes should list them.
   ([#235]).
 - **Calm GUI:** no screen-reader pass (A6) and no light-theme screenshot of
   the engine page (A7); the owner ruled that neither gates (2026-12-18).
-- **Find models engines:** search results list engines as text from a fixed
-  format table, not task-aware, and do not mark choices already in the
-  library ([#357]; CG-I8, CG-I9).
 - Carried from 0.8.x: installers are not code-signed or notarized (SF-15).
   Torch text `usage` is placeholder data and `finish_reason` is always
   `"stop"` (SF-07, not gating).
 
 ## Open pull requests in scope (2026-12-18)
 
-- Gating: none open. [#360] (version bump) and [#368] merged. Release notes
+- Gating: the v0.9.0
+  [milestone](https://github.com/MrScripty/Pumas-Library/milestone/1)'s
+  open work. [#360] (version bump), [#363], [#368] and [#369] merged. Release notes
   draft: [#353].
-- Not for 0.9.0: [#357] (task-aware engines for search results and run
-  options; issue).
 - Not for 0.9.0 as they stand: [#320] (ADR 0017 draft; its implementation
   already merged), Dependabot [#310] (TypeScript 7, a major version) and
   [#335] (cargo group).
@@ -357,5 +419,19 @@ Merged since the 2026-12-09 refresh: [#240], [#250], [#251], [#252], [#269],
 [#359]: https://github.com/MrScripty/Pumas-Library/issues/359
 [#360]: https://github.com/MrScripty/Pumas-Library/pull/360
 [#362]: https://github.com/MrScripty/Pumas-Library/pull/362
+[#363]: https://github.com/MrScripty/Pumas-Library/pull/363
 [#365]: https://github.com/MrScripty/Pumas-Library/pull/365
 [#368]: https://github.com/MrScripty/Pumas-Library/pull/368
+[#380]: https://github.com/MrScripty/Pumas-Library/pull/380
+[#387]: https://github.com/MrScripty/Pumas-Library/pull/387
+[#399]: https://github.com/MrScripty/Pumas-Library/pull/399
+[#390]: https://github.com/MrScripty/Pumas-Library/pull/390
+[#397]: https://github.com/MrScripty/Pumas-Library/pull/397
+[#385]: https://github.com/MrScripty/Pumas-Library/pull/385
+[#415]: https://github.com/MrScripty/Pumas-Library/pull/415
+[#416]: https://github.com/MrScripty/Pumas-Library/pull/416
+[#417]: https://github.com/MrScripty/Pumas-Library/pull/417
+[#386]: https://github.com/MrScripty/Pumas-Library/issues/386
+[#418]: https://github.com/MrScripty/Pumas-Library/pull/418
+[#419]: https://github.com/MrScripty/Pumas-Library/pull/419
+[#369]: https://github.com/MrScripty/Pumas-Library/pull/369

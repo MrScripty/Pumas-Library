@@ -323,7 +323,7 @@ async fn test_runtime_profile_snapshot_preserves_singleton_ollama_status() {
 }
 
 // Linux launches every binary runtime. Windows and macOS launch the runtimes
-// supported there (llama.cpp on both, Ollama on Apple Silicon macOS) and
+// supported there (llama.cpp and Ollama on both) and
 // refuse the others before anything is spawned, with a reason that names the
 // provider and the platform (the exact lists are unit-tested in
 // `process_owner_platform_tests`).
@@ -331,9 +331,7 @@ fn expect_binary_launch_result(
     result: pumas_library::Result<pumas_library::models::LaunchResponse>,
     provider: &str,
 ) -> Option<pumas_library::models::LaunchResponse> {
-    let launches = cfg!(target_os = "linux")
-        || provider == "llama.cpp"
-        || (provider == "Ollama" && cfg!(target_os = "macos"));
+    let launches = cfg!(target_os = "linux") || provider == "llama.cpp" || provider == "Ollama";
     if launches {
         return Some(result.unwrap());
     }
@@ -976,7 +974,7 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
     assert!(thinking
         .runtimes
         .as_ref()
-        .is_some_and(|runtimes| runtimes.len() == 2));
+        .is_some_and(|runtimes| runtimes.len() == 3));
 
     // A level the template cannot honour is refused with its reason.
     let mut refused = settings.clone();
@@ -1147,13 +1145,15 @@ async fn gguf_text_settings_are_owned_validated_and_applied_from_the_saved_revis
 async fn settings_kept_for_other_apps_are_never_applied() {
     let temp_dir = create_test_env();
     let _registry = registry_test_guard(temp_dir.path());
-    let model_id = "llm/test/safetensors-llm";
+    // A pickle checkpoint: no runtime Pumas serves it with applies saved
+    // settings.
+    let model_id = "llm/test/pickle-llm";
     let model_dir = temp_dir
         .path()
         .join("shared-resources/models")
         .join(model_id);
     std::fs::create_dir_all(&model_dir).unwrap();
-    std::fs::write(model_dir.join("model.safetensors"), b"test").unwrap();
+    std::fs::write(model_dir.join("model.bin"), b"test").unwrap();
     std::fs::write(
         model_dir.join("metadata.json"),
         serde_json::to_string_pretty(&serde_json::json!({

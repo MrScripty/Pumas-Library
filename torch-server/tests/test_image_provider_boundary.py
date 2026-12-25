@@ -90,6 +90,7 @@ class ImageProviderBoundaryTests(unittest.TestCase):
             return image
 
         adapter = SimpleNamespace(generate=generate, steps=8, guidance=0.0, memory_policy="fixture")
+        adapter.variant = lambda _edit: adapter
 
         from contextlib import asynccontextmanager
 
@@ -160,7 +161,7 @@ class ImageProviderBoundaryTests(unittest.TestCase):
 
         @asynccontextmanager
         async def available_lease(_model_name):
-            yield object()
+            yield SimpleNamespace(variant=lambda edit: None)
 
         async def connected():
             return False
@@ -187,7 +188,7 @@ class ImageProviderBoundaryTests(unittest.TestCase):
         with patch.object(torch.cuda, "OutOfMemoryError", out_of_memory_error, create=True):
             for error, expected_status, expected_code, log_level in cases:
 
-                async def fail_generation(*_args, failure=error):
+                async def fail_generation(*_args, failure=error, **_kwargs):
                     raise failure
 
                 with self.subTest(code=expected_code):
@@ -219,6 +220,9 @@ class ImageProviderBoundaryTests(unittest.TestCase):
             steps = 8
             guidance = 0.0
             memory_policy = "fixture"
+
+            def variant(self, _edit):
+                return self
 
             def __init__(self):
                 self.calls = 0
@@ -333,6 +337,9 @@ class ImageProviderBoundaryTests(unittest.TestCase):
             guidance = 0.0
             memory_policy = "fixture"
 
+            def variant(self, _edit):
+                return self
+
             def generate(self, _prompt, width, height, _seed, _cancel):
                 started.set()
                 release.wait()
@@ -400,6 +407,9 @@ class ImageProviderBoundaryTests(unittest.TestCase):
             steps = 8
             guidance = 0.0
             memory_policy = "fixture"
+
+            def variant(self, _edit):
+                return self
 
             def __init__(self):
                 self.calls = 0

@@ -8,6 +8,7 @@ use super::types::{infer_pipeline_tag_from_config, HfSearchResult, HfSibling};
 use super::HuggingFaceClient;
 use crate::error::{PumasError, Result};
 use crate::model_library::sharding::group_weight_files;
+use crate::model_library::types::HfSeenWith;
 use crate::model_library::types::{HfSearchParams, HuggingFaceModel, RepoFileTree};
 use crate::model_library::HfSearchCache;
 use crate::models::{DownloadOption, FileGroup};
@@ -27,6 +28,15 @@ fn quant_token_regex() -> Option<&'static regex::Regex> {
         .ok()
     })
     .as_ref()
+}
+
+/// The quant a weight file's name carries, as search groups download choices
+/// by it (`Q6_K_L`, never its prefix `Q6_K`).
+pub(crate) fn file_quant_token(filename: &str) -> Option<&str> {
+    quant_token_regex()?
+        .captures(filename)?
+        .get(1)
+        .map(|quant| quant.as_str())
 }
 
 fn quant_tag_regex() -> Option<&'static regex::Regex> {
@@ -128,9 +138,17 @@ async fn cache_search_results_async(
     limit: usize,
     offset: usize,
     repo_ids: Vec<String>,
+    seen_with: HfSeenWith,
 ) -> Result<()> {
     tokio::task::spawn_blocking(move || {
-        cache.cache_search_results(&query, kind.as_deref(), limit, offset, &repo_ids)
+        cache.cache_search_results_seen_with(
+            &query,
+            kind.as_deref(),
+            limit,
+            offset,
+            &repo_ids,
+            Some(seen_with),
+        )
     })
     .await
     .map_err(|err| {
@@ -144,8 +162,21 @@ async fn cache_search_results_async(
 async fn cache_repo_details_async(
     cache: Arc<HfSearchCache>,
     model: HuggingFaceModel,
+    seen_with: Option<HfSeenWith>,
 ) -> Result<()> {
-    tokio::task::spawn_blocking(move || cache.cache_repo_details(&model))
+    tokio::task::spawn_blocking(move || {
+        cache.cache_repo_details_seen_with(&model, &model.download_options, seen_with)
+    })
+    .await
+    .map_err(|err| PumasError::Other(format!("Failed to join HF repo cache write task: {}", err)))?
+}
+
+async fn rewrite_repo_details_unobserved_async(
+    cache: Arc<HfSearchCache>,
+    model: HuggingFaceModel,
+    seen_with: Option<HfSeenWith>,
+) -> Result<()> {
+    tokio::task::spawn_blocking(move || cache.rewrite_repo_details_unobserved(&model, seen_with))
         .await
         .map_err(|err| {
             PumasError::Other(format!("Failed to join HF repo cache write task: {}", err))
@@ -169,6 +200,27 @@ async fn needs_repo_refresh_async(
     })?
 }
 
+/// The tag for a repository row written from a search: `search` is how a
+/// new search request was sent (`None` for a cache hit), `learned` how the
+/// download details on the row were seen (see `enrich_models_observed`).
+/// Anything learned with the token makes the row token-seen; `None` keeps
+/// the row's existing tag when part of it comes from an untagged record or
+/// no new search was sent.
+fn row_seen_with(
+    search: Option<HfSeenWith>,
+    learned: Option<Option<HfSeenWith>>,
+) -> Option<HfSeenWith> {
+    match (search, learned) {
+        (Some(HfSeenWith::Token), _) | (_, Some(Some(HfSeenWith::Token))) => {
+            Some(HfSeenWith::Token)
+        }
+        (Some(HfSeenWith::Anonymous), None | Some(Some(HfSeenWith::Anonymous))) => {
+            Some(HfSeenWith::Anonymous)
+        }
+        _ => None,
+    }
+}
+
 async fn get_cached_repo_details_async(
     cache: Arc<HfSearchCache>,
     repo_id: String,
@@ -184,8 +236,9 @@ impl HuggingFaceClient {
     /// Search for models on HuggingFace with automatic caching.
     ///
     /// This method transparently handles caching:
-    /// - Checks SQLite cache for recent search results
-    /// - Falls back to HuggingFace API if cache miss or stale
+    /// - Reuses cached search results until they are evicted, unless
+    ///   `params.refresh` asks Hugging Face again
+    /// - Falls back to HuggingFace API on a cache miss
     /// - Enriches results with download options (file sizes)
     /// - Caches results for future queries
     ///
@@ -206,16 +259,21 @@ impl HuggingFaceClient {
         let offset = params.offset.unwrap_or(0);
         let kind = params.kind.as_deref();
 
-        // Check cache for existing search results
-        match get_cached_search_results_async(
-            cache.clone(),
-            params.query.clone(),
-            kind.map(str::to_string),
-            limit,
-            offset,
-        )
-        .await
-        {
+        // Cached results are reused until evicted; an explicit refresh asks
+        // Hugging Face again and replaces them.
+        let cached = if params.refresh {
+            Ok(None)
+        } else {
+            get_cached_search_results_async(
+                cache.clone(),
+                params.query.clone(),
+                kind.map(str::to_string),
+                limit,
+                offset,
+            )
+            .await
+        };
+        match cached {
             Ok(Some(models)) => {
                 info!(
                     "Cache hit for search '{}': {} models",
@@ -224,15 +282,24 @@ impl HuggingFaceClient {
                 );
                 // Re-enrich cached search hits so extraction fixes and cache
                 // migration heuristics can self-heal stale repo entries.
+                // No new search was sent, so a rewrite keeps each row's tag
+                // unless it now carries details learned with the token.
                 let enriched = self
-                    .enrich_models_with_download_options(
-                        &models,
-                        params.hydrate_limit.unwrap_or(limit),
-                    )
+                    .enrich_models_observed(&models, params.hydrate_limit.unwrap_or(limit))
                     .await;
 
-                for model in &enriched {
-                    if let Err(e) = cache_repo_details_async(cache.clone(), model.clone()).await {
+                for (model, learned) in &enriched {
+                    let rewrite_seen_with = row_seen_with(None, *learned);
+                    // No search was sent, so the row keeps its observation
+                    // time (and its place in the size bound's order); a tree
+                    // fetched meanwhile keeps its own file time.
+                    if let Err(e) = rewrite_repo_details_unobserved_async(
+                        cache.clone(),
+                        model.clone(),
+                        rewrite_seen_with,
+                    )
+                    .await
+                    {
                         warn!(
                             "Failed to refresh cached repo details for {}: {}",
                             model.repo_id, e
@@ -240,7 +307,9 @@ impl HuggingFaceClient {
                     }
                 }
 
-                return Ok(enriched);
+                // The search store records its own growth; nothing to pass.
+                self.enforce_cache_bound(0).await;
+                return Ok(enriched.into_iter().map(|(model, _)| model).collect());
             }
             Ok(None) => {
                 debug!("Cache miss for search '{}'", params.query);
@@ -251,15 +320,15 @@ impl HuggingFaceClient {
         }
 
         // Cache miss - perform API search
-        let models = self.search_api(params).await?;
+        let (models, seen_with) = self.search_api_observed(params).await?;
 
         // Enrich models with download options from cache or API
         let enriched = self
-            .enrich_models_with_download_options(&models, params.hydrate_limit.unwrap_or(limit))
+            .enrich_models_observed(&models, params.hydrate_limit.unwrap_or(limit))
             .await;
 
         // Cache the search results
-        let repo_ids: Vec<String> = enriched.iter().map(|m| m.repo_id.clone()).collect();
+        let repo_ids: Vec<String> = enriched.iter().map(|(m, _)| m.repo_id.clone()).collect();
         if let Err(e) = cache_search_results_async(
             cache.clone(),
             params.query.clone(),
@@ -267,6 +336,7 @@ impl HuggingFaceClient {
             limit,
             offset,
             repo_ids,
+            seen_with,
         )
         .await
         {
@@ -274,13 +344,16 @@ impl HuggingFaceClient {
         }
 
         // Cache individual model details
-        for model in &enriched {
-            if let Err(e) = cache_repo_details_async(cache.clone(), model.clone()).await {
+        for (model, learned) in &enriched {
+            let row_tag = row_seen_with(Some(seen_with), *learned);
+            if let Err(e) = cache_repo_details_async(cache.clone(), model.clone(), row_tag).await {
                 warn!("Failed to cache repo details for {}: {}", model.repo_id, e);
             }
         }
+        // The search store records its own growth; nothing to pass.
+        self.enforce_cache_bound(0).await;
 
-        Ok(enriched)
+        Ok(enriched.into_iter().map(|(model, _)| model).collect())
     }
 
     /// Direct API search without caching (internal use).
@@ -292,6 +365,15 @@ impl HuggingFaceClient {
         &self,
         params: &HfSearchParams,
     ) -> Result<Vec<HuggingFaceModel>> {
+        Ok(self.search_api_observed(params).await?.0)
+    }
+
+    /// Direct API search that also reports whether the request carried the
+    /// token. The credential is read once, so the tag matches the request.
+    async fn search_api_observed(
+        &self,
+        params: &HfSearchParams,
+    ) -> Result<(Vec<HuggingFaceModel>, HfSeenWith)> {
         let limit = params.limit.unwrap_or(20);
         let offset = params.offset.unwrap_or(0);
 
@@ -323,7 +405,9 @@ impl HuggingFaceClient {
 
         // Execute request
         let mut request = self.client.get(&url);
-        if let Some(auth) = self.auth_header_value().await {
+        let auth = self.auth_header_value().await;
+        let seen_with = HfSeenWith::from_auth(auth.as_ref());
+        if let Some(auth) = auth {
             request = request.header("Authorization", auth);
         }
 
@@ -355,15 +439,19 @@ impl HuggingFaceClient {
             })
             .collect();
 
-        Ok(models)
+        Ok((models, seen_with))
     }
 
     /// Enrich models with download options (file sizes) from cache or API.
-    async fn enrich_models_with_download_options(
+    /// Enrich models with download options from the search cache or the
+    /// Hub, also saying for each model how the download details it now
+    /// carries were seen: `None` when it gained none, `Some(None)` when they
+    /// come from a record that has no tag.
+    async fn enrich_models_observed(
         &self,
         models: &[HuggingFaceModel],
         hydrate_limit: usize,
-    ) -> Vec<HuggingFaceModel> {
+    ) -> Vec<(HuggingFaceModel, Option<Option<HfSeenWith>>)> {
         let mut enriched = Vec::with_capacity(models.len());
 
         for (index, model) in models.iter().enumerate() {
@@ -416,7 +504,7 @@ impl HuggingFaceClient {
                             {
                                 model.download_options = cached.download_options;
                                 model.total_size_bytes = cached.total_size_bytes;
-                                enriched.push(model);
+                                enriched.push((model, Some(cached.seen_with)));
                                 continue;
                             }
                         }
@@ -425,18 +513,25 @@ impl HuggingFaceClient {
             }
 
             if index >= hydrate_limit {
-                enriched.push(model);
+                enriched.push((model, None));
                 continue;
             }
 
             // Fetch from API
+            let mut learned = None;
+            let changed_at = model
+                .release_date
+                .as_deref()
+                .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
+                .map(|value| value.with_timezone(&chrono::Utc));
             match self
-                .get_download_details(&model.repo_id, &model.quants)
+                .download_details_observed(&model.repo_id, &model.quants, changed_at)
                 .await
             {
-                Ok(details) => {
+                Ok((details, seen_with)) => {
                     model.download_options = details.download_options;
                     model.total_size_bytes = details.total_size_bytes;
+                    learned = Some(seen_with);
                 }
                 Err(e) => {
                     debug!("Failed to fetch repo files for {}: {}", model.repo_id, e);
@@ -444,7 +539,7 @@ impl HuggingFaceClient {
                 }
             }
 
-            enriched.push(model);
+            enriched.push((model, learned));
         }
 
         enriched
@@ -534,6 +629,7 @@ impl HuggingFaceClient {
                                 label: group.label,
                             }),
                             companion_size_bytes: None,
+                            library_model_ids: None,
                         })
                         .collect::<Vec<_>>();
                 }
@@ -544,6 +640,7 @@ impl HuggingFaceClient {
                     size_bytes: Some(size_bytes),
                     file_group: None,
                     companion_size_bytes: None,
+                    library_model_ids: None,
                 }]
             })
             .collect()
@@ -574,6 +671,7 @@ impl HuggingFaceClient {
                         label: g.label,
                     }),
                     companion_size_bytes: None,
+                    library_model_ids: None,
                 }
             })
             .collect()
@@ -644,6 +742,8 @@ impl HuggingFaceClient {
             total_size_bytes: None,
             quant_sizes: None,
             compatible_engines,
+            runtime_providers: Vec::new(),
+            serving_task: None,
             observed_at: None,
             cached: false,
         }
@@ -732,15 +832,39 @@ impl HuggingFaceClient {
         repo_id: &str,
         quants: &[String],
     ) -> Result<crate::models::HfDownloadDetails> {
-        let tree = self.get_repo_files(repo_id).await?;
+        self.download_details_observed(repo_id, quants, None)
+            .await
+            .map(|(details, _)| details)
+    }
+
+    /// Download details and how the tree they come from was seen. A cached
+    /// tree from before `changed_at` (a fresh search's `lastModified`) is
+    /// fetched again.
+    async fn download_details_observed(
+        &self,
+        repo_id: &str,
+        quants: &[String],
+        changed_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<(crate::models::HfDownloadDetails, Option<HfSeenWith>)> {
+        let (tree, seen_with) = self
+            .repo_files_at_revision_observed(
+                repo_id,
+                &crate::model_library::artifact_identity::DownloadRevision::legacy_main(),
+                true,
+                changed_at,
+            )
+            .await?;
         let download_options = Self::extract_download_options_from_tree(&tree, quants);
         let total_size_bytes = Some(tree.lfs_files.iter().map(|f| f.size).sum());
 
-        Ok(crate::models::HfDownloadDetails {
-            repo_id: repo_id.to_string(),
-            download_options,
-            total_size_bytes,
-        })
+        Ok((
+            crate::models::HfDownloadDetails {
+                repo_id: repo_id.to_string(),
+                download_options,
+                total_size_bytes,
+            },
+            seen_with,
+        ))
     }
 }
 
@@ -835,6 +959,7 @@ mod tests {
                 hydrate_limit: Some(0),
                 offset: None,
                 format: None,
+                refresh: false,
             })
             .await
             .unwrap();
@@ -1005,12 +1130,14 @@ mod tests {
                 size_bytes: Some(22_016_023_168),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
             DownloadOption {
                 quant: "Q6_K".to_string(),
                 size_bytes: Some(28_852_861_568),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
         ];
 
@@ -1031,12 +1158,14 @@ mod tests {
                 size_bytes: Some(22_016_023_168),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
             DownloadOption {
                 quant: "Q6_K".to_string(),
                 size_bytes: Some(28_852_861_568),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
         ];
 
@@ -1053,12 +1182,14 @@ mod tests {
                 size_bytes: Some(22_016_023_168),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
             DownloadOption {
                 quant: "Q6_K".to_string(),
                 size_bytes: Some(28_852_861_568),
                 file_group: None,
                 companion_size_bytes: None,
+                library_model_ids: None,
             },
         ];
 
@@ -1156,6 +1287,8 @@ mod tests {
             total_size_bytes: None,
             quant_sizes: None,
             compatible_engines: vec!["ollama".to_string()],
+            runtime_providers: Vec::new(),
+            serving_task: None,
             observed_at: None,
             cached: false,
         };
@@ -1166,14 +1299,16 @@ mod tests {
             size_bytes: Some(42),
             file_group: None,
             companion_size_bytes: None,
+            library_model_ids: None,
         }];
         cached.total_size_bytes = Some(42);
         cache.cache_repo_details(&cached).unwrap();
 
-        let enriched = client
-            .enrich_models_with_download_options(&[model], 0)
-            .await;
+        let enriched = client.enrich_models_observed(&[model], 0).await;
         assert_eq!(enriched.len(), 1);
+        // Reused from the cached row, which has no tag.
+        assert_eq!(enriched[0].1, Some(None));
+        let enriched: Vec<_> = enriched.into_iter().map(|(model, _)| model).collect();
         assert_eq!(enriched[0].download_options.len(), 1);
         assert_eq!(enriched[0].download_options[0].quant, "Q4_K_M");
         assert_eq!(enriched[0].download_options[0].size_bytes, Some(42));

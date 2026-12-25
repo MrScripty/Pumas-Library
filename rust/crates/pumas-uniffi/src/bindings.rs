@@ -510,6 +510,8 @@ mod tests {
             total_size_bytes: None,
             quant_sizes: Some(quant_sizes),
             compatible_engines: vec![],
+            runtime_providers: Vec::new(),
+            serving_task: None,
             observed_at: None,
             cached: false,
         };
@@ -540,6 +542,8 @@ mod tests {
             total_size_bytes: None,
             quant_sizes: None,
             compatible_engines: vec![],
+            runtime_providers: Vec::new(),
+            serving_task: None,
             observed_at: None,
             cached: false,
         };

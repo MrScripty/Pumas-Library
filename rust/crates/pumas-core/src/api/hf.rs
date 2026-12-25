@@ -365,10 +365,12 @@ impl PumasApi {
 
     /// Search for models on HuggingFace.
     ///
-    /// Uses intelligent caching to minimize API calls:
-    /// - Cached results are returned immediately if fresh (< 24 hours)
+    /// Uses the Hugging Face caches to minimize API calls:
+    /// - A cached search is returned at once, whatever its age, until the
+    ///   cache size bound evicts it (`search_hf_models_with_options` with
+    ///   `refresh` asks again)
     /// - Model details including download sizes are enriched from cache
-    /// - Falls back to API when cache is stale or missing
+    /// - Falls back to the API when the search is not cached
     pub async fn search_hf_models(
         &self,
         query: &str,
@@ -399,6 +401,56 @@ impl PumasApi {
         .await
     }
 
+    /// Search Hugging Face; `refresh` asks it again instead of reusing a
+    /// cached result (an explicit user refresh). Cached results never expire
+    /// by age.
+    pub async fn search_hf_models_with_options(
+        &self,
+        query: &str,
+        kind: Option<&str>,
+        limit: usize,
+        hydrate_limit: usize,
+        refresh: bool,
+    ) -> Result<Vec<models::HuggingFaceModel>> {
+        self.try_primary()?;
+        super::state_hf::search_hf_models_with_options(
+            self.primary(),
+            query,
+            kind,
+            limit,
+            hydrate_limit,
+            refresh,
+        )
+        .await
+    }
+
+    /// The size bound over the Hugging Face caches and what each store holds.
+    pub async fn get_hf_cache_bound(&self) -> Result<model_library::HfCacheBound> {
+        self.try_primary()?;
+        self.hf_client_for_cache()?.cache_bound().await
+    }
+
+    /// Set the size bound over the Hugging Face caches, in bytes; the oldest
+    /// records are evicted at once until the caches fit it.
+    pub async fn set_hf_cache_max_bytes(
+        &self,
+        max_bytes: u64,
+    ) -> Result<model_library::HfCacheBound> {
+        self.try_primary()?;
+        self.hf_client_for_cache()?
+            .set_cache_max_bytes(max_bytes)
+            .await
+    }
+
+    fn hf_client_for_cache(&self) -> Result<&model_library::HuggingFaceClient> {
+        self.primary()
+            .hf_client
+            .as_deref()
+            .ok_or_else(|| PumasError::Config {
+                message: "HuggingFace client not initialized".to_string(),
+            })
+    }
+
     /// Get exact download details for a single HuggingFace repository.
     pub async fn get_hf_download_details(
         &self,
@@ -406,13 +458,7 @@ impl PumasApi {
         quants: &[String],
     ) -> Result<models::HfDownloadDetails> {
         self.try_primary()?;
-        if let Some(ref client) = self.primary().hf_client {
-            client.get_download_details(repo_id, quants).await
-        } else {
-            Err(PumasError::Config {
-                message: "HuggingFace client not initialized".to_string(),
-            })
-        }
+        super::state_hf::get_hf_download_details(self.primary(), repo_id, quants).await
     }
 
     /// Start downloading a model from HuggingFace.
@@ -4635,6 +4681,15 @@ pub(super) mod tests {
         root: &std::path::Path,
         download_base_url: Option<String>,
     ) -> PumasApi {
+        recovery_api_fixture_with_search_cache(root, download_base_url, None).await
+    }
+
+    /// The recovery fixture with the SQLite search cache the builder attaches.
+    pub(crate) async fn recovery_api_fixture_with_search_cache(
+        root: &std::path::Path,
+        download_base_url: Option<String>,
+        search_cache: Option<Arc<model_library::HfSearchCache>>,
+    ) -> PumasApi {
         use crate::api::{
             PrimaryState, ReconciliationCoordinator, RuntimeTasks, WatcherWriteSuppressor,
         };
@@ -4657,6 +4712,9 @@ pub(super) mod tests {
         let persistence = Arc::new(model_library::DownloadPersistence::new(&root.join("state")));
         client.set_persistence(persistence.clone());
         client.set_download_importer(Arc::new(model_library::ModelImporter::new(library.clone())));
+        if let Some(cache) = search_cache {
+            client.set_search_cache(cache);
+        }
         let tasks = RuntimeTasks::default();
         library
             .install_mutation_authority(
@@ -5225,6 +5283,8 @@ pub(super) mod tests {
             total_size_bytes: None,
             quant_sizes: None,
             compatible_engines: Vec::new(),
+            runtime_providers: Vec::new(),
+            serving_task: None,
             observed_at: None,
             cached: false,
         }

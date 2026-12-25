@@ -717,6 +717,10 @@ pub struct HfSearchParams {
     /// Filter by format (gguf, safetensors)
     #[serde(default)]
     pub format: Option<String>,
+    /// Ask Hugging Face again instead of reusing a cached result for this
+    /// search: an explicit user refresh. Cached results never expire by age.
+    #[serde(default)]
+    pub refresh: bool,
 }
 
 /// LFS file information from HuggingFace.
@@ -756,6 +760,34 @@ pub struct RegularFileInfo {
 /// Consumers that need those details refetch when they are missing.
 pub const REPO_FILE_TREE_VERSION: u32 = 2;
 
+/// The one size bound over the Hugging Face cache stores and what each
+/// holds (#376). Bytes are file lengths for trees and detail records, and
+/// the search database's used pages for the search cache.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HfCacheBound {
+    /// The bound over all stores together, in bytes.
+    pub max_bytes: u64,
+    /// The bound a new install starts with.
+    pub default_max_bytes: u64,
+    /// What all stores hold together.
+    pub used_bytes: u64,
+    /// Search and repository rows in `search.sqlite`.
+    pub search_cache_bytes: u64,
+    /// Repository tree files.
+    pub repo_tree_bytes: u64,
+    /// Model-detail records, anonymous and token-seen.
+    pub model_detail_bytes: u64,
+    /// Records this call evicted to fit the bound.
+    pub evicted_records: usize,
+    /// Whether the bound can be changed (it is kept with the search cache).
+    pub max_bytes_settable: bool,
+    /// Why the bound cannot be changed, when it cannot.
+    pub max_bytes_unsettable_reason: Option<String>,
+    /// Set when a new bound was saved but the records over it could not be
+    /// removed yet; the next write tries again.
+    pub eviction_error: Option<String>,
+}
+
 /// Repository file tree from HuggingFace.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
@@ -779,6 +811,48 @@ pub struct RepoFileTree {
     /// Cache format version — old/missing entries are treated as stale.
     #[serde(default)]
     pub cache_version: u32,
+}
+
+/// How a cached Hugging Face record was seen: by an anonymous request, or by
+/// a request that carried the user's Hugging Face token.
+///
+/// A token-seen record can describe a gated or private repository. It is kept
+/// after sign-out and is tagged so a consumer can say how it was learned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HfSeenWith {
+    /// The request carried no Hugging Face credential.
+    Anonymous,
+    /// The request carried the user's Hugging Face token.
+    Token,
+}
+
+impl HfSeenWith {
+    /// Classify a request by whether it carried an `Authorization` value.
+    pub(crate) fn from_auth<T>(auth: Option<&T>) -> Self {
+        if auth.is_some() {
+            Self::Token
+        } else {
+            Self::Anonymous
+        }
+    }
+
+    /// The stored and wire spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Anonymous => "anonymous",
+            Self::Token => "token",
+        }
+    }
+
+    /// Parse the stored spelling. Unknown values are not a tag.
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "anonymous" => Some(Self::Anonymous),
+            "token" => Some(Self::Token),
+            _ => None,
+        }
+    }
 }
 
 impl RepoFileTree {

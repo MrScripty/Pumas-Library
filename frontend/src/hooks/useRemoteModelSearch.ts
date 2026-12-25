@@ -41,6 +41,12 @@ export function useRemoteModelSearch({
   const hydratedRepoIdsRef = useRef<Set<string>>(new Set());
   const hydrationContextRef = useRef<string | null>(null);
   const inFlightHydrationsRef = useRef<Map<string, Promise<void>>>(new Map());
+  // An explicit refresh asks the backend to fetch the search again instead
+  // of reusing its cached result; cached results never expire by age.
+  const [refreshCount, setRefreshCount] = useState(0);
+  // The query a refresh was asked for: a query edited meanwhile is an
+  // ordinary search, not a refresh.
+  const refreshRequestedRef = useRef<string | null>(null);
   const selectedSource = effectiveSearchSource(searchQuery, source);
   const requestContext = JSON.stringify([enabled, selectedSource, searchQuery.trim()]);
   const visibleResults = resultContext === requestContext ? results : EMPTY_RESULTS;
@@ -112,7 +118,11 @@ export function useRemoteModelSearch({
           ? `cache:${trimmedQuery}` : trimmedQuery;
         // Discovery may reuse local details, but must not fetch a tree/config
         // for each result. A selected menu requests its details separately.
-        const result = await api.search_hf_models(query, null, 25, 0);
+        const refresh = refreshRequestedRef.current === trimmedQuery && selectedSource !== 'cached';
+        refreshRequestedRef.current = null;
+        const result = refresh
+          ? await api.search_hf_models(query, null, 25, 0, true)
+          : await api.search_hf_models(query, null, 25, 0);
         if (!isActive || generation !== generationRef.current) {
           return;
         }
@@ -149,12 +159,24 @@ export function useRemoteModelSearch({
       isActive = false;
       clearTimeout(handle);
     };
-  }, [enabled, searchQuery, debounceMs, selectedSource, requestContext]);
+  }, [enabled, searchQuery, debounceMs, selectedSource, requestContext, refreshCount]);
 
-  const hydrateModelDetails = useCallback(async (model: RemoteModelInfo): Promise<void> => {
+  // The offline view (including a typed `cache:` query) sends nothing
+  // upstream, so it has nothing to refresh.
+  const canRefresh = enabled && selectedSource !== 'cached' && searchQuery.trim() !== '';
+  const refresh = useCallback(() => {
+    if (!canRefresh) return;
+    refreshRequestedRef.current = searchQuery.trim();
+    setRefreshCount((count) => count + 1);
+  }, [canRefresh, searchQuery]);
+
+  // `refresh` asks the backend again for a result whose details are already
+  // loaded, so its "already in your library" marks follow a finished download.
+  const loadModelDetails = useCallback(async (model: RemoteModelInfo, refresh: boolean): Promise<void> => {
     if (!enabled || selectedSource === 'cached' || hydrationContextRef.current !== requestContext) return;
     const currentModel = resultsRef.current.find(entry => entry.repoId === model.repoId);
-    if (!currentModel || hasExactDownloadDetails(currentModel) || hydratedRepoIdsRef.current.has(model.repoId)) {
+    if (!currentModel) return;
+    if (!refresh && (hasExactDownloadDetails(currentModel) || hydratedRepoIdsRef.current.has(model.repoId))) {
       return;
     }
     if (!isAPIAvailable()) {
@@ -165,7 +187,9 @@ export function useRemoteModelSearch({
     const repoId = model.repoId;
     const existing = inFlightHydrationsRef.current.get(repoId);
     if (existing) {
-      return existing;
+      // A request already in flight may predate the finished download: ask
+      // again once it settles.
+      return refresh ? existing.then(() => loadModelDetails(model, true)) : existing;
     }
 
     const generation = generationRef.current;
@@ -227,6 +251,10 @@ export function useRemoteModelSearch({
           repoId,
           error: hydrateError instanceof Error ? hydrateError.message : hydrateError,
         });
+        // A failed background refresh keeps the choices the row already has.
+        if (refresh && hasExactDownloadDetails(latest)) {
+          return;
+        }
         setHydrationErrors(prev => ({ ...prev, [repoId]: hydrateError instanceof Error
           ? hydrateError.message : 'Download details are unavailable.' }));
       } finally {
@@ -245,6 +273,19 @@ export function useRemoteModelSearch({
     return request;
   }, [enabled, selectedSource, requestContext]);
 
+  const hydrateModelDetails = useCallback(
+    (model: RemoteModelInfo): Promise<void> => loadModelDetails(model, false),
+    [loadModelDetails],
+  );
+
+  /** Reloads the download details of the listed results after their downloads finish. */
+  const refreshDownloadDetails = useCallback((repoIds: string[]): void => {
+    for (const repoId of repoIds) {
+      const model = resultsRef.current.find((entry) => entry.repoId === repoId);
+      if (model) void loadModelDetails(model, true);
+    }
+  }, [loadModelDetails]);
+
   return {
     results: visibleResults,
     isCachedSearch: selectedSource === 'cached',
@@ -255,5 +296,8 @@ export function useRemoteModelSearch({
     hydratedRepoIds,
     hydrationErrors,
     hydrateModelDetails,
+    refreshDownloadDetails,
+    refresh,
+    canRefresh,
   };
 }

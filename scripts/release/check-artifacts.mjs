@@ -86,16 +86,14 @@ async function sha256(file) {
 /** Every asset a release carries, as artifact-plan.json lists them. */
 export function releaseAssetNames() {
   const artifacts = plan.artifacts.map(artifact => artifact.filename.replaceAll('{version}', version)).sort();
-  const perArtifact = artifacts.flatMap(name => plan.release_metadata.per_artifact
-    .map(entry => entry.filename.replaceAll('{artifact_filename}', name)));
   const metadata = plan.release_metadata.required.map(entry => entry.filename.replaceAll('{version}', version));
-  return { artifacts, perArtifact, metadata };
+  return { artifacts, metadata };
 }
 
 /** Exactly the plan's assets, each nonempty with a SHA-256 digest. */
 function checkAssetSet(inventory) {
-  const { artifacts, perArtifact, metadata } = releaseAssetNames();
-  const expected = [...artifacts, ...perArtifact, ...metadata].sort();
+  const { artifacts, metadata } = releaseAssetNames();
+  const expected = [...artifacts, ...metadata].sort();
   const names = [...inventory.keys()].sort();
   const missing = expected.filter(name => !inventory.has(name));
   const unexpected = names.filter(name => !expected.includes(name));
@@ -110,12 +108,11 @@ function checkAssetSet(inventory) {
 
 /**
  * The release-artifact check over one inventory (`name -> {size, sha256}`):
- * exactly the plan's asset set, checksums over every other asset, one SBOM
- * per artifact bound to its bytes, and provenance naming every artifact's
- * digest and (when given) the source commit it was built from. `readText`
- * returns a metadata asset whose bytes the caller bound to its digest.
+ * exactly the plan's asset set, and checksums over every other asset.
+ * `readText` returns a metadata asset whose bytes the caller bound to its
+ * digest.
  */
-function verifyReleaseInventory(inventory, readText, expectedSource) {
+function verifyReleaseInventory(inventory, readText) {
   checkAssetSet(inventory);
   const { artifacts } = releaseAssetNames();
   const names = [...inventory.keys()].sort();
@@ -136,45 +133,11 @@ function verifyReleaseInventory(inventory, readText, expectedSource) {
   for (const [name, sha] of covered) {
     if (digestOf(name) !== sha) throw new Error(`Checksum mismatch for ${name}`);
   }
-
-  // Each SBOM describes exactly its artifact's bytes.
-  for (const artifact of artifacts) {
-    for (const entry of plan.release_metadata.per_artifact) {
-      const name = entry.filename.replaceAll('{artifact_filename}', artifact);
-      if (entry.format !== 'spdx-json') throw new Error(`Unsupported per-artifact metadata format: ${entry.format}`);
-      const document = JSON.parse(readText(name));
-      if (document.spdxVersion !== 'SPDX-2.3' || document.SPDXID !== 'SPDXRef-DOCUMENT' || document.name !== artifact) {
-        throw new Error(`${name} is not an SPDX 2.3 document for ${artifact}`);
-      }
-      const described = (document.relationships ?? [])
-        .filter(relation => relation.spdxElementId === 'SPDXRef-DOCUMENT' && relation.relationshipType === 'DESCRIBES')
-        .map(relation => document.packages?.find(pkg => pkg.SPDXID === relation.relatedSpdxElement));
-      const bound = described.some(pkg => pkg?.checksums?.some(sum => sum.algorithm === 'SHA256' && sum.checksumValue === digestOf(artifact)));
-      if (!bound) throw new Error(`${name} does not describe the bytes of ${artifact}`);
-    }
-  }
-
-  // Provenance names every artifact by its digest, and no other subject.
-  const provenanceName = plan.release_metadata.required.find(entry => entry.id === 'release-provenance').filename.replaceAll('{version}', version);
-  const statements = readText(provenanceName).split('\n').filter(Boolean).map(line => JSON.parse(line));
-  if (statements.length !== 1 || statements[0]._type !== 'https://in-toto.io/Statement/v1' || statements[0].predicateType !== 'https://slsa.dev/provenance/v1') {
-    throw new Error(`${provenanceName} must hold one in-toto v1 statement with an SLSA v1 predicate`);
-  }
-  const [statement] = statements;
-  const subjects = new Map((statement.subject ?? []).map(subject => [subject.name, subject.digest?.sha256]));
-  if (subjects.size !== artifacts.length || artifacts.some(name => subjects.get(name) !== digestOf(name))) {
-    throw new Error(`${provenanceName} subjects must be exactly the release artifacts with their digests`);
-  }
-  const commits = (statement.predicate?.buildDefinition?.resolvedDependencies ?? []).map(dependency => dependency.digest?.gitCommit).filter(Boolean);
-  if (commits.length !== 1) throw new Error(`${provenanceName} must name exactly one source commit`);
-  if (expectedSource && commits[0] !== expectedSource) {
-    throw new Error(`${provenanceName} names source ${commits[0]}, not ${expectedSource}`);
-  }
-  return { assets: names.length, artifacts: artifacts.length, source: commits[0] };
+  return { assets: names.length, artifacts: artifacts.length };
 }
 
 /** The release-artifact check on a complete candidate or downloaded release directory. */
-export async function checkReleaseAssets(directory, { expectedSource } = {}) {
+export async function checkReleaseAssets(directory) {
   const entries = fs.readdirSync(directory, { withFileTypes: true });
   const foreign = entries.filter(entry => !entry.isFile()).map(entry => entry.name);
   if (foreign.length) throw new Error(`Release assets must be regular files; found ${JSON.stringify(foreign)}`);
@@ -183,7 +146,7 @@ export async function checkReleaseAssets(directory, { expectedSource } = {}) {
     const file = path.join(directory, entry.name);
     inventory.set(entry.name, { size: fs.statSync(file).size, sha256: await sha256(file) });
   }
-  return verifyReleaseInventory(inventory, name => fs.readFileSync(path.join(directory, name), 'utf8'), expectedSource);
+  return verifyReleaseInventory(inventory, name => fs.readFileSync(path.join(directory, name), 'utf8'));
 }
 
 /**
@@ -192,7 +155,7 @@ export async function checkReleaseAssets(directory, { expectedSource } = {}) {
  * downloaded. Metadata assets are downloaded into the new `workDirectory`
  * and must match their GitHub digests before they are read.
  */
-export async function checkGitHubRelease(tag, workDirectory, { expectedSource, repository, gh = runGh } = {}) {
+export async function checkGitHubRelease(tag, workDirectory, { repository, gh = runGh } = {}) {
   // A draft has no tag URL, so its release is found in the full listing.
   const releases = [];
   for (let page = 1; ; page += 1) {
@@ -218,7 +181,7 @@ export async function checkGitHubRelease(tag, workDirectory, { expectedSource, r
       throw new Error(`Downloaded ${asset.name} does not match its GitHub digest`);
     }
   }
-  return verifyReleaseInventory(inventory, name => fs.readFileSync(path.join(workDirectory, name), 'utf8'), expectedSource);
+  return verifyReleaseInventory(inventory, name => fs.readFileSync(path.join(workDirectory, name), 'utf8'));
 }
 
 function runGh(args) {
@@ -228,16 +191,18 @@ function runGh(args) {
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [directory, platform, output] = process.argv.slice(2);
   if (platform === 'release-assets') {
-    // `check-artifacts.mjs DIR release-assets [EXPECTED_SOURCE]`: a complete candidate or downloaded release.
-    // `check-artifacts.mjs gh-release:vX.Y.Z release-assets [EXPECTED_SOURCE]`: a GitHub draft or release.
+    // `check-artifacts.mjs DIR release-assets`: a complete candidate or downloaded release.
+    // `check-artifacts.mjs gh-release:vX.Y.Z release-assets`: a GitHub draft or release.
+    // The release carries no provenance statement, so no source commit can be checked here;
+    // the Build and Draft release workflows bind the candidate to the built commit.
+    if (output) throw new Error(`release-assets takes no source commit (got ${JSON.stringify(output)}): the release carries no provenance statement to check it against`);
     const tag = directory.startsWith('gh-release:') ? directory.slice('gh-release:'.length) : null;
     const summary = tag
       ? await checkGitHubRelease(tag, path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pumas-release-')), 'metadata'), {
-        expectedSource: output,
         repository: process.env.GH_REPO ?? 'MrScripty/Pumas-Library',
       })
-      : await checkReleaseAssets(directory, { expectedSource: output });
-    console.log(`Verified ${summary.assets} release assets for v${version} (${summary.artifacts} artifacts, each with its SBOM and provenance) from ${summary.source}`);
+      : await checkReleaseAssets(directory);
+    console.log(`Verified ${summary.assets} release assets for v${version} (${summary.artifacts} artifacts)`);
     process.exit(0);
   }
   if (plan.release_metadata.required_reviews.includes(platform)) {

@@ -88,8 +88,8 @@ retained cleanup diagnostics. Linux integration fixtures additionally cover
 adopted verified output with v1/v2 retained staging and failed cancellation clear
 with durable Using preservation. Crash-state fixtures are not power-loss tests.
 
-CI runs the focused `pumas-app-manager` `native_` tests on native Linux, macOS
-and Windows (`torch-quality` job); local formatting or source review does not
+CI runs the focused `pumas-app-manager` `native_` tests on native Linux
+(`rust-quality` job), macOS and Windows (`torch-quality` job); local formatting or source review does not
 establish cross-platform parity.
 
 Implementation references for the pinned-directory mechanism are cap-std v4.0.3

@@ -3,6 +3,7 @@ import type {
   ConnectorsOutcome,
   ConnectorStatus,
   ConnectorStatusOutcome,
+  ConnectorVersionsOutcome,
   PluginConfig,
   PluginsOutcome,
 } from '@pumas/desktop-contract';
@@ -29,6 +30,7 @@ export type GetConnectorsResponse = ConnectorsOutcome;
 // Connector supervisor (ADR 0017), declared by the backend and generated.
 export type GetConnectorStatusResponse = ConnectorStatusOutcome;
 export type ConnectorCommandResponse = ConnectorCommandOutcome;
+export type ConnectorVersionsResponse = ConnectorVersionsOutcome;
 /** One `/events/connector-updates` event's data. */
 export type ConnectorUpdateEvent = ConnectorStatus;
 

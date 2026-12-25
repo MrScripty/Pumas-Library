@@ -158,7 +158,7 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
         }
         (
             Capability::ImageGeneration,
-            OperationInput::Text { text },
+            OperationInput::Text { .. } | OperationInput::Prompt { .. },
             OperationOptions::ImageGeneration {
                 width,
                 height,
@@ -167,6 +167,8 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
                 guidance,
                 sampling_method,
                 scheduler,
+                // Travels with the image it applies to (`torch_image::edit`).
+                strength: _,
             },
             OutputFormat::PngBase64,
         ) => {
@@ -176,11 +178,11 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
                 || scheduler.is_some()
             {
                 return Err(Rejection::invalid(
-                    "this image runtime takes only width, height and seed; omit steps, \
-                     guidance, sampling_method and scheduler",
+                    "this image runtime takes only width, height, seed and, with an image to \
+                     edit, strength; omit steps, guidance, sampling_method and scheduler",
                 ));
             }
-            body["prompt"] = json!(text);
+            body["prompt"] = json!(super::parts::image_prompt(&request.input)?.text);
             body["width"] = json!(width);
             body["height"] = json!(height);
             body["seed"] = json!(seed);
@@ -390,6 +392,24 @@ pub fn validate_generation_request(request: &OperationRequest) -> Result<(), Rej
         _ => Vec::new(),
     };
     let count = |modality: Modality| parts.iter().filter(|p| p.modality() == modality).count();
+    let masks = parts
+        .iter()
+        .filter(|part| {
+            matches!(
+                part,
+                ContentPart::Image {
+                    role: Some(ImageRole::Mask),
+                    ..
+                }
+            )
+        })
+        .count();
+    if masks > 0 && request.capability != Capability::ImageGeneration {
+        return Err(Rejection::new(
+            ErrorCode::UnsupportedModality,
+            "an image with role \"mask\" is only accepted by image_generation",
+        ));
+    }
     match (request.capability, &request.options) {
         (
             Capability::VideoGeneration,
@@ -433,17 +453,28 @@ pub fn validate_generation_request(request: &OperationRequest) -> Result<(), Rej
                     "image_generation width and height must be positive",
                 ));
             }
+            if masks > 1 {
+                return Err(Rejection::invalid(format!(
+                    "the prompt has {masks} images with role \"mask\"; an image takes one mask"
+                )));
+            }
+            if masks == 1 && count(Modality::Image) == 1 {
+                return Err(Rejection::invalid(
+                    "the prompt has a mask but no image to edit; add the source image as an \
+                     image part without a role",
+                ));
+            }
             match &request.input {
                 OperationInput::Text { .. } => Ok(()),
                 OperationInput::Prompt { .. }
                     if count(Modality::Text) >= 1
-                        && count(Modality::Image) <= 1
+                        && count(Modality::Image) - masks <= 1
                         && count(Modality::Text) + count(Modality::Image) == parts.len() =>
                 {
                     Ok(())
                 }
                 _ => Err(Rejection::invalid(
-                    "image_generation takes text, or a prompt of text parts and at most one reference image part",
+                    "image_generation takes text, or a prompt of text parts, at most one image to edit and its mask",
                 )),
             }
         }

@@ -1,5 +1,6 @@
-import React, { useId, useState } from 'react';
-import { useFocusWithin, useHover, useKeyboard } from '@react-aria/interactions';
+import React, { useCallback, useId, useState } from 'react';
+import { useFocusWithin } from '../../hooks/useFocusWithin';
+import { useHover } from '../../hooks/useHover';
 
 type TooltipPosition = 'top' | 'bottom' | 'left' | 'right';
 
@@ -19,10 +20,11 @@ interface TooltipProps {
 }
 
 const positionClasses: Record<TooltipPosition, string> = {
-  top: 'bottom-full left-1/2 -translate-x-1/2 mb-1',
-  bottom: 'top-full left-1/2 -translate-x-1/2 mt-1',
-  left: 'right-full top-1/2 -translate-y-1/2 mr-1',
-  right: 'left-full top-1/2 -translate-y-1/2 ml-1',
+  top: 'absolute bottom-full left-1/2 -translate-x-1/2 mb-1',
+  bottom: 'absolute top-full left-1/2 -translate-x-1/2 mt-1',
+  left: 'absolute right-full top-1/2 -translate-y-1/2 mr-1',
+  // Fixed and anchored to the trigger, so the scrolling rail does not clip it.
+  right: 'fixed ml-1',
 };
 
 type DescribableProps = { 'aria-describedby'?: string; 'aria-labelledby'?: string };
@@ -41,33 +43,13 @@ export const Tooltip: React.FC<TooltipProps> = ({
   wraps = false,
 }) => {
   const tooltipId = useId();
-  const [isHovered, setIsHovered] = useState(false);
-  const [isFocused, setIsFocused] = useState(false);
+  const anchorName = position === 'right' ? `--tooltip-${tooltipId.replace(/[^\w-]/g, '')}` : undefined;
   const [isDismissed, setIsDismissed] = useState(false);
-  const { hoverProps } = useHover({
-    onHoverStart: () => {
-      setIsDismissed(false);
-      setIsHovered(true);
-    },
-    onHoverEnd: () => setIsHovered(false),
-  });
-  const { focusWithinProps } = useFocusWithin({
-    onFocusWithinChange: (focused) => {
-      if (focused) setIsDismissed(false);
-      setIsFocused(focused);
-    },
-  });
+  const allowOpen = useCallback(() => setIsDismissed(false), []);
+  const { hoverProps, isHovered } = useHover({ onHoverStart: allowOpen });
+  const { focusWithinProps, isFocusWithin } = useFocusWithin({ onFocusStart: allowOpen });
   const hasContent = content.length > 0;
-  const isOpen = hasContent && !isDismissed && (isHovered || isFocused);
-  const { keyboardProps } = useKeyboard({
-    onKeyDown: (event) => {
-      if (event.key === 'Escape' && isOpen) {
-        setIsDismissed(true);
-      }
-      // Escape and every other key still reach enclosing dialogs and lists.
-      event.continuePropagation();
-    },
-  });
+  const isOpen = hasContent && !isDismissed && (isHovered || isFocusWithin);
 
   // The single interactive child is the trigger; otherwise the wrapper is.
   const childElement = React.Children.count(children) === 1 && React.isValidElement<DescribableProps>(children)
@@ -82,18 +64,24 @@ export const Tooltip: React.FC<TooltipProps> = ({
     : children;
 
   return (
+    // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- only watches keys the trigger handles
     <div
       className={`relative inline-flex ${className}`}
+      style={anchorName ? { anchorName } : undefined}
       {...hoverProps}
       {...focusWithinProps}
-      {...keyboardProps}
+      onKeyDown={(event) => {
+        // Escape and every other key still reach enclosing dialogs and lists.
+        if (event.key === 'Escape' && isOpen) setIsDismissed(true);
+      }}
       aria-describedby={!childElement && hasContent ? tooltipId : undefined}
     >
       {trigger}
       {hasContent && (
         <div
           id={tooltipId}
-          className={`absolute ${positionClasses[position]} px-1.5 py-0.5 bg-[hsl(var(--surface-overlay))] border border-[hsl(var(--border-default))] rounded text-[10px] text-[hsl(var(--text-primary))] ${wraps ? 'w-max max-w-xs whitespace-normal' : 'whitespace-nowrap'} z-50 pointer-events-none`}
+          className={`${positionClasses[position]} px-1.5 py-0.5 bg-[hsl(var(--surface-overlay))] border border-[hsl(var(--border-default))] rounded text-[10px] text-[hsl(var(--text-primary))] ${wraps ? 'w-max max-w-xs whitespace-normal' : 'whitespace-nowrap'} z-50 pointer-events-none`}
+          style={anchorName ? { positionAnchor: anchorName, positionArea: 'right' } : undefined}
           role="tooltip"
           hidden={!isOpen}
         >

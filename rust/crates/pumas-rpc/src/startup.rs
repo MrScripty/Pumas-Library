@@ -57,6 +57,18 @@ async fn failed_initialization(
     anyhow::anyhow!(failures.join("; "))
 }
 
+/// The runtime's name in version manager and installer messages: its plugin
+/// manifest's, the only source of runtime names, or the app id without one.
+#[cfg(feature = "inference-plugins")]
+fn runtime_display_name(
+    plugins: &pumas_library::plugins::PluginRegistry,
+    app: pumas_app_manager::AppId,
+) -> &str {
+    plugins
+        .resolve_app_id(app.as_str())
+        .map_or(app.as_str(), |manifest| manifest.display_name())
+}
+
 /// The providers this build's embedded plugins describe (ADR 0014). The
 /// library-only build embeds none and keeps the library's own set.
 #[cfg(feature = "inference-plugins")]
@@ -139,26 +151,39 @@ pub(crate) async fn start(
     #[cfg(feature = "inference-plugins")]
     let mut managers = HashMap::new();
     #[cfg(feature = "inference-plugins")]
+    let plugins = crate::plugins::registry();
+    #[cfg(feature = "inference-plugins")]
     for app in crate::VERSION_MANAGED_APPS {
+        // Messages name the runtime as its manifest does (`llama.cpp`), those
+        // of the recovery a manager runs while it is created included.
+        let display_name = runtime_display_name(&plugins, *app);
+        let with_acquisition = || {
+            VersionManager::new_named_with_acquisition(
+                &root,
+                *app,
+                api.acquisition().clone(),
+                display_name,
+            )
+        };
         // Native archives and Python runtime wheels download through the one
         // shared acquisition owner, so they resume after network loss.
         let initialized =
             if app.uses_native_archive_installer() || *app == pumas_app_manager::AppId::Torch {
-                VersionManager::new_with_acquisition(&root, *app, api.acquisition().clone()).await
+                with_acquisition().await
             } else if app.uses_python_server_installer() {
                 // A Tier 1 server's builds come from its plugin manifest.
                 match crate::plugins::openai_server_spec(app.as_str()) {
-                    Some(spec) => {
-                        VersionManager::new_with_acquisition(&root, *app, api.acquisition().clone())
-                            .await
-                            .map(|manager| manager.with_python_server_spec(spec))
-                    }
+                    Some(spec) => with_acquisition()
+                        .await
+                        .map(|manager| manager.with_python_server_spec(spec)),
                     None => Err(pumas_library::PumasError::Config {
                         message: format!("{app} has no Tier 1 server manifest in this build"),
                     }),
                 }
             } else {
-                VersionManager::new(&root, *app).await
+                VersionManager::new(&root, *app)
+                    .await
+                    .map(|manager| manager.with_display_name(display_name))
             };
         match initialized {
             Ok(manager) => {
@@ -219,6 +244,24 @@ pub(crate) async fn start(
 mod tests {
     use super::*;
     use clap::Parser;
+
+    #[cfg(feature = "inference-plugins")]
+    #[test]
+    fn every_version_managed_runtime_is_named_by_its_manifest() {
+        use pumas_app_manager::AppId;
+        let plugins = crate::plugins::registry();
+        for app in crate::VERSION_MANAGED_APPS {
+            let manifest = plugins
+                .resolve_app_id(app.as_str())
+                .unwrap_or_else(|| panic!("{app} has no manifest to name it"));
+            assert_eq!(
+                runtime_display_name(&plugins, *app),
+                manifest.display_name()
+            );
+        }
+        assert_eq!(runtime_display_name(&plugins, AppId::LlamaCpp), "llama.cpp");
+        assert_eq!(runtime_display_name(&plugins, AppId::Torch), "Torch");
+    }
 
     #[cfg(target_os = "linux")]
     #[tokio::test]

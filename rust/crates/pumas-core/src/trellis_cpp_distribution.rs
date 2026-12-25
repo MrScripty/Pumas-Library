@@ -188,7 +188,7 @@ impl HostGpu {
         static HOST: std::sync::OnceLock<HostGpu> = std::sync::OnceLock::new();
         HOST.get_or_init(|| HostGpu {
             nvidia_compute_capabilities: nvidia_compute_capabilities(),
-            amd: cfg!(target_os = "linux") && Path::new("/dev/kfd").exists(),
+            amd: crate::platform::amd_gpu::compute_device_present(),
         })
     }
 

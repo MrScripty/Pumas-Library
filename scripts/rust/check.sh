@@ -33,8 +33,10 @@ run_clippy() {
   cargo clippy --manifest-path "${MANIFEST_PATH}" -p pumas-library --lib -- -D warnings
 }
 
+# Also runs the doctests. pumas-rpc/test-support adds the RPC tests that drive
+# a real native download; nothing in the default build enables it.
 run_test() {
-  cargo test "${workspace_args[@]}"
+  cargo test "${workspace_args[@]}" --features pumas-rpc/test-support
 }
 
 run_doc() {
@@ -104,7 +106,6 @@ run_all() {
   # features, so `all` does not build them a second time first.
   run_clippy
   run_test
-  run_doc
   run_no_default
 }
 

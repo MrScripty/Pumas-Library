@@ -349,6 +349,8 @@ const electronAPI = {
   cancel_installation: (appId: string) =>
     apiCall('cancel_installation', { app_id: appId }),
   list_runtime_installs: () => apiCall('list_runtime_installs'),
+  dismiss_runtime_install_failure: (appId: string, startedAt: string) =>
+    apiCall('dismiss_runtime_install_failure', { app_id: appId, started_at: startedAt }),
 
   // ========================================
   // Cache & Background Fetch
@@ -436,10 +438,14 @@ const electronAPI = {
     query: string,
     kind?: string | null,
     limit?: number,
-    hydrateLimit?: number
+    hydrateLimit?: number,
+    refresh?: boolean
   ) =>
     apiCall('search_hf_models',
-      withoutUndefined({ query, kind, limit, hydrate_limit: hydrateLimit })),
+      withoutUndefined({ query, kind, limit, hydrate_limit: hydrateLimit, refresh })),
+  get_hf_cache_settings: () => apiCall('get_hf_cache_settings', {}),
+  set_hf_cache_settings: (maxBytes: number) =>
+    apiCall('set_hf_cache_settings', { max_bytes: maxBytes }),
   get_hf_download_details: async (repoId: string, quants?: string[] | null) => {
     const params = requireDecoded(decodeGetHfDownloadDetailsParams({
       repo_id: repoId, ...(quants === undefined ? {} : { quants }),
@@ -847,7 +853,8 @@ const electronAPI = {
   get_plugins: () => apiCall('get_plugins'),
   get_connectors: () => apiCall('get_connectors'),
   get_connector_status: (connectorId?: string) => apiCall('get_connector_status', connectorId ? { connector_id: connectorId } : {}),
-  install_connector: (connectorId: string) => apiCall('install_connector', { connector_id: connectorId }),
+  install_connector: (connectorId: string, version?: string) => apiCall('install_connector', { connector_id: connectorId, ...(version ? { version } : {}) }),
+  list_connector_versions: (connectorId: string, forceRefresh = false) => apiCall('list_connector_versions', { connector_id: connectorId, force_refresh: forceRefresh }),
   start_connector_enrollment: (connectorId: string, inviteCode: string, server?: string) => apiCall('start_connector_enrollment', { connector_id: connectorId, invite_code: inviteCode, ...(server ? { server } : {}) }),
   cancel_connector_enrollment: (connectorId: string) => apiCall('cancel_connector_enrollment', { connector_id: connectorId }),
   accept_connector_notice: (connectorId: string, version: string) => apiCall('accept_connector_notice', { connector_id: connectorId, version }),

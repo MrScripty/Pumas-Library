@@ -40,8 +40,9 @@ impl BinaryLaunchConfig {
     /// Create a new binary launch config for Ollama.
     pub fn ollama(tag: impl Into<String>, version_dir: impl AsRef<Path>) -> Self {
         let version_dir = version_dir.as_ref().to_path_buf();
-        // Ollama release archives extract with a bin/ subdirectory
-        let binary_path = version_dir.join("bin").join("ollama");
+        // The installer places `ollama` (`ollama.exe` on Windows) at the
+        // version root, beside upstream's `lib/ollama` runners.
+        let binary_path = crate::ollama_distribution::launch_binary(&version_dir);
         let pid_file = version_dir.join("ollama.pid");
 
         Self {
@@ -173,7 +174,10 @@ impl BinaryLaunchConfig {
         Self {
             tag: tag.to_owned(),
             version_dir: version_dir.to_path_buf(),
-            binary_path: version_dir.join(crate::basalt_distribution::SERVER_PYTHON),
+            binary_path: crate::cuda_libraries::join_relative(
+                version_dir,
+                crate::basalt_distribution::SERVER_PYTHON,
+            ),
             command: None,
             extra_args: Vec::new(),
             env_vars: HashMap::new(),
@@ -284,7 +288,10 @@ impl BinaryLaunchConfig {
         let version_dir = version_dir.as_ref().to_path_buf();
         Self {
             tag: tag.into(),
-            binary_path: version_dir.join(crate::strata_distribution::LAUNCHER),
+            binary_path: crate::cuda_libraries::join_relative(
+                &version_dir,
+                crate::strata_distribution::LAUNCHER,
+            ),
             pid_file: version_dir.join("strata-server.pid"),
             version_dir,
             command: None,
@@ -375,14 +382,7 @@ impl BinaryLaunchConfig {
 #[cfg(feature = "onnx-runtime")]
 fn onnx_host_library_search_path(version_dir: &Path) -> Option<(String, String)> {
     let directory = crate::onnx_runtime_distribution::installed_cuda_library_dir(version_dir)?;
-    let (variable, separator) = crate::onnx_runtime_distribution::library_search_path_variable()?;
-    let mut value = directory.to_string_lossy().into_owned();
-    if variable == "PATH" {
-        if let Some(inherited) = std::env::var_os("PATH").filter(|value| !value.is_empty()) {
-            value.push(separator);
-            value.push_str(&inherited.to_string_lossy());
-        }
-    }
+    let (variable, value) = crate::cuda_libraries::library_search_path(&directory)?;
     Some((variable.to_string(), value))
 }
 

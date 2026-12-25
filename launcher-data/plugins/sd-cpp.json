@@ -25,10 +25,10 @@
   "variants": [
     {"id": "linux", "os": "linux", "qualification": "qualified",
      "evidence": "sd-cpp-linux-x86_64"},
-    {"id": "windows", "os": "windows", "qualification": "planned",
-     "reason": "stable-diffusion.cpp on Windows is implemented from upstream's published asset names but has not run on Windows yet"},
-    {"id": "macos", "os": "macos", "arch": "aarch64", "qualification": "planned",
-     "reason": "stable-diffusion.cpp on macOS is implemented from upstream's published asset names but has not run on macOS yet"}
+    {"id": "windows", "os": "windows", "qualification": "qualified",
+     "evidence": "sd-cpp-windows-x86_64"},
+    {"id": "macos", "os": "macos", "arch": "aarch64", "qualification": "qualified",
+     "evidence": "sd-cpp-macos-aarch64"}
   ],
 
   "worker": {

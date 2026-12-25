@@ -79,6 +79,7 @@ fn prepare(
                     ContentPart::Image {
                         encoding,
                         data_base64,
+                        role: None,
                     } => image = Some((*encoding, data_base64.clone())),
                     _ => {
                         return Err(Rejection::new(
@@ -612,6 +613,7 @@ mod tests {
                 ContentPart::Image {
                     encoding: ImageEncoding::Png,
                     data_base64: "AA==".into(),
+                    role: None,
                 },
             ],
         };

@@ -158,9 +158,56 @@ class ClassifyPathsTests(unittest.TestCase):
         self.assertIn("ci:macos", result.reasons[-1])
 
     def test_label_does_not_turn_a_docs_change_into_a_build(self):
-        self.assertEqual(
-            scope(cc.classify_paths(["docs/a.md"], ("ci:macos",))), (False, False, False)
-        )
+        result = cc.classify_paths(["docs/a.md"], ("ci:macos", "ci:package", "ci:arm64"))
+        self.assertEqual(scope(result), (False, False, False))
+        self.assertFalse(result.package or result.arm64)
+
+    def test_candidate_inputs_run_the_inference_candidate(self):
+        for path in (
+            ".github/workflows/build.yml",
+            "scripts/release/headless_inference_ci.py",
+            "rust/Cargo.lock",
+            "rust/crates/pumas-rpc/Cargo.toml",
+            "rust/crates/pumas-core/src/build_info.rs",
+            "rust/crates/pumas-core/src/onnx_runtime/real.rs",
+            "rust/crates/pumas-rpc/src/discovery.rs",
+            "launcher-data/plugins/onnx-runtime.json",
+        ):
+            with self.subTest(path=path):
+                result = cc.classify_paths([path])
+                self.assertTrue(result.package)
+                self.assertTrue(any(path in reason for reason in result.reasons[1:]))
+
+    def test_basalt_and_native_link_paths_run_the_arm64_legs(self):
+        for path in (
+            ".github/workflows/build.yml",
+            "rust/crates/pumas-core/src/basalt_distribution.rs",
+            "rust/crates/pumas-core/src/native_links.rs",
+            "rust/crates/pumas-core/src/native_elf.rs",
+            "rust/crates/pumas-core/src/platform/paths.rs",
+            "launcher-data/plugins/basalt.json",
+        ):
+            with self.subTest(path=path):
+                self.assertTrue(cc.classify_paths([path]).arm64)
+
+    def test_ordinary_and_frontend_code_skips_the_candidate_and_arm64(self):
+        for path in (
+            "rust/crates/pumas-core/src/lib.rs",
+            "rust/crates/pumas-rpc/src/server.rs",
+            "frontend/public/onnx-runtime-icon.svg",
+            "frontend/src/components/BasaltIcon.tsx",
+            "docs/runtimes/basalt.md",
+        ):
+            with self.subTest(path=path):
+                result = cc.classify_paths([path])
+                self.assertFalse(result.package or result.arm64)
+
+    def test_labels_run_the_candidate_and_the_arm64_legs(self):
+        path = "rust/crates/pumas-core/src/lib.rs"
+        package = cc.classify_paths([path], ("ci:package",))
+        self.assertEqual((package.package, package.arm64, package.macos), (True, False, False))
+        arm64 = cc.classify_paths([path], ("ci:arm64",))
+        self.assertEqual((arm64.package, arm64.arm64, arm64.macos), (False, True, False))
 
 
 class EventTests(unittest.TestCase):
@@ -169,6 +216,7 @@ class EventTests(unittest.TestCase):
             with self.subTest(event=event), patch.object(cc, "changed_paths") as diff:
                 result = cc.classify(event, "", "")
                 self.assertEqual(scope(result), (True, True, True))
+                self.assertTrue(result.package and result.arm64)
                 diff.assert_not_called()
 
     def test_pull_request_without_commits_is_refused(self):
@@ -272,7 +320,9 @@ class ChangedPathsTests(unittest.TestCase):
         ):
             status = cc.main(["--event", "pull_request", "--base", base, "--head", head])
         self.assertEqual(status, 0)
-        self.assertEqual(output.read_text(), "code=false\nrust=false\nmacos=false\n")
+        self.assertEqual(
+            output.read_text(), "code=false\nrust=false\nmacos=false\npackage=false\narm64=false\n"
+        )
         self.assertIn("docs checks only", summary.read_text())
 
     def test_main_reads_labels_from_the_environment(self):
@@ -283,7 +333,9 @@ class ChangedPathsTests(unittest.TestCase):
         with patch.dict(os.environ, {"GITHUB_OUTPUT": str(output), "PR_LABELS": "bug\nci:macos\n"}):
             status = cc.main(["--event", "pull_request", "--base", base, "--head", head])
         self.assertEqual(status, 0)
-        self.assertEqual(output.read_text(), "code=true\nrust=true\nmacos=true\n")
+        self.assertEqual(
+            output.read_text(), "code=true\nrust=true\nmacos=true\npackage=false\narm64=false\n"
+        )
 
     def test_main_fails_when_git_cannot_answer(self):
         output = Path(self.tmp.name) / "github-output"

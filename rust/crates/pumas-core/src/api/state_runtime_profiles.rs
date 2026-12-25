@@ -92,7 +92,7 @@ pub(super) async fn launch_runtime_profile_with_receipt(
         spec.launch_strategy,
         RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::BasaltServe)
     ) {
-        crate::basalt_distribution::prepare_launch(&mut config).await?;
+        crate::basalt_distribution::prepare_launch(&mut config, spec.parallel_requests).await?;
     }
     if matches!(
         spec.launch_strategy,
@@ -108,7 +108,8 @@ pub(super) async fn launch_runtime_profile_with_receipt(
                 .await?,
         );
     }
-    primary
+    let output_parsers = spec.output_parsers.clone();
+    let mut receipt = primary
         .runtime_profile_service
         .process_owner
         .launch_observed(
@@ -130,7 +131,9 @@ pub(super) async fn launch_runtime_profile_with_receipt(
                 },
             ),
         )
-        .await
+        .await?;
+    receipt.output_parsers = output_parsers;
+    Ok(receipt)
 }
 
 #[cfg(feature = "onnx-runtime")]
@@ -552,39 +555,14 @@ async fn prepare_runtime_profile_launch_spec(
                     );
                 }
             }
-            // The server's catalog, outputs and scripts go to this profile's
-            // own scratch, emptied at every launch; the media view is off.
-            let scratch = launch_spec.runtime_dir.join("work");
-            if async_fs::try_exists(&scratch).await? {
-                async_fs::remove_dir_all(&scratch)
+            let runtime_dir = launch_spec.runtime_dir.clone();
+            let (scratch_args, scratch) =
+                tokio::task::spawn_blocking(move || sd_cpp_launch_scratch(&runtime_dir))
                     .await
-                    .map_err(|err| PumasError::io_with_path(err, &scratch))?;
-            }
-            for dir in ["models", "output", "dgl"] {
-                async_fs::create_dir_all(scratch.join(dir))
-                    .await
-                    .map_err(|err| PumasError::io_with_path(err, &scratch))?;
-            }
-            // A per-launch key keeps other local users from driving the
-            // server; the serving adapter reads it from the profile's
-            // directory. It is kept off the command line.
-            let key_file = launch_spec
-                .runtime_dir
-                .join(crate::sd_cpp_distribution::API_KEY_FILE);
-            crate::sd_cpp_distribution::write_api_key(&key_file)
-                .map_err(|err| PumasError::io_with_path(err, &key_file))?;
-            launch_spec.extra_args.extend([
-                "--model-dir".to_string(),
-                child_path_arg(&scratch.join("models"))?,
-                "--output-dir".to_string(),
-                child_path_arg(&scratch.join("output"))?,
-                "--dgl-dir".to_string(),
-                child_path_arg(&scratch.join("dgl"))?,
-                "--no-media-view".to_string(),
-                "--api-key-file".to_string(),
-                child_path_arg(&key_file)?,
-            ]);
-            let scratch = child_path_arg(&scratch)?;
+                    .map_err(|err| {
+                        PumasError::Other(format!("stable-diffusion.cpp scratch failed: {err}"))
+                    })??;
+            launch_spec.extra_args.extend(scratch_args);
             for variable in ["TMPDIR", "TMP", "TEMP"] {
                 launch_spec
                     .env_vars
@@ -763,6 +741,27 @@ async fn prepare_openai_server_launch(
     let mut args = spec
         .launch
         .context_args(overrides.and_then(|overrides| overrides.context_size));
+    // The parsers the model's own format needs, read from its package at
+    // every launch, unless the preset chose them.
+    let format = crate::providers::output_parsers::ModelFormat::read(&package).await;
+    let (parser_args, parsers) =
+        spec.launch
+            .output_parsers(&behavior.display_name, &format, &launch_spec.preset_choices);
+    for (kind, outcome) in [
+        ("tool calls", &parsers.tool_calls),
+        ("reasoning", &parsers.reasoning),
+    ] {
+        if let Some(outcome) = outcome {
+            tracing::info!(
+                model_id,
+                ?outcome,
+                "{}: {kind} parser for {model_id}",
+                behavior.display_name,
+            );
+        }
+    }
+    args.extend(parser_args);
+    launch_spec.output_parsers = Some(parsers);
     if let Some(fraction) = &spec.launch.memory_fraction {
         if let Some(headroom) = fraction.headroom_for(build.device) {
             let reading = match build.device {
@@ -1017,6 +1016,44 @@ async fn llama_cpp_fit_defaults(
         cache.insert(binary, (modified, defaults.clone()));
     }
     Ok(defaults)
+}
+
+/// The scratch and access arguments of one `sd-server` launch, and the
+/// temporary directory it runs with. The server's catalog, outputs and scripts
+/// go to the profile's own scratch (`<runtime_dir>/work`), emptied at every
+/// launch; the media view is off. A fresh per-launch key keeps other local
+/// users from driving the server: it is written beside the profile's log,
+/// where the serving adapter reads it, and only its file is named on the
+/// command line. Paths are given as the child process takes them.
+fn sd_cpp_launch_scratch(
+    runtime_dir: &Path,
+) -> std::result::Result<(Vec<String>, String), PumasError> {
+    let scratch = runtime_dir.join("work");
+    if scratch
+        .try_exists()
+        .map_err(|err| PumasError::io_with_path(err, &scratch))?
+    {
+        std::fs::remove_dir_all(&scratch).map_err(|err| PumasError::io_with_path(err, &scratch))?;
+    }
+    for dir in ["models", "output", "dgl"] {
+        std::fs::create_dir_all(scratch.join(dir))
+            .map_err(|err| PumasError::io_with_path(err, &scratch))?;
+    }
+    let key_file = runtime_dir.join(crate::sd_cpp_distribution::API_KEY_FILE);
+    crate::sd_cpp_distribution::write_api_key(&key_file)
+        .map_err(|err| PumasError::io_with_path(err, &key_file))?;
+    let args = vec![
+        "--model-dir".to_string(),
+        child_path_arg(&scratch.join("models"))?,
+        "--output-dir".to_string(),
+        child_path_arg(&scratch.join("output"))?,
+        "--dgl-dir".to_string(),
+        child_path_arg(&scratch.join("dgl"))?,
+        "--no-media-view".to_string(),
+        "--api-key-file".to_string(),
+        child_path_arg(&key_file)?,
+    ];
+    Ok((args, child_path_arg(&scratch)?))
 }
 
 /// `path` as a launched runtime takes it: without a Windows verbatim prefix,
@@ -1729,6 +1766,8 @@ mod tests {
             device: Default::default(),
             automatic_placement: true,
             host_slots: Vec::new(),
+            preset_choices: Default::default(),
+            output_parsers: None,
         };
 
         apply_llama_cpp_launch_overrides(
@@ -1943,6 +1982,8 @@ mod tests {
             device: Default::default(),
             automatic_placement: true,
             host_slots: Vec::new(),
+            preset_choices: Default::default(),
+            output_parsers: None,
         };
 
         apply_llama_cpp_launch_overrides(
@@ -1999,6 +2040,8 @@ mod tests {
             device: Default::default(),
             automatic_placement: true,
             host_slots: Vec::new(),
+            preset_choices: Default::default(),
+            output_parsers: None,
         };
 
         apply_llama_cpp_launch_overrides(
@@ -2277,6 +2320,96 @@ mod tests {
             sd_cpp_compute_gpu(vec![gpu("GPU 0 (a)"), gpu("GPU 1 (b)")], false).unwrap_err();
         assert!(reason.contains("CUDA_DEVICE_ORDER=PCI_BUS_ID"), "{reason}");
         assert!(sd_cpp_compute_gpu(Vec::new(), true).is_err());
+    }
+
+    /// The `sd-server` command line Pumas builds for a model, on this host:
+    /// the installed server (`sd-server.exe` on Windows), the declared
+    /// component files, the CPU arguments of a CPU preset, and the profile's
+    /// scratch and key file, every path in the form the child takes (no
+    /// Windows verbatim prefix). No real stable-diffusion.cpp runs.
+    #[test]
+    fn sd_cpp_command_line_names_the_server_components_scratch_and_key() {
+        use crate::model_library::components::ModelComponents;
+        let temp = tempfile::tempdir().unwrap();
+        // A library path with a space: each path is one argument value.
+        let library = temp.path().join("model library");
+        let package = library.join("diffusion/flux3-klein");
+        std::fs::create_dir_all(&package).unwrap();
+        for file in [
+            "flux3-klein-Q8_0.gguf",
+            "qwen3-vl-4b.gguf",
+            "flux2-vae.safetensors",
+        ] {
+            std::fs::write(package.join(file), b"weights").unwrap();
+        }
+        let declaration: ModelComponents = serde_json::from_value(serde_json::json!({
+            "runtime": "sd-cpp",
+            "recipe": "flux3-klein",
+            "slots": [
+                {"slot": "diffusion_model", "file": "flux3-klein-Q8_0.gguf"},
+                {"slot": "llm", "file": "qwen3-vl-4b.gguf"},
+                {"slot": "vae", "file": "flux2-vae.safetensors"}
+            ]
+        }))
+        .unwrap();
+        let resolved = declaration
+            .resolve(&library, "diffusion/flux3-klein", &[])
+            .unwrap();
+        let mut args = declaration.launch_args(&resolved).unwrap();
+        args.extend(crate::sd_cpp_distribution::cpu_only_args());
+        let runtime_dir = temp.path().join("runtime-profiles/sd-cpp/sd-cpu");
+        std::fs::create_dir_all(runtime_dir.join("work/stale")).unwrap();
+        let (scratch_args, scratch) = sd_cpp_launch_scratch(&runtime_dir).unwrap();
+        args.extend(scratch_args);
+
+        let flags: Vec<&str> = args
+            .iter()
+            .map(String::as_str)
+            .filter(|arg| arg.starts_with("--"))
+            .collect();
+        assert_eq!(
+            flags,
+            [
+                "--diffusion-model",
+                "--llm",
+                "--vae",
+                "--backend",
+                "--params-backend",
+                "--model-dir",
+                "--output-dir",
+                "--dgl-dir",
+                "--no-media-view",
+                "--api-key-file",
+            ]
+        );
+        let value = |flag: &str| {
+            let at = args.iter().position(|arg| arg == flag).unwrap();
+            std::path::PathBuf::from(&args[at + 1])
+        };
+        assert!(value("--diffusion-model").ends_with("flux3-klein-Q8_0.gguf"));
+        assert!(value("--diffusion-model").is_file());
+        assert!(value("--model-dir").is_dir());
+        // The scratch is emptied at every launch.
+        assert!(!runtime_dir.join("work/stale").exists());
+        assert_eq!(std::path::PathBuf::from(&scratch), runtime_dir.join("work"));
+        // The key is in its file, never on the command line.
+        let key = crate::sd_cpp_distribution::read_api_key(&runtime_dir).unwrap();
+        assert_eq!(key.len(), 64);
+        assert!(!args.iter().any(|arg| arg.contains(&key)));
+        assert_eq!(
+            value("--api-key-file"),
+            runtime_dir.join(crate::sd_cpp_distribution::API_KEY_FILE)
+        );
+        assert!(!args.iter().any(|arg| arg.starts_with(r"\\?\")), "{args:?}");
+
+        let version_dir = temp.path().join("sd-cpp-versions/master-1283-9c4cbc6+cpu");
+        let config = BinaryLaunchConfig::sd_server("master-1283-9c4cbc6+cpu", &version_dir);
+        let server = if cfg!(windows) {
+            "sd-server.exe"
+        } else {
+            "sd-server"
+        };
+        assert_eq!(config.binary_path, version_dir.join(server));
     }
 
     fn device(index: u32, uuid: &str, free_mib: u64) -> crate::system::GpuDeviceMemory {

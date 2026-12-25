@@ -97,46 +97,6 @@ class VersionPathsTests(unittest.TestCase):
                     producer.main()
                 self.assertFalse(output.exists() and any(output.iterdir()))
 
-    def test_linux_metadata_preserves_candidate_version_everywhere(self):
-        metadata = module("write-linux-metadata")
-        output = self.root / "out"
-        output.mkdir()
-        extracted = self.root / "extracted"
-        for name, relative in (
-            (
-                f"PumasLibrary_{self.version}_Portable_Linux_x86_64.AppImage",
-                "appimage/squashfs-root",
-            ),
-            (f"PumasLibrary_{self.version}_Setup_Linux_x86_64.deb", "deb/opt/Pumas Library"),
-        ):
-            (output / name).write_text("synthetic artifact, never executed", encoding="utf-8")
-            resources = extracted / relative / "resources"
-            resources.mkdir(parents=True)
-            (resources / "THIRD-PARTY-NOTICES.txt").write_text(
-                "candidate legal text", encoding="utf-8"
-            )
-        with (
-            patch.object(metadata, "ROOT", self.root),
-            patch.object(metadata.subprocess, "check_output", side_effect=["a" * 40, b""]),
-        ):
-            metadata.write_metadata(output, extracted)
-        for path in output.glob("*.spdx.json"):
-            self.assertEqual(
-                json.loads(path.read_text(encoding="utf-8"))["packages"][0]["versionInfo"],
-                self.version,
-            )
-        self.assertEqual(len(list(output.glob("*.spdx.json"))), 2)
-        self.assertTrue((output / f"PumasLibrary_{self.version}_ThirdPartyNotices.txt").is_file())
-        provenance = output / f"PumasLibrary_{self.version}_Provenance.jsonl"
-        self.assertTrue(provenance.is_file())
-        self.assertTrue(
-            all(
-                self.version in item["name"]
-                for item in json.loads(provenance.read_text(encoding="utf-8"))["subject"]
-            )
-        )
-        self.assertFalse(any("0.7.0" in path.name for path in output.iterdir()))
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -75,6 +75,17 @@ pub(super) async fn search_hf_models_with_hydration(
     limit: usize,
     hydrate_limit: usize,
 ) -> std::result::Result<Vec<models::HuggingFaceModel>, PumasError> {
+    search_hf_models_with_options(primary, query, kind, limit, hydrate_limit, false).await
+}
+
+pub(super) async fn search_hf_models_with_options(
+    primary: &PrimaryState,
+    query: &str,
+    kind: Option<&str>,
+    limit: usize,
+    hydrate_limit: usize,
+    refresh: bool,
+) -> std::result::Result<Vec<models::HuggingFaceModel>, PumasError> {
     let client = require_hf_client(primary)?;
     // Explicit local discovery through the existing search caller. Ordinary HF
     // search and all acquisition identity checks keep their existing live path.
@@ -93,9 +104,36 @@ pub(super) async fn search_hf_models_with_hydration(
         kind: kind.map(String::from),
         limit: Some(limit),
         hydrate_limit: Some(hydrate_limit.min(limit)),
+        refresh,
         ..Default::default()
     };
-    client.search(&params).await
+    let mut models = client.search(&params).await?;
+    match_search_result_engines(primary, &mut models);
+    if let Err(error) = primary
+        .model_library
+        .mark_held_download_choices(&mut models)
+        .await
+    {
+        // The choices stay unmarked (`library_model_ids` absent): not checked.
+        tracing::warn!("search results were not checked against the library: {error}");
+    }
+    Ok(models)
+}
+
+/// Every live result's engines, from the answer run options give the model
+/// once it is in the library. Cached discovery results are not matched: they
+/// grant no runtime until a live search confirms the repository.
+fn match_search_result_engines(primary: &PrimaryState, models: &mut [models::HuggingFaceModel]) {
+    let registry = primary.serving_service.provider_registry();
+    for model in models {
+        let (task, providers) = crate::serving::engine_match::search_result_engines(
+            &model.kind,
+            &model.formats,
+            registry,
+        );
+        model.serving_task = Some(task);
+        model.runtime_providers = providers;
+    }
 }
 
 pub(super) async fn get_hf_download_details(
@@ -103,13 +141,18 @@ pub(super) async fn get_hf_download_details(
     repo_id: &str,
     quants: &[String],
 ) -> std::result::Result<models::HfDownloadDetails, PumasError> {
-    if let Some(ref client) = primary.hf_client {
-        client.get_download_details(repo_id, quants).await
-    } else {
-        Err(PumasError::Config {
-            message: "HuggingFace client not initialized".to_string(),
-        })
+    let mut details = require_hf_client(primary)?
+        .get_download_details(repo_id, quants)
+        .await?;
+    if let Err(error) = primary
+        .model_library
+        .mark_held_download_details(repo_id, &mut details.download_options)
+        .await
+    {
+        // The choices stay unmarked (`library_model_ids` absent): not checked.
+        tracing::warn!("download details were not checked against the library: {error}");
     }
+    Ok(details)
 }
 
 pub(super) async fn start_hf_download(

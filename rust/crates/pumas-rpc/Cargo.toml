@@ -26,11 +26,10 @@ same-file = { version = "1.0.6", optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "net", "macros", "signal", "process", "io-util"] }
 
 # HTTP server
-# `multipart` reads the OpenAI-compatible transcription upload (multer).
-axum = { workspace = true, features = ["multipart"] }
+axum = { workspace = true }
 # Own HTTP/1 connection shutdown; these versions already exist in Cargo.lock.
 hyper = { version = "1", default-features = false, features = ["server", "http1"] }
-http-body = "1"
+http-body = { version = "1", optional = true }
 hyper-util = { version = "0.1", default-features = false, features = ["tokio"] }
 tower = { workspace = true, features = ["limit", "util"] }
 tower-http = { workspace = true }
@@ -38,12 +37,11 @@ tower-http = { workspace = true }
 # Serialization
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
-base64 = "=0.23.1"
-crc32fast = "=1.5.6"
-image = { version = "=0.25.10", default-features = false, features = ["png"] }
+base64 = { version = "=0.23.1", optional = true }
+crc32fast = { version = "=1.5.6", optional = true }
+image = { version = "=0.25.10", default-features = false, features = ["png"], optional = true }
 # Safe API; build the checksum-pinned bundled libjpeg-turbo statically by default.
-turbojpeg = { version = "=1.5.1", default-features = false, features = ["cmake"] }
-turbojpeg-sys = { version = "=1.2.0", default-features = false }
+turbojpeg = { version = "=1.5.1", default-features = false, features = ["cmake"], optional = true }
 schemars = { version = "=1.2.3", optional = true }
 tempfile = { workspace = true, optional = true }
 futures = { workspace = true }
@@ -51,12 +49,9 @@ futures = { workspace = true }
 # Error handling
 anyhow = { workspace = true }
 
-# Filesystem paths
-dirs = { workspace = true }
-
 # URL parsing
 url = { workspace = true }
-chrono = { workspace = true }
+chrono = { workspace = true, optional = true }
 
 # Logging
 tracing = { workspace = true }
@@ -78,6 +73,14 @@ default = ["inference-plugins", "basalt", "s3"]
 basalt = ["inference-plugins", "pumas-library/basalt"]
 inference-plugins = [
     "dep:pumas-app-manager",
+    "dep:base64",
+    "dep:chrono",
+    "dep:crc32fast",
+    "dep:http-body",
+    "dep:image",
+    "dep:turbojpeg",
+    # Reads the OpenAI-compatible transcription upload (multer).
+    "axum/multipart",
     "pumas-library/onnx-runtime",
     "pumas-library/process-manager",
     "pumas-library/gpu-monitor",

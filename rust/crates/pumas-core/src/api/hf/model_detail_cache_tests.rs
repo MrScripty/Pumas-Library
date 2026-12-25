@@ -153,7 +153,13 @@ impl Fixture {
             .unwrap()
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.path())
-            .find(|path| path.to_string_lossy().ends_with("_metadata_v1.json"))
+            // The anonymous record; a token-seen record carries `seen_with`.
+            .find(|path| {
+                path.to_string_lossy().ends_with("_metadata_v1.json")
+                    && !std::fs::read_to_string(path)
+                        .unwrap()
+                        .contains("\"seen_with\"")
+            })
             .unwrap()
     }
     fn expire(&self, root: &std::path::Path) {
@@ -247,15 +253,23 @@ async fn public_lookup_reuses_full_detail_after_restart_without_publishing_a_mod
 }
 
 #[tokio::test]
-async fn public_lookup_revalidates_stale_detail_and_explicit_refetch_stays_live() {
+async fn public_lookup_reuses_an_aged_detail_and_explicit_refetch_revalidates() {
     let fixture = Fixture::new().await;
     let root = tempfile::tempdir().unwrap();
     let path = local_file(root.path());
     let api = fixture.api(root.path()).await;
     lookup(&api, &path).await;
+    // Age never expires a detail record: it is reused until evicted.
     fixture.expire(root.path());
-    fixture.set_reply("304 Not Modified", 1);
     assert_eq!(card(&lookup(&api, &path).await)["version"], 1);
+    assert_eq!(fixture.details().len(), 1);
+    // An explicit refetch asks again, with the stored validator.
+    fixture.set_reply("304 Not Modified", 1);
+    let revalidated = api
+        .refetch_metadata_from_hf("download:acme/tiny")
+        .await
+        .unwrap();
+    assert_eq!(revalidated.model_card.unwrap()["version"], 1);
     assert!(fixture.details()[1]
         .to_ascii_lowercase()
         .contains("if-none-match: \"v1\""));
@@ -271,7 +285,7 @@ async fn public_lookup_revalidates_stale_detail_and_explicit_refetch_stays_live(
 }
 
 #[tokio::test]
-async fn public_lookup_does_not_return_stale_detail_after_failed_refresh() {
+async fn a_failed_explicit_refetch_leaves_the_retained_detail_unchanged() {
     let fixture = Fixture::new().await;
     let root = tempfile::tempdir().unwrap();
     let path = local_file(root.path());
@@ -281,37 +295,41 @@ async fn public_lookup_does_not_return_stale_detail_after_failed_refresh() {
     let cache = fixture.cache_file(root.path());
     let before = std::fs::read(&cache).unwrap();
     fixture.set_reply("503 Service Unavailable", 1);
-    assert!(matches!(
-        api.lookup_hf_metadata_for_file(&path).await,
-        Err(PumasError::Network { .. })
-    ));
-    assert_eq!(before, std::fs::read(cache).unwrap());
+    assert!(api
+        .refetch_metadata_from_hf("download:acme/tiny")
+        .await
+        .is_err());
+    assert_eq!(before, std::fs::read(&cache).unwrap());
+    assert_eq!(card(&lookup(&api, &path).await)["version"], 1);
+    assert_eq!(fixture.details().len(), 2);
     api.shutdown_downloads().await.unwrap();
 }
 
 #[tokio::test]
-async fn public_lookup_obeys_persistent_detail_cooldown() {
+async fn an_explicit_refetch_obeys_the_persistent_detail_cooldown() {
     let fixture = Fixture::new().await;
     let root = tempfile::tempdir().unwrap();
     let path = local_file(root.path());
     let api = fixture.api(root.path()).await;
     lookup(&api, &path).await;
-    fixture.expire(root.path());
     fixture.set_reply("429 Too Many Requests", 1);
     for _ in 0..2 {
-        assert!(matches!(
-            api.lookup_hf_metadata_for_file(&path).await,
-            Err(PumasError::RateLimited { .. })
-        ));
+        assert!(api
+            .refetch_metadata_from_hf("download:acme/tiny")
+            .await
+            .is_err());
     }
     assert_eq!(fixture.details().len(), 2);
     api.shutdown_downloads().await.unwrap();
     drop(api);
     let reopened = fixture.api(root.path()).await;
-    assert!(matches!(
-        reopened.lookup_hf_metadata_for_file(&path).await,
-        Err(PumasError::RateLimited { .. })
-    ));
+    assert!(reopened
+        .refetch_metadata_from_hf("download:acme/tiny")
+        .await
+        .is_err());
+    assert_eq!(fixture.details().len(), 2);
+    // The retained detail is still reused meanwhile.
+    assert_eq!(card(&lookup(&reopened, &path).await)["version"], 1);
     assert_eq!(fixture.details().len(), 2);
     reopened.shutdown_downloads().await.unwrap();
 }
@@ -549,4 +567,252 @@ async fn cleared_authentication_during_live_bypass_cannot_mutate_anonymous_cache
     assert_eq!(card(&lookup(&api, &path).await)["version"], 1);
     assert_eq!(fixture.details().len(), 2);
     api.shutdown_downloads().await.unwrap();
+}
+
+fn tags(db: &std::path::Path, sql: &str) -> Vec<(String, Option<String>)> {
+    let conn = rusqlite::Connection::open(db).unwrap();
+    let mut statement = conn.prepare(sql).unwrap();
+    statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(|row| row.unwrap())
+        .collect()
+}
+
+#[tokio::test]
+async fn offline_view_lists_search_rows_and_details_seen_with_and_without_a_token() {
+    let fixture = Fixture::new().await;
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("shared-resources/cache/search.sqlite");
+    let cache = Arc::new(model_library::HfSearchCache::new(&db).unwrap());
+    let api = super::tests::recovery_api_fixture_with_search_cache(
+        root.path(),
+        Some(fixture.base.clone()),
+        Some(cache),
+    )
+    .await;
+    let client = api.primary().hf_client.as_ref().unwrap();
+    // Before anything is fetched the offline view is empty.
+    client.set_metadata_fixture_auth(None).await;
+    assert!(api
+        .search_hf_models("cache:", None, 100)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // Signed in: a search lists acme/tiny and acme/other, the download menu
+    // fetches acme/tiny's tree, and a detail lookup fetches its details.
+    client
+        .set_metadata_fixture_auth(Some("owned-fixture-a".into()))
+        .await;
+    fixture.state.search_mode.store(1, Ordering::SeqCst);
+    api.search_hf_models_with_hydration("signed in", None, 25, 0)
+        .await
+        .unwrap();
+    api.get_hf_download_details("acme/tiny", &[]).await.unwrap();
+    client.get_model_info_cached("acme/tiny").await.unwrap();
+    // Signed out: another search sees acme/tiny anonymously.
+    client.set_metadata_fixture_auth(None).await;
+    fixture.state.search_mode.store(0, Ordering::SeqCst);
+    api.search_hf_models_with_hydration("signed out", None, 25, 0)
+        .await
+        .unwrap();
+    let requests = fixture.state.requests.lock().unwrap().len();
+
+    // Offline, after sign-out, both repositories are listed with their tags.
+    let found = api.search_hf_models("cache:", None, 100).await.unwrap();
+    let listed: Vec<_> = found
+        .iter()
+        .map(|model| {
+            let discovery = &model.model_card.as_ref().unwrap()["pumas_discovery"];
+            (
+                model.repo_id.as_str(),
+                discovery["source"].as_str().unwrap(),
+                discovery["seen_with"].as_str().unwrap(),
+                discovery["visibility_observed"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("acme/other", "hf-search-cache", "token", "unknown"),
+            (
+                "acme/tiny",
+                "authenticated-hf-detail-cache",
+                "token",
+                "unknown"
+            ),
+        ]
+    );
+    assert_eq!(
+        found[1].model_card.as_ref().unwrap()["context"],
+        "private-a"
+    );
+    for model in &found {
+        assert!(model.download_options.is_empty());
+        assert!(model.compatible_engines.is_empty());
+        assert_eq!(
+            model.model_card.as_ref().unwrap()["pumas_discovery"]["discovery_only"],
+            true
+        );
+    }
+    assert_eq!(
+        api.search_hf_models("cache:other", None, 100)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(fixture.state.requests.lock().unwrap().len(), requests);
+
+    // The stores record how each search and repository was seen.
+    assert_eq!(
+        tags(
+            &db,
+            "SELECT query_normalized, seen_with FROM search_cache ORDER BY query_normalized"
+        ),
+        [
+            ("signed in".to_owned(), Some("token".to_owned())),
+            ("signed out".to_owned(), Some("anonymous".to_owned())),
+        ]
+    );
+    assert_eq!(
+        tags(
+            &db,
+            "SELECT repo_id, seen_with FROM repo_details ORDER BY repo_id"
+        ),
+        [
+            ("acme/other".to_owned(), Some("token".to_owned())),
+            ("acme/tiny".to_owned(), Some("anonymous".to_owned())),
+        ]
+    );
+    let tree: serde_json::Value = std::fs::read_dir(root.path().join("cache"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.to_string_lossy().ends_with("_files.json"))
+        .map(|path| serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap())
+        .unwrap();
+    assert_eq!(tree["seen_with"], "token");
+
+    // A signed-out search whose download details come from that token-seen
+    // tree keeps acme/tiny's row token-seen instead of relabelling it.
+    api.search_hf_models_with_hydration("signed out again", None, 25, 25)
+        .await
+        .unwrap();
+    assert_eq!(
+        tags(
+            &db,
+            "SELECT repo_id, seen_with FROM repo_details ORDER BY repo_id"
+        ),
+        [
+            ("acme/other".to_owned(), Some("token".to_owned())),
+            ("acme/tiny".to_owned(), Some("token".to_owned())),
+        ]
+    );
+    api.shutdown_downloads().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_cached_search_is_reused_whatever_its_age_until_an_explicit_refresh() {
+    let fixture = Fixture::new().await;
+    let root = tempfile::tempdir().unwrap();
+    let db = root.path().join("shared-resources/cache/search.sqlite");
+    let cache = Arc::new(model_library::HfSearchCache::new(&db).unwrap());
+    let api = super::tests::recovery_api_fixture_with_search_cache(
+        root.path(),
+        Some(fixture.base.clone()),
+        Some(cache),
+    )
+    .await;
+    let client = api.primary().hf_client.as_ref().unwrap();
+    client.set_metadata_fixture_auth(None).await;
+    fixture.state.search_mode.store(1, Ordering::SeqCst);
+    let first = api
+        .search_hf_models_with_hydration("tiny", None, 25, 0)
+        .await
+        .unwrap();
+    assert_eq!(first.len(), 2);
+    assert_eq!(fixture.searches(), 1);
+    // A year later, by its recorded times, the search is still reused.
+    let year_ago = (chrono::Utc::now() - chrono::TimeDelta::days(365)).to_rfc3339();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute("UPDATE search_cache SET searched_at = ?1", [&year_ago])
+        .unwrap();
+    conn.execute("UPDATE repo_details SET cached_at = ?1", [&year_ago])
+        .unwrap();
+    let reused = api
+        .search_hf_models_with_hydration("tiny", None, 25, 0)
+        .await
+        .unwrap();
+    assert_eq!(reused.len(), 2);
+    assert!(reused.iter().all(|model| model.cached));
+    assert_eq!(fixture.searches(), 1);
+    // An explicit refresh asks Hugging Face again and replaces the result.
+    fixture.state.search_mode.store(0, Ordering::SeqCst);
+    let refreshed = api
+        .search_hf_models_with_options("tiny", None, 25, 0, true)
+        .await
+        .unwrap();
+    assert_eq!(fixture.searches(), 2);
+    assert_eq!(
+        refreshed
+            .iter()
+            .map(|m| m.repo_id.as_str())
+            .collect::<Vec<_>>(),
+        ["acme/tiny"]
+    );
+    let after = api
+        .search_hf_models_with_hydration("tiny", None, 25, 0)
+        .await
+        .unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(fixture.searches(), 2);
+    api.shutdown_downloads().await.unwrap();
+}
+
+#[tokio::test]
+async fn search_cache_rewrite_without_a_token_keeps_a_token_seen_tag() {
+    let root = tempfile::tempdir().unwrap();
+    let cache = model_library::HfSearchCache::new(root.path().join("search.sqlite")).unwrap();
+    let model = models::HuggingFaceModel {
+        repo_id: "acme/gated".into(),
+        name: "gated".into(),
+        developer: "acme".into(),
+        kind: "text-generation".into(),
+        formats: vec![],
+        quants: vec![],
+        download_options: vec![],
+        url: String::new(),
+        release_date: None,
+        model_card: None,
+        license: None,
+        downloads: None,
+        total_size_bytes: None,
+        quant_sizes: None,
+        compatible_engines: vec![],
+        runtime_providers: Vec::new(),
+        serving_task: None,
+        observed_at: None,
+        cached: false,
+    };
+    cache
+        .cache_repo_details_seen_with(&model, &[], Some(model_library::HfSeenWith::Token))
+        .unwrap();
+    cache.cache_repo_details(&model).unwrap();
+    assert_eq!(
+        cache
+            .get_repo_details("acme/gated")
+            .unwrap()
+            .unwrap()
+            .seen_with,
+        Some(model_library::HfSeenWith::Token)
+    );
+    cache
+        .cache_repo_details_seen_with(&model, &[], Some(model_library::HfSeenWith::Anonymous))
+        .unwrap();
+    assert_eq!(
+        cache.list_repo_summaries().unwrap()[0].seen_with,
+        Some(model_library::HfSeenWith::Anonymous)
+    );
 }

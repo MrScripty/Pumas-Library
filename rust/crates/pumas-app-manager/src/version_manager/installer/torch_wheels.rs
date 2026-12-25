@@ -221,7 +221,7 @@ pub(super) enum WheelUse {
 /// Shared acquisition authority for one Torch install attempt.
 pub(super) struct TorchWheelAcquisition {
     /// The runtime these wheels are for, as its messages name it.
-    pub(super) label: &'static str,
+    pub(super) label: Arc<str>,
     pub(super) consumer: Arc<AcquisitionConsumer>,
     pub(super) root: PathBuf,
     /// The Torch versions lock held by this attempt; it serializes every
@@ -430,7 +430,7 @@ impl TorchWheelAcquisition {
         });
         match ready_rx.await {
             Ok(()) => Ok(Ok(HeldWheels {
-                label: self.label,
+                label: self.label.clone(),
                 directory,
                 grant: Some(grant),
                 consumer: self.consumer.clone(),
@@ -649,7 +649,7 @@ async fn remove_workspace(consumer: &AcquisitionConsumer, grant: ReservedDirecto
 
 /// A verified wheel set whose use lease is held until [`Self::finish`].
 pub(super) struct HeldWheels {
-    label: &'static str,
+    label: Arc<str>,
     directory: PathBuf,
     grant: Option<ReservedDirectory>,
     consumer: Arc<AcquisitionConsumer>,

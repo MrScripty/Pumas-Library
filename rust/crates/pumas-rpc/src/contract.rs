@@ -416,6 +416,11 @@ pub(crate) enum RpcCommand {
     #[cfg(feature = "inference-plugins")]
     ListRuntimeInstalls,
     #[cfg(feature = "inference-plugins")]
+    DismissRuntimeInstallFailure {
+        app_id: String,
+        started_at: String,
+    },
+    #[cfg(feature = "inference-plugins")]
     GetModelRunOptions {
         model_id: String,
         draft: pumas_library::serving::RunOptionsDraft,
@@ -723,6 +728,8 @@ impl RpcCommand {
             #[cfg(feature = "inference-plugins")]
             Self::ListRuntimeInstalls => "list_runtime_installs",
             #[cfg(feature = "inference-plugins")]
+            Self::DismissRuntimeInstallFailure { .. } => "dismiss_runtime_install_failure",
+            #[cfg(feature = "inference-plugins")]
             Self::GetModelRunOptions { .. } => "get_model_run_options",
             #[cfg(feature = "inference-plugins")]
             Self::GetTorchRuntimeOptions => "get_torch_runtime_options",
@@ -906,6 +913,8 @@ pub(crate) enum RpcOutcome {
     #[cfg(feature = "inference-plugins")]
     RuntimeInstalls(RuntimeInstallsOutcome),
     #[cfg(feature = "inference-plugins")]
+    RuntimeInstallFailureDismissed(DismissRuntimeInstallFailureOutcome),
+    #[cfg(feature = "inference-plugins")]
     ModelRunOptions(Box<ModelRunOptionsOutcome>),
     #[cfg(feature = "inference-plugins")]
     TorchRuntimeOptions(TorchRuntimeOptionsOutcome),
@@ -1051,6 +1060,8 @@ impl RpcOutcome {
             Self::RuntimeProviders(value) => serde_json::to_value(value),
             #[cfg(feature = "inference-plugins")]
             Self::RuntimeInstalls(value) => serde_json::to_value(value),
+            #[cfg(feature = "inference-plugins")]
+            Self::RuntimeInstallFailureDismissed(value) => serde_json::to_value(value),
             #[cfg(feature = "inference-plugins")]
             Self::ModelRunOptions(value) => serde_json::to_value(value),
             #[cfg(feature = "inference-plugins")]
@@ -1296,6 +1307,75 @@ pub(crate) struct SuccessOutcome {
 impl SuccessOutcome {
     pub(crate) const fn new() -> Self {
         Self { success: true }
+    }
+}
+
+/// The one size bound over the Hugging Face caches and what each store holds.
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct HfCacheSettingsWire {
+    /// The bound over all stores together, in bytes.
+    max_bytes: u64,
+    /// The bound a new install starts with.
+    default_max_bytes: u64,
+    /// What all stores hold together, in bytes.
+    used_bytes: u64,
+    search_cache_bytes: u64,
+    repo_tree_bytes: u64,
+    model_detail_bytes: u64,
+    /// Records this call evicted to fit the bound.
+    evicted_records: u64,
+    /// Whether the bound can be changed.
+    max_bytes_settable: bool,
+    /// Why the bound cannot be changed, when it cannot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_bytes_unsettable_reason: Option<String>,
+    /// A new bound was saved but the records over it could not be removed
+    /// yet; the next write tries again.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    eviction_error: Option<String>,
+}
+
+/// `get_hf_cache_settings` and `set_hf_cache_settings` result. A refused or
+/// failed call has no `settings` and names the public reason.
+#[derive(Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct HfCacheSettingsOutcome {
+    success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    settings: Option<HfCacheSettingsWire>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
+    error: Option<String>,
+}
+
+impl HfCacheSettingsOutcome {
+    pub(crate) fn from_result(
+        result: pumas_library::Result<pumas_library::model_library::HfCacheBound>,
+    ) -> Self {
+        match result {
+            Ok(bound) => Self {
+                success: true,
+                settings: Some(HfCacheSettingsWire {
+                    max_bytes: bound.max_bytes,
+                    default_max_bytes: bound.default_max_bytes,
+                    used_bytes: bound.used_bytes,
+                    search_cache_bytes: bound.search_cache_bytes,
+                    repo_tree_bytes: bound.repo_tree_bytes,
+                    model_detail_bytes: bound.model_detail_bytes,
+                    evicted_records: u64::try_from(bound.evicted_records).unwrap_or(u64::MAX),
+                    max_bytes_settable: bound.max_bytes_settable,
+                    max_bytes_unsettable_reason: bound.max_bytes_unsettable_reason,
+                    eviction_error: bound.eviction_error,
+                }),
+                error: None,
+            },
+            Err(error) => Self {
+                success: false,
+                settings: None,
+                error: Some(PublicError::from(&error).message.into_owned()),
+            },
+        }
     }
 }
 
@@ -3863,7 +3943,8 @@ mod inference_settings_tests {
                     "applied": false,
                     "refusal": "not_accepted_by_runtime",
                     "note": "Ollama's OpenAI-compatible endpoint, which Pumas uses, has no field for this setting"
-                }
+                },
+                {"provider": "strata", "applied": true}
             ])
         );
     }
@@ -4081,6 +4162,7 @@ mod hf_download_details_tests {
                     label: " Exact label ".into(),
                 }),
                 companion_size_bytes: None,
+                library_model_ids: None,
             }],
         }
     }
@@ -8524,6 +8606,18 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
         #[cfg(feature = "inference-plugins")]
         "list_runtime_installs" => empty().map(|()| RpcCommand::ListRuntimeInstalls),
         #[cfg(feature = "inference-plugins")]
+        "dismiss_runtime_install_failure" => {
+            parse_params::<DismissRuntimeInstallFailureParams>(params).and_then(|params| {
+                let app_id =
+                    validate_bounded_non_empty("app_id", params.app_id, MAX_IDENTIFIER_BYTES)?;
+                validate_bounded_non_empty("started_at", params.started_at, MAX_IDENTIFIER_BYTES)
+                    .map(|started_at| RpcCommand::DismissRuntimeInstallFailure {
+                        app_id,
+                        started_at,
+                    })
+            })
+        }
+        #[cfg(feature = "inference-plugins")]
         "get_model_run_options" => {
             parse_params::<ModelRunOptionsParams>(params).and_then(|params| {
                 let draft = pumas_library::serving::RunOptionsDraft {
@@ -8847,13 +8941,12 @@ fn validate_intent_requirement_shape(value: &Value) -> Result<(), PublicError> {
                 }
             }
         }
-        Some("upstream_repository") => {
+        Some("upstream_repository")
             if selector_object
                 .keys()
-                .any(|key| !matches!(key.as_str(), "kind" | "repository_id" | "revision"))
-            {
-                return Err(PublicError::invalid_params_because("an `upstream_repository` selector accepts only `kind`, `repository_id` and `revision`"));
-            }
+                .any(|key| !matches!(key.as_str(), "kind" | "repository_id" | "revision")) =>
+        {
+            return Err(PublicError::invalid_params_because("an `upstream_repository` selector accepts only `kind`, `repository_id` and `revision`"));
         }
         _ => {}
     }

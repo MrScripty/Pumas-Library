@@ -17,7 +17,7 @@ use axum::{
 use futures::StreamExt;
 use pumas_app_manager::{
     ModelSlot, SlotState, TorchClient, TorchCompatibilityError, TorchHandshakeFailure,
-    TorchImageError, GENERATION_CONNECT_TIMEOUT,
+    TorchImageError, TorchImageRequest, GENERATION_CONNECT_TIMEOUT,
 };
 use pumas_library::models::{
     ModelServeErrorCode, RuntimeEndpointUrl, RuntimeLifecycleState, RuntimeProviderId,
@@ -313,13 +313,18 @@ pub(super) async fn torch_video_facts(
         .generation
 }
 
-/// [`check_live_torch_runtime`] for image generation.
-pub(super) async fn check_live_torch_image_runtime(
+/// What a ready image slot's requests may carry besides text, observed like
+/// [`torch_video_facts`]; `None` from a sidecar that does not report it.
+pub(super) async fn torch_image_facts(
     state: &AppState,
     model: &ServedModelStatus,
-    endpoint: &RuntimeEndpointUrl,
-) -> Result<TorchClient, TorchLiveCheckError> {
-    check_live_torch_runtime(state, model, endpoint, TorchWork::Image).await
+) -> Option<pumas_app_manager::torch_client::ImageGenerationFacts> {
+    let endpoint = model.endpoint_url.as_ref()?;
+    live_torch_slot(state, model, endpoint, TorchWork::Image)
+        .await
+        .ok()?
+        .1
+        .image_generation
 }
 
 /// The Torch work a served library model may be doing. An audio model
@@ -810,7 +815,7 @@ fn keep_facts_every_profile_shares(entry: &mut Value, other: &Value) {
             engine.remove("version");
         }
     }
-    for key in ["context_length", "device"] {
+    for key in ["context_length", "device", "tool_calls", "reasoning"] {
         if entry.get(key) != other.get(key) {
             entry.remove(key);
         }
@@ -840,6 +845,8 @@ pub(super) struct OperationAdmission<'a> {
     /// Non-text input modalities the request carries; each must be live in
     /// the selected session (ADR 0005).
     pub media: Vec<super::model_operations::types::Modality>,
+    /// The picture a Torch image request edits; `None` makes one from text.
+    pub image_edit: Option<pumas_app_manager::torch_client::TorchImageEdit>,
 }
 
 /// OpenAI-compatible proxy for served models.
@@ -1337,8 +1344,10 @@ async fn handle_image_generation(
     // Recheck process identity, protocol/capability and the ready image slot
     // immediately before admission. Endpoint equality alone is insufficient:
     // the same URL may belong to a replacement process.
-    let torch_client = match check_live_torch_image_runtime(state, &served, endpoint).await {
-        Ok(client) => client,
+    let (torch_client, slot) = match live_torch_slot(state, &served, endpoint, TorchWork::Image)
+        .await
+    {
+        Ok(found) => found,
         Err(TorchLiveCheckError::ProcessIdentity) => {
             return openai_error_response_with_code(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -1381,6 +1390,16 @@ async fn handle_image_generation(
             );
         }
     };
+    let edit = admission.and_then(|context| context.image_edit.clone());
+    if let Some(reason) =
+        super::model_operations::torch_image::refusal(slot.image_generation.as_ref(), edit.as_ref())
+    {
+        return super::openai_gateway_images::error(
+            StatusCode::BAD_REQUEST,
+            "unsupported_input",
+            reason,
+        );
+    }
     // A sidecar from before saved sampling refuses the fields: say so,
     // rather than let it fail the request without a reason.
     if !sampling.is_empty() {
@@ -1425,14 +1444,15 @@ async fn handle_image_generation(
         marker.marker.store(true, Ordering::Release);
     }
     match torch_client
-        .generate_image(
-            provider_request_model_id(&served, &state.provider_registry).as_str(),
-            request.prompt.as_str(),
-            request.width,
-            request.height,
+        .generate_image(&TorchImageRequest {
+            model_id: provider_request_model_id(&served, &state.provider_registry),
+            prompt: request.prompt,
+            width: request.width,
+            height: request.height,
             seed,
             sampling,
-        )
+            edit,
+        })
         .await
     {
         Ok(result) => super::openai_gateway_images::success(&result),
@@ -1457,7 +1477,12 @@ async fn apply_saved_settings(
     };
     if !matches!(
         served.provider,
-        RuntimeProviderId::Basalt | RuntimeProviderId::LlamaCpp | RuntimeProviderId::Ollama
+        RuntimeProviderId::Basalt
+            | RuntimeProviderId::LlamaCpp
+            | RuntimeProviderId::Ollama
+            | RuntimeProviderId::Vllm
+            | RuntimeProviderId::Sglang
+            | RuntimeProviderId::Strata
     ) {
         return Ok(());
     }
@@ -1473,8 +1498,9 @@ async fn apply_saved_settings(
     {
         Ok(saved) => saved,
         // Basalt has always refused a request whose saved settings cannot
-        // be read. llama.cpp and Ollama served requests before they took
-        // saved settings; an unreadable record leaves them unchanged.
+        // be read. llama.cpp, Ollama, Strata, vLLM and SGLang served
+        // requests before they took saved settings; an unreadable record
+        // leaves them unchanged.
         Err(error) if served.provider != RuntimeProviderId::Basalt => {
             tracing::warn!("Sending no saved settings for {}: {error}", served.model_id);
             return Ok(());
@@ -1484,13 +1510,18 @@ async fn apply_saved_settings(
     let dialect = match served.provider {
         RuntimeProviderId::Basalt => GenerationDialect::Basalt,
         RuntimeProviderId::LlamaCpp => GenerationDialect::LlamaCpp,
-        _ => GenerationDialect::Ollama {
+        RuntimeProviderId::Vllm => GenerationDialect::Vllm,
+        RuntimeProviderId::Sglang => GenerationDialect::Sglang,
+        RuntimeProviderId::Strata => GenerationDialect::Strata,
+        RuntimeProviderId::Ollama => GenerationDialect::Ollama {
             thinks: route == GenerationRoute::Chat
                 && body.as_object().is_some_and(|options| {
                     pumas_library::models::ollama_thinking_effort_pending(&saved, options)
                 })
                 && ollama_reports_thinking(state, served, body).await,
         },
+        // Checked above: no other runtime takes saved generation settings.
+        _ => return Ok(()),
     };
     if let Some(options) = body.as_object_mut() {
         pumas_library::models::apply_saved_generation_settings(dialect, route, &saved, options);
@@ -1628,7 +1659,11 @@ const ENGINE_FIELD_MAX_BYTES: usize = 64;
 ///   endpoint name, by its model-operations name, such as `text_embedding`,
 ///   `rerank`, `video_generation` or `mesh_generation`;
 /// - `context_length`: the context window, in tokens, the serving was
-///   launched with (`context_tokens` in `/v1/served-models`).
+///   launched with (`context_tokens` in `/v1/served-models`);
+/// - `tool_calls` and `reasoning`: whether the serving's server parses the
+///   model's tool calls and thinking into their OpenAI fields, with the
+///   parser and what chose it, or why it parses none. Present for runtimes
+///   where Pumas chooses the parser (vLLM, SGLang).
 fn openai_model_entry_with(
     model: ServedModelStatus,
     torch_work: Option<TorchWork>,
@@ -1686,6 +1721,12 @@ fn openai_model_entry_with(
     }
     if let Some(device) = facts.and_then(|facts| facts.device) {
         entry["device"] = json!(device);
+    }
+    if let Some(tool_calls) = &model.tool_calls {
+        entry["tool_calls"] = json!(tool_calls);
+    }
+    if let Some(reasoning) = &model.reasoning {
+        entry["reasoning"] = json!(reasoning);
     }
     entry
 }

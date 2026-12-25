@@ -48,6 +48,24 @@ class MatchingTests(unittest.TestCase):
             }
             self.assertEqual(hosts, {nq.ALL}, text)
 
+    def test_sd_cpp_handling_runs_on_windows_and_macos(self):
+        # The evidence for the sd-cpp Windows and macOS variants
+        # (launcher-data/plugins/evidence/sd-cpp-*.json) is these filters.
+        for text in (
+            "sd_cpp_distribution::tests",
+            "version_manager::installer::sd_cpp::tests",
+            "api::state_runtime_profiles::tests::sd_cpp_",
+            "runtime_profiles::launch_specs::sd_serve_tests",
+            "runtime_profiles::process_owner::platform_tests::",
+            "handlers::serving_sd_cpp::tests",
+            "sd_cpp_runtime::tests",
+        ):
+            for host in ("Windows", "macOS"):
+                self.assertTrue(
+                    any(text in nq.active_filters(group, host) for group in nq.GROUPS),
+                    f"{text} on {host}",
+                )
+
     def test_s3_acquisition_runs_on_windows_with_s3_enabled(self):
         groups = [
             group
@@ -55,7 +73,18 @@ class MatchingTests(unittest.TestCase):
             if "s3_acquisition::" in nq.active_filters(group, "Windows")
         ]
         self.assertEqual(len(groups), 1)
-        self.assertIn("s3", groups[0].features)
+        self.assertIn("s3", groups[0].features[-1].split(","))
+
+    def test_each_shard_builds_each_package_with_one_feature_set(self):
+        # A second feature set recompiles the package and everything above it.
+        for shard in nq.SHARDS:
+            for package in {group.package for group in nq.GROUPS if group.shard == shard}:
+                features = {
+                    group.features
+                    for group in nq.GROUPS
+                    if group.shard == shard and group.package == package
+                }
+                self.assertEqual(len(features), 1, f"{package} in {shard}")
 
     def test_every_shard_runs_something_on_every_host(self):
         for shard in nq.SHARDS:
@@ -101,6 +130,19 @@ class RunGroupTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as failed:
                 nq.run_group(self.group, "Linux")
         self.assertIn("Listing tests failed", str(failed.exception))
+
+    def test_the_all_shard_runs_every_group_and_one_shard_only_its_own(self):
+        for shard, expected in (
+            ("all", list(nq.GROUPS)),
+            ("torch", [group for group in nq.GROUPS if group.shard == "torch"]),
+        ):
+            with (
+                patch.object(nq, "run_group") as run,
+                patch.object(nq, "host_name", return_value="macOS"),
+                patch.object(sys, "argv", ["native_qualification.py", "--shard", shard]),
+            ):
+                nq.main()
+            self.assertEqual([call.args[0] for call in run.call_args_list], expected, shard)
 
 
 if __name__ == "__main__":

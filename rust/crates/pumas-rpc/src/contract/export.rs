@@ -364,6 +364,7 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
                     size_bytes: Some(42),
                     file_group: None,
                     companion_size_bytes: None,
+                    library_model_ids: None,
                 },
                 pumas_library::models::DownloadOption {
                     quant: "Original precision".into(),
@@ -377,6 +378,7 @@ pub(crate) fn desktop_contract_fixtures() -> anyhow::Result<Value> {
                         label: "nested/model.safetensors".into(),
                     }),
                     companion_size_bytes: None,
+                    library_model_ids: None,
                 },
             ],
         },
@@ -1027,6 +1029,9 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         TorchRuntimeOptionsOutcome,
         RuntimeProvidersOutcome,
         RuntimeInstallsOutcome,
+        RuntimeInstallFailure,
+        DismissRuntimeInstallFailureParams,
+        DismissRuntimeInstallFailureOutcome,
         ModelRunOptionsOutcome,
         ModelRunOptionsParams,
         TorchPythonChoice,
@@ -1082,6 +1087,8 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         BundleDirectoryParams,
         DetectShardedSetsParams,
         SearchHfModelsParams,
+        SetHfCacheSettingsParams,
+        HfCacheSettingsOutcome,
         DownloadModelFromHfParams,
         StartModelConversionParams,
         ConversionIdParams,
@@ -1158,6 +1165,9 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         ConnectorStatusParams,
         ConnectorStatusOutcome,
         ConnectorIdParams,
+        InstallConnectorParams,
+        ConnectorVersionsParams,
+        ConnectorVersionsOutcome,
         ConnectorCommandOutcome,
         StartConnectorEnrollmentParams,
         AcceptConnectorNoticeParams,
@@ -1282,6 +1292,8 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
                 memory_bytes: Some(1 << 30),
                 loaded_at: Some("2026-11-05T00:00:00Z".into()),
                 last_error: Some(error.clone()),
+                tool_calls: None,
+                reasoning: None,
             }],
             last_errors: vec![error],
             ..ServingStatusSnapshot::empty()
@@ -1296,6 +1308,16 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
             source: pumas_library::models::RequestCapacitySource::Runtime,
         }],
     };
+    // A text GGUF: the chat engines run it, the 3D engine refuses its task.
+    let search_engines = pumas_library::serving::engine_match::search_result_engines(
+        "text-generation",
+        &["gguf".to_string()],
+        &pumas_library::providers::ProviderRegistry::from_behaviors([
+            pumas_library::providers::ProviderBehavior::ollama(),
+            pumas_library::providers::ProviderBehavior::llama_cpp(),
+            pumas_library::providers::ProviderBehavior::trellis_cpp(),
+        ]),
+    );
     let model = HuggingFaceModel {
         repo_id: "example/model".into(),
         name: "model".into(),
@@ -1312,6 +1334,7 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
                 label: "model-Q4_K_M.gguf".into(),
             }),
             companion_size_bytes: None,
+            library_model_ids: Some(vec!["llm/example/model-q4_k_m".into()]),
         }],
         url: "https://huggingface.co/example/model".into(),
         release_date: Some("2026-01-01T00:00:00Z".into()),
@@ -1332,6 +1355,8 @@ fn pull_snapshot_fixtures() -> anyhow::Result<Value> {
                 .collect(),
         ),
         compatible_engines: vec!["llama-cpp".into()],
+        runtime_providers: search_engines.1,
+        serving_task: Some(search_engines.0),
         observed_at: Some("2026-11-05T00:00:00Z".into()),
         cached: true,
     };
@@ -2162,6 +2187,13 @@ fn refine_named(name: &str, schema: &mut Value) {
                 properties["download_id"]["pumasUtf8Max"] = MAX_IDENTIFIER_BYTES.into();
                 properties["download_id"]["minLength"] = 1.into();
             }
+            "DismissRuntimeInstallFailureParams" => {
+                // As the backend parser bounds them.
+                for field in ["app_id", "started_at"] {
+                    properties[field]["pumasUtf8Max"] = MAX_IDENTIFIER_BYTES.into();
+                    properties[field]["minLength"] = 1.into();
+                }
+            }
             "DownloadProgressOutcome" | "DownloadStatusFoundOutcome" => {
                 properties["libraryModelId"]["pumasPortablePath"] = true.into();
                 properties["libraryModelId"]["pumasUtf8Max"] = MAX_IDENTIFIER_BYTES.into();
@@ -2197,6 +2229,7 @@ fn refine_named(name: &str, schema: &mut Value) {
             | "ModelIndexRefreshOutcome"
             | "RuntimeProvidersOutcome"
             | "RuntimeInstallsOutcome"
+            | "DismissRuntimeInstallFailureOutcome"
             | "ModelRunOptionsOutcome"
             | "VersionRepairOutcome"
             | "RepairVersionStarted" => Some(true),

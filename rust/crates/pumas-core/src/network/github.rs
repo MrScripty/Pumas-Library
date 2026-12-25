@@ -15,10 +15,10 @@ use crate::config::{AppId, NetworkConfig};
 use crate::models::{CacheStatus, GitHubReleasesCache};
 use crate::network::client::{error_chain, HttpClient};
 use crate::network::retry::{retry_async, RetryConfig};
+use crate::network::ttl_cache::TtlCache;
 use crate::{PumasError, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use mini_moka::sync::Cache;
 use reqwest::StatusCode;
 use std::collections::HashMap;
 use std::future::Future;
@@ -393,10 +393,13 @@ fn github_rate_limit_error(response: &reqwest::Response) -> Option<PumasError> {
     })
 }
 
+/// How many repositories' release listings are kept in memory.
+const MEMORY_LISTINGS: usize = 10;
+
 /// Cache for GitHub releases.
 pub struct ReleasesCache {
     /// In-memory cache with TTL.
-    memory_cache: Cache<String, Vec<GitHubRelease>>,
+    memory_cache: TtlCache<Vec<GitHubRelease>>,
     /// Path to disk cache.
     cache_dir: PathBuf,
     /// Default TTL for cache entries.
@@ -407,7 +410,7 @@ impl ReleasesCache {
     /// Create a new releases cache.
     pub fn new(cache_dir: PathBuf, ttl: Duration) -> Self {
         Self {
-            memory_cache: Cache::builder().time_to_live(ttl).max_capacity(10).build(),
+            memory_cache: TtlCache::new(ttl, MEMORY_LISTINGS),
             cache_dir,
             default_ttl: ttl,
         }
@@ -415,12 +418,12 @@ impl ReleasesCache {
 
     /// Get releases from memory cache.
     pub fn get_memory(&self, key: &str) -> Option<Vec<GitHubRelease>> {
-        self.memory_cache.get(&key.to_string())
+        self.memory_cache.get(key)
     }
 
     /// Store releases in memory cache.
     pub fn set_memory(&self, key: &str, releases: Vec<GitHubRelease>) {
-        self.memory_cache.insert(key.to_string(), releases);
+        self.memory_cache.insert(key, releases);
     }
 
     /// Get releases from disk cache.
@@ -594,7 +597,7 @@ impl ReleasesCache {
 
     /// Invalidate cache for a key.
     pub fn invalidate(&self, key: &str) {
-        self.memory_cache.invalidate(&key.to_string());
+        self.memory_cache.invalidate(key);
         let path = self.disk_cache_path(key);
         if path.exists() {
             let _ = std::fs::remove_file(&path);
@@ -1373,18 +1376,11 @@ impl GitHubClient {
             );
         }
         if app_id == AppId::Basalt {
-            return releases
-                .into_iter()
-                .filter_map(|mut release| {
-                    let asset = crate::basalt_distribution::select_archive(
-                        &release.tag_name,
-                        &release.assets,
-                    )?;
-                    release.archive_size = Some(asset.size);
-                    release.total_size = Some(asset.size);
-                    Some(release)
-                })
-                .collect();
+            return crate::basalt_distribution::installable_releases(
+                releases,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            );
         }
         // Populate archive_size from platform-matched assets
         Self::populate_archive_sizes(&mut releases, app_id);

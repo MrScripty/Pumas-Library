@@ -16,7 +16,38 @@ this GPU first:
 | Windows x64 | `cuda12` (with upstream's CUDA runtime archive), `vulkan`, `rocm`, `cpu` |
 | macOS arm64 | `metal` |
 
-Upstream builds its Linux zips on Ubuntu 26.04, so they need that release's C
+Pumas runs stable-diffusion.cpp on Apple silicon Macs only, and upstream
+publishes no Windows on Arm build. On such a host the versions list offers no
+build, and an install or serve is refused with the reason.
+
+## Platform qualification
+
+| Platform | What has been verified |
+| --- | --- |
+| Linux x64 | A live run of the `cuda` build on an NVIDIA GPU ([evidence](../../launcher-data/plugins/evidence/sd-cpp-linux-x86_64.json)). |
+| Windows x64 | Pumas's install, launch, health and stop handling verified in CI against a stub; never run on real sd.cpp or a GPU on this platform ([evidence](../../launcher-data/plugins/evidence/sd-cpp-windows-x86_64.json)). |
+| macOS arm64 | Pumas's install, launch, health and stop handling verified in CI against a stub; never run on real sd.cpp or a GPU on this platform ([evidence](../../launcher-data/plugins/evidence/sd-cpp-macos-aarch64.json)). |
+
+The Windows and macOS checks run in the `windows-2025` and `macos-15` Native
+QA legs of the Build workflow
+([`scripts/rust/native_qualification.py`](../../scripts/rust/native_qualification.py)).
+They download no sd.cpp release and no model: hosted runners have no GPU and
+too little disk and bandwidth for either. They cover asset selection by OS,
+architecture and GPU against upstream's current and past asset names,
+extraction of fixture zips laid out as upstream packs them (`sd-server.exe`
+at the version root on Windows, beside its DLLs and the CUDA runtime), the
+command line Pumas builds, the refusals (no build for the host, a zip
+without the server, a CUDA build without a fitting NVIDIA driver), and start,
+health, restart and stop of a stand-in server's whole process tree. Whether a
+real build generates images on those platforms is not tested.
+
+Older upstream releases, such as `master-506-c9cd497`, split the Windows CPU
+build by instruction set (`win-avx2-x64` and others) instead of one
+`win-cpu-x64` zip; for those releases the versions list offers the `cuda12`,
+`vulkan` and `rocm` builds only.
+
+Upstream builds its Linux zips on a recent Ubuntu (24.04 or 26.04, by
+release), so they need that release's C
 and C++ runtime versions. After extraction Pumas checks every library the
 build loads: it must ship in the version or be a host-owned system library,
 and the host's copy must define the symbol versions the build needs. An
@@ -86,6 +117,48 @@ refused with the list.
    `video_generation` (a start image makes it image-to-video). A request
    option left out takes the model's saved inference setting (seed, inference
    steps, guidance scale, frame rate), then the runtime's default.
+
+## Edit part of an image
+
+A mask limits an edit to part of the picture: white changes, black is kept.
+Models whose runtime offers it list `"image_roles": ["mask"]` in their
+capability descriptor. In **Try it**, choose the image to edit, then paint over
+what should change, or load a mask file of the same size. Through the API, add
+a second image part with `"role": "mask"`; the rules are in the
+[contract](../contracts/model-operations-v1.md#masks).
+
+- Reference-image models (FLUX.2, FLUX.3, Qwen-Image-Edit) see the whole
+  picture as a reference while they redraw the masked part.
+- Inpainting recipes (`flux1-fill`, `sdxl-inpainting`, `sd1-inpainting`) and
+  other image-to-image models take the picture as the source only.
+- Upstream's `qwen-image-layered` recipe declares masks, but the runtime
+  refuses a source image for that model. A masked edit with it fails with the
+  runtime's reason; edit without a mask.
+- `strength` sets how far the masked part may move from the source. Raise it
+  towards 1 when the old look shows through. Left out, the runtime's default
+  applies: 0.75 in upstream's documentation, unless the recipe declares another
+  (`flux1-fill` declares 1).
+
+Measured with FLUX.3 Image Klein Q8_0 on build `master-1257-9496c7b+cuda`: a
+1024x1024 photo of a cottage, the prompt "Change the front door to a bright red
+door", 16 steps, cfg 1 and the same seed. The mask covers the door, about 5% of
+the picture. The numbers are the mean difference from the source per channel,
+out of 255:
+
+| Edit | In the mask | Outside it | Outside, PSNR |
+| --- | --- | --- | --- |
+| No mask | 63.8 | 11.7 | 24.2 dB |
+| Mask, strength left out | 44.0 | 4.1 | 32.5 dB |
+| Mask, `strength` 1 | 61.7 | 4.4 | 32.1 dB |
+| Mask, `strength` 0.3 | 8.5 | 4.0 | 32.7 dB |
+| Mask, `strength` left out, 1024x640 output | 62.8 | 4.7 | 32.1 dB |
+
+With the strength left out the door turned a muted red and its frame stayed
+blue; at 1 both were bright red; at 0.3 the door stayed blue. The drift outside the mask
+is even across the picture and shows no seam. The 1024x640 output cropped the
+top and bottom of the source and of the mask alike, so the mask still sat on the
+door. No inpainting recipe has been run live: what Pumas sends for them is
+tested against the runtime's own recipe declarations only.
 
 ## Placement options
 

@@ -157,7 +157,7 @@ impl ModelMapper {
         }
 
         // Sort by specificity (higher is better)
-        configs.sort_by(|a, b| b.1.cmp(&a.1));
+        configs.sort_by_key(|(_, specificity)| std::cmp::Reverse(*specificity));
 
         Ok(configs.into_iter().map(|(c, _)| c).collect())
     }

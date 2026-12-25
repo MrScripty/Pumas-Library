@@ -280,6 +280,34 @@ pub struct ModelSlot {
     /// Generation facts a video pipeline slot declares (ADR 0010).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub generation: Option<VideoGenerationFacts>,
+    /// What an image slot's requests may carry besides text; `None` from a
+    /// sidecar that does not report it, whose image requests are text only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_generation: Option<ImageGenerationFacts>,
+}
+
+/// What the loaded image pipelines take, derived by the sidecar from their
+/// own calls and from the counterparts diffusers maps the package to.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImageGenerationFacts {
+    /// The package generates from a prompt alone. An edit package does not.
+    pub accepts_text: bool,
+    /// A request with a source image and no mask; `None` when nothing runs it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<ImageEditFacts>,
+    /// A request with a source image and its mask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<ImageEditFacts>,
+}
+
+/// What one kind of edit takes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImageEditFacts {
+    /// The request may set how far the source changes.
+    pub accepts_strength: bool,
+    /// The strength the pipeline uses when a request sets none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_strength: Option<f64>,
 }
 
 /// What a loaded video pipeline declares about the clips it can generate,
@@ -669,16 +697,62 @@ pub enum TorchImageError {
     InvalidBackendResult,
     /// The sidecar could not be reached or its body could not be read.
     Transport,
-    /// The loaded pipeline takes no such sampling option (`guidance`),
+    /// The loaded pipeline takes no such option (`guidance`, `strength`),
     /// refused before any generation.
     UnsupportedOption { option: Option<String> },
+    /// The loaded pipelines do not serve such a request: `text` alone, an
+    /// `image`, or an image with its `mask`.
+    UnsupportedInput { input: Option<String> },
+    /// The sidecar could not read the source image or its mask.
+    UnusableImage,
+    /// The mask marks nothing at the size the pipeline works in.
+    MaskTooSmall,
+    /// The strength leaves none of `steps` inference steps to run.
+    StrengthTooLow { steps: Option<u64> },
+}
+
+/// One image generation request to the private endpoint.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TorchImageRequest {
+    pub model_id: String,
+    pub prompt: String,
+    pub width: u32,
+    pub height: u32,
+    pub seed: Option<u32>,
+    #[serde(flatten)]
+    pub sampling: TorchImageSampling,
+    /// The picture to change; absent, the image is made from the prompt.
+    #[serde(flatten, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<TorchImageEdit>,
+}
+
+/// A source image to edit, where it may change, and how far.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct TorchImageEdit {
+    pub image: TorchEncodedImage,
+    /// The size of `image`: white changes, black is kept.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mask: Option<TorchEncodedImage>,
+    /// 0 to 1; absent, the pipeline's own default applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub strength: Option<f64>,
+}
+
+/// An image as the sidecar decodes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TorchEncodedImage {
+    /// `png` or `jpeg`.
+    pub encoding: &'static str,
+    pub data_base64: String,
 }
 
 /// Sampling a model's saved settings choose for an image request. A `None`
 /// leaves the pipeline's own default.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct TorchImageSampling {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub guidance: Option<f64>,
 }
 
@@ -703,6 +777,10 @@ impl TorchImageError {
             Self::InvalidBackendResult => "invalid_backend_result",
             Self::Transport => "transport",
             Self::UnsupportedOption { .. } => "unsupported_option",
+            Self::UnsupportedInput { .. } => "unsupported_input",
+            Self::UnusableImage => "unusable_image",
+            Self::MaskTooSmall => "mask_too_small",
+            Self::StrengthTooLow { .. } => "strength_too_low",
         }
     }
 }
@@ -966,6 +1044,15 @@ fn decode_image_error(body: &[u8]) -> TorchImageError {
         .as_ref()
         .and_then(|detail| detail.get("code"))
         .and_then(serde_json::Value::as_str);
+    // Only known names cross, never the provider's text.
+    let named = |field: &str, known: &[&str]| {
+        detail
+            .as_ref()
+            .and_then(|detail| detail.get(field))
+            .and_then(serde_json::Value::as_str)
+            .filter(|name| known.contains(name))
+            .map(str::to_string)
+    };
     match code {
         Some("runtime_busy") => TorchImageError::RuntimeBusy,
         Some("model_unavailable") => TorchImageError::ModelUnavailable,
@@ -983,14 +1070,19 @@ fn decode_image_error(body: &[u8]) -> TorchImageError {
         Some("invalid_backend_result") | Some("invalid_backend_response") => {
             TorchImageError::InvalidBackendResult
         }
-        // Only the typed option name crosses, never the provider's text.
         Some("unsupported_option") => TorchImageError::UnsupportedOption {
-            option: detail
+            option: named("option", &["steps", "guidance", "strength"]),
+        },
+        Some("unsupported_input") => TorchImageError::UnsupportedInput {
+            input: named("input", &["text", "image", "mask"]),
+        },
+        Some("unusable_image") => TorchImageError::UnusableImage,
+        Some("mask_too_small") => TorchImageError::MaskTooSmall,
+        Some("strength_too_low") => TorchImageError::StrengthTooLow {
+            steps: detail
                 .as_ref()
-                .and_then(|detail| detail.get("option"))
-                .and_then(serde_json::Value::as_str)
-                .filter(|option| matches!(*option, "steps" | "guidance"))
-                .map(str::to_string),
+                .and_then(|detail| detail.get("steps"))
+                .and_then(serde_json::Value::as_u64),
         },
         _ => TorchImageError::BackendFailure,
     }
@@ -1022,7 +1114,7 @@ fn decode_base64_strict(input: &str) -> Option<Vec<u8>> {
     }
     let mut output = Vec::with_capacity(bytes.len() / 4 * 3);
     let total = bytes.len() / 4;
-    for (index, chunk) in bytes.chunks_exact(4).enumerate() {
+    for (index, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let pad = chunk.iter().rev().take_while(|&&b| b == b'=').count();
         if pad > 2 {
             return None;
@@ -1391,8 +1483,8 @@ impl TorchClient {
 
     /// Generate one image through the sidecar's private image boundary.
     ///
-    /// Posts normalized values as private JSON (`model_id`, not the public
-    /// `model` contract) and returns the typed result. The transport is
+    /// Posts `request` as private JSON (`model_id`, not the public `model`
+    /// contract; an omitted option is absent) and returns the typed result. The transport is
     /// connection-bounded but duration-unbounded: an admitted request may
     /// remain connected and silent until its terminal result, and elapsed
     /// time alone never fails it. Awaiting inline keeps disconnect
@@ -1402,35 +1494,18 @@ impl TorchClient {
     /// never replayed here.
     pub async fn generate_image(
         &self,
-        model_id: &str,
-        prompt: &str,
-        width: u32,
-        height: u32,
-        seed: Option<u32>,
-        sampling: TorchImageSampling,
+        request: &TorchImageRequest,
     ) -> std::result::Result<TorchImageResult, TorchImageError> {
         let url = format!("{}/api/images/generate", self.base_url);
-        debug!("Torch image generation for model '{}' at {}", model_id, url);
-
-        let mut body = serde_json::json!({
-            "model_id": model_id,
-            "prompt": prompt,
-            "width": width,
-            "height": height,
-            "seed": seed,
-        });
-        // Omitted, the pipeline's own defaults apply.
-        if let Some(steps) = sampling.steps {
-            body["steps"] = serde_json::json!(steps);
-        }
-        if let Some(guidance) = sampling.guidance {
-            body["guidance"] = serde_json::json!(guidance);
-        }
+        debug!(
+            "Torch image generation for model '{}' at {}",
+            request.model_id, url
+        );
 
         let response = self
             .image_client
             .post(&url)
-            .json(&body)
+            .json(request)
             .send()
             .await
             .map_err(|_| TorchImageError::Transport)?;
@@ -1450,7 +1525,7 @@ impl TorchClient {
         if !status.is_success() {
             return Err(decode_image_error(&bytes));
         }
-        decode_image_result(&bytes, width, height)
+        decode_image_result(&bytes, request.width, request.height)
     }
 
     /// Transcribe one recording through the sidecar's private audio operation.
@@ -2025,18 +2100,98 @@ mod tests {
             socket.write_all(format!("HTTP/1.1 307 Temporary Redirect\r\nLocation: {target}\r\nContent-Length: 0\r\n\r\n").as_bytes()).await.unwrap();
         });
         let result = TorchClient::for_owned_sidecar(&endpoint)
-            .generate_image(
-                "fixture",
-                "synthetic",
-                1,
-                1,
-                None,
-                TorchImageSampling::default(),
-            )
+            .generate_image(&image_request())
             .await;
         assert!(result.is_err());
         backend.await.unwrap();
         assert!(futures::poll!(Box::pin(redirect.accept())).is_pending());
+    }
+
+    fn image_request() -> TorchImageRequest {
+        TorchImageRequest {
+            model_id: "fixture".into(),
+            prompt: "synthetic".into(),
+            width: 1,
+            height: 1,
+            seed: None,
+            sampling: TorchImageSampling::default(),
+            edit: None,
+        }
+    }
+
+    #[test]
+    fn a_text_request_carries_what_it_did_before_edits() {
+        let mut request = image_request();
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::json!({
+                "model_id": "fixture", "prompt": "synthetic", "width": 1, "height": 1, "seed": null
+            })
+        );
+        request.sampling = TorchImageSampling {
+            steps: Some(8),
+            guidance: Some(0.0),
+        };
+        assert_eq!(
+            serde_json::to_value(&request).unwrap(),
+            serde_json::json!({
+                "model_id": "fixture", "prompt": "synthetic", "width": 1, "height": 1,
+                "seed": null, "steps": 8, "guidance": 0.0
+            })
+        );
+    }
+
+    #[test]
+    fn an_edit_adds_its_image_mask_and_strength_and_omits_what_it_does_not_set() {
+        let part = |data: &str| TorchEncodedImage {
+            encoding: "png",
+            data_base64: data.into(),
+        };
+        let mut request = image_request();
+        request.edit = Some(TorchImageEdit {
+            image: part("aW1n"),
+            mask: None,
+            strength: None,
+        });
+        let body = serde_json::to_value(&request).unwrap();
+        assert_eq!(
+            body["image"],
+            serde_json::json!({"encoding": "png", "data_base64": "aW1n"})
+        );
+        assert!(body.get("mask").is_none() && body.get("strength").is_none());
+        request.edit = Some(TorchImageEdit {
+            image: part("aW1n"),
+            mask: Some(part("bWFz")),
+            strength: Some(0.5),
+        });
+        let body = serde_json::to_value(&request).unwrap();
+        assert_eq!(body["mask"]["data_base64"], "bWFz");
+        assert_eq!(body["strength"], 0.5);
+    }
+
+    #[test]
+    fn an_image_slot_reports_its_inputs_and_an_older_one_reports_none() {
+        let mut slot = serde_json::json!({
+            "slot_id": "s", "model_name": "m", "model_path": "/m", "device": "cuda:0",
+            "state": "ready", "model_type": "diffusers-image"
+        });
+        let older: ModelSlot = serde_json::from_value(slot.clone()).unwrap();
+        assert_eq!(older.image_generation, None);
+        slot["image_generation"] = serde_json::json!({
+            "accepts_text": true, "mask": {"accepts_strength": true, "default_strength": 1.0}
+        });
+        let slot: ModelSlot = serde_json::from_value(slot).unwrap();
+        assert_eq!(
+            slot.image_generation,
+            Some(ImageGenerationFacts {
+                accepts_text: true,
+                image: None,
+                mask: Some(ImageEditFacts {
+                    accepts_strength: true,
+                    default_strength: Some(1.0),
+                }),
+            })
+        );
     }
 
     /// Accept one request, return its raw head, and answer with `response`.
@@ -2589,6 +2744,24 @@ mod tests {
             (
                 r#"{"detail":{"code":"unsupported_option","option":"/srv/x"}}"#,
                 TorchImageError::UnsupportedOption { option: None },
+            ),
+            (
+                r#"{"detail":{"code":"unsupported_input","message":"/srv/x","input":"mask"}}"#,
+                TorchImageError::UnsupportedInput {
+                    input: Some("mask".into()),
+                },
+            ),
+            (
+                r#"{"detail":{"code":"unusable_image","message":"/srv/x"}}"#,
+                TorchImageError::UnusableImage,
+            ),
+            (
+                r#"{"detail":{"code":"mask_too_small","message":"/srv/x"}}"#,
+                TorchImageError::MaskTooSmall,
+            ),
+            (
+                r#"{"detail":{"code":"strength_too_low","message":"/srv/x","steps":8}}"#,
+                TorchImageError::StrengthTooLow { steps: Some(8) },
             ),
         ] {
             assert_eq!(decode_image_error(body.as_bytes()), expected, "{body}");

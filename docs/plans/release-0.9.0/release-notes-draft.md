@@ -1,18 +1,20 @@
-# Pumas Library v0.9.0 (draft release notes)
+# Pumas Library v0.9.0 release notes
 
-> **Draft.** These notes are for the owner to review before tagging. They are
-> drawn from the
-> [changelog's Unreleased section](https://github.com/MrScripty/Pumas-Library/blob/main/CHANGELOG.md)
-> and the
-> [release plan's known limitations](https://github.com/MrScripty/Pumas-Library/blob/main/docs/plans/release-0.9.0/plan.md#known-limitations-for-the-release-notes).
-> When final, they move to `docs/release-notes-0.9.0.md` beside the
-> [0.8.2 notes](https://github.com/MrScripty/Pumas-Library/blob/main/docs/release-notes-0.8.2.md).
+> **Published 2026-12-24.** This is the text of the
+> [v0.9.0 release](https://github.com/MrScripty/Pumas-Library/releases/tag/v0.9.0).
+
+![The Pumas Library 0.9.0 desktop app, split diagonally to show the dark theme on the left and the light theme on the right: the library lists language, vision-language, decision, image (including image-to-3D), video and speech models, one of them part-way through its download, with the run panel open on a llama.cpp model](https://raw.githubusercontent.com/MrScripty/Pumas-Library/main/docs/images/pumas-library-hero.jpg)
 
 Pumas Library 0.9.0 is the next minor release after 0.8.2. It brings speech,
-video and 3D, four new managed runtimes, a new desktop GUI, and a plugin
+video and 3D, six new managed runtimes, a new desktop GUI, and a plugin
 system that describes every runtime. Pumas can now also share compute through
 the Community Tokens connector. Install it over 0.8.2. The library is read
 in place, so no upgrade step is needed.
+
+> **Deprecated:** local inference through Ollama will be removed in v0.10.0.
+> From then on, Pumas supports Ollama for cloud models only (Ollama Cloud).
+> llama.cpp serves the same GGUF models locally, and the models in your
+> library are kept.
 
 ## What's new
 
@@ -57,8 +59,13 @@ install through the version manager.
   [#256](https://github.com/MrScripty/Pumas-Library/pull/256)). It installs
   upstream's current builds:
   - Linux: CUDA, Vulkan, ROCm and CPU.
-  - Windows: CUDA 12, Vulkan, ROCm and CPU.
-  - macOS: Metal.
+  - Windows x64: CUDA 12, Vulkan, ROCm and CPU.
+  - macOS on Apple silicon: Metal.
+
+  It installs and launches on all three. On Windows and macOS, Pumas's
+  install, launch, health and stop handling is verified in CI against a
+  stub; it has never run real sd.cpp or a GPU on those platforms (see Known
+  limitations).
 
   It serves one `sd-server` per model. Requests can include one reference
   image for editing models, and options for steps, guidance, sampler and
@@ -67,6 +74,9 @@ install through the version manager.
   encoders are stored once. FLUX.3 Image Klein is proven live on an RTX 5090,
   both fully on the GPU and split between GPU and CPU. LTX-2.5 and
   MiniMax-H3-Image are included without a live proof (see Known limitations).
+
+  **FLUX.3 Image Klein works through the Pumas endpoint, but cannot be set
+  up in the desktop app yet.** See Known limitations for the steps.
 - **Strata** (new;
   [ADR 0012](https://github.com/MrScripty/Pumas-Library/blob/main/docs/adr/0012-strata-runtime.md),
   [guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/strata.md),
@@ -75,16 +85,64 @@ install through the version manager.
   feed's SHA-256, and compiles nothing. Experts that do not fit in VRAM or
   RAM stream from the model files. A model's prepared files can be seen and
   removed from its details
-  ([#340](https://github.com/MrScripty/Pumas-Library/pull/340)).
+  ([#340](https://github.com/MrScripty/Pumas-Library/pull/340)). GGUF text
+  models on Strata receive their saved settings, as on llama.cpp: the
+  Thinking level and every sampling setting. A value the request states
+  itself wins
+  ([#395](https://github.com/MrScripty/Pumas-Library/pull/395)). Any
+  published Strata release can be installed, on Linux (x86-64 and ARM64)
+  and Windows with an NVIDIA GPU, and on Apple silicon Macs with Metal
+  ([#385](https://github.com/MrScripty/Pumas-Library/pull/385)). It has
+  run live on Linux x86-64 only; elsewhere Pumas's handling is verified in
+  CI against a stub, never run on real Strata or a GPU (see Known
+  limitations).
 - **trellis.cpp** (new;
   [#229](https://github.com/MrScripty/Pumas-Library/pull/229)). It installs
   upstream's CUDA 13, CUDA 12, Vulkan and ROCm builds and serves TRELLIS.2
   GGUF image-to-3D models on Linux and Windows.
 - **Basalt** (new;
   [guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/basalt.md),
-  [#173](https://github.com/MrScripty/Pumas-Library/pull/173)). It installs
-  a publisher-verified Basalt 0.5 release and serves one `.basalt` pack per
-  profile. It needs Linux x64 with an NVIDIA Blackwell GPU and CUDA 13.
+  [#173](https://github.com/MrScripty/Pumas-Library/pull/173),
+  [#400](https://github.com/MrScripty/Pumas-Library/pull/400)). It installs
+  any published Basalt release, checked against its GitHub digest, and serves
+  one `.basalt` pack per profile. It needs an NVIDIA Blackwell GPU and CUDA
+  13's cuBLAS. It has run on Linux x64. On Windows x64, Windows Arm64 and
+  Linux Arm64, Pumas's handling is verified in CI against a stub, but it has
+  never run on real Basalt or a Blackwell GPU there.
+- **vLLM** and **SGLang** (new;
+  [ADR 0014](https://github.com/MrScripty/Pumas-Library/blob/main/docs/adr/0014-inference-backend-plugin-system.md)
+  Tier 1, [guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/vllm-sglang.md),
+  [#369](https://github.com/MrScripty/Pumas-Library/pull/369)). Each serves
+  one model as an OpenAI-compatible server. They install from their official
+  releases into Pumas-managed Python environments. Each release brings its
+  own Torch, and Pumas pins no versions:
+  - vLLM: Linux x86-64, including WSL2, on the GPU (`cuda` build) or the CPU
+    (`cpu` build).
+  - SGLang: Linux x86-64 with an NVIDIA GPU. It needs the host's CUDA
+    compiler (`nvcc`). Without it, install and launch are refused with a
+    reason that names it. Pumas never installs the CUDA toolkit.
+
+  Both plugins are manifests only
+  ([vllm.json](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/vllm.json),
+  [sglang.json](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/sglang.json)). They share one
+  install, launch, readiness and serving mechanism, and usage statistics are
+  off. `/v1/models` reports each one's engine, version and device. The
+  engine rail shows their own marks
+  ([#403](https://github.com/MrScripty/Pumas-Library/pull/403)).
+
+  Both serve OpenAI tool calls and keep the model's thinking separate
+  ([#391](https://github.com/MrScripty/Pumas-Library/pull/391)). Each launch
+  picks the tool-call and reasoning parsers that the model's own
+  `config.json` and chat template call for, by rules in the manifests. A
+  model that matches no rule is served without a parser, with the reason. A
+  preset can choose a parser or turn one off.
+
+  Both apply a model's saved settings
+  ([#402](https://github.com/MrScripty/Pumas-Library/pull/402)). The
+  Thinking level is offered when the model's own chat template has thinking
+  controls, and it reaches the template through `chat_template_kwargs`. The
+  sampling settings are sent as each server's own fields. They are not yet
+  proven live (see Known limitations).
 - **llama.cpp on Windows and macOS**
   ([#269](https://github.com/MrScripty/Pumas-Library/pull/269),
   [report](https://github.com/MrScripty/Pumas-Library/blob/main/docs/plans/release-0.9.0/reports/llama-cpp-windows-macos.md)).
@@ -100,6 +158,24 @@ install through the version manager.
   layers. Qwen4-35B-A3B served through Pumas at about 35 tokens per second
   on one GPU
   ([report](https://github.com/MrScripty/Pumas-Library/blob/main/docs/plans/release-0.9.0/reports/qwen4-llama-cpp-moe-offload.md)).
+- **Each model keeps its own context on a llama.cpp router**
+  ([#372](https://github.com/MrScripty/Pumas-Library/pull/372)). A second
+  model can now load with the context size it asks for while others stay
+  loaded. Before, Pumas refused it, so it took llama.cpp's default and could
+  fill the GPU. On an RTX 5090, two small models at an 8,192-token context
+  now use 5.3 GB of VRAM between them, down from 21.3 GB.
+- **Failed runtime installs stay visible**
+  ([#381](https://github.com/MrScripty/Pumas-Library/pull/381),
+  [#282](https://github.com/MrScripty/Pumas-Library/issues/282)). Downloads ›
+  Runtimes lists the last failed install or repair of each runtime, with its
+  reason, until you dismiss it or try again. A cancelled install is not a
+  failure. Applications see the same list in `list_runtime_installs`.
+- **Version tags Windows cannot create are refused**
+  ([#373](https://github.com/MrScripty/Pumas-Library/pull/373),
+  [#270](https://github.com/MrScripty/Pumas-Library/issues/270)) on every
+  platform, before any download, with the reason. Examples are reserved
+  device names such as `CON` or `nul.txt`, names ending in a dot or space,
+  and `:`. Current release tags of the shipped runtimes still install.
 - **Torch across platforms**
   ([plan](https://github.com/MrScripty/Pumas-Library/blob/main/docs/plans/torch-cross-platform-runtime-management/plan.md),
   [#189](https://github.com/MrScripty/Pumas-Library/pull/189)):
@@ -115,6 +191,10 @@ install through the version manager.
 - **Ollama on Apple Silicon Macs**
   ([#336](https://github.com/MrScripty/Pumas-Library/pull/336),
   [#343](https://github.com/MrScripty/Pumas-Library/pull/343)).
+- **Ollama on Windows**
+  ([#399](https://github.com/MrScripty/Pumas-Library/pull/399)). Managed
+  Ollama is offered on Windows x64 and arm64: upstream's standard zip for
+  each architecture (on x64 with NVIDIA CUDA, Vulkan and CPU runners).
 - **Parallel requests**
   ([guide](https://github.com/MrScripty/Pumas-Library/blob/main/docs/runtimes/parallel-requests.md),
   [#298](https://github.com/MrScripty/Pumas-Library/pull/298)). Pumas sets and
@@ -131,7 +211,10 @@ The desktop has a new, quieter design
 
 - A title bar with search and the Pumas API address.
 - A rail of places and engines. Each engine's ring shows whether it is
-  installed, stopped or running, and its memory share.
+  installed, stopped or running, and its memory share. The rail scrolls
+  when the window is too short for every engine, so the last engines and
+  Library stay reachable
+  ([#417](https://github.com/MrScripty/Pumas-Library/pull/417)).
 - One main view.
 - A memory band with one segment per loaded model, in its engine's colour.
 
@@ -148,6 +231,30 @@ the model's kind, developer, formats, quantizations, size, downloads and
 update date. Up to three single-file choices get their own download button,
 with their size, and the download menu lists every choice. Downloads look and
 behave the same in both views: pause, resume, retry and hold-to-cancel.
+
+Engines are matched on the model's task as well as its formats
+([#387](https://github.com/MrScripty/Pumas-Library/pull/387),
+[#357](https://github.com/MrScripty/Pumas-Library/issues/357),
+[#286](https://github.com/MrScripty/Pumas-Library/issues/286)). Find models
+rows show the engines that can run a result as their marks, labelled as
+format matches when the task is unknown. A download choice already in your
+library is marked as such instead of offered again. Run options no longer
+list an engine that does not serve the model's task; for example,
+trellis.cpp is no longer offered for a text GGUF.
+
+**Cached details (offline)** in Find models now lists every repository
+Pumas has seen, not only anonymous file lookups
+([#393](https://github.com/MrScripty/Pumas-Library/pull/393)). Details
+fetched while signed in to Hugging Face are kept apart from anonymous ones,
+and gated or private records stay listed after sign-out. Each row shows how
+it was seen and the access it reported.
+
+The Hugging Face caches no longer expire after 24 hours
+([#405](https://github.com/MrScripty/Pumas-Library/pull/405)). Saved
+searches, file lists and model details share one size limit, about 2 GB by
+default, which you can change under Library maintenance. When it is reached,
+the oldest saved results are removed first. **Refresh** in Find models
+searches Hugging Face again.
 
 ### Plugin system
 
@@ -180,15 +287,46 @@ connector plugin (ADR 0017, proposed in
   enrols the box. It says how to get the one-time enrolment code, with a
   **Get your code** link to the network's page
   ([#361](https://github.com/MrScripty/Pumas-Library/pull/361)).
+- Sharing is laid out like an engine page, with about half the text
+  ([#363](https://github.com/MrScripty/Pumas-Library/pull/363)):
+  - It has the same "not installed" block, install progress bar, header and
+    facts strip as an engine. The facts are version, shared models, calls
+    in flight, this session's calls and the calls since enrolment. Build
+    details and per-endpoint counts are in tooltips.
+  - The notice shows short labels. Its full text is behind a "What sharing
+    means" disclosure.
+  - Enrolment lists the network's steps and shows the confirmation code
+    large.
+  - Network options show how many calls are taken at once and switch each
+    request kind.
+- The page shows the Community Tokens logo, an unmodified copy of the
+  network's own artwork under
+  [CC BY-NC-ND 4.0](https://creativecommons.org/licenses/by-nc-nd/4.0/)
+  ([notice](https://github.com/MrScripty/Pumas-Library/blob/main/frontend/public/community-tokens-icon.LICENSE.txt)).
+  The release's third-party notices include it.
 - You choose which models and endpoints to share, and start and stop sharing
   with a draining stop.
 - The connector sees only a per-launch loopback listener that serves the
   shared models. Its token is kept only in the OS keychain.
 - Sharing pauses while you run your own generation.
+- Sharing no longer starts by itself when Pumas starts. After a restart it
+  stays off until you turn it on. Your picked models, endpoints, enrolment
+  and accepted notice are kept
+  ([#404](https://github.com/MrScripty/Pumas-Library/pull/404)).
+- A call for a model you picked to share that is not loaded right now gets
+  503 `model_unavailable` with its reason, so the network knows the model is
+  shared here but unavailable for now. Models you never picked still get 404
+  ([#382](https://github.com/MrScripty/Pumas-Library/pull/382)).
 - The connector follows the rebuilt ct-agent: it reads the shared model list
   from the listener itself, and a connector that does not stop within 10
   seconds of its drain signal is stopped
   ([#365](https://github.com/MrScripty/Pumas-Library/pull/365)).
+- Pumas can install ct-agent from upstream's published releases on Linux,
+  Windows and macOS (Apple Silicon), checked against GitHub's digest and the
+  release's `SHA256SUMS`. These variants are `planned` until upstream
+  publishes its first release. Until then, Linux x86_64 shares from a build
+  of upstream `main`
+  ([#380](https://github.com/MrScripty/Pumas-Library/pull/380)).
 - The connector is built from the upstream Community Tokens repository's
   `main` (tested at
   [6da5cb9](https://github.com/economyofwisdom/communitytokens.org/commit/6da5cb9)).
@@ -199,16 +337,22 @@ connector plugin (ADR 0017, proposed in
   memory, GPU, OS), which ct-agent sends with every enrolment and start, so
   it asks for acceptance again.
 - Sharing totals include the running session, not only finished ones.
+  Usage is saved as each call ends, so a Pumas that is killed mid-session
+  keeps that session's calls and tokens
+  ([#384](https://github.com/MrScripty/Pumas-Library/pull/384)).
+- The status says why the connector is reconnecting, such as the network
+  switching the box off. A refused box token is shown as such, with the
+  advice to remove the enrolment and enrol again
+  ([#383](https://github.com/MrScripty/Pumas-Library/pull/383)).
 - When ct-agent stops with an error, such as `box_disabled`, the status shows
   that error and its code rather than the last line it logged. A retryable
   error stays shown while the connector restarts.
-- Sharing looks like an engine page, with about half the text: the
-  connector's mark and state, its build progress, a facts strip with the
-  version, the shared models, calls in flight, this session's calls and the
-  calls since enrolment, then the notice, enrolment, shared models and
-  network options. Community Tokens shows its own logo, credited in the
-  release notices
-  ([#363](https://github.com/MrScripty/Pumas-Library/pull/363)).
+- When the network refuses ct-agent as too old (`unsupported_version`,
+  reported by ct-agent 0.1.16 and later), sharing stops and shows the
+  network's message, instead of starting the same ct-agent again and again.
+  The network's message suggests `ct-agent update`, but for the ct-agent
+  Pumas manages, use **Update** on the Sharing page
+  ([#415](https://github.com/MrScripty/Pumas-Library/pull/415)).
 
 ### Presets
 
@@ -291,6 +435,34 @@ size and a **Remove prepared files** action
   `custom_sigmas` list keeps the sampler's own schedule is also unproven.
   Only FLUX.3 Image Klein is proven live
   ([evidence](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/evidence/sd-cpp-linux-x86_64.json)).
+- **FLUX.3 is set up through the endpoint, not the desktop app.** FLUX.3
+  Image Klein loads from three files: the diffusion model, a Qwen3-VL-4B
+  text encoder and the FLUX.2 VAE. The app has no screen for choosing them.
+  Until they are recorded, serving is refused with "declares no components".
+  To use FLUX.3:
+  1. Download all three into your library, and install and activate a
+     stable-diffusion.cpp build.
+  2. Record the files once by sending `set_model_components` to `POST /rpc`
+     at the Pumas address. The guide has a
+     [FLUX.3 example](https://github.com/MrScripty/Pumas-Library/blob/v0.9.0/docs/runtimes/stable-diffusion-cpp.md#declare-the-components).
+  3. Serve the model with a stable-diffusion.cpp preset. A llama.cpp preset
+     cannot load it.
+  4. Generate with `POST /v1/model-operations`, using the `image_generation`
+     capability ([contract](https://github.com/MrScripty/Pumas-Library/blob/v0.9.0/docs/contracts/model-operations-v1.md)).
+     `POST /v1/images/generations` does not serve stable-diffusion.cpp
+     models.
+
+  Other models on stable-diffusion.cpp need their files recorded the same
+  way.
+- **stable-diffusion.cpp on Windows and macOS.** Pumas's install, launch,
+  health and stop handling is verified in CI against a stub; it has never
+  run real sd.cpp or a GPU on these platforms
+  ([#397](https://github.com/MrScripty/Pumas-Library/pull/397);
+  [Windows evidence](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/evidence/sd-cpp-windows-x86_64.json),
+  [macOS evidence](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/evidence/sd-cpp-macos-aarch64.json)).
+  Hosted CI runners have no GPU, so no real build or model is downloaded
+  there. Older upstream releases whose Windows CPU build is split by
+  instruction set list no Windows CPU build.
 - **llama.cpp on Windows and macOS**
   ([report](https://github.com/MrScripty/Pumas-Library/blob/main/docs/plans/release-0.9.0/reports/llama-cpp-windows-macos.md)):
   - It has never generated on a Windows NVIDIA GPU.
@@ -301,31 +473,56 @@ size and a **Remove prepared files** action
 - **Nunchaku.** The Torch Nunchaku SVDQuant path is unit-tested and refuses
   with reasons, but has not yet generated an image with the Nunchaku extra
   installed.
-- **Strata.** It serves on Linux with an NVIDIA GPU only.
-- **Community Tokens on Windows and macOS.** The Windows connector is built
-  and declared, but it is `planned`: sharing stays unavailable on Windows,
-  with its reason, until a Windows host records its evidence. The macOS
-  variant is also `planned`, until Apple Silicon CI records its evidence.
-  Sharing is qualified on Linux x86_64 only
-  ([#365](https://github.com/MrScripty/Pumas-Library/pull/365)).
+- **Strata** ([#385](https://github.com/MrScripty/Pumas-Library/pull/385)):
+  - It has run live only on Linux x86-64 with an NVIDIA GPU.
+  - On Windows and macOS, Pumas's handling is verified in CI against a
+    stub. Strata has never run there on real Strata or a GPU.
+  - On Linux ARM64 only the package selection is checked; no CI host is
+    ARM64.
+  - AMD (HIP) GPUs on Linux are refused with the reason: Pumas chooses
+    their build, but ROCm support is deferred. Pumas does not detect AMD
+    GPUs on Windows, or Intel (SYCL) GPUs anywhere.
+  - Loop adapters are not offered.
+- **vLLM and SGLang**
+  ([#369](https://github.com/MrScripty/Pumas-Library/pull/369)):
+  - Neither has been installed or served live yet. Only fixture tests and a
+    fake OpenAI-compatible server cover them
+    ([vLLM evidence](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/evidence/vllm-linux-x86_64.json),
+    [SGLang evidence](https://github.com/MrScripty/Pumas-Library/blob/main/launcher-data/plugins/evidence/sglang-linux-x86_64.json)).
+  - The install is refused, with the dependency's name, if pip reports a
+    dependency without a SHA-256. A direct-URL `triton-cpu` wheel for the
+    vLLM CPU build is one possible case.
+- **Community Tokens on Windows, macOS and Linux arm64.** Pumas installs
+  ct-agent from upstream's published GitHub releases on Linux, Windows and
+  macOS (Apple Silicon), on x86_64 and arm64. It lists every release,
+  installs any of them, and checks each against GitHub's digest and the
+  release's `SHA256SUMS`. Upstream has not published a release yet, so
+  these variants wait, with the reason "Waiting for upstream's first
+  published ct-agent release". Linux x86_64 shares meanwhile from a build of
+  upstream `main`. Pumas's Windows side (secret handles, the Ctrl-Break
+  drain, the process tree) is checked by a Windows CI end-to-end check, so
+  on the platforms Pumas ships a release needs only its evidence
+  ([#365](https://github.com/MrScripty/Pumas-Library/pull/365),
+  [#380](https://github.com/MrScripty/Pumas-Library/pull/380)).
 - **Runtimes that Pumas does not manage on some platforms.** Pumas refuses
   these profiles, with the reason:
-  - Basalt on Windows and macOS. Basalt publishes Windows builds, but Pumas
-    has not qualified them.
+  - Basalt on macOS. Basalt publishes no macOS build.
   - trellis.cpp on macOS.
-  - Strata on Windows and macOS.
-  - Ollama on Windows and on Intel Macs.
+  - vLLM and SGLang on Windows and macOS.
+  - Ollama on Intel Macs.
 - **Managed Ollama on Apple Silicon** is proven only by macOS CI. No Mac
   host was available.
+- **Managed Ollama on Windows**
+  ([#399](https://github.com/MrScripty/Pumas-Library/pull/399)). Pumas's
+  install, launch, health and stop handling is verified in Windows CI against
+  a stub; it has never been run on real Ollama or a GPU. The CI runners are
+  x64: arm64 is covered by the archive selection tests only. Upstream's ROCm
+  and MLX add-ons are not offered.
 - **Intel Macs.** Runtime builds are no longer offered.
 - **Import resume.** A truncated file has been resumed live only at 1 MB.
   Larger resumes are covered by simulated tests.
 - **Calm GUI.** It has had no screen-reader pass, and there is no light-theme
   screenshot of the engine page.
-- **Engines on search results.** Find models lists the engines a result
-  may run on as plain text from a fixed format table. It does not yet check
-  the model's task, and it does not mark choices already in your library
-  ([#357](https://github.com/MrScripty/Pumas-Library/issues/357)).
 - **Torch text output.** Torch text `usage` is placeholder data and
   `finish_reason` is always `"stop"` (SF-07).
 
@@ -342,11 +539,13 @@ The release also carries:
 
 - `PumasLibrary_0.9.0_Checksums_SHA256.txt`, the SHA-256 of every other file;
 - `PumasLibrary_0.9.0_ThirdPartyNotices.txt`;
-- `PumasLibrary_0.9.0_Provenance.jsonl`;
-- `LICENSE.txt`;
-- one `.spdx.json` inventory per download.
+- `LICENSE.txt`.
 
-That makes 36 assets in all.
+That makes 19 files in all. The release no longer carries a provenance
+(`_Provenance.jsonl`) file or `.spdx.json` package lists. The release scripts that build and check them
+now read and write all text as UTF-8 on every platform, and a test guards
+every script
+([#363](https://github.com/MrScripty/Pumas-Library/pull/363)).
 
 The full list of changes is in the
 [changelog](https://github.com/MrScripty/Pumas-Library/blob/main/CHANGELOG.md).

@@ -377,8 +377,36 @@ test('runtime installs decode producer entries and reject malformed ones', () =>
     const entries = [{ ...first, ...patch }];
     assert.equal(contract.decodeRuntimeInstallsOutcome({ ...fixtures.runtime_installs, installs: entries }).status, 'invalid');
   }
-  for (const patch of [{ success: false }, { installs: null }, { extra: true }]) {
+  for (const patch of [{ success: false }, { installs: null }, { failures: null }, { failures: undefined },
+    { extra: true }]) {
     assert.equal(contract.decodeRuntimeInstallsOutcome({ ...fixtures.runtime_installs, ...patch }).status, 'invalid');
+  }
+  const failures = fixtures.runtime_installs.failures;
+  assert.deepEqual(failures.map((failure) => failure.app_id), ['basalt', 'sd-cpp']);
+  for (const patch of [{ app_id: null }, { tag: 7 }, { started_at: undefined }, { error: null }, { extra: true }]) {
+    const entries = [{ ...failures[0], ...patch }];
+    assert.equal(contract.decodeRuntimeInstallsOutcome({ ...fixtures.runtime_installs, failures: entries }).status, 'invalid');
+  }
+});
+
+test('runtime install failure dismissals decode producer replies and requests', () => {
+  for (const key of ['runtime_install_failure_dismissed', 'runtime_install_failure_not_kept']) {
+    const result = contract.decodeDismissRuntimeInstallFailureOutcome(fixtures[key]);
+    assert.equal(result.status, 'valid', key);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.value)), fixtures[key]);
+  }
+  assert.match(fixtures.runtime_install_failure_not_kept.reason, /keeps no failed install/);
+  for (const patch of [{ success: false }, { dismissed: 'yes' }, { reason: 3 }, { extra: true }]) {
+    assert.equal(
+      contract.decodeDismissRuntimeInstallFailureOutcome({ ...fixtures.runtime_install_failure_dismissed, ...patch }).status,
+      'invalid'
+    );
+  }
+  const request = { app_id: 'llama-cpp', started_at: '2026-12-22T10:00:00+00:00' };
+  assert.equal(contract.decodeDismissRuntimeInstallFailureParams(request).status, 'valid');
+  for (const patch of [{ app_id: undefined }, { started_at: 9 }, { extra: true }, { app_id: '' }, { started_at: '' },
+    { started_at: 'x'.repeat(4097) }]) {
+    assert.equal(contract.decodeDismissRuntimeInstallFailureParams({ ...request, ...patch }).status, 'invalid');
   }
 });
 
@@ -1019,6 +1047,18 @@ test('update-stream payloads made by Rust decode exactly and stay closed', () =>
     models: [{...model, extra: true}]}).status, 'invalid');
   assert.equal(contract.decodeHfModelSearchOutcome({...fixtures.hf_model_search,
     models: [{...model, modelCard: {...model.modelCard, anything: [1, 'two']}}]}).status, 'valid');
+  // The engine answer: chat engines run a text GGUF, the 3D engine refuses its task.
+  assert.deepEqual(model.runtimeProviders.filter((entry) => entry.runnable).map((entry) => entry.provider),
+    ['ollama', 'llama_cpp']);
+  const trellis = model.runtimeProviders.find((entry) => entry.provider === 'trellis_cpp');
+  assert.equal(trellis.refusal.code, 'unsupported_task');
+  assert.equal(model.servingTask.state, 'known');
+  assert.deepEqual(model.downloadOptions[0].libraryModelIds, ['llm/example/model-q4_k_m']);
+  for (const patch of [{runnable: 'yes'}, {provider: 'warp'}, {extra: true}]) {
+    const runtimeProviders = [{...model.runtimeProviders[0], ...patch}];
+    assert.equal(contract.decodeHfModelSearchOutcome({...fixtures.hf_model_search,
+      models: [{...model, runtimeProviders}]}).status, 'invalid');
+  }
   const snapshot = fixtures.runtime_profiles_snapshot.snapshot;
   assert.equal(contract.decodeRuntimeProfilesSnapshotResponse({...fixtures.runtime_profiles_snapshot,
     snapshot: {...snapshot, profiles: [{...snapshot.profiles[0], provider: 'unknown'}]}}).status, 'invalid');
@@ -1107,6 +1147,7 @@ test('model-import, search, download-start and conversion requests match the Rus
     lookup_hf_metadata_for_bundle_directory: contract.decodeBundleDirectoryParams,
     detect_sharded_sets: contract.decodeDetectShardedSetsParams,
     search_hf_models: contract.decodeSearchHfModelsParams,
+    set_hf_cache_settings: contract.decodeSetHfCacheSettingsParams,
     start_model_download_from_hf: contract.decodeDownloadModelFromHfParams,
     start_model_conversion: contract.decodeStartModelConversionParams,
     cancel_model_conversion: contract.decodeConversionIdParams,

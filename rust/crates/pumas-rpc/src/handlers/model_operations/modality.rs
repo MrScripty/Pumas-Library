@@ -268,7 +268,11 @@ impl ModalityRequest {
                                     Part::Image {
                                         encoding,
                                         data_base64,
-                                    } => valid_image(&field, encoding, data_base64)?,
+                                        role,
+                                    } => {
+                                        no_role(&field, *role)?;
+                                        valid_image(&field, encoding, data_base64)?
+                                    }
                                     Part::Audio {
                                         encoding,
                                         sample_rate_hz,
@@ -302,7 +306,9 @@ impl ModalityRequest {
                         return Err(Rejection::invalid(format!("{field} must not be empty")));
                     }
                     for (part_index, part) in message.content.iter().enumerate() {
-                        self.validate_part(&format!("{field}[{part_index}]"), part)?;
+                        let field = format!("{field}[{part_index}]");
+                        no_part_role(&field, part)?;
+                        self.validate_part(&field, part)?;
                     }
                 }
             }
@@ -353,7 +359,9 @@ impl ModalityRequest {
                         return Err(Rejection::invalid(format!("{field} must not be empty")));
                     }
                     for (part_index, part) in item.parts.iter().enumerate() {
-                        self.validate_part(&format!("{field}[{part_index}]"), part)?;
+                        let field = format!("{field}[{part_index}]");
+                        no_part_role(&field, part)?;
+                        self.validate_part(&field, part)?;
                     }
                 }
             }
@@ -540,6 +548,7 @@ impl ModalityRequest {
             ContentPart::Image {
                 encoding,
                 data_base64,
+                role: _,
             } => valid_image(field, encoding, data_base64),
             ContentPart::Audio {
                 encoding,
@@ -700,6 +709,20 @@ impl ModalityRequest {
             .collect();
         let capability = match (available.as_slice(), candidates.as_slice()) {
             ([descriptor], _) => descriptor.capability,
+            // Only an edit model lists prompts without listing plain text.
+            ([], [])
+                if matches!(input, OperationInput::Text { .. })
+                    && selected.iter().any(|descriptor| {
+                        descriptor.output_formats.contains(&output)
+                            && descriptor.input_formats.contains(&InputFormat::Prompt)
+                    }) =>
+            {
+                return Err(Rejection::invalid(format!(
+                    "model \"{}\" edits an image and makes none from text alone; send a prompt \
+                     with a text part and the image part to edit",
+                    self.model
+                )))
+            }
             ([], []) => {
                 let what = format!(
                     "input \"{}\" with output \"{}\"{}",
@@ -753,6 +776,31 @@ impl ModalityRequest {
                 ));
             }
         };
+        // A role is refused where the served model cannot use it: ignored, a
+        // mask would edit the whole image or be taken as a second picture.
+        let roles = available
+            .first()
+            .map_or(&[][..], |descriptor| descriptor.image_roles.as_slice());
+        if let Some(role) = image_roles(&input).find(|role| !roles.contains(role)) {
+            return Err(Rejection::new(
+                ErrorCode::UnsupportedModality,
+                format!(
+                    "{} of model \"{}\" takes no image with role \"{}\"; its runtime declares {}",
+                    capability_name(capability),
+                    self.model,
+                    role_name(role),
+                    if roles.is_empty() {
+                        "no image roles".to_owned()
+                    } else {
+                        roles
+                            .iter()
+                            .map(|role| role_name(*role))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                ),
+            ));
+        }
         // Option shape never participates in task selection. Image size must be
         // explicit; other named adapters already define their default options.
         let options = match self.options.clone() {
@@ -820,16 +868,13 @@ impl ModalityRequest {
             // Image bytes were already decoded and projected by the preflight;
             // decision images are decoded once, off the async runtime, by the handler.
             Capability::MultimodalEmbedding | Capability::Decision => {}
-            Capability::VideoGeneration | Capability::MeshGeneration => {
-                projection::validate_generation_request(&operation)?
-            }
-            // Editing: an image generation whose prompt carries a reference
-            // image, for a runtime that declares one (ADR 0011).
-            Capability::ImageGeneration
-                if matches!(operation.input, OperationInput::Prompt { .. }) =>
-            {
-                projection::validate_generation_request(&operation)?
-            }
+            // Only the shape is common to every generation runtime. The
+            // selected adapter then checks the options against what its
+            // runtime offers: sampling settings are Torch's to refuse, not
+            // stable-diffusion.cpp's.
+            Capability::VideoGeneration
+            | Capability::MeshGeneration
+            | Capability::ImageGeneration => projection::validate_generation_request(&operation)?,
             // Media chat was decoded and packed by `chat_preflight` under the
             // decoder permit; the handler reuses that body.
             Capability::ChatGeneration
@@ -935,9 +980,11 @@ impl ModalityRequest {
                                         Part::Image {
                                             encoding,
                                             data_base64,
+                                            role,
                                         } => Ok(ContentPart::Image {
                                             encoding: *encoding,
                                             data_base64: data_base64.clone(),
+                                            role: *role,
                                         }),
                                         Part::Audio {
                                             encoding,
@@ -1088,6 +1135,43 @@ pub(super) fn input_modalities(input: &OperationInput) -> std::collections::BTre
         }
     }
     needs
+}
+/// The roles of a prompt's image parts; `validate` refuses roles elsewhere.
+fn image_roles(input: &OperationInput) -> impl Iterator<Item = ImageRole> + '_ {
+    let parts = match input {
+        OperationInput::Prompt { parts } => parts.as_slice(),
+        _ => &[],
+    };
+    parts.iter().filter_map(|part| match part {
+        ContentPart::Image { role, .. } => *role,
+        _ => None,
+    })
+}
+fn role_name(role: ImageRole) -> &'static str {
+    match role {
+        ImageRole::Mask => "mask",
+    }
+}
+/// Refuse a role on an image that is content only: one in a message or an
+/// embedding item.
+fn no_role(field: &str, role: Option<ImageRole>) -> Result<(), Rejection> {
+    match role {
+        None => Ok(()),
+        Some(role) => Err(Rejection::new(
+            ErrorCode::UnsupportedModality,
+            format!(
+                "{field} is an image with role \"{}\", which only the parts of a \"prompt\" \
+                 input for image_generation can have",
+                role_name(role)
+            ),
+        )),
+    }
+}
+fn no_part_role(field: &str, part: &ContentPart) -> Result<(), Rejection> {
+    match part {
+        ContentPart::Image { role, .. } => no_role(field, *role),
+        _ => Ok(()),
+    }
 }
 fn modality_list(modalities: &[Modality]) -> String {
     modalities
@@ -1261,6 +1345,7 @@ mod image_to_text_resolver_tests {
             option_bounds: vec![],
             voices: vec![],
             option_choices: vec![],
+            image_roles: vec![],
         }
     }
 
@@ -1451,6 +1536,189 @@ mod image_to_text_resolver_tests {
             assert_eq!(
                 r.resolve(&[declaration(true)]).unwrap_err().code,
                 ErrorCode::InvalidRequest
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod image_role_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    fn source() -> Value {
+        json!({"kind":"image","encoding":"png","data_base64":"AA=="})
+    }
+    fn mask() -> Value {
+        json!({"kind":"image","encoding":"png","data_base64":"AA==","role":"mask"})
+    }
+    fn text() -> Value {
+        json!({"kind":"text","text":"a red door"})
+    }
+    fn prompt(parts: &[Value], output: &str, options: Value) -> ModalityRequest {
+        serde_json::from_value(json!({
+            "contract_version": 1, "request_id": "mask-1", "model": "klein",
+            "input": {"kind": "prompt", "parts": parts}, "output": output, "options": options
+        }))
+        .unwrap()
+    }
+    fn image_edit(parts: &[Value]) -> ModalityRequest {
+        prompt(
+            parts,
+            "png_base64",
+            json!({"kind":"image_generation","width":64,"height":64}),
+        )
+    }
+    fn declared(capability: Capability, image_roles: Vec<ImageRole>) -> CapabilityDescriptor {
+        CapabilityDescriptor {
+            capability,
+            semantic_task: SemanticTask::TextToImage,
+            input_formats: vec![InputFormat::Text, InputFormat::Prompt],
+            output_formats: vec![match capability {
+                Capability::VideoGeneration => OutputFormat::VideoArtifact,
+                Capability::MeshGeneration => OutputFormat::MeshArtifact,
+                _ => OutputFormat::PngBase64,
+            }],
+            input_modalities: vec![Modality::Text, Modality::Image],
+            output_modalities: vec![],
+            streaming: true,
+            availability: Availability::Available,
+            option_bounds: vec![],
+            voices: vec![],
+            option_choices: vec![],
+            image_roles,
+        }
+    }
+    fn editor() -> CapabilityDescriptor {
+        declared(Capability::ImageGeneration, vec![ImageRole::Mask])
+    }
+
+    #[test]
+    fn a_part_without_a_role_keeps_its_serialized_form() {
+        let part: ContentPart = serde_json::from_value(source()).unwrap();
+        assert_eq!(serde_json::to_value(part).unwrap(), source());
+        let part: ContentPart = serde_json::from_value(mask()).unwrap();
+        assert_eq!(serde_json::to_value(part).unwrap(), mask());
+        assert!(serde_json::from_value::<ContentPart>(
+            json!({"kind":"image","encoding":"png","data_base64":"AA==","role":"depth"})
+        )
+        .is_err());
+        // The new fields stay out of descriptors that have nothing to say.
+        let plain = serde_json::to_value(declared(Capability::ImageGeneration, vec![])).unwrap();
+        assert!(plain.get("image_roles").is_none());
+        assert_eq!(
+            serde_json::to_value(editor()).unwrap()["image_roles"],
+            json!(["mask"])
+        );
+    }
+
+    #[test]
+    fn a_masked_edit_resolves_where_the_model_declares_the_role() {
+        let request = image_edit(&[text(), source(), mask()]);
+        request.validate().unwrap();
+        let operation = request.resolve(&[editor()]).unwrap();
+        let OperationInput::Prompt { parts } = operation.input else {
+            panic!("a prompt stays a prompt");
+        };
+        assert!(matches!(
+            parts[2],
+            ContentPart::Image {
+                role: Some(ImageRole::Mask),
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn sampling_options_reach_the_adapter_with_or_without_an_image() {
+        let options = json!({"kind":"image_generation","width":64,"height":64,"steps":4});
+        for parts in [vec![text()], vec![text(), source()]] {
+            prompt(&parts, "png_base64", options.clone())
+                .resolve(&[editor()])
+                .unwrap();
+        }
+        let mut plain = prompt(&[text()], "png_base64", options);
+        plain.input = Input::Text {
+            text: "a red door".into(),
+        };
+        plain.resolve(&[editor()]).unwrap();
+    }
+
+    #[test]
+    fn a_role_the_model_does_not_declare_is_refused() {
+        let video = json!({"kind":"video_generation","width":64,"height":64,"frames":9});
+        let mesh = json!({"kind":"mesh_generation"});
+        for (request, capability) in [
+            (
+                image_edit(&[text(), source(), mask()]),
+                Capability::ImageGeneration,
+            ),
+            (
+                prompt(&[text(), source(), mask()], "video_artifact", video),
+                Capability::VideoGeneration,
+            ),
+            (
+                prompt(&[mask()], "mesh_artifact", mesh),
+                Capability::MeshGeneration,
+            ),
+        ] {
+            request.validate().unwrap();
+            let refused = request
+                .resolve(&[declared(capability, vec![])])
+                .unwrap_err();
+            assert_eq!(refused.code, ErrorCode::UnsupportedModality);
+            assert!(
+                refused.message.contains(
+                    "takes no image with role \"mask\"; its runtime declares no image roles"
+                ),
+                "{}",
+                refused.message
+            );
+        }
+    }
+
+    #[test]
+    fn a_mask_needs_exactly_one_source_and_comes_alone() {
+        for (parts, reason) in [
+            (vec![text(), mask()], "a mask but no image to edit"),
+            (
+                vec![text(), source(), mask(), mask()],
+                "2 images with role \"mask\"; an image takes one mask",
+            ),
+            (
+                vec![text(), source(), source(), mask()],
+                "at most one image to edit and its mask",
+            ),
+            (vec![source(), mask()], "text parts"),
+        ] {
+            let refused = image_edit(&parts).resolve(&[editor()]).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::InvalidRequest);
+            assert!(refused.message.contains(reason), "{}", refused.message);
+        }
+    }
+
+    #[test]
+    fn a_role_outside_a_prompt_is_refused_before_a_model_is_chosen() {
+        let message = json!([{"role":"user","content":[text(), mask()]}]);
+        for (input, output) in [
+            (json!({"kind":"messages","messages":message}), "text"),
+            (json!({"kind":"image_messages","messages":message}), "text"),
+            (
+                json!({"kind":"content_batch","items":[{"parts":[mask()]}]}),
+                "embeddings_float32",
+            ),
+        ] {
+            let request: ModalityRequest = serde_json::from_value(json!({
+                "contract_version": 1, "request_id": "mask-1", "model": "m",
+                "input": input, "output": output
+            }))
+            .unwrap();
+            let refused = request.validate().unwrap_err();
+            assert_eq!(refused.code, ErrorCode::UnsupportedModality);
+            assert!(
+                refused.message.contains("is an image with role \"mask\""),
+                "{}",
+                refused.message
             );
         }
     }

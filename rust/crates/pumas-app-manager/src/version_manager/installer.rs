@@ -53,6 +53,7 @@ use pumas_library::models::{InstallationProgress, InstallationStage};
 use pumas_library::network::{GitHubAsset, GitHubClient, GitHubRelease, RetryConfig};
 use pumas_library::sha256::{self, Sha256Digest};
 use pumas_library::{PumasError, Result};
+use rand::{rngs::SysRng, TryRng};
 use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::io::BufReader;
@@ -731,17 +732,6 @@ impl NativeRuntime {
         }
     }
 
-    pub(crate) fn display_name(self) -> &'static str {
-        match self {
-            Self::LlamaCpp => "llama.cpp",
-            Self::OnnxRuntime => "ONNX Runtime",
-            Self::Basalt => "Basalt",
-            Self::TrellisCpp => "trellis.cpp",
-            Self::SdCpp => "stable-diffusion.cpp",
-            Self::Strata => "Strata",
-        }
-    }
-
     /// The durable acquisition consumer identity. Persisted records name it,
     /// so an existing value must never change.
     pub(crate) fn consumer_owner(self) -> &'static str {
@@ -894,7 +884,7 @@ impl NativeInstallWorkspace {
                         .into_result()?;
                 }
                 let mut entropy = [0u8; 16];
-                getrandom::fill(&mut entropy).map_err(|error| {
+                SysRng.try_fill_bytes(&mut entropy).map_err(|error| {
                     PumasError::Other(format!("Native attempt identity failed: {error}"))
                 })?;
                 let attempt: String = entropy.iter().map(|byte| format!("{byte:02x}")).collect();
@@ -1099,6 +1089,7 @@ struct PreparedNativeInstall {
 }
 
 struct NativePublication {
+    display_name: Arc<str>,
     versions: PathBuf,
     app_id: AppId,
     manager: Arc<MetadataManager>,
@@ -1736,6 +1727,9 @@ pub struct VersionInstaller {
     launcher_root: PathBuf,
     /// Application ID.
     app_id: AppId,
+    /// The runtime's name in messages, from its plugin manifest; the app id
+    /// until the owner names it.
+    display_name: Arc<str>,
     /// Metadata manager.
     metadata_manager: Arc<MetadataManager>,
     /// Progress tracker.
@@ -1821,6 +1815,7 @@ impl VersionInstaller {
         Self {
             launcher_root,
             app_id,
+            display_name: Arc::from(app_id.as_str()),
             metadata_manager,
             progress_tracker,
             cancel_flag,
@@ -1848,6 +1843,14 @@ impl VersionInstaller {
             #[cfg(test)]
             torch_stage_pause: None,
         }
+    }
+
+    /// Name the runtime in this installer's messages as its plugin manifest
+    /// does. Name it before [`Self::with_acquisition`], whose recovery can
+    /// already refuse.
+    pub fn with_display_name(mut self, display_name: impl Into<Arc<str>>) -> Self {
+        self.display_name = display_name.into();
+        self
     }
 
     /// Configure direct native-archive installation (llama.cpp or ONNX Runtime)
@@ -2029,6 +2032,7 @@ impl VersionInstaller {
                 let expected_workspace = record.workspace.clone();
                 let manager = self.metadata_manager.clone();
                 let app_id = self.app_id;
+                let display_name = self.display_name.clone();
                 #[cfg(test)]
                 let recovery_pause = self.native_recovery_pause.clone();
                 let verify_and_clean = move || {
@@ -2064,20 +2068,24 @@ impl VersionInstaller {
                     if !metadata.is_dir() || metadata.file_type().is_symlink() {
                         return Err(PumasError::InstallationFailed {
                             message: format!(
-                                "Adopted {} output is not a safe directory",
-                                runtime.display_name()
+                                "Adopted {display_name} output is not a safe directory"
                             ),
                         });
                     }
-                    Self::validate_native_receipt(runtime, &tag_for_cleanup, &proof, &destination)?;
+                    Self::validate_native_receipt(
+                        &display_name,
+                        runtime,
+                        &tag_for_cleanup,
+                        &proof,
+                        &destination,
+                    )?;
                     verify_native_runtime_output(runtime, &destination, &proof)?;
                     match manager.get_installed_version(&tag_for_cleanup, Some(app_id))? {
                         Some(installed) if metadata_matches(&installed, &proof.metadata) => {}
                         _ => {
                             return Err(PumasError::InstallationFailed {
                                 message: format!(
-                                    "Adopted {} metadata does not match its receipt",
-                                    runtime.display_name()
+                                    "Adopted {display_name} metadata does not match its receipt"
                                 ),
                             })
                         }
@@ -2132,6 +2140,7 @@ impl VersionInstaller {
             let custody_for_reconcile = custody.clone();
             let manager = self.metadata_manager.clone();
             let app_id = self.app_id;
+            let display_name = self.display_name.clone();
             consumer
                 .reconcile(
                     record.demand,
@@ -2146,6 +2155,7 @@ impl VersionInstaller {
                         use_set
                             .run_blocking("reconcile retained native installation", move || {
                                 Self::reconcile_native_installation(
+                                    &display_name,
                                     &versions,
                                     &tag,
                                     app_id,
@@ -2478,7 +2488,7 @@ impl VersionInstaller {
             self.torch_attempt_lock
                 .try_lock()
                 .map_err(|_| PumasError::InstallationFailed {
-                    message: format!("{} installation already active", runtime.display_name()),
+                    message: format!("{} installation already active", self.display_name),
                 })?;
         self.torch_control.start();
         let result = self
@@ -2497,15 +2507,13 @@ impl VersionInstaller {
         match runtime {
             NativeRuntime::LlamaCpp => self.select_llama_cpp_asset(assets),
             NativeRuntime::OnnxRuntime => Self::select_onnx_runtime_asset(tag, assets),
-            NativeRuntime::Basalt => {
-                pumas_library::basalt_distribution::select_archive(tag, assets).ok_or_else(|| {
-                    PumasError::InstallationFailed {
-                        message: format!(
-                            "Basalt {tag} does not publish a supported archive for this build"
-                        ),
-                    }
-                })
-            }
+            NativeRuntime::Basalt => pumas_library::basalt_distribution::select_archive(
+                tag,
+                assets,
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+            )
+            .map_err(|message| PumasError::InstallationFailed { message }),
             NativeRuntime::TrellisCpp => Self::select_trellis_cpp_asset(tag, assets),
             // A stable-diffusion.cpp build is a download set, chosen by
             // `sd_cpp_download`.
@@ -3085,7 +3093,7 @@ impl VersionInstaller {
                 cause: Some(error.to_string()),
             })?;
         let acquisition = torch_wheels::TorchWheelAcquisition {
-            label: "Torch",
+            label: Arc::from("Torch"),
             consumer,
             root: wheel_root,
             // The version manager's install lock, held for the whole repair,
@@ -3358,7 +3366,7 @@ impl VersionInstaller {
                 Self::extract_onnx_runtime_from(archive, stage, asset_name)
             }
             NativeRuntime::Basalt => {
-                Self::extract_tarball_from(archive, stage)?;
+                Self::extract_release_archive_from("Basalt", archive, stage, asset_name)?;
                 Self::validate_native_output(stage)?;
                 Self::hoist_single_archive_root(stage)?;
                 let launcher = stage.join(runtime.entry_relative_path());
@@ -3388,15 +3396,7 @@ impl VersionInstaller {
     /// ever adds one.
     fn extract_trellis_cpp_from(archive: File, stage: &Path, asset_name: &str) -> Result<()> {
         info!("Extracting trellis.cpp from {}", asset_name);
-        if asset_name.ends_with(".tgz") || asset_name.ends_with(".tar.gz") {
-            Self::extract_tarball_from(archive, stage)?;
-        } else if asset_name.ends_with(".zip") {
-            Self::extract_zip_from(archive, stage)?;
-        } else {
-            return Err(PumasError::InstallationFailed {
-                message: format!("Unsupported trellis.cpp archive format: {asset_name}"),
-            });
-        }
+        Self::extract_release_archive_from("trellis.cpp", archive, stage, asset_name)?;
         Self::validate_native_output(stage)?;
         Self::hoist_single_archive_root(stage)?;
         Self::validate_native_output(stage)?;
@@ -3423,7 +3423,7 @@ impl VersionInstaller {
         release: &GitHubRelease,
         progress_tx: mpsc::Sender<ProgressUpdate>,
     ) -> Result<()> {
-        let runtime_name = runtime.display_name();
+        let runtime_name = &self.display_name;
         let consumer = self
             .acquisition_consumer
             .clone()
@@ -3737,6 +3737,7 @@ impl VersionInstaller {
         let cancel_for_reconcile = self.cancel_flag.clone();
         let control_for_reconcile = self.torch_control.clone();
         let app_id = self.app_id;
+        let name_for_reconcile = self.display_name.clone();
         let reconcile = consumer
             .reconcile(
                 demand.clone(),
@@ -3746,7 +3747,7 @@ impl VersionInstaller {
                     let proof: NativeInstallReceiptV1 = serde_json::from_value(receipt.payload)
                         .map_err(|error| PumasError::Validation {
                             field: "acquisition.consumer_receipt".into(),
-                            message: format!("{runtime_name} receipt is malformed: {error}"),
+                            message: format!("{name_for_reconcile} receipt is malformed: {error}"),
                         })?;
                     if cancel_for_reconcile.load(Ordering::SeqCst)
                         || !control_for_reconcile.try_begin_publication()
@@ -3756,6 +3757,7 @@ impl VersionInstaller {
                     use_set
                         .run_blocking("reconcile verified native installation", move || {
                             Self::reconcile_native_installation(
+                                &name_for_reconcile,
                                 &versions_for_reconcile,
                                 &tag_for_reconcile,
                                 app_id,
@@ -3843,6 +3845,8 @@ impl VersionInstaller {
                     dependencies_installed: Some(true),
                 };
                 let metadata_for_prepare = metadata.clone();
+                let name_for_prepare = self.display_name.clone();
+                let name_for_publish = self.display_name.clone();
                 let versions_for_publish = versions.clone();
                 let manager_for_publish = self.metadata_manager.clone();
                 let progress_for_publish = self.progress_tracker.clone();
@@ -3929,7 +3933,7 @@ impl VersionInstaller {
                                     custody_for_extract.grant.validate()?;
                                     if path_exists_sync(&stage_for_extract)? {
                                         return Err(PumasError::InstallationFailed {
-                                            message: format!("{runtime_name} output stage already contains unresolved work"),
+                                            message: format!("{name_for_prepare} output stage already contains unresolved work"),
                                         });
                                     }
                                     std::fs::create_dir(&stage_for_extract)
@@ -4009,7 +4013,7 @@ impl VersionInstaller {
                                     if let Some(cuda) = &cuda_for_prepare {
                                         let platform = python_index::WheelPlatform::cuda_host()
                                             .ok_or_else(|| PumasError::InstallationFailed {
-                                                message: format!("NVIDIA's CUDA library wheels for {runtime_name} exist only for Linux x64 and Windows x64"),
+                                                message: format!("NVIDIA's CUDA library wheels for {name_for_prepare} exist only for Linux x64 and Windows x64"),
                                             })?;
                                         onnx_cuda::extract_libraries(
                                             cuda_wheels,
@@ -4091,7 +4095,7 @@ impl VersionInstaller {
                                 serde_json::from_value(issued.payload).map_err(|error| {
                                     PumasError::Validation {
                                         field: "acquisition.consumer_receipt".into(),
-                                        message: format!("{runtime_name} publication receipt is malformed: {error}"),
+                                        message: format!("{name_for_publish} publication receipt is malformed: {error}"),
                                     }
                                 })?;
                             prepared
@@ -4099,6 +4103,7 @@ impl VersionInstaller {
                                 .run_blocking("publish verified native installation", move || {
                                     VersionInstaller::publish_native_installation(
                                         NativePublication {
+                                            display_name: name_for_publish,
                                             versions: versions_for_publish,
                                             app_id,
                                             manager: manager_for_publish,
@@ -4373,6 +4378,7 @@ impl VersionInstaller {
 
     fn publish_native_installation(publication: NativePublication) -> Result<()> {
         let NativePublication {
+            display_name,
             versions,
             app_id,
             manager,
@@ -4386,7 +4392,13 @@ impl VersionInstaller {
             park_after_native_rename_marker,
         } = publication;
         custody.grant.validate()?;
-        Self::validate_native_receipt(NativeRuntime::for_app(app_id)?, &proof.tag, &proof, &stage)?;
+        Self::validate_native_receipt(
+            &display_name,
+            NativeRuntime::for_app(app_id)?,
+            &proof.tag,
+            &proof,
+            &stage,
+        )?;
         if manager
             .get_installed_version(&proof.tag, Some(app_id))?
             .is_some()
@@ -4447,6 +4459,7 @@ impl VersionInstaller {
     }
 
     fn reconcile_native_installation(
+        display_name: &str,
         versions: &Path,
         tag: &str,
         app_id: AppId,
@@ -4457,6 +4470,7 @@ impl VersionInstaller {
         custody.grant.validate()?;
         let runtime = NativeRuntime::for_app(app_id)?;
         Self::validate_native_receipt(
+            display_name,
             runtime,
             tag,
             &proof,
@@ -4468,19 +4482,13 @@ impl VersionInstaller {
             Ok(metadata) => {
                 if !metadata.is_dir() || metadata.file_type().is_symlink() {
                     return Err(PumasError::InstallationFailed {
-                        message: format!(
-                            "Retained {} destination is not a directory",
-                            runtime.display_name()
-                        ),
+                        message: format!("Retained {display_name} destination is not a directory"),
                     });
                 }
                 verify_native_runtime_output(runtime, &destination, &proof)?;
                 if path_exists_sync(&staged_output)? {
                     return Err(PumasError::InstallationFailed {
-                        message: format!(
-                            "Both staged and published {} output exist",
-                            runtime.display_name()
-                        ),
+                        message: format!("Both staged and published {display_name} output exist"),
                     });
                 }
                 match manager.get_installed_version(tag, Some(app_id))? {
@@ -4488,8 +4496,7 @@ impl VersionInstaller {
                     Some(_) => {
                         return Err(PumasError::InstallationFailed {
                             message: format!(
-                                "Installed {} metadata conflicts with its receipt",
-                                runtime.display_name()
+                                "Installed {display_name} metadata conflicts with its receipt"
                             ),
                         })
                     }
@@ -4505,8 +4512,7 @@ impl VersionInstaller {
                 if manager.get_installed_version(tag, Some(app_id))?.is_some() {
                     return Err(PumasError::InstallationFailed {
                         message: format!(
-                            "Installed metadata exists without its {} output",
-                            runtime.display_name()
+                            "Installed metadata exists without its {display_name} output"
                         ),
                     });
                 }
@@ -4541,6 +4547,7 @@ impl VersionInstaller {
     }
 
     fn validate_native_receipt(
+        display_name: &str,
         runtime: NativeRuntime,
         tag: &str,
         proof: &NativeInstallReceiptV1,
@@ -4555,8 +4562,7 @@ impl VersionInstaller {
             return Err(PumasError::Validation {
                 field: "acquisition.consumer_receipt".into(),
                 message: format!(
-                    "{} receipt does not match its exact version or metadata",
-                    runtime.display_name()
+                    "{display_name} receipt does not match its exact version or metadata"
                 ),
             });
         }
@@ -4656,7 +4662,7 @@ impl VersionInstaller {
     fn host_prefers_llama_cpp_gpu_asset() -> bool {
         std::path::Path::new("/proc/driver/nvidia/version").exists()
             || std::path::Path::new("/dev/nvidia0").exists()
-            || std::path::Path::new("/dev/kfd").exists()
+            || pumas_library::platform::amd_gpu::compute_device_present()
             || std::fs::read_dir("/dev/dri")
                 .map(|entries| {
                     entries
@@ -4727,26 +4733,16 @@ impl VersionInstaller {
     /// - Linux: ollama-linux-amd64.tar.zst (Zstandard compressed tar, current format)
     /// - Linux (legacy): ollama-linux-amd64.tgz (gzip compressed tar)
     /// - macOS: ollama-darwin.tgz (universal; older releases: ollama-darwin-arm64)
-    /// - Windows: ollama-windows-amd64.zip (containing ollama.exe)
+    /// - Windows: ollama-windows-amd64.zip or ollama-windows-arm64.zip
+    ///   (ollama.exe beside lib/ollama)
     fn extract_ollama_binary_from(
         archive: File,
         version_dir: &Path,
         asset_name: &str,
     ) -> Result<()> {
         info!("Extracting Ollama binary from {}", asset_name);
-
-        if asset_name.ends_with(".tar.zst") {
-            // Zstandard-compressed tar: the current Ollama format.
-            Self::extract_tar_zst_from(archive, version_dir)?;
-        } else if asset_name.ends_with(".tgz") || asset_name.ends_with(".tar.gz") {
-            Self::extract_tarball_from(archive, version_dir)?;
-        } else if asset_name.ends_with(".zip") {
-            Self::extract_zip_from(archive, version_dir)?;
-        } else {
-            return Err(PumasError::InstallationFailed {
-                message: format!("Unsupported Ollama archive format: {asset_name}"),
-            });
-        }
+        // Zstandard-compressed tar is the current Ollama format.
+        Self::extract_release_archive_from("Ollama", archive, version_dir, asset_name)?;
 
         // No link may leave the output and no special file may exist before
         // anything inside it is renamed or has its permissions changed.
@@ -4775,18 +4771,7 @@ impl VersionInstaller {
         asset_name: &str,
     ) -> Result<()> {
         info!("Extracting llama.cpp binary from {}", asset_name);
-
-        if asset_name.ends_with(".tar.zst") {
-            Self::extract_tar_zst_from(archive, version_dir)?;
-        } else if asset_name.ends_with(".tgz") || asset_name.ends_with(".tar.gz") {
-            Self::extract_tarball_from(archive, version_dir)?;
-        } else if asset_name.ends_with(".zip") {
-            Self::extract_zip_from(archive, version_dir)?;
-        } else {
-            return Err(PumasError::InstallationFailed {
-                message: format!("Unsupported llama.cpp archive format: {}", asset_name),
-            });
-        }
+        Self::extract_release_archive_from("llama.cpp", archive, version_dir, asset_name)?;
 
         Self::validate_native_output(version_dir)?;
         let server_binary = Self::find_named_binary(version_dir, &["llama-server", "server"])?
@@ -4828,15 +4813,7 @@ impl VersionInstaller {
     /// resolves and the receipt can hash one regular file.
     fn extract_onnx_runtime_from(archive: File, stage: &Path, asset_name: &str) -> Result<()> {
         info!("Extracting ONNX Runtime from {}", asset_name);
-        if asset_name.ends_with(".tgz") || asset_name.ends_with(".tar.gz") {
-            Self::extract_tarball_from(archive, stage)?;
-        } else if asset_name.ends_with(".zip") {
-            Self::extract_zip_from(archive, stage)?;
-        } else {
-            return Err(PumasError::InstallationFailed {
-                message: format!("Unsupported ONNX Runtime archive format: {asset_name}"),
-            });
-        }
+        Self::extract_release_archive_from("ONNX Runtime", archive, stage, asset_name)?;
         Self::validate_native_output(stage)?;
         Self::hoist_single_archive_root(stage)?;
         let entry = NativeRuntime::OnnxRuntime.entry_relative_path();
@@ -4924,10 +4901,12 @@ impl VersionInstaller {
     }
 
     /// Create an archive-private environment before the native receipt is
-    /// issued: `stage/.venv` from the host's Python 3, with the server's
-    /// pinned requirements, binary wheels only. Neither step has a fixed
-    /// deadline: their time depends on the host and the network, and cancel
-    /// and shutdown stop them.
+    /// issued: `stage/.venv` from the host's Python 3, with the server
+    /// requirements the archive declares (a pinned `requirements.txt`, or
+    /// the `[project]` dependencies and `requires-python` of its
+    /// `pyproject.toml`), binary wheels only. No step has a fixed deadline:
+    /// their time depends on the host and the network, and cancel and
+    /// shutdown stop them.
     fn prepare_basalt_python(
         stage: &Path,
         cleanup: &Arc<TorchCleanupTasks>,
@@ -4935,6 +4914,7 @@ impl VersionInstaller {
         cancel: &AtomicBool,
         shutdown: &AtomicBool,
     ) -> Result<()> {
+        use pumas_library::basalt_distribution::{self as basalt, PythonRequirements};
         use std::process::Command;
 
         let run = |command: Command, label: &str| -> Result<()> {
@@ -4942,8 +4922,22 @@ impl VersionInstaller {
                 command, stage, label, cleanup, log_path, cancel, shutdown,
             )
         };
+        let declared = basalt::declared_python_requirements(stage)
+            .map_err(|message| PumasError::InstallationFailed { message })?;
+        // The host's Python, not Pumas's managed CPython: that has no Arm64
+        // Linux or Windows build (see `basalt::host_python`).
+        let host_python =
+            basalt::host_python(std::env::var_os("PATH").as_deref()).ok_or_else(|| {
+                PumasError::InstallationFailed {
+                    message:
+                        "Basalt's server needs Python 3 with venv on PATH (python3 or python, \
+                          not the Microsoft Store alias); install Python from \
+                          https://www.python.org/downloads/ and retry"
+                            .to_string(),
+                }
+            })?;
         let environment = stage.join(".venv");
-        let mut create = Command::new("python3");
+        let mut create = Command::new(&host_python);
         create
             .args(["-I", "-m", "venv", "--copies"])
             .arg(&environment);
@@ -4960,7 +4954,20 @@ impl VersionInstaller {
                 .map_err(|error| PumasError::io_with_path(error, &lib64))?;
             std::fs::create_dir(&lib64).map_err(|error| PumasError::io_with_path(error, &lib64))?;
         }
-        let mut install = Command::new(environment.join("bin/python"));
+        let python = pumas_library::cuda_libraries::join_relative(stage, basalt::SERVER_PYTHON);
+        let requirements = match declared {
+            PythonRequirements::RequirementsFile(file) => file,
+            PythonRequirements::Project(project) => {
+                let out = stage.join(basalt::PROJECT_REQUIREMENTS_FILE);
+                let mut read = Command::new(&python);
+                read.args(["-I", "-c", basalt::PYPROJECT_REQUIREMENTS_SCRIPT])
+                    .arg(&project)
+                    .arg(&out);
+                run(read, "Reading the Basalt server requirements")?;
+                out
+            }
+        };
+        let mut install = Command::new(&python);
         install
             .args([
                 "-I",
@@ -4974,7 +4981,7 @@ impl VersionInstaller {
                 "--only-binary=:all:",
                 "-r",
             ])
-            .arg(stage.join("requirements.txt"));
+            .arg(requirements);
         run(install, "Installing Basalt server dependencies")
     }
 
@@ -5248,12 +5255,8 @@ impl VersionInstaller {
     /// `symlink_metadata` and must be a non-empty regular file: a link would
     /// let `set_permissions`, which follows links, act on another file.
     fn finalize_ollama_binary(version_dir: &Path) -> Result<()> {
-        let binary_name = if cfg!(windows) {
-            "ollama.exe"
-        } else {
-            "ollama"
-        };
-        let final_path = version_dir.join(binary_name);
+        // The root path is where `ollama_distribution::launch_binary` looks.
+        let final_path = version_dir.join(pumas_library::ollama_distribution::LAUNCH_BINARY_NAME);
 
         match std::fs::symlink_metadata(&final_path) {
             Ok(_) => {}
@@ -5858,6 +5861,29 @@ impl VersionInstaller {
         }
 
         Ok(())
+    }
+
+    /// Extract a publisher release archive into `stage` by the format its
+    /// name declares (`.tar.zst`, `.tar.gz` or `.tgz`, `.zip`). Every native
+    /// runtime installer extracts through here, so a format is handled once;
+    /// any other name is refused with the runtime's name and the asset's.
+    pub(crate) fn extract_release_archive_from(
+        runtime_name: &str,
+        archive: File,
+        stage: &Path,
+        asset_name: &str,
+    ) -> Result<()> {
+        if asset_name.ends_with(".tar.zst") {
+            Self::extract_tar_zst_from(archive, stage)
+        } else if asset_name.ends_with(".tgz") || asset_name.ends_with(".tar.gz") {
+            Self::extract_tarball_from(archive, stage)
+        } else if asset_name.ends_with(".zip") {
+            Self::extract_zip_from(archive, stage)
+        } else {
+            Err(PumasError::InstallationFailed {
+                message: format!("Unsupported {runtime_name} archive format: {asset_name}"),
+            })
+        }
     }
 
     fn extract_tarball_from(file: File, extract_dir: &Path) -> Result<()> {
@@ -6639,6 +6665,7 @@ mod tests {
         let manager = MetadataManager::new(root.path());
         manager.ensure_directories().unwrap();
         VersionInstaller::reconcile_native_installation(
+            "llama.cpp",
             &versions,
             "b1234+cpu",
             AppId::LlamaCpp,
@@ -6658,6 +6685,7 @@ mod tests {
         ));
         // Already-published recovery checks owned paths and metadata.
         VersionInstaller::reconcile_native_installation(
+            "llama.cpp",
             &versions,
             "b1234+cpu",
             AppId::LlamaCpp,
@@ -6673,6 +6701,7 @@ mod tests {
         .unwrap();
         let published_launcher = destination.join(&proof.launcher_relative_path);
         VersionInstaller::reconcile_native_installation(
+            "llama.cpp",
             &versions,
             "b1234+cpu",
             AppId::LlamaCpp,
@@ -6688,6 +6717,7 @@ mod tests {
         // An empty launcher is unavailable irrespective of checksum policy.
         std::fs::write(&published_launcher, b"").unwrap();
         let error = VersionInstaller::reconcile_native_installation(
+            "llama.cpp",
             &versions,
             "b1234+cpu",
             AppId::LlamaCpp,

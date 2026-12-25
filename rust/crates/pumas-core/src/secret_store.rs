@@ -546,6 +546,7 @@ mod memory {
         fail_next: Mutex<Option<MemoryOperation>>,
         corrupt_stores: AtomicBool,
         before_next_store: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        before_next_load: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl MemorySecrets {
@@ -580,6 +581,12 @@ mod memory {
         /// another process acting while a keychain prompt is open would).
         pub fn before_next_store(&self, hook: impl FnOnce() + Send + 'static) {
             *self.before_next_store.lock().unwrap() = Some(Box::new(hook));
+        }
+
+        /// Run `hook` when the next entry is read, before it is, as one that
+        /// waits on an unlock prompt would.
+        pub fn before_next_load(&self, hook: impl FnOnce() + Send + 'static) {
+            *self.before_next_load.lock().unwrap() = Some(Box::new(hook));
         }
 
         /// Make every store save something other than what it was given.
@@ -636,6 +643,10 @@ mod memory {
         }
 
         fn load(&self, service: &str, account: &str) -> Result<Option<Secret>, Failure> {
+            let hook = self.before_next_load.lock().unwrap().take();
+            if let Some(hook) = hook {
+                hook();
+            }
             self.check(MemoryOperation::Load)?;
             Ok(self
                 .entries

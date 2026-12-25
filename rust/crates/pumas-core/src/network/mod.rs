@@ -10,7 +10,7 @@
 
 pub mod activity;
 mod circuit_breaker;
-mod client;
+pub(crate) mod client;
 pub(crate) mod github;
 mod manager;
 mod retry;

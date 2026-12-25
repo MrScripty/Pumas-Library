@@ -39,6 +39,30 @@ fn has_file(model_dir: &Path, wanted: impl Fn(&Path, &str) -> bool) -> bool {
         })
 }
 
+/// Whether `model_dir` holds a model file or an unfinished download, or cannot
+/// be read completely. A link counts even when its target is away.
+fn may_hold_files(model_dir: &Path) -> bool {
+    WalkDir::new(model_dir)
+        .min_depth(1)
+        .max_depth(2)
+        .into_iter()
+        .any(|entry| {
+            entry.map_or(true, |entry| {
+                entry.file_type().is_symlink()
+                    && entry
+                        .path()
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| {
+                            crate::model_library::MODEL_FILE_EXTENSIONS
+                                .contains(&extension.to_lowercase().as_str())
+                        })
+            })
+        })
+        || has_importable_model_files(model_dir)
+        || has_download_leftovers(model_dir)
+}
+
 impl ModelLibrary {
     /// Settle a model the index names and a scan did not find: `record` stays
     /// and is marked as missing, unless its folder still holds model files.
@@ -54,10 +78,7 @@ impl ModelLibrary {
                 let model_dir = library.library_root.join(&record.id);
                 match model_dir.try_exists() {
                     Ok(false) => library.mark_files_missing(&record, "its folder is not there"),
-                    Ok(true)
-                        if !has_importable_model_files(&model_dir)
-                            && !has_download_leftovers(&model_dir) =>
-                    {
+                    Ok(true) if !may_hold_files(&model_dir) => {
                         library.mark_files_missing(&record, "its folder has no model files")
                     }
                     // The files are there, or nobody can tell now.
@@ -103,10 +124,28 @@ impl ModelLibrary {
         Ok(changed)
     }
 
+    /// [`Self::carry_records_of_moved_folder`], then write the new ID to the
+    /// folder's `metadata.json`, by which the next move is recognised.
+    pub(super) async fn follow_moved_folder(
+        &self,
+        model_id: &str,
+        model_dir: &Path,
+        metadata: &mut ModelMetadata,
+    ) -> Result<bool> {
+        if !self.carry_records_of_moved_folder(model_id, model_dir, metadata)? {
+            return Ok(false);
+        }
+        metadata.model_id = Some(model_id.to_string());
+        if let Err(error) = self.save_metadata(model_dir, metadata).await {
+            tracing::warn!(model_id, %error, "A moved model's metadata still names its old ID");
+        }
+        Ok(true)
+    }
+
     /// Move the records of a model whose folder was moved by hand.
     ///
     /// The folder's own `metadata.json` still names the model it was, that
-    /// model has no folder any more, and no model is indexed at the new place.
+    /// model has no folder any more, and the ID at the new place is free.
     /// A copied import keeps its own identity rules and is never carried here.
     pub(super) fn carry_records_of_moved_folder(
         &self,
@@ -123,9 +162,11 @@ impl ModelLibrary {
         if metadata.import_publication.is_some()
             || publication_observation::claims_publication(&old.metadata)
             || !matches!(self.library_root.join(old_id).try_exists(), Ok(false))
+            || !self.identity_is_free(model_id)?
         {
             return Ok(false);
         }
+        self.index.delete(model_id)?;
         self.index.replace_model_id_preserving_references(
             old_id,
             &metadata_to_record(model_id, model_dir, metadata),

@@ -772,7 +772,8 @@ impl PumasApi {
     ///
     /// Requires the Full instance profile; indexed CatalogQuery reads retain `get_model`.
     /// Existing `get_model` semantics are unchanged. A replacement is an explicit
-    /// selection refresh hint, not an alias. Missing means no indexed row at this path;
+    /// selection refresh hint, not an alias. Missing means that no model is indexed at
+    /// this path, or that the files of the one indexed there are missing;
     /// earlier moves are not reconstructed. Overlapping reconciliation returns a
     /// typed conflict rather than an ambiguous missing result.
     pub async fn lookup_model(&self, model_id: &str) -> Result<models::ModelLookupReport> {
@@ -790,7 +791,12 @@ impl PumasApi {
             models::ModelLookupResolution::Reclassified {
                 replacement_model_id,
             }
-        } else if primary.model_library.get_model(model_id).await?.is_some() {
+        } else if primary
+            .model_library
+            .get_model(model_id)
+            .await?
+            .is_some_and(|model| !model.files_missing())
+        {
             models::ModelLookupResolution::Found
         } else {
             models::ModelLookupResolution::Missing
@@ -1617,6 +1623,12 @@ mod tests {
                 .resolution,
             ModelLookupResolution::Missing
         );
+        std::fs::remove_dir_all(api.primary().model_library.library_root().join(id)).unwrap();
+        assert_eq!(
+            api.lookup_model(id).await.unwrap().resolution,
+            ModelLookupResolution::Missing
+        );
+        assert!(api.get_model(id).await.unwrap().unwrap().files_missing());
         for invalid in ["", "../escape", "/absolute"] {
             assert!(matches!(
                 api.lookup_model(invalid).await,

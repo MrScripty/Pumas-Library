@@ -16,6 +16,7 @@
 //! statement. It is a TEMP trigger, so the library file keeps the schema that
 //! released versions know.
 use super::*;
+use serde_json::Value;
 
 /// What Pumas itself writes as the author of a dependency binding.
 pub(crate) const AUTOMATIC_BINDING_ACTOR: &str = "model-runtime-autobind";
@@ -31,6 +32,73 @@ const PERSON_RECORDS_REFUSAL: &str = "the model has a person's records (review e
                                       bindings or link exclusions); only deleting the model \
                                       removes them";
 
+/// Files arrived for an indexed model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum FilesArrived {
+    /// The files that were missing, as far as anyone can tell.
+    Returned,
+    /// A download finished, or the hashes say these are other files.
+    New,
+}
+
+impl FilesArrived {
+    /// What a write of `record` over a stored row says about the files.
+    pub(super) fn between(
+        stored_hashes: &str,
+        stored_metadata: &str,
+        record: &ModelRecord,
+    ) -> Option<Self> {
+        // An unfinished download is not the model yet.
+        if record.files_missing() || is_unfinished_download(&record.metadata) {
+            return None;
+        }
+        let stored: Value = serde_json::from_str(stored_metadata).ok()?;
+        if is_unfinished_download(&stored) {
+            return Some(Self::New);
+        }
+        if !marked_missing(&stored) {
+            return None;
+        }
+        let hashes: HashMap<String, String> =
+            serde_json::from_str(stored_hashes).unwrap_or_default();
+        let differ = record
+            .hashes
+            .iter()
+            .any(|(kind, hash)| hashes.get(kind).is_some_and(|stored| stored != hash));
+        Some(if differ { Self::New } else { Self::Returned })
+    }
+}
+
+fn is_unfinished_download(metadata: &Value) -> bool {
+    metadata.get("match_source").and_then(Value::as_str) == Some(UNFINISHED_DOWNLOAD)
+}
+
+/// `metadata` as it is without a person's edits, and whether it showed them all.
+///
+/// A field that holds the edited value gets the value from before the edit.
+fn without_edits(metadata: &Value, baseline: &Value, edits: Option<&Value>) -> (Value, bool) {
+    let mut original = metadata.clone();
+    let mut shows_edits = true;
+    let (Some(fields), Some(patch)) = (original.as_object_mut(), edits.and_then(Value::as_object))
+    else {
+        return (original, shows_edits);
+    };
+    let mut edited = baseline.clone();
+    super::metadata_overlays::apply_merge_patch(&mut edited, &Value::Object(patch.clone()));
+    for field in patch.keys() {
+        let shown = fields.get(field).unwrap_or(&Value::Null);
+        if shown != edited.get(field).unwrap_or(&Value::Null) {
+            shows_edits = false;
+            continue;
+        }
+        match baseline.get(field) {
+            Some(before) => fields.insert(field.clone(), before.clone()),
+            None => fields.remove(field),
+        };
+    }
+    (original, shows_edits)
+}
+
 impl ModelRecord {
     /// The model's files are not in the library. The row and its records are
     /// kept until the files return or a person deletes the model.
@@ -45,18 +113,16 @@ impl ModelRecord {
 }
 
 /// [`ModelRecord::files_missing`] for the metadata of a row.
-pub(super) fn marked_missing(metadata: &serde_json::Value) -> bool {
+pub(super) fn marked_missing(metadata: &Value) -> bool {
     missing_mark(metadata).is_some()
 }
 
-fn missing_mark(metadata: &serde_json::Value) -> Option<&serde_json::Value> {
+fn missing_mark(metadata: &Value) -> Option<&Value> {
     metadata
         .get("validation_errors")?
         .as_array()?
         .iter()
-        .find(|error| {
-            error.get("code").and_then(serde_json::Value::as_str) == Some(MODEL_FILES_MISSING)
-        })
+        .find(|error| error.get("code").and_then(Value::as_str) == Some(MODEL_FILES_MISSING))
 }
 
 /// SQL that is true when a person's records hang on the model `id` names.
@@ -174,11 +240,7 @@ impl ModelIndex {
         if serde_json::to_value(&current)? != serde_json::to_value(Some(expected))? {
             return Ok(false);
         }
-        let unfinished = expected
-            .metadata
-            .get("match_source")
-            .and_then(serde_json::Value::as_str)
-            == Some(UNFINISHED_DOWNLOAD);
+        let unfinished = is_unfinished_download(&expected.metadata);
         let event = if unfinished && !Self::holds_person_records_with_conn(&tx, &expected.id)? {
             Self::delete_row_in_tx(&tx, &expected.id)?
         } else if expected.files_missing() || !expected.metadata.is_object() {
@@ -207,23 +269,74 @@ impl ModelIndex {
         Ok(event.is_some())
     }
 
-    /// A model that was missing has files again. When nobody edited it, its
-    /// baseline is taken anew: other files may have been put in its place.
-    pub(super) fn renew_unedited_baseline(tx: &Connection, id: &str) -> Result<()> {
-        tx.execute(
-            "DELETE FROM model_metadata_baselines
-             WHERE model_id = ?1
-               AND baseline_json != (SELECT metadata_json FROM models WHERE id = ?1)
-               AND NOT EXISTS (SELECT 1 FROM model_metadata_history
-                               WHERE model_id = ?1 AND action != 'baseline_created')",
+    /// Take the baseline of a model anew when files arrived for it.
+    ///
+    /// Nobody edited it: its metadata is the baseline. Somebody did, and the
+    /// files or their metadata are new: the edits stay and apply to the new
+    /// metadata, and the history keeps the baseline they were made on.
+    pub(super) fn renew_baseline(
+        tx: &Connection,
+        record: &ModelRecord,
+        arrival: FilesArrived,
+    ) -> Result<()> {
+        let id = &record.id;
+        let edited: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM model_metadata_history
+                            WHERE model_id = ?1 AND action != 'baseline_created')
+                 OR EXISTS (SELECT 1 FROM model_metadata_overlays WHERE model_id = ?1)",
             params![id],
+            |row| row.get(0),
         )?;
-        Self::ensure_metadata_baseline_in_tx(
-            tx,
-            id,
-            "pumas-library",
-            &chrono::Utc::now().to_rfc3339(),
-        )
+        let json = |sql: &str| -> Result<Option<Value>> {
+            let text: Option<String> = tx
+                .query_row(sql, params![id], |row| row.get(0))
+                .optional()?;
+            Ok(text.map(|text| serde_json::from_str(&text)).transpose()?)
+        };
+        let now = chrono::Utc::now().to_rfc3339();
+        let Some(old) =
+            json("SELECT baseline_json FROM model_metadata_baselines WHERE model_id = ?1")?
+        else {
+            return Self::ensure_metadata_baseline_in_tx(tx, id, "pumas-library", &now);
+        };
+        let edits = json(
+            "SELECT overlay_json FROM model_metadata_overlays
+             WHERE model_id = ?1 AND status = 'active'",
+        )?;
+        let (original, shows_edits) = without_edits(&record.metadata, &old, edits.as_ref());
+        if edited && arrival == FilesArrived::Returned && shows_edits {
+            return Ok(());
+        }
+        if original != old {
+            // A baseline is never rewritten; this one is replaced as a whole.
+            tx.execute(
+                "DELETE FROM model_metadata_baselines WHERE model_id = ?1",
+                params![id],
+            )?;
+            let original = serde_json::to_string(&original)?;
+            tx.execute(
+                "INSERT INTO model_metadata_baselines
+                   (model_id, schema_version, baseline_json, created_at, created_by)
+                 VALUES (?1, COALESCE(CAST(json_extract(?2, '$.schema_version') AS INTEGER), 1),
+                         ?2, ?3, 'pumas-library')",
+                params![id, original, now],
+            )?;
+            if edited {
+                tx.execute(
+                    "INSERT INTO model_metadata_history (
+                       model_id, actor, action, field_path, old_value_json, new_value_json,
+                       reason, created_at
+                     ) VALUES (?1, 'pumas-library', 'field_updated', 'baseline', ?2, ?3,
+                               'new-files', ?4)",
+                    params![id, serde_json::to_string(&old)?, original, now],
+                )?;
+            }
+        }
+        if !shows_edits {
+            // The next scan writes the edits into the new metadata.
+            Self::mark_metadata_projection_pending(tx, id, &now)?;
+        }
+        Ok(())
     }
 
     fn delete_row_in_tx(tx: &Connection, id: &str) -> Result<Option<i64>> {

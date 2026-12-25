@@ -51,7 +51,8 @@ pub struct LibraryConsistencyReport {
     /// Library-relative directories whose whole tree holds no file. Storage
     /// bucket directories (`llm/`, `video/`, ...) are layout and not listed.
     pub empty_directories: Vec<String>,
-    /// Index rows whose model directory does not exist.
+    /// Index rows whose model directory does not exist and that do not say so
+    /// yet. A refresh marks them as missing; marked rows are not listed.
     pub stale_index_rows: Vec<String>,
     /// Model directories with metadata but no index row.
     pub unindexed_models: Vec<String>,
@@ -205,7 +206,13 @@ impl ModelLibrary {
             on_disk.insert(model_id);
         }
         for model_id in self.index.get_all_ids()? {
-            if !on_disk.contains(&model_id) && !self.library_root.join(&model_id).exists() {
+            if !on_disk.contains(&model_id)
+                && !self.library_root.join(&model_id).exists()
+                && !self
+                    .index
+                    .get(&model_id)?
+                    .is_some_and(|record| record.files_missing())
+            {
                 report.stale_index_rows.push(model_id);
             }
         }

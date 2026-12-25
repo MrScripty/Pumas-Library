@@ -1712,7 +1712,13 @@ impl ModelLibrary {
                     mutation.finish_unstarted()?;
                     return Err(error);
                 }
+                if !migration_library.identity_is_free(&target_model_id)? {
+                    mutation.finish_unstarted()?;
+                    return Err(stale_target_row(&target_model_id));
+                }
                 mutation.mark_started();
+                // Only a missing model that nobody recorded anything about is left here.
+                migration_index.delete(&target_model_id)?;
                 source.rename_model_directory_noreplace(&target)?;
                 migration_library.normalize_owned_move_metadata(&source_dir, &target, &mut metadata)?;
                 migration_library.notify_owned_move_destination(&target_for_record);

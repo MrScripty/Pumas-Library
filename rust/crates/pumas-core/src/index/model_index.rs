@@ -443,14 +443,16 @@ impl ModelIndex {
         let hashes_json = serde_json::to_string(&record.hashes)?;
         let metadata_json = serde_json::to_string_pretty(&record.metadata)?;
 
-        let stored: Option<(String, bool)> = conn
+        let stored: Option<(String, String)> = conn
             .query_row(
-                "SELECT hashes_json, instr(metadata_json, ?2) > 0 FROM models WHERE id = ?1",
-                params![record.id, model_records::MODEL_FILES_MISSING],
+                "SELECT hashes_json, metadata_json FROM models WHERE id = ?1",
+                params![record.id],
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let was_missing = stored.as_ref().is_some_and(|(_, missing)| *missing);
+        let arrival = stored.as_ref().and_then(|(hashes, metadata)| {
+            model_records::FilesArrived::between(hashes, metadata, record)
+        });
         let existing_hashes = stored.map(|(hashes, _)| hashes);
         // HashMap key order is not a model change. Retain the stored encoding
         // when its hashes match, leaving every other SQL update guard intact.
@@ -501,8 +503,8 @@ impl ModelIndex {
         let mut event = None;
         if changed {
             debug!("Upserted model: {}", record.id);
-            if was_missing && !record.files_missing() {
-                Self::renew_unedited_baseline(conn, &record.id)?;
+            if let Some(arrival) = arrival {
+                Self::renew_baseline(conn, record, arrival)?;
             }
             let change_kind = if existing {
                 ModelLibraryChangeKind::MetadataModified
@@ -1085,6 +1087,7 @@ impl ModelIndex {
 
     /// Find a model by hash value (sha256 or blake3).
     ///
+    /// A model whose files are there is preferred to one whose files are missing.
     /// Searches the `hashes_json` column using SQLite's `json_extract()` for
     /// matching hash values. Used by the library merge system for content-based
     /// duplicate detection.
@@ -1101,8 +1104,9 @@ impl ModelIndex {
                  FROM models
                  WHERE json_extract(hashes_json, '$.sha256') = ?1
                     OR json_extract(hashes_json, '$.blake3') = ?1
+                 ORDER BY instr(metadata_json, ?2) > 0, id
                  LIMIT 1",
-                params![hash],
+                params![hash, model_records::MODEL_FILES_MISSING],
                 Self::row_to_record,
             )
             .optional()?;

@@ -811,7 +811,24 @@ impl ModelLibrary {
                     message: "Artifact relocation source changed after preflight".into(),
                 });
             }
+            // A missing model at the target is the one this download brings
+            // back, unless both hold something a person recorded.
+            let resumes_missing = expected_publication.is_none()
+                && self
+                    .index
+                    .get(&target_model_id)?
+                    .is_some_and(|record| record.files_missing())
+                && !self.index.holds_person_records(&source_model_id)?;
+            if !resumes_missing && !self.identity_is_free(&target_model_id)? {
+                mutation.finish_unstarted()?;
+                return Err(stale_target_row(&target_model_id));
+            }
             mutation.mark_started();
+            self.index.delete(if resumes_missing {
+                &source_model_id
+            } else {
+                &target_model_id
+            })?;
             source_destination.rename_model_directory_noreplace(&target_destination)?;
             metadata.model_id = Some(target_model_id.clone());
             metadata.model_type = Some(normalize_name(model_type));
@@ -2153,8 +2170,11 @@ impl ModelLibrary {
                     }
                 };
 
-            if let (None, Some(id)) = (&expected, self.get_model_id(model_dir)) {
-                if self.carry_records_of_moved_folder(&id, model_dir, &metadata)? {
+            if let Some(id) = self.get_model_id(model_dir) {
+                if self
+                    .follow_moved_folder(&id, model_dir, &mut metadata)
+                    .await?
+                {
                     expected = self.index.get(&id)?;
                 }
             }
@@ -2730,7 +2750,11 @@ impl ModelLibrary {
         status_filter: Option<String>,
     ) -> Result<Vec<ModelReviewItem>> {
         let mut review_items = Vec::new();
-        for model in all_models {
+        // A missing model cannot be reviewed before its files are back.
+        for model in all_models
+            .into_iter()
+            .filter(|model| !model.files_missing())
+        {
             let Some(metadata) = self.load_effective_metadata_by_id(&model.id)? else {
                 continue;
             };
@@ -3287,6 +3311,14 @@ impl ModelLibrary {
             context
                 .run_blocking("remove model directory", move || {
                     destination.remove_model_directory_all()
+                })
+                .await??;
+            // A scan may have found the folder before it was gone.
+            let deletion_index = self.index.clone();
+            let deletion_model_id = model_id.to_string();
+            context
+                .run_blocking("remove a rescanned model index entry", move || {
+                    deletion_index.delete_with_records(&deletion_model_id)
                 })
                 .await??;
         }
@@ -4415,7 +4447,9 @@ impl ModelLibrary {
         }
         let mut observed_fingerprint = None;
         if request.resolution_mode == PumasArtifactLoadTargetResolutionMode::OwnerFresh {
-            if let Some(record) = self.index.get(&request.model_ref.model_id)? {
+            // A missing model has no files to observe; the index says so.
+            let indexed = self.index.get(&request.model_ref.model_id)?;
+            if let Some(record) = indexed.filter(|record| !record.files_missing()) {
                 if record
                     .metadata
                     .get("import_publication")
@@ -5799,10 +5833,16 @@ impl ModelLibrary {
                         continue;
                     }
                     let destination = authority.root().resolve(&retained.model_dir)?;
-                    let expected_index = self.index.get(&retained.model_id)?;
                     let Some(mut metadata) = destination.read_model_metadata()? else {
                         continue;
                     };
+                    // Before the old ID in the metadata is gone.
+                    mutated |= self.carry_records_of_moved_folder(
+                        &retained.model_id,
+                        &retained.model_dir,
+                        &metadata,
+                    )?;
+                    let expected_index = self.index.get(&retained.model_id)?;
                     if metadata.model_id.as_deref() != Some(&retained.model_id) {
                         metadata.model_id = Some(retained.model_id.clone());
                         metadata.updated_date = Some(chrono::Utc::now().to_rfc3339());
@@ -6158,8 +6198,9 @@ impl ModelLibrary {
             .ok_or_else(|| PumasError::ModelNotFound {
                 model_id: model_dir.display().to_string(),
             })?;
-        if expected.is_none()
-            && self.carry_records_of_moved_folder(&model_id, model_dir, &metadata)?
+        if self
+            .follow_moved_folder(&model_id, model_dir, &mut metadata)
+            .await?
         {
             expected = self.index.get(&model_id)?;
         }

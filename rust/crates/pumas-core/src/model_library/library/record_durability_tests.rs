@@ -163,6 +163,16 @@ async fn a_folder_moved_by_hand_takes_its_records_along() {
 
         assert_eq!(library.index.record_rows(moved), before);
         assert!(library.index.get(ID).unwrap().is_none());
+
+        // And once more, from the new place.
+        let again = "llm/review/renamed-again";
+        std::fs::rename(
+            library.library_root().join(moved),
+            library.library_root().join(again),
+        )
+        .unwrap();
+        library.rebuild_index().await.unwrap();
+        assert_eq!(library.index.record_rows(again), before);
         tasks.shutdown_owned().await.unwrap();
     }
 }
@@ -270,5 +280,263 @@ async fn a_missing_model_does_not_block_its_own_return_as_an_import_or_a_downloa
             .unwrap(),
         crate::index::ProjectionCommit::Changed
     );
+    tasks.shutdown_owned().await.unwrap();
+}
+
+/// Take the model's folder away and let a scan notice.
+async fn lose_the_files(library: &ModelLibrary, id: &str) {
+    std::fs::remove_dir_all(library.library_root().join(id)).unwrap();
+    library.rebuild_index().await.unwrap();
+    assert!(library.index.get(id).unwrap().unwrap().files_missing());
+}
+
+fn with_hash(hash: &str) -> ModelMetadata {
+    ModelMetadata {
+        hashes: Some(crate::models::ModelHashes {
+            sha256: Some(hash.into()),
+            blake3: None,
+        }),
+        release_date: Some(hash.into()),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn downloading_a_missing_model_again_renews_what_its_edits_apply_to() {
+    for edited in [false, true] {
+        let (_temp, library, tasks) = fixture().await;
+        insert_model(&library, ID, with_hash("old"), true);
+        if edited {
+            library.index.give_person_records(ID);
+        }
+        lose_the_files(&library, ID).await;
+
+        let partial = ModelMetadata {
+            match_source: Some("download_partial".into()),
+            ..with_hash("new")
+        };
+        insert_model(&library, ID, partial, false);
+        // Every start takes a baseline for the models that have none.
+        drop(ModelIndex::new(library.index.db_path()).unwrap());
+        insert_model(&library, ID, with_hash("new"), true);
+
+        let baseline = library.index.get_baseline_metadata_json(ID).unwrap();
+        let baseline: Value = serde_json::from_str(&baseline.unwrap()).unwrap();
+        assert_eq!(baseline["release_date"], "new", "edited: {edited}");
+        assert_ne!(baseline["match_source"], "download_partial");
+        let rows = library.index.record_rows(ID);
+        let kept = rows
+            .iter()
+            .any(|row| row.starts_with("model_metadata_overlays") && row.ends_with("active"));
+        assert_eq!(kept, edited);
+        assert_eq!(library.index.holds_person_records(ID).unwrap(), edited);
+        if edited {
+            // The baseline the edits were made on stays in the history.
+            let history = library.index.list_model_metadata_history(ID).unwrap();
+            assert!(history
+                .iter()
+                .any(|row| row.reason.as_deref() == Some("new-files")
+                    && row.old_value_json.as_deref().unwrap().contains("old")));
+        }
+        tasks.shutdown_owned().await.unwrap();
+    }
+}
+
+/// The hashes do not have to be known: the new metadata lacks the edits.
+#[tokio::test]
+async fn importing_a_missing_model_again_shows_its_edits_after_a_scan() {
+    let (_temp, library, tasks) = fixture().await;
+    insert_model(&library, ID, ModelMetadata::default(), true);
+    library.index.give_person_records(ID);
+    library.rebuild_index().await.unwrap();
+    lose_the_files(&library, ID).await;
+
+    insert_model(&library, ID, ModelMetadata::default(), true);
+    library.rebuild_index().await.unwrap();
+
+    let shown = library.index.get(ID).unwrap().unwrap();
+    assert_eq!(shown.metadata["notes"], "a person wrote this");
+    tasks.shutdown_owned().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_unfinished_download_moves_onto_the_missing_model_it_brings_back() {
+    let (_temp, library, tasks) = fixture().await;
+    let artifact = "owner--repo__q4_k_m";
+    let target = library.build_artifact_model_id("llm", "owner", artifact);
+    let source = library.build_artifact_model_id("unknown", "owner", artifact);
+    let partial = || ModelMetadata {
+        match_source: Some("download_partial".into()),
+        selected_artifact_id: Some(artifact.into()),
+        ..Default::default()
+    };
+    insert_model(&library, &target, ModelMetadata::default(), true);
+    library.index.give_person_records(&target);
+    lose_the_files(&library, &target).await;
+    let before = library.index.record_rows(&target);
+    let source_dir = insert_model(&library, &source, partial(), false);
+    std::fs::write(source_dir.join("model.gguf.part"), b"part").unwrap();
+
+    // Both hold a person's records: refused before anything moves.
+    library
+        .index
+        .set_link_exclusion(&source, "comfyui", true)
+        .unwrap();
+    let refused = library
+        .prepare_artifact_download_destination("llm", "owner", artifact)
+        .unwrap_err();
+    assert!(refused.to_string().contains(&target), "{refused}");
+    assert!(source_dir.join("model.gguf.part").exists());
+
+    library
+        .index
+        .set_link_exclusion(&source, "comfyui", false)
+        .unwrap();
+    let moved = library
+        .prepare_artifact_download_destination("llm", "owner", artifact)
+        .unwrap();
+    assert!(moved.join("model.gguf.part").exists());
+    assert!(library.index.get(&source).unwrap().is_none());
+    assert_eq!(library.index.record_rows(&target), before);
+    tasks.shutdown_owned().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_migration_move_never_mixes_two_models() {
+    for target_edited in [false, true] {
+        let (_temp, library, tasks) = fixture().await;
+        let (source, target) = ("llm/llama/moving", "llm/unet/moving");
+        insert_model(&library, target, ModelMetadata::default(), true);
+        if target_edited {
+            library.index.give_person_records(target);
+        }
+        lose_the_files(&library, target).await;
+        let target_rows = library.index.record_rows(target);
+        let metadata = ModelMetadata {
+            schema_version: Some(2),
+            architecture_family: Some("unet".into()),
+            task_type_primary: Some("text-generation".into()),
+            input_modalities: Some(vec!["text".into()]),
+            output_modalities: Some(vec!["text".into()]),
+            task_classification_source: Some("test-fixture".into()),
+            task_classification_confidence: Some(1.0),
+            model_type_resolution_source: Some("test-fixture".into()),
+            model_type_resolution_confidence: Some(1.0),
+            ..Default::default()
+        };
+        let source_dir = insert_model(&library, source, metadata, true);
+        library.index.give_person_records(source);
+        let source_rows = library.index.record_rows(source);
+
+        let report = library.execute_migration_with_checkpoint().await.unwrap();
+
+        if target_edited {
+            assert!(source_dir.exists(), "{report:?}");
+            assert_eq!(library.index.record_rows(source), source_rows);
+            assert_eq!(library.index.record_rows(target), target_rows);
+        } else {
+            assert!(!source_dir.exists(), "{report:?}");
+            assert_eq!(library.index.record_rows(target), source_rows);
+            assert!(library.index.get(source).unwrap().is_none());
+        }
+        tasks.shutdown_owned().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_folder_renamed_onto_a_missing_model_keeps_its_own_records() {
+    let (_temp, library, tasks) = fixture().await;
+    let other = "llm/review/other";
+    insert_model(&library, other, ModelMetadata::default(), true);
+    lose_the_files(&library, other).await;
+    let path = insert_model(&library, ID, ModelMetadata::default(), true);
+    library.index.give_person_records(ID);
+    let before = library.index.record_rows(ID);
+
+    std::fs::rename(&path, library.library_root().join(other)).unwrap();
+    library.rebuild_index().await.unwrap();
+
+    assert_eq!(library.index.record_rows(other), before);
+    assert!(library.index.get(ID).unwrap().is_none());
+    tasks.shutdown_owned().await.unwrap();
+}
+
+#[tokio::test]
+async fn duplicate_cleanup_does_not_hide_a_hand_move() {
+    let (_temp, library, tasks) = fixture().await;
+    let metadata = ModelMetadata {
+        repo_id: Some("example/duplicate".into()),
+        ..Default::default()
+    };
+    let path = insert_model(&library, ID, metadata.clone(), true);
+    library.index.give_person_records(ID);
+    let before = library.index.record_rows(ID);
+    insert_model(&library, "unknown/review/copy", metadata, true);
+    let moved = "llm/review/renamed";
+    std::fs::rename(&path, library.library_root().join(moved)).unwrap();
+
+    library.cleanup_duplicate_repo_entries().unwrap();
+    library.rebuild_index().await.unwrap();
+
+    assert_eq!(library.index.record_rows(moved), before);
+    tasks.shutdown_owned().await.unwrap();
+}
+
+#[tokio::test]
+async fn nothing_offers_work_on_a_missing_model() {
+    let (_temp, library, tasks) = fixture().await;
+    let metadata = ModelMetadata {
+        metadata_needs_review: Some(true),
+        ..with_hash("same")
+    };
+    insert_model(&library, "llm/review/a-gone", metadata.clone(), true);
+    lose_the_files(&library, "llm/review/a-gone").await;
+    insert_model(&library, "llm/review/b-present", metadata, true);
+
+    let review = library.list_models_needing_review(None).await.unwrap();
+    assert_eq!(review.len(), 1);
+    assert_eq!(review[0].model_id, "llm/review/b-present");
+    let held = library.index.find_by_hash("same").unwrap().unwrap();
+    assert_eq!(held.id, "llm/review/b-present");
+    for mode in [
+        PumasArtifactLoadTargetResolutionMode::OwnerFresh,
+        PumasArtifactLoadTargetResolutionMode::ReadOnlyIndexed,
+    ] {
+        let target = library
+            .resolve_model_artifact_load_target(ResolveModelArtifactLoadTargetRequest {
+                model_ref: crate::models::PumasModelRef {
+                    model_id: "llm/review/a-gone".into(),
+                    ..Default::default()
+                },
+                expected_artifact_kind: None,
+                caller_observed_entry_path: None,
+                caller_observed_package_facts_contract_version: None,
+                resolution_mode: mode,
+                consumer: crate::models::PumasArtifactConsumer {
+                    consumer_name: "test".into(),
+                    task_kind: None,
+                    runtime_family: None,
+                },
+            })
+            .await
+            .unwrap();
+        let answer = serde_json::to_string(&target).unwrap();
+        assert!(answer.contains("missing_model"), "{answer}");
+    }
+    let report = library.check_consistency().await.unwrap();
+    assert!(report.stale_index_rows.is_empty(), "{report:?}");
+    tasks.shutdown_owned().await.unwrap();
+}
+
+/// A link may lead to a drive that is away, so nobody can tell.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_with_a_link_to_its_weights_is_not_marked_missing() {
+    let (_temp, library, tasks) = fixture().await;
+    let path = insert_model(&library, ID, ModelMetadata::default(), false);
+    std::os::unix::fs::symlink("/nonexistent/model.gguf", path.join("model.gguf")).unwrap();
+    std::fs::remove_file(path.join(METADATA_FILENAME)).unwrap();
+    library.rebuild_index().await.unwrap();
+    assert!(!library.index.get(ID).unwrap().unwrap().files_missing());
     tasks.shutdown_owned().await.unwrap();
 }

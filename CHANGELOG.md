@@ -66,6 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   installed Pumas.
 - The AWS SDK is updated, which brings in the `lru` release that fixes
   RUSTSEC-2026-0253. The advisory check has no exceptions left.
+- zstd, which unpacks downloaded runtime archives, is updated to 1.6.0. It
+  fixes CVE-2026-124851, where damaged data could expose uninitialized memory,
+  and other memory errors. The JPEG decoder for image input gets two memory
+  safety fixes. The other Rust packages take their current compatible versions.
 
 ## [0.9.0] - 2026-12-23
 

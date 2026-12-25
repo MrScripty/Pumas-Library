@@ -31,6 +31,7 @@ function provider(overrides: Partial<RemoteProviderView> = {}): RemoteProviderVi
     refreshing: false,
     model_count: 0,
     priced_model_count: 0,
+    currency: 'USD',
     price_source: 'catalog',
     refresh_interval_seconds: 3600,
     default_refresh_interval_seconds: 3600,
@@ -42,7 +43,7 @@ function provider(overrides: Partial<RemoteProviderView> = {}): RemoteProviderVi
 const on = (overrides: Partial<RemoteProviderView> = {}) => provider({
   enabled: true,
   notice: { ...provider().notice, accepted: true },
-  credential: { source: 'saved', env: 'OPENROUTER_API_KEY' },
+  credential: { source: 'saved', saved_for: 'https://provider.example', env: 'OPENROUTER_API_KEY' },
   status: { state: 'reachable', observed_at: READ_AT },
   model_count: 2,
   priced_model_count: 1,
@@ -138,6 +139,7 @@ describe('CloudPage', () => {
     await waitFor(() => expect(field).toHaveValue(''));
     expect(api.set_remote_provider).toHaveBeenLastCalledWith({ provider_id: 'openrouter', api_key: 'made-up-key' });
     expect(screen.queryByTestId('cloud-refusal')).not.toBeInTheDocument();
+    expect(within(screen.getByTestId('cloud-key')).getByRole('status')).toHaveTextContent('Saved.');
   });
 
   it('names the variable a key comes from and offers no way to remove it', async () => {
@@ -166,7 +168,7 @@ describe('CloudPage', () => {
     install([on()], [priced({ stale_reason: 'The price page has no table.' })]);
     render(<CloudPage theme="light" />);
     const row = await screen.findByTestId('cloud-model');
-    expect(within(row).getByTestId('cloud-price')).toHaveTextContent(/read .*(ago|yesterday|now)|read in/);
+    expect(within(row).getByTestId('cloud-price')).toHaveTextContent(/old, read /);
     open(row);
     expect(await within(row).findByTestId('cloud-price-stale')).toHaveTextContent('The price page has no table.');
   });
@@ -212,6 +214,105 @@ describe('CloudPage', () => {
     expect(screen.getAllByTestId('cloud-model')).toHaveLength(151);
     fireEvent.change(screen.getByTestId('cloud-search'), { target: { value: 'NEEDLE' } });
     await waitFor(() => expect(screen.getAllByTestId('cloud-model')).toHaveLength(1));
+  });
+
+  it('shows a refusal beside the form that was refused', async () => {
+    const { api } = install([on()], [entry('lab/bare')]);
+    api.set_remote_provider.mockResolvedValue({ success: false, reason: 'That is not an amount.' });
+    render(<CloudPage theme="light" />);
+    const row = await screen.findByTestId('cloud-model');
+    open(row);
+    fireEvent.change(await within(row).findByTestId('cloud-own-input'), { target: { value: 'much' } });
+    fireEvent.click(within(row).getByTestId('cloud-own-save'));
+    expect(await within(row).findByRole('alert')).toHaveTextContent('That is not an amount.');
+    fireEvent.click(screen.getByTestId('cloud-interval-save'));
+    expect(await within(screen.getByTestId('cloud-settings')).findByRole('alert')).toBeInTheDocument();
+  });
+
+  it('stays on a provider that is turned off', async () => {
+    const others = provider({ id: 'openai', display_name: 'OpenAI' });
+    const { push } = install([others, on()]);
+    render(<CloudPage theme="light" />);
+    expect(await screen.findByRole('heading', { level: 1 })).toHaveTextContent('OpenRouter');
+    fireEvent.change(screen.getByTestId('cloud-key-input'), { target: { value: 'half a k' } });
+    push([{ ...others, enabled: true, status: { state: 'reachable', observed_at: READ_AT } }, provider()]);
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('OpenRouter');
+    expect(screen.getByTestId('cloud-key-input')).toHaveValue('half a k');
+  });
+
+  it('marks the owner’s price and shows what it replaces', async () => {
+    const own = pricing({ source: 'owner', prices: [{ unit: 'input_token', per: 1_000_000, amount: '9' }] });
+    const headline_price = { input: { unit: 'input_token' as const, per: 1_000_000, amount: '9' }, varies: false };
+    install([on()], [
+      entry('lab/override', { pricing: own, headline_price, provider_pricing: pricing() }),
+      entry('lab/fallback', { pricing: own, headline_price, pricing_reason: 'Its price is per song.' }),
+    ]);
+    render(<CloudPage theme="light" />);
+    const [replaced, missing] = await screen.findAllByTestId('cloud-model') as [HTMLElement, HTMLElement];
+    expect(within(replaced).getByTestId('cloud-price')).toHaveTextContent('$9 in');
+    expect(within(replaced).getByTestId('cloud-price')).toHaveTextContent('your price');
+    open(replaced);
+    expect(await within(replaced).findByTestId('cloud-provider-pricing')).toHaveTextContent('$1.25 per 1,000,000 input tokens');
+    open(missing);
+    expect(await within(missing).findByTestId('cloud-price-reason')).toHaveTextContent('Its price is per song.');
+  });
+
+  it('says when a price or the list was read only in part', async () => {
+    install(
+      [on({ catalog_failure: { reason: '2 entries have no id.', at: READ_AT } })],
+      [priced({ unread: ['the output price'] })],
+    );
+    render(<CloudPage theme="light" />);
+    expect(await screen.findByTestId('cloud-price')).toHaveTextContent('partly read');
+    expect(screen.getByTestId('cloud-catalog-failure')).toHaveTextContent('2 entries have no id.');
+  });
+
+  it('lets the owner turn a provider off while a refresh runs', async () => {
+    const { api } = install([on()]);
+    api.refresh_remote_catalog.mockReturnValue(new Promise(() => undefined));
+    render(<CloudPage theme="light" />);
+    fireEvent.click(await screen.findByTestId('cloud-refresh'));
+    expect(screen.getByTestId('cloud-turn-off')).toBeEnabled();
+    fireEvent.click(screen.getByTestId('cloud-turn-off'));
+    await waitFor(() => expect(api.set_remote_provider).toHaveBeenCalledWith({ provider_id: 'openrouter', enabled: false }));
+  });
+
+  it('keeps the owner’s prices the form has no field for, and empties it after Remove', async () => {
+    const saved = {
+      mode: 'override' as const,
+      entered_at: READ_AT,
+      prices: [
+        { unit: 'input_token' as const, per: 1_000_000, amount: '1' },
+        { unit: 'request' as const, per: 1, amount: '0.5' },
+      ],
+    };
+    const { api } = install([on()], [entry('lab/own', { owner_price: saved })]);
+    render(<CloudPage theme="light" />);
+    const row = await screen.findByTestId('cloud-model');
+    open(row);
+    fireEvent.change(await within(row).findByTestId('cloud-own-input'), { target: { value: '2' } });
+    fireEvent.click(within(row).getByTestId('cloud-own-save'));
+    await waitFor(() => expect(api.set_remote_provider).toHaveBeenCalledWith({
+      provider_id: 'openrouter',
+      owner_prices: { 'lab/own': { mode: 'override', prices: [{ unit: 'input_token', amount: '2' }, { unit: 'request', amount: '0.5' }] } },
+    }));
+    await waitFor(() => expect(within(row).getByTestId('cloud-own-remove')).toBeEnabled());
+    fireEvent.click(within(row).getByTestId('cloud-own-remove'));
+    await waitFor(() => expect(within(row).getByTestId('cloud-own-input')).toHaveValue(''));
+  });
+
+  it('offers to remove a saved key that is not in use', async () => {
+    install([on({ credential: { saved_for: 'https://old.example', reason: 'The saved key was entered for another address.' } })]);
+    render(<CloudPage theme="light" />);
+    expect(await screen.findByTestId('cloud-key-remove')).toBeInTheDocument();
+  });
+
+  it('shows a load failure without claiming there are no providers', async () => {
+    const { api } = install([]);
+    api.get_remote_providers.mockRejectedValue(new Error('The backend is not running.'));
+    render(<CloudPage theme="light" />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('The backend is not running.');
+    expect(screen.queryByText(/No cloud providers/)).not.toBeInTheDocument();
   });
 
   it('switches between providers and keeps each one’s own state', async () => {

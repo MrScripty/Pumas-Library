@@ -560,8 +560,12 @@
 .calm .cloud-model .remote-badge { grid-column: 5; }
 .calm .cloud-details { display: grid; gap: 8px; padding: 10px 8px 16px 38px; border-bottom: 1px solid var(--rule-soft); font-size: 13px; color: var(--text-2); }
 .calm .cloud-details p { margin: 0; }
+.calm .cloud-details-provider { display: grid; gap: 8px; }
+.calm .cloud-details form > p { flex-basis: 100%; }
+.calm .cloud-result { margin: 0; }
+.calm .cloud-result:not(:empty) { margin-top: 8px; }
 .calm .cloud-details ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; font-variant-numeric: tabular-nums; }
-.calm .cloud-own { display: grid; gap: 4px; flex: 0 1 180px; }
+.calm .cloud-own { display: grid; gap: 4px; flex: 0 1 230px; }
 .calm .cloud-own:has(select) { flex-basis: 260px; }
 .calm .field .enrol-row { flex-wrap: nowrap; align-items: center; }
 .calm .field:has(.enrol-row) { grid-template-columns: 1fr minmax(150px, 320px); }

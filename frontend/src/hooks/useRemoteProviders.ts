@@ -19,12 +19,11 @@ export interface RemoteProvidersState {
   /** `null` until the first answer. */
   providers: readonly RemoteProviderView[] | null;
   loadError: string | null;
-  /** The backend's reason for the last refused change, per provider. */
-  refusals: ReadonlyMap<string, string>;
+  /** Providers with a change under way. A refresh blocks none. */
   busy: ReadonlySet<string>;
-  /** Resolves to whether the backend applied the change. */
-  change: (providerId: string, change: ProviderChange) => Promise<boolean>;
-  refresh: (providerId: string) => Promise<boolean>;
+  /** Both resolve to the backend's reason for refusing, or `null`. */
+  change: (providerId: string, change: ProviderChange) => Promise<string | null>;
+  refresh: (providerId: string) => Promise<string | null>;
 }
 
 function message(error: unknown, fallback: string): string {
@@ -39,7 +38,6 @@ function message(error: unknown, fallback: string): string {
 export function useRemoteProviders(): RemoteProvidersState {
   const [providers, setProviders] = useState<readonly RemoteProviderView[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [refusals, setRefusals] = useState<ReadonlyMap<string, string>>(new Map());
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const mounted = useRef(true);
   // Counts streamed updates, so an older snapshot never replaces a newer one.
@@ -87,52 +85,46 @@ export function useRemoteProviders(): RemoteProvidersState {
   }, [load]);
 
   const run = useCallback(async (
-    providerId: string,
     command: (api: NonNullable<ReturnType<typeof getElectronAPI>>) => Promise<RemoteProviderOutcome>,
-  ) => {
+  ): Promise<string | null> => {
     const api = getElectronAPI();
-    let refusal: string | null = api ? null : NO_BACKEND;
-    if (api) {
-      setBusy((current) => new Set(current).add(providerId));
-      try {
-        const before = streamed.current;
-        const outcome = await command(api);
-        const { provider } = outcome;
-        if (mounted.current && provider && streamed.current === before) {
-          setProviders((current) => current?.map((known) => (known.id === provider.id ? provider : known)) ?? current);
-        }
-        if (!outcome.success) refusal = outcome.reason ?? 'The backend refused without giving a reason.';
-      } catch (error) {
-        refusal = message(error, 'The request did not reach the backend.');
+    if (!api) return NO_BACKEND;
+    try {
+      const before = streamed.current;
+      const outcome = await command(api);
+      const { provider } = outcome;
+      if (mounted.current && provider && streamed.current === before) {
+        // Newer than a snapshot that was asked for before this answer.
+        streamed.current += 1;
+        setProviders((current) => current?.map((known) => (known.id === provider.id ? provider : known)) ?? current);
       }
+      return outcome.success ? null : outcome.reason ?? 'The backend refused without giving a reason.';
+    } catch (error) {
+      return message(error, 'The request did not reach the backend.');
     }
-    if (mounted.current) {
-      setBusy((current) => {
-        const next = new Set(current);
-        next.delete(providerId);
-        return next;
-      });
-      setRefusals((current) => {
-        const next = new Map(current);
-        if (refusal) next.set(providerId, refusal);
-        else next.delete(providerId);
-        return next;
-      });
-    }
-    return refusal === null;
   }, []);
 
   const change = useCallback(
-    (providerId: string, wanted: ProviderChange) =>
-      run(providerId, (api) => api.set_remote_provider({ provider_id: providerId, ...wanted })),
+    async (providerId: string, wanted: ProviderChange) => {
+      setBusy((current) => new Set(current).add(providerId));
+      const refusal = await run((api) => api.set_remote_provider({ provider_id: providerId, ...wanted }));
+      if (mounted.current) {
+        setBusy((current) => {
+          const next = new Set(current);
+          next.delete(providerId);
+          return next;
+        });
+      }
+      return refusal;
+    },
     [run],
   );
   const refresh = useCallback(
-    (providerId: string) => run(providerId, (api) => api.refresh_remote_catalog(providerId)),
+    (providerId: string) => run((api) => api.refresh_remote_catalog(providerId)),
     [run],
   );
 
-  return { providers, loadError, refusals, busy, change, refresh };
+  return { providers, loadError, busy, change, refresh };
 }
 
 export interface RemoteCatalogState {

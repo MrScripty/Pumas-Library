@@ -33,7 +33,7 @@ export function unitText(unit: Price['unit']): string {
 export function money(amount: string, currency: string): string {
   let symbol = `${currency} `;
   try {
-    symbol = new Intl.NumberFormat('en-US', { style: 'currency', currency, currencyDisplay: 'narrowSymbol' })
+    symbol = new Intl.NumberFormat('en-US', { style: 'currency', currency, currencyDisplay: 'symbol' })
       .formatToParts(0)
       .find((part) => part.type === 'currency')?.value ?? symbol;
   } catch {
@@ -60,12 +60,25 @@ export function headlineText(entry: RemoteCatalogEntry): string | null {
   return headline?.other ? priceText(headline.other, pricing.currency) : 'See prices';
 }
 
-/** When the shown price was read, if it could not be read again since. */
+/** When the oldest shown price was read, if one could not be read again. */
 export function oldSince(entry: RemoteCatalogEntry): string | null {
   const { pricing, headline_price: headline } = entry;
-  if (pricing?.stale_reason) return pricing.observed_at;
-  const old = [headline?.input, headline?.output, headline?.other].find((price) => price?.old)?.old;
-  return old?.observed_at ?? null;
+  const readings = [headline?.input, headline?.output, headline?.other].map((price) => price?.old?.observed_at);
+  if (pricing?.stale_reason) readings.push(pricing.observed_at);
+  return readings
+    .filter((at) => at !== undefined)
+    .reduce<string | null>((oldest, at) => (oldest && Date.parse(oldest) <= Date.parse(at) ? oldest : at), null);
+}
+
+/** What the row must say beside a price, so that it passes for no more. */
+export function priceNotes(entry: RemoteCatalogEntry): string {
+  const old = oldSince(entry);
+  return [
+    entry.pricing?.source === 'owner' && 'your price',
+    entry.headline_price?.varies && 'varies',
+    entry.pricing?.unread?.length && 'partly read',
+    old && `old, read ${ageText(old)}`,
+  ].filter(Boolean).join(' · ');
 }
 
 const SOURCE_TEXT: Record<ModelPricing['source'], string> = {

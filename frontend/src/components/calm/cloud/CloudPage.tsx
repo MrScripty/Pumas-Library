@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { Banknote, Clock, Layers, Power, RefreshCw } from 'lucide-react';
 import type { RemoteProviderView } from '@pumas/desktop-contract';
 import { useRemoteProviders, type ProviderChange } from '../../../hooks/useRemoteProviders';
@@ -9,6 +9,7 @@ import { Fact } from '../Fact';
 import { PageHead } from '../PageHead';
 import { themedImageSrc } from '../engines';
 import type { ResolvedTheme } from '../useThemePreference';
+import { FormResult, useAction } from './FormResult';
 import { ProviderCatalog } from './ProviderCatalog';
 import { ProviderKey, ProviderNotice, ProviderSettings } from './ProviderSetup';
 import { ageText, sourceText, stateText } from './cloudText';
@@ -18,12 +19,13 @@ import { ageText, sourceText, stateText } from './cloudText';
  * backend's settings, state and catalog; every refusal shows its reason.
  */
 export function CloudPage({ theme }: { theme: ResolvedTheme }) {
-  const { providers, loadError, refusals, busy, change, refresh } = useRemoteProviders();
+  const { providers, loadError, busy, change, refresh } = useRemoteProviders();
   const [chosen, setChosen] = useState<string | null>(null);
-  const selected =
-    providers?.find((provider) => provider.id === chosen)
-    ?? providers?.find((provider) => provider.enabled)
-    ?? providers?.[0];
+  const selected = providers?.find((provider) => provider.id === chosen) ?? providers?.[0];
+  // Chosen once: a provider that is turned on or off later moves no page.
+  if (chosen === null && selected) {
+    setChosen((providers?.find((provider) => provider.enabled) ?? selected).id);
+  }
 
   return (
     <div className="view" data-testid="cloud-view">
@@ -31,7 +33,7 @@ export function CloudPage({ theme }: { theme: ResolvedTheme }) {
       {providers === null ? (
         <p className="note" role="status">Loading…</p>
       ) : !selected ? (
-        <p className="note">No cloud providers are registered.</p>
+        !loadError && <p className="note">No cloud providers are registered.</p>
       ) : (
         <>
           <div className="filters" role="group" aria-label="Cloud providers">
@@ -53,10 +55,9 @@ export function CloudPage({ theme }: { theme: ResolvedTheme }) {
           <ProviderPage
             key={selected.id}
             provider={selected}
-            refusal={refusals.get(selected.id) ?? null}
             busy={busy.has(selected.id)}
-            change={(wanted) => change(selected.id, wanted)}
-            refresh={() => refresh(selected.id)}
+            change={change}
+            refresh={refresh}
             theme={theme}
           />
         </>
@@ -67,10 +68,9 @@ export function CloudPage({ theme }: { theme: ResolvedTheme }) {
 
 interface PageProps {
   provider: RemoteProviderView;
-  refusal: string | null;
   busy: boolean;
-  change: (wanted: ProviderChange) => Promise<boolean>;
-  refresh: () => Promise<boolean>;
+  change: (providerId: string, wanted: ProviderChange) => Promise<string | null>;
+  refresh: (providerId: string) => Promise<string | null>;
   theme: ResolvedTheme;
 }
 
@@ -80,8 +80,14 @@ function ringState(provider: RemoteProviderView): EngineState {
   return provider.status.state === 'reachable' ? 'running' : 'error';
 }
 
-function ProviderPage({ provider, refusal, busy, change, refresh, theme }: PageProps) {
-  const { status } = provider;
+function ProviderPage({ provider, busy, change: changeProvider, refresh, theme }: PageProps) {
+  const { id, status } = provider;
+  const change = useCallback((wanted: ProviderChange) => changeProvider(id, wanted), [changeProvider, id]);
+  // The buttons of the page head; every form shows its own result.
+  const head = useAction(useCallback(
+    (wanted: ProviderChange | 'refresh') => (wanted === 'refresh' ? refresh(id) : change(wanted)),
+    [change, refresh, id],
+  ));
   const glyph = (
     <EngineGlyph
       provider={provider.id}
@@ -109,7 +115,7 @@ function ProviderPage({ provider, refusal, busy, change, refresh, theme }: PageP
               className="btn quiet"
               data-testid="cloud-turn-off"
               disabled={busy}
-              onClick={() => void change({ enabled: false })}
+              onClick={() => void head.run({ enabled: false })}
             >
               Turn off
             </button>
@@ -118,7 +124,7 @@ function ProviderPage({ provider, refusal, busy, change, refresh, theme }: PageP
               className="btn"
               data-testid="cloud-refresh"
               disabled={busy || provider.refreshing}
-              onClick={() => void refresh()}
+              onClick={() => void head.run('refresh')}
             >
               <RefreshCw className="i sm" aria-hidden="true" />
               Refresh
@@ -130,7 +136,7 @@ function ProviderPage({ provider, refusal, busy, change, refresh, theme }: PageP
             className="btn primary"
             data-testid="cloud-turn-on"
             disabled={busy}
-            onClick={() => void change({ enabled: true })}
+            onClick={() => void head.run({ enabled: true })}
           >
             <Power className="i sm" aria-hidden="true" />
             Turn on
@@ -144,11 +150,16 @@ function ProviderPage({ provider, refusal, busy, change, refresh, theme }: PageP
       </p>
       <div className="page-notes">
         {provider.unavailable_reason && <p className="message error" role="alert">{provider.unavailable_reason}</p>}
-        {refusal && <p className="message error" role="alert" data-testid="cloud-refusal">{refusal}</p>}
+        <FormResult action={head} />
         {status?.reason && (
           <p className="message warn" role="status" data-testid="cloud-state-reason">
             <span>{status.reason}</span>
-            {status.retry_at && <span className="note">Try again after {new Date(status.retry_at).toLocaleTimeString()}</span>}
+            {status.retry_at && <span className="note">Try again after {new Date(status.retry_at).toLocaleString()}</span>}
+          </p>
+        )}
+        {provider.catalog_failure && provider.catalog_failure.reason !== status?.reason && (
+          <p className="message warn" role="status" data-testid="cloud-catalog-failure">
+            The model list could not be read in full: {provider.catalog_failure.reason}
           </p>
         )}
         {provider.pricing_failure && (

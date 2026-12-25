@@ -603,6 +603,9 @@ async fn community_tokens_is_free_and_its_gateway_is_the_owners_choice() {
     let (moved, reason) = state(&view);
     assert_eq!(moved, ProviderState::MissingCredential);
     assert!(reason.contains("was entered for"), "{reason}");
+    // It is not in use, and the owner can still see and remove it.
+    assert_eq!(view.credential.source, None);
+    assert_eq!(view.credential.saved_for, Some(bench.api.origin.clone()));
     assert_eq!(view.model_count, 0);
     assert!(other.seen().is_empty());
     bench

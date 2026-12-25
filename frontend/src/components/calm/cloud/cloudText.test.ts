@@ -5,6 +5,7 @@ describe('cloud text', () => {
   it('keeps the backend’s exact decimal', () => {
     expect(money('0.000000125', 'USD')).toBe('$0.000000125');
     expect(money('1.10', 'EUR')).toBe('€1.10');
+    expect(money('1.10', 'CAD')).toBe('CA$1.10');
     expect(money('3', 'not-a-currency')).toBe('not-a-currency 3');
   });
 

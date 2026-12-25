@@ -21,7 +21,7 @@ admission and inference compatibility keep their own live checks.
 | Typing in one search box (`session`) | 1, for the last query, 300 ms after typing stops |
 | The same search from several callers at once | 1, shared |
 | **Refresh** (`refresh: true`) | 1, always |
-| Details of a model any earlier search listed (`get_model_info_cached`) | 0; 1 the first time when signed out and only a search with the token listed it |
+| Details of a model any earlier search listed (`get_model_info_cached`) | 0; 1 the first time signed out when the token was the last to see it |
 | Details of a model never seen | 1, then 0 |
 | Metadata **Refetch** (`get_model_info`) | 1, always |
 | The download menu of a repository, first time | 1 (its file tree; Hugging Face's search reports no file sizes) |
@@ -121,7 +121,8 @@ directory (`launcher-data/cache/hf`: `hf_<repo>_files.json` and
   Anonymous lookups never read a token-seen record or row.
 - HTTP 401/403/404 delete the record of the access that got it, and the card
   of a catalog row that access taught. The row itself goes only when no search
-  listed the repository, so stored searches stay whole. Other failures keep it
+  listed the repository and the other access has no details of it, so stored
+  searches stay whole. Other failures keep it
   and return the error.
 
 ## Conditional requests

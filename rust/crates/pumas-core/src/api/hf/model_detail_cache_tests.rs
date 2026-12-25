@@ -117,8 +117,10 @@ impl Fixture {
             server,
         }
     }
-    /// An API whose searches do not say whether a repository has a card, as
-    /// those stored before 0.10.0 do not: a lookup asks for its details.
+    /// An API whose catalog never holds a card, so that every lookup goes
+    /// through its detail record or asks. For tests of those records alone:
+    /// real searches do say, and `request_count_tests` covers how both work
+    /// together.
     async fn api(&self, root: &std::path::Path) -> Arc<PumasApi> {
         drop(store(root));
         let forget = "BEGIN UPDATE repo_details SET model_card = NULL WHERE id = new.id; END;";

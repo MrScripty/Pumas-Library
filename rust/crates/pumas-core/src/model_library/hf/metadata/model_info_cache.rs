@@ -247,6 +247,8 @@ struct RecordRef {
     /// How the requests this record keeps are sent.
     access: HfSeenWith,
     key: String,
+    /// The key of the same details as seen with the other access.
+    other_key: String,
     /// The key within this client's store, for in-process admission.
     slot: String,
 }
@@ -254,7 +256,12 @@ struct RecordRef {
 impl RecordRef {
     fn new(client: &HuggingFaceClient, repo: &str, url: &str, seen_with: HfSeenWith) -> Self {
         let key = observation_key(url, seen_with);
+        let other = match seen_with {
+            HfSeenWith::Anonymous => HfSeenWith::Token,
+            HfSeenWith::Token => HfSeenWith::Anonymous,
+        };
         Self {
+            other_key: observation_key(url, other),
             repo: repo.to_owned(),
             access: seen_with,
             slot: format!("{}|{key}", client.cache_dir.display()),
@@ -910,9 +917,13 @@ impl HuggingFaceClient {
                 let _admission = guard;
                 #[cfg(test)]
                 metadata_fixture_effect_gate(&record.slot);
-                store.remove_detail(&record.key, &record.repo, record.access, |stored| {
-                    admission::may_discard(&record.key, stored)
-                })
+                store.remove_detail(
+                    &record.key,
+                    &record.repo,
+                    record.access,
+                    &record.other_key,
+                    |stored| admission::may_discard(&record.key, stored),
+                )
             })
             .await;
         if let Some(Err(error)) = discarded {

@@ -462,6 +462,17 @@ async fn what_one_access_learns_or_loses_leaves_the_others_answers() {
         .await
         .unwrap();
     assert_eq!(hub.count(), 1);
+    // Known from a lookup of each access: one being refused leaves it
+    // findable by the other's.
+    client.get_model_info("small/unrelated-too").await.unwrap();
+    client.set_metadata_fixture_auth(token()).await;
+    client.get_model_info("small/unrelated-too").await.unwrap();
+    client.set_metadata_fixture_auth(None).await;
+    hub.answer_instead("401 Unauthorized", "");
+    assert!(client.get_model_info("small/unrelated-too").await.is_err());
+    let known = answer(&api, "unrelated-too", false, HfLocalMatches::Only, None).await;
+    assert_eq!(ids(&known.models), ["small/unrelated-too"]);
+    hub.taken();
     // Listed with the token: signed out, a lookup asks for itself.
     client.set_metadata_fixture_auth(token()).await;
     search(&api, "unrelated", 25).await;

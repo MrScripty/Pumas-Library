@@ -264,6 +264,7 @@ fn failure_status(rejection: &Rejection, admitted: bool) -> StatusCode {
 
 pub(super) async fn dispatch_mesh(
     state: Arc<AppState>,
+    caller: &crate::access::Caller,
     disconnect: Option<Extension<RequestDisconnect>>,
     request: OperationRequest,
     served: &ServedModelStatus,
@@ -320,7 +321,7 @@ pub(super) async fn dispatch_mesh(
                 .into(),
         );
     };
-    let store = store(&state);
+    let store = store(&state).made_by(caller);
     let (artifact_id, staging) = match store.stage().await {
         Ok(staged) => staged,
         Err(error) => {

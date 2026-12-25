@@ -42,6 +42,7 @@ mod tests;
 #[cfg(all(test, unix))]
 pub(crate) use host::ServedModelFact;
 pub(crate) use host::{AppConnectorHost, ConnectorHost};
+pub(crate) use policy::shared_name;
 
 use crate::contract::{
     ConnectorCommandOutcome, ConnectorStatus, ConnectorVersionsListing, ConnectorVersionsOutcome,
@@ -49,6 +50,7 @@ use crate::contract::{
 };
 use pumas_app_manager::release_binary::{self, ReleaseBinarySpec};
 use pumas_app_manager::source_build::HostTools;
+use pumas_library::access::AccessPolicy;
 use pumas_library::network::GitHubClient;
 use pumas_library::plugins::connector::ConnectorManifest;
 use pumas_library::plugins::manifest::{host_variant, InstallerStrategy, Qualification};
@@ -65,6 +67,8 @@ pub(crate) struct SupervisorConfig {
     pub(crate) connectors_dir: PathBuf,
     pub(crate) registry: Arc<PluginRegistry>,
     pub(crate) secrets: SecretStore,
+    /// Where the shared models are granted to each connector.
+    pub(crate) access: AccessPolicy,
     pub(crate) tools: HostTools,
     /// Lists and fetches `release_binary` installs; `None` refuses them
     /// with the reason.

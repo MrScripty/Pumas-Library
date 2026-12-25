@@ -55,8 +55,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The library crate has one access policy (`pumas_library::access`): grants
   say which models the owner, a plugin or an endpoint key may use, for local
   models and for models of remote providers. Endpoint keys are kept in the OS
-  keychain. No route uses the policy yet, so nothing changes for callers.
-
+  keychain.
+- `/v1` and model operations accept endpoint keys. A key sees and uses only
+  the models and operations it is granted; anything else is refused with
+  `access_denied` and the reason. A revoked key gets 401. Requests without a
+  key work as before, unless you turn on `require_endpoint_key`.
+- JSON-RPC methods to manage access: `get_access_policy`, `set_access_grant`,
+  `remove_access_grant`, `check_access`, `set_access_settings`,
+  `create_endpoint_key`, `rotate_endpoint_key` and `revoke_endpoint_key`.
 - Find models shows matching models Pumas has already seen at once, and adds
   Hugging Face's own results when they arrive. Saved results say when they were
   last seen, and no model is listed twice.
@@ -68,6 +74,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The models you share through a connector are now grants of the access policy,
+  so a model can be shared for some endpoints only. Your picked models, their
+  names and the allowed endpoints are taken over at the first start.
 - Everything Pumas keeps from Hugging Face (searches, models, file lists and
   details) is now in one searchable database, under the one size limit. What
   earlier versions saved is moved into it at the first start.

@@ -31,13 +31,11 @@ mod usage;
 mod tests;
 
 pub(crate) use owner_activity::{track_owner_generation, OwnerActivity};
-// The connector supervisor reads these; until it lands only the tests do.
-#[allow(unused_imports)]
-pub(crate) use routes::ConnectorOrigin;
 pub(crate) use serving_path::{ConnectorServingPath, GatewayServingPath};
 #[allow(unused_imports)]
 pub(crate) use usage::{CallOutcome, EndpointCallCount};
 
+use crate::contract::model_operations::Capability;
 use crate::server::ShutdownRequest;
 use pumas_library::secret_store::Secret;
 use serde::Serialize;
@@ -84,6 +82,16 @@ impl ConnectorEndpoint {
         }
     }
 
+    /// The capability it runs, whose names a grant can give it by.
+    pub(crate) const fn capability(self) -> Capability {
+        match self {
+            Self::Chat => Capability::ChatGeneration,
+            Self::Images => Capability::ImageGeneration,
+            Self::Speech => Capability::SpeechGeneration,
+            Self::Transcriptions => Capability::AudioTranscription,
+        }
+    }
+
     pub(crate) fn for_path(path: &str) -> Option<Self> {
         Self::ALL
             .into_iter()
@@ -117,6 +125,8 @@ pub(crate) struct SharedModel {
     /// The id `/v1/models` lists for the model (its gateway alias or library
     /// id). It never leaves this machine.
     pub(crate) served_id: String,
+    /// The endpoints it is shared for.
+    pub(crate) endpoints: BTreeSet<ConnectorEndpoint>,
 }
 
 /// What one listener serves. The key is generated per launch

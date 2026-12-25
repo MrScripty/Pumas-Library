@@ -51,9 +51,26 @@ impl MountList {
             .cloned()
             .collect();
         drives.sort();
-        // Mounts stacked on one path are one place to look.
+        // Mounts stacked on one path are one place to look, and so is one
+        // mount with several paths (Windows).
+        let mut seen = std::collections::HashSet::new();
         drives.dedup_by(|later, earlier| later.point == earlier.point);
+        drives.retain(|drive| seen.insert(drive.token.clone()));
         drives
+    }
+
+    /// `path` as [`Self::drives`] reaches it, when its drive has several
+    /// paths.
+    pub(crate) fn as_searched(&self, path: &Path) -> PathBuf {
+        self.drive_holding(path)
+            .and_then(|(mount, relative)| {
+                let drive = self
+                    .drives()
+                    .into_iter()
+                    .find(|drive| drive.token == mount.token)?;
+                (drive.point != mount.point).then(|| drive.point.join(relative))
+            })
+            .unwrap_or_else(|| path.to_path_buf())
     }
 
     fn reachable(&self, path: &Path) -> bool {
@@ -173,7 +190,6 @@ impl MountSource {
 mod linux {
     use super::{Mount, MountKind};
     use std::collections::HashMap;
-    use std::path::PathBuf;
 
     /// Filesystems without a disk of their own that paths to a drive lead
     /// through: memory filesystems (`/run`) and a container's root.
@@ -192,19 +208,20 @@ mod linux {
             .collect()
     }
 
-    pub(super) fn parse(mountinfo: &str, filesystems: &str) -> Vec<Mount> {
+    /// The names in `mountinfo` are bytes, not always valid Unicode.
+    pub(super) fn parse(mountinfo: &[u8], filesystems: &str) -> Vec<Mount> {
         use super::super::registry::unescape_mountinfo;
         let types = on_disk_types(filesystems);
         mountinfo
-            .lines()
+            .split(|byte| *byte == b'\n')
             .filter_map(|line| {
-                let (before, after) = line.split_once(" - ")?;
-                let mut fields = before.split(' ');
-                let id = fields.next()?;
-                let point = PathBuf::from(unescape_mountinfo(fields.nth(3)?));
-                let mut after = after.split(' ');
+                let mut fields = line.split(|byte| *byte == b' ');
+                let id = String::from_utf8_lossy(fields.next()?);
+                let point = unescape_mountinfo(fields.nth(3)?).into();
+                let mut after = fields.skip_while(|field| *field != b"-").skip(1);
                 let fstype = unescape_mountinfo(after.next()?);
-                let source = after.next().unwrap_or_default();
+                let fstype = fstype.to_string_lossy();
+                let source = String::from_utf8_lossy(after.next().unwrap_or_default());
                 Some(Mount {
                     kind: kind(&fstype, &types),
                     token: format!("{id} {fstype} {source}"),
@@ -232,7 +249,7 @@ mod linux {
 mod platform {
     pub(super) fn list() -> std::io::Result<Vec<super::Mount>> {
         Ok(super::linux::parse(
-            &std::fs::read_to_string("/proc/self/mountinfo")?,
+            &std::fs::read("/proc/self/mountinfo")?,
             &std::fs::read_to_string("/proc/filesystems")?,
         ))
     }
@@ -422,7 +439,7 @@ mod tests {
         nodev\tcifs\nnodev\tfuse\nnodev\tzfs\nnodev\toverlay\n\text4\n\tvfat\n\tfuseblk\n\tbtrfs\n";
 
     fn mounts(lines: &[&str]) -> MountList {
-        MountList::new(linux::parse(&lines.join("\n"), FILESYSTEMS))
+        MountList::new(linux::parse(lines.join("\n").as_bytes(), FILESYSTEMS))
     }
 
     fn points(list: &MountList) -> Vec<String> {
@@ -456,6 +473,46 @@ mod tests {
                 "/tank"
             ]
         );
+    }
+
+    /// One such name must not hide the others, nor turn a share into a
+    /// folder of the drive above it.
+    #[cfg(unix)]
+    #[test]
+    fn names_that_are_not_unicode_are_kept_as_they_are() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut text =
+            b"34 2 259:8 / / rw - ext4 /dev/sda1 rw\n98 34 0:71 / /mnt/n\xe9 rw - nfs4 nas:/ rw\n"
+                .to_vec();
+        text.extend_from_slice(b"41 34 8:17 / /mnt/usb rw - ext4 /dev/sdb1 rw");
+        let list = MountList::new(linux::parse(&text, FILESYSTEMS));
+        assert_eq!(points(&list), ["/", "/mnt/usb"]);
+        let share = Path::new(std::ffi::OsStr::from_bytes(b"/mnt/n\xe9"));
+        assert!(list.is_mount_point(share));
+        assert_eq!(list.drive_of(&share.join("models")), None);
+    }
+
+    /// Windows can show one volume at a letter and in a folder.
+    #[test]
+    fn a_drive_with_two_paths_is_looked_at_once() {
+        let at = |point: &str, token: &str| Mount {
+            point: point.into(),
+            kind: MountKind::Drive,
+            token: token.into(),
+        };
+        let list = MountList::new(vec![
+            at("/", "one"),
+            at("/z", "two"),
+            at("/folder/drive", "two"),
+        ]);
+        assert_eq!(points(&list), ["/", "/folder/drive"]);
+        assert_eq!(
+            list.as_searched(Path::new("/z/models")),
+            Path::new("/folder/drive/models")
+        );
+        for same in ["/folder/drive/models", "/home/models"] {
+            assert_eq!(list.as_searched(Path::new(same)), Path::new(same));
+        }
     }
 
     #[test]

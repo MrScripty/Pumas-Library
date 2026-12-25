@@ -5,14 +5,16 @@
 //! no `-wal`, `-shm` or journal beside it. An index another program did not
 //! close cleanly needs those files; its caller hands over a private copy.
 //!
-//! What is read is only which models the library lists. Every object in the
-//! file must be one this build creates itself, so no foreign view, trigger
-//! or virtual table ever runs.
+//! What is read is only which models the library lists. Only the `models`
+//! table and its indexes are touched, and they may hold no SQL of their own
+//! that a read would run: no generated column, no index this build does not
+//! make, and column checks are off. SQLite cannot interrupt a single
+//! function call, so such SQL could use up memory or time without end.
 
 use super::*;
 use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 use std::time::Instant;
 
@@ -23,6 +25,8 @@ const MAX_ID_BYTES: i64 = 4096;
 const MAX_NAME_BYTES: i64 = 16 * 1024;
 /// The bound `strict_catalog_snapshot` uses.
 const MAX_MODELS: i64 = 100_000;
+/// All text kept from one index.
+const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 /// SQLite instructions between two looks at the clock.
 const STEPS_PER_CHECK: i32 = 10_000;
 
@@ -103,7 +107,8 @@ pub(crate) fn read_found_index(
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false)?;
     conn.set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     conn.execute_batch(
-        "PRAGMA query_only=ON; PRAGMA cell_size_check=ON; PRAGMA temp_store=MEMORY;",
+        "PRAGMA query_only=ON; PRAGMA cell_size_check=ON; PRAGMA temp_store=MEMORY; \
+         PRAGMA ignore_check_constraints=ON;",
     )?;
     let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version > schema_identity::INDEX_SCHEMA_VERSION {
@@ -122,8 +127,8 @@ pub(crate) fn read_found_index(
             format!("database version {version} is not one Pumas writes"),
         ));
     }
-    let tables = check_schema(&conn)?;
-    check_integrity(&conn, &tables)?;
+    check_schema(&conn)?;
+    check_integrity(&conn)?;
     read_models(&conn)
 }
 
@@ -223,15 +228,9 @@ fn is_virtual(sql: &str) -> bool {
 }
 
 /// Refuse any object this build does not create itself, and any whose code
-/// SQLite could run that differs from this build's. Returns the ordinary
-/// tables that are present.
-fn check_schema(conn: &Connection) -> std::result::Result<Vec<String>, FoundIndexError> {
+/// reading `models` could run that differs from this build's.
+fn check_schema(conn: &Connection) -> std::result::Result<(), FoundIndexError> {
     let own = own_schema()?;
-    let virtual_tables: Vec<&str> = own
-        .iter()
-        .filter(|(_, sql)| sql.as_deref().is_some_and(is_virtual))
-        .map(|((_, name), _)| name.as_str())
-        .collect();
     let foreign = |kind: &str, name: &str| {
         FoundIndexError::new(
             FoundIndexProblem::UnknownSchema,
@@ -241,7 +240,7 @@ fn check_schema(conn: &Connection) -> std::result::Result<Vec<String>, FoundInde
             ),
         )
     };
-    let mut tables = Vec::new();
+    let mut own_indexes = HashSet::new();
     let mut statement = conn.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
@@ -260,22 +259,27 @@ fn check_schema(conn: &Connection) -> std::result::Result<Vec<String>, FoundInde
                 let runs_code = |sql: &Option<String>| sql.as_deref().is_none_or(is_virtual);
                 same || !(runs_code(expected) || runs_code(&sql))
             }
-            // An index can call functions of its own table's rows.
+            // Other releases may index other tables differently.
             "index" => same || table != "models",
             _ => same,
         };
         if !as_expected {
             return Err(foreign(&kind, &name));
         }
-        let shadow = virtual_tables.iter().any(|virtual_table| {
-            name.strip_prefix(virtual_table)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
-        });
-        if kind == "table" && !shadow {
-            tables.push(name);
+        if kind == "index" && same {
+            own_indexes.insert(name);
         }
     }
     drop(rows);
+    // The table and name written beside an index's SQL need not be true.
+    // This is what SQLite made of the SQL.
+    let indexes = conn
+        .prepare("PRAGMA index_list(models)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if let Some(name) = indexes.iter().find(|name| !own_indexes.contains(*name)) {
+        return Err(foreign("index", name));
+    }
     let columns = conn
         .prepare("PRAGMA table_xinfo(models)")?
         .query_map([], |row| {
@@ -297,28 +301,18 @@ fn check_schema(conn: &Connection) -> std::result::Result<Vec<String>, FoundInde
             "its database has no models table like the one Pumas creates",
         ));
     }
-    Ok(tables)
+    Ok(())
 }
 
-/// Check each ordinary table and its indexes. The search tables are left
-/// out: they are never read here, and checking them would run the search
-/// extension over untrusted data.
-fn check_integrity(
-    conn: &Connection,
-    tables: &[String],
-) -> std::result::Result<(), FoundIndexError> {
-    for table in tables {
-        // The names are this build's own (`check_schema`).
-        let finding: String =
-            conn.query_row(&format!("PRAGMA quick_check(\"{table}\")"), [], |row| {
-                row.get(0)
-            })?;
-        if finding != "ok" {
-            return Err(FoundIndexError::new(
-                FoundIndexProblem::Damaged,
-                format!("the library database is damaged: {finding}"),
-            ));
-        }
+/// Check the `models` table and its indexes. Nothing else is read, and a
+/// check of another table would run the SQL of its generated columns.
+fn check_integrity(conn: &Connection) -> std::result::Result<(), FoundIndexError> {
+    let finding: String = conn.query_row("PRAGMA quick_check(\"models\")", [], |row| row.get(0))?;
+    if finding != "ok" {
+        return Err(FoundIndexError::new(
+            FoundIndexProblem::Damaged,
+            format!("the library database is damaged: {finding}"),
+        ));
     }
     Ok(())
 }
@@ -349,6 +343,7 @@ fn read_models(
     let mut statement = conn.prepare(&sql)?;
     let mut rows = statement.query([])?;
     let mut models = Vec::new();
+    let mut kept = 0_usize;
     while let Some(row) = rows.next()? {
         // Text that is not UTF-8 is no value either.
         let value = |column| {
@@ -356,11 +351,23 @@ fn read_models(
                 .ok()
                 .and_then(|value| value.as_str().ok().map(str::to_string))
         };
-        models.push(match value(0) {
+        let (id, official_name, model_type) = (value(0), value(1), value(2));
+        kept += [&id, &official_name, &model_type]
+            .into_iter()
+            .flatten()
+            .map(String::len)
+            .sum::<usize>();
+        if kept > MAX_TEXT_BYTES {
+            return Err(FoundIndexError::new(
+                FoundIndexProblem::TooLarge,
+                "the names of its models are longer than Pumas reads from a found drive",
+            ));
+        }
+        models.push(match id {
             Some(id) => Ok(FoundIndexModel {
                 id,
-                official_name: value(1),
-                model_type: value(2),
+                official_name,
+                model_type,
             }),
             None => Err("its ID is not text, or is too long".to_string()),
         });

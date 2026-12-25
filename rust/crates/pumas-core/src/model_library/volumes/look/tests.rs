@@ -379,7 +379,15 @@ fn a_drive_past_its_time_limit_is_given_up() {
 
 #[test]
 fn text_from_the_drive_cannot_hide_or_reorder_what_is_shown() {
-    assert_eq!(shown("a\u{202e}gpj.exe\u{7}\nb"), "agpj.exeb");
+    assert_eq!(
+        shown("a\u{202e}gpj.exe\u{7}\nb"),
+        "a\u{fffd}gpj.exe\u{fffd} b"
+    );
+    // Two names never look the same because of what cannot be seen.
+    for unseen in ['\u{61c}', '\u{200b}', '\u{200d}', '\u{feff}', '\u{e0061}'] {
+        assert_ne!(shown(&format!("llm/a{unseen}")), "llm/a");
+        assert!(shown(&format!("llm/a{unseen}")).ends_with('\u{fffd}'));
+    }
     assert!(shown(&"é".repeat(10_000)).len() <= MAX_PATH_BYTES + '…'.len_utf8());
 }
 
@@ -465,4 +473,75 @@ fn symbolic_links_are_not_followed() {
         found.contents.unwrap_err().code,
         FoundVolumeCode::Unreadable
     );
+}
+
+/// Only the numbers of a drive are kept, whatever it holds, and what it
+/// holds is bounded.
+#[test]
+fn a_drive_full_of_markers_and_bad_models_stays_small() {
+    let drive = Drive::new();
+    for number in 0..MAX_MARKED + 5 {
+        mark(
+            &drive.top.join(format!("folder-{number:04}")),
+            &marker(VOLUME),
+        );
+    }
+    let look = look(&drive);
+    assert_eq!(look.sightings.len(), MAX_MARKED);
+    assert_eq!(look.problem.unwrap().code, FoundVolumeCode::TooLarge);
+
+    let drive = library_drive();
+    let conn = rusqlite::Connection::open(drive.top.join("models/models.db")).unwrap();
+    for number in 0..MAX_LEFT_OUT + 20 {
+        list_model(&conn, &format!("../{number}"));
+    }
+    conn.close().unwrap();
+    let mut contents = only(&drive).contents.unwrap();
+    assert_eq!(contents.left_out.len(), MAX_LEFT_OUT + 1);
+    assert_eq!(contents.left_out[MAX_LEFT_OUT].name, "20 more");
+    let totals = contents.totals();
+    assert_eq!((totals.models, totals.left_out), (1, MAX_LEFT_OUT + 20));
+    contents.summarise();
+    assert_eq!(contents.totals(), totals);
+    assert!(contents.models.is_empty() && contents.left_out.is_empty());
+}
+
+/// The state folder behind a marker's path is checked like the one that
+/// holds the marker.
+#[cfg(unix)]
+#[test]
+fn the_state_folder_behind_a_marker_cannot_lead_out_either() {
+    let outside = Drive::new();
+    placed_volume(&outside.top, VOLUME, "llm/acme/tiny");
+    let before = outside.snapshot();
+    let drive = Drive::new();
+    let state = drive.top.join("container").join(VOLUME_STATE_DIR);
+    std::fs::create_dir(drive.top.join("container")).unwrap();
+    std::os::unix::fs::symlink(outside.top.join(VOLUME_STATE_DIR), &state).unwrap();
+    // The folder itself holds a marker too, so it is a second sighting.
+    mark(&drive.top, &pointer("container"));
+    let found = look(&drive);
+    assert!(!found.sightings.is_empty());
+    for sighting in found.sightings {
+        assert_eq!(
+            sighting.contents.unwrap_err().code,
+            FoundVolumeCode::UnsafeLink
+        );
+    }
+
+    // The same with a share mounted there: refused from the list alone.
+    std::fs::remove_file(&state).unwrap();
+    std::fs::create_dir(&state).unwrap();
+    let share = Mount {
+        kind: MountKind::Untouchable,
+        ..drive_at(&state)
+    };
+    let mounts = MountList::new(vec![drive_at(&drive.top), share]);
+    for sighting in look_with(&drive, &mounts).sightings {
+        assert_eq!(
+            sighting.contents.unwrap_err().code,
+            FoundVolumeCode::UnsafePath
+        );
+    }
+    assert_eq!(outside.snapshot(), before);
 }

@@ -223,3 +223,83 @@ fn a_read_past_its_time_limit_stops() {
     let error = read_found_index(&path, FoundIndexAccess::InPlace, Instant::now()).unwrap_err();
     assert_eq!(error.problem, FoundIndexProblem::TimedOut);
 }
+
+/// One call of this uses about 1.4 GB, and one of `SLOW` runs for minutes.
+fn huge() -> String {
+    format!(
+        "length(max({}))",
+        vec!["hex(zeroblob(8000000))"; 60].join(",")
+    )
+}
+const SLOW: &str = "instr(hex(zeroblob(4000000)), hex(zeroblob(1999999)) || 'x')";
+
+/// SQLite cannot stop within a function, so SQL kept in the file must not
+/// run at all, wherever it is.
+#[test]
+fn sql_kept_in_the_file_never_runs() {
+    for code in [huge(), SLOW.to_string()] {
+        // A table that is not read. Its column is swapped after the row is
+        // there, because adding a row runs the SQL too.
+        let temp = tempfile::tempdir().unwrap();
+        let path = index(&temp);
+        change(
+            &path,
+            &format!(
+                "PRAGMA foreign_keys=OFF; DROP TABLE model_dependency_bindings; \
+                 CREATE TABLE model_dependency_bindings (a, b TEXT AS (1)); \
+                 INSERT INTO model_dependency_bindings (a) VALUES (1); \
+                 PRAGMA writable_schema=ON; UPDATE sqlite_schema \
+                 SET sql = replace(sql, 'AS (1)', 'AS ({})') \
+                 WHERE name = 'model_dependency_bindings'; PRAGMA writable_schema=OFF;",
+                code.replace('\'', "''")
+            ),
+        );
+        let start = Instant::now();
+        assert_eq!(read(&path).unwrap(), ["llm/acme/tiny"]);
+        assert!(start.elapsed() < Duration::from_secs(2));
+
+        // A column check of the table that is.
+        let temp = tempfile::tempdir().unwrap();
+        let path = index(&temp);
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!(
+            "PRAGMA writable_schema=ON; UPDATE sqlite_schema \
+             SET sql = replace(sql, 'id TEXT PRIMARY KEY', 'id TEXT PRIMARY KEY CHECK ({})') \
+             WHERE name = 'models'; PRAGMA writable_schema=OFF;",
+            code.replace('\'', "''")
+        ))
+        .unwrap();
+        conn.close().unwrap();
+        let start = Instant::now();
+        assert_eq!(read(&path).unwrap(), ["llm/acme/tiny"]);
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+}
+
+/// The table and name beside an index's SQL are only text in the file.
+#[test]
+fn an_index_that_hides_which_table_it_is_of_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = index(&temp);
+    let conn = Connection::open(&path).unwrap();
+    let (name, table): (String, String) = conn
+        .query_row(
+            "SELECT name, tbl_name FROM sqlite_schema \
+             WHERE type = 'index' AND tbl_name <> 'models' AND sql IS NOT NULL LIMIT 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    conn.execute_batch(&format!(
+        "DROP INDEX {name}; CREATE INDEX extra ON models (abs(length(id))); \
+         PRAGMA writable_schema=ON; UPDATE sqlite_schema \
+         SET name = '{name}', tbl_name = '{table}' WHERE name = 'extra'; \
+         PRAGMA writable_schema=OFF;"
+    ))
+    .unwrap();
+    conn.close().unwrap();
+    assert!(matches!(
+        read(&path).unwrap_err(),
+        FoundIndexProblem::UnknownSchema | FoundIndexProblem::Damaged
+    ));
+}

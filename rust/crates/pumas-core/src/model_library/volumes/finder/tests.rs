@@ -355,3 +355,41 @@ async fn a_registration_at_the_top_of_another_librarys_drive_is_refused() {
     assert!(reason.contains("another folder on this drive"), "{reason}");
     assert_eq!(std::fs::read(marker_path(&home.top)).unwrap(), before);
 }
+
+/// A marking that hangs is the only one; a request marks again once it ends.
+#[tokio::test]
+async fn the_main_drive_is_marked_once_at_a_time_and_again_on_request() {
+    let (home, library) = own_library().await;
+    let finder = VolumeFinder::new(library.library_root(), home.top.join("state"));
+    let mounts = MountList::new(vec![drive_at(&home.top)]);
+    let marking = RunningMark(Arc::clone(&finder.state));
+    lock(&finder.state).marking = true;
+    for _ in 0..3 {
+        finder.keep_up(mounts.clone());
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!home.top.join(VOLUME_STATE_DIR).exists());
+    assert_eq!(lock(&finder.state).main_drive_marker, None);
+
+    drop(marking);
+    let state = || async {
+        let state = lock(&finder.state);
+        let marker = state.main_drive_marker.as_ref();
+        marker.filter(|_| !state.marking).map(|marker| marker.state)
+    };
+    finder.keep_up(mounts.clone());
+    assert_eq!(
+        eventually("the marker", state).await,
+        MainDriveMarkerState::Marked
+    );
+
+    std::fs::write(marker_path(&home.top), "{").unwrap();
+    finder.keep_up(mounts.clone());
+    assert_eq!(state().await, Some(MainDriveMarkerState::Marked));
+    lock(&finder.state).listed = false;
+    finder.keep_up(mounts);
+    eventually("the second look at the marker", || async {
+        (state().await == Some(MainDriveMarkerState::Unavailable)).then_some(())
+    })
+    .await;
+}

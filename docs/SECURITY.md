@@ -63,7 +63,8 @@ maintainer explicitly announces otherwise.
   reads it: it follows no symbolic links and no path out of the drive, limits
   sizes and time, and opens its database as immutable, or from a private copy if
   a journal was left. A database with a table, view, trigger or index Pumas does
-  not make is refused before any of its data is read. See
+  not make is refused before any of its data is read, and no SQL kept in the
+  file runs. See
   [ADR 0019](adr/0019-self-contained-library-volumes.md).
 - Model paths, import roots, URLs, archives, and generated runtime commands are
   privileged inputs and must be validated at their receiving boundary.

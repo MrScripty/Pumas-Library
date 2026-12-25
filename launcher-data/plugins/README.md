@@ -224,12 +224,26 @@ them. It never holds a model name, a fact about a model or a price.
   models priced per character; those are left unread too.
 - `remote.dataControls` are the provider's request fields that limit how it
   handles data, offered as owner settings.
+- `remote.priceCap` is the request `field` that makes the provider refuse to
+  charge more than a price, and the price `units` it takes, each `per` so many.
+  Pumas sets it to the prices a request was reserved at.
 - `adapter.tier` is `openai_compatible` or `custom`, with the API `family`.
 - `pipeline.errors` maps the provider's statuses (and, where one status has
-  several meanings, text in the body) to a state and a fixed reason. It covers reads
-  of the model list and checks of the key; what a status means for one request
-  to a model is not declared yet. The
-  provider's own message is never shown, since it can repeat part of the key.
+  several meanings, text in the body) to a state of the provider and a fixed
+  reason. `pipeline.requestErrors` says, with a `code`, what a status means for
+  one request to a model where that is not about the provider: a refused
+  prompt does not make the provider unavailable. A status neither names is
+  read as HTTP defines it. The provider's own message is shown to the owner
+  only, and only when it holds no part of the key.
+- `pipeline.usage.cost` is where the `usage` of an answer says what the
+  request cost, and `pipeline.requestId` the response `header` or the
+  `pointer` in the answer that holds the provider's id of the request.
+- `pipeline.request` says, by endpoint, how requests differ from the family's:
+  `defaults` for fields the caller left out, fields to `rename`, and `fields`
+  the provider takes beyond the family's that cost nothing by themselves and
+  select no other model. A field that is in neither list can be sent by the
+  owner only, and makes the cost of the request unbounded, so it cannot be
+  paid from a budget.
 
 ## Changing a manifest
 

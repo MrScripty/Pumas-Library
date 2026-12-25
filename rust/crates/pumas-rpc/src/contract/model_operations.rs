@@ -574,7 +574,9 @@ pub enum OperationResult {
     },
     Image {
         png_base64: String,
-        seed: u32,
+        /// Absent for a cloud model: its provider states none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seed: Option<u32>,
     },
     Decisions {
         answers: BTreeMap<String, DecisionAnswer>,
@@ -659,7 +661,7 @@ pub enum DecisionAnswer {
     },
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
-#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 #[cfg_attr(feature = "export-contract", schemars(rename = "OperationErrorCode"))]
 pub enum ErrorCode {
@@ -681,6 +683,12 @@ pub enum ErrorCode {
     /// The request's endpoint key is missing where one is required, unknown
     /// or revoked.
     Unauthenticated,
+    /// The request does not fit a budget or its own spend cap, or its cost
+    /// cannot be bounded. The message says what is left and when it resets.
+    BudgetExceeded,
+    /// The cloud provider asked Pumas to wait. `Retry-After` says how long
+    /// when the provider did.
+    RateLimited,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -714,6 +722,8 @@ impl ErrorCode {
             Self::TransportLost => "the connection to the caller or provider was lost",
             Self::AccessDenied => "the caller may not use this model",
             Self::Unauthenticated => "the endpoint key is missing or not valid",
+            Self::BudgetExceeded => "the request does not fit a spending limit",
+            Self::RateLimited => "the cloud provider asked Pumas to wait",
         }
     }
 }
@@ -935,6 +945,10 @@ pub struct RemoteModelStatus {
     pub model_family: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub weights_repo: Option<String>,
+    /// Whether the provider says what the model does. When it does not, the
+    /// capabilities listed are those of the provider's endpoints, and the
+    /// provider refuses what the model cannot do.
+    pub capabilities_stated: bool,
     /// When the provider's model list was read (RFC 3339), and its URL.
     pub observed_at: String,
     pub source: String,

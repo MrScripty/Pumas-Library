@@ -10,6 +10,7 @@ mod document;
 mod gemini;
 mod price_list;
 pub mod pricing;
+pub mod requests;
 mod service;
 mod settings;
 mod transport;

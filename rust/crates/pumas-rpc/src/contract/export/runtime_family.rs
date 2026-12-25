@@ -433,6 +433,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             lifecycle: Some("active".into()),
             model_family: Some("example/one".into()),
             weights_repo: Some("example/one".into()),
+            capabilities_stated: true,
             observed_at: "2026-12-01T00:00:00Z".into(),
             source: "https://example.com/v1/models".into(),
         }),
@@ -525,7 +526,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         "model_operation_replies": [
             completed(OperationResult::Text { text: "hello".into(), finish_reason: FinishReason::Stop })?,
             completed(OperationResult::Embeddings { vectors: vec![vec![0.25, -1.5]] })?,
-            completed(OperationResult::Image { png_base64: "AA==".into(), seed: 7 })?,
+            completed(OperationResult::Image { png_base64: "AA==".into(), seed: Some(7) })?,
             completed(OperationResult::Decisions {
                 answers: [
                     ("choice".to_string(), DecisionAnswer::Choice {

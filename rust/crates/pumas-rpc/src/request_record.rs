@@ -13,7 +13,7 @@ use crate::http_transport::RequestDisconnect;
 use crate::server::{AppState, ShutdownRequest};
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
-use axum::http::{header, HeaderMap, Method, StatusCode};
+use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use futures::FutureExt;
@@ -21,8 +21,8 @@ use http_body::Body as _;
 use pumas_library::access::{ModelRef, OperationName, Principal};
 use pumas_library::models::ServedModelStatus;
 use pumas_library::usage::{
-    Label, OpenRecord, Outcome, RequestStart, UsageAmounts, UsageLedger, UsageUnit, APP_HEADER,
-    GROUP_HEADER,
+    Label, OpenRecord, Outcome, RequestStart, Settlement, SpendCaps, SpendRefusal, UpperBound,
+    UsageAmounts, UsageLedger, UsageUnit, APP_HEADER, GROUP_HEADER,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -41,6 +41,9 @@ struct Inner {
     open: OpenRecord,
     /// How far the request got, one of the constants below. It only grows.
     progress: AtomicU8,
+    /// The spend caps the request carries. A local request costs nothing, so
+    /// only a cloud one asks whether they are valid.
+    caps: Result<SpendCaps, SpendRefusal>,
 }
 
 /// Nothing was asked of a runtime yet: an error is a refusal.
@@ -62,10 +65,40 @@ impl Eq for RequestRecord {}
 
 impl RequestRecord {
     pub(crate) fn begin(ledger: &UsageLedger, start: RequestStart) -> Self {
+        Self::with_caps(ledger, start, Ok(SpendCaps::default()))
+    }
+
+    fn with_caps(
+        ledger: &UsageLedger,
+        start: RequestStart,
+        caps: Result<SpendCaps, SpendRefusal>,
+    ) -> Self {
         Self(Arc::new(Inner {
             open: ledger.begin(start),
             progress: AtomicU8::new(NOT_SENT),
+            caps,
         }))
+    }
+
+    /// Hold the most a cloud request can use against every limit that covers
+    /// it, or say which has no room.
+    pub(crate) async fn reserve(&self, bound: UpperBound, free: bool) -> Result<(), SpendRefusal> {
+        self.0.open.reserve(bound, self.0.caps.clone()?, free).await
+    }
+
+    /// A cloud request is sent: from now on it may be charged.
+    pub(crate) fn may_be_charged(&self) {
+        self.sent();
+        self.0.open.may_be_charged();
+    }
+
+    /// What became of the reservation.
+    pub(crate) fn settle(&self, settlement: Settlement) {
+        self.0.open.settle(settlement);
+    }
+
+    pub(crate) fn set_provider_request_id(&self, id: String) {
+        self.0.open.set_provider_request_id(id);
     }
 
     /// The served model the request is for, and by what name.
@@ -271,6 +304,15 @@ impl Ending {
     }
 }
 
+/// The user an endpoint key belongs to.
+pub(crate) fn user_of(state: &AppState, caller: &Caller) -> Option<String> {
+    let Principal::EndpointKey(id) = caller.principal() else {
+        return None;
+    };
+    let keys = state.api.access_policy().ok()?.snapshot().keys;
+    keys.into_iter().find(|key| key.id == *id)?.user
+}
+
 /// The start of a record for a request `caller` makes at `route`.
 pub(crate) fn start(
     state: &AppState,
@@ -282,15 +324,8 @@ pub(crate) fn start(
         // A header's bytes are UTF-8 text here, not only ASCII.
         Label::parse(std::str::from_utf8(headers?.get(name)?.as_bytes()).ok()?)
     };
-    let user = match caller.principal() {
-        Principal::EndpointKey(id) => state.api.access_policy().ok().and_then(|policy| {
-            let keys = policy.snapshot().keys;
-            keys.into_iter().find(|key| key.id == *id)?.user
-        }),
-        _ => None,
-    };
     RequestStart {
-        user,
+        user: user_of(state, caller),
         app: label(APP_HEADER),
         group: label(GROUP_HEADER),
         ..RequestStart::new(route, caller.principal().clone())
@@ -316,7 +351,9 @@ pub(crate) async fn record_request(
         request.uri().path(),
         Some(request.headers()),
     );
-    let record = RequestRecord::begin(&ledger, start);
+    let headers = request.headers();
+    let caps = SpendCaps::read(|name| headers.get(name).map(HeaderValue::as_bytes));
+    let record = RequestRecord::with_caps(&ledger, start, caps);
     let ending = Ending::new(
         request.extensions().get::<RequestDisconnect>().cloned(),
         state.shutdown_request.clone(),

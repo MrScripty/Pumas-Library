@@ -73,8 +73,9 @@ pub struct Used {
     pub input_tokens: u64,
     pub cached_input_tokens: u64,
     pub cache_write_tokens: u64,
-    /// Of those written, the ones kept longer than the shortest time.
-    pub long_cache_write_tokens: u64,
+    /// Of those written, the ones kept longer than the shortest time. `None`:
+    /// the answer does not say.
+    pub long_cache_write_tokens: Option<u64>,
     /// Every output token, reasoning included.
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
@@ -530,7 +531,12 @@ impl Quote {
         let input = used.input_tokens;
         let cached = used.cached_input_tokens.min(input);
         let written = used.cache_write_tokens.min(input - cached);
-        let long = used.long_cache_write_tokens.min(written);
+        let long = match used.long_cache_write_tokens {
+            Some(long) => long.min(written),
+            // They cost what the longest time costs, when the request chose one.
+            None if self.cache_writes == CacheWrites::Asked => written,
+            None => 0,
+        };
         let reasoning = used.reasoning_tokens.min(used.output_tokens);
         let has_image_price = self.has_own_price(Unit::OutputImage);
         let needed = used.images == 0 || !has_image_price;

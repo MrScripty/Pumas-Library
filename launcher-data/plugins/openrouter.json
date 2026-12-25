@@ -175,7 +175,9 @@
         {
           "list": "/architecture/output_modalities",
           "value": "rerank",
-          "fields": ["request"],
+          "fields": [
+            "request"
+          ],
           "reason": "a price per search unit, and one request can hold several"
         }
       ],
@@ -225,7 +227,27 @@
           }
         ]
       }
-    ]
+    ],
+    "priceCap": {
+      "field": "/provider/max_price",
+      "units": [
+        {
+          "field": "prompt",
+          "unit": "input_token",
+          "per": 1000000
+        },
+        {
+          "field": "completion",
+          "unit": "output_token",
+          "per": 1000000
+        },
+        {
+          "field": "request",
+          "unit": "request",
+          "per": 1
+        }
+      ]
+    }
   },
   "adapter": {
     "tier": "openai_compatible",
@@ -263,6 +285,55 @@
         "state": "rate_limited",
         "reason": "the provider's rate limit was reached"
       }
-    ]
+    ],
+    "requestErrors": [
+      {
+        "status": 403,
+        "code": "provider_failure",
+        "reason": "the provider refused this request"
+      }
+    ],
+    "usage": {
+      "cost": "/cost"
+    },
+    "requestId": {
+      "pointer": "/id"
+    },
+    "request": {
+      "chat": {
+        "fields": [
+          "provider",
+          "reasoning",
+          "include_reasoning",
+          "usage",
+          "top_k",
+          "top_a",
+          "min_p",
+          "repetition_penalty",
+          "transforms",
+          "structured_outputs",
+          "cache_control"
+        ]
+      },
+      "completion": {
+        "fields": [
+          "provider",
+          "reasoning",
+          "include_reasoning",
+          "usage",
+          "top_k",
+          "top_a",
+          "min_p",
+          "repetition_penalty",
+          "transforms",
+          "structured_outputs"
+        ]
+      },
+      "embedding": {
+        "fields": [
+          "provider"
+        ]
+      }
+    }
   }
 }

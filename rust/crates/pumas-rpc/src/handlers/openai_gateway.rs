@@ -2,6 +2,7 @@
 
 use super::gateway_stream::{self, GenerationCancellation, GenerationTransport};
 use super::openai_gateway_onnx::handle_onnx_request;
+use super::remote_requests;
 use crate::access::{self, Caller};
 use crate::contract::model_operations::{Availability, Capability};
 use crate::contract::PublicError;
@@ -442,7 +443,7 @@ pub async fn handle_openai_models(State(state): State<Arc<AppState>>, caller: Ca
     let remote = match state.api.access_policy() {
         Ok(policy) => super::remote_models::granted(&state, &policy, &caller)
             .iter()
-            .map(|model| super::remote_models::openai_entry(model, &caller))
+            .map(|model| super::remote_models::openai_entry(&state, model, &policy, &caller))
             .collect(),
         // The listing below fails for the same reason, and says so.
         Err(_) => Vec::new(),
@@ -1028,6 +1029,15 @@ pub(super) async fn dispatch_openai(
         // A model that does not generate images is refused for that reason
         // before the request's fields are checked against the image contract.
         if let Some(model) = body.get("model").and_then(Value::as_str) {
+            // A cloud provider has an image contract of its own.
+            if state.remote_providers.split_model_id(model).is_some() {
+                if let Ok(OpenAiServedModelLookup::Remote(model)) =
+                    find_selected_served_model(&state, access, model, profile).await
+                {
+                    let endpoint = policy.endpoint;
+                    return remote_answer(&state, caller, endpoint, &model, disconnect, body).await;
+                }
+            }
             if let Some(served) =
                 served_model_that_makes_no_images(&state, access, model, profile).await
             {
@@ -1073,9 +1083,11 @@ pub(super) async fn dispatch_openai(
             Ok(OpenAiServedModelLookup::Denied(denial)) => {
                 return access::denied(request_path, &denial.reason);
             }
-            Ok(OpenAiServedModelLookup::Remote(model)) => {
-                return remote_model_response(&model, caller);
+            Ok(OpenAiServedModelLookup::Remote(model)) if admission.is_none() => {
+                let endpoint = policy.endpoint;
+                return remote_answer(&state, caller, endpoint, &model, disconnect, body).await;
             }
+            Ok(OpenAiServedModelLookup::Remote(_)) => return now_a_cloud_model(),
             Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
                 return openai_error_response_with_code(StatusCode::CONFLICT, code, message);
             }
@@ -1455,9 +1467,7 @@ async fn handle_image_generation(
             Ok(OpenAiServedModelLookup::Denied(denial)) => {
                 return access::denied("/v1/images/generations", &denial.reason);
             }
-            Ok(OpenAiServedModelLookup::Remote(model)) => {
-                return remote_model_response(&model, access.caller);
-            }
+            Ok(OpenAiServedModelLookup::Remote(_)) => return now_a_cloud_model(),
             Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
                 return openai_error_response_with_code(StatusCode::CONFLICT, code, message);
             }
@@ -1853,25 +1863,8 @@ fn openai_model_entry_with(
             }
         }
         for capability in &facts.available {
-            let mut add_label = |name: &str| {
-                if !capabilities.iter().any(|label| label == name) {
-                    capabilities.push(name.to_owned());
-                }
-            };
-            // The work label comes first, so a model doing the same work
-            // reports the same label on every runtime.
-            if let Some(label) = work_label(*capability) {
-                add_label(label);
-            }
-            match facts.endpoint_name(*capability) {
-                Some(endpoint) => add_label(endpoint),
-                None => {
-                    let name = super::model_operations::enum_name(capability);
-                    if !name.is_empty() && !operations.contains(&name) {
-                        operations.push(name);
-                    }
-                }
-            }
+            let endpoint = facts.endpoint_name(*capability);
+            add_work(*capability, endpoint, &mut capabilities, &mut operations);
         }
     }
     if !capabilities.is_empty() {
@@ -1893,6 +1886,45 @@ fn openai_model_entry_with(
         entry["reasoning"] = json!(reasoning);
     }
     entry
+}
+
+/// Add what `/v1/models` calls a capability to an entry's `capabilities` and
+/// `operations`.
+fn add_work(
+    capability: Capability,
+    endpoint: Option<&str>,
+    capabilities: &mut Vec<String>,
+    operations: &mut Vec<String>,
+) {
+    let mut add_label = |name: &str| {
+        if !capabilities.iter().any(|label| label == name) {
+            capabilities.push(name.to_owned());
+        }
+    };
+    // The work label comes first, so a model doing the same work reports the
+    // same label on every runtime.
+    if let Some(label) = work_label(capability) {
+        add_label(label);
+    }
+    match endpoint {
+        Some(endpoint) => add_label(endpoint),
+        None => {
+            let name = super::model_operations::enum_name(&capability);
+            if !name.is_empty() && !operations.contains(&name) {
+                operations.push(name);
+            }
+        }
+    }
+}
+
+/// The `capabilities` and `operations` of a model that has these.
+pub(super) fn openai_work(available: &[Capability]) -> (Vec<String>, Vec<String>) {
+    let (mut capabilities, mut operations) = (Vec::new(), Vec::new());
+    for capability in available {
+        let endpoint = openai_endpoint_name(*capability);
+        add_work(*capability, endpoint, &mut capabilities, &mut operations);
+    }
+    (capabilities, operations)
 }
 
 /// The work label `/v1/models` lists in `capabilities` for a capability
@@ -2002,12 +2034,35 @@ fn unroutable_target_response(target: UnroutableTarget) -> Response {
     )
 }
 
-/// A request for a cloud provider's model is not sent: 503 with the reason.
-fn remote_model_response(model: &DiscoveredRemoteModel, caller: &Caller) -> Response {
+/// The answer of a cloud provider's model.
+async fn remote_answer(
+    state: &Arc<AppState>,
+    caller: &Caller,
+    endpoint: OpenAiGatewayEndpoint,
+    model: &DiscoveredRemoteModel,
+    disconnect: Option<Extension<RequestDisconnect>>,
+    body: Value,
+) -> Response {
+    let request = remote_requests::RemoteRequest {
+        caller,
+        endpoint,
+        body,
+        disconnect: disconnect.map(|Extension(signal)| signal),
+        only_text: false,
+    };
+    match remote_requests::answer(state, model, request).await {
+        Ok(answer) => answer.into_response(),
+        Err(refusal) => refusal.into_response(),
+    }
+}
+
+/// The local model the request began with is not served any more, and a cloud
+/// one has its name. A request never moves from one to the other.
+fn now_a_cloud_model() -> Response {
     openai_error_response_with_code(
         StatusCode::SERVICE_UNAVAILABLE,
         ModelServeErrorCode::EndpointUnavailable,
-        super::remote_models::refusal(model, caller),
+        "The served model changed after this request was admitted; retry the request",
     )
 }
 

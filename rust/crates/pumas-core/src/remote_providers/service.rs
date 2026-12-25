@@ -94,13 +94,13 @@ pub struct ReadFailure {
 
 /// The catalog file: the last list and prices read from one origin.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredCatalog {
+pub(super) struct StoredCatalog {
     version: u32,
     base_url: String,
     /// When the list was last read. `None`: never.
     observed_at: Option<String>,
-    models: Vec<RemoteModel>,
-    status: Option<ProviderStatus>,
+    pub(super) models: Vec<RemoteModel>,
+    pub(super) status: Option<ProviderStatus>,
     catalog_failure: Option<ReadFailure>,
     pricing_failure: Option<ReadFailure>,
     /// Reads that failed one after another.
@@ -422,8 +422,8 @@ struct Inner {
     revision: watch::Sender<u64>,
 }
 
-struct Provider {
-    manifest: Arc<RemoteProviderManifest>,
+pub(super) struct Provider {
+    pub(super) manifest: Arc<RemoteProviderManifest>,
     dir: PathBuf,
     state: Mutex<Runtime>,
     /// One read of this provider at a time.
@@ -437,9 +437,9 @@ struct Provider {
     fail_next_save: Arc<AtomicBool>,
 }
 
-struct Runtime {
-    settings: Result<ProviderSettings, String>,
-    catalog: StoredCatalog,
+pub(super) struct Runtime {
+    pub(super) settings: Result<ProviderSettings, String>,
+    pub(super) catalog: StoredCatalog,
     /// Changes with every setting a read depends on. A read that started
     /// under an older one stops there and begins again.
     generation: watch::Sender<u64>,
@@ -453,7 +453,7 @@ struct Runtime {
 }
 
 impl Runtime {
-    fn generation(&self) -> u64 {
+    pub(super) fn generation(&self) -> u64 {
         *self.generation.borrow()
     }
 
@@ -475,28 +475,28 @@ enum Because {
     Due,
 }
 
-enum Key {
+pub(super) enum Key {
     Found(Secret, CredentialSource),
     Missing(String),
 }
 
 /// Everything one read needs, taken at its start.
-struct ReadPlan {
-    generation: u64,
-    base: Url,
-    key_place: KeyPlace,
+pub(super) struct ReadPlan {
+    pub(super) generation: u64,
+    pub(super) base: Url,
+    pub(super) key_place: KeyPlace,
     previous: StoredCatalog,
 }
 
 /// Which keys may be sent to the current origin.
-struct KeyPlace {
+pub(super) struct KeyPlace {
     is_default_origin: bool,
     origin: String,
     /// The origin the saved key was entered for.
     saved_for: Option<String>,
 }
 
-fn time_text(time: DateTime<Utc>) -> String {
+pub(super) fn time_text(time: DateTime<Utc>) -> String {
     time.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
@@ -565,7 +565,7 @@ impl RemoteProviders {
         self.inner.revision.subscribe()
     }
 
-    fn provider(&self, id: &str) -> Result<&Arc<Provider>, String> {
+    pub(super) fn provider(&self, id: &str) -> Result<&Arc<Provider>, String> {
         self.inner
             .providers
             .iter()
@@ -890,7 +890,11 @@ impl RemoteProviders {
         }
     }
 
-    fn changed(&self) {
+    pub(super) fn transport(&self) -> Result<&Transport, String> {
+        self.inner.transport.as_ref().map_err(Clone::clone)
+    }
+
+    pub(super) fn changed(&self) {
         self.inner.revision.send_modify(|revision| *revision += 1);
     }
 
@@ -942,7 +946,7 @@ impl RemoteProviders {
 
     /// The API key: the saved one, then the environment variable. Each is
     /// used only for the origin it belongs to.
-    async fn key(&self, manifest: &RemoteProviderManifest, place: &KeyPlace) -> Key {
+    pub(super) async fn key(&self, manifest: &RemoteProviderManifest, place: &KeyPlace) -> Key {
         let mut unusable = None;
         if place
             .saved_for
@@ -1145,7 +1149,7 @@ impl Provider {
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, Runtime> {
+    pub(super) fn lock(&self) -> MutexGuard<'_, Runtime> {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -1210,8 +1214,9 @@ impl Provider {
         (state.generation(), place)
     }
 
-    /// What a read needs. `Err` when the provider is off or unusable.
-    fn plan(&self) -> Result<ReadPlan, String> {
+    /// What a read or a request needs. `Err` when the provider is off or
+    /// unusable.
+    pub(super) fn plan(&self) -> Result<ReadPlan, String> {
         let (generation, place) = self.key_place();
         let key_place = place?;
         let state = self.lock();
@@ -1710,7 +1715,7 @@ fn provider_error(reason: String) -> ProviderStatus {
 }
 
 /// The headers of a request to the provider's own origin.
-fn api_headers(
+pub(super) fn api_headers(
     manifest: &RemoteProviderManifest,
     key: Option<&Secret>,
 ) -> Result<HeaderMap, String> {
@@ -1738,7 +1743,7 @@ fn api_headers(
 }
 
 /// `path` on `base`, never on another origin.
-fn api_url(base: &Url, path: &str) -> Result<Url, String> {
+pub(super) fn api_url(base: &Url, path: &str) -> Result<Url, String> {
     let url = base.join(path).map_err(|error| error.to_string())?;
     if url.origin() != base.origin() {
         return Err(format!("{path:?} is not a path of {base}"));

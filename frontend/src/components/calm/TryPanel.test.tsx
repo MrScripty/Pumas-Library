@@ -55,6 +55,27 @@ describe('TryPanel', () => {
       output: 'pcm_s16le', options: { kind: 'speech', voice: 'bob' }, input: { kind: 'text', text: 'Hello there' } });
   });
 
+  it('shows a cloud model’s answer, that it stopped early, and an image without a seed', async () => {
+    getCapabilities.mockResolvedValue({ ...capabilities(
+      descriptor('chat_generation', { input_formats: ['messages'] }),
+      descriptor('image_generation', { output_formats: ['png_base64'], option_bounds: [
+        { option: 'width', minimum: 1, maximum: 4096, default: 64 }, { option: 'height', minimum: 1, maximum: 4096, default: 64 }] }),
+    ), execution_location: 'remote' });
+    runOperation.mockResolvedValueOnce({ contract_version: 1, request_id: 'x', result: { kind: 'text', text: 'Hi.', finish_reason: 'length' } });
+    render(<TryPanel model="openai:small" profile="openai" />);
+    fireEvent.change(await screen.findByLabelText('Message'), { target: { value: 'hello' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(await screen.findByLabelText('Answer')).toHaveTextContent('Hi.');
+    expect(screen.getByText('The answer stopped at the output limit.')).toBeInTheDocument();
+
+    runOperation.mockResolvedValueOnce({ contract_version: 1, request_id: 'y', result: { kind: 'image', png_base64: 'iVBORw0KGgoA' } });
+    fireEvent.click(screen.getByRole('radio', { name: 'Image' }));
+    fireEvent.change(await screen.findByLabelText('Prompt'), { target: { value: 'a red door' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Run' }));
+    expect(await screen.findByAltText('Generated from the prompt')).toBeInTheDocument();
+    expect(screen.queryByText(/seed/)).toBeNull();
+  });
+
   it('says when the model runs somewhere else', async () => {
     getCapabilities.mockResolvedValue({ ...capabilities(descriptor('chat_generation')), execution_location: 'remote' });
     const { container, unmount } = render(<TryPanel model="served" profile="elsewhere" />);

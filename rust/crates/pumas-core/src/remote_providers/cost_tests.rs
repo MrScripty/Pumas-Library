@@ -374,10 +374,6 @@ fn no_answer_within_the_shape_costs_more_than_its_bound() {
                         input_tokens: input,
                         cached_input_tokens: input - written,
                         cache_write_tokens: written,
-                        long_cache_write_tokens: match writes {
-                            CacheWrites::Asked => written,
-                            _ => 0,
-                        },
                         output_tokens: most_out,
                         reasoning_tokens: most_out * part / 4,
                         ..Default::default()

@@ -48,7 +48,8 @@ These rules apply to every route in this contract.
 A model of a cloud provider the owner turned on
 ([ADR 0018](../adr/0018-remote-providers-access-policy.md)) is listed like a
 served model, only to callers the owner granted it. A fresh install grants
-none, not even to the owner.
+none, not even to the owner. A caller that is not the owner also needs a
+[budget](#cost-and-limits) that covers it.
 
 - Its id is `<provider id>:<the provider's model id>`, split at the first `:`.
   A served alias cannot begin with a provider's id and `:`. Its `profile` is
@@ -69,8 +70,10 @@ none, not even to the owner.
   again. Without a price, `pricing_reason` says why. `pricing.source` `free`
   means that the provider charges nothing.
 - `capabilities` and `modalities` hold what the provider states of the model:
-  the work it names, or else what follows from its modalities.
-  A provider that states nothing leaves them empty.
+  the work it names, or else what follows from its modalities. For a provider
+  that states nothing, `remote.capabilities_stated` is false and `capabilities`
+  are those of the provider's endpoints; it refuses what the model cannot do.
+  Work that Pumas has no adapter for is `unsupported_adapter`.
 - In `/v1/models` a model whose provider has no accepted API key or asked to
   wait, or that is retired, is in `unavailable` with the code
   `missing_credential`, `rate_limited` or `retired`. Its capabilities are
@@ -79,9 +82,47 @@ none, not even to the owner.
 - Reasons for an endpoint key name the state only. How the owner's API key is
   set up is told to the owner.
 
-This version sends no request to a cloud provider: each capability is
-`unsupported_adapter`, and a request for such a model is refused with 503 and
-the reason.
+A request goes to the provider's own API and comes back in the form of the
+route it was made on, also when it is streamed. `/v1/chat/completions` works
+for every provider. `/v1/completions`, `/v1/embeddings` and
+`/v1/images/generations` work where the provider has them, and take the
+provider's own fields. The typed operations are `chat_generation`,
+`image_to_text`, `text_embedding` and `image_generation`; an image result has no
+`seed`. Connectors cannot use cloud models.
+
+- Pumas sends a request once. It never sends it again, or to another model or
+  provider, because the first may have been charged. An error carries
+  `x-should-retry: false`, which the official OpenAI and Anthropic clients
+  follow, unless `Retry-After` says when to ask again.
+- A field that a provider has no place for is refused with its name, unless it
+  asks for nothing (`n: 1`). A field Pumas does not know can be sent only by the
+  owner, and leaves the cost without a bound. Fields that choose another model
+  (`models`, `route`, `preset`) are always refused.
+- `rate_limited` (429): the provider asked Pumas to wait. `Retry-After` says how
+  long. Until then Pumas sends the provider nothing.
+- A stream that breaks off ends with an `error` event and without `[DONE]`.
+- The provider's own message is shown to the owner only, without the API key.
+
+### Cost and limits
+
+The most a request can cost is known before it is sent: its size, and the
+output limit it states or the model has, times the number of answers it asks
+for, at the prices in `pricing`. When that does not fit a budget that covers
+the request, it is refused with 402 `budget_exceeded`. The message says which
+budget, what is left and when it resets; a caller other than the owner is not
+told what others spent. A request whose cost has no bound, because a price or a
+limit is not stated, does not fit a budget in dollars. Setting `max_tokens`
+lowers what a request needs.
+
+A caller can also cap its own spending. A cap only tightens: it admits nothing
+that a budget refuses. An invalid cap refuses the request (`invalid_request`).
+Local models cost nothing, so caps do not concern them.
+
+| Header | Limits |
+| --- | --- |
+| `X-Pumas-Max-Cost: 0.50` | this request, in US dollars |
+| `X-Pumas-Group-Max-Cost: 2.00` | everything recorded under the request's `X-Pumas-Group` |
+| `X-Pumas-App-Max-Cost: 5.00; period=day` | everything recorded under its `X-Pumas-App` in the `day`, `week` or `month` |
 
 ## Request grammar
 
@@ -135,8 +176,8 @@ Every error response has the same shape:
   `request_id`, including schema rejections; otherwise it is `null`.
 
 The HTTP status matches the code: `invalid_request`, `unsupported_contract` →
-400; `unauthenticated` → 401; `access_denied` → 403; `model_not_found` → 404;
-`ambiguous_model`, `ambiguous_operation` → 409; `request_limit` → 413; `unsupported_modality` → 422; `capability_unavailable`
+400; `unauthenticated` → 401; `budget_exceeded` → 402; `access_denied` → 403; `model_not_found` → 404;
+`ambiguous_model`, `ambiguous_operation` → 409; `request_limit` → 413; `unsupported_modality` → 422; `rate_limited` → 429; `capability_unavailable`
 → 503; `provider_failure`, `invalid_provider_result`, `response_limit`,
 `transport_lost` → 502.
 

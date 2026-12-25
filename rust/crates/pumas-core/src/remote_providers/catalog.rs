@@ -129,7 +129,8 @@ pub(super) fn read_entry(
             .filter_map(Value::as_str)
             .filter_map(|name| field.map.get(name).cloned())
             .collect();
-        (!named.is_empty()).then(|| named.into_iter().collect())
+        // Work Pumas does not know is still stated: nothing else is guessed.
+        (!stated.is_empty()).then(|| named.into_iter().collect())
     });
     let mut model = RemoteModel {
         id: remote_model_id(provider_id, id),

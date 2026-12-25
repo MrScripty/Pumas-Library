@@ -136,9 +136,9 @@ one-way offline upgrade in [Opening an older library](library-upgrade.md);
 ordinary startup never converts them.
 
 Secrets are not library state: the Hugging Face token, a saved GitHub API
-token and S3 source credentials live only in the OS keychain, through the one
-store in `pumas-core` (`secret_store`). Nothing falls back to a plain-text
-file. See [ADR 0016](adr/0016-one-secret-store.md).
+token, S3 source credentials, connector tokens and endpoint keys live only in
+the OS keychain, through the one store in `pumas-core` (`secret_store`).
+Nothing falls back to a plain-text file. See [ADR 0016](adr/0016-one-secret-store.md).
 
 ## Desktop Boundary
 

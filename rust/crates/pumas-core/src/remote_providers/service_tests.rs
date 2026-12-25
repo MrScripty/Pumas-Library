@@ -1165,6 +1165,41 @@ async fn the_scheduler_reads_a_provider_that_is_due() {
 }
 
 #[tokio::test]
+async fn a_stop_ends_every_read_and_none_starts_again() {
+    let bench = anthropic().await;
+    let hold = Arc::new(Notify::new());
+    bench.api.on(
+        "/v1/models",
+        Answer {
+            hold: Some(hold.clone()),
+            ..ok(anthropic_list())
+        },
+    );
+    // This read is the change's own, not the scheduler's.
+    bench.set(bench.on_with_key()).await.unwrap();
+    bench.api.asked().await;
+    let stop = std::future::ready(());
+    tokio::time::timeout(Duration::from_secs(20), bench.service.run(stop))
+        .await
+        .expect("a held answer holds up no stop");
+    assert!(!bench.view().await.refreshing);
+    hold.notify_waiters();
+    bench.api.seen();
+    bench
+        .set(RemoteProviderChange {
+            credential: Some(CredentialChange::Save("another-key".into())),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    bench.settled().await;
+    assert!(bench.api.seen().is_empty());
+    assert!(bench.service.models().is_empty());
+    let dir = bench.dir.path().join("remote-providers/anthropic");
+    assert!(!dir.join("catalog.json").exists());
+}
+
+#[tokio::test]
 async fn a_changed_notice_turns_the_provider_off_until_it_is_accepted_again() {
     let bench = anthropic().await;
     bench.turned_on().await;

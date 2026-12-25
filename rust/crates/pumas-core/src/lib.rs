@@ -30,6 +30,7 @@
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
 
+pub mod access;
 pub mod acquisition;
 pub mod basalt_distribution;
 pub mod build_info;
@@ -233,6 +234,11 @@ impl PumasApi {
             ApiInner::Primary(state) => state.secret_store.clone(),
             ApiInner::Catalog(_) => secret_store::SecretStore::platform_default(),
         }
+    }
+
+    /// The access policy: who may use which model (ADR 0018 section 6).
+    pub fn access_policy(&self) -> Result<access::AccessPolicy> {
+        Ok(self.try_primary()?.access_policy.clone())
     }
 
     /// Returns true for an owning instance in either profile. Use

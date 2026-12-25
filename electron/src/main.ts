@@ -51,6 +51,7 @@ import {
   saveArtifact,
   suggestedArtifactName,
 } from './generated-artifacts';
+import { CARD_ASSET_SCHEME, createCardAssetHandler } from './card-assets';
 import {
   LauncherRootRecoveryRequiredError,
   BackendInitializationRecoveryRequiredError,
@@ -908,10 +909,12 @@ async function cleanup(): Promise<void> {
 // Configure Linux display before app is ready
 configureLinuxDisplay();
 
-// Generated videos and meshes stream from the backend through this scheme;
-// it must be registered before the app is ready.
+// Generated videos and meshes, and the images and media of stored model cards,
+// stream from the backend through these schemes; they must be registered
+// before the app is ready.
 protocol.registerSchemesAsPrivileged([
   { scheme: ARTIFACT_SCHEME, privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true } },
+  { scheme: CARD_ASSET_SCHEME, privileges: { standard: true, secure: true, stream: true } },
 ]);
 
 // Every renderer, including any future window, gets the same boundary.
@@ -942,6 +945,7 @@ if (!hasSingleInstanceLock) {
     try {
       configureApplicationMenu();
       protocol.handle(ARTIFACT_SCHEME, createArtifactHandler(() => pythonBridge?.getPort() || null));
+      protocol.handle(CARD_ASSET_SCHEME, createCardAssetHandler(() => pythonBridge?.getPort() || null));
       // Register IPC handlers
       registerIPCHandlers();
 

@@ -4342,6 +4342,12 @@ struct CatalogModel {
     related_available: bool,
     artifact: CatalogArtifactState,
     integrity: CatalogIntegrityState,
+    /// Why the model's files are not in the library. The model stays listed,
+    /// with what a person recorded about it, until its files return or it is
+    /// deleted. Absent while the files are there.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
+    files_missing: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -4556,6 +4562,7 @@ impl CatalogModel {
         recovery: DownloadRecoveryAssessment,
     ) -> Result<Self, PumasError> {
         let model_id = required_record_text(&record.id, "id")?;
+        let files_missing = record.files_missing_reason().map(str::to_string);
         if model_id != record.id {
             return Err(invalid_catalog_record(&model_id, "id is not canonical"));
         }
@@ -4622,6 +4629,7 @@ impl CatalogModel {
             related_available,
             artifact,
             integrity,
+            files_missing,
         })
     }
 }
@@ -11161,6 +11169,36 @@ mod tests {
             .into_value()
             .unwrap();
         assert_eq!(refreshed, json!({"success": true, "indexed_count": 48}));
+    }
+
+    #[test]
+    fn a_model_whose_files_are_missing_is_listed_with_the_reason() {
+        let metadata = json!({
+            "dependency_bindings": [],
+            "download_incomplete": false,
+            "download_has_part_files": false,
+            "download_missing_expected_files": 0,
+            "download_progress": null
+        });
+        let mut missing = metadata.clone();
+        missing["validation_state"] = json!("invalid");
+        missing["validation_errors"] = json!([{
+            "code": "model_files_missing", "message": "its folder is not there", "path": "x",
+        }]);
+        let outcome = strict(
+            models_outcome(vec![
+                catalog_record("llm/acme/here", metadata),
+                catalog_record("llm/acme/gone", missing),
+            ])
+            .unwrap(),
+        )
+        .unwrap();
+        let models = serde_json::to_value(outcome).unwrap()["models"].clone();
+        assert_eq!(
+            models["llm/acme/gone"]["filesMissing"],
+            "its folder is not there"
+        );
+        assert!(models["llm/acme/here"].get("filesMissing").is_none());
     }
 
     #[test]

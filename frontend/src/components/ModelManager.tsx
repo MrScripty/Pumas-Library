@@ -264,7 +264,7 @@ export function ModelManager({
   );
   const totalModels = libraryModels.length;
   const diskBytes = useMemo(
-    () => libraryModels.reduce((sum, model) => sum + (model.isDownloading ? 0 : (model.size ?? 0)), 0),
+    () => libraryModels.reduce((sum, model) => sum + (model.isDownloading || model.filesMissing ? 0 : (model.size ?? 0)), 0),
     [libraryModels]
   );
   const integrityIssueCount = libraryModels.filter((model) => model.hasIntegrityIssue).length;

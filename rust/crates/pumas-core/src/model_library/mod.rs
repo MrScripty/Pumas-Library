@@ -23,7 +23,10 @@
 
 pub(crate) mod artifact_identity;
 mod artifact_load_target;
+pub(crate) mod card_assets;
+mod card_svg;
 pub(crate) mod companion_files;
+pub use card_assets::{CardAssetContent, OpenedCardAsset};
 pub mod components;
 pub mod declarations;
 mod dependencies;
@@ -46,7 +49,7 @@ mod hashing;
 mod hf;
 #[cfg(test)]
 pub(crate) use hf::download_transport_builder;
-pub(crate) use hf::DownloadInvocationContext;
+pub(crate) use hf::{DownloadInvocationContext, HF_HUB_BASE};
 mod basalt_pack;
 pub(crate) use hf::FileToDownload as SelectedDownloadFile;
 pub(crate) use package_selection::is_weight_index;
@@ -59,6 +62,7 @@ mod link_registry;
 mod mapper;
 pub mod merge;
 mod metadata_v2;
+pub(crate) mod model_card;
 mod model_type_resolver;
 mod mutation_authority;
 mod naming;
@@ -134,6 +138,7 @@ pub use importer::{
 pub(crate) use library::is_weak_category_source;
 pub use library::license_status_unresolved;
 pub(crate) use library::MetadataRewrite;
+pub(crate) use library::{has_download_leftovers, has_importable_model_files};
 pub use library::{
     ConsistencyBlockCode, ConsistencyRepair, ConsistencyRepairAction, ConsistencyRepairOutcome,
     DownloadWithoutModel, LibraryConsistencyReport, MisfiledModel,
@@ -162,7 +167,7 @@ pub use model_type_resolver::{
     resolve_model_type_from_huggingface_evidence, resolve_model_type_with_rules,
     ModelTypeResolution,
 };
-pub(crate) use mutation_authority::{CustodyRefusal, MutationTargets};
+pub(crate) use mutation_authority::{CustodyRefusal, MutationTargets, ANOTHER_MODELS_FOLDER};
 pub use naming::normalize_name;
 #[cfg(test)]
 pub(crate) use package_facts::gguf::test_gguf_with_string_keys;

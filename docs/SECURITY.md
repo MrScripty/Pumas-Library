@@ -59,6 +59,27 @@ maintainer explicitly announces otherwise.
   files inside those roots, with Transformers' native implementation and no
   repository code (`trust_remote_code=False`). There is no separate audio
   sandbox.
+- A model card is untrusted text. The renderer parses it as Markdown with raw
+  HTML, keeps only a listed set of elements and attributes
+  (`frontend/src/components/markdown/schema.ts`) and builds page elements from
+  the result; no HTML string is inserted. Scripts, styles, event attributes,
+  forms, frames, inline SVG and `javascript:` or `data:` links are removed. An
+  SVG is shown only by `<img>`, where it cannot run script. Images, video and
+  audio come only from the model's own folder, through a read-only route that
+  serves nothing but files the card refers to, never follows links, decides a
+  file's type from its bytes and sends it with a sandboxing CSP and `nosniff`.
+  The page's CSP admits no remote image or media, so viewing a card contacts no
+  server. Parsing runs in a worker that is stopped after ten seconds, and a text
+  that would expand far past its own size (link definitions, table grids) is
+  shown as written. The page lays out and paints what is left on its own
+  thread, so an SVG is shown, and served, only when `model_library/card_svg.rs`
+  accepts it: a list of allowed elements (shapes, text, gradients, clips, masks,
+  embedded pictures, blurs and shadows, and `<use>` of a single shape), and a
+  limit on fonts and on how often parts apply to others. Patterns, markers, dashes,
+  animation, and style sheets with references or with selectors that combine
+  elements are not on the list. Any other SVG gets a placeholder that says why.
+  What an image may draw grows with its size, so a card with many or very large
+  images is still slow to show.
 - Model paths, import roots, URLs, archives, and generated runtime commands are
   privileged inputs and must be validated at their receiving boundary.
 

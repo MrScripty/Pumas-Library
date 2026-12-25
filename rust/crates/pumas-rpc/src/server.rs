@@ -550,6 +550,10 @@ pub(crate) async fn start_server_with_startup(
             "/events/status-telemetry-updates",
             get(handle_status_telemetry_update_events),
         )
+        .route(
+            crate::handlers::model_card_assets::MODEL_CARD_ASSETS_PATH,
+            get(crate::handlers::model_card_assets::handle_model_card_asset),
+        )
         .route("/rpc", post(handle_rpc_route));
 
     #[cfg(feature = "inference-plugins")]

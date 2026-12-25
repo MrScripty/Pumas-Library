@@ -1,6 +1,6 @@
 use super::{
-    DependencyBindingHistoryRecord, DependencyProfileRecord, ModelDependencyBindingRecord,
-    ModelIndex,
+    content_change, space, DependencyBindingHistoryRecord, DependencyProfileRecord,
+    ModelDependencyBindingRecord, ModelIndex, AUTOMATIC_BINDING_ACTOR,
 };
 use crate::model_library::dependency_pins::parse_and_canonicalize_profile_spec;
 use crate::models::{ModelFactFamily, ModelLibraryChangeKind, ModelLibraryRefreshScope};
@@ -207,7 +207,8 @@ impl ModelIndex {
         Ok(record)
     }
 
-    /// Insert or update a model dependency binding row.
+    /// Insert or update a model dependency binding row. Attaching the same
+    /// binding again, at another time, changes nothing.
     pub fn upsert_model_dependency_binding(
         &self,
         record: &ModelDependencyBindingRecord,
@@ -256,7 +257,14 @@ impl ModelIndex {
             )
             .optional()?;
 
-        let changed = tx.execute(
+        if existing
+            .as_ref()
+            .is_some_and(|existing| content_change::same_binding(existing, record))
+        {
+            return Ok(false);
+        }
+
+        tx.execute(
             "INSERT INTO model_dependency_bindings (
                binding_id, model_id, profile_id, profile_version, binding_kind, backend_key,
                platform_selector, status, priority, attached_by, attached_at
@@ -271,17 +279,7 @@ impl ModelIndex {
                status = excluded.status,
                priority = excluded.priority,
                attached_by = excluded.attached_by,
-               attached_at = excluded.attached_at
-             WHERE model_id != excluded.model_id
-                OR profile_id != excluded.profile_id
-                OR profile_version != excluded.profile_version
-                OR binding_kind != excluded.binding_kind
-                OR backend_key IS NOT excluded.backend_key
-                OR platform_selector IS NOT excluded.platform_selector
-                OR status != excluded.status
-                OR priority != excluded.priority
-                OR attached_by IS NOT excluded.attached_by
-                OR attached_at != excluded.attached_at",
+               attached_at = excluded.attached_at",
             params![
                 record.binding_id,
                 record.model_id,
@@ -295,7 +293,7 @@ impl ModelIndex {
                 record.attached_by,
                 record.attached_at,
             ],
-        )? > 0;
+        )?;
 
         let old_snapshot = existing.as_ref().map(dependency_binding_snapshot_json);
         let new_snapshot = dependency_binding_snapshot_json(record);
@@ -306,53 +304,52 @@ impl ModelIndex {
             .unwrap_or_else(|| "system".to_string());
 
         let action = if existing.is_none() {
-            Some("binding_created")
-        } else if old_snapshot.as_ref() != Some(&new_snapshot) {
-            Some("binding_updated")
+            "binding_created"
         } else {
-            None
+            "binding_updated"
         };
-
-        if let Some(action) = action {
-            let reason = existing.as_ref().and_then(|old| {
-                if old.status != record.status {
-                    Some("status-changed".to_string())
-                } else {
-                    None
-                }
-            });
+        if actor == AUTOMATIC_BINDING_ACTOR && existing.is_some() {
+            // Only the latest automatic update says anything; a person's rows
+            // are never touched.
             tx.execute(
-                "INSERT INTO dependency_binding_history (
-                   binding_id, model_id, actor, action, old_value_json, new_value_json, reason, created_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
-                params![
-                    record.binding_id,
-                    record.model_id,
-                    actor,
-                    action,
-                    old_snapshot,
-                    new_snapshot,
-                    reason,
-                ],
+                &format!(
+                    "DELETE FROM dependency_binding_history
+                     WHERE binding_id = ?1 AND {}",
+                    space::AUTOMATIC_BINDING_UPDATES
+                ),
+                params![record.binding_id],
             )?;
         }
-
-        if changed {
-            let event_id = Self::append_model_library_update_event_with_conn(
-                &tx,
-                &record.model_id,
-                ModelLibraryChangeKind::DependencyBindingModified,
-                ModelFactFamily::DependencyBindings,
-                ModelLibraryRefreshScope::SummaryAndDetail,
-                None,
-                Some(record.attached_at.clone()),
-            )?;
-            tx.commit()?;
-            self.publish_model_library_update_event_with_conn(&conn, event_id)?;
-        } else {
-            tx.commit()?;
-        }
-        Ok(changed)
+        let reason = existing
+            .as_ref()
+            .filter(|old| old.status != record.status)
+            .map(|_| "status-changed");
+        tx.execute(
+            "INSERT INTO dependency_binding_history (
+               binding_id, model_id, actor, action, old_value_json, new_value_json, reason, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            params![
+                record.binding_id,
+                record.model_id,
+                actor,
+                action,
+                old_snapshot,
+                new_snapshot,
+                reason,
+            ],
+        )?;
+        let event_id = Self::append_model_library_update_event_with_conn(
+            &tx,
+            &record.model_id,
+            ModelLibraryChangeKind::DependencyBindingModified,
+            ModelFactFamily::DependencyBindings,
+            ModelLibraryRefreshScope::SummaryAndDetail,
+            None,
+            Some(record.attached_at.clone()),
+        )?;
+        tx.commit()?;
+        self.publish_model_library_update_event_with_conn(&conn, event_id)?;
+        Ok(true)
     }
 
     /// List dependency binding history rows in deterministic event order.

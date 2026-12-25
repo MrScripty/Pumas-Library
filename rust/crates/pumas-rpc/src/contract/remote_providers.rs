@@ -2,6 +2,7 @@
 //! each cloud provider and its catalog, and the owner's changes. No answer
 //! ever holds an API key.
 
+use crate::public_text::public_reason;
 use pumas_library::remote_providers::{
     CredentialChange, OwnerPriceInput, RemoteCatalogView, RemoteProviderChange, RemoteProviderView,
 };
@@ -53,7 +54,7 @@ impl From<Result<RemoteProviderView, String>> for RemoteProviderOutcome {
     fn from(result: Result<RemoteProviderView, String>) -> Self {
         Self {
             success: result.is_ok(),
-            reason: result.as_ref().err().cloned(),
+            reason: result.as_ref().err().map(|reason| public_reason(reason)),
             provider: result.ok(),
         }
     }
@@ -75,7 +76,7 @@ impl From<Result<RemoteCatalogView, String>> for RemoteCatalogOutcome {
     fn from(result: Result<RemoteCatalogView, String>) -> Self {
         Self {
             success: result.is_ok(),
-            reason: result.as_ref().err().cloned(),
+            reason: result.as_ref().err().map(|reason| public_reason(reason)),
             catalog: result.ok(),
         }
     }
@@ -111,22 +112,34 @@ fn given<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
+/// Refuses `null` in a field that has no default to go back to, instead of
+/// taking it for an absent one.
+fn not_null<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
 /// `set_remote_provider`: the owner's changes to one provider, applied
-/// together or not at all. Absent fields stay as they are; `null` goes back
-/// to the default.
+/// together or not at all. Absent fields stay as they are. `null` puts
+/// `base_url`, `refresh_interval_seconds` or an entry of `data_controls` back
+/// to its default and removes an entry of `owner_prices`; elsewhere it is
+/// refused.
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SetRemoteProviderParams {
     pub(crate) provider_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "not_null")]
+    #[cfg_attr(feature = "export-contract", schemars(with = "bool"))]
     enabled: Option<bool>,
     /// The notice version shown to the owner, who accepts it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "not_null")]
+    #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
     accept_notice: Option<String>,
     /// A new API key, saved in the OS keychain for the provider's origin.
-    #[serde(default)]
-    #[cfg_attr(feature = "export-contract", schemars(with = "Option<String>"))]
+    #[serde(default, deserialize_with = "not_null")]
+    #[cfg_attr(feature = "export-contract", schemars(with = "String"))]
     api_key: Option<ApiKeyParam>,
     /// Remove the saved API key.
     #[serde(default)]
@@ -197,6 +210,13 @@ mod tests {
         assert_eq!(reset.refresh_interval_seconds, Some(None));
         assert_eq!(reset.data_controls["a"], None);
         assert_eq!(reset.owner_prices["m"], None);
+        // `null` for a key is no way to remove it, and is not taken for one.
+        for field in ["enabled", "accept_notice", "api_key"] {
+            assert!(
+                decode(json!({"provider_id": "openai", field: null})).is_err(),
+                "{field}"
+            );
+        }
     }
 
     #[test]

@@ -1552,11 +1552,12 @@ fn apply(
 /// Another gateway as a bare origin. The key goes there, so plain `http` is
 /// only for this machine.
 fn owner_origin(text: &str) -> Result<String, String> {
+    // The text can hold a key, typed into the wrong field, so it is not
+    // repeated.
     let refused = || {
-        format!(
-            "{:?} is not a server address such as https://gateway.example.org",
-            text.trim()
-        )
+        "this is not a server address such as https://gateway.example.org, without a user name, \
+         path or query"
+            .to_string()
     };
     let url = Url::parse(text.trim()).map_err(|_| refused())?;
     let bare = url.username().is_empty()

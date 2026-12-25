@@ -12,7 +12,6 @@ vi.mock('./ModelMetadataModal', () => ({
   }: {
     modelId: string;
     modelName: string;
-    onClose: () => void;
   }) => (
     <div data-testid="metadata-modal">
       {modelId}:{modelName}

@@ -619,7 +619,11 @@ async fn community_tokens_is_free_and_its_gateway_is_the_owners_choice() {
     for (address, expected) in [
         ("http://gateway.example.org", "unencrypted"),
         ("https://gateway.example.org/v1", "not a server address"),
-        ("https://user@gateway.example.org", "not a server address"),
+        (
+            "https://sk-typed-here@gateway.example.org",
+            "not a server address",
+        ),
+        ("sk-typed-here", "not a server address"),
         ("gateway.example.org", "not a server address"),
     ] {
         let refused = bench
@@ -630,6 +634,7 @@ async fn community_tokens_is_free_and_its_gateway_is_the_owners_choice() {
             .await
             .unwrap_err();
         assert!(refused.contains(expected), "{address}: {refused}");
+        assert!(!refused.contains("sk-typed-here"), "{refused}");
     }
 }
 

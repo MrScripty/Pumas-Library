@@ -223,7 +223,9 @@ library's `remote_providers` module holds their settings and catalogs, in
 - An API key goes in through `set_remote_provider` and into the OS keychain.
   No answer, event, log line or error holds it.
 - `set_remote_provider` applies its changes together or not at all. An absent
-  field stays as it is; `null` goes back to the default.
+  field stays as it is. `null` puts `base_url`, `refresh_interval_seconds` or
+  an entry of `data_controls` back to its default and removes an entry of
+  `owner_prices`; elsewhere it is refused. `remove_api_key` removes the key.
 - A refresh that reaches no provider still succeeds: the provider's `status`
   says what happened, and the last list and prices stay with their age. It is
   refused with the time while a provider's own waiting time lasts.

@@ -59,6 +59,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   are kept until you set a retention (`set_usage_settings`) or clear them
   (`clear_usage_records`). Requests may name their app and group in the
   `X-Pumas-App` and `X-Pumas-Group` headers.
+- **Access** page: shows who may use the models Pumas serves, and lets you make,
+  replace and revoke endpoint keys, choose what each key may use, and refuse
+  apps that send no key.
+- **Usage** page: requests, tokens, images and audio by model, caller, user,
+  app, group, use, engine or day. It also sets how long records are kept and
+  clears them.
 
 ### Changed
 

@@ -505,8 +505,14 @@ async fn the_desktop_manages_grants_and_keys_and_a_key_is_in_one_answer_only() {
         "plugin:community-tokens"
     );
     let operations = policy["operations"].as_array().unwrap();
-    for name in ["chat", "chat_generation", "text_embedding", "images"] {
-        assert!(operations.contains(&json!(name)), "{name}");
+    // Each once: `chat` would be `chat_generation` a second time.
+    for (name, listed) in [
+        ("chat_generation", true),
+        ("text_embedding", true),
+        ("chat", false),
+        ("images", false),
+    ] {
+        assert_eq!(operations.contains(&json!(name)), listed, "{name}");
     }
 
     let made = pumas

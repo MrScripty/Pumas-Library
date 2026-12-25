@@ -1,4 +1,5 @@
 import type { ConnectorState, ConnectorUsage } from '@pumas/desktop-contract';
+import { codeWords } from '../../../utils/codeWords';
 
 /**
  * Words for backend connector facts. Pure presentation: every reason shown
@@ -37,12 +38,6 @@ const ENDPOINT_TEXT: Record<string, string> = {
   transcriptions: 'Transcription',
   videos: 'Video',
 };
-
-/** `snake_case` as a sentence: the words for a code this build does not know. */
-function codeWords(code: string): string {
-  const words = code.replace(/_/g, ' ').trim();
-  return words ? words.charAt(0).toUpperCase() + words.slice(1) : code;
-}
 
 export function stageText(stage: string): string {
   return STAGE_TEXT[stage] ?? codeWords(stage);

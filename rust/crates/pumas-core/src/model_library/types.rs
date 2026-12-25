@@ -743,6 +743,8 @@ pub struct HfSearchOptions {
     pub local: HfLocalMatches,
     /// Names one search box. While its searches keep coming, only the last
     /// one is sent to Hugging Face; the others are answered as superseded.
+    /// A search that asks for local answers only ends the wait of an earlier
+    /// one the same way.
     pub session: Option<String>,
 }
 

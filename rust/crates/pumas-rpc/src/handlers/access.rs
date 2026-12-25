@@ -162,8 +162,10 @@ pub(crate) async fn check_access(state: &AppState, params: &Value) -> pumas_libr
     let params: CheckAccessParams = parse_params("check_access", params)?;
     let model_exists = match &params.model_id {
         ModelRef::Local(id) => state.api.model_library().get_model(id).await?.is_some(),
-        // No provider's catalog is known to this version.
-        ModelRef::Remote { .. } => false,
+        ModelRef::Remote { .. } => state
+            .remote_providers
+            .model(&params.model_id.to_string())
+            .is_some(),
     };
     let operation = params
         .operation

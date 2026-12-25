@@ -12,8 +12,8 @@ use super::super::model_operations::{
     CapabilityDescriptor, ChoiceOptionName, DecisionAnswer, ErrorCode, ErrorResponse, FinishReason,
     ImageRole, InputFormat, Modality, ModalitySet, ModelCapabilitiesReply, ModelLicense,
     ModelOperationReply, OperationError, OperationResponse, OperationResult, OptionBound,
-    OptionChoices, OptionName, OutputFormat, Rejection, RelevanceScore, SemanticTask,
-    UnavailableModality, CONTRACT_VERSION, MAX_BYTES, MAX_EVENT_BYTES,
+    OptionChoices, OptionName, OutputFormat, Rejection, RelevanceScore, RemoteModelStatus,
+    SemanticTask, UnavailableModality, CONTRACT_VERSION, MAX_BYTES, MAX_EVENT_BYTES,
 };
 use super::super::{
     AccessGrant, AccessGrantOutcome, AccessPolicyOutcome, AccessPrincipal, AccessSettingsOutcome,
@@ -22,8 +22,8 @@ use super::super::{
     RemoteCatalogOutcome, RemoteProviderOutcome, RemoteProvidersOutcome, RuntimeProfileStopOutcome,
 };
 use pumas_library::access::{
-    DenialCode, EndpointKeyRecord, ModelRef, ModelSelector, OperationName, Principal,
-    OWNER_LOCAL_GRANT,
+    DenialCode, EndpointKeyRecord, ExecutionLocation, ModelRef, ModelSelector, OperationName,
+    Principal, OWNER_LOCAL_GRANT,
 };
 use pumas_library::launcher::{LauncherUpdater, UpdateCheckResult};
 use pumas_library::models::{
@@ -35,7 +35,7 @@ use pumas_library::models::{
     UnserveModelResponse,
 };
 use pumas_library::plugins::{ApiEndpoint, PanelSection};
-use pumas_library::remote_providers::{RemoteCatalogView, RemoteProviderView};
+use pumas_library::remote_providers::{ProviderState, RemoteCatalogView, RemoteProviderView};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -186,6 +186,25 @@ fn rename_references(value: &mut Value, renamed: &[String]) {
     }
 }
 
+/// A price with every field.
+fn pricing_fixture() -> Value {
+    let at = "2026-12-01T00:00:00Z";
+    let price = serde_json::json!({
+        "unit": "input_token", "per": 1_000_000, "amount": "0.25",
+        "condition": {
+            "description": "fixture", "tier": "batch", "modalities": ["text"],
+            "cache_ttl_seconds": 300, "prompt_tokens_up_to": 2000, "prompt_tokens_over": 1000,
+            "valid_from": "2026-12-01", "valid_through": "2026-12-31",
+            "utc_window": {"start": "01:00", "end": "02:00", "days": ["1"]},
+        },
+        "old": {"observed_at": at, "reason": "fixture"},
+    });
+    serde_json::json!({
+        "source": "price_list", "source_url": "https://example.com/pricing", "currency": "USD",
+        "observed_at": at, "prices": [price], "unread": ["fixture"], "stale_reason": "fixture",
+    })
+}
+
 /// A cloud provider and its catalog with every field present. The names and
 /// amounts are invented.
 fn remote_provider_fixtures() -> anyhow::Result<Value> {
@@ -220,20 +239,8 @@ fn remote_provider_fixtures() -> anyhow::Result<Value> {
         }],
         "unavailable_reason": "fixture",
     }))?;
-    let price = serde_json::json!({
-        "unit": "input_token", "per": 1_000_000, "amount": "0.25",
-        "condition": {
-            "description": "fixture", "tier": "batch", "modalities": ["text"],
-            "cache_ttl_seconds": 300, "prompt_tokens_up_to": 2000, "prompt_tokens_over": 1000,
-            "valid_from": "2026-12-01", "valid_through": "2026-12-31",
-            "utc_window": {"start": "01:00", "end": "02:00", "days": ["1"]},
-        },
-        "old": {"observed_at": at, "reason": "fixture"},
-    });
-    let pricing = serde_json::json!({
-        "source": "price_list", "source_url": "https://example.com/pricing", "currency": "USD",
-        "observed_at": at, "prices": [price], "unread": ["fixture"], "stale_reason": "fixture",
-    });
+    let pricing = pricing_fixture();
+    let price = &pricing["prices"][0];
     let catalog: RemoteCatalogView = serde_json::from_value(serde_json::json!({
         "provider": "fixture", "status": status, "observed_at": at,
         "source": "https://example.com/v1/models",
@@ -407,6 +414,22 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             ParserUnavailableReason::NoMatchingRule,
             "the model's chat template (tokenizer_config.json) and config.json (model_type \"example\") match none of the plugin's reasoning parser rules",
         )),
+        execution_location: ExecutionLocation::Remote,
+        remote: Some(RemoteModelStatus {
+            provider_name: "Fixture".into(),
+            provider_model_id: "one".into(),
+            state: ProviderState::RateLimited,
+            state_reason: Some("fixture".into()),
+            retry_at: Some("2026-12-01T00:00:00Z".into()),
+            lifecycle: Some("active".into()),
+            model_family: Some("example/one".into()),
+            weights_repo: Some("example/one".into()),
+            observed_at: "2026-12-01T00:00:00Z".into(),
+            source: "https://example.com/v1/models".into(),
+        }),
+        pricing: Some(serde_json::from_value(pricing_fixture())?),
+        pricing_reason: Some("fixture".into()),
+        data_controls: [("fixture".to_owned(), "on".to_owned())].into(),
     };
 
     Ok(serde_json::json!({

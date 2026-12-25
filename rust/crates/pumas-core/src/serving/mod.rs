@@ -486,6 +486,7 @@ pub fn validate_model_serving_request(
         &request.config.profile_id,
         request.config.provider,
         request.config.model_alias.as_deref(),
+        provider_registry,
     ));
     errors.extend(validate_gateway_alias_is_unique(
         model_id,
@@ -1560,6 +1561,32 @@ mod tests {
             .iter()
             .any(|error| error.code == ModelServeErrorCode::InvalidRequest
                 && error.message.contains("model_alias")));
+    }
+
+    #[test]
+    fn an_alias_cannot_look_like_a_cloud_providers_model() {
+        let registry = ProviderRegistry::builtin()
+            .with_remote_provider_ids(["example-cloud".to_string(), "other".to_string()]);
+        let service = ServingService::with_provider_registry(registry);
+        let messages = |alias: &str| {
+            let mut request = request();
+            request.config.model_alias = Some(alias.to_string());
+            let response = service.validate_request(&request, &valid_context());
+            assert_eq!(response.valid, response.errors.is_empty());
+            response
+                .errors
+                .into_iter()
+                .map(|error| error.message)
+                .collect::<Vec<_>>()
+        };
+        for alias in ["example-cloud:gemma4:31b", "Example-Cloud:x", "other:"] {
+            let messages = messages(alias);
+            assert_eq!(messages.len(), 1, "{messages:?}");
+            assert!(messages[0].contains("cloud provider"), "{messages:?}");
+        }
+        assert!(messages("example-cloud-9b").is_empty());
+        // Another name with ':' is refused for its character alone.
+        assert!(!messages("qwen3:8b")[0].contains("cloud provider"));
     }
 
     #[test]

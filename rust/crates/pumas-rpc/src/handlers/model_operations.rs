@@ -25,6 +25,7 @@ mod vision_tests;
 
 use self::types::*;
 use super::openai_gateway::{self, AccessTo, OpenAiServedModelLookup};
+use super::remote_models;
 use crate::access::{self, Caller};
 use crate::{http_transport::RequestDisconnect, server::AppState};
 use axum::{
@@ -36,6 +37,7 @@ use axum::{
 };
 use pumas_library::{
     models::{RuntimeProviderId, ServedModelStatus},
+    remote_providers::DiscoveredRemoteModel,
     OpenAiGatewayEndpoint,
 };
 use std::sync::{
@@ -64,12 +66,34 @@ fn reject(id: Option<String>, rejection: impl Into<Rejection>) -> Response {
     let rejection = rejection.into();
     error(status_for(rejection.code), id, rejection, false)
 }
+/// The model a caller named.
+enum Selected {
+    Local(Box<ServedModelStatus>),
+    Remote(Box<DiscoveredRemoteModel>),
+}
+
+/// The served model an operation runs on.
 async fn selected(
     state: &AppState,
     caller: &Caller,
     model: &str,
     profile: Option<&str>,
 ) -> Result<Box<ServedModelStatus>, Rejection> {
+    match named(state, caller, model, profile).await? {
+        Selected::Local(model) => Ok(model),
+        Selected::Remote(model) => Err(Rejection::new(
+            ErrorCode::CapabilityUnavailable,
+            remote_models::refusal(&model),
+        )),
+    }
+}
+
+async fn named(
+    state: &AppState,
+    caller: &Caller,
+    model: &str,
+    profile: Option<&str>,
+) -> Result<Selected, Rejection> {
     let target = match profile {
         Some(profile) => format!("model \"{model}\" on profile \"{profile}\""),
         None => format!("model \"{model}\""),
@@ -80,7 +104,8 @@ async fn selected(
         operation: &[],
     };
     match openai_gateway::find_selected_served_model(state, access, model, profile).await {
-        Ok(OpenAiServedModelLookup::Found(model)) => Ok(model),
+        Ok(OpenAiServedModelLookup::Found(model)) => Ok(Selected::Local(model)),
+        Ok(OpenAiServedModelLookup::Remote(model)) => Ok(Selected::Remote(model)),
         Ok(OpenAiServedModelLookup::NotFound) => Err(Rejection::new(
             ErrorCode::ModelNotFound,
             format!("no served {target}; list served models with GET /v1/served-models"),
@@ -119,12 +144,16 @@ pub async fn handle_capabilities(
     if let Some(Err(rejection)) = query.profile.as_deref().map(projection::valid_profile) {
         return reject(None, rejection);
     }
-    let served = match selected(&state, &caller, &query.model, query.profile.as_deref()).await {
-        Ok(model) => model,
-        Err(rejection) => return reject(None, rejection),
-    };
     let policy = match access_policy(&state) {
         Ok(policy) => policy,
+        Err(rejection) => return reject(None, rejection),
+    };
+    let served = match named(&state, &caller, &query.model, query.profile.as_deref()).await {
+        Ok(Selected::Local(model)) => model,
+        Ok(Selected::Remote(model)) => {
+            let described = remote_models::capabilities(&model, &policy, &caller);
+            return Json(ModelCapabilitiesReply::Described(Box::new(described))).into_response();
+        }
         Err(rejection) => return reject(None, rejection),
     };
     let (modalities, mut capabilities) = describe(&state, &served).await;
@@ -144,6 +173,11 @@ pub async fn handle_capabilities(
             capabilities,
             tool_calls: served.tool_calls.clone(),
             reasoning: served.reasoning.clone(),
+            execution_location: remote_models::execution_location(&served),
+            remote: None,
+            pricing: None,
+            pricing_reason: None,
+            data_controls: Default::default(),
         },
     )))
     .into_response()
@@ -260,11 +294,8 @@ pub async fn handle_served_models(State(state): State<Arc<AppState>>, caller: Ca
             .map(|model| model_license(&state, &model.model_id)),
     )
     .await;
-    let models = served
-        .iter()
-        .zip(described)
-        .zip(licenses)
-        .map(|((model, (modalities, mut capabilities)), license)| {
+    let models = served.iter().zip(described).zip(licenses).map(
+        |((model, (modalities, mut capabilities)), license)| {
             keep_allowed(&policy, &caller, model, &mut capabilities);
             ServedModelEntry {
                 model: served_alias(model).to_owned(),
@@ -279,9 +310,23 @@ pub async fn handle_served_models(State(state): State<Arc<AppState>>, caller: Ca
                 capabilities,
                 tool_calls: model.tool_calls.clone(),
                 reasoning: model.reasoning.clone(),
+                execution_location: remote_models::execution_location(model),
+                remote: None,
+                pricing: None,
+                pricing_reason: None,
+                data_controls: Default::default(),
             }
-        })
+        },
+    );
+    let remote = remote_models::granted(&state, &policy, &caller);
+    let mut models: Vec<_> = models
+        .chain(
+            remote
+                .iter()
+                .map(|model| remote_models::served_entry(model, &policy, &caller)),
+        )
         .collect();
+    models.sort_by(|left, right| (&left.model, &left.profile).cmp(&(&right.model, &right.profile)));
     Json(ServedModelsResponse {
         supported_contract_versions: vec![CONTRACT_VERSION],
         max_request_bytes: MAX_BYTES,
@@ -916,7 +961,9 @@ async fn operation_descriptors(
 
 /// Modalities a capability's protocol can carry and those it produces. A
 /// descriptor accepts the intersection with what the served model declares.
-fn protocol_modalities(capability: Capability) -> (&'static [Modality], &'static [Modality]) {
+pub(super) fn protocol_modalities(
+    capability: Capability,
+) -> (&'static [Modality], &'static [Modality]) {
     use Modality::*;
     match capability {
         Capability::ChatGeneration => (&[Text, Image, Audio, Video], &[Text]),
@@ -1795,7 +1842,7 @@ fn embedding_bounds(
 /// The qualified transcription adapter's fixed native generation bound
 /// (`torch-server/owned_model_operations.py`); it accepts no other value.
 const AUDIO_MAX_OUTPUT_TOKENS: u32 = 512;
-fn bound(option: OptionName, minimum: f64, maximum: f64) -> OptionBound {
+pub(super) fn bound(option: OptionName, minimum: f64, maximum: f64) -> OptionBound {
     OptionBound {
         option,
         minimum,

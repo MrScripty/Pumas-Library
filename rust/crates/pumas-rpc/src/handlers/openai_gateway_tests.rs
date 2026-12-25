@@ -945,7 +945,8 @@ async fn models_list_keeps_healthy_routes_and_reports_a_lost_routers_models_unav
     // `data` keeps meaning "routable now": only the healthy model is in it.
     assert_eq!(
         body["data"],
-        json!([{"id":"healthy","object":"model","created":0,"owned_by":"pumas","profiles":["other"]}])
+        json!([{"id":"healthy","object":"model","created":0,"owned_by":"pumas","profiles":["other"],
+                "execution_location":"local","provider":"llama_cpp"}])
     );
     // The lost router's model is reported additively, with the reason.
     assert_eq!(

@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and its price with its age, or why there is none. When a read fails, the last
   list and prices stay, marked as old. The owner can enter a price of their
   own. The API key goes only to the origin it was entered for.
+- Models of cloud providers in `/v1/models`, `/v1/served-models` and
+  `/v1/capabilities`, for callers the owner granted them, with the provider's
+  state, the price with its source and age, and when the facts were read. Every
+  entry now says where the work runs in `execution_location` (`local` or
+  `remote`); a model on an external server on another machine is `remote` too.
+  A request to a cloud model is still refused with the reason. A served alias
+  that begins with a cloud provider's id and `:` is refused.
 - The desktop app can set up cloud providers: `get_remote_providers`,
   `set_remote_provider`, `get_remote_catalog` and `refresh_remote_catalog` over
   JSON-RPC, with state changes on `/events/remote-provider-updates`. No answer

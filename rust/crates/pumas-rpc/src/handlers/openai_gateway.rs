@@ -25,6 +25,7 @@ use pumas_library::models::{
     ModelServeErrorCode, RuntimeEndpointUrl, RuntimeLifecycleState, RuntimeProviderId,
     ServedModelLoadState, ServedModelStatus, ServingStatusSnapshot,
 };
+use pumas_library::remote_providers::DiscoveredRemoteModel;
 use pumas_library::runtime_profiles::OwnedRuntimeProfileObservation;
 use pumas_library::{OpenAiGatewayEndpoint, ProviderRegistry};
 use serde_json::{json, Map, Value};
@@ -485,7 +486,8 @@ pub async fn handle_openai_models(
                         .is_allowed()
                 });
             }
-            model_list_response(listed, &works, &facts)
+            let remote = super::remote_models::granted(&state, &policy, &caller);
+            model_list_response(listed, &works, &facts, &remote)
         }
         Err(error) => openai_public_error_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -527,6 +529,7 @@ fn openai_models_snapshot_response(snapshot: ServingStatusSnapshot) -> Response 
         partition_model_list(snapshot, Vec::new()),
         &std::collections::HashMap::new(),
         &std::collections::HashMap::new(),
+        &[],
     )
 }
 
@@ -743,33 +746,49 @@ fn model_list_response(
     listed: ModelListPartition,
     torch_works: &std::collections::HashMap<String, TorchWork>,
     facts: &ModelListFactsByServing,
+    remote: &[DiscoveredRemoteModel],
 ) -> Response {
     let ModelListPartition {
         routable,
         mut unroutable,
         router_reconnecting,
     } = listed;
-    if routable.is_empty() && router_reconnecting {
+    if routable.is_empty() && remote.is_empty() && router_reconnecting {
         return router_observation_unavailable(
             "Managed router model discovery is unavailable; retry after observation reconnects",
         );
     }
-    let data = openai_model_entries(
+    let mut data = openai_model_entries(
         routable,
         |model| model,
         |model, profile| {
             let work = torch_works.get(&model.model_id).copied();
             let model_facts = facts.get(&(model.model_id.clone(), profile.clone()));
+            let location = super::remote_models::execution_location(&model);
+            let provider = super::model_operations::enum_name(&model.provider);
             let mut entry = openai_model_entry_with(model, work, model_facts);
             entry["profiles"] = json!([profile]);
+            entry["execution_location"] = json!(location);
+            entry["provider"] = json!(provider);
             entry
         },
     );
+    let mut unavailable = Vec::new();
+    for model in remote {
+        match super::remote_models::openai_entry(model) {
+            Ok(entry) => data.push(entry),
+            Err(entry) => unavailable.push(entry),
+        }
+    }
+    let by_id = |entries: &mut Vec<Value>| {
+        entries.sort_by(|left, right| left["id"].as_str().cmp(&right["id"].as_str()));
+    };
+    by_id(&mut data);
     let mut list = json!({
         "object": "list",
         "data": data
     });
-    if !unroutable.is_empty() {
+    if !unroutable.is_empty() || !unavailable.is_empty() {
         // One entry per ID and profile: each serving has its own reason (one
         // may need a restart, another only a retry).
         unroutable.sort_by(|left, right| {
@@ -786,17 +805,15 @@ fn model_list_response(
             openai_model_id(&left.model) == openai_model_id(&right.model)
                 && left.model.profile_id == right.model.profile_id
         });
-        let unavailable = unroutable
-            .iter()
-            .map(|unroutable| {
-                json!({
-                    "id": openai_model_id(&unroutable.model),
-                    "profiles": [unroutable.model.profile_id.as_str()],
-                    "code": ModelServeErrorCode::EndpointUnavailable,
-                    "reason": unroutable.reason,
-                })
+        unavailable.extend(unroutable.iter().map(|unroutable| {
+            json!({
+                "id": openai_model_id(&unroutable.model),
+                "profiles": [unroutable.model.profile_id.as_str()],
+                "code": ModelServeErrorCode::EndpointUnavailable,
+                "reason": unroutable.reason,
             })
-            .collect();
+        }));
+        by_id(&mut unavailable);
         list["unavailable"] = Value::Array(unavailable);
     }
     Json(list).into_response()
@@ -851,7 +868,14 @@ fn keep_facts_every_profile_shares(entry: &mut Value, other: &Value) {
             engine.remove("version");
         }
     }
-    for key in ["context_length", "device", "tool_calls", "reasoning"] {
+    for key in [
+        "context_length",
+        "device",
+        "tool_calls",
+        "reasoning",
+        "execution_location",
+        "provider",
+    ] {
         if entry.get(key) != other.get(key) {
             entry.remove(key);
         }
@@ -1002,6 +1026,9 @@ pub(super) async fn dispatch_openai(
             }
             Ok(OpenAiServedModelLookup::Denied(denial)) => {
                 return access::denied(request_path, &denial.reason);
+            }
+            Ok(OpenAiServedModelLookup::Remote(model)) => {
+                return remote_model_response(&model);
             }
             Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
                 return openai_error_response_with_code(StatusCode::CONFLICT, code, message);
@@ -1362,6 +1389,9 @@ async fn handle_image_generation(
             }
             Ok(OpenAiServedModelLookup::Denied(denial)) => {
                 return access::denied("/v1/images/generations", &denial.reason);
+            }
+            Ok(OpenAiServedModelLookup::Remote(model)) => {
+                return remote_model_response(&model);
             }
             Ok(OpenAiServedModelLookup::Ambiguous { code, message }) => {
                 return openai_error_response_with_code(StatusCode::CONFLICT, code, message);
@@ -1869,6 +1899,8 @@ pub(super) enum OpenAiServedModelLookup {
     Unavailable(UnroutableTarget),
     /// The caller may not use it for this operation.
     Denied(Denial),
+    /// A cloud provider's model the caller may use.
+    Remote(Box<DiscoveredRemoteModel>),
     Ambiguous {
         code: ModelServeErrorCode,
         message: String,
@@ -1893,6 +1925,15 @@ fn unroutable_target_response(target: UnroutableTarget) -> Response {
         StatusCode::SERVICE_UNAVAILABLE,
         ModelServeErrorCode::EndpointUnavailable,
         target.reason,
+    )
+}
+
+/// A request for a cloud provider's model is not sent: 503 with the reason.
+fn remote_model_response(model: &DiscoveredRemoteModel) -> Response {
+    openai_error_response_with_code(
+        StatusCode::SERVICE_UNAVAILABLE,
+        ModelServeErrorCode::EndpointUnavailable,
+        super::remote_models::refusal(model),
     )
 }
 
@@ -2051,6 +2092,12 @@ pub(super) async fn find_selected_served_model(
         })
         .map(|model| model.model_id.clone())
         .collect();
+    if named.is_empty() {
+        let remote = super::remote_models::find(state, &policy, access, requested_model, profile);
+        if let Some(found) = remote {
+            return Ok(found);
+        }
+    }
     let found = resolve_openai_served_model(snapshot, requested_model);
     let denial = match &found {
         OpenAiServedModelLookup::Found(model) => denied(&model.model_id),

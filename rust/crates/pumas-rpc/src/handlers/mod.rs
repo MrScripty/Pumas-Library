@@ -31,6 +31,8 @@ mod plugin_target;
 mod plugins;
 mod process;
 #[cfg(feature = "inference-plugins")]
+mod remote_models;
+#[cfg(feature = "inference-plugins")]
 pub(crate) mod remote_providers;
 #[cfg(feature = "inference-plugins")]
 pub(crate) mod runtime_probes;

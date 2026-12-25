@@ -35,6 +35,8 @@ has its own service name, `pumas-library.<kind>`:
 | S3 source credentials | `pumas-library.s3-source` (unchanged) | source ID |
 | Hugging Face token | `pumas-library.huggingface-token` | `default` |
 | GitHub API token | `pumas-library.github-token` | `default` |
+| Connector enrolment token | `pumas-library.connector-token` | `<plugin ID>:<gateway origin>:<box>` |
+| Endpoint key (ADR 0018) | `pumas-library.endpoint-key` | key ID |
 
 S3 keeps its existing service name and entry format, so credentials saved by
 earlier versions load unchanged. Secret values are held in a `Secret` type

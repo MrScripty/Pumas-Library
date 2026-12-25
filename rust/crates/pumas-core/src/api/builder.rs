@@ -852,6 +852,21 @@ impl PumasApiBuilder {
             hf_client.clone(),
             &runtime_tasks,
         );
+        let access_policy = {
+            let metadata_dir = self
+                .launcher_root
+                .join("launcher-data")
+                .join(crate::config::PathsConfig::METADATA_DIR_NAME);
+            let secrets = self.secret_store.clone();
+            let lifetime = store_lifetime.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::access::AccessPolicy::open_owned(&metadata_dir, secrets, lifetime)
+            })
+            .await
+            .map_err(|error| {
+                PumasError::Other(format!("the access policy could not be opened: {error}"))
+            })?
+        };
         let primary_state = Arc::new(PrimaryState {
             _state: state,
             network_manager,
@@ -862,6 +877,7 @@ impl PumasApiBuilder {
             model_library,
             hf_client,
             secret_store: self.secret_store.clone(),
+            access_policy,
             acquisition,
             intent_service,
             card_media,
@@ -892,8 +908,8 @@ impl PumasApiBuilder {
             instance_shutdown: std::sync::OnceLock::new(),
         });
         // Records outside the model index that name a model follow it when the
-        // library relocates it: completed downloads and runtime routes. Weak:
-        // the primary owns the library.
+        // library relocates it: completed downloads, runtime routes and access
+        // grants. Weak: the primary owns the library.
         let relocation_primary = Arc::downgrade(&primary_state);
         primary_state
             .model_library
@@ -914,6 +930,17 @@ impl PumasApiBuilder {
                         tracing::warn!(
                             "Runtime routes for relocated model {old} could not follow it to \
                              {new}: {error}"
+                        );
+                    }
+                    let access = primary.access_policy.clone();
+                    let (from, to) = (old.clone(), new.clone());
+                    let moved =
+                        tokio::task::spawn_blocking(move || access.relocate_model(&from, &to))
+                            .await;
+                    if !matches!(moved, Ok(Ok(()))) {
+                        tracing::warn!(
+                            "Access grants for relocated model {old} could not follow it to \
+                             {new}: {moved:?}"
                         );
                     }
                 })

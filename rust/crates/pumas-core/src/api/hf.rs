@@ -4768,6 +4768,10 @@ pub(super) mod tests {
             acquisition: client.acquisition.clone(),
             hf_client: Some(client),
             secret_store: crate::secret_store::SecretStore::platform_default(),
+            access_policy: crate::access::AccessPolicy::open(
+                root,
+                crate::secret_store::SecretStore::platform_default(),
+            ),
             intent_service,
             runtime_tasks: tasks.clone(),
             reconciliation: Arc::new(ReconciliationCoordinator::new(

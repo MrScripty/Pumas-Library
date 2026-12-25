@@ -205,6 +205,8 @@ pub(crate) struct PrimaryState {
     pub(crate) hf_client: Option<Arc<model_library::HuggingFaceClient>>,
     /// The one store of secrets kept between sessions (ADR 0016).
     pub(crate) secret_store: crate::secret_store::SecretStore,
+    /// Who may use which model (ADR 0018 section 6).
+    pub(crate) access_policy: crate::access::AccessPolicy,
     pub(crate) acquisition: Arc<crate::acquisition::AcquisitionService>,
     pub(crate) intent_service: Arc<crate::intent::IntentService>,
     pub(crate) card_media: Arc<super::card_media::CardMediaService>,
@@ -1664,6 +1666,10 @@ impl PrimaryState {
             acquisition,
             hf_client: None,
             secret_store: crate::secret_store::SecretStore::platform_default(),
+            access_policy: crate::access::AccessPolicy::open(
+                root,
+                crate::secret_store::SecretStore::platform_default(),
+            ),
             runtime_tasks: tasks,
             reconciliation: Arc::new(ReconciliationCoordinator::new(
                 Duration::ZERO,

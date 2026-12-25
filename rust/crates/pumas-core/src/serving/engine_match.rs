@@ -19,6 +19,7 @@ use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
 
+use crate::model_library::components::{PartKind, RUNTIME_SLOTS};
 use crate::model_library::ModelType;
 use crate::models::{ModelServeError, ModelServeErrorCode, RuntimeProviderId};
 use crate::providers::{ExecutableArtifactFormat, ProviderBehavior, ProviderRegistry, ServingTask};
@@ -241,17 +242,82 @@ pub(crate) struct ProviderRefusal {
     pub message: Cow<'static, str>,
 }
 
+/// What a library model's primary file shows about running it, beyond its
+/// format and the model's task.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PrimaryFileFacts {
+    /// A reranker GGUF without the head its scores come from.
+    pub reranker_without_ranking_head: bool,
+    /// Why a language-model engine cannot load the file, when its header
+    /// shows that it holds another kind of model.
+    pub not_a_language_model: Option<String>,
+}
+
+/// Why the GGUF at `path` is not a language model, from its header, naming
+/// the engines of `registry` that take it. `None` for a language model and
+/// for a header that cannot be read, which the engine reports itself.
+/// Blocking.
+pub(crate) fn gguf_not_a_language_model(
+    path: &std::path::Path,
+    task: &ModelServingTask,
+    registry: &ProviderRegistry,
+) -> Option<String> {
+    let facts = crate::model_library::part_files::part_file_facts(path);
+    let architecture = facts.architecture.as_deref()?;
+    // llama.cpp's loader needs a context length and a vocabulary; a vision
+    // projector is loaded beside a language model, never as one.
+    if facts.unreadable.is_some()
+        || (facts.language_header && facts.kind != Some(PartKind::VisionProjector))
+    {
+        return None;
+    }
+    let Some(kind) = facts.kind else {
+        return Some(format!(
+            "its file is not a language model. The header names the `{architecture}` \
+             architecture, without the context length and vocabulary a language model has"
+        ));
+    };
+    let what = kind.label();
+    let engines: Vec<&ProviderBehavior> = RUNTIME_SLOTS
+        .iter()
+        .filter(|runtime| runtime.loads_as_model(kind))
+        .filter_map(|runtime| registry.get(runtime.provider))
+        .collect();
+    let advice = match engines.as_slice() {
+        [] => "Use it as a part of the model it belongs to.".to_string(),
+        engines => {
+            let names: Vec<&str> = engines
+                .iter()
+                .map(|engine| engine.display_name.as_str())
+                .collect();
+            let category = if engines
+                .iter()
+                .any(|engine| task_refusal(task, engine).is_none())
+            {
+                ""
+            } else {
+                "; set the model's category to diffusion or video first"
+            };
+            format!("Run it on {}{category}.", names.join(" or "))
+        }
+    };
+    Some(format!(
+        "its file is a `{architecture}` {what}, not a language model. {advice}"
+    ))
+}
+
 pub(crate) const MISSING_ARTIFACT: ProviderRefusal = ProviderRefusal {
     code: ModelServeErrorCode::ModelNotExecutable,
     message: Cow::Borrowed("model has no executable primary artifact"),
 };
 
 /// Whether `behavior` can run a model with these artifacts and this task.
-/// The artifact is checked first, then the task, then the reranker's head.
+/// The artifact is checked first, then the task, then what the
+/// file's own header shows.
 pub(crate) fn provider_model_refusal(
     artifacts: ModelArtifacts<'_>,
     task: &ModelServingTask,
-    reranker_without_ranking_head: bool,
+    file: &PrimaryFileFacts,
     behavior: &ProviderBehavior,
 ) -> Option<ProviderRefusal> {
     let loads_artifact = match artifacts {
@@ -276,7 +342,17 @@ pub(crate) fn provider_model_refusal(
     if let Some(refusal) = task_refusal(task, behavior) {
         return Some(refusal);
     }
-    if reranker_without_ranking_head && behavior.supports_serving_task(ServingTask::Reranking) {
+    if let Some(reason) = &file.not_a_language_model {
+        if !generates_media(behavior) {
+            let engine = &behavior.display_name;
+            return Some(ProviderRefusal {
+                code: ModelServeErrorCode::InvalidFormat,
+                message: Cow::Owned(format!("{engine} cannot run this model: {reason}")),
+            });
+        }
+    }
+    if file.reranker_without_ranking_head && behavior.supports_serving_task(ServingTask::Reranking)
+    {
         return Some(ProviderRefusal {
             code: ModelServeErrorCode::InvalidFormat,
             message: Cow::Borrowed(
@@ -289,6 +365,18 @@ pub(crate) fn provider_model_refusal(
         });
     }
     None
+}
+
+/// Whether the engine generates images, video or 3D models, so its models
+/// need not be language models.
+fn generates_media(behavior: &ProviderBehavior) -> bool {
+    [
+        ServingTask::ImageGeneration,
+        ServingTask::VideoGeneration,
+        ServingTask::MeshGeneration,
+    ]
+    .iter()
+    .any(|task| behavior.supports_serving_task(*task))
 }
 
 fn task_refusal(task: &ModelServingTask, behavior: &ProviderBehavior) -> Option<ProviderRefusal> {
@@ -341,19 +429,17 @@ pub struct RuntimeProviderMatch {
 pub(crate) fn match_providers(
     artifacts: ModelArtifacts<'_>,
     task: &ModelServingTask,
-    reranker_without_ranking_head: bool,
+    file: &PrimaryFileFacts,
     registry: &ProviderRegistry,
 ) -> Vec<RuntimeProviderMatch> {
     registry
         .providers()
         .into_iter()
         .map(|behavior| {
-            let refusal =
-                provider_model_refusal(artifacts, task, reranker_without_ranking_head, behavior)
-                    .map(|refusal| {
-                        ModelServeError::non_critical(refusal.code, refusal.message)
-                            .for_provider(behavior.provider)
-                    });
+            let refusal = provider_model_refusal(artifacts, task, file, behavior).map(|refusal| {
+                ModelServeError::non_critical(refusal.code, refusal.message)
+                    .for_provider(behavior.provider)
+            });
             RuntimeProviderMatch {
                 provider: behavior.provider,
                 display_name: behavior.display_name.clone(),
@@ -383,7 +469,12 @@ pub fn search_result_engines(
             }
             listed
         });
-    let providers = match_providers(ModelArtifacts::Listed(&listed), &task, false, registry);
+    let providers = match_providers(
+        ModelArtifacts::Listed(&listed),
+        &task,
+        &PrimaryFileFacts::default(),
+        registry,
+    );
     (task, providers)
 }
 

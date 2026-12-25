@@ -936,3 +936,55 @@ async fn router_context_preparation_skips_matching_context_and_rejects_unconfirm
         }
     }
 }
+
+/// Whether the router is released after a load failed with this catalog.
+async fn settled_after_failure(
+    row: &'static str,
+    out_of_time: bool,
+    ownership: impl Fn() -> bool,
+) -> bool {
+    let app = axum::Router::new().route(
+        "/v1/models",
+        axum::routing::get(move || async move {
+            format!(r#"{{"data":[{{"id":"models/example.gguf","status":{row}}}]}}"#)
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await });
+    let now = tokio::time::Instant::now();
+    let settled = failed_load_settled(
+        &crate::provider_clients::LlamaCppRouterClient::new(reqwest::Client::new()),
+        &endpoint,
+        "models/example.gguf",
+        if out_of_time {
+            now
+        } else {
+            now + Duration::from_secs(5)
+        },
+        || Ok(ownership()),
+        || Ok(true),
+    )
+    .await;
+    server.abort();
+    settled
+}
+
+#[tokio::test]
+async fn a_failed_load_releases_the_router_only_when_the_model_is_known_to_be_unloaded() {
+    let failed = r#"{"value":"unloaded","failed":true,"exit_code":1}"#;
+    assert!(settled_after_failure(failed, false, || true).await);
+    // The router refused the load without starting anything.
+    assert!(settled_after_failure(r#"{"value":"unloaded"}"#, false, || true).await);
+
+    assert!(!settled_after_failure(r#"{"value":"loading"}"#, false, || true).await);
+    assert!(!settled_after_failure(failed, true, || true).await);
+    assert!(!settled_after_failure(failed, false, || false).await);
+    // The process changed while the catalog was read.
+    let asked = std::cell::Cell::new(0);
+    let changes = || {
+        asked.set(asked.get() + 1);
+        asked.get() == 1
+    };
+    assert!(!settled_after_failure(failed, false, changes).await);
+}

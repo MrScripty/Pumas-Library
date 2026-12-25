@@ -278,7 +278,7 @@ fn run_options_fixture(registry: &ProviderRegistry, sampled: bool) -> ModelRunOp
         &RunOptionFacts {
             model_id: "llm/qwen/qwen3-8b".into(),
             primary_artifact_format: Some(ExecutableArtifactFormat::Gguf),
-            reranker_without_ranking_head: false,
+            primary_file: Default::default(),
             model_task: pumas_library::serving::ModelServingTask::resolve(
                 "llm",
                 [Some("text-generation")],

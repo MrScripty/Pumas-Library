@@ -10,9 +10,12 @@
 //! Generations are `sd-server` jobs: submitted, polled for progress, and
 //! cancelled through the job API when the caller leaves.
 use crate::provider_clients::ProviderHttp;
+use pumas_library::model_library::parts::{PartsRecipe, PartsRecipeSlot};
 use pumas_library::models::RuntimeProfileId;
+use pumas_library::sd_cpp_distribution::RecipeServer;
 use serde::Deserialize;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -47,6 +50,11 @@ pub struct Recipe {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
+    pub description: Option<String>,
+    /// The page of the model the recipe is for.
+    #[serde(default)]
+    pub model_url: Option<String>,
+    #[serde(default)]
     pub slots: Vec<RecipeSlot>,
     #[serde(default)]
     pub required_any: Vec<Vec<String>>,
@@ -58,6 +66,27 @@ pub struct Recipe {
     pub video_constraints: Option<VideoConstraints>,
     #[serde(default)]
     pub defaults: serde_json::Map<String, serde_json::Value>,
+}
+
+impl From<&Recipe> for PartsRecipe {
+    fn from(recipe: &Recipe) -> Self {
+        Self {
+            id: recipe.id.clone(),
+            name: recipe.name.clone(),
+            description: recipe.description.clone(),
+            model_url: recipe.model_url.clone(),
+            slots: recipe
+                .slots
+                .iter()
+                .map(|slot| PartsRecipeSlot {
+                    id: slot.id.clone(),
+                    label: slot.label.clone(),
+                    required: slot.required,
+                })
+                .collect(),
+            required_any: recipe.required_any.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -318,13 +347,31 @@ impl std::fmt::Display for RuntimeError {
 pub struct SdCppRuntimes {
     http: ProviderHttp,
     facts: Mutex<HashMap<RuntimeProfileId, Arc<ServedFacts>>>,
+    /// The recipes read last from an installed version, and which build they
+    /// came from. The lock is held while they are read, so a version is
+    /// started once for all who ask.
+    installed: tokio::sync::Mutex<Option<(InstalledBuild, Arc<Vec<Recipe>>)>>,
 }
+
+/// The server file recipes were read from: another version, or the same one
+/// installed again, is read again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct InstalledBuild {
+    server: PathBuf,
+    bytes: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+/// How long a version may take to answer its recipes. It answers in well
+/// under a second from a disk that is awake.
+const RECIPES_BUDGET: Duration = Duration::from_secs(60);
 
 impl SdCppRuntimes {
     pub fn new(http: ProviderHttp) -> Self {
         Self {
             http,
             facts: Mutex::new(HashMap::new()),
+            installed: Default::default(),
         }
     }
 
@@ -378,6 +425,54 @@ impl SdCppRuntimes {
         self.get::<RecipeCatalog>(endpoint, key, "/sdcpp/v1/recipes")
             .await
             .map(|catalog| catalog.recipes)
+    }
+
+    /// The recipes of the version installed in `version_dir`, read from its
+    /// own server without a model. `hold` keeps the version installed while
+    /// it runs.
+    pub async fn installed_recipes(
+        &self,
+        version_dir: &Path,
+        hold: impl Send + 'static,
+    ) -> Result<Arc<Vec<Recipe>>, String> {
+        let server = version_dir.join(pumas_library::sd_cpp_distribution::entry_relative_path());
+        let metadata = tokio::fs::metadata(&server)
+            .await
+            .map_err(|error| format!("its server file cannot be read: {error}"))?;
+        let build = InstalledBuild {
+            server,
+            bytes: metadata.len(),
+            modified: metadata.modified().ok(),
+        };
+        let mut installed = self.installed.lock().await;
+        if let Some((known, recipes)) = installed.as_ref() {
+            if *known == build {
+                return Ok(recipes.clone());
+            }
+        }
+        let server = RecipeServer::start(version_dir, hold)
+            .await
+            .map_err(|error| error.to_string())?;
+        let deadline = tokio::time::Instant::now() + RECIPES_BUDGET;
+        let recipes = loop {
+            match self.recipes(server.endpoint(), server.key()).await {
+                Ok(recipes) => break Arc::new(recipes),
+                Err(RuntimeError::Transport) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+            if let Some(reason) = server.ended() {
+                return Err(reason);
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "it did not answer within {} seconds",
+                    RECIPES_BUDGET.as_secs()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        *installed = Some((build, recipes.clone()));
+        Ok(recipes)
     }
 
     /// Submit a job; returns its id.
@@ -551,6 +646,110 @@ mod tests {
         let filled: HashSet<&str> = ["diffusion_model", "llm", "vae", "clip_l"].into();
         assert!(missing_slots(&recipe, &filled).is_empty());
         assert_eq!(unknown_slots(&recipe, &filled), ["clip_l"]);
+    }
+
+    /// Set only for the process that `installed_recipes` starts in the test
+    /// below: the arguments it was started with.
+    #[cfg(unix)]
+    const FAKE_SERVER_ARGS: &str = "PUMAS_TEST_FAKE_SD_SERVER_ARGS";
+
+    /// Not a check of its own: stands in for `sd-server` when the test below
+    /// runs this executable, and does nothing otherwise.
+    #[cfg(unix)]
+    #[test]
+    fn fake_sd_server_process() {
+        use std::io::{Read, Write};
+        let Ok(args) = std::env::var(FAKE_SERVER_ARGS) else {
+            return;
+        };
+        let args: Vec<&str> = args.lines().collect();
+        let value = |name: &str| {
+            let at = args.iter().position(|arg| *arg == name).unwrap();
+            args[at + 1]
+        };
+        assert!(std::fs::read_dir(value("--model-dir"))
+            .unwrap()
+            .next()
+            .is_none());
+        let key = std::fs::read_to_string(value("--api-key-file")).unwrap();
+        let address = format!("{}:{}", value("--listen-ip"), value("--listen-port"));
+        let listener = std::net::TcpListener::bind(address).unwrap();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut request = [0u8; 4096];
+            let read = stream.read(&mut request).unwrap();
+            let request = String::from_utf8_lossy(&request[..read]).to_ascii_lowercase();
+            let bearer = format!("authorization: bearer {}", key.trim()).to_ascii_lowercase();
+            let (status, body) = if request.contains(&bearer) {
+                (
+                    "200 OK",
+                    r#"{"recipes":[{"id":"flux3-klein","name":"Klein","slots":[{"id":"vae","required":true}],"size_multiple":16}]}"#,
+                )
+            } else {
+                ("401 Unauthorized", "{}")
+            };
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_installed_version_is_asked_once_for_its_recipes() {
+        use std::os::unix::fs::PermissionsExt;
+        let version = tempfile::tempdir().unwrap();
+        let server = version
+            .path()
+            .join(pumas_library::sd_cpp_distribution::entry_relative_path());
+        std::fs::create_dir_all(server.parent().unwrap()).unwrap();
+        let write_server = |script: String| {
+            std::fs::write(&server, script).unwrap();
+            std::fs::set_permissions(&server, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let starts = version.path().join("starts");
+        write_server(format!(
+            "#!/bin/sh\necho start >> '{}'\n{FAKE_SERVER_ARGS}=\"$(printf '%s\\n' \"$@\")\"\n\
+             export {FAKE_SERVER_ARGS}\n\
+             exec '{}' --exact sd_cpp_runtime::tests::fake_sd_server_process --nocapture\n",
+            starts.display(),
+            std::env::current_exe().unwrap().display()
+        ));
+        let runtimes = SdCppRuntimes::new(ProviderHttp::build(|builder| builder).unwrap());
+        // What keeps the version installed is let go once its server is gone.
+        let (hold, released) = tokio::sync::oneshot::channel::<()>();
+        let recipes = runtimes
+            .installed_recipes(version.path(), hold)
+            .await
+            .unwrap();
+        assert_eq!(recipes[0].id, "flux3-klein");
+        tokio::time::timeout(Duration::from_secs(20), released)
+            .await
+            .expect("the server is stopped once it answered")
+            .unwrap_err();
+        runtimes
+            .installed_recipes(version.path(), ())
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&starts).unwrap().lines().count(),
+            1,
+            "the same build is not started again"
+        );
+
+        // Another build is, and one that cannot start says why.
+        write_server("#!/bin/sh\necho 'error: unknown argument: --model-dir'\nexit 1\n".into());
+        let refused = runtimes
+            .installed_recipes(version.path(), ())
+            .await
+            .unwrap_err();
+        assert!(
+            refused.contains("unknown argument: --model-dir"),
+            "{refused}"
+        );
     }
 
     /// Upstream's `minimax-h3-image` recipe, as its server reports it.

@@ -190,7 +190,7 @@ projection rather than serializing errors directly.
 
 ## Runtime Install Integrity
 
-Ollama and llama.cpp releases are installed only from bytes that match the
+llama.cpp releases are installed only from bytes that match the
 publisher's SHA-256 digest, which Pumas reads from a fresh GitHub release API
 response. A release asset without a digest is refused, as is a download or a
 cached archive that does not hash to it; a cached archive is re-hashed before
@@ -228,11 +228,11 @@ prompts, images and outputs then cross the network unencrypted.
 
 ## Owned Runtime Processes
 
-Runtime children Pumas starts (Ollama, Torch and llama.cpp, from the legacy
+Runtime children Pumas starts (such as Torch and llama.cpp, from the legacy
 launcher and the runtime-profile owner) start from an empty environment plus an
 allowlist (`platform::child_environment`): process basics, locale, temporary
-and XDG directories, GPU selection and driver discovery, the proxy/TLS
-transport set and `OLLAMA_*` settings. Loader and interpreter injection
+and XDG directories, GPU selection and driver discovery, and the proxy/TLS
+transport set. Loader and interpreter injection
 (`LD_PRELOAD`, `LD_AUDIT`, `DYLD_*`, `PYTHONPATH`, `PYTHONHOME`, other
 `PYTHON*`), credentials such as `HF_TOKEN`, and the inherited
 `LD_LIBRARY_PATH` are no longer passed; a launch that needs a library path sets
@@ -246,7 +246,7 @@ reports a process as running only while its record matches the live process,
 and re-checks before every signal. A bare PID file (no identity, for example
 from an older Pumas), a reused PID or a record from before the current boot is
 never signalled: the stop reports it as skipped with a reason
-(`stop_ollama`/`stop_torch` return the skips) and discards the stale file.
+(`stop_torch` returns the skips) and discards the stale file.
 
 ## Dependency and Release Evidence
 

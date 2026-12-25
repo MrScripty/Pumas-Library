@@ -695,7 +695,9 @@ pub enum TorchImageError {
     BackendFailure,
     /// The sidecar response was not the typed image result.
     InvalidBackendResult,
-    /// The sidecar could not be reached or its body could not be read.
+    /// No connection to the sidecar was made: it did not get the request.
+    Unreached,
+    /// The sidecar's answer was lost: it may have done the operation.
     Transport,
     /// The loaded pipeline takes no such option (`guidance`, `strength`),
     /// refused before any generation.
@@ -764,6 +766,14 @@ impl TorchImageSampling {
 }
 
 impl TorchImageError {
+    fn not_answered(error: reqwest::Error) -> Self {
+        if error.is_connect() {
+            Self::Unreached
+        } else {
+            Self::Transport
+        }
+    }
+
     /// Stable provider error code for this failure.
     pub fn code(&self) -> &'static str {
         match self {
@@ -775,7 +785,7 @@ impl TorchImageError {
             Self::Cancelled => "cancelled",
             Self::BackendFailure => "backend_failure",
             Self::InvalidBackendResult => "invalid_backend_result",
-            Self::Transport => "transport",
+            Self::Unreached | Self::Transport => "transport",
             Self::UnsupportedOption { .. } => "unsupported_option",
             Self::UnsupportedInput { .. } => "unsupported_input",
             Self::UnusableImage => "unusable_image",
@@ -821,7 +831,9 @@ pub enum TorchOperationError {
     BackendFailure,
     /// The sidecar response was not the operation's typed result.
     InvalidBackendResult,
-    /// The sidecar could not be reached or its body could not be read.
+    /// No connection to the sidecar was made: it did not get the request.
+    Unreached,
+    /// The sidecar's answer was lost: it may have done the operation.
     Transport,
     /// The sidecar lacks something the operation needs (a host encoder, its
     /// output root), with its reason.
@@ -829,6 +841,14 @@ pub enum TorchOperationError {
 }
 
 impl TorchOperationError {
+    fn not_answered(error: reqwest::Error) -> Self {
+        if error.is_connect() {
+            Self::Unreached
+        } else {
+            Self::Transport
+        }
+    }
+
     /// Stable provider error code for this failure.
     pub fn code(&self) -> &'static str {
         match self {
@@ -840,7 +860,7 @@ impl TorchOperationError {
             Self::Cancelled => "cancelled",
             Self::BackendFailure => "backend_failure",
             Self::InvalidBackendResult => "invalid_backend_result",
-            Self::Transport => "transport",
+            Self::Unreached | Self::Transport => "transport",
             Self::Unavailable(_) => "unavailable",
         }
     }
@@ -1508,7 +1528,7 @@ impl TorchClient {
             .json(request)
             .send()
             .await
-            .map_err(|_| TorchImageError::Transport)?;
+            .map_err(TorchImageError::not_answered)?;
 
         let status = response.status();
         // Bound the body while streaming, mirroring the gateway JSON limit,
@@ -1553,7 +1573,7 @@ impl TorchClient {
             .json(&body)
             .send()
             .await
-            .map_err(|_| TorchOperationError::Transport)?;
+            .map_err(TorchOperationError::not_answered)?;
         let status = response.status();
         let mut bytes = Vec::new();
         let mut stream = response.bytes_stream();
@@ -1591,7 +1611,7 @@ impl TorchClient {
             .json(&body)
             .send()
             .await
-            .map_err(|_| TorchOperationError::Transport)?;
+            .map_err(TorchOperationError::not_answered)?;
         let status = response.status();
         let mut bytes = Vec::new();
         let mut stream = response.bytes_stream();
@@ -1647,7 +1667,7 @@ impl TorchClient {
             .json(request)
             .send()
             .await
-            .map_err(|_| TorchOperationError::Transport)?;
+            .map_err(TorchOperationError::not_answered)?;
         let status = response.status();
         let mut stream = response.bytes_stream();
         let mut pending = Vec::new();
@@ -1729,7 +1749,7 @@ impl TorchClient {
             .json(body)
             .send()
             .await
-            .map_err(|_| TorchOperationError::Transport)?;
+            .map_err(TorchOperationError::not_answered)?;
         let status = response.status();
         let mut bytes = Vec::new();
         let mut stream = response.bytes_stream();
@@ -2284,6 +2304,20 @@ mod tests {
         let request = backend.await.unwrap();
         assert!(request.starts_with("post /api/videos/generate "));
         assert!(request.contains("\"output_dir\":\"/staging/x\""));
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_told_apart_from_a_lost_answer() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let client = TorchClient::new(Some(&endpoint));
+        let ask = || client.rerank_text("model", "query", &[]);
+        let (answer, ()) = tokio::join!(ask(), async {
+            drop(listener.accept().await.unwrap());
+        });
+        assert_eq!(answer, Err(TorchOperationError::Transport));
+        drop(listener);
+        assert_eq!(ask().await, Err(TorchOperationError::Unreached));
     }
 
     #[tokio::test]

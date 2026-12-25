@@ -20,6 +20,8 @@ use super::openai_gateway_onnx::{
     parse_openai_embedding_dimensions, parse_openai_embedding_input, parse_rerank_fields,
     sorted_rerank_response, validate_openai_embedding_encoding, GatewayRequestError,
 };
+use crate::access::Caller;
+use crate::request_record::RequestRecord;
 use crate::server::AppState;
 
 pub(super) async fn handle_torch_text(
@@ -28,6 +30,7 @@ pub(super) async fn handle_torch_text(
     requested_model: &str,
     endpoint: OpenAiGatewayEndpoint,
     body: Value,
+    caller: &Caller,
 ) -> Response {
     let work = match endpoint {
         OpenAiGatewayEndpoint::Embeddings => TorchWork::TextEmbedding,
@@ -69,6 +72,7 @@ pub(super) async fn handle_torch_text(
                 Ok(parsed) => parsed,
                 Err(error) => return error.into_response(),
             };
+            caller.record(RequestRecord::sent);
             match client
                 .embed_text(&served.model_id, &input, dimensions)
                 .await
@@ -77,7 +81,7 @@ pub(super) async fn handle_torch_text(
                     result["model"] = Value::String(requested_model.to_string());
                     Json(result).into_response()
                 }
-                Err(error) => torch_error_response(error),
+                Err(error) => torch_failure(error, caller),
             }
         }
         _ => {
@@ -85,6 +89,7 @@ pub(super) async fn handle_torch_text(
                 Ok(parsed) => parsed,
                 Err(error) => return error.into_response(),
             };
+            caller.record(RequestRecord::sent);
             match client
                 .rerank_text(&served.model_id, &query, &documents)
                 .await
@@ -99,10 +104,19 @@ pub(super) async fn handle_torch_text(
                     .into_response(),
                     None => torch_error_response(TorchOperationError::InvalidBackendResult),
                 },
-                Err(error) => torch_error_response(error),
+                Err(error) => torch_failure(error, caller),
             }
         }
     }
+}
+
+fn torch_failure(error: TorchOperationError, caller: &Caller) -> Response {
+    match error {
+        TorchOperationError::Transport => caller.record(RequestRecord::result_unknown),
+        TorchOperationError::Cancelled => caller.record(RequestRecord::stopped),
+        _ => {}
+    }
+    torch_error_response(error)
 }
 
 /// One finite score per document, by index, or `None` when the sidecar's
@@ -193,5 +207,27 @@ mod tests {
             torch_error_response(TorchOperationError::BackendFailure).status(),
             StatusCode::BAD_GATEWAY
         );
+    }
+
+    #[tokio::test]
+    async fn an_answer_the_torch_runtime_lost_is_not_recorded_as_a_failure() {
+        use pumas_library::usage::{Outcome, RequestStart, UsageLedger};
+        for (error, outcome) in [
+            (TorchOperationError::Unreached, Outcome::Failed),
+            (TorchOperationError::Transport, Outcome::Unknown),
+            (TorchOperationError::Cancelled, Outcome::Cancelled),
+            (TorchOperationError::BackendFailure, Outcome::Failed),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let ledger = UsageLedger::open(directory.path());
+            let owner = Caller::owner();
+            let start = RequestStart::new("/v1/embeddings", owner.principal().clone());
+            let record = RequestRecord::begin(&ledger, start);
+            record.sent();
+            let status = torch_failure(error, &owner.with_record(record.clone())).status();
+            record.finish_with_error(None, status, false);
+            let report = ledger.report(Default::default()).await.unwrap();
+            assert_eq!(report.totals.outcomes, [(outcome, 1)].into());
+        }
     }
 }

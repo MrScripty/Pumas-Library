@@ -132,6 +132,25 @@ caller sends its key as `Authorization: Bearer <key>` on any `/v1` route.
   error shape: `{"error": {"message", "type": "pumas_error", "code"}}`.
 - An endpoint key is refused with 403 on `/rpc` and `/events/*`.
 
+## Usage records
+
+Pumas records each request that runs a model, on every `/v1` route and over
+JSON-RPC, in a ledger that only the owner reads
+([ADR 0018](../adr/0018-remote-providers-access-policy.md), section 7). A
+record holds who asked, the model, the operation, times, how it ended and the
+usage that the response reported. It holds no prompt, file or answer text.
+
+A caller may say which app and which group a request belongs to. These labels
+are for the owner's reports only; Pumas does not check them, and they change
+nothing about access.
+
+| Header | Value |
+| --- | --- |
+| `X-Pumas-App` | one line of UTF-8 text, up to 128 characters |
+| `X-Pumas-Group` | one line of UTF-8 text, up to 128 characters |
+
+A value that is not such a line is left out of the record; the request runs.
+
 ## Endpoints
 
 `GET /v1/served-models` is the discovery entry point. It returns
@@ -750,7 +769,7 @@ refused change has its `reason`.
 
 | Method | Params | Answer |
 | --- | --- | --- |
-| `get_access_policy` | none | `principals`, `grants`, `keys` (without their values), `require_endpoint_key`, the `operations` a grant can name, and `unavailable_reason` when the saved policy cannot be read |
+| `get_access_policy` | none | `principals`, `grants`, `keys` (without their values), `require_endpoint_key`, the `operations` a grant can name (each once; the name of an OpenAI endpoint works too), and `unavailable_reason` when the saved policy cannot be read |
 | `set_access_grant` | `principal`, `selector`, `operations`?, `alias`? | `grant`; it replaces the grant of the same principal and selector |
 | `remove_access_grant` | `grant_id` | the removed `grant` |
 | `check_access` | `principal`, `model_id`, `operation`? | `allowed`, with `grant_id`, or `code` and `reason` |
@@ -766,6 +785,33 @@ operation is a capability of this contract, or an OpenAI endpoint name such as
 `chat`. Without `operations`, a grant covers everything the models do. An
 OpenAI route asks for the main capability of its endpoint: `/v1/chat/completions`
 needs `chat_generation` or `chat`, also when a request has an image.
+
+The usage ledger has these methods:
+
+| Method | Params | Answer |
+| --- | --- | --- |
+| `get_usage_report` | `from`?, `to`? (RFC 3339), `group_by`?, `filter`? | `report` with `totals`, one row for each combination of the groupings, and `oldest`; the `settings`; `incomplete` with the reason when some requests could not be recorded |
+| `set_usage_settings` | `retention_days`; null keeps records until they are cleared | `settings`; older records are deleted at once |
+| `clear_usage_records` | none | `cleared`, the number of requests the deleted records stood for |
+
+`group_by` takes `principal`, `user`, `app`, `group`, `provider`, `model`,
+`operation` and `day` (in the machine's time zone). `filter` takes the same
+names except `day`, and `outcome` and `execution_location`. Totals hold the
+number of `requests`, how many ended in each way (`outcomes`), refusals by
+code, and `usage` by unit: `input_tokens`, `output_tokens`,
+`cached_input_tokens`, `reasoning_tokens`, `images`, `audio_seconds` and
+`search_calls`. Usage is what the responses reported. It is never estimated:
+`without_usage` counts the requests that ran and reported none. A refusal's code
+is kept when Pumas gave it; any other error is `http_` and its status.
+
+A request ends as `completed`, `failed`, `cancelled` (the caller left, or
+Pumas stopped it), `refused` (before a model ran, with its code) or `unknown`
+(the runtime had the request and its answer was lost or broke off, or Pumas was
+killed while it ran). A running request is not counted yet. A request that is refused
+before Pumas knows its caller, such as one with an unknown key, has no record.
+
+The totals of a connector (`get_connector_status`) are read from the same
+records, so deleting records also lowers them.
 
 ## Basalt generation defaults
 

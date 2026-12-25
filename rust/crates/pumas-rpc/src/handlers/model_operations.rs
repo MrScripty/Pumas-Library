@@ -26,6 +26,7 @@ mod vision_tests;
 use self::types::*;
 use super::openai_gateway::{self, AccessTo, OpenAiServedModelLookup};
 use crate::access::{self, Caller};
+use crate::request_record::{self, Ending, RequestRecord};
 use crate::{http_transport::RequestDisconnect, server::AppState};
 use axum::{
     body::{to_bytes, Bytes},
@@ -338,7 +339,19 @@ pub(super) async fn rpc(
         // The JSON-RPC body limit bounds the request as the route's own does.
         RpcOperation::Run => {
             let id = params.get("request").and_then(readable_request_id);
-            match serde_json::from_value::<RunModelOperationParams>(params.clone()) {
+            let mut caller = Caller::owner();
+            let record = state.api.usage_ledger().ok().map(|ledger| {
+                let start = request_record::start(&state, &caller, "rpc", None);
+                RequestRecord::begin(&ledger, start)
+            });
+            if let Some(record) = record.clone() {
+                caller = caller.with_record(record);
+            }
+            let ending = Ending::new(
+                disconnect.as_ref().map(|Extension(signal)| signal.clone()),
+                state.shutdown_request.clone(),
+            );
+            let response = match serde_json::from_value::<RunModelOperationParams>(params.clone()) {
                 // A JSON-RPC reply is one JSON value; streamed events need SSE.
                 Ok(RunModelOperationParams { request }) if request.stream => reject(
                     id,
@@ -350,7 +363,7 @@ pub(super) async fn rpc(
                     // The desktop's operations are the owner's generations,
                     // as `/v1` ones are: connector listeners pause for them.
                     let _owner = state.owner_activity.enter();
-                    operate(state, &Caller::owner(), disconnect, request).await
+                    operate(state, &caller, disconnect, request).await
                 }
                 Err(error) => reject(
                     id,
@@ -358,6 +371,10 @@ pub(super) async fn rpc(
                         "params.request does not match the contract: {error}"
                     )),
                 ),
+            };
+            match record {
+                Some(record) => request_record::observe(record, ending, response),
+                None => response,
             }
         }
         RpcOperation::ServedModels => handle_served_models(State(state), Caller::owner()).await,
@@ -408,7 +425,7 @@ fn served_alias(model: &ServedModelStatus) -> &str {
 pub(crate) fn capability_name(capability: Capability) -> String {
     enum_name(&capability)
 }
-pub(super) fn enum_name(value: &impl serde::Serialize) -> String {
+pub(crate) fn enum_name(value: &impl serde::Serialize) -> String {
     serde_json::to_value(value)
         .ok()
         .and_then(|value| value.as_str().map(str::to_owned))
@@ -530,6 +547,10 @@ async fn operate(
     request: modality::ModalityRequest,
 ) -> Response {
     let id = Some(request.request_id.clone());
+    if let Some(capability) = request.capability {
+        // Known already when the request is refused below.
+        caller.record(|record| record.set_operation(&access::capability_names(capability)));
+    }
     let mut request = request;
     if let Err(rejection) = decode_audio_files(&mut request, &state, disconnect.as_ref()).await {
         return reject(id, rejection);
@@ -570,6 +591,7 @@ async fn operate(
         Err(rejection) => return reject(id, rejection),
     };
     let operation = access::capability_names(request.capability);
+    caller.record(|record| record.set_operation(&operation));
     match access_policy(&state) {
         Ok(policy) => {
             if let Some(denial) = caller
@@ -757,6 +779,7 @@ async fn operate(
             cancellation
                 .into_inner()
                 .expect("request-local cancellation mutex"),
+            caller.clone(),
         );
     }
     let bytes = match to_bytes(response.into_body(), MAX_BYTES).await {
@@ -773,6 +796,7 @@ async fn operate(
     let result = serde_json::from_slice(&bytes)
         .map_err(|_| ErrorCode::InvalidProviderResult)
         .and_then(|value: serde_json::Value| {
+            caller.record(|record| record.report_answer(&value));
             if request.capability == Capability::ImageToText
                 && value.get("model").and_then(serde_json::Value::as_str)
                     != Some(served.model_id.as_str())

@@ -15,7 +15,9 @@ import { StopServedButton } from './components/calm/StopServedButton';
 import { TitleBar } from './components/calm/TitleBar';
 import { Toasts, useToasts } from './components/calm/Toasts';
 import { projectEngines, type Engine } from './components/calm/engines';
+import { AccessPage } from './components/calm/access/AccessPage';
 import { SharingPage } from './components/calm/sharing/SharingPage';
+import { UsagePage } from './components/calm/usage/UsagePage';
 import type { CalmView, EngineSetupNeed, LibraryFilter } from './components/calm/navigation';
 import { useThemePreference } from './components/calm/useThemePreference';
 import { useStatus } from './hooks/useStatus';
@@ -385,7 +387,7 @@ export default function InferencePluginsApp() {
         view={view}
         engines={engines}
         showEngines={true}
-        showSharing={true}
+        showServing={true}
         ramTotalBytes={systemResources?.ram.total ?? null}
         vramTotalBytes={systemResources?.gpu.memory_total ?? null}
         onNavigate={navigate}
@@ -411,6 +413,10 @@ export default function InferencePluginsApp() {
           />
         ) : view.kind === 'sharing' ? (
           <SharingPage libraryModels={libraryModels} theme={theme.resolved} />
+        ) : view.kind === 'access' ? (
+          <AccessPage libraryModels={libraryModels} onCopy={copy} onShowSharing={() => setView({ kind: 'sharing' })} />
+        ) : view.kind === 'usage' ? (
+          <UsagePage libraryModels={libraryModels} engineNames={engineNames} />
         ) : view.kind === 'engine' ? (
           <div className="view">
             <p className="note">This engine is not registered by the backend.</p>

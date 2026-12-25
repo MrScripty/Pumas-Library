@@ -26,7 +26,8 @@ pub(crate) struct AccessPolicyOutcome {
     pub(crate) keys: Vec<EndpointKeyRecord>,
     /// Whether `/v1` and model operations refuse requests without a key.
     pub(crate) require_endpoint_key: bool,
-    /// The names `operations` may use.
+    /// The operations a grant can name, each once. The name of an OpenAI
+    /// endpoint, such as `chat`, can be used too.
     pub(crate) operations: BTreeSet<OperationName>,
     /// Why the saved policy cannot be used, when it cannot: only the
     /// built-in grant then applies and no change is accepted.

@@ -17,9 +17,10 @@ use super::super::model_operations::{
 };
 use super::super::{
     AccessGrant, AccessGrantOutcome, AccessPolicyOutcome, AccessPrincipal, AccessSettingsOutcome,
-    CheckAccessOutcome, EndpointKeyOutcome, LauncherVersionOutcome, OllamaCreateModelOutcome,
-    OllamaModelsOutcome, OllamaRunningModelsOutcome, OperationStatusOutcome, PluginsOutcome,
-    RuntimeProfileStopOutcome,
+    CheckAccessOutcome, ClearUsageOutcome, EndpointKeyOutcome, LauncherVersionOutcome,
+    OllamaCreateModelOutcome, OllamaModelsOutcome, OllamaRunningModelsOutcome,
+    OperationStatusOutcome, PluginsOutcome, RuntimeProfileStopOutcome, UsageReportOutcome,
+    UsageSettingsOutcome,
 };
 use pumas_library::access::{
     DenialCode, EndpointKeyRecord, ModelRef, ModelSelector, OperationName, Principal,
@@ -35,6 +36,9 @@ use pumas_library::models::{
     UnserveModelResponse,
 };
 use pumas_library::plugins::{ApiEndpoint, PanelSection};
+use pumas_library::usage::{
+    Outcome, UsageReport, UsageReportRow, UsageSettings, UsageTotals, UsageUnit,
+};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -373,6 +377,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             &crate::plugins::registry()
         ))?,
         "access": access_fixtures()?,
+        "usage": usage_fixtures(),
         "operation_status_success": serde_json::to_value(OperationStatusOutcome::success())?,
         "operation_status_failed": serde_json::to_value(OperationStatusOutcome::failed())?,
         "operation_status_failed_because": serde_json::to_value(
@@ -538,6 +543,50 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         }},
         "serve_model_request": {"request": serve_request},
     }))
+}
+
+/// One reply of each usage ledger method.
+fn usage_fixtures() -> Value {
+    let totals = UsageTotals {
+        requests: 4,
+        outcomes: Outcome::ALL.map(|outcome| (outcome, 1)).into(),
+        refusals: [("access_denied".to_owned(), 1)].into(),
+        usage: UsageUnit::ALL.map(|unit| (unit, 1.5)).into(),
+        without_usage: 1,
+    };
+    serde_json::json!({
+        "report": UsageReportOutcome {
+            success: true,
+            report: Some(UsageReport {
+                totals: totals.clone(),
+                rows: vec![UsageReportRow {
+                    key: [
+                        ("principal".to_owned(), Some("owner".to_owned())),
+                        ("app".to_owned(), None),
+                    ]
+                    .into(),
+                    totals,
+                }],
+                oldest: Some("2026-12-25T00:00:00+00:00".into()),
+            }),
+            settings: Some(UsageSettings { retention_days: Some(90) }),
+            reason: None,
+            incomplete: Some("fixture".into()),
+        },
+        "report_refused": UsageReportOutcome {
+            success: false,
+            report: None,
+            settings: None,
+            reason: Some("fixture".into()),
+            incomplete: None,
+        },
+        "settings": UsageSettingsOutcome {
+            success: true,
+            settings: Some(UsageSettings::default()),
+            reason: None,
+        },
+        "cleared": ClearUsageOutcome { success: true, cleared: 4, reason: None },
+    })
 }
 
 /// One reply of each access policy method.

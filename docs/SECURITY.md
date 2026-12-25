@@ -156,6 +156,16 @@ the owner requires one (off by default). A key that is unknown, rotated or
 revoked is refused with 401. The desktop's routes (`/rpc`, `/events/*`) refuse
 endpoint keys, and stay limited to loopback callers without a browser origin.
 
+### Usage records
+
+`launcher-data/usage/ledger.db` has one record for each request that runs a
+model ([ADR 0018](adr/0018-remote-providers-access-policy.md), section 7): the
+principal, model, operation, times, outcome, a refusal's code, the usage the
+response reported, and the app and group labels the caller sent. It holds no
+prompt, file or answer text, no error message and no key. Records stay on this
+machine, are kept until the owner sets a retention or clears them, and are not
+sent anywhere.
+
 ### Redaction
 
 Hugging Face tokens and other secrets must never appear in logs, errors, URLs,

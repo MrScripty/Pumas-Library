@@ -81,6 +81,7 @@ async fn run_operation(
     operation: Value,
 ) -> Result<Value, Response> {
     let body = Bytes::from(serde_json::to_vec(&operation).expect("operation is serializable"));
+    let record = caller.clone();
     let response = handle_model_operations(State(state), caller, disconnect, Ok(body)).await;
     let status = response.status();
     let bytes = to_bytes(response.into_body(), MAX_OPERATION_RESPONSE_BYTES)
@@ -100,6 +101,7 @@ async fn run_operation(
         )
     })?;
     if let Some(result) = value.get("result") {
+        record.record(|record| record.report_answer(&value));
         return Ok(result.clone());
     }
     let error = &value["error"];

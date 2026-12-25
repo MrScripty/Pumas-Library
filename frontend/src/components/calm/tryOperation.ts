@@ -280,7 +280,7 @@ export function buildRequest(
 export function pcmToWav(
   pcm: Uint8Array,
   format: { encoding: 'pcm_s16le' | 'pcm_f32le'; sampleRate: number; channels: number }
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   const bytesPerSample = format.encoding === 'pcm_f32le' ? 4 : 2;
   const header = new ArrayBuffer(44);
   const view = new DataView(header);

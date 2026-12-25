@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   a logger of its own replace them. Tooltips behave as before.
 - Pumas builds with Rust 1.99.1 (was 1.92.0). The code changes are lint fixes
   only; behaviour is unchanged. No minimum Rust version is declared.
+- Pumas builds with TypeScript 6.0 (was 5.8). The desktop app's compiled code
+  is identical.
 - Pumas builds from fewer Rust packages. Unused ones are gone, a small cache
   of our own replaces `mini-moka`, and a headless build no longer compiles the
   image and audio packages that only the inference plugins use.

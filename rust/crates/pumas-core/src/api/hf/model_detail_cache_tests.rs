@@ -1,5 +1,6 @@
 //! Owned HTTP qualification through the unchanged public file-metadata API.
 mod local_discovery_tests;
+mod request_count_tests;
 use super::*;
 use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
@@ -148,27 +149,25 @@ impl Fixture {
             .filter(|request| request.starts_with("GET /models?search="))
             .count()
     }
-    fn cache_file(&self, root: &std::path::Path) -> std::path::PathBuf {
-        std::fs::read_dir(root.join("cache"))
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.path())
-            // The anonymous record; a token-seen record carries `seen_with`.
-            .find(|path| {
-                path.to_string_lossy().ends_with("_metadata_v1.json")
-                    && !std::fs::read_to_string(path)
-                        .unwrap()
-                        .contains("\"seen_with\"")
+    /// The anonymous detail record, with its key.
+    fn cached_detail(&self, root: &std::path::Path) -> (String, String) {
+        let mut found = Vec::new();
+        store(root)
+            .visit_details(|key, record| {
+                // A token-seen record carries `seen_with`.
+                if !record.contains("\"seen_with\"") {
+                    found.push((key.to_owned(), record.to_owned()));
+                }
             })
-            .unwrap()
+            .unwrap();
+        found.pop().unwrap()
     }
     fn expire(&self, root: &std::path::Path) {
-        let path = self.cache_file(root);
-        let mut record: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let (key, record) = self.cached_detail(root);
+        let mut record: serde_json::Value = serde_json::from_str(&record).unwrap();
         record["validated_at"] =
             serde_json::json!((chrono::Utc::now() - chrono::TimeDelta::days(2)).to_rfc3339());
-        crate::metadata::atomic_write_json(&path, &record, false).unwrap();
+        store(root).put_test_detail(&key, &record.to_string());
     }
     async fn held(&self) {
         tokio::time::timeout(
@@ -178,6 +177,10 @@ impl Fixture {
         .await
         .unwrap();
     }
+}
+/// The store a client without an attached one keeps in its cache directory.
+fn store(root: &std::path::Path) -> model_library::HfSearchCache {
+    model_library::HfSearchCache::new(root.join("cache/search.sqlite")).unwrap()
 }
 fn model_body(version: u8, context: &str) -> String {
     format!(
@@ -247,7 +250,8 @@ async fn public_lookup_reuses_full_detail_after_restart_without_publishing_a_mod
     let reopened = fixture.api(root.path()).await;
     assert_eq!(card(&lookup(&reopened, &path).await), card(&first));
     assert_eq!(fixture.details().len(), 1);
-    assert_eq!(fixture.searches(), 3);
+    // The file name's search is asked once, and reused after the restart.
+    assert_eq!(fixture.searches(), 1);
     assert!(reopened.list_models().await.unwrap().is_empty());
     reopened.shutdown_downloads().await.unwrap();
 }
@@ -292,14 +296,13 @@ async fn a_failed_explicit_refetch_leaves_the_retained_detail_unchanged() {
     let api = fixture.api(root.path()).await;
     lookup(&api, &path).await;
     fixture.expire(root.path());
-    let cache = fixture.cache_file(root.path());
-    let before = std::fs::read(&cache).unwrap();
+    let before = fixture.cached_detail(root.path());
     fixture.set_reply("503 Service Unavailable", 1);
     assert!(api
         .refetch_metadata_from_hf("download:acme/tiny")
         .await
         .is_err());
-    assert_eq!(before, std::fs::read(&cache).unwrap());
+    assert_eq!(before, fixture.cached_detail(root.path()));
     assert_eq!(card(&lookup(&api, &path).await)["version"], 1);
     assert_eq!(fixture.details().len(), 2);
     api.shutdown_downloads().await.unwrap();
@@ -341,26 +344,32 @@ async fn public_lookup_separates_authenticated_details_from_anonymous_observatio
     let path = local_file(root.path());
     let api = fixture.api(root.path()).await;
     assert_eq!(card(&lookup(&api, &path).await)["context"], "public");
-    let cache = fixture.cache_file(root.path());
-    let anonymous = std::fs::read(&cache).unwrap();
+    let anonymous = fixture.cached_detail(root.path());
     let client = api.primary().hf_client.as_ref().unwrap();
+    let refetch = || api.refetch_metadata_from_hf("download:acme/tiny");
     for (token, context) in [
         ("owned-fixture-a", "private-a"),
         ("owned-fixture-b", "private-b"),
     ] {
         client.set_metadata_fixture_auth(Some(token.into())).await;
+        // What is known answers a lookup whichever token learned it, tagged;
+        // asking again asks with the token that is set now.
+        lookup(&api, &path).await;
+        assert_eq!(
+            refetch().await.unwrap().model_card.unwrap()["context"],
+            context
+        );
         assert_eq!(card(&lookup(&api, &path).await)["context"], context);
-        assert_eq!(anonymous, std::fs::read(&cache).unwrap());
+        assert_eq!(anonymous, fixture.cached_detail(root.path()));
     }
     fixture
         .state
         .deny_authenticated
         .store(true, Ordering::SeqCst);
-    assert!(matches!(
-        api.lookup_hf_metadata_for_file(&path).await,
-        Err(PumasError::Network { .. })
-    ));
-    assert_eq!(anonymous, std::fs::read(&cache).unwrap());
+    assert!(matches!(refetch().await, Err(PumasError::Network { .. })));
+    assert_eq!(anonymous, fixture.cached_detail(root.path()));
+    // The denied token's record is gone; the anonymous one answers.
+    assert_eq!(card(&lookup(&api, &path).await)["context"], "public");
     assert!(fixture.details()[1..].iter().all(|request| request
         .to_ascii_lowercase()
         .contains("authorization: bearer owned-fixture-")));
@@ -418,13 +427,7 @@ async fn canceled_refresh_and_waiter_release_admission_without_partial_observati
     waiter.abort();
     assert!(waiter.await.unwrap_err().is_cancelled());
     wait_participants(&api, 1).await;
-    assert!(!std::fs::read_dir(root.path().join("cache"))
-        .unwrap()
-        .any(|entry| entry
-            .unwrap()
-            .path()
-            .to_string_lossy()
-            .ends_with("_metadata_v1.json")));
+    assert_eq!(store(root.path()).detail_usage().unwrap().0, 0);
     first.abort();
     assert!(first.await.unwrap_err().is_cancelled());
     fixture.state.release.notify_one();
@@ -434,7 +437,7 @@ async fn canceled_refresh_and_waiter_release_admission_without_partial_observati
 }
 
 #[tokio::test]
-async fn queued_anonymous_lookup_rechecks_changed_authentication_before_cache_reuse() {
+async fn a_queued_anonymous_refresh_rechecks_changed_authentication() {
     let fixture = Fixture::new().await;
     let root = tempfile::tempdir().unwrap();
     let path = local_file(root.path());
@@ -448,8 +451,7 @@ async fn queued_anonymous_lookup_rechecks_changed_authentication_before_cache_re
     fixture.held().await;
     let second = {
         let api = api.clone();
-        let path = path.clone();
-        tokio::spawn(async move { lookup(&api, &path).await })
+        tokio::spawn(async move { api.refetch_metadata_from_hf("download:acme/tiny").await })
     };
     wait_participants(&api, 2).await;
     let client = api.primary().hf_client.as_ref().unwrap();
@@ -458,7 +460,10 @@ async fn queued_anonymous_lookup_rechecks_changed_authentication_before_cache_re
         .await;
     fixture.state.release.notify_one();
     assert_eq!(card(&first.await.unwrap())["context"], "public");
-    assert_eq!(card(&second.await.unwrap())["context"], "private-a");
+    assert_eq!(
+        second.await.unwrap().unwrap().model_card.unwrap()["context"],
+        "private-a"
+    );
     client.set_metadata_fixture_auth(None).await;
     assert_eq!(card(&lookup(&api, &path).await)["context"], "public");
     assert_eq!(fixture.details().len(), 2);
@@ -543,8 +548,7 @@ async fn cleared_authentication_during_live_bypass_cannot_mutate_anonymous_cache
     let path = local_file(root.path());
     let api = fixture.api(root.path()).await;
     lookup(&api, &path).await;
-    let cache = fixture.cache_file(root.path());
-    let anonymous = std::fs::read(&cache).unwrap();
+    let anonymous = fixture.cached_detail(root.path());
     let client = api.primary().hf_client.as_ref().unwrap();
     client
         .set_metadata_fixture_auth(Some("owned-fixture-a".into()))
@@ -552,15 +556,17 @@ async fn cleared_authentication_during_live_bypass_cannot_mutate_anonymous_cache
     let gate = client.hold_metadata_fixture_live("acme/tiny");
     let transitioning = {
         let api = api.clone();
-        let path = path.clone();
-        tokio::spawn(async move { lookup(&api, &path).await })
+        tokio::spawn(async move { api.refetch_metadata_from_hf("download:acme/tiny").await })
     };
     gate.entered().await;
     client.set_metadata_fixture_auth(None).await;
     fixture.set_reply("200 OK", 2);
     gate.release();
-    assert_eq!(card(&transitioning.await.unwrap())["version"], 2);
-    assert_eq!(anonymous, std::fs::read(&cache).unwrap());
+    assert_eq!(
+        transitioning.await.unwrap().unwrap().model_card.unwrap()["version"],
+        2
+    );
+    assert_eq!(anonymous, fixture.cached_detail(root.path()));
     assert!(!fixture.details()[1]
         .to_ascii_lowercase()
         .contains("authorization:"));
@@ -687,13 +693,13 @@ async fn offline_view_lists_search_rows_and_details_seen_with_and_without_a_toke
             ("acme/tiny".to_owned(), Some("anonymous".to_owned())),
         ]
     );
-    let tree: serde_json::Value = std::fs::read_dir(root.path().join("cache"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.to_string_lossy().ends_with("_files.json"))
-        .map(|path| serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap())
-        .unwrap();
-    assert_eq!(tree["seen_with"], "token");
+    assert_eq!(
+        tags(
+            &db,
+            "SELECT repo_id || '@' || revision, seen_with FROM repo_trees"
+        ),
+        [("acme/tiny@main".to_owned(), Some("token".to_owned()))]
+    );
 
     // A signed-out search whose download details come from that token-seen
     // tree keeps acme/tiny's row token-seen instead of relabelling it.

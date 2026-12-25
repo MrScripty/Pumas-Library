@@ -28,6 +28,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- Everything Pumas keeps from Hugging Face (searches, models, file lists and
+  details) is now in one searchable database, under the one size limit. What
+  earlier versions saved is moved into it at the first start.
+- A search that cannot reach Hugging Face, or that Hugging Face refuses because
+  of too many requests, now answers with the matching models Pumas has seen and
+  says so. Before, it was an error.
+- Fewer Hugging Face requests: details of a model that any earlier search
+  listed need none, signed in or not; a search for fewer results than an
+  earlier one is answered by it; identical searches at the same time share one
+  request; and nothing but **Refresh** is sent while Hugging Face asks for a
+  pause.
 - The interface no longer includes React Aria and `loglevel`; small hooks and
   a logger of its own replace them. Tooltips behave as before.
 - Pumas builds with Rust 1.99.1 (was 1.92.0). The code changes are lint fixes

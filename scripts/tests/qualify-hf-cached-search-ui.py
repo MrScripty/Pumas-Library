@@ -76,7 +76,14 @@ def seed_details(root):
                        "ttl_seconds": 3600, "blocked_until": None}
         name = "hf_" + hashlib.sha256(url.encode()).hexdigest() + "_metadata_v1.json"
         (cache / name).write_text(json.dumps(observation, indent=2) + "\n")
-    return {p.name: p.read_bytes() for p in cache.glob("*_metadata_v1.json")}
+    # Records an earlier build kept as files; the backend imports them.
+    return [cache / ("hf_" + hashlib.sha256(("https://huggingface.co/api/models/" + row[0]).encode()).hexdigest()
+                     + "_metadata_v1.json") for row in rows]
+
+
+def stored_details(root):
+    with sqlite3.connect(root / "shared-resources/cache/search.sqlite") as db:
+        return db.execute("SELECT record_key, record, observed_at FROM model_details ORDER BY record_key").fetchall()
 
 
 def seed_ordinary_search(root):
@@ -135,7 +142,7 @@ def main():
     check(not ambient_token.exists() and not ambient_token.is_symlink(),
           "Anonymous fixture cannot launch with an existing CLI token; no token was read or changed.")
     check(not (config / "pumas").exists(), "Owned XDG config must be new and contain no credentials")
-    before = seed_details(root)
+    seeded = seed_details(root)
     proxy = RejectUpstream()
     worker = threading.Thread(target=proxy.serve_forever, daemon=True)
     worker.start()
@@ -204,6 +211,8 @@ def main():
         check(all(row["modelCard"]["pumas_discovery"]["freshness"] == "fresh" and row["modelCard"]["pumas_discovery"]["fresh_until"] is None for row in browse["models"]), "retained observation labelled as expiring")
         check(browse["models"][2]["modelCard"]["pumas_discovery"]["revision_observed"] is None, "missing revision fabricated")
         results["browse"] = browse
+        before = stored_details(root)
+        check(len(before) == len(seeded) and not any(path.exists() for path in seeded), "earlier detail files were not imported")
         results["filtered"] = rpc(base, "search_hf_models", {"query": "cache:BETA multilingual", "limit": 25, "hydrate_limit": 0})
         check(len(results["filtered"]["models"]) == 1, "local new-query filter failed")
         check(len(proxy.calls) == cached_calls_before, "cached browse/filter attempted upstream: " + str(proxy.calls))
@@ -225,8 +234,11 @@ def main():
                   "selected failure and explicit retry must each attempt one owned upstream request")
         results["ordinary"] = rpc(base, "search_hf_models", {"query": "online-fixture", "limit": 25, "hydrate_limit": 6})
         check(results["ordinary"]["success"] and results["ordinary"]["models"][0]["name"] == "OnlineFixture", "preserved ordinary exact-search fixture failed")
+        results["offline_known"] = rpc(base, "search_hf_models", {"query": "beta multilingual", "limit": 25, "hydrate_limit": 0})
+        check(results["offline_known"]["success"] and [row["repoId"] for row in results["offline_known"]["models"]] == ["acme/Beta"], "unavailable search did not answer with the known model")
+        check(all(row["cached"] and row["observedAt"] for row in results["offline_known"]["models"]), "known model not marked as saved")
         results["offline_miss"] = rpc(base, "search_hf_models", {"query": "owned-upstream-unavailable", "limit": 25, "hydrate_limit": 0})
-        check(not results["offline_miss"]["success"], "ordinary unavailable search silently fell back")
+        check(not results["offline_miss"]["success"], "unavailable search with nothing known claimed an answer")
         results["live_download_details"] = rpc(base, "get_hf_download_details", {"repo_id": "acme/Beta", "quants": []})
         check(not results["live_download_details"]["success"], "cached bytes authorized live download details")
         results["live_acquisition"] = rpc(base, "start_model_download_from_hf", {"repoId": "acme/Beta", "family": "acme", "officialName": "Beta", "modelType": "llm", "filename": "model.gguf", "quant": "Q4_K_M"})
@@ -249,7 +261,7 @@ def main():
             with (output / "frontend-workflow.log").open("w") as log:
                 run = subprocess.run(["node", "node_modules/vitest/vitest.mjs", "run", "src/components/CachedModelSearchWorkflow.test.tsx"], cwd=ROOT / "frontend", env=frontend_environment, stdout=log, stderr=subprocess.STDOUT, timeout=60)
             check(run.returncode == 0, "mounted frontend qualification failed; see frontend-workflow.log")
-        check(before == {p.name: p.read_bytes() for p in (root / "launcher-data/cache/hf").glob("*_metadata_v1.json")}, "discovery modified detail observations")
+        check(before == stored_details(root), "discovery modified detail observations")
         (output / "upstream-refusals.json").write_text(json.dumps(proxy.calls, indent=2) + "\n")
         check(proxy.calls, "owned refusing upstream oracle was not exercised")
     finally:

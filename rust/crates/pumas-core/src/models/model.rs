@@ -816,7 +816,7 @@ pub fn detect_compatible_engines(formats: &[String]) -> Vec<String> {
 ///
 /// Used for sharded safetensors/bin repos where multiple shard files
 /// (e.g. `model-00001-of-00003.safetensors`) should be treated as one entry.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
@@ -830,7 +830,7 @@ pub struct FileGroup {
 }
 
 /// Download option for a quantization variant or file group.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]

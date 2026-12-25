@@ -6,10 +6,10 @@
 use super::types::{infer_pipeline_tag_from_config, HfFileEntry, HfSearchResult, HF_HUB_BASE};
 use super::HuggingFaceClient;
 use crate::error::{PumasError, Result};
-use crate::metadata::{atomic_read_json, atomic_write_json};
 use crate::model_library::artifact_identity::DownloadRevision;
 use crate::model_library::companion_files::is_git_blob_oid;
 use crate::model_library::hashing::compute_fast_hash;
+use crate::model_library::hf_cache::{LearnedFrom, RepoWrite, TreeWrite};
 use crate::model_library::naming::extract_base_name;
 use crate::model_library::types::{
     DownloadRequest, HfMetadataResult, HfSearchParams, HfSeenWith, HuggingFaceEvidence,
@@ -21,7 +21,10 @@ use std::time::Duration;
 mod model_info_cache;
 #[cfg(test)]
 pub(super) use model_info_cache::seed_test_detail_record;
-pub(super) use model_info_cache::{detail_file_evictable, is_detail_file_name};
+pub(super) use model_info_cache::{
+    admitted_detail, detail_record_evictable, is_detail_file_name, remaining_seconds,
+    requested_pause, response_etag, Visibility,
+};
 
 #[derive(serde::Deserialize)]
 struct HfModelInfoResponse {
@@ -235,13 +238,14 @@ impl HuggingFaceClient {
     }
 
     /// Obtain model details with upstream revalidation, preserving explicit refetch.
-    /// Anonymous calls reuse persisted validators; authenticated calls stay live.
+    /// Anonymous calls send the stored validator; calls with a token do not.
     pub async fn get_model_info(&self, repo_id: &str) -> Result<HuggingFaceModel> {
         self.get_model_info_observation(repo_id, true).await
     }
 
-    /// Obtain advisory model details, reusing fresh anonymous observations.
-    /// Authenticated calls bypass this cache. This does not resolve a download
+    /// Obtain advisory model details without a request when they are known:
+    /// from an earlier lookup, or a search that listed the model, until a
+    /// search sees the repository change. This does not resolve a download
     /// revision or authorize model execution. Use `get_model_info` to refetch.
     pub async fn get_model_info_cached(&self, repo_id: &str) -> Result<HuggingFaceModel> {
         self.get_model_info_observation(repo_id, false).await
@@ -296,28 +300,23 @@ impl HuggingFaceClient {
         use_cache: bool,
         changed_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<(RepoFileTree, Option<HfSeenWith>)> {
-        // The ID names both the cache file and the authenticated API path.
+        // The ID names both the cache record and the authenticated API path.
         validate_hf_repo_id(repo_id)?;
-        // Check cache first
-        let cache_repo_id = revision_cache_key(repo_id, revision);
-        let cache_file = self.get_cache_path(&cache_repo_id, "files");
         let cached = if use_cache {
-            read_repo_file_tree_cache(cache_file.clone()).await?
+            self.stored_repo_tree(repo_id, revision).await
         } else {
             None
         };
-        if let Some(cached) = cached {
-            // Reject entries from an older cache format (e.g. pre-recursive)
+        if let Some(cached) = &cached {
             // Reused until evicted, whatever its age. A branch tree is
             // fetched again once a search saw the repository change after
             // it was cached; a tree at a commit cannot change.
-            if cached.tree.cache_version >= REPO_FILE_TREE_VERSION
-                && !(revision.as_persisted().is_none()
-                    && self
-                        .tree_changed_upstream(repo_id, &cached.tree, changed_at)
-                        .await)
+            if revision.as_persisted().is_some()
+                || !self
+                    .tree_changed_upstream(repo_id, &cached.tree, changed_at)
+                    .await
             {
-                return Ok((cached.tree, cached.seen_with));
+                return Ok((cached.tree.clone(), cached.seen_with));
             }
         }
 
@@ -332,6 +331,14 @@ impl HuggingFaceClient {
         let mut request = self.client.get(&url);
         let auth = self.auth_header_value().await;
         let seen_with = HfSeenWith::from_auth(auth.as_ref());
+        // Ask only whether it changed when both the stored tree and this
+        // request are anonymous: a validator learned with a token is not sent.
+        let known = cached
+            .filter(|cached| auth.is_none() && cached.seen_with == Some(HfSeenWith::Anonymous));
+        let known = known.and_then(|cached| Some((cached.etag?, cached.tree)));
+        if let Some((etag, _)) = &known {
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
         if let Some(auth) = auth {
             request = request.header("Authorization", auth);
         }
@@ -340,6 +347,15 @@ impl HuggingFaceClient {
             message: format!("Failed to fetch repo tree: {}", e),
             cause: None,
         })?;
+
+        if response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            if let Some((etag, mut tree)) = known {
+                tree.cached_at = chrono::Utc::now().to_rfc3339();
+                self.store_repo_tree(&tree, revision, seen_with, Some(etag))
+                    .await;
+                return Ok((tree, Some(seen_with)));
+            }
+        }
 
         // The Hub answers an unknown repository or revision with 404, and a
         // repository the request cannot see (private, or removed) with 401
@@ -365,6 +381,7 @@ impl HuggingFaceClient {
             });
         }
 
+        let etag = model_info_cache::response_etag(response.headers());
         let files: Vec<HfFileEntry> = response.json().await.map_err(|e| PumasError::Json {
             message: format!("Failed to parse file tree: {}", e),
             source: None,
@@ -410,31 +427,75 @@ impl HuggingFaceClient {
             cache_version: REPO_FILE_TREE_VERSION,
         };
 
-        // Cache the result
-        // As the bound counts files: regular files only, links not followed.
-        // An eviction between the two reads leaves the estimate low by at
-        // most the old tree until the next measurement corrects it.
-        let file_len = |path: PathBuf| async move {
-            tokio::fs::symlink_metadata(&path)
-                .await
-                .ok()
-                .filter(std::fs::Metadata::is_file)
-                .map_or(0, |metadata| metadata.len())
-        };
-        let replaced = file_len(cache_file.clone()).await;
-        write_repo_file_tree_cache(
-            cache_file.clone(),
-            &tree,
-            seen_with,
-            self.store_lifetime.clone(),
-        )
-        .await?;
-        // How much the files grew, as the bound measures them: a refetch
-        // replaces the earlier tree.
-        let grown = file_len(cache_file).await.saturating_sub(replaced);
-        self.enforce_cache_bound(grown).await;
+        self.store_repo_tree(&tree, revision, seen_with, etag).await;
 
         Ok((tree, Some(seen_with)))
+    }
+
+    /// The stored tree, if this build can read it and its format is current.
+    /// The store is advisory: anything else is a miss, so the caller fetches
+    /// it again instead of failing the download.
+    async fn stored_repo_tree(
+        &self,
+        repo_id: &str,
+        revision: &DownloadRevision,
+    ) -> Option<CachedRepoTree> {
+        let (repo_id, revision) = (repo_id.to_string(), revision.as_str().to_string());
+        self.with_store(move |store| {
+            let stored = store
+                .read_tree(&repo_id, &revision)
+                .map_err(|error| tracing::warn!(%error, "Repository tree cache unavailable"))
+                .ok()??;
+            let tree: RepoFileTree = serde_json::from_str(&stored.json)
+                .map_err(|error| {
+                    tracing::warn!(repo_id, %error, "Ignoring unreadable repository tree");
+                })
+                .ok()?;
+            (tree.cache_version >= REPO_FILE_TREE_VERSION).then_some(CachedRepoTree {
+                tree,
+                seen_with: stored.seen_with,
+                etag: stored.etag,
+            })
+        })
+        .await
+        .flatten()
+    }
+
+    /// Keep a tree for later. A failure costs only a later request.
+    async fn store_repo_tree(
+        &self,
+        tree: &RepoFileTree,
+        revision: &DownloadRevision,
+        seen_with: HfSeenWith,
+        etag: Option<String>,
+    ) {
+        let (tree, revision) = (tree.clone(), revision.as_str().to_string());
+        let stored = self
+            .with_store(move |store| {
+                put_repo_tree(store, &tree, &revision, seen_with, etag.as_deref())
+            })
+            .await;
+        match stored {
+            Some(Ok(())) => self.enforce_cache_bound().await,
+            Some(Err(error)) => {
+                tracing::warn!(%error, "Repository tree not cached; it stays usable now");
+            }
+            None => {}
+        }
+    }
+
+    /// Store a tree as if Hugging Face had answered with it. `revision` is a
+    /// commit, or `main` for the branch.
+    #[cfg(test)]
+    pub(crate) fn seed_test_tree(&self, revision: &str, tree: &RepoFileTree) {
+        put_repo_tree(
+            &self.test_store(),
+            tree,
+            revision,
+            HfSeenWith::Anonymous,
+            None,
+        )
+        .unwrap();
     }
 
     /// Whether `repo_id` changed after `tree` was cached, as the caller saw
@@ -659,6 +720,36 @@ impl HuggingFaceClient {
     }
 }
 
+/// Store `tree`, and its repository in the catalog if nothing is known of it.
+fn put_repo_tree(
+    store: &crate::model_library::HfSearchCache,
+    tree: &RepoFileTree,
+    revision: &str,
+    seen_with: HfSeenWith,
+    etag: Option<&str>,
+) -> Result<()> {
+    let now = chrono::Utc::now();
+    let model = HuggingFaceClient::model_from_tree(tree);
+    store.store_tree(
+        &TreeWrite {
+            repo_id: &tree.repo_id,
+            revision,
+            json: &serde_json::to_string(tree)?,
+            etag,
+            seen_with: Some(seen_with),
+            cached_at: now,
+        },
+        &RepoWrite {
+            model: &model,
+            download_options: None,
+            seen_with: Some(seen_with),
+            facts: None,
+            learned_from: LearnedFrom::Tree,
+            observed_at: Some(now),
+        },
+    )
+}
+
 fn model_info_transport_error(e: reqwest::Error) -> PumasError {
     PumasError::Network {
         message: format!("HuggingFace API request failed: {}", e),
@@ -678,13 +769,6 @@ fn parse_model_info(bytes: &[u8]) -> Result<HfModelInfoResponse> {
         message: format!("Failed to parse HuggingFace response: {}", e),
         source: None,
     })
-}
-
-fn revision_cache_key(repo_id: &str, revision: &DownloadRevision) -> String {
-    match revision.as_persisted() {
-        Some(commit) => format!("{repo_id}@{commit}"),
-        None => repo_id.to_string(),
-    }
 }
 
 pub(super) fn validate_hf_repo_id(repo_id: &str) -> Result<()> {
@@ -734,61 +818,23 @@ fn validate_revision_selector(selector: &str) -> Result<&str> {
     }
 }
 
-/// Read a cached repository tree. The cache is advisory: an entry that is
-/// not a valid tree is reported and treated as a miss, so the caller refetches
-/// and overwrites it instead of failing the download.
-async fn read_repo_file_tree_cache(path: PathBuf) -> Result<Option<ReadRepoFileTree>> {
-    let cache_path = path.clone();
-    let read = tokio::task::spawn_blocking(move || atomic_read_json(&path))
-        .await
-        .map_err(|err| {
-            PumasError::Other(format!(
-                "Failed to join HuggingFace repo tree cache read task: {}",
-                err
-            ))
-        })?;
-    match read {
-        Err(error) if repo_file_tree_cache_is_corrupt(&error) => {
-            tracing::warn!(
-                path = %cache_path.display(),
-                %error,
-                "Ignoring unreadable HuggingFace repo tree cache entry; refetching"
-            );
-            Ok(None)
-        }
-        read => read,
-    }
-}
-
-fn repo_file_tree_cache_is_corrupt(error: &PumasError) -> bool {
-    match error {
-        PumasError::Json { .. } => true,
-        PumasError::Io {
-            source: Some(source),
-            ..
-        } => source.kind() == std::io::ErrorKind::InvalidData,
-        _ => false,
-    }
-}
-
-/// The on-disk tree record: the tree plus how it was fetched. Readers that
-/// load a plain [`RepoFileTree`] ignore the additive `seen_with` field.
-#[derive(serde::Serialize)]
-struct StoredRepoFileTree {
-    #[serde(flatten)]
+/// A stored repository tree and what is recorded about it.
+struct CachedRepoTree {
     tree: RepoFileTree,
-    seen_with: HfSeenWith,
+    /// `None` for a tree cached before tags existed.
+    seen_with: Option<HfSeenWith>,
+    etag: Option<String>,
 }
 
-/// A stored tree as read back; `seen_with` is absent on older trees.
+/// A tree file from an earlier build; `seen_with` is absent on older ones.
 #[derive(serde::Deserialize)]
-struct ReadRepoFileTree {
+pub(super) struct ReadRepoFileTree {
     #[serde(flatten)]
-    tree: RepoFileTree,
+    pub(super) tree: RepoFileTree,
     // Lenient: a tag value from a later build reads as not recorded instead
     // of making the whole tree unreadable.
     #[serde(default, deserialize_with = "lenient_seen_with")]
-    seen_with: Option<HfSeenWith>,
+    pub(super) seen_with: Option<HfSeenWith>,
 }
 
 fn lenient_seen_with<'de, D: serde::Deserializer<'de>>(
@@ -796,27 +842,6 @@ fn lenient_seen_with<'de, D: serde::Deserializer<'de>>(
 ) -> std::result::Result<Option<HfSeenWith>, D::Error> {
     let value = <Option<String> as serde::Deserialize>::deserialize(deserializer)?;
     Ok(value.as_deref().and_then(HfSeenWith::parse))
-}
-
-async fn write_repo_file_tree_cache(
-    path: PathBuf,
-    tree: &RepoFileTree,
-    seen_with: HfSeenWith,
-    lifetime: crate::platform::store_lifetime::StoreLifetime,
-) -> Result<()> {
-    let stored = StoredRepoFileTree {
-        tree: tree.clone(),
-        seen_with,
-    };
-    lifetime
-        .spawn_blocking(move || atomic_write_json(&path, &stored, false))
-        .await
-        .map_err(|err| {
-            PumasError::Other(format!(
-                "Failed to join HuggingFace repo tree cache write task: {}",
-                err
-            ))
-        })?
 }
 
 #[cfg(test)]
@@ -899,16 +924,13 @@ mod tests {
         client.get_repo_files("acme/model").await.unwrap();
         server.await.unwrap();
         // The fixture answered once and is gone: any further request fails.
-        let cache_file = client.get_cache_path(
-            &revision_cache_key("acme/model", &DownloadRevision::legacy_main()),
-            "files",
-        );
-        let mut stored: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&cache_file).unwrap()).unwrap();
-        stored["cached_at"] = (chrono::Utc::now() - chrono::TimeDelta::days(30))
-            .to_rfc3339()
-            .into();
-        std::fs::write(&cache_file, serde_json::to_vec(&stored).unwrap()).unwrap();
+        let stored = client
+            .stored_repo_tree("acme/model", &DownloadRevision::legacy_main())
+            .await
+            .unwrap();
+        let mut tree = stored.tree;
+        tree.cached_at = (chrono::Utc::now() - chrono::TimeDelta::days(30)).to_rfc3339();
+        client.seed_test_tree("main", &tree);
         // A month old, and a search saw a change from before it was cached.
         search
             .cache_repo_details(&upstream_row(
@@ -946,18 +968,26 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let mut client = HuggingFaceClient::new(temp.path()).unwrap();
         client.set_test_download_base_url(base_url);
-        let cache_file = client.get_cache_path(
-            &revision_cache_key("acme/model", &DownloadRevision::legacy_main()),
-            "files",
-        );
-        let corrupt_entries: [&[u8]; 2] = [b"{not json", &[0xff, 0xfe, 0x00]];
-        for corrupt in corrupt_entries {
-            std::fs::write(&cache_file, corrupt).unwrap();
-            assert!(read_repo_file_tree_cache(cache_file.clone())
-                .await
-                .unwrap()
-                .is_none());
-        }
+        let mut old_format = RepoFileTree {
+            repo_id: "acme/model".into(),
+            lfs_files: Vec::new(),
+            regular_files: vec!["old.json".into()],
+            regular_file_details: None,
+            cached_at: chrono::Utc::now().to_rfc3339(),
+            last_modified: None,
+            cache_version: REPO_FILE_TREE_VERSION - 1,
+        };
+        client.seed_test_tree("main", &old_format);
+        let main = DownloadRevision::legacy_main();
+        assert!(client.stored_repo_tree("acme/model", &main).await.is_none());
+        old_format.cache_version = REPO_FILE_TREE_VERSION;
+        client.seed_test_tree("main", &old_format);
+        assert!(client.stored_repo_tree("acme/model", &main).await.is_some());
+        rusqlite::Connection::open(temp.path().join("search.sqlite"))
+            .unwrap()
+            .execute("UPDATE repo_trees SET tree = '{not json'", [])
+            .unwrap();
+        assert!(client.stored_repo_tree("acme/model", &main).await.is_none());
 
         let tree = client.get_repo_files("acme/model").await.unwrap();
 
@@ -967,10 +997,7 @@ mod tests {
             .starts_with("GET /api/models/acme/model/tree/main?recursive=true HTTP/1.1"));
         assert_eq!(tree.regular_files, ["config.json"]);
         assert_eq!(tree.lfs_files.len(), 1);
-        let repaired = read_repo_file_tree_cache(cache_file)
-            .await
-            .unwrap()
-            .unwrap();
+        let repaired = client.stored_repo_tree("acme/model", &main).await.unwrap();
         assert_eq!(repaired.tree.regular_files, ["config.json"]);
         assert_eq!(repaired.seen_with, Some(HfSeenWith::Anonymous));
     }
@@ -1021,7 +1048,7 @@ mod tests {
             ..Default::default()
         };
 
-        assert!(client.search_api(&params).await.unwrap().is_empty());
+        assert!(client.search(&params).await.unwrap().is_empty());
 
         let request = server.await.unwrap();
         let request_line = request.lines().next().unwrap();
@@ -1304,10 +1331,6 @@ mod tests {
         assert_eq!(cached_first_tree.lfs_files[0].filename, "first.gguf");
         assert_eq!(second_tree.lfs_files[0].filename, "second.gguf");
         assert_eq!(server.await.unwrap().len(), 2);
-        assert_ne!(
-            client.get_cache_path(&revision_cache_key("acme/model", &first_revision), "files"),
-            client.get_cache_path(&revision_cache_key("acme/model", &second_revision), "files")
-        );
     }
 
     #[tokio::test]

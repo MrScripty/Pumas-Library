@@ -4,6 +4,7 @@
 //! with domain-specific methods. The struct definitions remain in `lib.rs`.
 
 mod builder;
+pub(crate) mod card_media;
 pub(crate) mod catalog;
 mod companion_files;
 pub use catalog::{
@@ -69,6 +70,7 @@ mod status_telemetry;
 mod system;
 
 pub use builder::PumasApiBuilder;
+pub use card_media::CardMediaSettings;
 pub use declarations::DeclarationResolution;
 pub(crate) use reconciliation::{
     reconcile_on_demand, reconcile_required_model_index, start_index_upkeep,

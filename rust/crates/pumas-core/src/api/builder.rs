@@ -869,6 +869,12 @@ impl PumasApiBuilder {
                 error.kind()
             );
         }
+        let card_media = super::card_media::start(
+            &self.launcher_root.join("launcher-data"),
+            &model_library,
+            hf_client.clone(),
+            &runtime_tasks,
+        );
         let access_policy = {
             let metadata_dir = self
                 .launcher_root
@@ -897,6 +903,7 @@ impl PumasApiBuilder {
             access_policy,
             acquisition,
             intent_service,
+            card_media,
             model_importer,
             conversion_manager,
             runtime_profile_service: Arc::new(

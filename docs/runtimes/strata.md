@@ -104,14 +104,14 @@ returned by `GET /v1/served-models`.
 When a file Strata loads is in another library model's package, such as a
 vision projector, choose it under **Parts** in the model's details
 (`get_model_parts` returns what it shows), or record it with
-`set_model_components`. The slots are
-the files Strata's setup takes by role: `shard1` (required in a
-declaration), `shard2` and `mmproj`. A declared slot replaces the file Strata's scan chose for
-that role; a Qwen4 GGUF build's second shard can be kept once in another
-package and declared as `shard2`. Strata takes files by role only for
-Qwen4's split GGUF builds; other builds may declare only their first shard
-and their own vision projector in their folder, and any other declared
-slot is refused with the reason.
+`set_model_components`. The slots are the files Strata's setup takes by role:
+`shard1` (required in a declaration), `shard2` and `mmproj`. A declared slot
+replaces the file Strata's scan chose for that role; a Qwen4 GGUF build's
+second shard can be kept once in another package and declared as `shard2`.
+Strata takes files by role only for Qwen4's split GGUF builds; other builds
+may declare only their first shard and their own vision projector in their
+folder, and any other declared slot is refused with the reason. **Parts**
+therefore suggests only files Strata needs and does not find itself.
 
 ```json
 {"jsonrpc": "2.0", "id": 1, "method": "set_model_components", "params": {

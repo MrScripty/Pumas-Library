@@ -590,8 +590,14 @@ impl PartsQuestion<'_> {
         let mut confirmed = candidates
             .iter()
             .filter(|candidate| candidate.fit == PartFit::Confirmed);
+        // A runtime without recipes finds the other files of the model's folder
+        // itself, and some of its builds refuse to be handed one: only what it
+        // needs is suggested.
+        let suggests = self.catalog.is_some() || slot.need == PartNeed::Required;
         let proposed = match (confirmed.next(), confirmed.next()) {
-            (Some(only), None) if !connected.as_ref().is_some_and(|part| part.valid) => {
+            (Some(only), None)
+                if suggests && !connected.as_ref().is_some_and(|part| part.valid) =>
+            {
                 Some(only.file)
             }
             _ => None,
@@ -842,7 +848,11 @@ impl PartsQuestion<'_> {
                 .count()
                 == 1;
         let compared = match kind {
-            PartKind::Vae => self.latent_fit(file),
+            // What the channels say stands, also for the model's own VAE.
+            PartKind::Vae => match self.latent_fit(file) {
+                Some(compared) => return compared,
+                None => (PartFit::Unconfirmed, unknown_match(kind)),
+            },
             PartKind::VisionProjector => projector_fit(asked.text_width, file),
             _ if self.catalog.is_some() => label_fit(&slot.label, slot.id.as_str(), file),
             _ => (PartFit::Unconfirmed, unknown_match(kind)),
@@ -850,7 +860,7 @@ impl PartsQuestion<'_> {
         if compared.0 == PartFit::Mismatch || compared.0 == PartFit::Confirmed {
             return compared;
         }
-        if only_own && single && recipe_confirmed {
+        if only_own && single && recipe_confirmed && kind != PartKind::Vae {
             return (
                 PartFit::Confirmed,
                 format!("This model's own {}.", kind.label()),
@@ -866,8 +876,9 @@ impl PartsQuestion<'_> {
     }
 
     /// Whether a VAE's latents have the channels the model's weights take:
-    /// as they are, or packed two by two into four times as many.
-    fn latent_fit(&self, file: &LibraryFile) -> (PartFit, String) {
+    /// as they are, or packed two by two into four times as many. `None` when
+    /// a header does not say.
+    fn latent_fit(&self, file: &LibraryFile) -> Option<(PartFit, String)> {
         let main = self.own().find(|own| {
             own.facts.kind == Some(PartKind::Diffusion) && !own.facts.inputs.is_empty()
         });
@@ -877,7 +888,7 @@ impl PartsQuestion<'_> {
                     .iter()
                     .filter_map(|packed| channels.checked_mul(*packed))
                     .any(|taken| main.facts.inputs.contains(&taken));
-                if fits {
+                Some(if fits {
                     (
                         PartFit::Likely,
                         format!(
@@ -893,9 +904,9 @@ impl PartsQuestion<'_> {
                              model takes."
                         ),
                     )
-                }
+                })
             }
-            _ => (PartFit::Unconfirmed, unknown_match(PartKind::Vae)),
+            _ => None,
         }
     }
 

@@ -371,6 +371,24 @@ fn a_connected_file_of_another_kind_is_pointed_out_and_left_to_the_runtime() {
 }
 
 #[test]
+fn a_vae_in_the_models_own_folder_is_still_judged_by_its_channels() {
+    let fit = |width: Option<u64>| {
+        let files = [
+            weights(),
+            file(MODEL, "vae.safetensors", of(PartKind::Vae, width)),
+        ];
+        let answer = ask(&files, &catalog(), None, None);
+        let vae = part(&answer, "vae");
+        assert_eq!(vae.proposed, None);
+        fit_of(vae, 1)
+    };
+    assert_eq!(fit(Some(32)), PartFit::Likely);
+    assert_eq!(fit(Some(16)), PartFit::Unconfirmed);
+    // Nothing to compare: being kept with the model still says something.
+    assert_eq!(fit(None), PartFit::Likely);
+}
+
+#[test]
 fn one_file_of_a_split_set_is_not_proposed_to_a_runtime_that_loads_one_file() {
     let mut files = library();
     files[1].file = "encoder-00001-of-00002.gguf".into();
@@ -415,6 +433,10 @@ fn a_runtime_that_finds_its_files_asks_only_for_the_file_the_folder_lacks() {
     let answer = ask_strata(&files);
     assert_eq!(answer.state, PartsState::Optional, "{}", answer.reason);
     assert_eq!(part(&answer, "shard1").proposed, Some(0));
+    // Strata finds this file itself, and some builds refuse to be handed it.
+    let second = part(&answer, "shard2");
+    assert_eq!(fit_of(second, 1), PartFit::Confirmed);
+    assert_eq!(second.proposed, None);
     let projector = part(&answer, "mmproj");
     assert_eq!(fit_of(projector, 2), PartFit::Likely);
     assert_eq!(fit_of(projector, 3), PartFit::Mismatch);

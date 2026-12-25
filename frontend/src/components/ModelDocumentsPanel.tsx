@@ -8,8 +8,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { modelsAPI } from '../api/models';
-import type { CompanionBackfillReport, ModelDocument, ModelDocumentsResponse } from '../types/api';
-import { formatBytes } from '../utils/formatters';
+import type { CardMediaReport, CompanionBackfillReport, ModelDocument, ModelDocumentsResponse } from '../types/api';
+import { cardMediaSize, formatBytes } from '../utils/formatters';
 import { CardFacts } from './markdown/CardFacts';
 import { MarkdownDocument } from './markdown/MarkdownDocument';
 
@@ -17,25 +17,64 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** What a check found, or a fetch saved, of the media the card embeds. */
+function CardMediaSummary({ media, dryRun }: { media: CardMediaReport; dryRun: boolean }) {
+  return (
+    <div className="space-y-1">
+      {media.message && <div>Images and media: {media.message}</div>}
+      {media.files.length > 0 && (
+        <div>
+          {dryRun ? 'Would save' : 'Saved'} {media.files.length} image or media file(s) from the card,{' '}
+          {cardMediaSize(media.total_bytes, media.unknown_size_files)}.
+        </div>
+      )}
+      {media.skipped && media.skipped.length > 0 && (
+        <details>
+          <summary className="cursor-pointer">{media.skipped.length} file(s) from the card cannot be saved</summary>
+          <ul className="list-disc pl-5 break-words">
+            {media.skipped.map((skipped) => (
+              <li key={skipped.reference}>
+                <span className="font-mono">{skipped.url ?? skipped.reference}</span>: {skipped.message}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
+
 function BackfillSummary({ report }: { report: CompanionBackfillReport }) {
   const model = report.models[0];
   if (!model) return null;
+  return (
+    <div role="status" className="text-xs text-[hsl(var(--text-secondary))] space-y-1">
+      <CompanionSummary report={report} model={model} />
+      {model.card_media && <CardMediaSummary media={model.card_media} dryRun={report.dry_run} />}
+    </div>
+  );
+}
+
+function CompanionSummary({ report, model }: {
+  report: CompanionBackfillReport;
+  model: CompanionBackfillReport['models'][number];
+}) {
   if (model.outcome === 'skipped' || model.outcome === 'failed') {
     return (
-      <div role="status" className="text-xs text-[hsl(var(--text-muted))]">
+      <div className="text-[hsl(var(--text-muted))]">
         {model.outcome === 'failed' ? 'Fetch failed' : 'Nothing to fetch'}: {model.message ?? model.reason}
       </div>
     );
   }
   if (model.files.length === 0) {
     return (
-      <div role="status" className="text-xs text-[hsl(var(--text-muted))]">
+      <div className="text-[hsl(var(--text-muted))]">
         Every card, license and code file is already stored.
       </div>
     );
   }
   return (
-    <div role="status" className="text-xs text-[hsl(var(--text-secondary))] space-y-1">
+    <div className="space-y-1">
       <div>
         {report.dry_run ? 'Would fetch' : 'Fetched'} {model.files.length} file(s),{' '}
         {formatBytes(report.total_bytes)}, from revision {model.revision?.slice(0, 12)}:
@@ -145,7 +184,8 @@ export function ModelDocumentsPanel({ modelId }: { modelId: string }) {
     );
   }
 
-  const planned = plan?.dry_run && plan.models[0]?.outcome === 'planned';
+  const planned = plan?.dry_run
+    && (plan.models[0]?.outcome === 'planned' || plan.card_media_files > 0);
 
   return (
     <div className="space-y-4">
@@ -155,7 +195,7 @@ export function ModelDocumentsPanel({ modelId }: { modelId: string }) {
         </div>
       )}
 
-      {documents?.backfill_available && (
+      {(documents?.backfill_available || documents?.card_media_missing) && (
         <div className="space-y-2">
           <div className="flex gap-2">
             <button
@@ -164,7 +204,7 @@ export function ModelDocumentsPanel({ modelId }: { modelId: string }) {
               onClick={() => void backfill(true)}
               className="px-3 py-1.5 rounded text-sm bg-[hsl(var(--surface-high))] hover:bg-[hsl(var(--surface-mid))]"
             >
-              Check for missing card, license and code
+              Check for missing card, license, code and card images
             </button>
             {planned && (
               <button

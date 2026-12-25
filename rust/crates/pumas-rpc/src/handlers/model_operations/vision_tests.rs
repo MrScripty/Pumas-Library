@@ -45,6 +45,7 @@ fn reply() -> Value {
 async fn caps(state: Arc<AppState>) -> Value {
     let response = handle_capabilities(
         State(state),
+        crate::access::Caller::owner(),
         Ok(Query(CapabilityQuery {
             model: "llama".into(),
             profile: None,

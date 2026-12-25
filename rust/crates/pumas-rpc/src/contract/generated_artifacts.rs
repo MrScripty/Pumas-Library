@@ -22,6 +22,9 @@ pub struct ArtifactRecord {
     pub created_unix: u64,
     /// What produced it (capability, model, generation facts).
     pub facts: serde_json::Value,
+    /// Who made it, when it was not the owner: `endpoint_key:<key id>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub principal: Option<String>,
 }
 
 /// Where an active limit came from.

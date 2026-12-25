@@ -50,13 +50,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   base model, languages and so on) are listed by name. Markdown licenses and
   your own notes use the same display. Nothing loads from the web when you
   open a card; a file that is not stored shows a placeholder with the reason.
+- The images, video and audio a model card shows are saved with the model when
+  it is downloaded or imported. For models you already have, **Library
+  maintenance** and the card's own tab show how many files and bytes are
+  missing and fetch them when you ask. A setting limits the size (200 MB) and
+  number (200) of files per model. Files on private or local addresses are
+  never fetched, and each file that is not saved says why.
+- `get_card_media_settings` and `set_card_media_settings`; the companion
+  backfill reports `card_media` per model and in total.
 - `get_model_documents` also returns each document's `format`, `body`,
   `front_matter` and `assets`. `content` is unchanged.
 - The library crate has one access policy (`pumas_library::access`): grants
   say which models the owner, a plugin or an endpoint key may use, for local
   models and for models of remote providers. Endpoint keys are kept in the OS
-  keychain. No route uses the policy yet, so nothing changes for callers.
-
+  keychain.
+- `/v1` and model operations accept endpoint keys. A key sees and uses only
+  the models and operations it is granted; anything else is refused with
+  `access_denied` and the reason. A revoked key gets 401. Requests without a
+  key work as before, unless you turn on `require_endpoint_key`.
+- JSON-RPC methods to manage access: `get_access_policy`, `set_access_grant`,
+  `remove_access_grant`, `check_access`, `set_access_settings`,
+  `create_endpoint_key`, `rotate_endpoint_key` and `revoke_endpoint_key`.
 - Find models shows matching models Pumas has already seen at once, and adds
   Hugging Face's own results when they arrive. Saved results say when they were
   last seen, and no model is listed twice.
@@ -68,6 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The models you share through a connector are now grants of the access policy,
+  so a model can be shared for some endpoints only. Your picked models, their
+  names and the allowed endpoints are taken over at the first start.
 - Everything Pumas keeps from Hugging Face (searches, models, file lists and
   details) is now in one searchable database, under the one size limit. What
   earlier versions saved is moved into it at the first start.

@@ -51,11 +51,13 @@ pub(super) fn has_prefix(text: &str) -> bool {
 }
 
 /// Whether a word in the text starts as a key does, whatever stands around
-/// it.
+/// it, or a key id in a key's form stands anywhere in it.
 pub(super) fn holds_key_start(text: &str) -> bool {
     let in_word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
-    text.char_indices()
-        .any(|(at, _)| has_prefix(&text[at..]) && !text[..at].ends_with(in_word))
+    text.char_indices().any(|(at, _)| {
+        let rest = &text[at..];
+        resembles_key(rest) || (has_prefix(rest) && !text[..at].ends_with(in_word))
+    })
 }
 
 /// The key id a presented key names, when it has the form of one.

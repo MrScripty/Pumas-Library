@@ -376,10 +376,14 @@ fn a_vae_in_the_models_own_folder_is_still_judged_by_its_channels() {
         let files = [
             weights(),
             file(MODEL, "vae.safetensors", of(PartKind::Vae, width)),
+            file(MODEL, "tae.safetensors", of(PartKind::TinyVae, None)),
         ];
         let answer = ask(&files, &catalog(), None, None);
         let vae = part(&answer, "vae");
         assert_eq!(vae.proposed, None);
+        // Nor is the preview picked in its place.
+        assert_eq!(part(&answer, "tae").proposed, None);
+        assert_eq!(fit_of(part(&answer, "tae"), 2), PartFit::Likely);
         fit_of(vae, 1)
     };
     assert_eq!(fit(Some(32)), PartFit::Likely);
@@ -440,6 +444,11 @@ fn a_runtime_that_finds_its_files_asks_only_for_the_file_the_folder_lacks() {
     let projector = part(&answer, "mmproj");
     assert_eq!(fit_of(projector, 2), PartFit::Likely);
     assert_eq!(fit_of(projector, 3), PartFit::Mismatch);
+
+    // Strata uses the folder's own projector only when it is connected.
+    files[2].model_id = MODEL.into();
+    let answer = ask_strata(&files);
+    assert_eq!(part(&answer, "mmproj").proposed, Some(2));
 
     // The second file is with another library model.
     files[1].model_id = "llm/x/rest".into();

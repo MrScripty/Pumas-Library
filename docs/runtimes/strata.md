@@ -111,7 +111,7 @@ second shard can be kept once in another package and declared as `shard2`.
 Strata takes files by role only for Qwen4's split GGUF builds; other builds
 may declare only their first shard and their own vision projector in their
 folder, and any other declared slot is refused with the reason. **Parts**
-therefore suggests only files Strata needs and does not find itself.
+therefore suggests a second file only when the model's folder lacks it.
 
 ```json
 {"jsonrpc": "2.0", "id": 1, "method": "set_model_components", "params": {

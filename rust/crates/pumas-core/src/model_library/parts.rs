@@ -590,10 +590,11 @@ impl PartsQuestion<'_> {
         let mut confirmed = candidates
             .iter()
             .filter(|candidate| candidate.fit == PartFit::Confirmed);
-        // A runtime without recipes finds the other files of the model's folder
-        // itself, and some of its builds refuse to be handed one: only what it
-        // needs is suggested.
-        let suggests = self.catalog.is_some() || slot.need == PartNeed::Required;
+        // A runtime finds the later files of a split set in the model's folder
+        // itself, and some of its builds refuse to be handed one: it is
+        // suggested only when the folder lacks it.
+        let suggests =
+            slot.need == PartNeed::Required || slot.spec.is_none_or(|spec| spec.shard == 1);
         let proposed = match (confirmed.next(), confirmed.next()) {
             (Some(only), None)
                 if suggests && !connected.as_ref().is_some_and(|part| part.valid) =>
@@ -860,7 +861,9 @@ impl PartsQuestion<'_> {
         if compared.0 == PartFit::Mismatch || compared.0 == PartFit::Confirmed {
             return compared;
         }
-        if only_own && single && recipe_confirmed && kind != PartKind::Vae {
+        // Neither a VAE nor its preview is picked over the other for a person.
+        let decoder = matches!(kind, PartKind::Vae | PartKind::TinyVae);
+        if only_own && single && recipe_confirmed && !decoder {
             return (
                 PartFit::Confirmed,
                 format!("This model's own {}.", kind.label()),

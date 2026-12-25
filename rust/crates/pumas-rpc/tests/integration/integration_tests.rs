@@ -2061,7 +2061,7 @@ mod tests {
                 "action": "none",
                 "download_id": null,
                 "status": null,
-                "reason_code": "recover_failed",
+                "reason_code": "network_error",
                 "error": "The partial download could not be resumed."
             })
         );

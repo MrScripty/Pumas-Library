@@ -31,7 +31,7 @@ const REPOS: [(&str, &str, u64); 5] = [
     ("acme/qwen-large", "text-generation", 900),
     ("other/qwen-image", "text-to-image", 70),
     ("other/unrelated", "text-generation", 9000),
-    ("tiny/unrelated-too", "text-generation", 1),
+    ("small/unrelated-too", "text-generation", 1),
 ];
 
 fn entry(repo: &str, kind: &str, downloads: u64) -> serde_json::Value {
@@ -121,11 +121,11 @@ fn body(request: &str) -> String {
     let query: std::collections::HashMap<String, String> = url.query_pairs().into_owned().collect();
     if let Some(search) = query.get("search") {
         let limit: usize = query["limit"].parse().unwrap();
+        let search = search.to_lowercase();
         let listed: Vec<_> = REPOS
             .iter()
             .filter(|(repo, kind, _)| {
-                repo.contains(&search.to_lowercase())
-                    && query.get("pipeline_tag").is_none_or(|tag| tag == kind)
+                repo.contains(&search) && query.get("pipeline_tag").is_none_or(|tag| tag == kind)
             })
             .take(limit)
             .map(|(repo, kind, downloads)| entry(repo, kind, *downloads))
@@ -461,13 +461,18 @@ async fn matching_a_file_again_checks_only_its_revision_and_a_lost_row_is_asked_
     let hub = Hub::new().await;
     let root = tempfile::tempdir().unwrap();
     let api = hub.api(root.path()).await;
-    let path = root.path().join("qwen-image.gguf");
+    let path = root.path().join("Tiny-Q4_K_M.gguf");
     std::fs::rename(local_file(root.path()), &path).unwrap();
     let path = path.to_str().unwrap();
-    // The search, the candidate's current revision and the files at it; its
-    // details came with the search.
+    // Besides its searches: the candidate's current revision and the files at
+    // it. Its details came with the search.
     lookup(&api, path).await;
-    assert_eq!(hub.count(), 3);
+    let requests = hub.taken();
+    let asked: Vec<_> = requests
+        .iter()
+        .filter(|request| !request.contains("?search="))
+        .collect();
+    assert_eq!(asked.len(), 2, "{asked:?}");
     // Again, signed in or not: only the revision, which is always live.
     lookup(&api, path).await;
     let client = api.primary().hf_client.as_ref().unwrap();
@@ -475,7 +480,7 @@ async fn matching_a_file_again_checks_only_its_revision_and_a_lost_row_is_asked_
         .set_metadata_fixture_auth(Some("owned-fixture-a".into()))
         .await;
     let result = lookup(&api, path).await;
-    assert_eq!(result.repo_id, "other/qwen-image");
+    assert_eq!(result.repo_id, "acme/tiny-qwen-GGUF");
     assert_eq!(result.license_status.as_deref(), Some("apache-2.0"));
     client.set_metadata_fixture_auth(None).await;
     let requests = hub.taken();

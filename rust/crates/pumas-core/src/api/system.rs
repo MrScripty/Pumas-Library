@@ -285,9 +285,9 @@ impl PumasApi {
 
     /// Apply launcher update by pulling latest changes and rebuilding.
     pub async fn apply_launcher_update(&self) -> launcher::UpdateApplyResult {
-        let _ = self.primary();
-        let updater = launcher::LauncherUpdater::new(&self.launcher_root);
-        updater.apply_update().await
+        self.primary()
+            .apply_launcher_update(self.launcher_root.clone())
+            .await
     }
 
     /// Restart the launcher by spawning a new process.

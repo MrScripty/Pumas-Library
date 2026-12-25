@@ -1485,12 +1485,9 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let result = boxed(|| updater.check_for_updates(force_refresh)).await;
                 Ok(serde_json::to_value(result)?)
             }
-            "apply_launcher_update" => {
-                let updater =
-                    crate::launcher::LauncherUpdater::new(launcher_root_from_primary(self));
-                let result = boxed(|| updater.apply_update()).await;
-                Ok(serde_json::to_value(result)?)
-            }
+            "apply_launcher_update" => Ok(serde_json::to_value(
+                boxed(|| self.apply_launcher_update(launcher_root_from_primary(self))).await,
+            )?),
             "ping" => Ok(serde_json::json!("pong")),
             // Conversion methods
             "start_conversion" => {
@@ -1664,6 +1661,29 @@ impl PrimaryState {
 pub(crate) struct ApiState {
     /// Whether background fetch has completed
     pub(crate) background_fetch_completed: bool,
+}
+
+impl PrimaryState {
+    /// Pull, build and, when that fails, roll back. Shutdown waits for it: a
+    /// pull without its build would look up to date to the next update.
+    pub(crate) async fn apply_launcher_update(
+        &self,
+        launcher_root: PathBuf,
+    ) -> crate::launcher::UpdateApplyResult {
+        let updater = crate::launcher::LauncherUpdater::new(launcher_root);
+        self.runtime_tasks
+            .run_owned("apply launcher update", move |_| async move {
+                Ok(updater.apply_update().await)
+            })
+            .await
+            .unwrap_or_else(|error| crate::launcher::UpdateApplyResult {
+                success: false,
+                message: None,
+                new_commit: None,
+                previous_commit: None,
+                error: Some(error.to_string()),
+            })
+    }
 }
 
 pub(super) fn launcher_root_from_primary(primary: &PrimaryState) -> PathBuf {

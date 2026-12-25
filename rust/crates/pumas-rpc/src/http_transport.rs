@@ -1,8 +1,8 @@
 //! Process-owned HTTP/1 connections and request tasks.
 //!
 //! Axum owns routing and protocol extraction; Hyper owns framing. We retain
-//! connections ourselves because a shutdown deadline must close sockets without
-//! silently cancelling an admitted handler that may own a core operation.
+//! connections ourselves because a shutdown deadline closes sockets first and
+//! stops the handlers that are still running only after they had time to react.
 
 use crate::http_rejection::HttpRejection;
 use crate::server::ShutdownRequest;
@@ -13,10 +13,7 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
-use std::sync::{
-    atomic::{AtomicUsize, Ordering},
-    Arc,
-};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, oneshot, watch, OwnedSemaphorePermit, Semaphore};
@@ -52,27 +49,14 @@ impl Default for ConnectionPolicy {
         }
     }
 }
-/// Producer-only classification for a response that owns observations, never
-/// an unfinished operation. Content type and caller headers cannot issue it.
-#[derive(Clone)]
-pub(crate) struct ObservationStream;
-
-/// Only a sole, completed observation response has no delivery obligation.
-/// A second or pending request conservatively restores normal custody rules.
-#[derive(Default)]
-struct ConnectionResponses {
-    requests: AtomicUsize,
-    observations: AtomicUsize,
-}
-
-impl ConnectionResponses {
-    fn observation_only(&self) -> bool {
-        self.requests.load(Ordering::SeqCst) == 1 && self.observations.load(Ordering::SeqCst) == 1
-    }
-}
 // Transport recovery cadence, not an admitted-request or shutdown deadline.
 const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_secs(1);
 pub(crate) const DEFAULT_HTTP_SHUTDOWN_GRACE_MS: u64 = 10_000;
+/// Time a handler whose caller is gone has left once shutdown is requested. It
+/// lets one that watches [`RequestDisconnect`] end by itself. With the default
+/// grace, shutdown stays well inside the 30 seconds the desktop waits before
+/// it kills Pumas.
+const HANDLER_STOP_GRACE: Duration = Duration::from_secs(5);
 
 /// Lifecycle policy, not an ordinary request or generation timeout.
 #[derive(Clone, Copy)]
@@ -133,7 +117,16 @@ impl RequestDisconnect {
     }
 }
 
-fn spawn_request(tasks: &mut JoinSet<()>, app: Router, owned: OwnedRequest) {
+/// Run one admitted handler. Losing its caller only tells it so; it is dropped
+/// unfinished only when Pumas is also quitting. That drops the handler's wait,
+/// not work the core owns: library changes of several steps run in owned tasks
+/// that `PumasApi::shutdown_instance` drains.
+fn spawn_request(
+    tasks: &mut JoinSet<()>,
+    app: Router,
+    owned: OwnedRequest,
+    shutdown: ShutdownRequest,
+) {
     tasks.spawn(async move {
         let OwnedRequest {
             mut request,
@@ -149,7 +142,17 @@ fn spawn_request(tasks: &mut JoinSet<()>, app: Router, owned: OwnedRequest) {
             biased;
             () = response.closed() => {
                 disconnected.send_replace(true);
-                handler.await
+                tokio::select! {
+                    biased;
+                    result = &mut handler => result,
+                    () = async {
+                        shutdown.requested().await;
+                        tokio::time::sleep(HANDLER_STOP_GRACE).await;
+                    } => {
+                        tracing::warn!("Stopped a request that was still running at shutdown");
+                        return;
+                    }
+                }
             }
             result = &mut handler => result,
         };
@@ -157,7 +160,6 @@ fn spawn_request(tasks: &mut JoinSet<()>, app: Router, owned: OwnedRequest) {
             Ok(response) => response,
             Err(never) => match never {},
         };
-        // Losing a caller only discards delivery, never the handler's ownership.
         let _ = response.send(result);
     });
 }
@@ -181,12 +183,8 @@ async fn serve_connection(
     shutdown: ShutdownRequest,
     header_read_timeout: Duration,
 ) -> Result<(), &'static str> {
-    let responses = Arc::new(ConnectionResponses::default());
-    let service_responses = responses.clone();
     let service = hyper::service::service_fn(move |request| {
         let requests = requests.clone();
-        let responses = service_responses.clone();
-        responses.requests.fetch_add(1, Ordering::SeqCst);
         async move {
             let (response, received) = oneshot::channel();
             let response = if requests
@@ -200,9 +198,6 @@ async fn serve_connection(
             } else {
                 HttpRejection::ShuttingDown.into_response()
             };
-            if response.extensions().get::<ObservationStream>().is_some() {
-                responses.observations.fetch_add(1, Ordering::SeqCst);
-            }
             let mut response = response;
             response.headers_mut().insert(
                 hyper::header::SERVER,
@@ -223,10 +218,11 @@ async fn serve_connection(
             break deadline;
         }
         tokio::select! {
-            result = &mut connection => return if result.is_err() && shutdown.is_requested() && !responses.observation_only() {
-                Err("HTTP response transport failed during shutdown; completion unconfirmed")
-            } else {
-                Ok(())
+            result = &mut connection => {
+                if result.is_err() && shutdown.is_requested() {
+                    tracing::info!("A caller left before its HTTP response during shutdown");
+                }
+                return Ok(());
             },
             changed = stopping.changed() => {
                 // Only the listener owner holds the sender until all tasks join.
@@ -237,14 +233,16 @@ async fn serve_connection(
     connection.as_mut().graceful_shutdown();
     // Dropping this exact connection closes only its transport. Admitted handler
     // tasks remain in the supervisor's JoinSet and must still be observed.
+    // Whether a caller received its response says nothing about the work behind
+    // it, so an undelivered response is logged and never fails the receipt.
     match tokio::time::timeout_at(deadline, &mut connection).await {
-        Ok(Ok(())) => Ok(()),
-        // The exact producer has already returned; transport loss here only
-        // drops observations. Supervised handlers still drain independently.
-        _ if responses.observation_only() => Ok(()),
-        Ok(Err(_)) => Err("HTTP response transport failed during shutdown; completion unconfirmed"),
-        Err(_) => Err("HTTP shutdown grace expired; forcibly closed connection; response completion unconfirmed"),
+        Ok(Ok(())) => {}
+        Ok(Err(_)) => tracing::info!("A caller left before its HTTP response during shutdown"),
+        Err(_) => {
+            tracing::info!("HTTP shutdown grace expired; closed a connection still in use")
+        }
     }
+    Ok(())
 }
 
 /// An owned accept source; the private seam permits deterministic OS-error tests.
@@ -303,8 +301,12 @@ fn record_connection_result(
     }
 }
 
-/// Serve until explicit shutdown or an unrecoverable listener failure, retaining
-/// all admitted handlers through the final receipt even after transport loss.
+/// Serve until explicit shutdown or an unrecoverable listener failure.
+///
+/// Shutdown is bounded: accepted requests may finish until the policy's grace
+/// expires, then their connections close, and a handler without a caller is
+/// stopped [`HANDLER_STOP_GRACE`] later. Every handler is joined before this
+/// returns.
 pub(crate) async fn serve(
     listener: TcpListener,
     app: Router,
@@ -369,7 +371,7 @@ async fn serve_owned_listener(
             Some(result) = connections.join_next(), if !connections.is_empty() => {
                 record_connection_result(result, &mut failures);
             }
-            Some(request) = receive_request.recv() => spawn_request(&mut requests, app.clone(), request),
+            Some(request) = receive_request.recv() => spawn_request(&mut requests, app.clone(), request, shutdown.clone()),
             accepted = async {
                 // The absolute retry time survives other select branches. No
                 // resource-error hot loop, and admitted work stays responsive.
@@ -418,7 +420,7 @@ async fn serve_owned_listener(
     while !connections.is_empty() || !requests.is_empty() || !request_queue_closed {
         tokio::select! {
             request = receive_request.recv(), if !request_queue_closed => match request {
-                Some(request) => spawn_request(&mut requests, app.clone(), request),
+                Some(request) => spawn_request(&mut requests, app.clone(), request, shutdown.clone()),
                 None => request_queue_closed = true,
             },
             Some(result) = requests.join_next(), if !requests.is_empty() => {
@@ -452,55 +454,6 @@ mod tests {
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::sync::Notify;
-
-    #[test]
-    fn observation_classification_requires_one_completed_marked_response() {
-        for (requests, observations, expected) in [
-            (0, 0, false),
-            (1, 0, false),
-            (1, 1, true),
-            (2, 1, false),
-            (2, 2, false),
-        ] {
-            let responses = ConnectionResponses {
-                requests: AtomicUsize::new(requests),
-                observations: AtomicUsize::new(observations),
-            };
-            assert_eq!(responses.observation_only(), expected);
-        }
-    }
-
-    #[tokio::test]
-    async fn sole_observation_stream_transport_close_is_a_clean_shutdown() {
-        let app = Router::new().route(
-            "/observe",
-            get(|| async {
-                let mut response = Body::from_stream(futures::stream::repeat(Ok::<_, Infallible>(
-                    Bytes::from(vec![b'x'; 1024 * 1024]),
-                )))
-                .into_response();
-                response.extensions_mut().insert(ObservationStream);
-                response
-            }),
-        );
-        let (address, shutdown, owner) = start(app).await;
-        let response = reqwest::Client::new()
-            .get(format!("http://{address}/observe"))
-            .send()
-            .await
-            .unwrap();
-        assert!(response.status().is_success());
-        shutdown.request();
-        // Preserve unread observation bytes: closing its transport has no
-        // operation acknowledgement obligation. The adjacent unmarked writer
-        // test must continue to fail its exact grace/receipt boundary.
-        tokio::time::timeout(Duration::from_secs(5), owner)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
-        drop(response);
-    }
 
     async fn start(
         app: Router,
@@ -1015,6 +968,56 @@ mod tests {
         assert!(HttpShutdownPolicy::from_millis(10_000).is_ok());
     }
 
+    /// A handler nobody waits for, before or after quitting starts, cannot
+    /// keep Pumas running, and stopping it is a clean shutdown.
+    #[tokio::test]
+    async fn a_running_request_is_stopped_at_shutdown_with_or_without_its_caller() {
+        for caller_stays in [false, true] {
+            let entered = Arc::new(Notify::new());
+            // Dropped with the handler, whether it finished or was stopped.
+            let running = Arc::new(());
+            let app = Router::new().route(
+                "/hold",
+                get({
+                    let entered = entered.clone();
+                    let running = running.clone();
+                    move || {
+                        let entered = entered.clone();
+                        let running = running.clone();
+                        async move {
+                            entered.notify_one();
+                            std::future::pending::<()>().await;
+                            drop(running);
+                            "unreachable"
+                        }
+                    }
+                }),
+            );
+            let (address, shutdown, owner) = start(app).await;
+            let mut caller = TcpStream::connect(address).await.unwrap();
+            caller
+                .write_all(b"GET /hold HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                .await
+                .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), entered.notified())
+                .await
+                .unwrap();
+            shutdown.request();
+            let caller = caller_stays.then_some(caller);
+            tokio::time::timeout(HANDLER_STOP_GRACE + Duration::from_secs(10), owner)
+                .await
+                .expect("a running request must not hold up shutdown")
+                .unwrap()
+                .unwrap_or_else(|error| panic!("caller_stays={caller_stays}: {error}"));
+            assert_eq!(
+                Arc::strong_count(&running),
+                1,
+                "the handler was left running"
+            );
+            drop(caller);
+        }
+    }
+
     #[tokio::test]
     async fn partial_request_body_is_closed_at_shutdown_grace() {
         let admitted = Arc::new(Notify::new());
@@ -1040,12 +1043,11 @@ mod tests {
             .await
             .unwrap();
         shutdown.request();
-        let error = tokio::time::timeout(Duration::from_secs(5), owner)
+        tokio::time::timeout(Duration::from_secs(5), owner)
             .await
             .unwrap()
             .unwrap()
-            .unwrap_err();
-        assert!(error.to_string().contains("grace expired"), "{error}");
+            .unwrap();
         let mut remaining = Vec::new();
         tokio::time::timeout(Duration::from_secs(5), client.read_to_end(&mut remaining))
             .await
@@ -1098,16 +1100,12 @@ mod tests {
             .await
             .is_err());
         release.notify_one();
-        let error = tokio::time::timeout(Duration::from_secs(5), owner)
+        tokio::time::timeout(Duration::from_secs(5), owner)
             .await
             .unwrap()
             .unwrap()
-            .unwrap_err();
+            .unwrap();
         assert!(completed.load(Ordering::Acquire));
-        assert!(
-            error.to_string().contains("completion unconfirmed"),
-            "{error}"
-        );
     }
 
     #[tokio::test]
@@ -1129,12 +1127,11 @@ mod tests {
         // Keep the body alive without consuming it. The connection must not make
         // shutdown wait forever on this peer's receive window.
         shutdown.request();
-        let error = tokio::time::timeout(Duration::from_secs(5), owner)
+        tokio::time::timeout(Duration::from_secs(5), owner)
             .await
             .unwrap()
             .unwrap()
-            .unwrap_err();
-        assert!(error.to_string().contains("grace expired"), "{error}");
+            .unwrap();
         drop(response);
     }
 
@@ -1162,7 +1159,7 @@ mod tests {
             .unwrap();
     }
     #[tokio::test]
-    async fn connection_error_already_ready_when_shutdown_starts_is_not_success() {
+    async fn connection_error_already_ready_when_shutdown_starts_ends_cleanly() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap())
             .await
@@ -1172,16 +1169,15 @@ mod tests {
         let shutdown = ShutdownRequest::default();
         shutdown.request();
         // The supervisor has not yet published a connection deadline. Even if
-        // Hyper's ready error wins that notification race, its receipt is failed.
+        // Hyper's ready error wins that notification race, it carries no work.
         let (_stop, stopping) = watch::channel(None);
         let (requests, _received) = mpsc::channel(1);
-        let error = tokio::time::timeout(
+        tokio::time::timeout(
             Duration::from_secs(5),
             serve_connection(socket, requests, stopping, shutdown, HEADER_READ_TIMEOUT),
         )
         .await
         .unwrap()
-        .unwrap_err();
-        assert!(error.contains("completion unconfirmed"), "{error}");
+        .unwrap();
     }
 }

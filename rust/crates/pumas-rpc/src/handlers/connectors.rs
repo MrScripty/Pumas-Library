@@ -223,5 +223,7 @@ pub(crate) async fn handle_connector_update_events(State(state): State<Arc<AppSt
         .chain(changes)
         .take_until(shutdown.requested())
         .boxed();
-    super::observation_response(Sse::new(stream).keep_alive(KeepAlive::default()))
+    Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }

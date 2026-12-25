@@ -24,17 +24,25 @@ The listener stops accepting connections. Health, SSE and gateway routes refuse
 new work at headers; RPC also checks after body decoding and only allows the
 idempotent shutdown acknowledgement. Existing SSE bodies end normally. Accepted
 connections get graceful completion until the shared deadline, after which only
-their exact transport future/socket is closed. A timed-out or failed response
-transport is reported as incomplete; it cannot produce a successful receipt.
+their exact transport future/socket is closed. Whether a caller got its response
+says nothing about the work behind it, so an undelivered response is logged and
+does not fail the receipt.
 
 Admitted handler futures live in a separately retained request task set, so
 closing their socket never drops an unfinished core operation. Request admission
 uses a bounded channel. The supervisor joins both request and connection task
-sets and all existing domain owners, aggregating failures. A stuck domain handler
-can still delay process exit beyond HTTP grace: there is deliberately no claim
-that transport closure proves all effects have ceased. The external process
-owner may escalate under its separate policy, but must report forced or
-unconfirmed cleanup.
+sets and all existing domain owners, aggregating failures.
+
+A handler that loses its caller is told so (`RequestDisconnect`) and keeps
+running. Once shutdown is requested too, it has five more seconds
+(`HANDLER_STOP_GRACE`) and is then dropped, so a request that waits for a slow
+network or a generation cannot keep Pumas from quitting. Stopping it that way is
+a normal shutdown: the process exits successfully and releases its instance row.
+It drops the handler's wait, not work the core owns. Library changes of several
+steps run in owned tasks, and `PumasApi::shutdown_instance` still drains those
+before the receipt; a stuck one can still delay exit. The external process owner
+may escalate under its separate policy, but must report forced or unconfirmed
+cleanup.
 
 ## Availability and failure receipts
 

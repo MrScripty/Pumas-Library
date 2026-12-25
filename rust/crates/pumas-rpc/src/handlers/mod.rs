@@ -84,7 +84,7 @@ use axum::{
     extract::{Query, State},
     http::StatusCode,
     response::{
-        sse::{Event, KeepAlive, KeepAliveStream, Sse},
+        sse::{Event, KeepAlive, Sse},
         IntoResponse, Response,
     },
     Json,
@@ -199,18 +199,6 @@ pub async fn handle_health() -> impl IntoResponse {
     Json(json!({"status": "ok"}))
 }
 
-/// Tag only the five read-only update producers. Inference and retention
-/// responses retain their operation and delivery obligations.
-fn observation_response(
-    sse: Sse<KeepAliveStream<BoxStream<'static, Result<Event, Infallible>>>>,
-) -> Response {
-    let mut response = sse.into_response();
-    response
-        .extensions_mut()
-        .insert(crate::http_transport::ObservationStream);
-    response
-}
-
 /// Server-sent model-library update notification stream.
 pub async fn handle_model_library_update_events(
     State(state): State<Arc<AppState>>,
@@ -238,9 +226,9 @@ pub async fn handle_model_library_update_events(
             }
         };
 
-    observation_response(
-        Sse::new(stream.take_until(shutdown.requested()).boxed()).keep_alive(KeepAlive::default()),
-    )
+    Sse::new(stream.take_until(shutdown.requested()).boxed())
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -338,9 +326,9 @@ pub async fn handle_model_download_update_events(
             }
         };
 
-    observation_response(
-        Sse::new(stream.take_until(shutdown.requested()).boxed()).keep_alive(KeepAlive::default()),
-    )
+    Sse::new(stream.take_until(shutdown.requested()).boxed())
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 async fn build_model_download_update_stream_state(
@@ -376,9 +364,9 @@ pub async fn handle_runtime_profile_update_events(
     let stream_state = build_runtime_profile_update_stream_state(state, query.cursor).await;
     let stream = stream::unfold(stream_state, next_runtime_profile_update_event).boxed();
 
-    observation_response(
-        Sse::new(stream.take_until(shutdown.requested()).boxed()).keep_alive(KeepAlive::default()),
-    )
+    Sse::new(stream.take_until(shutdown.requested()).boxed())
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 #[cfg(feature = "inference-plugins")]
@@ -429,9 +417,9 @@ pub async fn handle_serving_status_update_events(
     let stream_state = build_serving_status_update_stream_state(state, query.cursor).await;
     let stream = stream::unfold(stream_state, next_serving_status_update_event).boxed();
 
-    observation_response(
-        Sse::new(stream.take_until(shutdown.requested()).boxed()).keep_alive(KeepAlive::default()),
-    )
+    Sse::new(stream.take_until(shutdown.requested()).boxed())
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 #[cfg(feature = "inference-plugins")]
@@ -499,9 +487,9 @@ pub async fn handle_status_telemetry_update_events(
             }
         };
 
-    observation_response(
-        Sse::new(stream.take_until(shutdown.requested()).boxed()).keep_alive(KeepAlive::default()),
-    )
+    Sse::new(stream.take_until(shutdown.requested()).boxed())
+        .keep_alive(KeepAlive::default())
+        .into_response()
 }
 
 /// Main JSON-RPC handler, without a disconnect signal (unit tests).

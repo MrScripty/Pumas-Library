@@ -36,7 +36,9 @@ impl PrimaryState {
                     Ok(broken) => broken,
                     Err(error) => return Ok(Err(error)),
                 };
-                for entry in &broken {
+                let mut cleaned = 0;
+                let mut saved = Ok(());
+                for entry in broken {
                     let present = match path_exists(&entry.target).await {
                         Ok(false) => path_is_symlink(&entry.target).await,
                         seen => seen,
@@ -46,13 +48,17 @@ impl PrimaryState {
                         Ok(false) => Ok(()),
                         Err(error) => Err(error),
                     };
-                    if let Err(error) = removed {
-                        tracing::warn!(%error, "A broken link's file was left in place");
-                    }
+                    let Err(error) = removed else {
+                        cleaned += 1;
+                        continue;
+                    };
+                    tracing::warn!(%error, "A broken link's file was left in place");
+                    // It stays listed as broken, and a later cleanup tries again.
+                    saved = saved.and(registry.register(entry).await);
                 }
-                Ok(Ok(models::CleanBrokenLinksResponse {
+                Ok(saved.map(|()| models::CleanBrokenLinksResponse {
                     success: true,
-                    cleaned: broken.len(),
+                    cleaned,
                 }))
             })
             .await?
@@ -228,10 +234,12 @@ mod tests {
         allow(0o000);
         let cleaned = api.clean_broken_links().await;
         allow(0o755);
-        assert_eq!(cleaned.unwrap().cleaned, 3);
+        assert_eq!(cleaned.unwrap().cleaned, 2);
         for target in &readable {
             assert!(std::fs::symlink_metadata(target).is_err());
         }
+        assert_eq!(api.clean_broken_links().await.unwrap().cleaned, 1);
+        assert!(std::fs::symlink_metadata(closed.join("m.gguf")).is_err());
         api.shutdown_instance().await.unwrap();
     }
 

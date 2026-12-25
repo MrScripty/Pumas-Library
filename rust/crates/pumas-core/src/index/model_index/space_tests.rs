@@ -210,7 +210,7 @@ fn a_bloated_index_shrinks_and_keeps_every_row() {
         let size = std::fs::metadata(index.db_path()).unwrap().len();
         assert!(size > 8 * 1024 * 1024, "{size}");
 
-        let outcome = index.maintain_space().unwrap();
+        let outcome = index.maintain_space(|| false).unwrap();
 
         let IndexSpaceOutcome::Shrunk {
             superseded_rows,
@@ -232,7 +232,7 @@ fn a_bloated_index_shrinks_and_keeps_every_row() {
             1
         );
         assert_eq!(
-            index.maintain_space().unwrap(),
+            index.maintain_space(|| false).unwrap(),
             IndexSpaceOutcome::NothingToDo
         );
         // The open connection keeps working on the rewritten file.
@@ -250,7 +250,7 @@ async fn work_on_the_index_goes_on_while_it_shrinks() {
     bloat(&index, 60_000, true);
     let shrinking = tokio::task::spawn_blocking({
         let index = index.clone();
-        move || index.keep_file_small()
+        move || index.keep_file_small(|| false)
     });
     let mut change = binding("person", "t");
     let mut round = 0;
@@ -277,10 +277,60 @@ async fn work_on_the_index_goes_on_while_it_shrinks() {
     let shown = index.get("model").unwrap().unwrap();
     assert_eq!(shown.metadata["round"], round);
     // Whatever was written after the check stays small as well.
-    index.keep_file_small();
+    index.keep_file_small(|| false);
     index.checkpoint_wal().unwrap();
     let space = index.space().unwrap();
     assert!(space.file_bytes < 8 * 1024 * 1024, "{space:?}");
+}
+
+/// A row can be written between any two steps, and the instance can shut down.
+#[test]
+fn rows_written_between_two_steps_are_kept_and_a_shutdown_ends_the_work() {
+    let (index, _temp) = index_with_profile();
+    bloat(&index, 20_000, true);
+    let size = index.space().unwrap().file_bytes;
+    assert_eq!(
+        index.maintain_space(|| true).unwrap(),
+        IndexSpaceOutcome::Stopped
+    );
+    assert_eq!(index.space().unwrap().file_bytes, size);
+
+    let start = index.current_model_library_update_cursor().unwrap();
+    let round = std::cell::Cell::new(0);
+    let outcome = index
+        .maintain_space(|| {
+            round.set(round.get() + 1);
+            index
+                .upsert(&record(&format!("new-{}", round.get())))
+                .unwrap();
+            // This write removes the rows it replaces, so the first steps go
+            // without it.
+            if round.get() >= 3 {
+                let mut change = binding(AUTOMATIC_BINDING_ACTOR, "t");
+                change.priority = 1_000 + round.get();
+                assert!(index.upsert_model_dependency_binding(&change).unwrap());
+            }
+            false
+        })
+        .unwrap();
+
+    assert!(matches!(outcome, IndexSpaceOutcome::Shrunk { .. }));
+    assert!(round.get() >= 3, "{}", round.get());
+    let feed = index
+        .list_model_library_updates_since(Some(&start), 1_000)
+        .unwrap();
+    assert!(!feed.stale_cursor);
+    for number in 1..=round.get() {
+        let id = format!("new-{number}");
+        assert!(feed.events.iter().any(|event| event.model_id == id), "{id}");
+    }
+    let history = index.list_dependency_binding_history("model").unwrap();
+    let newest = history.iter().max_by_key(|row| row.event_id).unwrap();
+    assert!(newest
+        .new_value_json
+        .as_deref()
+        .unwrap()
+        .contains(&(1_000 + round.get()).to_string()));
 }
 
 #[test]
@@ -328,7 +378,7 @@ fn shrink_child() {
     let index = ModelIndex::new(path).unwrap();
     println!("shrinking");
     let started = std::time::Instant::now();
-    let outcome = index.maintain_space().unwrap();
+    let outcome = index.maintain_space(|| false).unwrap();
     println!("{outcome:?} in {:?}", started.elapsed());
     assert!(matches!(outcome, IndexSpaceOutcome::Shrunk { .. }));
 }
@@ -417,7 +467,7 @@ fn a_kill_at_any_moment_of_shrinking_leaves_every_row() {
         assert_eq!(contents(&copy), expected, "stopped after {stop_after:?}");
         // Whatever was left behind, the next start finishes the job.
         let index = ModelIndex::new(&copy).unwrap();
-        index.maintain_space().unwrap();
+        index.maintain_space(|| false).unwrap();
         drop(index);
         assert_eq!(contents(&copy), expected);
         let size = std::fs::metadata(&copy).unwrap().len();

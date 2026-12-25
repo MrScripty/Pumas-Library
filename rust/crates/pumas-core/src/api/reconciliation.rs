@@ -735,8 +735,11 @@ pub(crate) fn start_index_upkeep(
     let index = library.index().clone();
     let started =
         runtime_tasks.start_owned("keep the library index small", move |context| async move {
+            let owner = context.clone();
             context
-                .run_blocking("shrink the library index", move || index.keep_file_small())
+                .run_blocking("shrink the library index", move || {
+                    index.keep_file_small(|| owner.owner_is_closing())
+                })
                 .await
         });
     if let Err(error) = started {

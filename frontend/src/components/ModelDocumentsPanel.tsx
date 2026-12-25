@@ -70,6 +70,28 @@ function DocumentText({ document, modelId }: { document: ModelDocument; modelId:
   );
 }
 
+/** A license file, formatted once it is opened. */
+function LicenseDocument({ license, modelId, startOpen }: {
+  license: ModelDocument;
+  modelId: string;
+  startOpen: boolean;
+}) {
+  const [opened, setOpened] = useState(startOpen);
+  return (
+    <details
+      open={startOpen}
+      onToggle={(event) => { if (event.currentTarget.open) setOpened(true); }}
+    >
+      <summary className="text-xs font-mono cursor-pointer text-[hsl(var(--text-secondary))]">
+        {license.path}
+      </summary>
+      <div className="mt-1 max-h-64 overflow-auto">
+        {opened && <DocumentText document={license} modelId={modelId} />}
+      </div>
+    </details>
+  );
+}
+
 export function ModelDocumentsPanel({ modelId }: { modelId: string }) {
   const [documents, setDocuments] = useState<ModelDocumentsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -177,14 +199,12 @@ export function ModelDocumentsPanel({ modelId }: { modelId: string }) {
         <h3 className="text-sm font-medium text-[hsl(var(--text-primary))]">License</h3>
         {documents && documents.licenses.length > 0 ? (
           documents.licenses.map((license) => (
-            <details key={license.path} open={license === documents.licenses[0]}>
-              <summary className="text-xs font-mono cursor-pointer text-[hsl(var(--text-secondary))]">
-                {license.path}
-              </summary>
-              <div className="mt-1 max-h-64 overflow-auto">
-                <DocumentText document={license} modelId={modelId} />
-              </div>
-            </details>
+            <LicenseDocument
+              key={license.path}
+              license={license}
+              modelId={modelId}
+              startOpen={license === documents.licenses[0]}
+            />
           ))
         ) : (
           <div className="text-sm text-[hsl(var(--text-muted))]">No license file is stored.</div>

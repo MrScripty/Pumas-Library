@@ -20,6 +20,12 @@ describe('parseDocument', () => {
     const lopsided = `|${'a|'.repeat(5_000)}\n|${'-|'.repeat(5_000)}\n${'x\n'.repeat(5_000)}`;
     expect(parseDocument(lopsided)).toEqual(refused);
     expect(parseDocument(`<table>${'<tr><td colspan="1000">x</td></tr>'.repeat(5_000)}</table>`)).toEqual(refused);
+    expect(parseDocument(`<table>${'<tr><td rowspan=9999>'.repeat(500)}</table>`)).toEqual(refused);
+    expect(parseDocument(`<table>${'<tr><td rowspan=0>'.repeat(500)}</table>`)).toEqual(refused);
+    // A full table is as large as its text.
+    const full = `|${'a|'.repeat(200)}\n|${'-|'.repeat(200)}\n${`|${'b|'.repeat(200)}\n`.repeat(100)}`;
+    expect(parseDocument(full)).toHaveProperty('tree');
+    expect(parseDocument(`<table>${'<tr><td rowspan="3">x</td><td>y</td></tr>'.repeat(100)}</table>`)).toHaveProperty('tree');
     expect(parseDocument(`<table>${'<tr><td colspan="4">x</td></tr>'.repeat(50)}</table>`)).toHaveProperty('tree');
   });
 

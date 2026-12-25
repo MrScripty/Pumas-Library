@@ -3,7 +3,7 @@
  * `parseInWorker`), because a few kilobytes of hostile Markdown can keep the
  * parsers busy for minutes.
  */
-import type { Element, Root as HtmlRoot } from 'hast';
+import type { Element, Nodes, Root as HtmlRoot } from 'hast';
 import type { Root as MarkdownRoot, TableRow } from 'mdast';
 import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
@@ -31,11 +31,11 @@ const tableRow: NonNullable<NonNullable<Options['handlers']>['tableRow']> = (sta
   return defaultHandlers.tableRow(state, row, table?.type === 'table' && align ? { ...table, align } : table);
 };
 
-/** How many times its own size a text may expand to when it is shown. */
+/** How many times its own size a text's link definitions may expand it to. */
 const MAX_EXPANSION = 10;
 
-/** Table places any text may ask for, however short it is. */
-const SMALL_GRID = 100_000;
+/** Table places a text may ask for beyond the cells it has. */
+const MAX_EMPTY_PLACES = 100_000;
 
 /** A reason to show the text as it is written. */
 class Refusal extends Error {}
@@ -55,27 +55,65 @@ function limitDefinitions(length: number) {
   };
 }
 
+/** Rows of one table section as the page lays them out. */
+interface Grid {
+  rows: number;
+  /** Places the widest row takes, with what reaches down from rows above. */
+  columns: number;
+  cells: number;
+  /** Places that reach down into later rows, by the row they end before. */
+  open: Map<number, number>;
+  reaching: number;
+}
+
+/** How far a cell reaches; browsers cap both spans. */
+function span(cell: Element, name: 'colSpan' | 'rowSpan', most: number): number {
+  const value = Number(cell.properties[name] ?? 1);
+  // A row span of zero reaches to the end of the section.
+  if (name === 'rowSpan' && value === 0) return most;
+  return value > 1 ? Math.min(value, most) : 1;
+}
+
 /**
  * The page lays a table out as a grid of its rows and its widest row's
- * columns, so a few long rows and many short ones can exhaust its memory.
+ * columns, so a short text can ask for a grid that exhausts its memory.
  */
-function limitTables(length: number) {
+function limitTables() {
   return (tree: HtmlRoot) => {
-    const grids = new Map<Element, { rows: number; columns: number }>();
+    const grids = new Map<Element, Map<Nodes, Grid>>();
     visitParents(tree, { type: 'element', tagName: 'tr' }, (row: Element, ancestors) => {
-      const table = [...ancestors].reverse().find((ancestor) => ancestor.type === 'element' && ancestor.tagName === 'table');
-      if (table?.type !== 'element') return;
-      const columns = row.children.reduce((total, cell) => {
-        if (cell.type !== 'element') return total;
-        const span = Number(cell.properties['colSpan'] ?? 1);
-        // Browsers cap a span at 1000.
-        return total + (span > 1 ? Math.min(span, 1_000) : 1);
-      }, 0);
-      const grid = grids.get(table) ?? { rows: 0, columns: 0 };
-      grids.set(table, { rows: grid.rows + 1, columns: Math.max(grid.columns, columns) });
+      const section = ancestors.at(-1);
+      const table = [...ancestors].reverse()
+        .find((ancestor) => ancestor.type === 'element' && ancestor.tagName === 'table');
+      if (table?.type !== 'element' || !section) return;
+      const sections = grids.get(table) ?? new Map<Nodes, Grid>();
+      grids.set(table, sections);
+      const grid = sections.get(section) ?? { rows: 0, columns: 0, cells: 0, open: new Map<number, number>(), reaching: 0 };
+      sections.set(section, grid);
+      grid.reaching -= grid.open.get(grid.rows) ?? 0;
+      let columns = grid.reaching;
+      for (const cell of row.children) {
+        if (cell.type !== 'element') continue;
+        const width = span(cell, 'colSpan', 1_000);
+        const height = span(cell, 'rowSpan', 65_534);
+        columns += width;
+        grid.cells += 1;
+        if (height > 1) {
+          const end = grid.rows + height;
+          grid.open.set(end, (grid.open.get(end) ?? 0) + width);
+          grid.reaching += width;
+        }
+      }
+      grid.rows += 1;
+      grid.columns = Math.max(grid.columns, columns);
     });
-    const places = [...grids.values()].reduce((total, grid) => total + grid.rows * grid.columns, 0);
-    if (places > Math.max(SMALL_GRID, length * MAX_EXPANSION)) {
+    let empty = 0;
+    for (const sections of grids.values()) {
+      const parts = [...sections.values()];
+      const columns = Math.max(...parts.map((grid) => grid.columns));
+      for (const grid of parts) empty += grid.rows * columns - grid.cells;
+    }
+    if (empty > MAX_EMPTY_PLACES) {
       throw new Refusal('This text has a table too large to format, so it is shown as written.');
     }
   };
@@ -95,7 +133,7 @@ export function parseDocument(markdown: string): ParsedDocument {
     .use(remarkRehype, { allowDangerousHtml: true, clobberPrefix: '', handlers: { tableRow } })
     .use(rehypeRaw)
     .use(rehypeSanitize, documentSchema)
-    .use(limitTables, markdown.length)
+    .use(limitTables)
     .use(rehypeSlug, { prefix: ID_PREFIX })
     .use(limitDepth)
     .use(dropPositions);

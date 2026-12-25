@@ -61,7 +61,12 @@ describe('ModelDocumentsPanel', () => {
     expect(screen.getByText('This file is not saved with the model')).toBeInTheDocument();
     // A plain license is shown as written; a Markdown one is rendered.
     expect(screen.getByText('Apache License 2.0 *as written*').tagName).toBe('PRE');
-    expect(screen.getByRole('heading', { name: 'Notice', hidden: true })).toBeInTheDocument();
+    // Only an opened license is formatted.
+    expect(screen.queryByRole('heading', { name: 'Notice', hidden: true })).toBeNull();
+    const notice = screen.getByText('NOTICE.md').parentElement as HTMLDetailsElement;
+    notice.open = true;
+    fireEvent(notice, new Event('toggle'));
+    expect(screen.getByRole('heading', { name: 'Notice' })).toBeInTheDocument();
     expect(screen.getByText(/modeling_acme\.py/)).toBeTruthy();
     expect(screen.getByText(/never executes/)).toBeTruthy();
   });

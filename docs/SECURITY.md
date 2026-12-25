@@ -71,7 +71,12 @@ maintainer explicitly announces otherwise.
   The page's CSP admits no remote image or media, so viewing a card contacts no
   server. Parsing runs in a worker that is stopped after ten seconds, and a text
   that would expand far past its own size (link definitions, table grids) is
-  shown as written, so a hostile card cannot freeze the window.
+  shown as written. The page lays out and paints what is left on its own
+  thread, so an SVG is shown, and served, only after
+  `model_library/card_svg.rs` has counted what its parts repeat: one that
+  draws far more than it contains, or refers to its parts in a way the check
+  cannot follow, gets a placeholder. These limits cover the known ways a small
+  card can stall the window; a very large card is still slow to show.
 - Model paths, import roots, URLs, archives, and generated runtime commands are
   privileged inputs and must be validated at their receiving boundary.
 

@@ -152,8 +152,19 @@ describe('MarkdownDocument', () => {
   });
 });
 
-it('shows an image written into the document, and never links to one', () => {
+it('shows an SVG written into the document only as the backend serves it', () => {
   const icon = 'data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E';
+  show(`<img src="${icon}" alt="Listed">`, [asset({ reference: icon, media_type: 'image/svg+xml' })]);
+  expect(screen.getByAltText('Listed')).toHaveAttribute('src', `pumas-card-asset://asset/llm%2Facme%2Fmodel/${ID}`);
+  for (const unlisted of [icon, icon.replace('svg', 's&#10;vg'), icon.replace('svg+xml', 'other')]) {
+    const { container, unmount } = show(`<img src="${unlisted}" alt="x">`);
+    expect(container.querySelector('img')).toBeNull();
+    unmount();
+  }
+});
+
+it('shows a picture written into the document, and never links to one', () => {
+  const icon = 'data:image/png;base64,iVBORw0KGgo=';
   const { container } = show(`<img src="${icon}" alt="Docs" onerror="window.pwned = 1"> [open](${icon.replaceAll(' ', '%20')})`);
   const image = screen.getByRole('img', { name: 'Docs' });
   expect(image).toHaveAttribute('src', icon);

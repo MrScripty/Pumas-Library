@@ -701,7 +701,9 @@ fn is_other_secret(env: &str) -> bool {
 /// A path that cannot name another host: `//host/x` starts with `/` and
 /// still would, and the key goes where the path leads.
 fn stays_on(base_url: &str, path: &str) -> bool {
+    // Not even the default origin may be named: the owner may choose another.
     is_request_path(path)
+        && !path[1..].starts_with(['/', '\\'])
         && url::Url::parse(base_url).is_ok_and(|base| {
             base.join(path)
                 .is_ok_and(|joined| joined.origin() == base.origin())

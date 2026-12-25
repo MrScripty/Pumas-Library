@@ -239,7 +239,11 @@ fn headers_that_carry_credentials_or_name_the_app_are_refused() {
 
 #[test]
 fn a_path_that_names_another_host_is_refused() {
-    for path in ["//elsewhere.example/v1/models", "/\\elsewhere.example/v1"] {
+    for path in [
+        "//elsewhere.example/v1/models",
+        "/\\elsewhere.example/v1",
+        "//api.openai.com/v1/models",
+    ] {
         refused(
             "openai.json",
             |value| value["remote"]["catalog"]["path"] = json!(path),

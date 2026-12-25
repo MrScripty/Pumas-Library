@@ -3718,6 +3718,163 @@ mod tests {
         assert_eq!(std::fs::read(config).unwrap(), b"{}");
     }
 
+    /// Starting, scanning, reconciling and rebuilding an unchanged library any
+    /// number of times leaves the index file byte for byte as large, with the
+    /// same rows and the same row numbers.
+    #[tokio::test]
+    async fn an_unchanged_library_never_grows_its_index() {
+        let temp = TempDir::new().unwrap();
+        let api = super::super::hf::tests::recovery_api_fixture(temp.path(), None).await;
+        let primary = api.primary();
+        let inputs = ReconciliationInputs::from(primary.as_ref());
+        let library = &primary.model_library;
+        let add = |id: &str, files: &[(&str, &str)], metadata: Option<ModelMetadata>| {
+            let dir = library.library_root().join(id);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, content) in files {
+                std::fs::write(dir.join(name), content).unwrap();
+            }
+            if let Some(mut metadata) = metadata {
+                let parts: Vec<_> = id.split('/').collect();
+                metadata.model_id = Some(id.into());
+                metadata.model_type = Some(parts[0].into());
+                metadata.family = Some(parts[1].into());
+                metadata.cleaned_name = Some(parts[2].into());
+                metadata.official_name = Some(parts[2].into());
+                std::fs::write(
+                    dir.join("metadata.json"),
+                    serde_json::to_vec(&metadata).unwrap(),
+                )
+                .unwrap();
+            }
+            dir
+        };
+        let two_hashes = ModelMetadata {
+            hashes: Some(crate::models::ModelHashes {
+                sha256: Some("aa".into()),
+                blake3: Some("bb".into()),
+            }),
+            ..Default::default()
+        };
+        add(
+            "llm/family/plain",
+            &[("model.gguf", "x")],
+            Some(two_hashes.clone()),
+        );
+        add(
+            "llm/family/edited",
+            &[("model.gguf", "y")],
+            Some(two_hashes),
+        );
+        // Pumas attaches this model's runtime binding by itself.
+        add(
+            "audio/kittenml/kitten-tts-mini-0_8",
+            &[
+                (
+                    "config.json",
+                    r#"{"name":"Kitten TTS Mini","model_file":"kitten.onnx","voices":"voices.npz",
+                        "voice_aliases":{"Bella":"expr-voice-2-f","Leo":"expr-voice-5-m"}}"#,
+                ),
+                ("kitten.onnx", "onnx"),
+                ("voices.npz", "voices"),
+            ],
+            Some(ModelMetadata {
+                schema_version: Some(2),
+                repo_id: Some("KittenML/kitten-tts-mini-0.8".into()),
+                ..Default::default()
+            }),
+        );
+        add(
+            "llm/family/unfinished",
+            &[
+                ("model.gguf.part", "z"),
+                (".pumas_download", r#"{"repo_id":"family/unfinished"}"#),
+            ],
+            None,
+        );
+        let gone = add(
+            "llm/family/gone",
+            &[("model.gguf", "w")],
+            Some(ModelMetadata::default()),
+        );
+        library.rebuild_index().await.unwrap();
+        library.index().give_person_records("llm/family/edited");
+        std::fs::remove_dir_all(gone).unwrap();
+
+        let path = library.index().db_path().to_path_buf();
+        let round = || async {
+            // What a start does to the index, then every pass over the library.
+            drop(ModelIndex::new(&path).unwrap());
+            library.rebuild_index().await.unwrap();
+            library
+                .deep_scan_rebuild(false, Some(|_| ()))
+                .await
+                .unwrap();
+            let run = inputs.clone();
+            primary
+                .runtime_tasks
+                .run_owned("reconcile everything", move |context| async move {
+                    run_scope(
+                        &run,
+                        &context,
+                        &ReconcileScope::AllModels,
+                        false,
+                        ReconcileIntent::Forced,
+                    )
+                    .await
+                })
+                .await
+                .unwrap();
+            library.index().checkpoint_wal().unwrap();
+        };
+        // The first rounds settle what a new library still has to learn.
+        round().await;
+        round().await;
+        let observer = rusqlite::Connection::open(&path).unwrap();
+        let observe = || {
+            let number =
+                |sql: &str| -> i64 { observer.query_row(sql, [], |row| row.get(0)).unwrap() };
+            let mut tables = observer
+                .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+                .unwrap();
+            let mut rows: Vec<String> = tables
+                .query_map([], |row| row.get::<_, String>(0))
+                .unwrap()
+                .map(|name| {
+                    let name = name.unwrap();
+                    format!(
+                        "{name}: {}",
+                        number(&format!("SELECT COUNT(*) FROM \"{name}\""))
+                    )
+                })
+                .collect();
+            let mut sequences = observer
+                .prepare("SELECT name || ' at ' || seq FROM sqlite_sequence ORDER BY name")
+                .unwrap();
+            rows.extend(
+                sequences
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .unwrap()
+                    .map(|row| row.unwrap()),
+            );
+            rows.push(format!(
+                "bytes: {}",
+                std::fs::metadata(&path).unwrap().len()
+            ));
+            rows
+        };
+        let before = observe();
+        assert!(before.iter().any(|row| row == "models: 5"), "{before:?}");
+        assert!(before
+            .iter()
+            .any(|row| row == "model_dependency_bindings: 2"));
+        for _ in 0..10 {
+            round().await;
+        }
+        assert_eq!(observe(), before);
+        primary.runtime_tasks.shutdown_owned().await.unwrap();
+    }
+
     /// A person's records survive every way a reconciliation finds a model's
     /// files gone; a row nobody edited is kept too, unless it only stood for
     /// a download that never finished.

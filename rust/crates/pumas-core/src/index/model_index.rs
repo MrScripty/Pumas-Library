@@ -1,6 +1,8 @@
 //! SQLite model index for storing and querying model metadata.
 
 mod catalog_snapshot;
+mod content_change;
+pub(crate) use content_change::same_model;
 mod dependency_profiles;
 mod publication_projection;
 pub(crate) use publication_projection::ProjectionCommit;
@@ -17,7 +19,11 @@ mod package_facts_cache;
 #[cfg(test)]
 mod record_testing;
 mod schema_identity;
+mod space;
+#[cfg(test)]
+mod space_tests;
 use schema_identity::IndexSchemaIdentity;
+pub use space::{IndexSpace, IndexTableSpace};
 
 pub(crate) use intent_declarations::{
     BoundTarget, IntentDeclarationRecord, IntentDeclarationRelease, IntentDeletionClaimResult,
@@ -266,6 +272,7 @@ pub struct ModelIndex {
     fts5_config: FTS5Config,
     update_tx: broadcast::Sender<ModelLibraryUpdateEvent>,
     _store_lifetime: crate::platform::store_lifetime::StoreLifetime,
+    space_keeper: Arc<space::SpaceKeeper>,
 }
 
 impl ModelIndex {
@@ -315,6 +322,7 @@ impl ModelIndex {
             conn: Arc::new(Mutex::new(conn)),
             fts5_config,
             update_tx,
+            space_keeper: Default::default(),
         })
     }
 
@@ -333,6 +341,7 @@ impl ModelIndex {
             conn: Arc::new(Mutex::new(conn)),
             fts5_config: FTS5Config::default(),
             update_tx,
+            space_keeper: Default::default(),
         })
     }
 
@@ -418,8 +427,8 @@ impl ModelIndex {
 
     /// Insert or update a model record.
     ///
-    /// Returns `true` when SQLite inserted or updated a row and `false` when the
-    /// existing row already matched the projected record.
+    /// Returns `true` when the content changed and `false` when the existing row
+    /// already says the same (`content_change`).
     pub fn upsert(&self, record: &ModelRecord) -> Result<bool> {
         let mut conn = self.conn.lock().map_err(|_| PumasError::Database {
             message: "Failed to acquire connection lock".into(),
@@ -439,34 +448,39 @@ impl ModelIndex {
         conn: &Connection,
         record: &ModelRecord,
     ) -> Result<(bool, Option<i64>)> {
-        let tags_json = serde_json::to_string(&record.tags)?;
-        let hashes_json = serde_json::to_string(&record.hashes)?;
-        let metadata_json = serde_json::to_string_pretty(&record.metadata)?;
-
-        let stored: Option<(String, String)> = conn
+        let (existing, arrival) = match conn
             .query_row(
-                "SELECT hashes_json, metadata_json FROM models WHERE id = ?1",
+                "SELECT id, path, cleaned_name, official_name, model_type,
+                        tags_json, hashes_json, metadata_json, updated_at
+                 FROM models WHERE id = ?1",
                 params![record.id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                Self::row_to_record,
             )
-            .optional()?;
-        let arrival = stored.as_ref().and_then(|(hashes, metadata)| {
-            model_records::FilesArrived::between(hashes, metadata, record)
-        });
-        let existing_hashes = stored.map(|(hashes, _)| hashes);
-        // HashMap key order is not a model change. Retain the stored encoding
-        // when its hashes match, leaving every other SQL update guard intact.
-        let hashes_json = match existing_hashes.as_ref() {
-            Some(stored)
-                if serde_json::from_str::<HashMap<String, String>>(stored)
-                    .is_ok_and(|hashes| hashes == record.hashes) =>
-            {
-                stored.clone()
+            .optional()
+        {
+            Ok(Some(stored)) if same_model(&stored, record) => {
+                if stored.updated_at != record.updated_at || stored.metadata != record.metadata {
+                    // Scans compare this time with the files' own, so it moves
+                    // with them. In place, and nothing to announce.
+                    conn.execute(
+                        "UPDATE models SET updated_at = ?2, metadata_json = ?3 WHERE id = ?1",
+                        params![
+                            record.id,
+                            record.updated_at,
+                            serde_json::to_string_pretty(&record.metadata)?
+                        ],
+                    )?;
+                }
+                return Ok((false, None));
             }
-            _ => hashes_json,
+            Ok(Some(stored)) => (true, model_records::FilesArrived::between(&stored, record)),
+            Ok(None) => (false, None),
+            // A row that cannot be read is repaired by writing it again.
+            Err(rusqlite::Error::FromSqlConversionFailure(..)) => (true, None),
+            Err(error) => return Err(error.into()),
         };
-        let existing = existing_hashes.is_some();
-        let changed = conn.execute(
+
+        conn.execute(
             "INSERT INTO models (id, path, cleaned_name, official_name, model_type,
                                  tags_json, hashes_json, metadata_json, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
@@ -478,51 +492,39 @@ impl ModelIndex {
                  tags_json=excluded.tags_json,
                  hashes_json=excluded.hashes_json,
                  metadata_json=excluded.metadata_json,
-                 updated_at=excluded.updated_at
-             WHERE path != excluded.path
-                OR cleaned_name != excluded.cleaned_name
-                OR official_name != excluded.official_name
-                OR model_type != excluded.model_type
-                OR tags_json != excluded.tags_json
-                OR hashes_json != excluded.hashes_json
-                OR metadata_json != excluded.metadata_json
-                OR updated_at != excluded.updated_at",
+                 updated_at=excluded.updated_at",
             params![
                 record.id,
                 record.path,
                 record.cleaned_name,
                 record.official_name,
                 record.model_type,
-                tags_json,
-                hashes_json,
-                metadata_json,
+                serde_json::to_string(&record.tags)?,
+                serde_json::to_string(&record.hashes)?,
+                serde_json::to_string_pretty(&record.metadata)?,
                 record.updated_at,
             ],
-        )? > 0;
-
-        let mut event = None;
-        if changed {
-            debug!("Upserted model: {}", record.id);
-            if let Some(arrival) = arrival {
-                Self::renew_baseline(conn, record, arrival)?;
-            }
-            let change_kind = if existing {
-                ModelLibraryChangeKind::MetadataModified
-            } else {
-                ModelLibraryChangeKind::ModelAdded
-            };
-            let event_id = Self::append_model_library_update_event_with_conn(
-                conn,
-                &record.id,
-                change_kind,
-                ModelFactFamily::ModelRecord,
-                ModelLibraryRefreshScope::SummaryAndDetail,
-                None,
-                Some(record.updated_at.clone()),
-            )?;
-            event = Some(event_id);
+        )?;
+        debug!("Upserted model: {}", record.id);
+        if let Some(arrival) = arrival {
+            Self::renew_baseline(conn, record, arrival)?;
         }
-        Ok((changed, event))
+
+        let change_kind = if existing {
+            ModelLibraryChangeKind::MetadataModified
+        } else {
+            ModelLibraryChangeKind::ModelAdded
+        };
+        let event_id = Self::append_model_library_update_event_with_conn(
+            conn,
+            &record.id,
+            change_kind,
+            ModelFactFamily::ModelRecord,
+            ModelLibraryRefreshScope::SummaryAndDetail,
+            None,
+            Some(record.updated_at.clone()),
+        )?;
+        Ok((true, Some(event_id)))
     }
 
     /// Replace `old_id` with `record.id` while preserving durable references.
@@ -1413,7 +1415,7 @@ mod tests {
 
     #[test]
     fn test_upsert_still_reports_each_semantic_record_change() {
-        for field in 0..8 {
+        for field in 0..7 {
             let (index, _temp) = create_test_index();
             let record = create_test_record("changed-row", "Changed Row", "llm");
             index.upsert(&record).unwrap();
@@ -1429,7 +1431,6 @@ mod tests {
                     changed.hashes.insert("sha256".into(), "new-hash".into());
                 }
                 6 => changed.metadata["family"] = serde_json::json!("updated"),
-                7 => changed.updated_at = "2024-01-02T00:00:00Z".into(),
                 _ => unreachable!(),
             }
             assert!(index.upsert(&changed).unwrap(), "field {field}");

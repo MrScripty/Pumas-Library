@@ -1323,7 +1323,7 @@ impl ModelLibrary {
             return Ok(false);
         }
 
-        if !model_record_matches(&existing, &prepared.record) {
+        if !crate::index::same_model(&existing, &prepared.record) {
             return Ok(false);
         }
 
@@ -1968,6 +1968,7 @@ impl ModelLibrary {
             }
         }
         self.index.checkpoint_wal()?;
+        self.index.keep_file_small();
         Ok(count)
     }
 
@@ -6532,18 +6533,6 @@ struct PreparedIndexProjection {
     projection: Option<CustomRuntimeProjection>,
     metadata_changed: bool,
     _publication_grant: Option<crate::model_library::RootExecutionGrant>,
-}
-
-fn model_record_matches(existing: &ModelRecord, projected: &ModelRecord) -> bool {
-    existing.id == projected.id
-        && existing.path == projected.path
-        && existing.cleaned_name == projected.cleaned_name
-        && existing.official_name == projected.official_name
-        && existing.model_type == projected.model_type
-        && existing.tags == projected.tags
-        && existing.hashes == projected.hashes
-        && existing.metadata == projected.metadata
-        && existing.updated_at == projected.updated_at
 }
 
 fn runtime_binding_expectation(

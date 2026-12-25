@@ -704,7 +704,9 @@ async fn model_parts(
     state: &AppState,
     model_id: &str,
     scope: pumas_library::model_library::parts::PartsScope<'_>,
-    profile_id: Option<&str>,
+    #[cfg_attr(not(feature = "inference-plugins"), allow(unused_variables))] profile_id: Option<
+        &str,
+    >,
 ) -> pumas_library::Result<pumas_library::model_library::parts::ModelParts> {
     use pumas_library::model_library::parts::RecipeCatalog;
     let mut catalogs = std::collections::HashMap::new();

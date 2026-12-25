@@ -254,8 +254,9 @@ pub struct PrimaryFileFacts {
 }
 
 /// Why the GGUF at `path` is not a language model, from its header, naming
-/// the engines of `registry` that take it. `None` for a language model and
-/// for a header that cannot be read, which the engine reports itself.
+/// the engines of `registry` that take it. `None` for a language model, for a
+/// file of no known kind and for a header that cannot be read, which the
+/// engine reports itself.
 /// Blocking.
 pub(crate) fn gguf_not_a_language_model(
     path: &std::path::Path,
@@ -271,12 +272,8 @@ pub(crate) fn gguf_not_a_language_model(
     {
         return None;
     }
-    let Some(kind) = facts.kind else {
-        return Some(format!(
-            "its file is not a language model. The header names the `{architecture}` \
-             architecture, without the context length and vocabulary a language model has"
-        ));
-    };
+    // A header that says too little is no evidence: the engine decides.
+    let kind = facts.kind?;
     let what = kind.label();
     let engines: Vec<&ProviderBehavior> = RUNTIME_SLOTS
         .iter()

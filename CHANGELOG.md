@@ -46,10 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
-- llama.cpp and other language model engines refuse a GGUF that is not a
-  language model, such as a FLUX diffusion model, before anything starts. The
-  reason names the engine that can run it. Before, llama.cpp took the file and
-  failed to load it.
+- llama.cpp and other language model engines refuse a GGUF whose header shows
+  another kind of model, such as a FLUX diffusion model, before anything
+  starts. The reason names the engine that can run it. Before, llama.cpp took
+  the file and failed to load it.
 - A model llama.cpp fails to load no longer leaves its router needing a
   restart when the router confirms that the model is not loaded. The error now
   includes the router's reason.

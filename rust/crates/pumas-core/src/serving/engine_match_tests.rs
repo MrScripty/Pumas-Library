@@ -268,19 +268,12 @@ fn a_gguf_that_is_not_a_language_model_is_refused_with_the_engine_that_runs_it()
         "{message}"
     );
 
-    // A file of no known kind names no engine.
-    let other = write(
-        "other.gguf",
-        gguf(&[("general.architecture", "tune")], &[], &[]),
+    // A language model, a header that says too little to tell and a file that
+    // cannot be read are left to the engine.
+    let thin = write(
+        "thin.gguf",
+        gguf(&[("general.architecture", "llama")], &[], &[]),
     );
-    let unknown_task = ModelServingTask::resolve("unknown", [None]);
-    let reason = gguf_not_a_language_model(&other, &unknown_task, &registry).unwrap();
-    assert!(
-        reason.contains("`tune`") && !reason.contains("Run it"),
-        "{reason}"
-    );
-
-    // A language model, and a file that cannot be read, are left alone.
     let language = write(
         "llama.gguf",
         gguf(
@@ -291,7 +284,7 @@ fn a_gguf_that_is_not_a_language_model_is_refused_with_the_engine_that_runs_it()
     );
     let unreadable = write("broken.gguf", b"GGUF".to_vec());
     let task = ModelServingTask::resolve("llm", [None]);
-    for path in [language, unreadable] {
+    for path in [language, thin, unreadable] {
         assert_eq!(gguf_not_a_language_model(&path, &task, &registry), None);
     }
 }

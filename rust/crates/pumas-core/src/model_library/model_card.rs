@@ -23,15 +23,16 @@ pub(crate) struct CardText<'a> {
     pub front_matter_error: Option<String>,
 }
 
-/// The nesting the front matter may have. It is the depth `serde_json`
-/// reads, so what is sent to a caller can also be read by one, and it keeps
-/// the YAML loader's recursion well inside a thread's stack.
-const MAX_FRONT_MATTER_DEPTH: usize = 128;
+/// The nesting the front matter may have. `serde_json` reads 127 levels, and
+/// a response or a stored record wraps the front matter in a few of its own,
+/// so this leaves room for them. It also keeps the YAML loader's recursion
+/// well inside a thread's stack.
+const MAX_FRONT_MATTER_DEPTH: usize = 100;
 
 /// Split a document into front matter and body.
 ///
 /// Front matter is a leading `---` line, a YAML mapping and a closing `---`
-/// line. A leading `---` that opens something else (a thematic break) is
+/// line, which may end in a comment. A leading `---` that opens something else (a thematic break) is
 /// part of the body.
 pub(crate) fn split_card(content: &str) -> CardText<'_> {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
@@ -72,12 +73,19 @@ fn front_matter_block(content: &str) -> Option<(&str, &str)> {
     let mut offset = 0;
     for line in block.split_inclusive('\n') {
         let end = offset + line.len();
-        if line.trim_end() == "---" {
+        if closes_front_matter(line) {
             return Some((&block[..offset], &block[end..]));
         }
         offset = end;
     }
     None
+}
+
+fn closes_front_matter(line: &str) -> bool {
+    line.strip_prefix("---").is_some_and(|rest| {
+        let text = rest.trim();
+        text.is_empty() || (text.starts_with('#') && rest.starts_with(char::is_whitespace))
+    })
 }
 
 enum FrontMatter {
@@ -465,9 +473,9 @@ fn repository_path(directory: &str, address: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
-/// The id an asset is fetched by: it names the reference, so it stays the
-/// same while the card refers to the file the same way.
-pub(crate) fn asset_id(reference: &CardReference) -> String {
+/// The id an asset is fetched by: it names the document and the reference, so
+/// it stays the same while the document refers to the file the same way.
+pub(crate) fn asset_id(document_path: &str, reference: &CardReference) -> String {
     let use_name: &[u8] = if reference.used_as == ReferenceUse::Link {
         b"link:"
     } else {
@@ -475,6 +483,8 @@ pub(crate) fn asset_id(reference: &CardReference) -> String {
     };
     let mut hasher = Sha256::new();
     hasher.update(use_name);
+    hasher.update(document_path.as_bytes());
+    hasher.update([0]);
     hasher.update(reference.reference.as_bytes());
     hex::encode(&hasher.finalize()[..16])
 }

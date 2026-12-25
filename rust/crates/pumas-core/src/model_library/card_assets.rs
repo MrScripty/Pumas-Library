@@ -58,10 +58,11 @@ pub(crate) fn card_assets(
         .collect())
 }
 
-/// Open the asset `id` of the card at `card_path`. Blocking.
+/// Open the asset `id` of one of the model's shown documents: its card and
+/// its Markdown licenses. Blocking.
 pub(crate) fn open_card_asset(
     model_dir: &Path,
-    card_path: Option<&str>,
+    document_paths: &[&str],
     repository: Option<&CardRepository>,
     id: &str,
 ) -> Result<std::result::Result<OpenedCardAsset, ModelCardAssetRefusal>> {
@@ -71,18 +72,21 @@ pub(crate) fn open_card_asset(
             message: message.to_owned(),
         }))
     };
-    let Some(card_path) = card_path else {
-        return refuse(
-            ModelCardAssetRefusalCode::NotACardAsset,
-            "The model has no stored card",
-        );
-    };
-    let content = std::fs::read(model_dir.join(card_path))?;
-    let content = String::from_utf8_lossy(&content);
-    let Some(reference) = card_references(split_card(&content).body)
-        .into_iter()
-        .find(|reference| reference.used_as != ReferenceUse::Link && asset_id(reference) == id)
-    else {
+    let mut found = None;
+    for path in document_paths {
+        let content = std::fs::read(model_dir.join(path))?;
+        let content = String::from_utf8_lossy(&content);
+        found = card_references(split_card(&content).body)
+            .into_iter()
+            .find(|reference| {
+                reference.used_as != ReferenceUse::Link && asset_id(path, reference) == id
+            })
+            .map(|reference| (*path, reference));
+        if found.is_some() {
+            break;
+        }
+    }
+    let Some((card_path, reference)) = found else {
         return refuse(
             ModelCardAssetRefusalCode::NotACardAsset,
             "The model's card embeds no file with this id",
@@ -183,7 +187,7 @@ fn describe(
     let Located { target, stored } = locate(dir, card_path, reference, repository);
     let is_link = reference.used_as == ReferenceUse::Link;
     let mut asset = ModelCardAsset {
-        id: asset_id(reference),
+        id: asset_id(card_path, reference),
         reference: reference.reference.clone(),
         used_as: reference.used_as.into(),
         kind: ModelCardAssetKind::Remote,

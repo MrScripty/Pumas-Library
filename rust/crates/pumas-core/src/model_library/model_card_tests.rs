@@ -58,6 +58,10 @@ fn front_matter_is_separated_from_the_text_to_render() {
         );
     }
     assert_eq!(split_card("---\n---\nbody").body, "body");
+    // The closing line may carry a comment, as YAML allows.
+    let commented = split_card("---\nlicense: mit\n--- # end\n# Card\n");
+    assert_eq!(commented.body, "# Card\n");
+    assert_eq!(commented.front_matter.unwrap()["license"], "mit");
     // `----` inside the block does not close it.
     assert_eq!(split_card("---\na: |\n  ----\n---\nbody").body, "body");
 }
@@ -97,6 +101,21 @@ fn hostile_front_matter_is_refused_before_it_is_loaded() {
         .front_matter_error
         .unwrap()
         .contains("levels deep"));
+
+    // The deepest front matter that is accepted.
+    let nested = |levels: usize| {
+        format!(
+            "---\na: {}x{}\n---\n",
+            "[".repeat(levels),
+            "]".repeat(levels)
+        )
+    };
+    assert!(split_card(&nested(MAX_FRONT_MATTER_DEPTH))
+        .front_matter_error
+        .is_some());
+    assert!(split_card(&nested(MAX_FRONT_MATTER_DEPTH - 1))
+        .front_matter
+        .is_some());
 
     // Ordinary aliases stay readable.
     let ordinary = split_card("---\na: &a [1, 2]\nb: *a\n---\n");

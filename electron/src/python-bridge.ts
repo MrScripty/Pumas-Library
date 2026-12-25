@@ -92,6 +92,11 @@ export function rpcRequestTimeoutMs(method: string): number {
   // GitHub stops sending, not after a fixed time, so a listing arriving on a
   // slow connection finishes; this deadline only bounds an abandoned call.
   if (method === 'get_available_versions') return 900_000;
+  // A backfill answers when every model is done, and fetches the images and
+  // video of each card. The backend limits each model; this deadline only
+  // bounds an abandoned call.
+  if (method === 'backfill_library_companion_files'
+    || method === 'backfill_model_companion_files') return 21_600_000;
   // The first question starts the installed runtime to read its recipes and
   // reads the header of every library file, which may be on drives that are
   // asleep. The backend bounds the runtime; this only bounds an abandoned call.

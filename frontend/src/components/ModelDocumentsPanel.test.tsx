@@ -138,11 +138,42 @@ describe('ModelDocumentsPanel', () => {
       ],
     });
     render(<ModelDocumentsPanel modelId="llm/acme/model" />);
-    fireEvent.click(await screen.findByText('Check for missing card, license and code'));
+    fireEvent.click(await screen.findByText('Check for missing card, license, code and card images'));
     expect(await screen.findByText(/Would fetch 1 file/)).toBeTruthy();
     expect(backfillMock).toHaveBeenCalledWith('llm/acme/model', true);
     fireEvent.click(screen.getByText('Fetch them'));
     await screen.findByText(/Would fetch|Fetched/);
+    expect(backfillMock).toHaveBeenLastCalledWith('llm/acme/model', false);
+  });
+
+  it('offers a card\'s missing media without a repository, and says what cannot be saved', async () => {
+    getModelDocumentsMock.mockResolvedValue({ ...stored, backfill_available: false, card_media_missing: true });
+    backfillMock.mockResolvedValue({
+      dry_run: true,
+      generated_at: 'now',
+      models: [{
+        model_id: 'llm/acme/model', outcome: 'skipped', reason: 'no_repo_id', message: 'No repository', files: [],
+        card_media: {
+          files: [
+            { reference: 'a.png', url: 'https://example.com/a.png', size_bytes: 2048, media_type: 'image/png' },
+            { reference: 'b.png', url: 'https://example.com/b.png', media_type: 'image/png' },
+          ],
+          total_bytes: 2048,
+          unknown_size_files: 1,
+          stored_files: 0,
+          skipped: [{
+            reference: 'http://localhost/x.png', url: 'http://localhost/x.png', code: 'blocked_address',
+            message: 'This address is private',
+          }],
+        },
+      }],
+      file_count: 0, total_bytes: 0, skipped_models: 1, failed_models: 0, card_media_files: 2,
+    });
+    render(<ModelDocumentsPanel modelId="llm/acme/model" />);
+    fireEvent.click(await screen.findByText('Check for missing card, license, code and card images'));
+    expect(await screen.findByText(/Would save 2 image or media file/)).toHaveTextContent('2.0 KB and 1 of unknown size');
+    expect(screen.getByText('http://localhost/x.png').parentElement).toHaveTextContent('This address is private');
+    fireEvent.click(screen.getByText('Fetch them'));
     expect(backfillMock).toHaveBeenLastCalledWith('llm/acme/model', false);
   });
 
@@ -166,7 +197,7 @@ describe('ModelDocumentsPanel', () => {
       ],
     });
     render(<ModelDocumentsPanel modelId="llm/acme/model" />);
-    fireEvent.click(await screen.findByText('Check for missing card, license and code'));
+    fireEvent.click(await screen.findByText('Check for missing card, license, code and card images'));
     expect(await screen.findByText(/no longer exists on Hugging Face/)).toBeTruthy();
     expect(screen.queryByText('Fetch them')).toBeNull();
   });

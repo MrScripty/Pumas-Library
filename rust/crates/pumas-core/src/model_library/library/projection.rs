@@ -194,6 +194,7 @@ fn latest_payload_filesystem_timestamp(model_dir: &Path) -> Option<String> {
         .min_depth(0)
         .max_depth(2)
         .into_iter()
+        .filter_entry(crate::model_library::card_media::is_model_content)
         .filter_map(|entry| entry.ok())
         .filter(|entry| entry.file_type().is_file())
         .filter(|entry| {

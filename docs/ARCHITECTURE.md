@@ -184,6 +184,18 @@ notes. A card's own files are read through a second scheme,
 model's card refers to and refuses anything else with a code and a reason.
 Viewing a card makes no web request.
 
+Images, video and audio that a card embeds from elsewhere are fetched once,
+after a download or an import, by one background task
+(`api/card_media.rs`), and by the companion backfill when a person runs it;
+models already in the library are never fetched for on their own. They are
+stored in `.pumas-card/` in the model's folder under content-hash names, with
+`assets.json` recording each reference's source, revision and file, or why it
+has none. All of it is relative to the model's folder, so it moves with the
+model, and it is not counted as model payload. A file the repository itself
+stores is used where it is. `launcher-data/metadata/card-media-settings.json`
+holds the per-model size and file limits (`get_card_media_settings`,
+`set_card_media_settings`).
+
 The RPC server accepts loopback binding only. There is no supported
 `--allow-lan` mode; standalone deployment does not broaden exposure.
 

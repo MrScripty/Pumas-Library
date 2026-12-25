@@ -1,6 +1,6 @@
 import type { DownloadLocationReport, DownloadResolutionRequest } from '@pumas/desktop-contract';
 import type { RefetchModelMetadataOutcome } from '@pumas/desktop-contract';
-import type { HfCacheSettingsOutcome } from '@pumas/desktop-contract';
+import type { CardMediaSettingsOutcome, HfCacheSettingsOutcome } from '@pumas/desktop-contract';
 import type { DismissFoundLibraryVolumeOutcome, LibraryVolumesOutcome, OpenFoundLibraryVolumeOutcome, ModelMoveRequestOutcome, RegisterLibraryVolumeOutcome, UnregisterLibraryVolumeOutcome } from '@pumas/desktop-contract';
 import type { S3TransferRetryParams, S3TransferRetryState, S3PersistedImportsWire, S3DiscoveryParams, S3AuthenticatedDiscoveryParams, S3DiscoveryOutcome } from '@pumas/desktop-contract';
 import type { S3BundleImportParams, S3AuthenticatedBundleImportParams, S3BundleImportObservation, S3ImportParams, S3AuthenticatedImportParams, S3ImportOutcome, S3ImportCancelOutcome } from '@pumas/desktop-contract';
@@ -84,6 +84,9 @@ export interface DesktopBridgeModelAPI {
     refresh?: boolean,
     options?: HfSearchOptions
   ): Promise<SearchHFModelsResponse>;
+  /** How much card media each model may store. 0 bytes turns saving it off. */
+  get_card_media_settings(): Promise<CardMediaSettingsOutcome>;
+  set_card_media_settings(maxBytes: number, maxFiles: number): Promise<CardMediaSettingsOutcome>;
   get_hf_cache_settings(): Promise<HfCacheSettingsOutcome>;
   set_hf_cache_settings(maxBytes: number): Promise<HfCacheSettingsOutcome>;
   get_hf_download_details(

@@ -2,12 +2,15 @@
 
 Each `<id>.json` here is the manifest of one plugin Pumas ships. The
 inference backends are Ollama, llama.cpp, ONNX Runtime, Torch, trellis.cpp,
-Strata and Basalt; the one connector is Community Tokens. A manifest is the
+Strata and Basalt; the one connector is Community Tokens; the remote
+providers are OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama Cloud and
+Community Tokens' gateway. A manifest is the
 single authority for its plugin's identity, release sources, storage names,
 platforms and, by kind, its worker modes, serving adapter, model formats,
 placement and presentation
 ([ADR 0014](../../docs/adr/0014-inference-backend-plugin-system.md), section 1)
-or its connector section (ADR 0017, section 1).
+or its connector section (ADR 0017, section 1), or its remote section
+([ADR 0018](../../docs/adr/0018-remote-providers-access-policy.md), section 3).
 
 ## How they are used
 
@@ -24,9 +27,9 @@ or its connector section (ADR 0017, section 1).
 ## Schema
 
 - `manifestVersion` is required; this Pumas reads version `1`. `kind` is
-  `inference_backend` (the default) or `connector`. Each kind has its own
-  sections; a manifest that carries a section of the other kind is refused
-  with a reason that names it.
+  `inference_backend` (the default), `connector` or `remote_provider`. Each
+  kind has its own sections; a manifest that carries a section of another
+  kind is refused with a reason that names it.
 - Unknown fields are rejected at every level, and cross-field rules are
   checked: every endpoint belongs to a declared task, controls name declared
   modes, `planned` and `out_of_scope` variants give a reason, `qualified`
@@ -176,6 +179,54 @@ list and the engine choices leave it out, and `get_connectors` lists it.
   one, in manifest order, else the first; a connector lists its release
   variant before a source-build fallback, so the release takes over once
   its evidence qualifies it.
+
+## Remote providers
+
+A `remote_provider` (ADR 0018) is a cloud service whose models Pumas
+describes. Nothing is installed or launched for it, so it has no `license`,
+`release`, `variants` or `storage`, and it is never an inference backend. Its
+manifest says where the provider's model list and prices are and how to read
+them. It never holds a model name, a fact about a model or a price.
+
+- `id` is the prefix of every model id (`openrouter:<provider's id>`). It may
+  not be the name of a library folder such as `llm`.
+- `remote.baseUrl` is a bare `https` origin, the only place the credential
+  goes. `baseUrlOverride` lets the owner name another origin of the same
+  service. `terms`, `privacyPolicy`, `keysUrl` and the `notice` lines are
+  shown before the provider is turned on.
+- `remote.credential` names the `header` that carries the key, the `scheme`
+  before it, and an `env` variable that is read when no key is saved.
+  The variable may not be one that holds another secret or another
+  provider's key.
+  `remote.headers` are fixed request headers; one that carries a credential
+  or names the app or the user to the provider is refused.
+- `remote.catalog` gives the `path`, `query`, `pagination` and JSON pointers
+  (`fields`) of the model list, and whether it needs the key. A field with no
+  pointer stays absent. When the list needs no key, `availabilityProbe` names
+  an authenticated read that shows whether the key works.
+- `remote.pricing.source` is `catalog` (fields of the model list),
+  `price_list` (a published Markdown or HTML page) or `free` (the provider
+  charges nothing for any model, with `termsUrl`, the page where it says so).
+  `remote.currency` is the currency of prices. A price list is read by its
+  `rows` (which table, which column is which unit, how a row joins a model),
+  or by the family adapter when `adapter.custom.parts` has `price_list`. A
+  row with a qualifier the manifest does not declare is not read.
+  `rows.scaleText` is the page's own sentence that prices are per
+  `rows.perTokens` tokens, and a condition's `statedIn` is the page text that
+  states it; when the page no longer says so, those prices are not read.
+  `unclear` lists price fields whose unit the provider does not state
+  clearly; they are left unread with that reason.
+  `exceptions` names kinds of models (a `value` in one of the entry's lists)
+  whose prices, or some `fields` of them, are in another unit, such as speech
+  models priced per character; those are left unread too.
+- `remote.dataControls` are the provider's request fields that limit how it
+  handles data, offered as owner settings.
+- `adapter.tier` is `openai_compatible` or `custom`, with the API `family`.
+- `pipeline.errors` maps the provider's statuses (and, where one status has
+  several meanings, text in the body) to a state and a fixed reason. It covers reads
+  of the model list and checks of the key; what a status means for one request
+  to a model is not declared yet. The
+  provider's own message is never shown, since it can repeat part of the key.
 
 ## Changing a manifest
 

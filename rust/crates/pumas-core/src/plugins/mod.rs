@@ -15,6 +15,7 @@ mod loader;
 pub mod manifest;
 mod projection;
 mod registry;
+pub mod remote_provider;
 mod schema;
 
 pub use ids::{InvalidPluginId, PluginId, PluginModeId};

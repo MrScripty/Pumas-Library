@@ -14,6 +14,7 @@ use std::sync::Arc;
 use super::connector::ConnectorManifest;
 use super::ids::PluginId;
 use super::manifest::{PluginKind, PluginManifest};
+use super::remote_provider::RemoteProviderManifest;
 use super::schema::PluginConfig;
 
 /// One manifest as a build embeds it.
@@ -48,12 +49,13 @@ impl PluginRegistry {
 
     /// Decodes `sources` in order. Registry order is embedding order. A
     /// manifest that is invalid, or that repeats another plugin's id,
-    /// provider id, mode id or alias, is left out with its reason.
+    /// provider id, mode id, alias or API key variable, is left out with its reason.
     pub fn from_sources<'a>(sources: impl IntoIterator<Item = ManifestSource<'a>>) -> Self {
         let mut registry = Self::default();
         let mut names: BTreeMap<String, String> = BTreeMap::new();
         let mut providers: BTreeSet<PluginId> = BTreeSet::new();
         let mut modes: BTreeMap<String, String> = BTreeMap::new();
+        let mut key_variables: BTreeMap<String, String> = BTreeMap::new();
         for source in sources {
             let manifest = match PluginManifest::decode(source.name, source.json) {
                 Ok(manifest) => manifest,
@@ -86,6 +88,16 @@ impl PluginRegistry {
                     conflicts.push(format!("the mode {:?} is already {owner}'s", mode.as_str()));
                 }
             }
+            // One provider's key must never go to another.
+            let key_variable = manifest
+                .as_remote_provider()
+                .and_then(|provider| provider.remote.credential.env.clone());
+            if let Some((name, owner)) = key_variable
+                .as_ref()
+                .and_then(|name| Some((name, key_variables.get(name)?)))
+            {
+                conflicts.push(format!("the variable {name:?} holds {owner}'s API key"));
+            }
             if !conflicts.is_empty() {
                 let reason = format!(
                     "plugin manifest {} ({}) is invalid: {}",
@@ -105,6 +117,9 @@ impl PluginRegistry {
                 names.insert(name, manifest.id().to_string());
             }
             providers.insert(manifest.provider_id());
+            if let Some(name) = key_variable {
+                key_variables.insert(name, manifest.id().to_string());
+            }
             for mode in manifest.mode_ids() {
                 modes.insert(mode.as_str().to_string(), manifest.id().to_string());
             }
@@ -119,8 +134,8 @@ impl PluginRegistry {
     }
 
     /// Accepted inference backends, in registry order. Every engine-facing
-    /// lookup below reads only these, so a connector never appears as an
-    /// engine.
+    /// lookup below reads only these, so a connector or a remote provider
+    /// never appears as an engine.
     pub fn inference_backends(&self) -> impl Iterator<Item = &PluginManifest> {
         self.plugins()
             .filter(|plugin| plugin.kind() == PluginKind::InferenceBackend)
@@ -134,6 +149,17 @@ impl PluginRegistry {
     /// The connector whose app id is `id`.
     pub fn connector(&self, id: &str) -> Option<&ConnectorManifest> {
         self.connectors().find(|connector| connector.id == id)
+    }
+
+    /// Accepted remote providers (ADR 0018), in registry order.
+    pub fn remote_providers(&self) -> impl Iterator<Item = &RemoteProviderManifest> {
+        self.plugins()
+            .filter_map(PluginManifest::as_remote_provider)
+    }
+
+    /// The remote provider whose app id is `id`.
+    pub fn remote_provider(&self, id: &str) -> Option<&RemoteProviderManifest> {
+        self.remote_providers().find(|provider| provider.id == id)
     }
 
     /// Manifests the registry refused, with their reasons.

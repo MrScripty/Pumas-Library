@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Cloud providers as a new kind of plugin, `remote_provider`, with manifests
+  for OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama Cloud and Community
+  Tokens' gateway. A manifest says where a provider's model list and prices
+  are, and never holds a model name or a price. API keys get their own secret
+  kind, `pumas-library.provider-credential`. This is the groundwork for cloud
+  models; nothing contacts a provider yet.
 - **Parts**: connect the files of a model that is loaded from several, such as
   FLUX.3 with its text encoder and VAE. A model's details, and the panel that
   runs it, show the parts its engine needs, what is connected, and which
@@ -17,6 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the library does not have is named by the kind of file that is missing. It
   works for stable-diffusion.cpp and Strata. `get_model_parts` returns the
   same answer.
+- Pumas can read the model lists and prices of cloud providers. Nothing is
+  contacted until the owner accepts a provider's notice and turns it on. Each
+  model keeps the facts the provider states, the time and place they were read,
+  and its price with its age, or why there is none. When a read fails, the last
+  list and prices stay, marked as old. The owner can enter a price of their
+  own. The API key goes only to the origin it was entered for.
 - Masks for image editing with stable-diffusion.cpp models. An image part of
   a `/v1/model-operations` prompt can have `"role": "mask"`: white changes,
   black is kept. Models list the roles they take in `image_roles`, and a mask

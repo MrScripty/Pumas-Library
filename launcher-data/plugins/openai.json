@@ -1,0 +1,915 @@
+{
+  "manifestVersion": 1,
+  "kind": "remote_provider",
+  "id": "openai",
+  "displayName": "OpenAI",
+  "description": "Models run by OpenAI, through the OpenAI API",
+  "icon": "cloud",
+  "maintainer": "upstream",
+  "remote": {
+    "baseUrl": "https://api.openai.com",
+    "keysUrl": "https://platform.openai.com/api-keys",
+    "terms": "https://openai.com/policies/services-agreement/",
+    "privacyPolicy": "https://openai.com/policies/row-privacy-policy/",
+    "credential": {
+      "header": "Authorization",
+      "scheme": "Bearer",
+      "env": "OPENAI_API_KEY"
+    },
+    "catalog": {
+      "path": "/v1/models",
+      "credential": "required",
+      "entries": "/data",
+      "pagination": {
+        "parameter": "after",
+        "cursor": "/last_id",
+        "more": "/has_more"
+      },
+      "refreshIntervalSeconds": 86400,
+      "fields": {
+        "id": {
+          "pointer": "/id"
+        },
+        "created": "/created",
+        "expiresAt": "/shutdown_date"
+      }
+    },
+    "pricing": {
+      "source": "price_list",
+      "url": "https://developers.openai.com/api/docs/pricing.md",
+      "format": "markdown",
+      "rows": {
+        "perTokens": 1000000,
+        "scaleText": "Prices per 1M tokens",
+        "join": {
+          "field": "id"
+        },
+        "cells": {
+          "none": [
+            "-"
+          ],
+          "free": [
+            "Free"
+          ]
+        },
+        "qualifiers": [
+          {
+            "text": "<",
+            "prefix": true,
+            "note": true
+          },
+          {
+            "text": "short context",
+            "condition": {
+              "description": "short context",
+              "promptUpTo": "long_context"
+            }
+          },
+          {
+            "text": "long context",
+            "condition": {
+              "description": "long context",
+              "promptOver": "long_context"
+            }
+          }
+        ],
+        "thresholds": {
+          "long_context": "requests with up to {tokens} input tokens"
+        },
+        "tables": [
+          {
+            "heading": "Standard pricing data",
+            "modelColumn": "Model",
+            "columns": [
+              {
+                "header": "Short context input",
+                "unit": "input_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context output",
+                "unit": "output_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context cached input",
+                "unit": "cached_input_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context 30m write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "short context, 30-minute cache",
+                  "promptUpTo": "long_context",
+                  "cacheTtlSeconds": 1800
+                }
+              },
+              {
+                "header": "Short context 12h write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "short context, 12-hour cache",
+                  "promptUpTo": "long_context",
+                  "cacheTtlSeconds": 43200
+                }
+              },
+              {
+                "header": "Long context input",
+                "unit": "input_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context output",
+                "unit": "output_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context cached input",
+                "unit": "cached_input_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context 30m write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "long context, 30-minute cache",
+                  "promptOver": "long_context",
+                  "cacheTtlSeconds": 1800
+                }
+              },
+              {
+                "header": "Long context 12h write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "long context, 12-hour cache",
+                  "promptOver": "long_context",
+                  "cacheTtlSeconds": 43200
+                }
+              }
+            ]
+          },
+          {
+            "heading": "Standard pricing data",
+            "modelColumn": "Model",
+            "columns": [
+              {
+                "header": "Input",
+                "unit": "input_token"
+              },
+              {
+                "header": "Output",
+                "unit": "output_token"
+              },
+              {
+                "header": "Cached input",
+                "unit": "cached_input_token"
+              }
+            ]
+          },
+          {
+            "heading": "Fast pricing data",
+            "modelColumn": "Model",
+            "columns": [
+              {
+                "header": "Short context input",
+                "unit": "input_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context output",
+                "unit": "output_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context cached input",
+                "unit": "cached_input_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context 30m write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "short context, 30-minute cache",
+                  "promptUpTo": "long_context",
+                  "cacheTtlSeconds": 1800
+                }
+              },
+              {
+                "header": "Short context 12h write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "short context, 12-hour cache",
+                  "promptUpTo": "long_context",
+                  "cacheTtlSeconds": 43200
+                }
+              },
+              {
+                "header": "Long context input",
+                "unit": "input_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context output",
+                "unit": "output_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context cached input",
+                "unit": "cached_input_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context 30m write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "long context, 30-minute cache",
+                  "promptOver": "long_context",
+                  "cacheTtlSeconds": 1800
+                }
+              },
+              {
+                "header": "Long context 12h write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "long context, 12-hour cache",
+                  "promptOver": "long_context",
+                  "cacheTtlSeconds": 43200
+                }
+              }
+            ],
+            "condition": {
+              "description": "Fast",
+              "tier": "Fast"
+            }
+          },
+          {
+            "heading": "Fast pricing data",
+            "modelColumn": "Model",
+            "columns": [
+              {
+                "header": "Input",
+                "unit": "input_token"
+              },
+              {
+                "header": "Output",
+                "unit": "output_token"
+              },
+              {
+                "header": "Cached input",
+                "unit": "cached_input_token"
+              }
+            ],
+            "condition": {
+              "description": "Fast",
+              "tier": "Fast"
+            }
+          },
+          {
+            "heading": "Ultrafast pricing data",
+            "modelColumn": "Model",
+            "columns": [
+              {
+                "header": "Short context input",
+                "unit": "input_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context output",
+                "unit": "output_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context cached input",
+                "unit": "cached_input_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context 30m write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "short context, 30-minute cache",
+                  "promptUpTo": "long_context",
+                  "cacheTtlSeconds": 1800
+                }
+              },
+              {
+                "header": "Short context 12h write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "short context, 12-hour cache",
+                  "promptUpTo": "long_context",
+                  "cacheTtlSeconds": 43200
+                }
+              },
+              {
+                "header": "Long context input",
+                "unit": "input_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context output",
+                "unit": "output_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context cached input",
+                "unit": "cached_input_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context 30m write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "long context, 30-minute cache",
+                  "promptOver": "long_context",
+                  "cacheTtlSeconds": 1800
+                }
+              },
+              {
+                "header": "Long context 12h write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "long context, 12-hour cache",
+                  "promptOver": "long_context",
+                  "cacheTtlSeconds": 43200
+                }
+              }
+            ],
+            "condition": {
+              "description": "Ultrafast",
+              "tier": "Ultrafast"
+            }
+          },
+          {
+            "heading": "Batch",
+            "modelColumn": "Model",
+            "columns": [
+              {
+                "header": "Short context input",
+                "unit": "input_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context output",
+                "unit": "output_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context cached input",
+                "unit": "cached_input_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context 30m write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "short context, 30-minute cache",
+                  "promptUpTo": "long_context",
+                  "cacheTtlSeconds": 1800
+                }
+              },
+              {
+                "header": "Short context 12h write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "short context, 12-hour cache",
+                  "promptUpTo": "long_context",
+                  "cacheTtlSeconds": 43200
+                }
+              },
+              {
+                "header": "Long context input",
+                "unit": "input_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context output",
+                "unit": "output_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context cached input",
+                "unit": "cached_input_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context 30m write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "long context, 30-minute cache",
+                  "promptOver": "long_context",
+                  "cacheTtlSeconds": 1800
+                }
+              },
+              {
+                "header": "Long context 12h write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "long context, 12-hour cache",
+                  "promptOver": "long_context",
+                  "cacheTtlSeconds": 43200
+                }
+              }
+            ],
+            "condition": {
+              "description": "Batch",
+              "tier": "Batch"
+            }
+          },
+          {
+            "heading": "Batch",
+            "modelColumn": "Model",
+            "columns": [
+              {
+                "header": "Input",
+                "unit": "input_token"
+              },
+              {
+                "header": "Output",
+                "unit": "output_token"
+              },
+              {
+                "header": "Cached input",
+                "unit": "cached_input_token"
+              }
+            ],
+            "condition": {
+              "description": "Batch",
+              "tier": "Batch"
+            }
+          },
+          {
+            "heading": "Flex",
+            "modelColumn": "Model",
+            "columns": [
+              {
+                "header": "Short context input",
+                "unit": "input_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context output",
+                "unit": "output_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context cached input",
+                "unit": "cached_input_token",
+                "condition": {
+                  "description": "short context",
+                  "promptUpTo": "long_context"
+                }
+              },
+              {
+                "header": "Short context 30m write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "short context, 30-minute cache",
+                  "promptUpTo": "long_context",
+                  "cacheTtlSeconds": 1800
+                }
+              },
+              {
+                "header": "Short context 12h write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "short context, 12-hour cache",
+                  "promptUpTo": "long_context",
+                  "cacheTtlSeconds": 43200
+                }
+              },
+              {
+                "header": "Long context input",
+                "unit": "input_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context output",
+                "unit": "output_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context cached input",
+                "unit": "cached_input_token",
+                "condition": {
+                  "description": "long context",
+                  "promptOver": "long_context"
+                }
+              },
+              {
+                "header": "Long context 30m write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "long context, 30-minute cache",
+                  "promptOver": "long_context",
+                  "cacheTtlSeconds": 1800
+                }
+              },
+              {
+                "header": "Long context 12h write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "long context, 12-hour cache",
+                  "promptOver": "long_context",
+                  "cacheTtlSeconds": 43200
+                }
+              }
+            ],
+            "condition": {
+              "description": "Flex",
+              "tier": "Flex"
+            }
+          },
+          {
+            "heading": "Flex",
+            "modelColumn": "Model",
+            "columns": [
+              {
+                "header": "Input",
+                "unit": "input_token"
+              },
+              {
+                "header": "Output",
+                "unit": "output_token"
+              },
+              {
+                "header": "Cached input",
+                "unit": "cached_input_token"
+              }
+            ],
+            "condition": {
+              "description": "Flex",
+              "tier": "Flex"
+            }
+          },
+          {
+            "anchor": "image-generation",
+            "label": "Standard",
+            "modelColumn": "Model",
+            "modalityColumn": {
+              "header": "Modality",
+              "map": {
+                "Text": "text",
+                "Image": "image",
+                "Audio": "audio"
+              }
+            },
+            "columns": [
+              {
+                "header": "Input",
+                "unit": "input_token"
+              },
+              {
+                "header": "Output",
+                "unit": "output_token"
+              },
+              {
+                "header": "Cached input",
+                "unit": "cached_input_token"
+              }
+            ]
+          },
+          {
+            "anchor": "image-generation",
+            "label": "Batch",
+            "modelColumn": "Model",
+            "modalityColumn": {
+              "header": "Modality",
+              "map": {
+                "Text": "text",
+                "Image": "image",
+                "Audio": "audio"
+              }
+            },
+            "columns": [
+              {
+                "header": "Input",
+                "unit": "input_token"
+              },
+              {
+                "header": "Output",
+                "unit": "output_token"
+              },
+              {
+                "header": "Cached input",
+                "unit": "cached_input_token"
+              }
+            ],
+            "condition": {
+              "description": "Batch",
+              "tier": "Batch"
+            }
+          },
+          {
+            "anchor": "audio-tokens",
+            "modelColumn": "Model",
+            "modalityColumn": {
+              "header": "Modality",
+              "map": {
+                "Text": "text",
+                "Image": "image",
+                "Audio": "audio"
+              }
+            },
+            "columns": [
+              {
+                "header": "Input",
+                "unit": "input_token"
+              },
+              {
+                "header": "Output",
+                "unit": "output_token"
+              },
+              {
+                "header": "Cached input",
+                "unit": "cached_input_token"
+              }
+            ],
+            "label": "GPT-Realtime"
+          },
+          {
+            "anchor": "transcription-and-speech",
+            "label": "Speech and transcription",
+            "modelColumn": "Model",
+            "ignoreColumns": [
+              "Use case",
+              "Estimated cost"
+            ],
+            "columns": [
+              {
+                "header": "Audio input",
+                "unit": "input_token",
+                "condition": {
+                  "description": "audio",
+                  "modalities": [
+                    "audio"
+                  ]
+                }
+              },
+              {
+                "header": "Text input",
+                "unit": "input_token",
+                "condition": {
+                  "description": "text",
+                  "modalities": [
+                    "text"
+                  ]
+                }
+              },
+              {
+                "header": "Text output",
+                "unit": "output_token",
+                "condition": {
+                  "description": "text",
+                  "modalities": [
+                    "text"
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "anchor": "transcription-and-speech",
+            "modelColumn": "Model",
+            "modalityColumn": {
+              "header": "Modality",
+              "map": {
+                "Text": "text",
+                "Image": "image",
+                "Audio": "audio"
+              }
+            },
+            "columns": [
+              {
+                "header": "Input",
+                "unit": "input_token"
+              },
+              {
+                "header": "Output",
+                "unit": "output_token"
+              }
+            ],
+            "ignoreColumns": [
+              "Estimated cost"
+            ],
+            "label": "Speech and transcription"
+          },
+          {
+            "anchor": "audio-understanding",
+            "modelColumn": "Model",
+            "modalityColumn": {
+              "header": "Modality",
+              "map": {
+                "Text": "text",
+                "Image": "image",
+                "Audio": "audio"
+              }
+            },
+            "columns": [
+              {
+                "header": "Input",
+                "unit": "input_token"
+              },
+              {
+                "header": "Cached input",
+                "unit": "cached_input_token"
+              }
+            ],
+            "label": "Audio understanding"
+          },
+          {
+            "anchor": "specialized-models",
+            "label": "Standard",
+            "modelColumn": "Model",
+            "ignoreColumns": [
+              "Category"
+            ],
+            "columns": [
+              {
+                "header": "Input",
+                "unit": "input_token"
+              },
+              {
+                "header": "Output",
+                "unit": "output_token"
+              },
+              {
+                "header": "Cached input",
+                "unit": "cached_input_token"
+              },
+              {
+                "header": "30m write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "30-minute cache",
+                  "cacheTtlSeconds": 1800
+                }
+              },
+              {
+                "header": "12h write",
+                "unit": "cache_write_token",
+                "condition": {
+                  "description": "12-hour cache",
+                  "cacheTtlSeconds": 43200
+                }
+              }
+            ]
+          },
+          {
+            "anchor": "specialized-models",
+            "label": "Fast",
+            "modelColumn": "Model",
+            "ignoreColumns": [
+              "Category"
+            ],
+            "columns": [
+              {
+                "header": "Input",
+                "unit": "input_token"
+              },
+              {
+                "header": "Output",
+                "unit": "output_token"
+              },
+              {
+                "header": "Cached input",
+                "unit": "cached_input_token"
+              }
+            ],
+            "condition": {
+              "description": "Fast",
+              "tier": "Fast"
+            }
+          }
+        ]
+      }
+    },
+    "currency": "USD"
+  },
+  "adapter": {
+    "tier": "openai_compatible",
+    "family": "openai_compatible",
+    "tasks": [
+      "chat",
+      "completion",
+      "embedding",
+      "image_generation"
+    ],
+    "endpoints": {
+      "chat": "/v1/chat/completions",
+      "completion": "/v1/completions",
+      "embedding": "/v1/embeddings",
+      "image_generation": "/v1/images/generations"
+    }
+  },
+  "pipeline": {
+    "errors": [
+      {
+        "status": 401,
+        "state": "missing_credential",
+        "reason": "the provider rejected the credential"
+      },
+      {
+        "status": 403,
+        "state": "provider_error",
+        "reason": "the provider refused access for this API key"
+      },
+      {
+        "status": 429,
+        "bodyContains": "insufficient_quota",
+        "state": "provider_error",
+        "reason": "the account has no credit left"
+      },
+      {
+        "status": 429,
+        "state": "rate_limited",
+        "reason": "the provider's rate limit was reached"
+      }
+    ]
+  }
+}

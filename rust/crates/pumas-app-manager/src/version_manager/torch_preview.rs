@@ -1145,8 +1145,7 @@ pub(super) async fn run_preview_resolver(
 
 /// How long an import of Torch may go without loading another module before the
 /// check gives up. The import as a whole has no limit: a busy computer or a
-/// slow drive makes it long, and it goes on for as long as modules load. Below
-/// the desktop's 60-second request deadline, so the reason still arrives.
+/// slow drive makes it long, and it goes on for as long as modules load.
 const TORCH_IMPORT_STALL: Duration = Duration::from_secs(45);
 
 /// Why an installed Torch runtime did not pass its identity check. Only

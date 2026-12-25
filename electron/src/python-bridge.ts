@@ -83,7 +83,15 @@ export function rpcRequestTimeoutMs(method: string): number {
   // operations 15 minutes while keeping a finite HTTP socket deadline.
   if (method === 'get_torch_runtime_options'
     || method === 'preview_torch_runtime') return 900_000;
-  if (method === 'trial_torch_runtime') return 90_000;
+  // These may first check that a selected Torch still imports. The backend
+  // follows that import and gives up when it stops moving, so on a busy
+  // computer it can be long; this deadline only bounds an abandoned call.
+  if (method === 'trial_torch_runtime'
+    || method === 'switch_version'
+    || method === 'set_default_version'
+    || method === 'remove_version'
+    || method === 'launch_runtime_profile'
+    || method === 'serve_model') return 900_000;
   // A typed model operation runs as long as its generation or transcription
   // does; the backend ends it when this socket closes, so the deadline only
   // bounds an abandoned call.

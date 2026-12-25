@@ -315,6 +315,10 @@ impl DependencyManager {
             cmd.args(["setproctitle"]);
         }
         cmd.current_dir(&version_path);
+        // Quitting drops this wait. pip must not go on changing the runtime
+        // once Pumas has given up its claim; the next dependency check finds
+        // what is missing.
+        cmd.kill_on_drop(true);
 
         // Set up for streaming output
         cmd.stdout(Stdio::piped());

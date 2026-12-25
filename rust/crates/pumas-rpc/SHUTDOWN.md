@@ -38,9 +38,12 @@ running. Once shutdown is requested too, it has five more seconds
 (`HANDLER_STOP_GRACE`) and is then dropped, so a request that waits for a slow
 network or a generation cannot keep Pumas from quitting. Stopping it that way is
 a normal shutdown: the process exits successfully and releases its instance row.
-It drops the handler's wait, not work the core owns. Library changes of several
-steps run in owned tasks, and `PumasApi::shutdown_instance` still drains those
-before the receipt; a stuck one can still delay exit. The external process owner
+It drops the handler's wait, not work the core owns: library changes that would
+be left half done run in owned tasks, and `PumasApi::shutdown_instance` still
+drains those before the receipt; a stuck one can still delay exit. A handler
+that changes files in several steps must put them in such a task
+(`RuntimeTasks::run_owned`). After the receipt, exit waits five seconds at most
+for blocking work nobody waits for, such as hashing a large file. The external process owner
 may escalate under its separate policy, but must report forced or unconfirmed
 cleanup.
 

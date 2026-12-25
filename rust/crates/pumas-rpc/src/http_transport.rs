@@ -119,8 +119,8 @@ impl RequestDisconnect {
 
 /// Run one admitted handler. Losing its caller only tells it so; it is dropped
 /// unfinished only when Pumas is also quitting. That drops the handler's wait,
-/// not work the core owns: library changes of several steps run in owned tasks
-/// that `PumasApi::shutdown_instance` drains.
+/// not work the core owns. A handler that changes files in several steps runs
+/// them in an owned task, which `PumasApi::shutdown_instance` drains.
 fn spawn_request(
     tasks: &mut JoinSet<()>,
     app: Router,

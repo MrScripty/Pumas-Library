@@ -816,6 +816,7 @@ async fn search_cache_rewrite_without_a_token_keeps_a_token_seen_tag() {
         serving_task: None,
         observed_at: None,
         cached: false,
+        seen_with: None,
     };
     cache
         .cache_repo_details_seen_with(&model, &[], Some(model_library::HfSeenWith::Token))

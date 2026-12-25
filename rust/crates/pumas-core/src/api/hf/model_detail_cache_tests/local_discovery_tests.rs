@@ -267,6 +267,7 @@ async fn a_detail_left_out_of_the_listing_does_not_return_through_its_search_row
                 serving_task: None,
                 observed_at: None,
                 cached: false,
+                seen_with: None,
             })
             .unwrap();
     }

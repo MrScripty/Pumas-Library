@@ -395,6 +395,7 @@ mod tests {
             serving_task: None,
             observed_at: None,
             cached: false,
+            seen_with: None,
         }
     }
 

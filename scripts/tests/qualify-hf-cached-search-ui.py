@@ -112,6 +112,13 @@ def seed_demand_search(root):
                    ("demand-fixture", None, 25, 0, '["acme/First","acme/Second"]', now))
 
 
+def forget_demand_search(root):
+    # The cached view's checks count its rows.
+    with sqlite3.connect(root / "shared-resources/cache/search.sqlite") as db:
+        db.execute("DELETE FROM repo_details WHERE repo_id IN ('acme/First', 'acme/Second')")
+        db.execute("DELETE FROM search_cache WHERE query_normalized = 'demand-fixture'")
+
+
 def rpc(base, method, params, request_id=1):
     check(base.startswith("http://127.0.0.1:"), "qualification only contacts loopback")
     request = urllib.request.Request(base + "/rpc", data=json.dumps({
@@ -230,6 +237,7 @@ def main():
                 run = subprocess.run(["node", "node_modules/vitest/vitest.mjs", "run", "src/components/HfDemandDetailsWorkflow.test.tsx"], cwd=ROOT / "frontend", env=demand_environment, stdout=log, stderr=subprocess.STDOUT, timeout=60)
             check(run.returncode == 0, "mounted demand qualification failed; see demand-workflow.log")
             results["demand_upstream_refusals"] = proxy.calls[demand_before:]
+            forget_demand_search(root)
             check(len(results["demand_upstream_refusals"]) == 2,
                   "selected failure and explicit retry must each attempt one owned upstream request")
         results["ordinary"] = rpc(base, "search_hf_models", {"query": "online-fixture", "limit": 25, "hydrate_limit": 6})

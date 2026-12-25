@@ -203,6 +203,7 @@ export function ModelManager({
     results: remoteResults,
     kinds: remoteKinds,
     error: remoteError,
+    notice: remoteNotice,
     isLoading: isRemoteLoading,
     hydratingRepoIds,
     hydratedRepoIds,
@@ -576,6 +577,7 @@ export function ModelManager({
         models={filteredRemoteResults}
         isLoading={isRemoteLoading}
         error={remoteError}
+        notice={remoteNotice}
         searchQuery={remoteQuery}
         downloadStatusByRepo={downloadStatusByRepo}
         downloadErrors={downloadErrors}

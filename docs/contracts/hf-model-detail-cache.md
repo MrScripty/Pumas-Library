@@ -52,6 +52,16 @@ names a search box; a search replaced by a later one of its session before it
 was sent returns `superseded`. One with `only` replaces it too, so a search box
 that is cleared or closed can call off a search that still waits.
 
+Over RPC, `search_hf_models` takes both as optional fields and adds
+`answered_from`, `observed_at`, `notice` and `superseded` to its answer. A
+caller that names no `local` and finds nothing because Hugging Face did not
+answer still gets `success: false`, now with the `notice` as well.
+
+The desktop's **Find models** asks twice for each search: `only`, shown at
+once, and `include` with its session, which replaces it. A saved result says
+when it was last seen, and whether with the token (`seenWith`); a notice stands
+above the results.
+
 A search whose request Hugging Face refuses (HTTP 4xx other than 429) stays an
 error: it is about the request, not the connection.
 

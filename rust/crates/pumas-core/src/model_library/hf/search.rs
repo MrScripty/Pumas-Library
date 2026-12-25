@@ -343,6 +343,7 @@ impl HuggingFaceClient {
             .map(|model| HuggingFaceModel {
                 observed_at: Some(now.clone()),
                 cached: false,
+                seen_with: None,
                 ..model
             })
             .collect()
@@ -789,6 +790,7 @@ impl HuggingFaceClient {
             serving_task: None,
             observed_at: None,
             cached: false,
+            seen_with: None,
         }
     }
 
@@ -1337,6 +1339,7 @@ mod tests {
             serving_task: None,
             observed_at: None,
             cached: false,
+            seen_with: None,
         };
 
         let mut cached = model.clone();

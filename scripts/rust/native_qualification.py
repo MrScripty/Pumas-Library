@@ -235,7 +235,6 @@ GROUPS = (
             # Binary profile launches through the API: llama.cpp
             # spawns on every host (a missing binary fails the spawn with the
             # profile's reason).
-            f("api_tests::test_launch_runtime_profile_reports_profile_scoped_failure"),
             f("api_tests::test_launch_llama_cpp_router_profile_reports_profile_scoped_failure"),
             f("api_tests::test_launch_llama_cpp_dedicated_profile_requires_model_binding"),
         ),

@@ -419,7 +419,6 @@ async fn backfill_fetches_only_missing_in_scope_companions_at_the_recorded_commi
 
 #[tokio::test]
 async fn a_markdown_license_shows_its_own_images() {
-    use std::io::Read;
     let root = tempfile::TempDir::new().unwrap();
     let api = recovery_api_fixture(root.path(), None).await;
     let model_dir = install_model(&api, "llm/acme/model", None, None, None).await;
@@ -434,14 +433,12 @@ async fn a_markdown_license_shows_its_own_images() {
 
     let documents = api.get_model_documents("llm/acme/model").await.unwrap();
     let asset = &documents.licenses[0].assets[0];
-    let mut opened = api
+    let opened = api
         .open_model_card_asset("llm/acme/model", &asset.id)
         .await
         .unwrap()
         .unwrap();
-    let mut content = Vec::new();
-    opened.file.read_to_end(&mut content).unwrap();
-    assert_eq!(content, png);
+    assert_eq!(opened.read(), png);
 }
 
 #[tokio::test]

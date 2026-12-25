@@ -18,16 +18,39 @@ use crate::models::{
 use crate::platform::capability_fs::open_directory;
 use crate::{PumasError, Result};
 use cap_std::fs::Dir;
-use std::io::{Read, Seek, Write};
+use std::io::{Read, Seek};
 use std::path::Path;
 
-/// A stored card asset, open at its first byte.
+/// The bytes of a card asset.
+#[derive(Debug)]
+pub enum CardAssetContent {
+    /// A stored file, open at its first byte.
+    File(std::fs::File),
+    /// An image written into the document itself.
+    Embedded(Vec<u8>),
+}
+
+/// A card asset that Pumas shows.
 #[derive(Debug)]
 pub struct OpenedCardAsset {
-    pub file: std::fs::File,
+    pub content: CardAssetContent,
     pub size_bytes: u64,
-    /// The type read from the file's bytes.
+    /// The type read from the bytes.
     pub media_type: &'static str,
+}
+
+#[cfg(test)]
+impl OpenedCardAsset {
+    pub(crate) fn read(self) -> Vec<u8> {
+        match self.content {
+            CardAssetContent::Embedded(bytes) => bytes,
+            CardAssetContent::File(mut file) => {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).unwrap();
+                bytes
+            }
+        }
+    }
 }
 
 impl From<ReferenceUse> for ModelCardAssetUse {
@@ -150,7 +173,7 @@ fn locate(
                 })
             })
         }
-        ReferenceTarget::Embedded(image) => Some(open_embedded(image)),
+        ReferenceTarget::Embedded(image) => Some(Ok(open_embedded(image))),
         _ => None,
     };
     Located { target, stored }
@@ -196,7 +219,7 @@ fn identify(
     }
     file.rewind()?;
     Ok(Ok(OpenedCardAsset {
-        file,
+        content: CardAssetContent::File(file),
         size_bytes,
         media_type,
     }))
@@ -205,25 +228,17 @@ fn identify(
 const SVG: &str = "image/svg+xml";
 
 /// An image written into the card, as a file of its own.
-fn open_embedded(image: &[u8]) -> std::io::Result<Stored> {
-    let opened = match check_svg(image) {
-        Ok(()) => {
-            let mut file = tempfile::tempfile()?;
-            file.write_all(image)?;
-            file.rewind()?;
-            Ok(OpenedCardAsset {
-                file,
-                size_bytes: image.len() as u64,
-                media_type: SVG,
-            })
-        }
-        Err(reason) => Err(reason),
-    };
-    Ok(Stored {
+fn open_embedded(image: &[u8]) -> Stored {
+    let size_bytes = image.len() as u64;
+    Stored {
         path: None,
-        size_bytes: image.len() as u64,
-        opened,
-    })
+        size_bytes,
+        opened: check_svg(image).map(|()| OpenedCardAsset {
+            content: CardAssetContent::Embedded(image.to_vec()),
+            size_bytes,
+            media_type: SVG,
+        }),
+    }
 }
 
 fn describe(

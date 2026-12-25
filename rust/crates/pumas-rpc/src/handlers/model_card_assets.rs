@@ -14,12 +14,12 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
-use pumas_library::model_library::OpenedCardAsset;
+use pumas_library::model_library::{CardAssetContent, OpenedCardAsset};
 use pumas_library::models::{ModelCardAssetRefusal, ModelCardAssetRefusalCode};
 use serde::Deserialize;
 use std::io::SeekFrom;
 use std::sync::Arc;
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeek, AsyncSeekExt};
 
 pub(crate) const MODEL_CARD_ASSETS_PATH: &str = "/model-card-assets";
 
@@ -119,8 +119,23 @@ fn requested_range(range: Option<&HeaderValue>, size: u64) -> RequestedRange {
 }
 
 async fn asset_response(asset: OpenedCardAsset, range: Option<&HeaderValue>) -> Response {
-    let size = asset.size_bytes;
-    let mut file = tokio::fs::File::from_std(asset.file);
+    let (size, media_type) = (asset.size_bytes, asset.media_type);
+    match asset.content {
+        CardAssetContent::File(file) => {
+            content_response(tokio::fs::File::from_std(file), size, media_type, range).await
+        }
+        CardAssetContent::Embedded(bytes) => {
+            content_response(std::io::Cursor::new(bytes), size, media_type, range).await
+        }
+    }
+}
+
+async fn content_response(
+    mut file: impl AsyncRead + AsyncSeek + Unpin + Send + 'static,
+    size: u64,
+    media_type: &str,
+    range: Option<&HeaderValue>,
+) -> Response {
     let (status, first, length) = match requested_range(range, size) {
         RequestedRange::Whole => (StatusCode::OK, 0, size),
         RequestedRange::Part(first, length) => (StatusCode::PARTIAL_CONTENT, first, length),
@@ -160,7 +175,7 @@ async fn asset_response(asset: OpenedCardAsset, range: Option<&HeaderValue>) -> 
         }
     });
     let mut response = (status, Body::from_stream(chunks)).into_response();
-    set(&mut response, header::CONTENT_TYPE, asset.media_type);
+    set(&mut response, header::CONTENT_TYPE, media_type);
     set(&mut response, header::CONTENT_LENGTH, &length.to_string());
     set(&mut response, header::ACCEPT_RANGES, "bytes");
     if status == StatusCode::PARTIAL_CONTENT {
@@ -200,7 +215,7 @@ mod tests {
         file.write_all(bytes).unwrap();
         std::io::Seek::rewind(&mut file).unwrap();
         OpenedCardAsset {
-            file,
+            content: CardAssetContent::File(file),
             size_bytes: bytes.len() as u64,
             media_type: "image/svg+xml",
         }

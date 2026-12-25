@@ -18,13 +18,18 @@ import { hasExactDownloadDetails } from '../utils/hfDownloadDetails';
 const logger = getLogger('useRemoteModelSearch');
 const EMPTY_RESULTS: RemoteModelInfo[] = [];
 
-/** Rows that arrive after a row's download details were loaded keep them. */
+/** Whether two rows show the same state of a repository. */
+function sameRevision(a: RemoteModelInfo | undefined, b: RemoteModelInfo): boolean {
+  return a !== undefined && (a.releaseDate ?? null) === (b.releaseDate ?? null);
+}
+
+/** Rows that arrive after a row's download details were loaded keep them, unless the repository changed. */
 function keepLoadedDetails(
   models: RemoteModelInfo[], shown: RemoteModelInfo[], loadedRepoIds: Set<string>,
 ): RemoteModelInfo[] {
   return models.map((model) => {
     const loaded = loadedRepoIds.has(model.repoId) ? shown.find((entry) => entry.repoId === model.repoId) : undefined;
-    return loaded?.downloadOptions
+    return loaded?.downloadOptions && sameRevision(loaded, model)
       ? { ...model, downloadOptions: loaded.downloadOptions, totalSizeBytes: loaded.totalSizeBytes ?? null }
       : model;
   });
@@ -66,14 +71,28 @@ export function useRemoteModelSearch({
   // The query a refresh was asked for: a query edited meanwhile is an
   // ordinary search, not a refresh.
   const refreshRequestedRef = useRef<string | null>(null);
+  // Whether a search may still wait in the backend to be sent.
+  const searchPendingRef = useRef(false);
+  // Rows whose loaded details went out of date with a newer result.
+  const outdatedDetailsRef = useRef<string[]>([]);
   const selectedSource = effectiveSearchSource(searchQuery, source);
   const requestContext = JSON.stringify([enabled, selectedSource, searchQuery.trim()]);
   const visibleResults = resultContext === requestContext ? results : EMPTY_RESULTS;
 
+  // No search follows the pending one: call it off, so that it is not sent.
+  const callOffSearch = useCallback(() => {
+    if (!searchPendingRef.current) return;
+    searchPendingRef.current = false;
+    void api.search_hf_models('', null, 1, 0, false, { local: 'only', session }).catch((error: unknown) => {
+      logger.warn('A search that is no longer needed may still be sent', { error: error instanceof Error ? error.message : error });
+    });
+  }, [session]);
+
   useEffect(() => () => {
     generationRef.current += 1;
     inFlightHydrationsRef.current.clear();
-  }, []);
+    callOffSearch();
+  }, [callOffSearch]);
 
   useLayoutEffect(() => {
     resultsRef.current = visibleResults;
@@ -107,11 +126,14 @@ export function useRemoteModelSearch({
     setNotice(null);
     setIsLoading(false);
 
+    outdatedDetailsRef.current = [];
+
+    const trimmedQuery = searchQuery.trim();
+    if (!enabled || !trimmedQuery || selectedSource === 'cached') callOffSearch();
     if (!enabled) {
       return;
     }
 
-    const trimmedQuery = searchQuery.trim();
     if (!trimmedQuery && selectedSource !== 'cached') {
       return;
     }
@@ -133,6 +155,14 @@ export function useRemoteModelSearch({
       const isCurrent = () => isActive && generation === generationRef.current;
       const show = (models: RemoteModelInfo[]) => {
         const presented = presentSearchResults(models, selectedSource);
+        const outdated = presented.filter((model) => hydratedRepoIdsRef.current.has(model.repoId)
+          && !sameRevision(resultsRef.current.find((entry) => entry.repoId === model.repoId), model))
+          .map((model) => model.repoId);
+        if (outdated.length > 0) {
+          outdated.forEach((repoId) => hydratedRepoIdsRef.current.delete(repoId));
+          setHydratedRepoIds(new Set(hydratedRepoIdsRef.current));
+          outdatedDetailsRef.current = outdated;
+        }
         setResults((shown) => keepLoadedDetails(presented, shown, hydratedRepoIdsRef.current));
         setResultContext(requestContext);
       };
@@ -155,8 +185,10 @@ export function useRemoteModelSearch({
           // Superseded while still the current search: calls overtook each
           // other on the way, so ask again.
           do {
+            searchPendingRef.current = true;
             result = await api.search_hf_models(trimmedQuery, null, 25, 0, refresh, { local: 'include', session });
           } while (result.superseded && isCurrent());
+          if (isCurrent()) searchPendingRef.current = false;
           answered = result.success;
         }
         if (!isCurrent()) {
@@ -194,7 +226,7 @@ export function useRemoteModelSearch({
       isActive = false;
       clearTimeout(handle);
     };
-  }, [enabled, searchQuery, debounceMs, selectedSource, requestContext, refreshCount, session]);
+  }, [enabled, searchQuery, debounceMs, selectedSource, requestContext, refreshCount, session, callOffSearch]);
 
   // The offline view (including a typed `cache:` query) sends nothing
   // upstream, so it has nothing to refresh.
@@ -229,6 +261,7 @@ export function useRemoteModelSearch({
 
     const generation = generationRef.current;
     const isCurrent = () => generation === generationRef.current && hydrationContextRef.current === requestContext;
+    let outdated = false;
     // Register before invocation: even a synchronous transport throw must
     // settle the registered request, so a later explicit retry remains usable.
     const request = Promise.resolve().then(async () => {
@@ -255,6 +288,12 @@ export function useRemoteModelSearch({
         const details = response.details;
         if (details.repoId !== repoId) {
           throw new APIError('Download details did not match the requested repository.', 'get_hf_download_details');
+        }
+        // A newer result arrived meanwhile: these may be the older files.
+        const listed = resultsRef.current.find((entry) => entry.repoId === repoId);
+        if (listed && !sameRevision(listed, currentModel)) {
+          outdated = true;
+          return;
         }
         const downloadOptions = details.downloadOptions.map((option) => ({
           ...option,
@@ -302,11 +341,20 @@ export function useRemoteModelSearch({
           });
         }
       }
-    });
+    }).then(() => (outdated ? loadModelDetails(model, true) : undefined));
 
     inFlightHydrationsRef.current.set(repoId, request);
     return request;
   }, [enabled, selectedSource, requestContext]);
+
+  // Details a person asked for are loaded again when a newer result replaced
+  // them, unless that result brought its own.
+  useEffect(() => {
+    const outdated = outdatedDetailsRef.current.splice(0);
+    for (const model of visibleResults) {
+      if (outdated.includes(model.repoId)) void loadModelDetails(model, false);
+    }
+  }, [visibleResults, loadModelDetails]);
 
   const hydrateModelDetails = useCallback(
     (model: RemoteModelInfo): Promise<void> => loadModelDetails(model, false),

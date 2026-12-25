@@ -135,6 +135,61 @@ describe('useRemoteModelSearch', () => {
     expect(result.current.results[1]?.downloadOptions?.[0]?.sizeBytes).toBe(4096);
   });
 
+  it('loads download details again when the live result is newer than the saved one', async () => {
+    let answer!: (value: unknown) => void;
+    const known = baseRemoteModel({ cached: true, releaseDate: '2026-11-01T00:00:00Z' });
+    const live = baseRemoteModel({ cached: false, releaseDate: '2026-12-01T00:00:00Z' });
+    answerWith([known], () => new Promise((resolve) => { answer = resolve; }));
+    const { result } = renderHook(() => useRemoteModelSearch({ enabled: true, searchQuery: 'model' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { await result.current.hydrateModelDetails(known); });
+    expect(result.current.results[0]?.downloadOptions?.[0]?.sizeBytes).toBe(4096);
+    const asked = getHfDownloadDetailsMock.mock.calls.length;
+    let load!: (value: unknown) => void;
+    getHfDownloadDetailsMock.mockReturnValueOnce(new Promise((resolve) => { load = resolve; }));
+    await act(async () => { answer({ success: true, answered_from: 'huggingface', models: [live] }); });
+    expect(getHfDownloadDetailsMock).toHaveBeenCalledTimes(asked + 1);
+    expect(result.current.results[0]?.downloadOptions).toBeUndefined();
+    expect(result.current.hydratedRepoIds.has('acme/model-a')).toBe(false);
+    await act(async () => { load({ success: true, details: { repoId: 'acme/model-a',
+      downloadOptions: [{ quant: 'Q8_0', sizeBytes: 8192 }], totalSizeBytes: 8192 } }); });
+    expect(result.current.results[0]?.downloadOptions?.map((option) => option.quant)).toEqual(['Q8_0']);
+    expect(getHfDownloadDetailsMock).toHaveBeenCalledTimes(asked + 1);
+  });
+
+  it('does not show details that were asked for before a newer result arrived', async () => {
+    let answer!: (value: unknown) => void;
+    let load!: (value: unknown) => void;
+    const known = baseRemoteModel({ cached: true, releaseDate: '2026-11-01T00:00:00Z' });
+    answerWith([known], () => new Promise((resolve) => { answer = resolve; }));
+    const { result } = renderHook(() => useRemoteModelSearch({ enabled: true, searchQuery: 'model' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const asked = getHfDownloadDetailsMock.mock.calls.length;
+    getHfDownloadDetailsMock.mockReturnValueOnce(new Promise((resolve) => { load = resolve; }));
+    await act(async () => { void result.current.hydrateModelDetails(known); });
+    await act(async () => { answer({ success: true, answered_from: 'huggingface',
+      models: [baseRemoteModel({ releaseDate: '2026-12-01T00:00:00Z' })] }); });
+    await act(async () => { load({ success: true, details: { repoId: 'acme/model-a',
+      downloadOptions: [{ quant: 'OLD', sizeBytes: 1 }], totalSizeBytes: 1 } }); });
+    expect(getHfDownloadDetailsMock).toHaveBeenCalledTimes(asked + 2);
+    expect(result.current.results[0]?.downloadOptions?.[0]?.sizeBytes).toBe(4096);
+  });
+
+  it.each(['cleared', 'closed', 'switched to saved details'])('calls off a waiting search when it is %s', async (how) => {
+    answerWith([], () => new Promise(() => undefined));
+    const { rerender, unmount } = renderHook(
+      (props: { searchQuery: string }) => useRemoteModelSearch({ enabled: true, ...props }),
+      { initialProps: { searchQuery: 'model' } },
+    );
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const session = (searches()[0]?.[5] as { session: string }).session;
+    const calledOff = ['', null, 1, 0, false, { local: 'only', session }];
+    expect(searchHfModelsMock).not.toHaveBeenCalledWith(...calledOff);
+    if (how === 'closed') unmount();
+    else rerender({ searchQuery: how === 'cleared' ? '' : 'cache:model' });
+    expect(searchHfModelsMock).toHaveBeenCalledWith(...calledOff);
+  });
+
   it('asks again when the current search was taken for an older one', async () => {
     const live = baseRemoteModel({ repoId: 'acme/live' });
     const answers = [

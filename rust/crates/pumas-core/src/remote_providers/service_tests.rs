@@ -657,15 +657,14 @@ async fn a_key_for_a_new_gateway_never_reaches_the_old_one_when_saving_fails() {
         credential: Some(CredentialChange::Save("key-for-the-new-one".into())),
         ..Default::default()
     };
-    assert!(bench.set(change).await.is_err());
-    // The keychain is as before; the file that says whose key it is, is not.
-    assert_eq!(
-        bench
-            .secrets
-            .get(SecretKind::ProviderCredential, "community-tokens-gateway")
-            .as_deref(),
-        Some(KEY)
-    );
+    let refused = bench.set(change).await.unwrap_err();
+    assert!(refused.contains("must be entered again"), "{refused}");
+    // While the file cannot be written, it is not certain which gateway it
+    // names, so the old key is not put back beside it.
+    let saved = bench
+        .secrets
+        .get(SecretKind::ProviderCredential, "community-tokens-gateway");
+    assert_eq!(saved.as_deref(), Some("key-for-the-new-one"));
     std::fs::remove_file(&dir).unwrap();
     std::fs::rename(&moved, &dir).unwrap();
     for service in [bench.service.clone(), bench.restarted()] {

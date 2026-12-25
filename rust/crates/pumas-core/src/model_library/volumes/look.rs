@@ -27,8 +27,9 @@ use std::time::Instant;
 pub(super) const MAX_MARKER_BYTES: u64 = 64 * 1024;
 /// A payload record holds about 300 bytes for each file.
 const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
-/// Files listed for one drive, over all its models.
-const MAX_FILES: usize = 100_000;
+/// Models and files listed for one drive, together. The app takes a reply of
+/// a million JSON values, and a model is at most six of them, a file four.
+const MAX_LISTED: usize = 100_000;
 /// Text kept of one drive's models and files. Names may be 4 KiB each.
 const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
 /// Marked folders offered from one drive.
@@ -120,6 +121,8 @@ pub(crate) struct Contents {
     pub not_listed: bool,
     /// Set when only the numbers were kept ([`Self::summarise`]).
     summary: Option<Totals>,
+    /// One limit for a drive's own library and the files placed on it.
+    kept: Kept,
 }
 
 /// The numbers an offer shows.
@@ -319,6 +322,9 @@ impl Look<'_> {
         }
         let path = marker_path(folder);
         let bytes = match read_small_file(&path, MAX_MARKER_BYTES) {
+            // Alone and empty: a Pumas is about to put its marker there, or
+            // was interrupted. There is nothing to offer.
+            Ok(Some(bytes)) if bytes.is_empty() && holds_no_files(&state) => return None,
             Ok(Some(bytes)) => bytes,
             Ok(None) => return None,
             Err(refusal) => return refused(refusal),
@@ -462,7 +468,6 @@ impl Look<'_> {
             return Ok(Contents::not_listed());
         };
         let mut contents = Contents::default();
-        let mut kept = Kept::default();
         for row in rows {
             self.deadline.check()?;
             let model = match row {
@@ -475,7 +480,7 @@ impl Look<'_> {
                     continue;
                 }
             };
-            match self.model_files(root, &model.id, &mut kept) {
+            match self.model_files(root, &model.id, &mut contents.kept) {
                 Ok(listed) => contents.models.push(found_model(
                     &model.id,
                     model.official_name.as_deref(),
@@ -625,7 +630,7 @@ impl Look<'_> {
                 format!("its ID is not a plain path: {why}"),
             )
         })?;
-        kept.text(model_id)?;
+        kept.model(model_id)?;
         let mut folder = library.to_path_buf();
         for step in steps {
             folder.push(step);
@@ -704,14 +709,13 @@ impl Look<'_> {
             .iter()
             .map(|model| model.model_id.clone())
             .collect();
-        let mut kept = Kept::default();
         for folder in folders {
             self.deadline.check()?;
             let name = folder
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            match self.payload(payloads, &name, volume_id, &mut kept) {
+            match self.payload(payloads, &name, volume_id, &mut contents.kept) {
                 Ok(model) if listed.insert(model.model_id.clone()) => contents.models.push(model),
                 Ok(model) => contents.leave_out(
                     &name,
@@ -768,7 +772,7 @@ impl Look<'_> {
             )
         };
         plain_path(&manifest.model_id).map_err(|why| unsafe_path("names a model", why))?;
-        kept.text(&manifest.model_id)?;
+        kept.model(&manifest.model_id)?;
         let mut files = Vec::new();
         for file in &manifest.files {
             self.deadline.check()?;
@@ -859,24 +863,37 @@ fn stops_the_look(refusal: &LookRefusal) -> bool {
         || (refusal.code == FoundVolumeCode::TooLarge && refusal.reason == TOO_MANY_FILES)
 }
 
-const TOO_MANY_FILES: &str = "it holds more files than Pumas lists for a found drive";
+const TOO_MANY_FILES: &str = "it holds more models and files than Pumas lists for a found drive";
+
+/// Whether a state folder certainly has neither a library nor placed files.
+fn holds_no_files(state: &Path) -> bool {
+    [VOLUME_LIBRARY_DIR, PAYLOADS_DIR].iter().all(|name| {
+        std::fs::symlink_metadata(state.join(name))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    })
+}
 
 /// What one drive's list may take up in memory.
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Kept {
-    files: usize,
+    listed: usize,
     text: usize,
 }
 
 impl Kept {
+    fn model(&mut self, model_id: &str) -> Looked<()> {
+        self.listed += 1;
+        self.text(model_id)
+    }
+
     fn file(&mut self, path: &str) -> Looked<()> {
-        self.files += 1;
+        self.listed += 1;
         self.text(path)
     }
 
     fn text(&mut self, text: &str) -> Looked<()> {
         self.text = self.text.saturating_add(text.len());
-        if self.files > MAX_FILES || self.text > MAX_TEXT_BYTES {
+        if self.listed > MAX_LISTED || self.text > MAX_TEXT_BYTES {
             return Err(LookRefusal::new(FoundVolumeCode::TooLarge, TOO_MANY_FILES));
         }
         Ok(())

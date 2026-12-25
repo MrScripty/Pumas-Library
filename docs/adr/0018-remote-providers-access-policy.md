@@ -470,7 +470,7 @@ including the owner.
 ### 5. Pricing
 
 **Prices come from the provider's own source, which the manifest declares.**
-`remote.pricing.source` is one of two kinds:
+`remote.pricing.source` is one of three kinds:
 
 - `catalog`: prices are fields of the provider's catalog API, read with the
   catalog and mapped by pointers per unit. OpenRouter's entries carry
@@ -496,7 +496,15 @@ including the owner.
   (footnoted multipliers, prices by prompt length) is read by the family
   adapter's `price_list` part, from the same document.
 
-Either way the price list is refreshed like the catalog, at the manifest's
+- `free`: the provider charges no money for any model, with `terms_url`, the
+  page where it says so. It is a statement about the provider, not a price
+  value, so the rule below holds. Every unit then costs zero, the entry's
+  `pricing` says `free` with that source, and the ledger records a cost of
+  zero with the source `free`, not `unknown`. If a response from a `free`
+  provider reports a cost, that cost is recorded and shown as an overrun, and
+  later requests are treated as unpriced until the manifest is corrected.
+
+A catalog or price list is refreshed like the catalog, at the manifest's
 suggested interval, when the owner asks, and when the provider is enabled.
 Each price is stored as `{"unit", "per", "amount", "condition"?}` (amounts
 are decimal strings, so no precision is lost), with `observed_at` and
@@ -679,7 +687,10 @@ requests cannot together pass a limit:
   which the provider enforces;
 - output tokens are bounded by the request's `max_tokens` (the caller's, or
   the saved setting the settings stage fills), else the catalog's maximum
-  output, else the context window;
+  output, else the context window. `max_tokens` limits one answer, so the
+  bound is multiplied by the answers the request asks for (`n`, `best_of`).
+  A field that can multiply the work in a way the adapter cannot count makes
+  the request unbounded, and a cost budget refuses it;
 - per-image, per-request, per-search and other unit prices are added for
   what the request asks for or allows (a server tool it enables); where
   prices are tiered by prompt length, the highest tier the bound reaches
@@ -1165,8 +1176,8 @@ its own:
   of the network, so `baseUrl` is the default of an owner setting, under the
   same rule the connector uses for its server.
 - **Free is a price.** Calls cost no money. The manifest declares that as its
-  price source, so a cost budget admits them at zero instead of refusing them
-  as unpriced. Usage is still metered.
+  price source (`free`, section 5), so a cost budget admits them at zero
+  instead of refusing them as unpriced. Usage is still metered.
 - **No loop.** A model reached through this provider is never offered by the
   Community Tokens connector, whatever the grants say. The refusal gives that
   reason.

@@ -156,7 +156,7 @@ fn openai_tables_give_context_tiers_modalities_and_the_stated_length() {
     let listen = &reading.rows["example-listen"];
     assert!(listen.prices.is_empty());
     assert_eq!(
-        listen.unread,
+        listen.unread.notes,
         ["Estimated cost: $0.02 / minute (not a unit Pumas reads)"]
     );
 }
@@ -219,11 +219,14 @@ fn a_page_that_changed_gives_reasons_and_no_guess() {
     );
     let row = &qualified.rows["Example Limited 1"];
     assert!(row.prices.is_empty());
-    assert!(row.unread[0].contains("doubled on Sundays"), "{row:?}");
+    assert!(
+        row.unread.notes[0].contains("doubled on Sundays"),
+        "{row:?}"
+    );
 
     let unit = read(&list, &ANTHROPIC_PAGE.replace("$7 / MTok", "$7 / KTok"));
     let row = &unit.rows["Example Large 1"];
-    assert!(row.unread[0].contains("$7 / KTok"), "{row:?}");
+    assert!(row.unread.notes[0].contains("$7 / KTok"), "{row:?}");
     assert!(!row
         .prices
         .iter()
@@ -248,7 +251,7 @@ fn a_length_the_page_does_not_state_leaves_those_prices_unread() {
     );
     let row = &reading.rows["example-base"];
     assert!(row.prices.is_empty(), "{row:?}");
-    assert!(row.unread[0].contains("no longer states"), "{row:?}");
+    assert!(row.unread.notes[0].contains("no longer states"), "{row:?}");
     // Prices that need no length are still read.
     assert_eq!(prices(&reading, "example-mini").len(), 3);
 }

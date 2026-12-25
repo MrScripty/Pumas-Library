@@ -3,7 +3,7 @@
 //! Amounts are exact decimal strings; no price passes through a float. A
 //! price Pumas cannot read is left out, with its reason, and never guessed.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use serde::{Deserialize, Serialize};
@@ -12,6 +12,10 @@ use crate::plugins::remote_provider::{ConditionRule, PriceUnit, RemoteModality};
 
 /// The scale token prices are shown in.
 pub const PER_MILLION: u64 = 1_000_000;
+
+/// More decimals than any price needs. Printing an amount writes them all, so
+/// a source must not be able to ask for billions.
+const MAX_SCALE: u32 = 60;
 
 /// A non-negative decimal amount, kept exactly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,16 +54,23 @@ impl Amount {
         let amount = Self {
             digits: digits.parse().ok()?,
             scale: u32::try_from(fraction.len()).ok()?,
-        };
-        match exponent {
-            0 => Some(amount),
-            1.. => amount.shifted(exponent.unsigned_abs()),
-            _ => Some(Self {
+        }
+        .trimmed();
+        let amount = match exponent {
+            _ if amount == Self::ZERO => amount,
+            0 => amount,
+            1.. => amount.shifted(exponent.unsigned_abs())?,
+            _ => Self {
                 scale: amount.scale.checked_add(exponent.unsigned_abs())?,
                 ..amount
-            }),
-        }
-        .map(Self::trimmed)
+            }
+            .trimmed(),
+        };
+        (amount.scale <= MAX_SCALE).then_some(amount)
+    }
+
+    pub fn is_zero(self) -> bool {
+        self.digits == 0
     }
 
     /// The amount times ten to the `places`.
@@ -80,6 +91,9 @@ impl Amount {
     }
 
     fn trimmed(mut self) -> Self {
+        if self.digits == 0 {
+            return Self::ZERO;
+        }
         while self.scale > 0 && self.digits.is_multiple_of(10) {
             self.digits /= 10;
             self.scale -= 1;
@@ -304,6 +318,85 @@ impl Price {
     fn key(&self) -> (PriceUnit, Option<PriceCondition>) {
         (self.unit, self.condition.as_ref().map(PriceCondition::key))
     }
+
+    fn slot(&self) -> Slot {
+        let tier = self.condition.as_ref().and_then(|c| c.tier.clone());
+        (self.unit, tier)
+    }
+
+    fn is_zero(&self) -> bool {
+        Amount::parse(&self.amount).is_some_and(Amount::is_zero)
+    }
+}
+
+/// What a price is for, as far as a source shows it without its amount being
+/// read: the unit and the service tier.
+pub(super) type Slot = (PriceUnit, Option<String>);
+
+/// Notes kept for one model or page. A page that breaks everywhere says so in
+/// the first few.
+const MAX_NOTES: usize = 40;
+const MAX_NOTE_CHARS: usize = 300;
+
+/// `text` short enough to show. Pages are untrusted, and a cell can be long.
+pub(super) fn clipped(text: &str) -> String {
+    match text.char_indices().nth(MAX_NOTE_CHARS) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
+/// Adds a note once. After [`MAX_NOTES`] only that there are more.
+pub(super) fn note(notes: &mut Vec<String>, text: &str) {
+    let text = clipped(text);
+    if notes.len() > MAX_NOTES || notes.contains(&text) {
+        return;
+    }
+    notes.push(if notes.len() == MAX_NOTES {
+        "and more".to_string()
+    } else {
+        text
+    });
+}
+
+/// Prices a source states that Pumas could not read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct Unread {
+    pub notes: Vec<String>,
+    /// What those prices are for, where the source shows it, with why.
+    pub slots: BTreeMap<Slot, String>,
+}
+
+impl Unread {
+    pub fn add(&mut self, text: &str, slots: impl IntoIterator<Item = Slot>) {
+        note(&mut self.notes, text);
+        for slot in slots {
+            self.slots.entry(slot).or_insert_with(|| clipped(text));
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.notes.is_empty()
+    }
+}
+
+/// Why `read` must not replace `last`: the source still states a price that
+/// `last` has, and Pumas can no longer read it. A price that the source
+/// dropped or changed is no reason, so an old price ends with its cause.
+pub(super) fn lost(
+    last: &ModelPricing,
+    read: &[Price],
+    unread: &Unread,
+    missing: &BTreeMap<Slot, String>,
+) -> Option<String> {
+    let had: BTreeSet<Slot> = last.prices.iter().map(Price::slot).collect();
+    let has: BTreeSet<Slot> = read.iter().map(Price::slot).collect();
+    unread
+        .slots
+        .iter()
+        .chain(missing)
+        .find(|(slot, _)| had.contains(slot) && !has.contains(slot))
+        .map(|(_, reason)| format!("part of the price could not be read: {reason}"))
 }
 
 /// Where a price came from.
@@ -353,7 +446,11 @@ pub struct HeadlinePrice {
     pub input: Option<Price>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output: Option<Price>,
-    /// Other prices apply under conditions listed in `prices`.
+    /// The price to show when tokens cost nothing or have no price, such as
+    /// one per request. `input` and `output` are then absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<Price>,
+    /// Other prices apply too, listed in `prices`.
     pub varies: bool,
 }
 
@@ -388,46 +485,67 @@ impl ModelPricing {
                 })
                 .cloned()
         };
-        let (input, output) = (pick(PriceUnit::InputToken), pick(PriceUnit::OutputToken));
+        let (mut input, mut output) = (pick(PriceUnit::InputToken), pick(PriceUnit::OutputToken));
+        let mut other = None;
+        // "0 in, 0 out" beside a real charge is not what the model costs.
+        if [&input, &output].into_iter().flatten().all(Price::is_zero) {
+            other = self.prices.iter().find(|price| !price.is_zero()).cloned();
+            if other.is_some() {
+                (input, output) = (None, None);
+            }
+        }
+        let shown = [&input, &output, &other];
         let varies = self.prices.iter().any(|price| {
-            matches!(price.unit, PriceUnit::InputToken | PriceUnit::OutputToken)
-                && Some(price) != input.as_ref()
-                && Some(price) != output.as_ref()
+            let headline = matches!(price.unit, PriceUnit::InputToken | PriceUnit::OutputToken);
+            (headline || other.is_some() && !price.is_zero())
+                && !shown.iter().any(|shown| shown.as_ref() == Some(price))
         });
         HeadlinePrice {
             input,
             output,
+            other,
             varies,
         }
     }
 }
 
 /// `prices` without repeats. Two amounts for one unit and condition cancel
-/// each other, with a note, since the source does not say which holds.
-pub(super) fn consistent(prices: Vec<Price>, unread: &mut Vec<String>) -> Vec<Price> {
-    let mut kept: Vec<Price> = Vec::new();
-    let mut disputed = Vec::new();
+/// each other, with a note, since the source does not say which holds. A
+/// zero beside anything unread goes too: "0 per token" next to a charge Pumas
+/// cannot read does not mean the model is free.
+pub(super) fn consistent(prices: Vec<Price>, unread: &mut Unread) -> Vec<Price> {
+    let mut at: BTreeMap<(PriceUnit, Option<PriceCondition>), usize> = BTreeMap::new();
+    let mut kept: Vec<Option<Price>> = Vec::new();
     for price in prices {
-        let key = price.key();
-        if disputed.contains(&key) {
-            continue;
-        }
-        match kept.iter().position(|known| known.key() == key) {
-            None => kept.push(price),
-            Some(at) if (kept[at].per, &kept[at].amount) == (price.per, &price.amount) => {}
-            Some(at) => {
-                unread.push(format!(
-                    "the source gives both {} and {} for one unit ({}), so neither is used",
-                    kept[at].amount,
-                    price.amount,
-                    unit_name(price.unit)
-                ));
-                kept.remove(at);
-                disputed.push(key);
+        match at.entry(price.key()) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(kept.len());
+                kept.push(Some(price));
+            }
+            std::collections::btree_map::Entry::Occupied(entry) => {
+                let known = &mut kept[*entry.get()];
+                let Some(first) = known.as_ref() else {
+                    continue;
+                };
+                if (first.per, &first.amount) != (price.per, &price.amount) {
+                    unread.add(
+                        &format!(
+                            "the source gives both {} and {} for one unit ({}), so neither is used",
+                            first.amount,
+                            price.amount,
+                            unit_name(price.unit)
+                        ),
+                        [price.slot()],
+                    );
+                    *known = None;
+                }
             }
         }
     }
-    kept
+    kept.into_iter()
+        .flatten()
+        .filter(|price| unread.is_empty() || !price.is_zero())
+        .collect()
 }
 
 pub(super) fn unit_name(unit: PriceUnit) -> &'static str {
@@ -507,7 +625,7 @@ mod tests {
 
     #[test]
     fn two_amounts_for_one_unit_and_condition_cancel_each_other() {
-        let mut unread = Vec::new();
+        let mut unread = Unread::default();
         let kept = consistent(
             vec![
                 token_price(PriceUnit::InputToken, "1", None),
@@ -519,8 +637,8 @@ mod tests {
             &mut unread,
         );
         assert_eq!(kept, [token_price(PriceUnit::OutputToken, "3", None)]);
-        assert_eq!(unread.len(), 1);
-        assert!(unread[0].contains("both 1 and 2"), "{unread:?}");
+        assert_eq!(unread.notes.len(), 1);
+        assert!(unread.notes[0].contains("both 1 and 2"), "{unread:?}");
     }
 
     #[test]
@@ -582,5 +700,104 @@ mod tests {
             ("5".to_string(), "4".to_string(), true)
         );
         assert_eq!(at("2027-01-01T00:00:00Z").0, "6");
+    }
+
+    #[test]
+    fn an_amount_with_absurd_digits_is_no_price() {
+        for text in ["1e-70000", "1e-2147483648", "1e70000", "1e-61"] {
+            assert_eq!(Amount::parse(text), None, "{text}");
+        }
+        for text in ["0e-2000000000", "0e2000000000", "0.000e-5"] {
+            assert_eq!(amount(text), "0", "{text}");
+        }
+        assert_eq!(amount("10e-60").len(), 61);
+    }
+
+    fn price(unit: PriceUnit, amount: &str, tier: Option<&str>) -> Price {
+        let condition = tier.map(|tier| PriceCondition {
+            tier: Some(tier.into()),
+            ..PriceCondition::default()
+        });
+        Price::new(unit, PER_MILLION, Amount::parse(amount).unwrap(), condition).unwrap()
+    }
+
+    fn pricing(prices: Vec<Price>) -> ModelPricing {
+        ModelPricing {
+            source: PriceOrigin::Catalog,
+            source_url: None,
+            currency: "USD".into(),
+            observed_at: "2026-01-01T00:00:00Z".into(),
+            prices,
+            unread: Vec::new(),
+            stale_reason: None,
+        }
+    }
+
+    #[test]
+    fn only_a_price_that_is_still_stated_and_unreadable_keeps_the_last_ones() {
+        use PriceUnit::{InputToken, OutputToken};
+        let last = pricing(vec![
+            price(InputToken, "1", None),
+            price(OutputToken, "4", None),
+            price(OutputToken, "2", Some("batch")),
+        ]);
+        let read = [price(InputToken, "3", None)];
+        let mut unread = Unread::default();
+        unread.add("something else: $5", []);
+        let none = BTreeMap::new();
+        assert_eq!(
+            lost(&last, &read, &unread, &none),
+            None,
+            "output was dropped"
+        );
+        unread.add("Output: call us", [(OutputToken, None)]);
+        assert!(lost(&last, &read, &unread, &none)
+            .unwrap()
+            .contains("call us"));
+        let batch = BTreeMap::from([((OutputToken, Some("batch".into())), "no table".into())]);
+        let both = [price(InputToken, "3", None), price(OutputToken, "5", None)];
+        assert!(lost(&last, &both, &Unread::default(), &batch).is_some());
+        let other = BTreeMap::from([((OutputToken, Some("flex".into())), "no table".into())]);
+        assert_eq!(lost(&last, &both, &Unread::default(), &other), None);
+    }
+
+    #[test]
+    fn free_tokens_beside_a_charge_are_not_the_headline() {
+        let request =
+            Price::new(PriceUnit::Request, 1, Amount::parse("0.02").unwrap(), None).unwrap();
+        let headline = pricing(vec![
+            price(PriceUnit::InputToken, "0", None),
+            price(PriceUnit::OutputToken, "0", None),
+            request.clone(),
+        ])
+        .headline(Utc::now());
+        assert_eq!((headline.input, headline.output), (None, None));
+        assert_eq!(headline.other, Some(request));
+        let free = pricing(vec![price(PriceUnit::InputToken, "0", None)]).headline(Utc::now());
+        assert_eq!(free.input.unwrap().amount, "0");
+        assert_eq!(free.other, None);
+    }
+
+    #[test]
+    fn a_zero_beside_an_unread_charge_is_left_out() {
+        let mut unread = Unread::default();
+        unread.add("request: 0.5 credits", []);
+        let prices = vec![
+            price(PriceUnit::InputToken, "0", None),
+            price(PriceUnit::OutputToken, "2", None),
+        ];
+        assert_eq!(consistent(prices, &mut unread).len(), 1);
+    }
+
+    #[test]
+    fn notes_from_a_page_are_short_and_few() {
+        let mut notes = Vec::new();
+        for at in 0..10_000 {
+            note(&mut notes, &format!("{at}{}", "é".repeat(5000)));
+        }
+        assert_eq!(notes.len(), MAX_NOTES + 1);
+        assert!(notes
+            .iter()
+            .all(|note| note.chars().count() <= MAX_NOTE_CHARS + 1));
     }
 }

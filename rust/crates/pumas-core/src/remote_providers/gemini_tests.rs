@@ -63,8 +63,8 @@ fn a_section_gives_its_models_prices_by_modality_length_date_and_tier() {
     assert_eq!(conditions[5].valid_from.as_deref(), Some("2027-01-01"));
     assert_eq!(conditions[6].tier.as_deref(), Some("Batch"));
     // A price that depends on a free allowance is named, not applied.
-    assert_eq!(row.unread.len(), 1);
-    assert!(row.unread[0].starts_with("Grounding with Google Search: "));
+    assert_eq!(row.unread.notes.len(), 1);
+    assert!(row.unread.notes[0].starts_with("Grounding with Google Search: "));
 }
 
 #[test]
@@ -73,7 +73,7 @@ fn prices_that_are_not_per_token_are_named_as_unread() {
     let row = &reading.rows["example-song"];
     assert!(row.prices.is_empty());
     assert_eq!(
-        row.unread,
+        row.unread.notes,
         ["Example Song (full): $0.09 per song (Paid Tier, per request in USD)"]
     );
 }
@@ -84,6 +84,7 @@ fn a_line_with_an_unknown_part_is_unread_whole() {
     let row = &reading.rows["example-flash"];
     assert!(row
         .unread
+        .notes
         .contains(&"Input price: $3.00 or $0.005/min (audio on weekdays)".to_string()));
     assert!(!row.prices.iter().any(|price| price.amount == "3"));
 }

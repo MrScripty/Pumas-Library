@@ -8,13 +8,16 @@
 use chrono::NaiveDate;
 
 use super::document::{flat, parse, plain, Block, Table};
-use super::price_list::{label, push_new, PriceListReading, PricedRow};
-use super::pricing::{Amount, Price, PriceCondition, PER_MILLION};
+use super::price_list::{label, PriceListReading, PricedRow};
+use super::pricing::{note, Amount, Price, PriceCondition, Slot, PER_MILLION};
 use crate::plugins::remote_provider::{DocumentFormat, PriceUnit, RemoteModality};
 
 /// The label of the table that holds the standard price.
 const STANDARD: &str = "Standard";
 const FEATURE: &str = "Feature";
+/// One table counts for every model its section names. Guards memory against
+/// a page that names very many.
+const MAX_PRICES: usize = 200_000;
 const TOKEN_PRICES: &str = "Paid Tier, per 1M tokens in USD";
 
 pub(super) fn read_price_list(text: &str, format: DocumentFormat) -> PriceListReading {
@@ -22,6 +25,7 @@ pub(super) fn read_price_list(text: &str, format: DocumentFormat) -> PriceListRe
     let mut ids: Vec<String> = Vec::new();
     let mut tier: Option<String> = None;
     let mut token_tables = 0;
+    let mut held = 0;
     for block in parse(text, format) {
         match block {
             Block::Heading { .. } => {
@@ -55,13 +59,26 @@ pub(super) fn read_price_list(text: &str, format: DocumentFormat) -> PriceListRe
                     token_tables += 1;
                     read_table(&table, &condition)
                 } else {
-                    unread_table(&table, prices)
+                    unread_table(&table, prices, &condition)
                 };
+                held += ids.len() * (read.prices.len() + read.unread.notes.len());
+                if held > MAX_PRICES {
+                    return PriceListReading {
+                        problems: vec!["the page has more prices than Pumas can hold".to_string()],
+                        ..PriceListReading::default()
+                    };
+                }
                 for id in &ids {
                     let row = reading.rows.entry(id.clone()).or_default();
                     row.prices.extend(read.prices.iter().cloned());
-                    for reason in &read.unread {
-                        push_new(&mut row.unread, reason.clone());
+                    for text in &read.unread.notes {
+                        note(&mut row.unread.notes, text);
+                    }
+                    for (slot, reason) in &read.unread.slots {
+                        row.unread
+                            .slots
+                            .entry(slot.clone())
+                            .or_insert_with(|| reason.clone());
                     }
                 }
             }
@@ -90,14 +107,21 @@ fn model_ids(paragraph: &str) -> Vec<String> {
         .collect()
 }
 
-fn unread_table(table: &Table, prices: &str) -> PricedRow {
+/// What a row's price is for, where its name says so.
+fn slot(feature: &str, tier: &Option<PriceCondition>) -> Option<Slot> {
+    let tier = tier.as_ref().and_then(|condition| condition.tier.clone());
+    feature_unit(feature).map(|(unit, _)| (unit, tier))
+}
+
+fn unread_table(table: &Table, prices: &str, tier: &Option<PriceCondition>) -> PricedRow {
     let mut row = PricedRow::default();
     for cells in &table.rows {
         if let (Some(feature), Some(cell)) = (cells.first(), cells.last()) {
             if cell.contains('$') {
-                push_new(
-                    &mut row.unread,
-                    format!("{}: {} ({prices})", plain(feature), plain(cell)),
+                let feature = plain(feature);
+                row.unread.add(
+                    &format!("{feature}: {} ({prices})", plain(cell)),
+                    slot(&feature, tier),
                 );
             }
         }
@@ -111,12 +135,14 @@ fn read_table(table: &Table, tier: &Option<PriceCondition>) -> PricedRow {
         let (Some(feature), Some(cell)) = (cells.first(), cells.last()) else {
             continue;
         };
-        if cells.len() != table.header.len() || !cell.contains('$') {
+        if !cell.contains('$') {
             continue;
         }
         let feature = plain(feature).trim_end_matches('*').to_string();
-        let Some((unit, modality)) = feature_unit(&feature) else {
-            push_new(&mut row.unread, format!("{feature}: {}", plain(cell)));
+        let known = feature_unit(&feature).filter(|_| cells.len() == table.header.len());
+        let Some((unit, modality)) = known else {
+            row.unread
+                .add(&format!("{feature}: {}", plain(cell)), slot(&feature, tier));
             continue;
         };
         for line in price_lines(cell) {
@@ -130,7 +156,9 @@ fn read_table(table: &Table, tier: &Option<PriceCondition>) -> PricedRow {
             });
             match read {
                 Some(price) => row.prices.push(price),
-                None => push_new(&mut row.unread, format!("{feature}: {line}")),
+                None => row
+                    .unread
+                    .add(&format!("{feature}: {line}"), slot(&feature, tier)),
             }
         }
     }
@@ -155,16 +183,20 @@ fn feature_unit(feature: &str) -> Option<(PriceUnit, Option<RemoteModality>)> {
     })
 }
 
-/// The lines of a cell that state a price of their own. Lines that restate
-/// one ("Equivalent to $0.03 per 1K image") are left out.
+/// The lines of a cell that state a price of their own. A list that restates
+/// one ("Equivalent to $0.03 per 1K image, $0.05 per 2K image") is left out.
 fn price_lines(cell: &str) -> Vec<String> {
     let mut lines = Vec::new();
+    let mut restating = false;
     for line in cell.lines() {
         let line = flat(line.trim().trim_end_matches('\\'));
-        if line.to_lowercase().starts_with("equivalent to") {
-            break;
-        }
-        if line.contains('$') {
+        let per_image = |text: &str| {
+            dollars(text.strip_prefix("and ").unwrap_or(text))
+                .is_some_and(|(_, after)| after.starts_with(" per ") && after.contains(" image"))
+        };
+        restating =
+            line.to_lowercase().starts_with("equivalent to") || (restating && per_image(&line));
+        if line.contains('$') && !restating {
             lines.push(line.trim_end_matches([',', '.']).to_string());
         }
     }

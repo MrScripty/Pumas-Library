@@ -21,12 +21,14 @@ use url::Url;
 use super::catalog::{read_entry, read_prices, PriceReading, RemoteModel, LIFECYCLE_RETIRED};
 use super::gemini;
 use super::price_list::{self, PriceListReading, PricedRow};
-use super::pricing::{Amount, HeadlinePrice, ModelPricing, Price, PriceOrigin, PER_MILLION};
+use super::pricing::{
+    clipped, lost, Amount, HeadlinePrice, ModelPricing, Price, PriceOrigin, Slot, PER_MILLION,
+};
 use super::settings::{
     effective_pricing, load, notice_lines, notice_version, save, OwnerPrice, OwnerPriceMode,
     ProviderSettings,
 };
-use super::transport::{Reply, Transport};
+use super::transport::{is_here, Reply, Transport, MAX_BODY};
 use crate::connectors::settings::NoticeAcceptance;
 use crate::metadata::{atomic_read_json, atomic_write_json};
 use crate::plugins::remote_provider::{
@@ -39,6 +41,9 @@ use crate::secret_store::{Secret, SecretKind, SecretStore, SecretStoreStatus};
 const CATALOG_VERSION: u32 = 1;
 /// The first wait after a failed read. It doubles up to the refresh interval.
 const FIRST_RETRY: Duration = Duration::from_secs(60);
+/// A whole read ends by then, however many pages the provider sends. The
+/// largest list and price page take seconds.
+const READ_LIMIT: Duration = Duration::from_secs(600);
 /// The shortest interval an owner may choose, so a slip of the keyboard does
 /// not flood a provider.
 pub const MIN_REFRESH_INTERVAL_SECONDS: u64 = 60;
@@ -115,6 +120,30 @@ impl StoredCatalog {
             pricing_failure: None,
             failures: 0,
             last_read_at: None,
+        }
+    }
+
+    /// Records a read that got no list. `status` is what to show: a missing
+    /// key says more than what failed without it.
+    fn failed(&mut self, why: &ProviderStatus, status: ProviderStatus) {
+        let reason = why.reason.clone().unwrap_or_default();
+        self.outdate_prices(&format!("the model list could not be read: {reason}"));
+        self.catalog_failure = Some(ReadFailure {
+            reason,
+            at: why.observed_at.clone(),
+        });
+        self.failures = self.failures.saturating_add(1);
+        self.last_read_at = Some(now_text());
+        self.status = Some(status);
+    }
+
+    /// Prices are read together with the list, so without one the last are
+    /// no longer current. That a provider is free is no price.
+    fn outdate_prices(&mut self, reason: &str) {
+        for pricing in self.models.iter_mut().filter_map(|m| m.pricing.as_mut()) {
+            if pricing.source != PriceOrigin::Free {
+                pricing.stale_reason = Some(clipped(reason));
+            }
         }
     }
 }
@@ -361,8 +390,6 @@ struct Inner {
     transport: Result<Transport, String>,
     /// Counts changes, so a listener knows when to read again.
     revision: watch::Sender<u64>,
-    /// Wakes the scheduler after a change.
-    wake: Notify,
 }
 
 struct Provider {
@@ -373,17 +400,44 @@ struct Provider {
     reading: tokio::sync::Mutex<()>,
     /// One change of its settings at a time.
     changing: tokio::sync::Mutex<()>,
+    /// Wakes the scheduler after a change or a read.
+    wake: Notify,
 }
 
 struct Runtime {
     settings: Result<ProviderSettings, String>,
     catalog: StoredCatalog,
     /// Changes with every setting a read depends on. A read that started
-    /// under an older one is dropped.
-    generation: u64,
+    /// under an older one stops there and begins again.
+    generation: watch::Sender<u64>,
+    /// The generation of the last read that was finished.
+    read_generation: Option<u64>,
     refreshing: bool,
     /// The credential as last looked up. `None` until the first look.
     credential: Option<CredentialView>,
+}
+
+impl Runtime {
+    fn generation(&self) -> u64 {
+        *self.generation.borrow()
+    }
+
+    /// Stops a read that is under way. After this, no request is started
+    /// with the settings or the key as they were.
+    fn outdate(&mut self) {
+        self.generation.send_modify(|generation| *generation += 1);
+    }
+}
+
+/// Why a provider is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Because {
+    /// The owner asked.
+    Asked,
+    /// A setting changed.
+    Changed,
+    /// Its interval is over.
+    Due,
 }
 
 enum Key {
@@ -454,7 +508,6 @@ impl RemoteProviders {
                 environment,
                 transport: Transport::new(),
                 revision: watch::channel(0).0,
-                wake: Notify::new(),
             }),
         }
     }
@@ -549,8 +602,16 @@ impl RemoteProviders {
         let mut settings = before.clone();
         apply(&manifest, &mut settings, &change)?;
         provider.known_models(&change.owner_prices)?;
+        // Every reason to refuse comes before the first thing that changes.
+        let credential = match change.credential {
+            Some(CredentialChange::Save(secret)) => {
+                Some(CredentialChange::Save(usable_key(&secret)?))
+            }
+            other => other,
+        };
         let origin = base_url(&manifest, &settings).to_string();
-        let new_key = change.credential.is_some();
+        let new_key = credential.is_some();
+        let mut unbound = None;
         if new_key
             && before
                 .credential_origin
@@ -559,38 +620,29 @@ impl RemoteProviders {
         {
             // The new key replaces one for another origin. Should a later
             // step fail, it must not count as a key for that origin.
-            let mut unbound = before.clone();
-            unbound.credential_origin = None;
-            let (dir, to_save) = (provider.dir.clone(), unbound.clone());
-            blocking(move || save(&dir, &to_save)).await?;
-            let mut state = provider.lock();
-            state.settings = Ok(unbound);
-            state.credential = None;
-            state.generation += 1;
+            let mut without = before.clone();
+            without.credential_origin = None;
+            provider.replace_settings(without).await?;
+            unbound = Some(before.clone());
         }
-        if let Some(credential) = change.credential {
-            let secrets = self.inner.secrets.clone();
-            let account = manifest.id.clone();
-            match credential {
-                CredentialChange::Save(secret) => {
-                    let secret = usable_key(&secret)?;
-                    blocking(move || {
-                        secrets
-                            .store(SecretKind::ProviderCredential, &account, &secret)
-                            .map_err(|refusal| refusal.into_reason())
-                    })
-                    .await?;
-                    settings.credential_origin = Some(origin.clone());
-                }
-                CredentialChange::Remove => {
-                    blocking(move || {
-                        secrets
-                            .delete(SecretKind::ProviderCredential, &account)
-                            .map_err(|refusal| refusal.into_reason())
-                    })
-                    .await?;
-                    settings.credential_origin = None;
-                }
+        if let Some(credential) = credential {
+            settings.credential_origin = match &credential {
+                CredentialChange::Save(_) => Some(origin.clone()),
+                CredentialChange::Remove => None,
+            };
+            if let Err((reason, unchanged)) = self.write_key(&manifest.id, credential).await {
+                return Err(match unbound {
+                    None => reason,
+                    // The key from before is still the saved one.
+                    Some(before) if unchanged => provider
+                        .replace_settings(before)
+                        .await
+                        .err()
+                        .map_or(reason.clone(), |also| {
+                            format!("{reason}; the key from before must be entered again: {also}")
+                        }),
+                    Some(_) => format!("{reason}; the key from before must be entered again"),
+                });
             }
         }
         {
@@ -612,7 +664,7 @@ impl RemoteProviders {
             }
             let read_again = on && (!was_on || moved || new_key);
             if moved || new_key || on != was_on {
-                state.generation += 1;
+                state.outdate();
             }
             state.refreshing |= read_again;
             state.settings = Ok(settings);
@@ -622,9 +674,9 @@ impl RemoteProviders {
         if read_again {
             let service = self.clone();
             let provider = provider.clone();
-            tokio::spawn(async move { service.read(&provider).await });
+            tokio::spawn(async move { service.read(&provider, Because::Changed).await });
         }
-        self.inner.wake.notify_one();
+        provider.wake.notify_one();
         Ok(self.view(&provider).await)
     }
 
@@ -637,46 +689,48 @@ impl RemoteProviders {
                 provider.manifest.display_name
             ));
         }
-        self.read(&provider).await;
-        self.inner.wake.notify_one();
+        self.read(&provider, Because::Asked).await;
         Ok(self.view(&provider).await)
     }
 
     /// Reads each enabled provider when its interval is over, until `stop`
-    /// is done.
+    /// is done. One that is slow, or waits on the keychain, holds up neither
+    /// the others nor the stop.
     pub async fn run(&self, stop: impl std::future::Future<Output = ()>) {
-        tokio::pin!(stop);
-        for provider in &self.inner.providers {
-            if provider.is_on() {
-                self.look_up_credential(provider).await;
-            }
+        let schedules = self
+            .inner
+            .providers
+            .iter()
+            .map(|provider| self.schedule(provider));
+        let all = async {
+            futures::future::join_all(schedules).await;
+            // Without providers there is still a stop to wait for.
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            () = stop => {}
+            () = all => {}
+        }
+    }
+
+    async fn schedule(&self, provider: &Arc<Provider>) {
+        if provider.is_on() {
+            self.look_up_credential(provider).await;
         }
         loop {
             let now = Utc::now();
-            let mut next: Option<DateTime<Utc>> = None;
-            let mut due = Vec::new();
-            for provider in &self.inner.providers {
-                match provider.due() {
-                    Some(at) if at <= now => due.push(provider.clone()),
-                    Some(at) => next = Some(next.map_or(at, |next| next.min(at))),
-                    None => {}
+            let wait = match provider.due() {
+                Some(at) if at <= now => {
+                    self.read(provider, Because::Due).await;
+                    continue;
                 }
-            }
-            if !due.is_empty() {
-                let reads = due.iter().map(|provider| self.read(provider));
-                tokio::select! {
-                    _ = futures::future::join_all(reads) => continue,
-                    () = &mut stop => return,
-                }
-            }
-            let wait = next.map(|next| (next - now).to_std().unwrap_or_default());
+                Some(at) => (at - now).to_std().unwrap_or_default(),
+                None => Duration::MAX,
+            };
             tokio::select! {
                 // An hour at most, so a clock that jumps is noticed.
-                () = tokio::time::sleep(
-                    wait.unwrap_or(Duration::MAX).min(Duration::from_secs(3600)),
-                ) => {}
-                () = self.inner.wake.notified() => {}
-                () = &mut stop => return,
+                () = tokio::time::sleep(wait.min(Duration::from_secs(3600))) => {}
+                () = provider.wake.notified() => {}
             }
         }
     }
@@ -718,7 +772,7 @@ impl RemoteProviders {
             },
         };
         let mut state = provider.lock();
-        if state.generation == generation {
+        if state.generation() == generation {
             state.credential = Some(view.clone());
         }
         view
@@ -739,15 +793,7 @@ impl RemoteProviders {
                 place.origin
             ));
         } else if place.saved_for.is_some() {
-            let secrets = self.inner.secrets.clone();
-            let account = manifest.id.clone();
-            let loaded = blocking(move || {
-                secrets
-                    .load(SecretKind::ProviderCredential, &account)
-                    .map_err(|refusal| refusal.into_reason())
-            })
-            .await;
-            match loaded {
+            match self.saved_key(&manifest.id).await {
                 Ok(Some(secret)) => return Key::Found(secret, CredentialSource::Saved),
                 Ok(None) => {}
                 Err(reason) => {
@@ -775,55 +821,135 @@ impl RemoteProviders {
         })
     }
 
-    /// One read of the list, the prices and, where declared, the key check.
-    async fn read(&self, provider: &Arc<Provider>) {
-        let _one_at_a_time = provider.reading.lock().await;
-        let plan = match provider.plan() {
-            Ok(plan) => plan,
-            Err(_) => {
-                provider.lock().refreshing = false;
-                return;
-            }
+    async fn saved_key(&self, account: &str) -> Result<Option<Secret>, String> {
+        let account = account.to_string();
+        self.inner
+            .secrets
+            .blocking(move |secrets| secrets.load(SecretKind::ProviderCredential, &account))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|refusal| refusal.into_reason())
+    }
+
+    /// Saves or removes the key. The refusal says whether the saved key is
+    /// still the one from before.
+    async fn write_key(&self, id: &str, change: CredentialChange) -> Result<(), (String, bool)> {
+        let account = id.to_string();
+        let (wanted, change) = match change {
+            CredentialChange::Save(secret) => (Some(secret.clone()), Some(secret)),
+            CredentialChange::Remove => (None, None),
         };
-        provider.lock().refreshing = true;
-        self.changed();
-        let key = self.key(&provider.manifest, &plan.key_place).await;
-        self.remember_credential(provider, &key, plan.generation);
-        let generation = plan.generation;
-        let catalog = match &self.inner.transport {
-            Ok(transport) => read_catalog(&provider.manifest, transport, &key, plan).await,
-            Err(reason) => {
-                let mut previous = plan.previous;
-                previous.status = Some(ProviderStatus {
-                    state: ProviderState::ProviderError,
-                    reason: Some(reason.clone()),
-                    retry_at: None,
-                    observed_at: now_text(),
-                });
-                previous
-            }
-        };
-        let kept = {
-            let mut state = provider.lock();
-            // Another read is queued when the generation moved on.
-            state.refreshing = false;
-            let current = state.generation == generation;
-            if current {
-                state.catalog = catalog.clone();
-            }
-            current
-        };
-        if kept {
-            let path = provider.dir.join("catalog.json");
-            let saved = blocking(move || {
-                atomic_write_json(&path, &catalog, false).map_err(|error| error.to_string())
+        let written = self
+            .inner
+            .secrets
+            .blocking(move |secrets| match &change {
+                Some(secret) => secrets.store(SecretKind::ProviderCredential, &account, secret),
+                None => secrets.delete(SecretKind::ProviderCredential, &account),
             })
-            .await;
-            if let Err(error) = saved {
-                tracing::warn!(provider = %provider.manifest.id, %error, "Remote catalog not saved");
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|written| written.map_err(|refusal| refusal.into_reason()));
+        let Err(reason) = written else {
+            return Ok(());
+        };
+        let unchanged = match self.saved_key(id).await {
+            Ok(Some(saved)) => wanted.is_none_or(|wanted| wanted.expose() != saved.expose()),
+            _ => false,
+        };
+        Err((reason, unchanged))
+    }
+
+    /// One read of the list, the prices and, where declared, the key check.
+    /// A setting that changes meanwhile ends it before its next request, and
+    /// it begins again with the new settings, or stays off.
+    async fn read(&self, provider: &Arc<Provider>, because: Because) {
+        let _one_at_a_time = provider.reading.lock().await;
+        let already_done = match because {
+            Because::Asked => false,
+            // Another read may have been first at the lock.
+            Because::Changed => {
+                let state = provider.lock();
+                state.read_generation == Some(state.generation())
+            }
+            Because::Due => provider.due().is_none_or(|at| at > Utc::now()),
+        };
+        if !already_done {
+            while let Ok(plan) = provider.plan() {
+                let started = {
+                    let mut state = provider.lock();
+                    !std::mem::replace(&mut state.refreshing, true)
+                };
+                if started {
+                    self.changed();
+                }
+                let generation = plan.generation;
+                let mut generations = provider.lock().generation.subscribe();
+                let outdated = async move {
+                    // Fails only when the provider is gone.
+                    let _ = generations.wait_for(|now| *now != generation).await;
+                };
+                // The change is looked at first each time this is polled, so
+                // no request starts after one, and one under way is dropped.
+                let catalog = tokio::select! {
+                    biased;
+                    () = outdated => continue,
+                    catalog = self.read_with(provider, plan) => catalog,
+                };
+                if self.keep(provider, catalog, generation).await {
+                    break;
+                }
             }
         }
+        provider.lock().refreshing = false;
         self.changed();
+        provider.wake.notify_one();
+    }
+
+    async fn read_with(&self, provider: &Provider, plan: ReadPlan) -> StoredCatalog {
+        let key = self.key(&provider.manifest, &plan.key_place).await;
+        self.remember_credential(provider, &key, plan.generation);
+        // Lets a change made while the key was loaded end this read here.
+        tokio::task::yield_now().await;
+        let mut previous = plan.previous.clone();
+        let failed = |reason: String| {
+            let status = provider_error(reason);
+            previous.failed(&status, status.clone());
+            previous
+        };
+        match &self.inner.transport {
+            Err(reason) => failed(reason.clone()),
+            Ok(transport) => {
+                let read = read_catalog(&provider.manifest, transport, &key, plan);
+                match tokio::time::timeout(READ_LIMIT, read).await {
+                    Ok(catalog) => catalog,
+                    Err(_) => failed(format!(
+                        "the read was not done after {} minutes",
+                        READ_LIMIT.as_secs() / 60
+                    )),
+                }
+            }
+        }
+    }
+
+    /// Takes over what was read, unless a setting has changed since.
+    async fn keep(&self, provider: &Provider, catalog: StoredCatalog, generation: u64) -> bool {
+        {
+            let mut state = provider.lock();
+            if state.generation() != generation {
+                return false;
+            }
+            state.read_generation = Some(generation);
+            state.catalog = catalog.clone();
+        }
+        let path = provider.dir.join("catalog.json");
+        let saved = blocking(move || {
+            atomic_write_json(&path, &catalog, false).map_err(|error| error.to_string())
+        })
+        .await;
+        if let Err(error) = saved {
+            tracing::warn!(provider = %provider.manifest.id, %error, "Remote catalog not saved");
+        }
+        true
     }
 }
 
@@ -849,12 +975,14 @@ impl Provider {
             state: Mutex::new(Runtime {
                 settings,
                 catalog,
-                generation: 0,
+                generation: watch::channel(0).0,
+                read_generation: None,
                 refreshing: false,
                 credential: None,
             }),
             reading: tokio::sync::Mutex::new(()),
             changing: tokio::sync::Mutex::new(()),
+            wake: Notify::new(),
         }
     }
 
@@ -862,6 +990,17 @@ impl Provider {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Saves and uses other settings, and ends a read under the old ones.
+    async fn replace_settings(&self, settings: ProviderSettings) -> Result<(), String> {
+        let (dir, to_save) = (self.dir.clone(), settings.clone());
+        blocking(move || save(&dir, &to_save)).await?;
+        let mut state = self.lock();
+        state.settings = Ok(settings);
+        state.credential = None;
+        state.outdate();
+        Ok(())
     }
 
     fn is_on(&self) -> bool {
@@ -885,7 +1024,7 @@ impl Provider {
                     saved_for: settings.credential_origin.clone(),
                 }
             });
-        (state.generation, place)
+        (state.generation(), place)
     }
 
     /// What a read needs. `Err` when the provider is off or unusable.
@@ -897,7 +1036,7 @@ impl Provider {
         if !is_on(&self.manifest, settings) {
             return Err(format!("{} is turned off", self.manifest.display_name));
         }
-        if state.generation != generation {
+        if state.generation() != generation {
             return Err("the settings changed".to_string());
         }
         Ok(ReadPlan {
@@ -926,7 +1065,10 @@ impl Provider {
                 .saturating_mul(1u32 << (failures - 1).min(20))
                 .min(interval),
         };
-        let at = last + chrono::Duration::from_std(wait).unwrap_or(chrono::Duration::days(1));
+        let at = chrono::Duration::from_std(wait)
+            .ok()
+            .and_then(|wait| last.checked_add_signed(wait))
+            .unwrap_or(DateTime::<Utc>::MAX_UTC);
         let not_before = catalog
             .status
             .as_ref()
@@ -964,16 +1106,26 @@ impl Provider {
                 observed_at: now_text(),
             };
         }
-        state
-            .catalog
-            .status
-            .clone()
-            .unwrap_or_else(|| ProviderStatus {
-                state: ProviderState::Unknown,
-                reason: Some("not read yet".to_string()),
-                retry_at: None,
-                observed_at: now_text(),
-            })
+        let unknown = |reason: &str| ProviderStatus {
+            state: ProviderState::Unknown,
+            reason: Some(reason.to_string()),
+            retry_at: None,
+            observed_at: now_text(),
+        };
+        match &state.catalog.status {
+            None => unknown("not read yet"),
+            Some(status)
+                if status.state == ProviderState::RateLimited
+                    && status
+                        .retry_at
+                        .as_deref()
+                        .and_then(parsed)
+                        .is_some_and(|retry| retry <= Utc::now()) =>
+            {
+                unknown("the time the provider asked to wait is over")
+            }
+            Some(status) => status.clone(),
+        }
     }
 
     fn entry(&self, settings: &ProviderSettings, model: &RemoteModel) -> RemoteCatalogEntry {
@@ -1256,16 +1408,10 @@ fn owner_origin(text: &str) -> Result<String, String> {
         && matches!(url.path(), "" | "/")
         && url.query().is_none()
         && url.fragment().is_none();
-    if !bare || !matches!(url.scheme(), "http" | "https") {
+    if !bare || !url.has_host() || !matches!(url.scheme(), "http" | "https") {
         return Err(refused());
     }
-    let is_here = match url.host() {
-        Some(url::Host::Domain(host)) => host == "localhost",
-        Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
-        None => return Err(refused()),
-    };
-    if url.scheme() == "http" && !is_here {
+    if url.scheme() == "http" && !is_here(&url) {
         return Err(
             "the API key would be sent unencrypted; use an https address (http is only for this \
              machine)"
@@ -1313,7 +1459,7 @@ fn usable_key(secret: &Secret) -> Result<Secret, String> {
     Ok(Secret::new(key))
 }
 
-/// Runs a keychain or file operation off the async threads.
+/// Runs a file operation or a long computation off the async threads.
 async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
@@ -1405,7 +1551,7 @@ fn api_url(base: &Url, path: &str) -> Result<Url, String> {
 }
 
 async fn read_catalog(
-    manifest: &RemoteProviderManifest,
+    manifest: &Arc<RemoteProviderManifest>,
     transport: &Transport,
     key: &Key,
     plan: ReadPlan,
@@ -1426,24 +1572,24 @@ async fn read_catalog(
         Key::Missing(_) => None,
     };
     if let Some(status) = missing.as_ref().filter(|_| list_needs_key) {
+        next.outdate_prices("the model list was not read: there is no API key");
         next.status = Some(status.clone());
         next.failures = 0;
         next.last_read_at = Some(now_text());
         return next;
     }
     let sent = secret.filter(|_| list_needs_key);
-    let status = match read_list(manifest, transport, &plan.base, sent).await {
-        Ok((entries, left_out)) => {
-            let observed_at = now_text();
-            let (models, pricing_failure) = price(
-                manifest,
-                transport,
-                &plan.base,
-                entries,
-                &next.models,
-                &observed_at,
-            )
-            .await;
+    let read = async {
+        let (entries, left_out) = read_list(manifest, transport, &plan.base, sent).await?;
+        let observed_at = now_text();
+        let last = next.models.clone();
+        let priced = price(manifest, transport, &plan.base, entries, last, &observed_at)
+            .await
+            .map_err(provider_error)?;
+        Ok::<_, ProviderStatus>((priced, left_out, observed_at))
+    };
+    let status = match read.await {
+        Ok(((models, pricing_failure), left_out, observed_at)) => {
             next.models = models;
             next.pricing_failure = pricing_failure;
             next.catalog_failure = left_out.map(|reason| ReadFailure {
@@ -1460,13 +1606,8 @@ async fn read_catalog(
             }
         }
         Err(status) => {
-            next.catalog_failure = Some(ReadFailure {
-                reason: status.reason.clone().unwrap_or_default(),
-                at: status.observed_at.clone(),
-            });
-            next.failures = next.failures.saturating_add(1);
-            next.last_read_at = Some(now_text());
-            next.status = Some(missing.unwrap_or(status));
+            let shown = missing.unwrap_or_else(|| status.clone());
+            next.failed(&status, shown);
             return next;
         }
     };
@@ -1510,10 +1651,50 @@ async fn check_key(
     }
 }
 
+/// One page of a model list.
+#[derive(Default)]
+struct ListPage {
+    entries: Vec<(RemoteModel, Value)>,
+    left_out: Vec<String>,
+    /// Asks for the next page.
+    cursor: Option<String>,
+}
+
+/// `Err` when the page is in no form Pumas knows.
+fn read_page(manifest: &RemoteProviderManifest, body: &[u8]) -> Result<ListPage, String> {
+    let catalog = &manifest.remote.catalog;
+    let unknown = || "the model list is not in a form Pumas knows".to_string();
+    let body: Value = serde_json::from_slice(body).map_err(|_| unknown())?;
+    let entries = match body.pointer(&catalog.entries) {
+        Some(Value::Array(entries)) => entries,
+        // Go services write an empty list as null.
+        Some(Value::Null) => &Vec::new(),
+        _ => return Err(unknown()),
+    };
+    let mut page = ListPage::default();
+    for entry in entries {
+        match read_entry(&manifest.id, &catalog.fields, entry) {
+            Ok(model) => page.entries.push((model, entry.clone())),
+            Err(reason) => page.left_out.push(reason),
+        }
+    }
+    page.cursor = catalog.pagination.as_ref().and_then(|pagination| {
+        let more = pagination
+            .more
+            .as_ref()
+            .is_none_or(|more| body.pointer(more).and_then(Value::as_bool) == Some(true));
+        body.pointer(&pagination.cursor)
+            .and_then(Value::as_str)
+            .filter(|cursor| more && !cursor.is_empty())
+            .map(str::to_string)
+    });
+    Ok(page)
+}
+
 /// Every page of the list, or nothing. The text says which entries were left
 /// out.
 async fn read_list(
-    manifest: &RemoteProviderManifest,
+    manifest: &Arc<RemoteProviderManifest>,
     transport: &Transport,
     base: &Url,
     key: Option<&Secret>,
@@ -1529,6 +1710,7 @@ async fn read_list(
     let mut cursors = HashSet::new();
     let mut cursor: Option<String> = None;
     let mut left_out: Vec<String> = Vec::new();
+    let mut size = 0;
     loop {
         let mut page = url.clone();
         if let (Some(cursor), Some(pagination)) = (&cursor, &catalog.pagination) {
@@ -1542,113 +1724,138 @@ async fn read_list(
         if !reply.is_success() {
             return Err(status_of(manifest, &reply));
         }
-        let unknown = || provider_error("the model list is not in a form Pumas knows".to_string());
-        let body: Value = serde_json::from_slice(&reply.body).map_err(|_| unknown())?;
-        let entries = match body.pointer(&catalog.entries) {
-            Some(Value::Array(entries)) => entries,
-            // Go services write an empty list as null.
-            Some(Value::Null) => &Vec::new(),
-            _ => return Err(unknown()),
-        };
-        for entry in entries {
-            match read_entry(&manifest.id, &catalog.fields, entry) {
-                Ok(model) => {
-                    if seen.insert(model.id.clone()) {
-                        found.push((model, entry.clone()));
-                    } else {
-                        left_out.push(format!("{:?} is listed twice", model.provider_model_id));
-                    }
-                }
-                Err(reason) => left_out.push(reason),
+        size += reply.body.len();
+        if size > MAX_BODY {
+            return Err(provider_error(format!(
+                "the model list is larger than {} MiB",
+                MAX_BODY / 1024 / 1024
+            )));
+        }
+        let reads = manifest.clone();
+        let read = blocking(move || read_page(&reads, &reply.body))
+            .await
+            .map_err(provider_error)?;
+        left_out.extend(read.left_out);
+        for (model, entry) in read.entries {
+            if seen.insert(model.id.clone()) {
+                found.push((model, entry));
+            } else {
+                left_out.push(format!("{:?} is listed twice", model.provider_model_id));
             }
         }
-        let Some(pagination) = &catalog.pagination else {
-            break;
-        };
-        let more = pagination
-            .more
-            .as_ref()
-            .is_none_or(|more| body.pointer(more).and_then(Value::as_bool) == Some(true));
-        let next = body
-            .pointer(&pagination.cursor)
-            .and_then(Value::as_str)
-            .filter(|cursor| more && !cursor.is_empty());
-        let Some(next) = next else { break };
-        if !cursors.insert(next.to_string()) {
+        let Some(next) = read.cursor else { break };
+        if !cursors.insert(next.clone()) {
             return Err(provider_error(
                 "the model list repeats a page, so it never ends".to_string(),
             ));
         }
-        cursor = Some(next.to_string());
+        cursor = Some(next);
     }
-    let left_out = (!left_out.is_empty()).then(|| {
+    let left_out = left_out.first().map(|first| {
         format!(
             "{} of the list's entries were left out: {}",
             left_out.len(),
-            left_out[0]
+            clipped(first)
         )
     });
     Ok((found, left_out))
 }
 
+type Priced = (Vec<RemoteModel>, Option<ReadFailure>);
+
 /// Each entry with its price. A price that cannot be read now keeps the last
-/// one, with why.
+/// one, with why. `Err` only when reading itself broke off.
 async fn price(
-    manifest: &RemoteProviderManifest,
+    manifest: &Arc<RemoteProviderManifest>,
     transport: &Transport,
     base: &Url,
     entries: Vec<(RemoteModel, Value)>,
+    previous: Vec<RemoteModel>,
+    observed_at: &str,
+) -> Result<Priced, String> {
+    let (source_url, page) = match &manifest.remote.pricing {
+        PricingSource::Free(free) => (free.terms_url.clone(), None),
+        PricingSource::Catalog(_) => {
+            let list = api_url(base, &manifest.remote.catalog.path)?;
+            (list.to_string(), None)
+        }
+        PricingSource::PriceList(list) => {
+            let page = fetch_price_list(transport, list).await;
+            (list.url.clone(), Some(page))
+        }
+    };
+    let (manifest, observed_at) = (manifest.clone(), observed_at.to_string());
+    // A page can be long and is not trusted, so it is not read on a thread
+    // that answers requests.
+    blocking(move || {
+        Ok(priced(
+            &manifest,
+            &source_url,
+            page,
+            entries,
+            &previous,
+            &observed_at,
+        ))
+    })
+    .await
+}
+
+/// The part of [`price`] that contacts nobody.
+fn priced(
+    manifest: &RemoteProviderManifest,
+    source_url: &str,
+    page: Option<Result<String, String>>,
+    entries: Vec<(RemoteModel, Value)>,
     previous: &[RemoteModel],
     observed_at: &str,
-) -> (Vec<RemoteModel>, Option<ReadFailure>) {
+) -> Priced {
+    let pricing = |source: PriceOrigin, prices: Vec<Price>, unread: Vec<String>| ModelPricing {
+        source,
+        source_url: Some(source_url.to_string()),
+        currency: manifest.remote.currency.clone(),
+        observed_at: observed_at.to_string(),
+        prices,
+        unread,
+        stale_reason: None,
+    };
     let mut failure: Option<String> = None;
-    let mut page_problems = false;
-    let (origin, source_url, readings): (PriceOrigin, String, Vec<PriceReading>) =
-        match &manifest.remote.pricing {
-            PricingSource::Free(free) => {
-                let models = entries
-                    .into_iter()
-                    .map(|(model, _)| RemoteModel {
-                        pricing: Some(ModelPricing {
-                            source: PriceOrigin::Free,
-                            source_url: Some(free.terms_url.clone()),
-                            currency: manifest.remote.currency.clone(),
-                            observed_at: observed_at.to_string(),
-                            prices: Vec::new(),
-                            unread: Vec::new(),
-                            stale_reason: None,
-                        }),
-                        ..model
-                    })
-                    .collect();
-                return (models, None);
-            }
-            PricingSource::Catalog(map) => (
-                PriceOrigin::Catalog,
-                api_url(base, &manifest.remote.catalog.path)
-                    .map(String::from)
-                    .unwrap_or_default(),
-                entries
-                    .iter()
-                    .map(|(_, entry)| read_prices(entry, map))
-                    .collect(),
-            ),
-            PricingSource::PriceList(list) => {
-                let readings = match read_price_list(transport, list).await {
-                    Err(reason) => {
-                        let reason = format!("the price list could not be read: {reason}");
-                        failure = Some(reason.clone());
-                        vec![PriceReading::Unreadable(reason); entries.len()]
-                    }
-                    Ok(reading) => {
-                        page_problems = !reading.problems.is_empty();
-                        failure = page_problems.then(|| reading.problems.join("; "));
-                        join_rows(&reading, list, &entries)
-                    }
-                };
-                (PriceOrigin::PriceList, list.url.clone(), readings)
-            }
-        };
+    let mut missing: BTreeMap<Slot, String> = BTreeMap::new();
+    let (origin, readings): (PriceOrigin, Vec<PriceReading>) = match &manifest.remote.pricing {
+        PricingSource::Free(_) => {
+            let models = entries
+                .into_iter()
+                .map(|(model, _)| RemoteModel {
+                    pricing: Some(pricing(PriceOrigin::Free, Vec::new(), Vec::new())),
+                    ..model
+                })
+                .collect();
+            return (models, None);
+        }
+        PricingSource::Catalog(map) => (
+            PriceOrigin::Catalog,
+            entries
+                .iter()
+                .map(|(_, entry)| read_prices(entry, map))
+                .collect(),
+        ),
+        PricingSource::PriceList(list) => {
+            let page = page.unwrap_or_else(|| Err("it was not fetched".to_string()));
+            let readings = match page.and_then(|text| read_price_list(&text, list)) {
+                Err(reason) => {
+                    let reason = clipped(&format!("the price list could not be read: {reason}"));
+                    failure = Some(reason.clone());
+                    vec![PriceReading::Unreadable(reason); entries.len()]
+                }
+                Ok(reading) => {
+                    failure = (!reading.problems.is_empty()).then(|| reading.problems.join("; "));
+                    let readings = join_rows(&reading, list, &entries);
+                    missing = reading.missing;
+                    readings
+                }
+            };
+            (PriceOrigin::PriceList, readings)
+        }
+    };
     let last: HashMap<&str, &ModelPricing> = previous
         .iter()
         .filter_map(|model| Some((model.id.as_str(), model.pricing.as_ref()?)))
@@ -1658,30 +1865,19 @@ async fn price(
         .zip(readings)
         .map(|((mut model, _), reading)| {
             let last = last.get(model.id.as_str()).copied();
-            let (pricing, reason) = match reading {
-                PriceReading::None(reason) => (None, Some(reason)),
-                PriceReading::Unreadable(reason) => match last {
-                    Some(last) => (Some(stale(last, reason)), None),
-                    None => (None, Some(reason)),
-                },
-                PriceReading::Prices { prices, unread } => {
-                    let read = ModelPricing {
-                        source: origin,
-                        source_url: Some(source_url.clone()),
-                        currency: manifest.remote.currency.clone(),
-                        observed_at: observed_at.to_string(),
-                        prices,
-                        unread,
-                        stale_reason: None,
-                    };
-                    match last.and_then(|last| Some((last, lost(last, &read, page_problems)?))) {
-                        Some((last, reason)) => (Some(stale(last, reason)), None),
-                        None => (Some(read), None),
-                    }
+            (model.pricing, model.pricing_reason) = match (reading, last) {
+                (PriceReading::None(reason), _) | (PriceReading::Unreadable(reason), None) => {
+                    (None, Some(reason))
+                }
+                (PriceReading::Unreadable(reason), Some(last)) => (Some(stale(last, reason)), None),
+                (PriceReading::Prices { prices, unread }, last) => {
+                    let kept = last.and_then(|last| {
+                        Some(stale(last, lost(last, &prices, &unread, &missing)?))
+                    });
+                    let read = || pricing(origin, prices, unread.notes);
+                    (Some(kept.unwrap_or_else(read)), None)
                 }
             };
-            model.pricing = pricing;
-            model.pricing_reason = reason;
             model
         })
         .collect();
@@ -1699,44 +1895,21 @@ fn stale(last: &ModelPricing, reason: String) -> ModelPricing {
     }
 }
 
-/// Why `read` is worse than `last`: a price that was there is gone, and this
-/// time part of the source could not be read.
-fn lost(last: &ModelPricing, read: &ModelPricing, page_problems: bool) -> Option<String> {
-    let new_notes: Vec<&String> = read
-        .unread
-        .iter()
-        .filter(|note| !last.unread.contains(note))
-        .collect();
-    let gone = last.prices.iter().any(|price| {
-        !read
-            .prices
-            .iter()
-            .any(|now| now.unit == price.unit && now.condition == price.condition)
-    });
-    if !gone {
-        return None;
-    }
-    match new_notes.first() {
-        Some(note) => Some(format!("part of the price could not be read: {note}")),
-        None => page_problems.then(|| "part of the price list could not be read".to_string()),
-    }
-}
-
 /// The page, fetched without the key or any header of the provider's API.
-async fn read_price_list(
-    transport: &Transport,
-    list: &PriceListSource,
-) -> Result<PriceListReading, String> {
+async fn fetch_price_list(transport: &Transport, list: &PriceListSource) -> Result<String, String> {
     let url = Url::parse(&list.url).map_err(|error| error.to_string())?;
     let host = url.host_str().unwrap_or_default().to_string();
     let reply = transport.get(url, HeaderMap::new()).await?;
     if !reply.is_success() {
         return Err(format!("{host} answered HTTP {}", reply.status));
     }
-    let text = reply.text();
+    Ok(reply.text())
+}
+
+fn read_price_list(text: &str, list: &PriceListSource) -> Result<PriceListReading, String> {
     let reading = match &list.rows {
-        Some(rows) => price_list::read_rows(&text, list.format, rows),
-        None => gemini::read_price_list(&text, list.format),
+        Some(rows) => price_list::read_rows(text, list.format, rows),
+        None => gemini::read_price_list(text, list.format),
     };
     if reading.rows.is_empty() {
         return Err(if reading.problems.is_empty() {
@@ -1771,7 +1944,7 @@ fn join_rows(
                 if unread.is_empty() {
                     PriceReading::None("the price list states no price for it".to_string())
                 } else {
-                    PriceReading::Unreadable(unread.join("; "))
+                    PriceReading::Unreadable(unread.notes.join("; "))
                 }
             }
             Ok(row) => PriceReading::Prices {

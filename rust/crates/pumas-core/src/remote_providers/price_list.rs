@@ -6,10 +6,12 @@
 //! parentheses after a model's name. Anything else is not read, with the
 //! reason.
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 
 use super::document::{flat, parse, plain, Block, Table};
-use super::pricing::{consistent, ungrouped, Amount, Price, PriceCondition};
+use super::pricing::{consistent, note, ungrouped, Amount, Price, PriceCondition, Slot, Unread};
 use crate::plugins::remote_provider::{
     DocumentFormat, JoinField, PriceCells, PriceColumn, PriceRows, PriceTable, RowJoin,
     RowQualifier,
@@ -19,7 +21,7 @@ use crate::plugins::remote_provider::{
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct PricedRow {
     pub prices: Vec<Price>,
-    pub unread: Vec<String>,
+    pub unread: Unread,
 }
 
 /// What a page gave.
@@ -29,6 +31,9 @@ pub(super) struct PriceListReading {
     pub rows: BTreeMap<String, PricedRow>,
     /// Parts of the page that were not read, with why.
     pub problems: Vec<String>,
+    /// What the tables that were not found or not read have prices for, with
+    /// why.
+    pub missing: BTreeMap<Slot, String>,
 }
 
 impl PriceListReading {
@@ -53,9 +58,12 @@ pub(super) fn read_rows(text: &str, format: DocumentFormat, map: &PriceRows) -> 
     let mut reading = PriceListReading::default();
     if let Some(scale) = &map.scale_text {
         if !paragraphs.iter().any(|text| text.contains(scale.as_str())) {
-            reading.problems.push(format!(
-                "the page no longer says {scale:?}, so the scale of its prices is unknown"
-            ));
+            note(
+                &mut reading.problems,
+                &format!(
+                    "the page no longer says {scale:?}, so the scale of its prices is unknown"
+                ),
+            );
             return reading;
         }
     }
@@ -67,6 +75,7 @@ pub(super) fn read_rows(text: &str, format: DocumentFormat, map: &PriceRows) -> 
             .map(|(id, template)| (id.clone(), threshold(&paragraphs, template)))
             .collect(),
         paragraphs: &paragraphs,
+        sentences: RefCell::default(),
     };
     let mut found = vec![false; map.tables.len()];
     for (table, place) in tables(&blocks) {
@@ -84,15 +93,18 @@ pub(super) fn read_rows(text: &str, format: DocumentFormat, map: &PriceRows) -> 
                 found[*at] = true;
                 reader.read_table(table, &map.tables[*at], &mut reading);
             }
-            None => reading.problems.push(format!(
-                "a table under {} has columns this manifest does not declare: {}",
-                place.name(),
-                table.header.join(", ")
-            )),
+            None => note(
+                &mut reading.problems,
+                &format!(
+                    "a table under {} has columns this manifest does not declare: {}",
+                    place.name(),
+                    table.header.join(", ")
+                ),
+            ),
         }
     }
     for (table, _) in map.tables.iter().zip(&found).filter(|(_, found)| !**found) {
-        reading.problems.push(format!(
+        let reason = format!(
             "no table was found under {} with the column {:?}",
             table
                 .heading
@@ -103,16 +115,33 @@ pub(super) fn read_rows(text: &str, format: DocumentFormat, map: &PriceRows) -> 
                     None => format!("{name:?}"),
                 }),
             table.columns[0].header
-        ));
+        );
+        for slot in table.columns.iter().map(|column| slot(table, column)) {
+            reading
+                .missing
+                .entry(slot)
+                .or_insert_with(|| reason.clone());
+        }
+        note(&mut reading.problems, &reason);
     }
     reading.settled()
+}
+
+/// What a column of a table has prices for.
+fn slot(table: &PriceTable, column: &PriceColumn) -> Slot {
+    let tier = [&column.condition, &table.condition]
+        .into_iter()
+        .flatten()
+        .find_map(|rule| rule.tier.clone());
+    (column.unit, tier)
 }
 
 /// Where a table is on the page.
 #[derive(Debug, Default, Clone)]
 struct Place {
     heading: Option<String>,
-    anchors: Vec<String>,
+    /// Shared, since a place is copied for each of its tables.
+    anchors: Rc<Vec<String>>,
     label: Option<String>,
     /// The label came after the heading.
     label_after_heading: bool,
@@ -169,16 +198,16 @@ fn tables(blocks: &[Block]) -> Vec<(&Table, Place)> {
                 place.heading = Some(text.clone());
                 place.label_after_heading = false;
                 if let Some(anchor) = anchor {
-                    place.anchors = vec![anchor.clone()];
+                    place.anchors = Rc::new(vec![anchor.clone()]);
                     place.label_after_anchor = false;
                 }
             }
             Block::Anchor(id) => {
                 // Anchors side by side name the same place.
                 if !last_was_anchor {
-                    place.anchors.clear();
+                    place.anchors = Rc::default();
                 }
-                place.anchors.push(id.clone());
+                Rc::make_mut(&mut place.anchors).push(id.clone());
                 place.label = None;
                 place.label_after_anchor = false;
                 is_anchor = true;
@@ -262,6 +291,8 @@ struct Reader<'a> {
     map: &'a PriceRows,
     thresholds: BTreeMap<String, Result<u64, String>>,
     paragraphs: &'a [String],
+    /// Sentences already looked for, by how they begin.
+    sentences: RefCell<HashMap<String, Option<String>>>,
 }
 
 impl Reader<'_> {
@@ -272,14 +303,22 @@ impl Reader<'_> {
         rule.as_ref()
             .map(|rule| {
                 PriceCondition::from_rule(rule, &self.thresholds, |begins| {
-                    self.paragraphs.iter().find_map(|text| {
-                        let sentence = &text[text.find(begins)?..];
-                        let end = sentence.find(". ").unwrap_or(sentence.len());
-                        Some(sentence[..end].trim_end_matches('.').to_string())
-                    })
+                    self.sentences
+                        .borrow_mut()
+                        .entry(begins.to_string())
+                        .or_insert_with(|| self.sentence(begins))
+                        .clone()
                 })
             })
             .transpose()
+    }
+
+    fn sentence(&self, begins: &str) -> Option<String> {
+        self.paragraphs.iter().find_map(|text| {
+            let sentence = &text[text.find(begins)?..];
+            let end = sentence.find(". ").unwrap_or(sentence.len());
+            Some(sentence[..end].trim_end_matches('.').to_string())
+        })
     }
 
     fn read_table(&self, table: &Table, map: &PriceTable, reading: &mut PriceListReading) {
@@ -289,12 +328,15 @@ impl Reader<'_> {
         };
         for cells in &table.rows {
             if cells.len() != table.header.len() {
-                reading.problems.push(format!(
-                    "a row that starts with {:?} has {} cells under {} columns",
-                    cells.first().map(|cell| plain(cell)).unwrap_or_default(),
-                    cells.len(),
-                    table.header.len()
-                ));
+                note(
+                    &mut reading.problems,
+                    &format!(
+                        "a row that starts with {:?} has {} cells under {} columns",
+                        cells.first().map(|cell| plain(cell)).unwrap_or_default(),
+                        cells.len(),
+                        table.header.len()
+                    ),
+                );
                 continue;
             }
             let (name, qualifiers) = named(&plain(&cells[model_at]));
@@ -337,7 +379,8 @@ impl Reader<'_> {
             let shared = match shared {
                 Ok(shared) => shared,
                 Err(reason) => {
-                    push_new(&mut row.unread, reason);
+                    row.unread
+                        .add(&reason, map.columns.iter().map(|column| slot(map, column)));
                     continue;
                 }
             };
@@ -348,16 +391,14 @@ impl Reader<'_> {
                 match self.price(&cell, column, &shared) {
                     Ok(Some(price)) => row.prices.push(price),
                     Ok(None) => {}
-                    Err(reason) => push_new(&mut row.unread, reason),
+                    Err(reason) => row.unread.add(&reason, [slot(map, column)]),
                 }
             }
             for column in &map.ignore_columns {
                 let cell = at(column).map(|at| plain(&cells[at])).unwrap_or_default();
                 if cell.contains('$') {
-                    push_new(
-                        &mut row.unread,
-                        format!("{column}: {cell} (not a unit Pumas reads)"),
-                    );
+                    row.unread
+                        .add(&format!("{column}: {cell} (not a unit Pumas reads)"), []);
                 }
             }
         }
@@ -424,12 +465,6 @@ fn both(
     match (a, b) {
         (Some(a), Some(b)) => a.and(b).map(Some),
         (a, b) => Ok(a.or(b)),
-    }
-}
-
-pub(super) fn push_new(list: &mut Vec<String>, text: String) {
-    if !list.contains(&text) {
-        list.push(text);
     }
 }
 
@@ -522,14 +557,15 @@ pub(super) fn join<'a>(
                 .ok_or_else(|| format!("the price list has no row for {key:?}"))
         })
         .collect();
+    let mut fits: HashMap<&String, usize> = HashMap::new();
+    for name in joined.iter().flatten() {
+        *fits.entry(name).or_default() += 1;
+    }
     joined
         .iter()
         .map(|name| {
             let name = name.clone()?;
-            let models = joined
-                .iter()
-                .filter(|other| other.as_ref() == Ok(&name))
-                .count();
+            let models = fits[name];
             if models > 1 {
                 return Err(format!(
                     "the price list's row {name:?} fits {models} models, so it prices none of them"

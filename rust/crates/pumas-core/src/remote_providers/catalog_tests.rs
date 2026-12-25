@@ -291,7 +291,7 @@ fn a_dynamic_missing_or_unclear_price_is_absent_with_its_reason() {
         "\"novel\", which Pumas does not know",
     ] {
         assert!(
-            unread.iter().any(|note| note.contains(expected)),
+            unread.notes.iter().any(|note| note.contains(expected)),
             "{expected}: {unread:?}"
         );
     }

@@ -23,6 +23,8 @@ struct Answer {
     status: u16,
     headers: Vec<(&'static str, String)>,
     body: String,
+    /// Sent only once this is notified.
+    hold: Option<Arc<Notify>>,
 }
 
 fn ok(body: impl ToString) -> Answer {
@@ -34,6 +36,7 @@ fn answer(status: u16, body: impl ToString) -> Answer {
         status,
         headers: Vec::new(),
         body: body.to_string(),
+        hold: None,
     }
 }
 
@@ -83,6 +86,9 @@ impl Fixture {
                             .unwrap_or_else(|| answer(404, "{}"))
                     };
                     record.lock().unwrap().push(Seen { target, headers });
+                    if let Some(hold) = &reply.hold {
+                        hold.notified().await;
+                    }
                     let mut head = format!(
                         "HTTP/1.1 {} X\r\ncontent-length: {}\r\nconnection: close\r\n",
                         reply.status,
@@ -108,6 +114,16 @@ impl Fixture {
     fn on(&self, target: &str, answer: Answer) -> &Self {
         self.answers.lock().unwrap().insert(target.into(), answer);
         self
+    }
+
+    async fn asked(&self) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while self.seen.lock().unwrap().is_empty() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("a request arrives");
     }
 
     fn seen(&self) -> Vec<Seen> {
@@ -943,6 +959,10 @@ async fn an_owners_price_overrides_or_fills_in() {
     for (change, expected) in [
         (price(OwnerPriceMode::Override, "-1"), "is not an amount"),
         (price(OwnerPriceMode::Override, "$1"), "is not an amount"),
+        (
+            price(OwnerPriceMode::Override, "1e-70000"),
+            "is not an amount",
+        ),
     ] {
         let refused = bench.set(change).await.unwrap_err();
         assert!(refused.contains(expected), "{refused}");
@@ -1077,11 +1097,23 @@ async fn a_changed_notice_turns_the_provider_off_until_it_is_accepted_again() {
 }
 
 #[tokio::test]
-async fn turning_a_provider_off_hides_its_models_and_outdates_a_read_in_flight() {
+async fn turning_a_provider_off_hides_its_models_and_ends_a_read_in_flight() {
     let bench = anthropic().await;
     bench.turned_on().await;
     let provider = bench.service.provider("anthropic").unwrap().clone();
-    let plan = provider.plan().unwrap();
+    bench.api.seen();
+    bench.page.seen();
+    let hold = Arc::new(Notify::new());
+    bench.api.on(
+        "/v1/models",
+        Answer {
+            hold: Some(hold.clone()),
+            ..ok(anthropic_list())
+        },
+    );
+    let service = bench.service.clone();
+    let reading = tokio::spawn(async move { service.refresh("anthropic").await });
+    bench.api.asked().await;
     bench
         .set(RemoteProviderChange {
             enabled: Some(false),
@@ -1089,7 +1121,16 @@ async fn turning_a_provider_off_hides_its_models_and_outdates_a_read_in_flight()
         })
         .await
         .unwrap();
-    assert_ne!(provider.lock().generation, plan.generation);
+    // The read ends without its answer, and asks for nothing more.
+    let view = tokio::time::timeout(Duration::from_secs(20), reading)
+        .await
+        .expect("the read ends")
+        .unwrap()
+        .unwrap();
+    assert!(!view.refreshing);
+    hold.notify_one();
+    assert_eq!(bench.api.seen().len(), 1);
+    assert!(bench.page.seen().is_empty());
     assert!(bench.service.models().is_empty());
     assert!(bench.service.catalog("anthropic").is_err());
     assert!(provider.due().is_none());
@@ -1098,6 +1139,233 @@ async fn turning_a_provider_off_hides_its_models_and_outdates_a_read_in_flight()
         .secrets
         .get(SecretKind::ProviderCredential, "anthropic")
         .is_some());
+}
+
+#[tokio::test]
+async fn a_key_for_a_new_gateway_never_reaches_the_old_one_from_a_read_in_flight() {
+    let bench = Bench::new(shipped!("community-tokens-gateway")).await;
+    let list = || ok(json!({"object": "list", "data": []}));
+    bench.api.on("/v1/models", list());
+    bench.turned_on().await;
+    bench.api.seen();
+    // A read of the old gateway waits on the keychain while both change.
+    let (loading, is_loading) = std::sync::mpsc::channel();
+    let (go_on, may_go_on) = std::sync::mpsc::channel::<()>();
+    bench.secrets.before_next_load(move || {
+        loading.send(()).unwrap();
+        let _ = may_go_on.recv();
+    });
+    let (service, id) = (bench.service.clone(), bench.id().to_string());
+    let reading = tokio::spawn(async move { service.refresh(&id).await });
+    tokio::task::spawn_blocking(move || is_loading.recv().unwrap())
+        .await
+        .unwrap();
+    let new = Fixture::start().await;
+    new.on("/v1/models", list());
+    bench
+        .set(RemoteProviderChange {
+            base_url: Some(Some(new.origin.clone())),
+            credential: Some(CredentialChange::Save("key-for-the-new-one".into())),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    go_on.send(()).unwrap();
+    reading.await.unwrap().unwrap();
+    let view = bench.settled().await;
+    assert_eq!(state(&view).0, ProviderState::Reachable);
+    assert!(bench.api.seen().is_empty());
+    assert!(format!("{:?}", new.seen()).contains("key-for-the-new-one"));
+}
+
+#[tokio::test]
+async fn a_refused_change_leaves_the_working_key_in_use() {
+    let bench = Bench::new(shipped!("community-tokens-gateway")).await;
+    bench
+        .api
+        .on("/v1/models", ok(json!({"object": "list", "data": []})));
+    bench.turned_on().await;
+    let change = |key: &str| RemoteProviderChange {
+        base_url: Some(Some("https://gateway.example.org".into())),
+        credential: Some(CredentialChange::Save(key.into())),
+        ..Default::default()
+    };
+    assert!(bench.set(change("two words")).await.is_err());
+    bench
+        .secrets
+        .fail_next(crate::secret_store::MemoryOperation::Store);
+    assert!(bench.set(change("another-key")).await.is_err());
+    for service in [bench.service.clone(), bench.restarted()] {
+        bench.api.seen();
+        let view = service.refresh(bench.id()).await.unwrap();
+        assert_eq!(state(&view).0, ProviderState::Reachable);
+        assert_eq!(view.base_url, bench.api.origin);
+        let seen = bench.api.seen();
+        assert!(seen
+            .iter()
+            .all(|seen| seen.headers["authorization"].ends_with(KEY)));
+        assert!(!seen.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_keychain_that_does_not_answer_holds_up_no_stop() {
+    let bench = anthropic().await;
+    bench.turned_on().await;
+    let (_kept_open, never) = std::sync::mpsc::channel::<()>();
+    bench.secrets.before_next_load(move || {
+        let _ = never.recv();
+    });
+    let service = bench.restarted();
+    tokio::time::timeout(
+        Duration::from_secs(20),
+        service.run(tokio::time::sleep(Duration::from_millis(50))),
+    )
+    .await
+    .expect("the scheduler stops");
+}
+
+#[tokio::test]
+async fn a_provider_that_is_turned_on_is_read_once_beside_the_scheduler() {
+    let bench = anthropic().await;
+    let hold = Arc::new(Notify::new());
+    bench.api.on(
+        "/v1/models",
+        Answer {
+            hold: Some(hold.clone()),
+            ..answer(429, "{}")
+        },
+    );
+    let done = async {
+        bench.set(bench.on_with_key()).await.unwrap();
+        bench.api.asked().await;
+        // Time for the other of the two to queue behind this read.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        hold.notify_one();
+        bench.settled().await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    tokio::time::timeout(Duration::from_secs(20), bench.service.run(done))
+        .await
+        .unwrap();
+    assert_eq!(bench.api.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn a_rate_limit_ends_when_its_time_is_over() {
+    let bench = anthropic().await;
+    bench.turned_on().await;
+    let provider = bench.service.provider("anthropic").unwrap();
+    let limited = |retry_at: &str| {
+        provider.lock().catalog.status = Some(ProviderStatus {
+            state: ProviderState::RateLimited,
+            reason: Some("wait".into()),
+            retry_at: Some(retry_at.into()),
+            observed_at: now_text(),
+        });
+        let model = bench.service.model("anthropic:example-large-1").unwrap();
+        (model.status.state, model.unavailable().map(|why| why.0))
+    };
+    assert_eq!(
+        limited("2999-01-01T00:00:00Z"),
+        (ProviderState::RateLimited, Some("rate_limited"))
+    );
+    assert_eq!(
+        limited("2020-01-01T00:00:00Z"),
+        (ProviderState::Unknown, None)
+    );
+}
+
+#[tokio::test]
+async fn a_very_long_interval_is_only_a_long_wait() {
+    let bench = anthropic().await;
+    bench.turned_on().await;
+    for seconds in [u64::MAX, i64::MAX as u64, 10_000_000_000_000] {
+        bench
+            .set(RemoteProviderChange {
+                refresh_interval_seconds: Some(Some(seconds)),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let due = bench.service.provider("anthropic").unwrap().due().unwrap();
+        assert!(due > Utc::now() + chrono::Duration::days(365), "{seconds}");
+    }
+}
+
+#[tokio::test]
+async fn a_list_that_cannot_be_read_ages_the_prices_in_it() {
+    let bench = Bench::new(shipped!("openrouter")).await;
+    bench
+        .api
+        .on("/api/v1/models", ok(openrouter_list()))
+        .on("/api/v1/key", ok(json!({"data": {}})));
+    bench.turned_on().await;
+    bench
+        .set(RemoteProviderChange {
+            owner_prices: BTreeMap::from([(
+                "example/one".to_string(),
+                Some(OwnerPriceInput {
+                    mode: OwnerPriceMode::Fallback,
+                    prices: vec![OwnerAmount {
+                        unit: PriceUnit::InputToken,
+                        amount: "3".into(),
+                    }],
+                }),
+            )]),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(bench.headline("example/one"), amounts("2", "4"));
+    bench.api.on("/api/v1/models", answer(500, "{}"));
+    bench.refreshed().await;
+    let entry = bench.entry("example/one");
+    let old = entry.provider_pricing.unwrap();
+    assert!(old.stale_reason.unwrap().contains("HTTP 500"));
+    assert_eq!(bench.headline("example/one").0.as_deref(), Some("3"));
+
+    bench.api.on("/api/v1/models", ok(openrouter_list()));
+    bench.refreshed().await;
+    assert_eq!(bench.headline("example/one"), amounts("2", "4"));
+}
+
+#[tokio::test]
+async fn an_old_price_ends_once_the_new_one_is_read() {
+    let bench = anthropic().await;
+    bench.turned_on().await;
+    let input = "| Example Large 1 | $7 / MTok |";
+    assert!(ANTHROPIC_PAGE.contains(input));
+    let has_old = || {
+        let pricing = bench.entry("example-large-1").model.pricing.unwrap();
+        (pricing.stale_reason, pricing.prices.len())
+    };
+    // The input price is there and cannot be read: the last set stays.
+    bench.page.on(
+        "/pricing",
+        ok(ANTHROPIC_PAGE.replace(input, "| Example Large 1 | $7 / 2 MTok |")),
+    );
+    for _ in 0..2 {
+        bench.refreshed().await;
+        let (reason, count) = has_old();
+        assert!(reason.unwrap().contains("$7 / 2 MTok"));
+        assert_eq!(count, 9);
+    }
+    // One price is dropped and one changed: what is stated now holds.
+    let changed =
+        ANTHROPIC_PAGE.replace("$0.70 / MTok<sup>1</sup> | $35 / MTok |", " | $36 / MTok |");
+    assert_ne!(changed, ANTHROPIC_PAGE);
+    bench.page.on("/pricing", ok(&changed));
+    bench.refreshed().await;
+    assert_eq!(has_old(), (None, 8));
+    assert_eq!(bench.headline("example-large-1"), amounts("7", "36"));
+    // Its table is no longer found: old again, for that reason.
+    bench.page.on(
+        "/pricing",
+        ok(changed.replace("### Batch processing", "### Something else")),
+    );
+    bench.refreshed().await;
+    assert!(has_old().0.unwrap().contains("no table was found"));
 }
 
 #[tokio::test]

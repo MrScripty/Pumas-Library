@@ -5,6 +5,8 @@
 //! structure a price table is found by, and treats the page as untrusted:
 //! nothing is executed, fetched or followed.
 
+use std::collections::HashMap;
+
 use crate::plugins::remote_provider::DocumentFormat;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,10 +80,11 @@ fn markdown(text: &str) -> Vec<Block> {
         if trimmed.starts_with("<table") {
             flush(&mut paragraph, &mut blocks);
             let mut source = line.to_string();
-            while !source.contains("</table>") {
-                let Some(next) = lines.next() else { break };
+            let mut ended = line.contains("</table>");
+            while let Some(next) = lines.next_if(|_| !ended) {
                 source.push('\n');
                 source.push_str(next);
+                ended = next.contains("</table>");
             }
             blocks.extend(html(&source));
             continue;
@@ -472,47 +475,50 @@ pub(super) fn plain(text: &str) -> String {
     flat(&out.replace("**", "").replace('`', ""))
 }
 
-/// `[text](target)` as `text`, for text and targets that hold brackets.
+/// Where each bracket of one kind is closed, by the byte it opens at.
+fn pairs(text: &str, open: char, close: char) -> HashMap<usize, usize> {
+    let mut waiting = Vec::new();
+    let mut pairs = HashMap::new();
+    for (at, ch) in text.char_indices() {
+        if ch == open {
+            waiting.push(at);
+        } else if ch == close {
+            if let Some(start) = waiting.pop() {
+                pairs.insert(start, at);
+            }
+        }
+    }
+    pairs
+}
+
+/// `[text](target)` as `text`, for text and targets that hold brackets. One
+/// pass, without recursion: the page decides how deep links are nested.
 fn without_links(text: &str) -> String {
-    fn closing(text: &str, open: char, close: char) -> Option<usize> {
-        let mut depth = 0usize;
-        for (at, ch) in text.char_indices() {
-            if ch == open {
-                depth += 1;
-            } else if ch == close {
-                depth = depth.checked_sub(1)?;
-                if depth == 0 {
-                    return Some(at);
-                }
-            }
+    let brackets = pairs(text, '[', ']');
+    let parentheses = pairs(text, '(', ')');
+    let mut out = String::with_capacity(text.len());
+    // Where the text of each link being read ends, and where its target does.
+    let mut open: Vec<(usize, usize)> = Vec::new();
+    let mut skip_to = 0;
+    for (at, ch) in text.char_indices() {
+        if at < skip_to {
+            continue;
         }
-        None
-    }
-    let mut out = String::new();
-    let mut rest = text;
-    while let Some(at) = rest.find('[') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        let link = closing(rest, '[', ']').and_then(|end| {
-            let target = &rest[end + 1..];
-            target
-                .starts_with('(')
-                .then(|| closing(target, '(', ')'))
-                .flatten()
-                .map(|length| (end, end + 1 + length + 1))
-        });
+        if let Some((_, after)) = open.pop_if(|(end, _)| *end == at) {
+            skip_to = after;
+            continue;
+        }
+        let limit = open.last().map_or(text.len(), |(end, _)| *end);
+        let link = (ch == '[')
+            .then(|| brackets.get(&at))
+            .flatten()
+            .and_then(|end| Some((*end, *parentheses.get(&(end + 1))?)))
+            .filter(|(_, target_end)| *target_end < limit);
         match link {
-            Some((end, length)) => {
-                out.push_str(&without_links(&rest[1..end]));
-                rest = &rest[length..];
-            }
-            None => {
-                out.push('[');
-                rest = &rest[1..];
-            }
+            Some((end, target_end)) => open.push((end, target_end + 1)),
+            None => out.push(ch),
         }
     }
-    out.push_str(rest);
     out
 }
 
@@ -581,6 +587,49 @@ mod tests {
                 }),
             ]
         );
+    }
+
+    #[test]
+    fn nested_links_become_their_text() {
+        for (text, expected) in [
+            ("[a](b) c", "a c"),
+            ("[a [b](c) d](e)", "a b d"),
+            ("[a](b", "[a](b"),
+            ("[a] (b)", "[a] (b)"),
+            ("[a [b](c] d)](e)", "[a b](e)"),
+            ("x [é](ü) ]y", "x é ]y"),
+        ] {
+            assert_eq!(plain(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_hostile_page_is_read_in_little_stack_and_time() {
+        let many = 200_000;
+        let pages = [
+            format!("{}a{}", "[".repeat(many), "](b)".repeat(many)),
+            "[".repeat(many),
+            "[a](".repeat(many),
+            format!("<table>\n{}", "<tr>\n".repeat(many)),
+            "<a id=x></a><a id=\"".repeat(many),
+            "<sup>".repeat(many),
+            "&".repeat(many),
+        ];
+        // A thread of 256 KiB, far below what recursion would need.
+        std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                for page in &pages {
+                    plain(page);
+                    parse(page, DocumentFormat::Markdown);
+                    parse(page, DocumentFormat::Html);
+                }
+                assert!(started.elapsed().as_secs() < 60);
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

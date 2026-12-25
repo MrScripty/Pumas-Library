@@ -8,8 +8,9 @@ use chrono::{DateTime, NaiveDate, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::price_list::push_new;
-use super::pricing::{consistent, Amount, ModelPricing, Price, PriceCondition, UtcWindow};
+use super::pricing::{
+    consistent, note, Amount, ModelPricing, Price, PriceCondition, Unread, UtcWindow,
+};
 use crate::plugins::remote_provider::{
     CatalogFields, CatalogPriceField, CatalogPricing, ModalityField, RemoteModality,
 };
@@ -168,7 +169,7 @@ fn modalities(
                 found.insert(*modality);
             }
             None if field.not_modalities.iter().any(|known| known == name) => {}
-            None => push_new(unread, name.to_string()),
+            None => note(unread, name),
         }
     }
     for (pointer, modality) in &field.flags {
@@ -205,7 +206,7 @@ fn date_text(value: &Value) -> Option<String> {
 pub(super) enum PriceReading {
     Prices {
         prices: Vec<Price>,
-        unread: Vec<String>,
+        unread: Unread,
     },
     /// The source states that there is no fixed price, or states none.
     None(String),
@@ -241,14 +242,13 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
             .iter()
             .filter(|field| !covered.contains_key(field.field.as_str()))
     };
-    let mut unread = Vec::new();
+    let mut unread = Unread::default();
     let mut prices = Vec::new();
     let mut dynamic = false;
-    let mut zero_only_beside_unread = false;
     let read = |object: &serde_json::Map<String, Value>,
                 field: &CatalogPriceField,
                 condition: Option<&PriceCondition>,
-                unread: &mut Vec<String>,
+                unread: &mut Unread,
                 dynamic: &mut bool|
      -> Option<Price> {
         let stated = match object.get(&field.field)? {
@@ -280,7 +280,11 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
         match price {
             Ok(price) => Some(price),
             Err(reason) => {
-                push_new(unread, format!("{}: {stated} ({reason})", field.field));
+                let tier = field.condition.as_ref().and_then(|rule| rule.tier.clone());
+                unread.add(
+                    &format!("{}: {stated} ({reason})", field.field),
+                    [(field.unit, tier)],
+                );
                 None
             }
         }
@@ -289,26 +293,42 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
         prices.extend(read(object, field, None, &mut unread, &mut dynamic));
     }
     let overrides = map.overrides.as_ref();
+    let why_unread = |name: &str, value: &Value| {
+        let reason = covered
+            .get(name)
+            .copied()
+            .or(map.unclear.get(name).map(String::as_str))
+            .unwrap_or("not a price Pumas knows");
+        format!("{name}: {} ({reason})", shown(value))
+    };
     for (name, value) in object {
         let known = units().any(|field| field.field == *name)
             || overrides.is_some_and(|overrides| overrides.field == *name);
         if known || is_nothing(value) {
             continue;
         }
-        let reason = covered
-            .get(name.as_str())
-            .copied()
-            .or(map.unclear.get(name).map(String::as_str))
-            .unwrap_or("not a price Pumas knows");
-        push_new(&mut unread, format!("{name}: {} ({reason})", shown(value)));
-        zero_only_beside_unread = true;
+        unread.add(&why_unread(name, value), []);
     }
-    if let Some(overrides) = overrides {
-        let listed = object.get(&overrides.field).and_then(Value::as_array);
-        for change in listed.into_iter().flatten() {
+    if let Some(stated) = overrides.and_then(|overrides| object.get(&overrides.field)) {
+        const UNKNOWN: &str = "the conditional prices are not in a form Pumas knows";
+        let listed = match stated {
+            Value::Array(listed) => listed.as_slice(),
+            Value::Null => &[],
+            _ => {
+                unread.add(UNKNOWN, []);
+                &[]
+            }
+        };
+        for change in listed {
             let Some(change) = change.as_object() else {
+                unread.add(UNKNOWN, []);
                 continue;
             };
+            for (name, value) in change {
+                if map.unclear.contains_key(name) && !is_nothing(value) {
+                    unread.add(&why_unread(name, value), []);
+                }
+            }
             match override_condition(change, map) {
                 Ok(condition) => {
                     for field in units() {
@@ -321,7 +341,7 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
                         ));
                     }
                 }
-                Err(reason) => push_new(&mut unread, reason),
+                Err(reason) => unread.add(&reason, []),
             }
         }
     }
@@ -330,16 +350,11 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
             "the provider decides this model's price for each request".to_string(),
         );
     }
-    if zero_only_beside_unread {
-        // "0 per token" beside a charge Pumas cannot read does not mean the
-        // model is free.
-        prices.retain(|price| price.amount != Amount::ZERO.to_string());
-    }
     let prices = consistent(prices, &mut unread);
     match (prices.is_empty(), unread.is_empty()) {
         (false, _) => PriceReading::Prices { prices, unread },
         (true, true) => PriceReading::None("the model list states no price".to_string()),
-        (true, false) => PriceReading::Unreadable(unread.join("; ")),
+        (true, false) => PriceReading::Unreadable(unread.notes.join("; ")),
     }
 }
 
@@ -376,7 +391,7 @@ fn override_condition(
         words.push(format!("prompts over {tokens} tokens"));
     }
     match (stated(&keys.utc_start), stated(&keys.utc_end)) {
-        (None, None) => {}
+        (None, None) if stated(&keys.utc_days).is_none() => {}
         (Some(start), Some(end)) => {
             let clock = |value: &Value| {
                 let clock = value.as_u64()?;
@@ -386,10 +401,13 @@ fn override_condition(
             let (Some(start), Some(end)) = (clock(start), clock(end)) else {
                 return Err("a conditional price has a time Pumas cannot read".to_string());
             };
-            let days = stated(&keys.utc_days)
-                .and_then(Value::as_array)
-                .map(|days| days.iter().map(shown).collect::<Vec<_>>())
-                .unwrap_or_default();
+            let days = match stated(&keys.utc_days) {
+                None => Vec::new(),
+                Some(Value::Array(days)) => days.iter().map(shown).collect::<Vec<_>>(),
+                Some(_) => {
+                    return Err("a conditional price has days Pumas cannot read".to_string());
+                }
+            };
             words.push(format!("{start} to {end} UTC"));
             if !days.is_empty() {
                 words.push(format!("days {}", days.join(", ")));

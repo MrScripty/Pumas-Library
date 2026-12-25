@@ -20,7 +20,7 @@ const STALL_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_REDIRECTS: usize = 5;
 /// Guards memory against an endless answer. The largest list read when this
 /// was written is under 2 MiB.
-const MAX_BODY: usize = 64 * 1024 * 1024;
+pub(super) const MAX_BODY: usize = 64 * 1024 * 1024;
 
 pub(super) struct Reply {
     pub status: u16,
@@ -42,10 +42,29 @@ impl Reply {
 #[derive(Clone)]
 pub(super) struct Transport {
     client: reqwest::Client,
+    /// For a gateway on this machine: a proxy would get the key unencrypted.
+    here: reqwest::Client,
+}
+
+/// Whether `url` is on this machine.
+pub(super) fn is_here(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Domain(host)) => host == "localhost",
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
+    }
 }
 
 impl Transport {
     pub fn new() -> Result<Self, String> {
+        Ok(Self {
+            client: Self::client(reqwest::Client::builder())?,
+            here: Self::client(reqwest::Client::builder().no_proxy())?,
+        })
+    }
+
+    fn client(builder: reqwest::ClientBuilder) -> Result<reqwest::Client, String> {
         let same_origin = reqwest::redirect::Policy::custom(|attempt| {
             let from = attempt.previous().first().map(Url::origin);
             if from.as_ref() != Some(&attempt.url().origin()) {
@@ -57,13 +76,12 @@ impl Transport {
                 attempt.follow()
             }
         });
-        reqwest::Client::builder()
+        builder
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(STALL_TIMEOUT)
             .redirect(same_origin)
             .referer(false)
             .build()
-            .map(|client| Self { client })
             .map_err(|error| format!("the HTTP client cannot start: {}", error_chain(&error)))
     }
 
@@ -80,8 +98,12 @@ impl Transport {
                 format!("{host}: {}", error_chain(&error.without_url()))
             }
         };
-        let mut response = self
-            .client
+        let client = if is_here(&url) {
+            &self.here
+        } else {
+            &self.client
+        };
+        let mut response = client
             .get(url)
             .headers(headers)
             .send()

@@ -69,7 +69,9 @@ import {
   decodeSetHfTokenParams,
   decodeSetGitHubTokenParams,
   decodeModelIdParams,
+  decodeModelPartsParams,
   decodeModelRunOptionsParams,
+  decodeSetModelComponentsParams,
   decodeImportBatchParams,
   decodeLibraryUpgradeConfirmation,
   decodeLauncherRootSelectionResult as decodeGeneratedLauncherRootSelectionResult,
@@ -369,6 +371,17 @@ const electronAPI = {
   ),
   get_runtime_providers: () =>
     apiCall('get_runtime_providers'),
+  get_model_parts: (modelId: string, runtime?: string | null, recipe?: string | null) =>
+    apiCall('get_model_parts',
+      requireDecoded(decodeModelPartsParams(withoutUndefined({
+        model_id: modelId, runtime: runtime ?? undefined, recipe: recipe ?? undefined,
+      })), 'get_model_parts request')),
+  set_model_components: (modelId: string, components: Record<string, unknown>) =>
+    apiCall('set_model_components',
+      requireDecoded(decodeSetModelComponentsParams({ model_id: modelId, components }), 'set_model_components request')),
+  clear_model_components: (modelId: string) =>
+    apiCall('clear_model_components',
+      requireDecoded(decodeModelIdParams({ model_id: modelId }), 'clear_model_components request')),
   get_model_run_options: (modelId: string, draft?: Record<string, unknown>) =>
     apiCall('get_model_run_options',
       requireDecoded(decodeModelRunOptionsParams({ ...draft, model_id: modelId }), 'get_model_run_options request')),

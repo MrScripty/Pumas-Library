@@ -655,3 +655,30 @@
   .calm .band { grid-template-columns: 1fr; gap: 8px; padding: 10px 16px; }
   .calm .gpu-load { display: none; }
 }
+
+/* Parts: connecting the files a model is loaded from. Also shown in the
+   model details dialog, which is outside the shell. */
+.calm.parts { background: none; font-size: 13px; }
+.calm .parts-form { margin-top: 14px; }
+.calm .parts-form + .parts-form { padding-top: 14px; border-top: 1px solid var(--rule-soft); }
+.calm .parts-form h3 { font-weight: 600; font-size: 14px; }
+.calm .parts-state { display: flex; gap: 8px; margin: 6px 0 0; color: var(--text-2); }
+.calm .parts-state svg { margin-top: 2px; }
+.calm .parts-state.ready svg { color: var(--ok); }
+.calm .parts-state.incomplete svg,
+.calm .parts-state.unknown svg { color: var(--warn); }
+.calm .parts-state.invalid svg { color: var(--error); }
+.calm .part { margin-top: 14px; min-width: 0; }
+.calm .part-name { display: flex; justify-content: space-between; gap: 10px; margin-bottom: 5px; color: var(--text); font-weight: 500; }
+.calm .part-name small { color: var(--text-3); font-size: 12px; font-weight: 400; }
+.calm .part select.input { width: 100%; text-overflow: ellipsis; }
+.calm .part-detail { color: var(--text-3); font-size: 12.5px; overflow-wrap: anywhere; }
+.calm .part-detail p { display: flex; gap: 6px; margin: 5px 0 0; }
+.calm .part-detail svg { margin-top: 3px; }
+.calm .part-detail svg.ok { color: var(--ok); }
+.calm .part-detail.warn,
+.calm .part-detail .warn { color: var(--warn); }
+.calm .parts-actions { display: flex; gap: 10px; margin-top: 18px; }
+.calm .parts-line { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 9px 11px; border-radius: 10px; background: var(--ink); font-size: 13px; color: var(--text-2); }
+.calm .parts-line span { flex: 1; min-width: 0; }
+.calm .parts-line.open svg { color: var(--warn); }

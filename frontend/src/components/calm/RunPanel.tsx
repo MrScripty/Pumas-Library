@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   ArrowLeft,
+  Blocks,
   Check,
   ChevronRight,
   CircleCheck,
@@ -51,6 +52,8 @@ import {
   serveBlockReason,
   type RunDraft,
 } from './runPanelModel';
+import { ModelPartsPanel } from '../ModelPartsPanel';
+import { useModelParts } from '../useModelParts';
 import { useModelRunOptions } from './useModelRunOptions';
 import { TryPanel } from './TryPanel';
 
@@ -266,6 +269,20 @@ export function RunPanel({
     : undefined;
   const runOptions = useModelRunOptions(model.id, loadedKey, runOptionsDraft);
   const options = runOptions.options;
+  // The files the chosen engine loads this model from, when it takes several.
+  const modelParts = useModelParts(model.id, loadedKey);
+  const engineParts = modelParts.parts?.runtimes.find((entry) => entry.provider === provider);
+  const partsNeeded = engineParts?.state === 'incomplete' || engineParts?.state === 'invalid';
+  const [connecting, setConnecting] = useState(false);
+  // Keyboard focus follows the switch between running and connecting.
+  const partsBackRef = useRef<HTMLButtonElement>(null);
+  const partsOpenRef = useRef<HTMLButtonElement>(null);
+  const wasConnecting = useRef(false);
+  useEffect(() => {
+    if (connecting) partsBackRef.current?.focus();
+    else if (wasConnecting.current) partsOpenRef.current?.focus();
+    wasConnecting.current = connecting;
+  }, [connecting]);
   const runOptionFor = useCallback(
     (provider: string) => options?.providers.find((entry) => entry.provider === provider),
     [options]
@@ -616,6 +633,25 @@ export function RunPanel({
     );
   }
 
+  if (connecting) {
+    return (
+      <aside className={`drawer${variant === 'embedded' ? ' embedded' : ''}`} aria-labelledby={titleId}>
+        {head}
+        <div className="dr-body" style={hue}>
+          <button ref={partsBackRef} type="button" className="btn quiet" onClick={() => setConnecting(false)}>
+            <ArrowLeft className="i sm" aria-hidden="true" />
+            Back to running it
+          </button>
+          <ModelPartsPanel
+            modelId={model.id}
+            provider={provider}
+            onChanged={() => void modelParts.read()}
+          />
+        </div>
+      </aside>
+    );
+  }
+
   return (
     <aside className={`drawer${variant === 'embedded' ? ' embedded' : ''}`} aria-labelledby={titleId}>
       {head}
@@ -704,6 +740,16 @@ export function RunPanel({
             })}
           </div>
         </fieldset>
+
+        {engine && engineParts && runOption?.runnable && (
+          <div className={`parts-line${partsNeeded ? ' open' : ''}`}>
+            <Blocks className="i sm" aria-hidden="true" />
+            <span role="status">{engineParts.reason}</span>
+            <button ref={partsOpenRef} type="button" className="btn" onClick={() => setConnecting(true)}>
+              {partsNeeded ? 'Connect parts' : 'Parts'}
+            </button>
+          </div>
+        )}
 
         {engine && selectedProfile && (
           <>
@@ -1024,6 +1070,7 @@ export function RunPanel({
           onClick={() => void start()}
           disabled={
             Boolean(blockReason) ||
+            partsNeeded ||
             Boolean(aliasError) ||
             Boolean(contextRefusal) ||
             Boolean(parallelRefusal) ||
@@ -1036,6 +1083,8 @@ export function RunPanel({
         </button>
         {blockReason ? (
           <span className="note">{blockReason}</span>
+        ) : partsNeeded ? (
+          <span className="note">Connect this model’s parts first.</span>
         ) : servingUnobservable ? (
           <span className="note">Serving status unavailable. Wait for it to be confirmed before running again.</span>
         ) : (

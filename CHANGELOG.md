@@ -95,7 +95,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `guidance`, `sampling_method` and `scheduler`, as their capabilities say.
   Before, only requests with an image did.
 - The **Try it** panel no longer shows Width and Height twice for models that
-  take an image.
+  take an image. `/v1/model-operations` now lists each option once.
+- Quitting while a request is running stops the request and exits normally
+  within about 15 seconds. Before, Pumas could wait without end, or exit with
+  an error and keep its claim on the library, which blocked the next start.
+- When Torch takes too long to start on a busy computer, Pumas says so and asks
+  you to try again. It used to advise removing and reinstalling the runtime.
+  The check now follows the import and gives up only when it stops moving.
+- Typed Torch image requests accept `steps` and `guidance`; they win over the
+  model's saved values.
 - Moving the pointer off a hold-to-delete button now cancels the delete. It
   used to carry on, and deleted the model or cancelled the download even
   though the pointer had left the button.

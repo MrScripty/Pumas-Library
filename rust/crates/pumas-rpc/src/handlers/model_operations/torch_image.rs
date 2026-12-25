@@ -8,7 +8,7 @@
 use super::parts::{self, EncodedImage, ImagePrompt};
 use super::types::*;
 use pumas_app_manager::torch_client::{
-    ImageEditFacts, ImageGenerationFacts, TorchEncodedImage, TorchImageEdit,
+    ImageEditFacts, ImageGenerationFacts, TorchEncodedImage, TorchImageEdit, TorchImageSampling,
 };
 
 fn kinds(facts: &ImageGenerationFacts) -> impl Iterator<Item = &ImageEditFacts> {
@@ -53,12 +53,42 @@ pub(super) fn edit_bounds(facts: Option<&ImageGenerationFacts>) -> Vec<OptionBou
         default: first.filter(|_| defaults.all(|default| default == first)),
         ..super::bound(OptionName::Strength, 0., 1.)
     });
-    // Width and height name the output's size here, so the source's own
-    // per-side decode limit is left out; a source past it is refused by name.
-    let source = parts::image_bounds(1, false)
+    strength
         .into_iter()
-        .filter(|bound| !matches!(bound.option, OptionName::Width | OptionName::Height));
-    strength.into_iter().chain(source).collect()
+        .chain(parts::source_image_bounds())
+        .collect()
+}
+
+/// The steps and guidance the request states. They travel beside its body like
+/// the edit does; the loaded pipeline refuses one it does not take.
+pub(super) fn stated_sampling(options: &OperationOptions) -> Result<TorchImageSampling, Rejection> {
+    let OperationOptions::ImageGeneration {
+        steps,
+        guidance,
+        sampling_method,
+        scheduler,
+        ..
+    } = options
+    else {
+        return Err(Rejection::invalid("image_generation options are required"));
+    };
+    if sampling_method.is_some() || scheduler.is_some() {
+        return Err(Rejection::invalid(
+            "this image pipeline offers no sampling_method or scheduler choice; omit them",
+        ));
+    }
+    if *steps == Some(0) {
+        return Err(Rejection::invalid("options.steps must be at least 1"));
+    }
+    if guidance.is_some_and(|value| !value.is_finite() || value < 0.) {
+        return Err(Rejection::invalid(
+            "options.guidance must be a finite number of at least 0",
+        ));
+    }
+    Ok(TorchImageSampling {
+        steps: *steps,
+        guidance: *guidance,
+    })
 }
 
 /// The image a request edits, checked before any adapter sees it; `None` for

@@ -163,25 +163,12 @@ pub fn provider_request(request: &OperationRequest) -> Result<Value, Rejection> 
                 width,
                 height,
                 seed,
-                steps,
-                guidance,
-                sampling_method,
-                scheduler,
-                // Travels with the image it applies to (`torch_image::edit`).
-                strength: _,
+                // Travel beside the body (`torch_image`), which has no field
+                // for them.
+                ..
             },
             OutputFormat::PngBase64,
         ) => {
-            if steps.is_some()
-                || guidance.is_some()
-                || sampling_method.is_some()
-                || scheduler.is_some()
-            {
-                return Err(Rejection::invalid(
-                    "this image runtime takes only width, height, seed and, with an image to \
-                     edit, strength; omit steps, guidance, sampling_method and scheduler",
-                ));
-            }
             body["prompt"] = json!(super::parts::image_prompt(&request.input)?.text);
             body["width"] = json!(width);
             body["height"] = json!(height);

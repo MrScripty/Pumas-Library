@@ -746,8 +746,8 @@ pub struct TorchEncodedImage {
     pub data_base64: String,
 }
 
-/// Sampling a model's saved settings choose for an image request. A `None`
-/// leaves the pipeline's own default.
+/// Sampling an image request states, or the model's saved settings choose for
+/// it. A `None` leaves the pipeline's own default.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
 pub struct TorchImageSampling {
     #[serde(skip_serializing_if = "Option::is_none")]

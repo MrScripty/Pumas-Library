@@ -58,7 +58,7 @@ async fn served(
         .route(
             "/health",
             get(|| async {
-                Json(json!({"status":"ok","protocol":3,"capabilities":["image_generation"]}))
+                Json(json!({"status":"ok","protocol":3,"capabilities":["image_generation","image_sampling"]}))
             }),
         )
         .route(
@@ -237,6 +237,46 @@ async fn a_text_request_sends_the_sidecar_what_it_did_before_edits() {
     );
 }
 
+/// Steps and guidance the request states reach the pipeline, over the
+/// model's saved ones, and the descriptor offers them.
+#[tokio::test]
+async fn stated_steps_and_guidance_reach_the_sidecar() {
+    let (_root, state, seen) = served(Some(every_kind()), None).await;
+    let descriptor = image_descriptor(&state).await;
+    let minimum = |option: OptionName| {
+        descriptor
+            .option_bounds
+            .iter()
+            .find(|bound| bound.option == option)
+            .map(|bound| bound.minimum)
+    };
+    assert_eq!(minimum(OptionName::Steps), Some(1.));
+    assert_eq!(minimum(OptionName::Guidance), Some(0.));
+
+    for images in [vec![], vec![image_part(&png(16, 16, [1, 2, 3]))]] {
+        let stated = json!({"steps": 8, "guidance": 1.5});
+        let response = operation(state.clone(), request(images, stated)).await;
+        let status = response.status();
+        let body = json_body(response).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let sent = seen.lock().unwrap().pop().unwrap();
+        assert_eq!(
+            (&sent["steps"], &sent["guidance"]),
+            (&json!(8), &json!(1.5))
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stated_option_the_pipeline_lacks_is_refused_with_what_to_change() {
+    let detail = json!({"code": "unsupported_option", "option": "guidance"});
+    let (_root, state, _) = served(Some(every_kind()), Some(detail)).await;
+    let stated = request(vec![], json!({"guidance": 1.5}));
+    let body = json_body(operation(state, stated).await).await;
+    let message = body["error"]["message"].as_str().unwrap();
+    assert!(message.contains("omit guidance"), "{body}");
+}
+
 #[tokio::test]
 async fn an_edit_reaches_the_sidecar_with_its_mask_and_strength() {
     let (_root, state, seen) = served(Some(every_kind()), None).await;
@@ -324,8 +364,20 @@ async fn an_edit_the_model_does_not_take_is_refused_with_its_reason() {
         (
             every_kind(),
             vec![image_part(&source)],
-            json!({"steps": 8}),
-            "omit steps",
+            json!({"scheduler": "euler"}),
+            "offers no sampling_method or scheduler choice",
+        ),
+        (
+            every_kind(),
+            vec![],
+            json!({"steps": 0}),
+            "options.steps must be at least 1",
+        ),
+        (
+            every_kind(),
+            vec![],
+            json!({"guidance": -1.0}),
+            "options.guidance must be",
         ),
     ] {
         let (_root, state, seen) = served(Some(facts), None).await;

@@ -574,8 +574,8 @@ pub(crate) async fn start_server_with_startup(
             post(handle_audio_transcriptions),
         )
         .route("/v1/audio/speech", post(handle_audio_speech))
-        // Every `/v1` generation is the owner's; connector listeners pause
-        // while one is in flight. Their own calls never pass this layer.
+        // A `/v1` generation without a key is the owner's; connector listeners
+        // pause while one is in flight. Their own calls never pass this layer.
         .route_layer(middleware::from_fn_with_state(
             state.owner_activity.clone(),
             crate::connector_listener::track_owner_generation,

@@ -159,6 +159,9 @@ pub(super) struct Actor {
     /// The picks an earlier version kept in the settings are in the policy.
     /// Until they are, the settings file is their only copy.
     imported: bool,
+    /// The settings file is there but could not be read. It is kept until
+    /// the owner changes a setting.
+    unreadable: bool,
     tools: HostTools,
     github: Option<Arc<GitHubClient>>,
     /// The stages the running install goes through.
@@ -243,6 +246,7 @@ pub(super) fn spawn(
         principal,
         picks: Vec::new(),
         imported: false,
+        unreadable: settings_error.is_some(),
         tools: config.tools.clone(),
         github: config.github.clone(),
         install_stages: &BuildStage::ALL,
@@ -496,6 +500,7 @@ impl Actor {
         let mut owner = self.host.owner_activity().subscribe();
         let mut access = self.access.subscribe();
         // Whatever changed between the start and this subscription.
+        self.retry_import();
         self.read_picks();
         self.refresh_served().await;
         self.refresh_library().await;
@@ -616,6 +621,7 @@ impl Actor {
                 // A call was recorded: the checkpoint below saves it.
                 Event::Usage => {}
             }
+            self.retry_import();
             self.checkpoint_usage();
             self.reconcile().await;
             self.publish();
@@ -705,12 +711,19 @@ impl Actor {
 
     /// Take over the picks an earlier version kept in the settings, once.
     fn import_picks(&mut self) -> Result<(), String> {
-        // Settings that did not decode may still hold picks.
-        if !self.imported && self.held.is_none() {
+        if !self.imported && !self.unreadable {
             policy::import_picks(&self.access, &self.principal, &self.id, &self.settings)?;
             self.imported = true;
         }
         Ok(())
+    }
+
+    /// A takeover that could not be saved at the start is tried again, first
+    /// when this actor runs and then with each event.
+    fn retry_import(&mut self) {
+        if !self.imported && self.import_picks().is_ok() {
+            self.read_picks();
+        }
     }
 
     /// Read what is shared from the access policy. The endpoints the
@@ -718,10 +731,7 @@ impl Actor {
     /// holds them, and says which to use while no model is shared.
     fn read_picks(&mut self) {
         let routable = policy::routable_endpoints(&self.manifest);
-        self.picks = policy::picks(&self.access, &self.principal, &routable);
-        if self.picks.is_empty() {
-            return;
-        }
+        self.picks = policy::picks(&self.access.grants_of(&self.principal), &routable);
         let endpoints: Vec<String> = routable
             .into_iter()
             .filter(|endpoint| {
@@ -731,12 +741,36 @@ impl Actor {
             })
             .map(|endpoint| endpoint.name().to_owned())
             .collect();
-        if endpoints != self.settings.allowed_endpoints {
+        let mut changed = self.copy_picks();
+        if !self.picks.is_empty() && endpoints != self.settings.allowed_endpoints {
             self.settings.allowed_endpoints = endpoints;
+            changed = true;
+        }
+        // Only the owner's own change replaces a file that cannot be read.
+        if changed && !self.unreadable {
             if let Err(error) = self.save() {
                 self.last_error = Some((None, error, now()));
             }
         }
+    }
+
+    /// Keep a copy of what is shared in the settings, for an earlier version
+    /// of Pumas; this one reads the access policy. Whether it changed.
+    fn copy_picks(&mut self) -> bool {
+        if !self.imported || self.access.snapshot().unavailable.is_some() {
+            return false;
+        }
+        let copy: Vec<PickedModel> = self
+            .picks
+            .iter()
+            .map(|pick| PickedModel {
+                model_id: pick.model_id.clone(),
+                alias: pick.alias.clone(),
+            })
+            .collect();
+        let changed = copy != self.settings.picked_models;
+        self.settings.picked_models = copy;
+        changed
     }
 
     fn publish(&mut self) -> ConnectorStatus {
@@ -896,20 +930,10 @@ impl Actor {
     }
 
     fn save(&mut self) -> Result<(), String> {
-        if self.imported && self.access.snapshot().unavailable.is_none() {
-            // A copy for an earlier version of Pumas; this one reads the
-            // access policy.
-            self.settings.picked_models = self
-                .picks
-                .iter()
-                .map(|pick| PickedModel {
-                    model_id: pick.model_id.clone(),
-                    alias: pick.alias.clone(),
-                })
-                .collect();
-        }
+        self.copy_picks();
         let saved = settings::save(&self.dir, &self.settings);
         self.unsaved = saved.is_err();
+        self.unreadable &= saved.is_err();
         saved
     }
 
@@ -1061,16 +1085,28 @@ impl Actor {
             ));
         }
         if picks.is_some() || endpoints.is_some() {
+            let was_imported = self.imported;
             self.import_picks()?;
-            let grants = policy::grants(
-                &self.principal,
-                &self.picks,
-                picks,
-                endpoints.as_deref(),
-                &self.settings.allowed_endpoints,
-            )?;
+            if !was_imported {
+                self.read_picks();
+                if picks.is_some() && !self.picks.is_empty() {
+                    return Err(
+                        "Pumas has only now taken over the models that an earlier version shared, so nothing was changed; look at the list and choose again"
+                            .into(),
+                    );
+                }
+            }
+            let routable = policy::routable_endpoints(&self.manifest);
             self.access
-                .replace_model_grants(&self.principal, grants)
+                .replace_model_grants(&self.principal, |now| {
+                    policy::grants(
+                        &self.principal,
+                        &policy::picks(now, &routable),
+                        picks,
+                        endpoints.as_deref(),
+                        &self.settings.allowed_endpoints,
+                    )
+                })
                 .map_err(|error| error.to_string())?;
         }
         if let Some(endpoints) = endpoints {

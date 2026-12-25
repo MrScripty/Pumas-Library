@@ -370,10 +370,10 @@ fn a_plugins_models_are_replaced_together_and_keep_their_order_and_ids() {
         ))
         .unwrap();
     let first = policy
-        .replace_model_grants(&plugin, vec![request("llm/a"), request("llm/b")])
+        .replace_model_grants(&plugin, |_| Ok(vec![request("llm/a"), request("llm/b")]))
         .unwrap();
     let second = policy
-        .replace_model_grants(&plugin, vec![request("llm/c"), request("llm/b")])
+        .replace_model_grants(&plugin, |_| Ok(vec![request("llm/c"), request("llm/b")]))
         .unwrap();
     assert_eq!(second[1].id, first[1].id);
     let ids: Vec<_> = policy
@@ -386,22 +386,29 @@ fn a_plugins_models_are_replaced_together_and_keep_their_order_and_ids() {
         [everything.id, second[0].id.clone(), second[1].id.clone()]
     );
     assert!(policy
-        .replace_model_grants(&plugin, vec![request("llm/a"), request("llm/a")])
+        .replace_model_grants(&plugin, |_| Ok(vec![request("llm/a"), request("llm/a")]))
         .is_err());
     // A name can move to another model, but cannot name two.
     let named = |id: &str, name: &str| request(id).with_alias(name);
     let swapped = policy
-        .replace_model_grants(
-            &plugin,
-            vec![named("llm/b", "llm/c"), named("llm/c", "llm/b")],
-        )
+        .replace_model_grants(&plugin, |_| {
+            Ok(vec![named("llm/b", "llm/c"), named("llm/c", "llm/b")])
+        })
         .unwrap();
     assert_eq!(swapped[0].id, second[1].id);
     let before = policy.snapshot();
     assert!(policy
-        .replace_model_grants(&plugin, vec![named("llm/b", "x"), named("llm/c", "x")])
+        .replace_model_grants(&plugin, |_| Ok(vec![
+            named("llm/b", "x"),
+            named("llm/c", "x")
+        ]))
         .is_err());
     assert!(policy.set_grant(named("llm/d", "llm/b")).is_err());
+    let refused = policy.replace_model_grants(&plugin, |now| {
+        assert_eq!(now, swapped);
+        Err("not these".into())
+    });
+    assert_eq!(refused.unwrap_err().to_string(), "not these");
     assert_eq!(policy.snapshot(), before);
 }
 

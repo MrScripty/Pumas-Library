@@ -15,7 +15,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pumas_library::access::{
-    AccessPolicy, AccessQuery, Decision, Denial, KeyRefusalCode, ModelRef, OperationName, Principal,
+    AccessPolicy, AccessQuery, Decision, Denial, DenialCode, KeyRefusalCode, ModelRef,
+    OperationName, Principal,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -58,6 +59,23 @@ impl Caller {
             model_exists: true,
             operation,
         })
+    }
+
+    /// What this caller is told of a denial. A model it has not been granted
+    /// and one that is not served read the same, so names cannot be tried out
+    /// to find what the owner has.
+    pub(crate) fn told(&self, denial: Denial) -> Denial {
+        let hidden = matches!(
+            denial.code,
+            DenialCode::UnknownModel | DenialCode::ModelNotGranted
+        );
+        if self.is_owner() || !hidden {
+            return denial;
+        }
+        Denial {
+            code: DenialCode::ModelNotGranted,
+            reason: "this caller has not been granted a model of this name".to_owned(),
+        }
     }
 
     /// The denial for a name no served model has.
@@ -128,20 +146,28 @@ pub(crate) fn operation_names() -> std::collections::BTreeSet<OperationName> {
         .collect()
 }
 
-/// An endpoint key in `Authorization`, when the request carries one. A
-/// bearer token that is not in the form of an endpoint key is not one: many
+/// What `Authorization` presents as an endpoint key, when the request
+/// carries one. A credential that does not start as a key is not one: many
 /// OpenAI clients send a placeholder, and `/v1` ignores it, as it always has.
+/// One that does, but is quoted, has no `Bearer` or is garbled, is a key that
+/// is not valid, never no key: it answers empty text, which no key is.
 fn endpoint_key(headers: &HeaderMap) -> Option<&str> {
     headers
         .get_all(header::AUTHORIZATION)
         .iter()
-        .filter_map(|value| {
-            let (scheme, token) = value.to_str().ok()?.split_once(' ')?;
-            scheme
-                .eq_ignore_ascii_case("bearer")
-                .then_some(token.trim())
+        .find_map(|value| {
+            let text = String::from_utf8_lossy(value.as_bytes());
+            let claimed = text
+                .split_whitespace()
+                .any(|part| AccessPolicy::claims_endpoint_key(part.trim_matches(['"', '\''])));
+            let bearer = value
+                .to_str()
+                .ok()
+                .and_then(|text| text.trim().split_once(' '))
+                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+                .map(|(_, token)| token.trim());
+            claimed.then_some(bearer.unwrap_or_default())
         })
-        .find(|token| AccessPolicy::is_endpoint_key(token))
 }
 
 /// Gateway middleware: establish the caller, or refuse with the reason. A

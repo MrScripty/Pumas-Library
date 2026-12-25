@@ -110,12 +110,13 @@ caller sends its key as `Authorization: Bearer <key>` on any `/v1` route.
 
 - An endpoint key starts with `pumas_`. Any other bearer token, such as the
   placeholder many OpenAI clients send, is not one and is ignored.
-- `unauthenticated`: the key is unknown, rotated or revoked, or the owner
-  requires a key and the request has none. Such a request never runs as the
-  owner. The response carries `WWW-Authenticate: Bearer`.
+- `unauthenticated`: the key is unknown, incomplete, not sent as
+  `Bearer <key>`, rotated or revoked, or the owner requires a key and the
+  request has none. Such a request never runs as the owner. The response carries `WWW-Authenticate: Bearer`.
 - `access_denied`: the caller may not use the model, or not for this
-  operation. The message says which. A caller that is not the owner gets this
-  too for a model that is not served, where the owner gets `model_not_found`.
+  operation. The message says which. A caller that is not the owner gets the
+  same answer for a model that is not served, where the owner gets
+  `model_not_found`.
   Retrying does not help; the owner of this Pumas decides it.
 - `capability_unavailable`: also when Pumas cannot check the key now, for
   example because the OS keychain is locked.

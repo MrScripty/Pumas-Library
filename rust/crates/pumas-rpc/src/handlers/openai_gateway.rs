@@ -2066,7 +2066,7 @@ pub(super) async fn find_selected_served_model(
         }
     };
     Ok(match denial {
-        Some(denial) => OpenAiServedModelLookup::Denied(denial),
+        Some(denial) => OpenAiServedModelLookup::Denied(access.caller.told(denial)),
         None => found,
     })
 }

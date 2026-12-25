@@ -263,8 +263,8 @@ fn safetensors_tensors(path: &Path) -> Result<Vec<(String, Vec<u64>)>, String> {
         })
 }
 
-/// A safetensors header's tensors, read one by one, so that a header made to
-/// be large costs no more than its own text.
+/// A safetensors header's tensors, read one by one. Only names and shapes are
+/// kept, so what a header costs is bounded by the size it may have.
 struct TensorTable(Vec<(String, Vec<u64>)>);
 
 impl<'de> serde::Deserialize<'de> for TensorTable {

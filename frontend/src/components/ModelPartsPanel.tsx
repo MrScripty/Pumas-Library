@@ -96,9 +96,10 @@ function PartField({ part, files, choice, covered, disabled, onChoose }: PartFie
     chosen !== undefined && chosen.file === part.proposed && connectedKey !== choice;
   const needed = part.need === 'required' || (part.need === 'one_of' && !covered);
   const missing = needed || part.need === 'optional' ? part.missing : null;
+  const unfilled = choice === '' || (broken !== null && choice === connectedKey);
   const detail =
     chosen?.reason ??
-    (choice === '' ? (missing ?? part.note ?? (needed ? openHint(part) : null)) : null);
+    (unfilled ? (missing ?? part.note ?? (needed ? openHint(part) : null)) : null);
   return (
     <div className="part">
       <label className="part-name" htmlFor={id}>
@@ -142,7 +143,7 @@ function PartField({ part, files, choice, covered, disabled, onChoose }: PartFie
           </p>
         )}
         {detail && (
-          <p className={choice === '' && part.need === 'required' && missing ? 'warn' : undefined}>
+          <p className={unfilled && part.need === 'required' && missing ? 'warn' : undefined}>
             {chosen?.fit === 'confirmed' ? (
               <Check className="i xs ok" aria-hidden="true" />
             ) : (
@@ -178,6 +179,12 @@ function RuntimePartsForm({ modelId, runtime, files, busy, onRecipe, onSaved }: 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const choiceOf = (part: ModelPart) => picked[part.slot] ?? startingChoice(part, files);
+  // A connection that no longer works stays chosen but fills nothing.
+  const fills = (part: ModelPart) => {
+    const choice = choiceOf(part);
+    const broken = part.connected && !part.connected.valid ? fileKey(part.connected) : null;
+    return choice !== '' && choice !== broken;
+  };
   const recipe = runtime.recipes.find((option) => option.id === runtime.recipe);
   const named = runtime.recipes.filter((option) => option.confirmed);
   const others = runtime.recipes.filter((option) => !option.confirmed);
@@ -193,12 +200,13 @@ function RuntimePartsForm({ modelId, runtime, files, busy, onRecipe, onSaved }: 
     slotKeys(runtime.connected.slots) !== slotKeys(slots) ||
     (runtime.connected.recipe ?? null) !== (runtime.recipe ?? null);
 
-  const run = async (action: () => Promise<unknown>, notice: string) => {
+  const run = async (action: () => Promise<unknown>, notice: string, picksAreSaved: boolean) => {
     setSaving(true);
     setError(null);
     try {
       await action();
-      // Until the new answer is shown, the picks are what was saved.
+      if (!picksAreSaved) setPicked({});
+      // Until the new answer is shown, saved picks say what is connected.
       if (await onSaved(notice)) setPicked({});
     } catch (reason) {
       setError(errorText(reason));
@@ -214,9 +222,10 @@ function RuntimePartsForm({ modelId, runtime, files, busy, onRecipe, onSaved }: 
           ...(runtime.recipe ? { recipe: runtime.recipe } : {}),
           slots,
         }),
-      'Parts connected.'
+      'Parts connected.',
+      true
     );
-  const clear = () => run(() => modelsAPI.clearModelComponents(modelId), 'Parts disconnected.');
+  const clear = () => run(() => modelsAPI.clearModelComponents(modelId), 'Parts disconnected.', false);
 
   const option = (entry: RuntimeParts['recipes'][number]) => (
     <option key={entry.id} value={entry.id}>
@@ -281,7 +290,7 @@ function RuntimePartsForm({ modelId, runtime, files, busy, onRecipe, onSaved }: 
           part={part}
           files={files}
           choice={choiceOf(part)}
-          covered={parts.some((other) => part.alternatives.includes(other.slot) && choiceOf(other) !== '')}
+          covered={parts.some((other) => part.alternatives.includes(other.slot) && fills(other))}
           disabled={saving}
           onChoose={(key) => setPicked((current) => ({ ...current, [part.slot]: key }))}
         />

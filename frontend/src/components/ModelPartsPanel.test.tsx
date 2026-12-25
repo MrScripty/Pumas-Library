@@ -147,6 +147,7 @@ describe('ModelPartsPanel', () => {
             part('llm', 'Text encoder', {
               connected: { model_id: ENCODER, file: 'old.gguf', valid: false, fit: null, reason: 'old.gguf is missing.' },
               candidates: [{ file: 1, fit: 'unconfirmed', reason: 'Nothing says it is the one.' }],
+              missing: 'No file is known to be the encoder.',
             }),
           ],
           connected: { runtime: 'sd-cpp', recipe: 'klein', slots: [{ slot: 'llm', model_id: ENCODER, file: 'old.gguf' }] },
@@ -159,6 +160,7 @@ describe('ModelPartsPanel', () => {
     const encoder = screen.getByLabelText(/Text encoder/);
     // The connection that no longer works is kept until the person changes it.
     expect(encoder).toHaveValue(`${ENCODER}\nold.gguf`);
+    expect(screen.getByText('No file is known to be the encoder.')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Connect parts' })).toBeDisabled();
     fireEvent.change(encoder, { target: { value: `${ENCODER}\nencoder.gguf` } });
     fireEvent.click(screen.getByRole('button', { name: 'Connect parts' }));

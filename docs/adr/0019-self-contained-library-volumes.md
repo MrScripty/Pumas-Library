@@ -1,24 +1,45 @@
 # ADR 0019: Self-contained library volumes
 
-Status: Proposed (2026-12-25) for v0.10.0. Nothing here is implemented, and
-three [owner decisions](#owner-decisions) are open.
+Status: Accepted for v0.10.0 (2026-12-25, [owner decisions](#owner-decisions)).
+Not implemented yet.
 Issue: [#374](https://github.com/MrScripty/Pumas-Library/issues/374).
 
-Once accepted, this replaces [ADR 0013](0013-library-volumes.md) §1 (only
-weight files move) and extends its §3 to §5. ADR 0013's registration checks,
-refusals and journaled moves stay.
+This replaces [ADR 0013](0013-library-volumes.md) §1 (only weight files move)
+and its rule that a model can be deleted while its volume is away. ADR 0013's
+registration checks, refusals and journaled moves stay.
 
 Affected boundaries: `pumas-core` (`model_library::volumes`, `ModelIndex`,
-`PumasReadOnlyLibrary`, `merge`), additive `pumas-rpc` volume methods, the
-desktop contract and the Library volumes panel.
+`PumasReadOnlyLibrary`, the choice of library root), additive `pumas-rpc`
+volume methods, the desktop contract and the Library volumes panel.
 
 ## Goal
 
-- Each drive opens in Pumas as a complete library, on any computer, with the
-  other drives absent.
-- When the drives are together they are one library, with no duplicate rows
-  and nothing lost or silently overwritten.
+- Each additional volume opens in Pumas as a complete library, on any computer,
+  with the other drives absent.
+- When the drives are together they are one library, with no duplicate rows and
+  nothing lost or silently overwritten.
 - Pumas finds library drives it does not know yet.
+
+## Owner decisions
+
+Made on 2026-12-25:
+
+1. Volumes from v0.9.0 are migrated automatically, forward only. Older releases
+   may be shut out of a migrated library.
+2. A model's details cannot be edited while its volume is unavailable.
+3. Everything Pumas puts on a volume lives inside `.pumas-volume`.
+4. Rebuilding the index must never lose records, and the database must never
+   grow without real changes
+   ([#433](https://github.com/MrScripty/Pumas-Library/issues/433)).
+
+Two points are interpretations the owner may correct:
+
+- **Main drive.** The library stays at its current path, because other programs
+  use its files there. Only a small `.pumas-volume` marker at the top of that
+  drive points to it.
+- **Lost drive.** Decision 2 also refuses deletes, so the models of a dead
+  drive could never leave the list. **Forget this drive** (§3) is added for
+  that case.
 
 ## What was measured
 
@@ -27,319 +48,288 @@ The owner's library, read-only, on 2026-12-25:
 | Fact | Value |
 | --- | --- |
 | Models | 118: 107 wholly on the main drive, 11 with weights on one additional volume (ext4) |
-| Weights on that volume | 219.4 GB in 36 files; 29.5 GB free there |
+| Weights on that volume | 219.4 GB in 36 files. All are present with the size their manifest records |
 | Other files of those 11 models, all on the main drive | 81 files, 73.6 MB |
-| `metadata.json` | median 5.7 KB, largest 175 KB, 0.9 MB in total |
 | Metadata, baseline, history and review edits in the database | median 15 KB per model, 2.4 MB in total |
-| `models.db` | 3.35 GB, of which **99.6% is empty pages**; 14.3 MB is in use |
-| Largest table in use | the update feed: 32,985 events, 10.7 MB with its indexes |
+| `models.db` | 3.35 GB, of which 99.6% is empty pages; 14.3 MB is in use |
+| Dependency-history rows ever written | 5,194,199, of which 4 remain |
 | Models with no content hash | 35 |
-| Models that use another model's files | 1 (a FLUX.3 package, two components) |
 
-So a per-volume database costs megabytes, not gigabytes. What left the main
-database's empty pages behind was not established.
+A database per volume therefore costs megabytes. The empty pages most likely
+come from the dependency history, which was rewritten on every scan before
+commit
+[0654367e](https://github.com/MrScripty/Pumas-Library/commit/0654367e8d7b078e7d910f230d19d23e916518bd)
+and deleted later.
 
 ## Decision
 
 ### Terms
 
 - The **main drive** is ADR 0013's primary volume.
-- A model's **home** is the one volume that holds its files and decides its
-  records.
 - A model's **records** are its metadata, baseline, review edits, history,
   dependency bindings (with the profiles they name) and link exclusions.
-- The **synced copy** is what the main drive last agreed with a model's home.
+- A model's **home** is the volume that holds its files and decides its
+  records.
 
-### 1. Every volume has the main drive's layout
+### 1. Layout
 
 ```text
-<volume root>/
-  .pumas-volume/volume.json          marker (ADR 0013)
-  shared-resources/models/
-    models.db                        the existing index schema
-    .pumas-library-id.json           this folder's own library ID
-    <model_id>/                      the whole model folder, regular files only
+<volume root>/.pumas-volume/
+  volume.json                marker (ADR 0013)
+  library/
+    models.db                the existing index schema
+    .pumas-library-id.json   this library folder's own ID
+    <model_id>/              the whole model folder, regular files only
+  staging/                   copies in progress
+  payloads/                  v0.9.0 weights that are not migrated yet
 ```
 
-The main drive keeps a real folder for each model whose home is elsewhere. It
-holds copies of the small files, and a symlink for each weight file, as today.
-Model IDs, app links, runtime routes and the hundreds of places that join
-`library_root` and `model_id` do not change, and a model whose drive is away
-stays listed with its card.
+The main drive keeps a real folder for each model whose home is elsewhere, with
+copies of the small files and a symlink for each weight file, as today. Model
+IDs, app links and runtime routes do not change, nor do the hundreds of places
+that join `library_root` and `model_id`. A model whose drive is away stays
+listed with its card.
 
-A link now points at `<volume root>/shared-resources/models/<model_id>/<file>`.
-It counts as a placed file when that ending equals the link's own model ID and
-path and the root is a registered volume. The test needs no access to the
-drive, as in ADR 0013.
+A symlink is a placed file when it runs through
+`.pumas-volume/library/<model_id>/`, or through ADR 0013's
+`payloads/<payload_id>/`. The test needs no access to the drive.
 
-### 2. Which database decides
+### 2. Which copy decides
 
-| Data | Decided by | Rebuilt from |
+**A model is at home on a volume exactly when its folder is under that volume's
+`library/`.** Otherwise its home is the main drive, or it is missing if the main
+drive has no weights for it either. Every change of home is one folder rename on
+the volume, so what is on the volume always answers the question, whatever was
+interrupted.
+
+| Data | Decided by | Main drive's copy |
 | --- | --- | --- |
-| Records of a model | `models.db` on its home | The main drive's synced copy, on request, if the home's database is lost |
-| `metadata.json`, on every drive | Derived from the records, as today | The records |
-| Main drive's rows for models homed elsewhere | The home | The home |
-| Search index, package facts, update feed | Each database, for itself | Recomputed; never copied between drives |
-| Model homes and synced copies | A new table `model_placements` in the main drive's `models.db` | The volumes' databases |
-| Volume registrations, move journals | `.pumas-volumes/` on the main drive (ADR 0013) | Volume markers |
-| Downloads, `registry.db`, app links, consumer intents, Hugging Face cache, settings, secrets, runtimes | This computer only | Not carried by a volume |
+| Records | `models.db` on the home | Rebuilt from the home |
+| `metadata.json` | Derived from the records, as today | Derived |
+| Search index, package facts, update feed | Each database, for itself | Recomputed, never copied |
+| Volume registrations, move and migration journals | `.pumas-volumes/` on the main drive | |
+| Downloads, `registry.db`, app links, consumer intents, Hugging Face cache, settings, secrets, runtimes | This computer only | Never on a volume |
 
-Two databases cannot commit together, so an edit has one order:
+An edit commits in the home's database first, then its `metadata.json` is
+written, then the main drive's copy. If a drive is pulled during the commit,
+SQLite completes it or rolls it back at the next open. Pumas reports the edit
+as not confirmed, and the home's version is taken when the drive returns.
 
-1. The home's database commits. The edit now exists.
-2. The home's `metadata.json` is rewritten through the existing
-   pending-projection table.
-3. The main drive commits its rows and the new synced copy together, then
-   rewrites its own `metadata.json`.
+Volume databases use SQLite's rollback journal with full sync, not WAL, so each
+is one file at rest and can be read from a write-protected drive.
 
-A stop after step 1 leaves the main drive behind, which the next comparison
-repairs.
+### 3. While a volume is unavailable
 
-Volume databases use SQLite's rollback journal with full sync, not WAL. The
-database is then one file at rest and can be read from a write-protected drive.
+Its models are listed and searchable, and nothing about them can change. Edits,
+deletes, category changes, link exclusions and moves are refused with the
+reason. Background work (re-detection, card updates, rebuilds, duplicate
+cleanup) skips them. A volume that is connected but read-only refuses the same
+changes, and its models still run.
 
-### 3. When a drive comes back
+**Forget this drive** is for a drive that is not coming back. After a warning it
+removes the drive's models from the list. Nothing on the drive is touched, and
+if it is connected again it is offered as a found drive (§7).
 
-Pumas compares three versions of each model's records: the home's, the main
-drive's, and the synced copy. It never decides by clock or timestamp.
+### 4. When a volume returns
 
-| What changed since the synced copy | Result |
+The home's records replace the main drive's copy. Only one side could change,
+so nothing is merged. A model that is new on the volume is added. A model that
+is gone from it is reported as missing, and a person removes the entry.
+
+Some copies can still disagree:
+
+| Case | Answer |
 | --- | --- |
-| Only the home | Taken |
-| Only the main drive (edited while the drive was away) | Written to the home |
-| Both, in different fields | Both kept |
-| Both, same field, same value | Kept |
-| Both, same field, different values | **Conflict.** The home's value stays in use, both are stored, and a person chooses |
-| History | Union, matched by content, because event numbers are local to a database |
-| Model folder gone from the home | Reported as missing. The row and records stay until a person removes it |
-| Deleted on the main drive while away | Deleted on the home only if unchanged there; otherwise asked |
-| Home older than the synced copy (a restored backup) | Reported. Neither side is changed |
-| Weight files differ from the recorded hashes or sizes | Reported. Neither side is changed |
+| The volume was restored from an older backup, or is a clone that went another way | The main drive's copy may be newer, so it is not replaced. The volume is read-only until a person chooses which records to keep |
+| Two drives with the same volume ID are connected | The second is refused, naming the first |
+| A volume was added to another library | Its marker names that library, so it is offline here (`library_mismatch`, ADR 0013). Registering it again takes the home's records |
+| Weight files differ in size from the records | Reported. That model is not used, and nothing is changed |
 
-An older Pumas that edited a drive on another computer needs no special case.
-The comparison looks at content, not at a counter that the older release would
-not have updated.
+To detect the first case, each volume database keeps a list of random change
+IDs, one for each session that changed it. The main drive remembers the last
+one it saw. If that ID is missing from the volume's list, the volume does not
+continue what the main drive knows. Clocks are never compared.
 
-### 4. The same model on two volumes
+### 5. The same model on two volumes
 
 A model is the same when its ID and the hashes of its weight files match.
 
-- **Same ID, same files:** listed once. The home's copy is used, or the other
-  one while the home is away. The extra copy is reported with its size, and
-  only a person removes it.
-- **Same ID, different files:** the model already in the library stays, and
-  the other is reported. A person can add it under another name.
-- **Different ID, same files:** both stay listed, and the match is reported.
-  Existing links and routes use those IDs.
+- **Same ID, same files:** listed once, from the home the library already uses.
+  The extra copy is reported with its size.
+- **Same ID, different files:** the model already listed stays. The other is
+  reported and can be added under another name.
+- **Different ID, same files:** both stay listed, because links and routes use
+  those IDs.
 - **No hash recorded:** treated as different until Pumas has hashed the file.
 
-Startup duplicate cleanup must never compare or remove copies across volumes.
+Only a person removes a copy. Startup duplicate cleanup never compares or
+removes copies across volumes.
 
-### 5. Moves
+### 6. Moves
 
-ADR 0013's move stays: journal, copy, read back, switch, clean. It now carries
-the whole folder and the records.
+ADR 0013's journal, copy and read-back stay. A move now carries the whole
+folder and the records, and edits to the model are refused while it switches.
 
-- The journal's `switching` entry is the single point where the home changes.
-  Before it, the source decides. After it, recovery rolls forward.
-- Edits to a model are refused, with the reason, while its move is switching.
-- Before removing a source or leftover copy, cleanup checks it against the
-  sizes, hashes and records in the journal. If the copy was changed on another
-  computer meanwhile, it is kept and §3 or §4 applies.
-- Import receipts are bound to a physical folder
-  ([ADR 0008](0008-retained-copied-publications.md)). The move writes a new
-  receipt for the verified copy instead of copying the old one.
-- If a model uses another model's files, the move names those models. A drive
-  opened alone reports a missing component by name.
+- **To a volume:** the verified folder is built in `staging/` and its records
+  are committed. Renaming it into `library/` changes the home. The main drive's
+  weight files are then replaced by links.
+- **To the main drive:** the verified files replace the links. The records are
+  read from the home once more, and the folder is renamed out of `library/`.
+  Only then is it deleted.
 
-| Drive pulled during | Afterwards |
-| --- | --- |
-| A record write | SQLite rolls back or completes it at the next open. The edit is kept on the main drive as pending, so either outcome joins cleanly |
-| The copy, or before `switching` | The source is untouched. The partial copy is discarded when the drive returns |
-| `switching` | The model is reported as interrupted. Recovery finishes when the drive returns |
-| Cleaning | The model is usable. The leftover waits as `cleanup_pending` |
+If the drive is pulled around the rename, recovery looks at where the folder is
+and continues from there. Until the drive returns, the model stays usable if the
+main drive holds its weights.
 
-### 6. Old and new versions
+Import receipts are bound to a physical folder
+([ADR 0008](0008-retained-copied-publications.md)), so a move or migration
+writes a new receipt for the new folder. If a model uses another model's files,
+the move names those models, and a volume opened alone names what is missing.
 
-**An older Pumas and a converted main drive.** Releases before this one would
-not recognise the new links and could treat those models as empty. So
-converting a library raises the index schema version from 1 to 2. Releases
-0.8.0 to 0.9.0 already refuse a newer version before writing, and say to use
-the newer release. Releases 0.7.0 and earlier do not check, but
-they do not understand ADR 0013's links either, so that risk is not new.
+### 7. Finding volumes
 
-**An older Pumas and an additional volume.** Its database stays at version 1
-and its folders hold regular files, so 0.8.0 to 0.9.0 should open it as an
-ordinary library, with the drive as the launcher root. Phase 3 tests this.
-
-**This Pumas and an old library.** It keeps working in the old layout. Nothing
-is converted until a person starts it, and until then moves use the old layout.
-
-`.pumas-library-id.json` must not gain fields: released versions reject unknown
-ones. New facts go in `volume.json`, which tolerates them, and only as hints,
-because an older release drops them when it rewrites the file.
-
-### 7. Converting an existing library
-
-"Make each drive a complete library" is a step the person starts. It first
-shows what it will do, the space it needs and anything that blocks it. Then,
-for each placed model, with a journal entry before each change:
-
-1. Hash the placed weights and compare them with their manifest. A mismatch
-   stops that model and is reported.
-2. Give the weights a second name in the new model folder with a hard link,
-   which needs no extra space. On a filesystem without hard links they are
-   renamed instead, which destroys no bytes and can be renamed back.
-3. Copy the small files, read them back and compare hashes.
-4. Write the records to the volume's database, read them back and compare.
-5. Re-point the main drive's links and record the model's home.
-
-A compact backup of the main `models.db` is made first. The step can be
-stopped, resumed and re-checked at any time.
-
-The old weight names stay until the person chooses **Finish**, which verifies
-every model again and then removes only those names. Until then **Undo**
-restores the old links and schema version 1; it needs the volume connected, and
-joins its records first. After Finish, moving every model
-to the main drive also restores version 1.
-
-For the owner's library this reads 219.4 GB, copies about 74 MB to the
-additional volume, and copies no weights.
-
-### 8. Finding volumes
-
-- **Where:** the top folder of each mounted local filesystem, and the folders
-  directly inside it. Pumas looks for `.pumas-volume/volume.json` and
-  `shared-resources/models/models.db`, and goes no deeper.
-- **Libraries in deeper folders:** the marker gets an optional relative
-  `library_path`. Conversion writes one at the top of the main drive if that
-  folder is writable. It must stay on the same filesystem, with no `..` and no
-  symlinks.
-- **When:** at startup, on request, and when the mount list changes while Pumas
-  runs. Each drive is checked in the background with a time limit, so a slow
-  one never delays startup.
-- **Skipped without being touched:** network filesystems (ADR 0013's test) and
-  automount points.
+- **Where:** Pumas looks for `.pumas-volume/volume.json` at the top of each
+  mounted local filesystem and in the folders directly inside it, and no
+  deeper. For a library or volume in a deeper folder, a marker at the top of
+  the drive holds its relative path, if that folder is writable. The path must
+  stay on the same filesystem, with no `..` and no symlinks.
+- **When:** at startup, on request, and when the mount list changes. Each drive
+  is checked in the background with a time limit.
+- **Skipped without being touched:** network filesystems and automount points.
 - **What happens:** the drive is offered, never added. It appears in
-  `list_library_volumes` as an additive `found` list with a code and reason. A
-  dismissed offer is remembered in `volumes.json`. There is no other list.
+  `list_library_volumes` as an additive `found` list, with a code and reason.
+  `volumes.json` remembers a dismissed offer.
 
-### 9. A drive from someone else
+### 8. A drive from someone else
 
-Every found drive is untrusted until the person adds it. Until then Pumas only
-reads.
+A found drive is untrusted and only read until the person adds it.
 
-- **Database.** It is opened without writing to the drive: in place as
-  immutable, or from a private copy when a journal or WAL is present. Pumas
-  runs an integrity check, turns SQLite's trusted schema off, and refuses any
-  table, trigger or view that differs from a known release's schema. Search is
-  rebuilt locally, not read from the drive.
-- **Records.** IDs must be plain relative paths. Stored absolute paths are
-  ignored. Work is done in bounded reads, and markers and JSON have size
-  limits. One bad model is left out with a reason; the rest still open.
-- **Files.** Nothing is followed through a symlink. Cards use the same
-  sanitised view as any other, with no network access.
-- **Never loaded from a drive:** plugins, runtimes, settings, secrets, or
-  anything outside the model folders. Model code runs only under the existing
-  rules, after the drive has been added.
+- **Database.** Nothing is written to the drive. The database is opened in place
+  as immutable, or from a private copy if a journal is present. Pumas checks its
+  integrity, turns SQLite's trusted schema off, and refuses any table, trigger
+  or view that is not in its own schema. Search is rebuilt locally.
+- **Records.** Model IDs must be plain relative paths, and stored absolute paths
+  are ignored. Markers and JSON have size limits. One bad model is left out with
+  a reason; the rest still open.
+- **Files.** Symlinks are not followed, and cards use the same sanitised view as
+  any other. Model code runs only under the existing rules, after the drive has
+  been added.
+- **Never loaded from a drive:** plugins, runtimes, settings or secrets. Opening
+  a volume alone selects its `library/` folder as the library root, and this
+  computer's own launcher folder stays in use.
 - **Adding it** copies validated values into a database this Pumas created. If
-  its marker names another library, ADR 0013's ownership rules apply.
-- **Two drives with the same volume ID** (a cloned disk): the second is
-  refused, naming the first.
+  the marker names another library, ADR 0013's ownership rules apply.
+
+### 9. Automatic migration from v0.9.0
+
+Pumas migrates each registered v0.9.0 volume the first time it sees it online,
+in the background, one model at a time, with progress in the volumes report.
+Startup and other models never wait. An absent volume is migrated when it
+returns. Unfinished v0.9.0 moves are recovered first.
+
+Before the first change, Pumas writes a compact backup of the main database and
+raises the index schema version from 1 to 2. Releases 0.8.0 to 0.9.0 then refuse
+the library before writing to it and say to use the newer release. The backup is
+for recovering records. It is not a way back to v0.9.0. Releases 0.7.0 and
+earlier do not check the version, and do not understand ADR 0013's links either.
+
+For each model, with a journal entry before each step:
+
+1. Check that every weight file is there with the size in its manifest. No full
+   hash is needed: the files were hashed when they were placed, and a rename
+   does not change them. They are hashed later in the background, and a mismatch
+   is only reported.
+2. Copy the small files from the main drive into the payload folder, beside the
+   weights, read them back and compare hashes.
+3. Commit the records to the volume's database and read them back.
+4. Rename the payload folder to `library/<model_id>`. This one rename changes
+   the home.
+5. Re-point the main drive's links.
+
+No weight file is copied, rewritten or deleted. After an interruption, recovery
+looks at where the folder is: under `payloads/` it starts that model again, and
+under `library/` it finishes step 5. Edits to the model are refused from step 3 to
+step 5. Between steps 4 and 5 its links do not resolve: Pumas holds back new loads
+for that moment, but another program opening the file then would have to try
+again. A model that is already loaded is not affected.
+
+When a model cannot be migrated, it keeps working as it does today, the volumes
+report gives the reason, and Pumas tries again when the cause may have changed:
+
+- no space for the small files, the database or the backup;
+- the volume is read-only, or a program holds the files open (Windows);
+- a weight file is missing or has another size;
+- two models share one payload, or the target folder already exists;
+- **the filesystem does not journal folder renames** (FAT, exFAT, or one Pumas
+  does not recognise). Pulling such a drive during a rename can lose the whole
+  folder entry. Moving the model to the main drive and back copies and verifies
+  it, and leaves it in the new layout.
+
+For the owner's library this is 11 folder renames and about 74 MB of copies.
 
 ## The 13 questions
 
-| # | Recommendation | Why |
+| # | Answer | Why |
 | --- | --- | --- |
-| 1. Database split | The home's database decides. The main drive holds a copy it can rebuild (§2) | A central authority would leave a drive opened alone with records that may be stale |
-| 2. What moves | The whole folder. The main drive keeps small copies and links at the same path (§1) | IDs and callers stay the same, and models that are away stay listed |
-| 3. Same model twice | Match by ID and file hashes, list once, never delete automatically (§4) | IDs alone can hide different files; hashes alone would break routes |
-| 4. Review edits and history | They live in the home's database, with a synced copy on the main drive (§2, §3) | They cannot be rebuilt from the files |
-| 5. Marker | Keep `volume.json` and add optional hints. The set ID is the main drive's existing library ID, and each volume also has its own library ID | No new kind of identity, and older releases still read it |
-| 6. Discovery | Mount tops and one level down, on startup and mount changes; offer, do not add. Removable drives included (§8) | Cheap, and nothing joins by surprise |
-| 7. Read-only drives | Browse and run. Edits wait on the main drive as pending; with no main drive they are refused | Same rule as a drive that is away |
-| 8. Network filesystems | Skip them | ADR 0013's reasons hold, and even a check can hang |
-| 9. Migration | An explicit, resumable step with Undo until Finish (§7). An older release refuses the main drive | No surprise conversion |
-| 10. Cost of consistency | Accept two synced commits per edit. SQLite's journal covers the volume, and comparison covers the gap | Edits are rare and small; no new journal is needed |
-| 11. Windows and macOS identity | Use the volume GUID and volume UUID. Old path-based registrations are upgraded when next seen online with the right marker | A new drive letter should not look like a missing drive |
-| 12. Downloads | Allow a chosen volume, in a later phase. Resume state stays on this computer, and a missing drive pauses the download | The main drive may lack the space |
-| 13. Untrusted drives | Read-only and validated until added (§9) | A drive can carry a hostile database or files |
+| 1. Database split | The home's database decides; the main drive's copy is rebuilt from it (§2) | A volume opened alone must not depend on another drive |
+| 2. What moves | The whole folder. The main drive keeps small copies and links at the same path (§1) | IDs and callers stay the same, and absent models stay listed |
+| 3. Same model twice | Match by ID and file hashes, list once, never delete automatically (§5) | An ID alone can hide different files |
+| 4. Review edits and history | In the home's database, copied to the main drive (§2) | They cannot be rebuilt from the files |
+| 5. Marker | `volume.json` with optional new fields. The set ID is the main library's existing ID | No new kind of identity |
+| 6. Discovery | Top of each drive and one level down, at startup and on mount changes. Offered, not added; removable drives included (§7) | Cheap, and nothing joins by surprise |
+| 7. Read-only volumes | Browse and run; changes are refused (§3) | Same rule as an absent volume |
+| 8. Network filesystems | Skipped | ADR 0013's reasons hold, and even a check can hang |
+| 9. Migration | Automatic, forward only, resumable (§9) | Owner decision |
+| 10. Cost of consistency | Two synced commits per edit, with no new journal | Edits are rare and small, and the home always decides |
+| 11. Windows and macOS identity | Volume GUID and volume UUID. Older path-based registrations are upgraded when next seen online with the right marker | A new drive letter should not look like a missing drive |
+| 12. Downloads | A chosen volume, in the last phase. Resume state stays on this computer, and a missing drive pauses the download | The main drive may lack the space |
+| 13. Untrusted volumes | Read-only and validated until added (§8) | A drive can carry a hostile database or files |
 
-## Owner decisions
-
-1. **May converting shut out older versions of Pumas?** After you convert,
-   v0.9.0 and older can no longer open the main library; 0.8.0 to 0.9.0 say
-   why. You can undo it. *Recommended: yes.* The alternative risks an older
-   version treating moved models as empty.
-2. **May you edit a model while its drive is unplugged?** *Recommended: yes.*
-   Pumas saves the edit and applies it when the drive returns. If the same
-   field was also changed on another computer, it keeps both and asks you. The
-   alternative is to refuse such edits, which is simpler but stricter than
-   today.
-3. **May Pumas put a visible `shared-resources` folder on each drive, and a
-   small hidden `.pumas-volume` folder at the top of your main drive?**
-   *Recommended: yes.* The visible folder lets you, and v0.9.0, open a drive
-   directly. The hidden one lets another computer find your main library, which
-   sits several folders deep. This is hard to change after drives are converted.
-
-Safe defaults, which need no decision unless you disagree: found drives are
-offered, not added; removable drives are included; network drives are skipped;
-extra copies are reported, never removed; missing models stay listed.
+`.pumas-library-id.json` must not gain fields, because released versions reject
+unknown ones. New facts go in `volume.json` or a database.
 
 ## Phases
 
-Each phase ships on its own. A test that pulls a drive uses a real unmount or a
-killed process at every step of the operation.
+Each phase ships on its own. Interruption tests use a killed process and a real
+unmount at every step.
 
 | Phase | What a person gets | Done when |
 | --- | --- | --- |
-| 1. Find and look | Pumas finds unknown drives. A library opens read-only. An ADR 0013 volume lists its models, files and owning library from its payload manifests | A found drive's files, names and modification times are identical afterwards, with no `-wal` or `-shm`. Hostile fixtures (schema, trigger, path, symlink, oversized and damaged) are refused with a code. Network mounts are never touched |
-| 2. Safe, small index | "Compact the database", started by a person. Rebuilds keep records | Every row is equal before and after, and killing it at any point leaves a valid database. Deep scan, and a rebuild with a model folder missing, keep review edits and history |
-| 3. Complete drives | The conversion step, whole-folder moves, and edits written to the home | An unplugged drive opens read-only on another machine with records and files equal to the main drive's. Interrupting conversion or a move at each step loses nothing. Undo restores the old state. v0.9.0 refuses the main drive without writing and opens the volume alone. Any difference on return is reported and changes neither side |
-| 4. Rejoin | Open a drive alone for editing. Edits join when it returns, conflicts are shown, and a drive can be added to another library | Every row of the §3 and §4 tables has a test, including edits made with v0.9.0. Joining twice changes nothing the second time |
+| 1. Find and look | Pumas marks the top of the main drive and finds unknown drives. A library opens read-only. A v0.9.0 volume lists its models, files and owning library from its manifests | A found drive's files, names and modification times are identical afterwards, with no `-wal` or `-shm`. Hostile fixtures (schema, trigger, path, symlink, oversized, damaged) are refused with a code. Network mounts are never touched |
+| 2. Safe, small index ([#433](https://github.com/MrScripty/Pumas-Library/issues/433), in progress) | Rebuilds keep every record. The database gives back empty space by itself | A test for each rebuild path keeps review edits, history and bindings, including with a model folder missing. Repeated scans without changes do not grow the database. A kill while shrinking leaves it valid |
+| 3. Complete volumes | Automatic migration, whole-folder moves, records decided by the home, and no changes while a volume is away | An interruption at each step of a migration, move or edit loses no weight byte and no confirmed record. Each reason in §9 leaves the model working. The unplugged drive opens read-only on another machine with the same records and files. v0.9.0 refuses the library without writing. Each §4 case gets its answer |
+| 4. Use a volume alone | A volume opened alone can be edited, and a found volume can be added to another library | Edits, additions and deletions made alone appear as §4 says when the main drive is back. Joining twice changes nothing the second time |
 | 5. Everyday use | Downloads to a chosen volume. Stable identity on Windows and macOS | A download resumes after its drive is pulled. A drive at a new letter or mount point is online without registering again |
 
-Phase 1 changes no existing file. Phase 3 needs phase 2. A drive opened alone
-is limited to reading until phase 4 can join its edits.
-
-## Existing behaviour the build must handle
-
-Found by reading the code, not by running it:
-
-- Row deletion cascades to review edits, history and bindings.
-  `deep_scan_rebuild` deletes every ordinary model's row before re-indexing,
-  and `rebuild_index` deletes rows whose folder is missing. Only tests call the
-  deep scan in this repository, but it is public API. Phase 2 fixes both.
-- `PumasReadOnlyLibrary` opens SQLite read-only but not as immutable, so it can
-  create `-wal` and `-shm` files beside the database. Phase 1 must not use it
-  unchanged on a found drive.
-- Library merge refuses its public, path-only entry point, compares one hash
-  per model and removes sources. Joining can reuse its hash matching, but not
-  its removal.
+Phase 1 changes no existing file. Phase 3 needs phase 2, because a rebuild must
+not drop the rows of absent models. Phase 1 cannot use `PumasReadOnlyLibrary`
+unchanged: it opens SQLite read-only but not as immutable, so it can leave
+`-wal` and `-shm` files on the drive.
 
 ## Alternatives considered
 
-- **Main drive decides, volumes hold copies.** Rejected. Edits made on a drive
-  opened alone would have no authority, and losing the main drive would lose
-  the only reliable records.
+- **Main drive decides, volumes hold copies.** Rejected. Edits made on a volume
+  opened alone would have no authority.
 - **No folder on the main drive for models elsewhere.** Rejected. Every caller
-  would need a per-model location, and rebuilds would drop the rows of models
-  that are away.
+  would need a per-model location, and absent models would leave the list.
 - **Records in a file in each model folder.** Rejected. It is a second store
-  beside the index, with its own consistency rules.
-- **Keep weights in `.pumas-volume/payloads/` and link to them from the
-  volume's model folders.** Rejected. Those links fail on drives without
-  symlinks, and Pumas skips relative ones.
-- **Newest edit wins.** Rejected. Clocks differ between computers, and it
-  overwrites silently.
+  beside the index.
+- **Edits while a volume is away, merged later.** Rejected by the owner. It needs
+  conflict rules for every field.
+- **Migration by copy or hard link.** Rejected. A copy needs free space for the
+  weights, and hard links leave two names to clean up.
 
 ## Consequences
 
-- An edit to a model on another volume costs two synced writes.
-- Small files of models homed elsewhere exist twice.
+- There is no way back to v0.9.0 after migration. The weights are never at
+  stake, but a serious v0.10.0 fault has to be fixed forward.
+- While its volume is away, a model cannot be edited or deleted.
+- An edit to a model on another volume costs two synced writes, and the small
+  files of those models exist twice.
 - An additional volume opened alone shows only its own models. The main drive
-  opened alone shows all of them, with the others offline.
-- Losing an additional volume loses its weights, not its records. A model on
-  the main drive still has one copy of its records, as today.
+  opened alone lists all of them, with the others offline.
+- Losing an additional volume loses its weights, not its records, until the
+  drive is forgotten. A model on the main drive still has one copy of its
+  records.
 - [ADR 0003](0003-download-location-reconciliation.md) custody stays on the
   computer that made the download, and is not needed to open a volume.

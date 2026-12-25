@@ -54,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Documentation
 
-- A proposed design (ADR 0019) for library drives that each open on their own as
+- ADR 0019 records the design for library drives that each open on their own as
   a complete library. It is not implemented and changes nothing yet.
 
 ### Removed

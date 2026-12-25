@@ -206,7 +206,6 @@ fn damaged_foreign_and_oversized_markers_are_refused() {
         "x".repeat(70_000)
     );
     for (text, code) in [
-        ("", FoundVolumeCode::MarkerDamaged),
         ("{", FoundVolumeCode::MarkerDamaged),
         ("[1]", FoundVolumeCode::MarkerDamaged),
         (r#"{"volume_id":"../x"}"#, FoundVolumeCode::MarkerDamaged),
@@ -217,6 +216,19 @@ fn damaged_foreign_and_oversized_markers_are_refused() {
         std::fs::write(marker_path(&drive.top), text).unwrap();
         assert_eq!(refusal(&drive), code);
     }
+}
+
+/// An empty marker is a place taken for one, unless there are files that it
+/// should say something about.
+#[test]
+fn an_empty_marker_is_offered_only_with_files_beside_it() {
+    let drive = Drive::new();
+    let state = drive.top.join(VOLUME_STATE_DIR);
+    std::fs::create_dir(&state).unwrap();
+    std::fs::write(marker_path(&drive.top), "").unwrap();
+    assert_eq!(look(&drive).sightings, []);
+    std::fs::create_dir(state.join(PAYLOADS_DIR)).unwrap();
+    assert_eq!(refusal(&drive), FoundVolumeCode::MarkerDamaged);
 }
 
 #[test]
@@ -585,4 +597,22 @@ fn models_and_files_share_one_limit_that_the_app_can_take() {
         kept.file("f").unwrap();
     }
     assert_eq!(kept.model("m").unwrap_err().code, FoundVolumeCode::TooLarge);
+}
+
+/// A volume with a library of its own and files another library placed there
+/// lists both, under one limit.
+#[test]
+fn a_library_and_placed_files_on_one_volume_share_the_limit() {
+    let drive = Drive::new();
+    placed_volume(&drive.top, VOLUME, "llm/acme/placed");
+    let own = drive.top.join(VOLUME_STATE_DIR).join(VOLUME_LIBRARY_DIR);
+    library(&own, &["llm/acme/own"]);
+
+    let contents = only(&drive).contents.unwrap();
+
+    assert_eq!(contents.left_out, []);
+    let ids: Vec<_> = contents.models.iter().map(|m| &m.model_id).collect();
+    assert_eq!(ids, ["llm/acme/own", "llm/acme/placed"]);
+    let files: usize = contents.models.iter().map(|m| m.files.len()).sum();
+    assert_eq!(contents.kept.listed, contents.models.len() + files);
 }

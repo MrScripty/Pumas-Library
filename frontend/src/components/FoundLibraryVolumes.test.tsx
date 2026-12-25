@@ -117,7 +117,9 @@ describe('found drives', () => {
     expect(screen.getByText('450 models listed')).toBeInTheDocument();
     expect(within(list).getAllByText(/llm\/acme/)).toHaveLength(200);
     fireEvent.click(within(list).getByRole('button', { name: 'Show 200 more models (250 left)' }));
+    expect(within(list).getByText('llm/acme/m200').closest('summary')).toHaveFocus();
     fireEvent.click(within(list).getByRole('button', { name: 'Show 50 more models (50 left)' }));
+    expect(within(list).getByText('llm/acme/m400').closest('summary')).toHaveFocus();
     expect(within(list).getAllByText(/llm\/acme/)).toHaveLength(450);
     expect(within(list).queryByRole('button', { name: /more/ })).toBeNull();
   });
@@ -133,6 +135,10 @@ describe('found drives', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Look inside Old drive' }));
     await waitFor(() => expect(screen.queryByRole('list', { name: 'Found drives' })).toBeNull());
     expect(screen.getByRole('alert')).toHaveTextContent(`Old drive: ${reason}`);
+    respond([placed]);
+    fireEvent.focus(window);
+    await screen.findByRole('list', { name: 'Found drives' });
+    await waitFor(() => expect(screen.queryByRole('alert')).toBeNull());
   });
 
   it('says that it is looking inside, keeps focus, and tells how much it found', async () => {
@@ -164,6 +170,11 @@ describe('found drives', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('another program is changing it');
     respond([]);
     await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.queryByRole('alert')).toBeNull();
+    // Connected again: what was said before is not true any more.
+    respond([placed]);
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.getByRole('list', { name: 'Found drives' })).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 

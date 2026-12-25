@@ -121,6 +121,8 @@ pub(crate) struct Contents {
     pub not_listed: bool,
     /// Set when only the numbers were kept ([`Self::summarise`]).
     summary: Option<Totals>,
+    /// One limit for a drive's own library and the files placed on it.
+    kept: Kept,
 }
 
 /// The numbers an offer shows.
@@ -320,6 +322,9 @@ impl Look<'_> {
         }
         let path = marker_path(folder);
         let bytes = match read_small_file(&path, MAX_MARKER_BYTES) {
+            // Alone and empty: a Pumas is about to put its marker there, or
+            // was interrupted. There is nothing to offer.
+            Ok(Some(bytes)) if bytes.is_empty() && holds_no_files(&state) => return None,
             Ok(Some(bytes)) => bytes,
             Ok(None) => return None,
             Err(refusal) => return refused(refusal),
@@ -463,7 +468,6 @@ impl Look<'_> {
             return Ok(Contents::not_listed());
         };
         let mut contents = Contents::default();
-        let mut kept = Kept::default();
         for row in rows {
             self.deadline.check()?;
             let model = match row {
@@ -476,7 +480,7 @@ impl Look<'_> {
                     continue;
                 }
             };
-            match self.model_files(root, &model.id, &mut kept) {
+            match self.model_files(root, &model.id, &mut contents.kept) {
                 Ok(listed) => contents.models.push(found_model(
                     &model.id,
                     model.official_name.as_deref(),
@@ -705,14 +709,13 @@ impl Look<'_> {
             .iter()
             .map(|model| model.model_id.clone())
             .collect();
-        let mut kept = Kept::default();
         for folder in folders {
             self.deadline.check()?;
             let name = folder
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            match self.payload(payloads, &name, volume_id, &mut kept) {
+            match self.payload(payloads, &name, volume_id, &mut contents.kept) {
                 Ok(model) if listed.insert(model.model_id.clone()) => contents.models.push(model),
                 Ok(model) => contents.leave_out(
                     &name,
@@ -862,8 +865,16 @@ fn stops_the_look(refusal: &LookRefusal) -> bool {
 
 const TOO_MANY_FILES: &str = "it holds more models and files than Pumas lists for a found drive";
 
+/// Whether a state folder certainly has neither a library nor placed files.
+fn holds_no_files(state: &Path) -> bool {
+    [VOLUME_LIBRARY_DIR, PAYLOADS_DIR].iter().all(|name| {
+        std::fs::symlink_metadata(state.join(name))
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
 /// What one drive's list may take up in memory.
-#[derive(Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct Kept {
     listed: usize,
     text: usize,

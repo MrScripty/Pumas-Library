@@ -4,7 +4,7 @@
  * inside. The backend finds, checks and words everything. Nothing here adds
  * a drive.
  */
-import { useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { modelsAPI } from '../api/models';
 import {
   refreshAfterAction,
@@ -38,10 +38,19 @@ function counted(count: number, one: string): string {
 /** Rows made at a time: a drive may hold many thousands of models or files. */
 const ROWS = 200;
 
-/** The first rows of a long list, and a button for more. */
+/**
+ * The first rows of a long list, and a button for more. Focus goes on to the
+ * first new row, because the button moves below the new rows or is gone.
+ */
 function useRows<T>(items: readonly T[], one: string) {
   const [shown, setShown] = useState(ROWS);
+  const listRef = useRef<HTMLUListElement>(null);
   const left = items.length - shown;
+  useLayoutEffect(() => {
+    if (shown === ROWS) return;
+    const row = listRef.current?.children[shown - ROWS];
+    (row?.querySelector('summary') ?? (row as HTMLElement | undefined))?.focus();
+  }, [shown]);
   const more = left > 0 && (
     <li>
       <button type="button" className="btn quiet" onClick={() => setShown(shown + ROWS)}>
@@ -49,15 +58,15 @@ function useRows<T>(items: readonly T[], one: string) {
       </button>
     </li>
   );
-  return { rows: items.slice(0, shown), more };
+  return { listRef, rows: items.slice(0, shown), more };
 }
 
 function Files({ model }: { model: FoundModel }) {
-  const { rows, more } = useRows(model.files, 'file');
+  const { listRef, rows, more } = useRows(model.files, 'file');
   return (
-    <ul className="ml-4 flex flex-col" aria-label={`Files of ${model.model_id}`}>
+    <ul ref={listRef} className="ml-4 flex flex-col" aria-label={`Files of ${model.model_id}`}>
       {rows.map((file) => (
-        <li key={file.path} className={MUTED}>
+        <li key={file.path} tabIndex={-1} className={MUTED}>
           <span className="break-all">{file.path}</span>
           {file.size_bytes != null && <span className="ml-2">{formatBytes(file.size_bytes)}</span>}
           {FILE_STATES[file.state] && (
@@ -89,7 +98,7 @@ function Model({ model }: { model: FoundModel }) {
 
 function Contents({ contents }: { contents: FoundVolumeContents }) {
   const { volume, models, left_out: leftOut } = contents;
-  const { rows, more } = useRows(models, 'model');
+  const { listRef, rows, more } = useRows(models, 'model');
   return (
     <div className="flex flex-col gap-2 border-l border-[hsl(var(--border-default))] pl-3">
       <p className={MUTED}>
@@ -97,7 +106,7 @@ function Contents({ contents }: { contents: FoundVolumeContents }) {
         {volume.owner?.library_root && ` Its library was last at ${volume.owner.library_root}.`}
       </p>
       {models.length === 0 && <p className={MUTED}>No models.</p>}
-      <ul className="flex max-h-80 flex-col gap-1 overflow-y-auto" aria-label={`Models on ${volume.label}`}>
+      <ul ref={listRef} className="flex max-h-80 flex-col gap-1 overflow-y-auto" aria-label={`Models on ${volume.label}`}>
         {rows.map((model) => (
           <Model key={model.model_id} model={model} />
         ))}
@@ -123,6 +132,19 @@ interface Refusal {
   reason: string;
   /** The drive has left, so its row goes and the reason stays. */
   gone: boolean;
+}
+
+type Refusals = Record<string, Refusal & { label: string; left?: boolean }>;
+
+/** Forget what was said before a drive left, or before it came back. */
+function stillTrue(refusals: Refusals, found: readonly FoundVolume[]): Refusals {
+  return Object.fromEntries(
+    Object.entries(refusals).flatMap(([id, refusal]) => {
+      const here = found.some((volume) => volume.found_id === id);
+      if (here ? refusal.left : !refusal.gone) return [];
+      return [[id, here ? refusal : { ...refusal, left: true }]];
+    })
+  );
 }
 
 function refused({ code, reason }: { code: FoundVolume['code']; reason: string }): Refusal {
@@ -235,9 +257,10 @@ export function FoundLibraryVolumes({ report }: { report: LibraryVolumesReport }
   const [asking, setAsking] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [showDismissed, setShowDismissed] = useState(false);
-  const [refusals, setRefusals] = useState<Record<string, Refusal & { label: string }>>({});
+  const [refusals, setRefusals] = useState<Refusals>({});
   const headingRef = useRef<HTMLHeadingElement>(null);
   const { found, found_search: search, main_drive_marker: marker } = report;
+  useEffect(() => setRefusals((before) => stillTrue(before, found)), [found]);
   if (search.state === 'off') return null;
 
   const offered = found.filter((volume) => !volume.dismissed);

@@ -570,6 +570,34 @@
 .calm .field .enrol-row { flex-wrap: nowrap; align-items: center; }
 .calm .field:has(.enrol-row) { grid-template-columns: 1fr minmax(150px, 320px); }
 
+/* Access: one row per principal, its grants as chips under its name. */
+.calm .access-row { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 12px 8px 12px 10px; border-bottom: 1px solid var(--rule-soft); }
+.calm .access-row > svg { margin-top: 3px; color: var(--text-3); }
+.calm .access-main { display: grid; gap: 8px; min-width: 0; }
+.calm .chips .grant { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.calm .chips .grant button { flex: none; display: grid; place-items: center; width: 24px; height: 24px; margin: -4px -7px -4px 0; border-radius: 50%; color: var(--text-3); }
+.calm .chips .grant button:hover:not(:disabled) { color: var(--text); background: var(--shelf-3); }
+.calm .chips .none { padding: 3px 0; background: none; color: var(--text-3); }
+.calm .access-form { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
+.calm .access-form label:not(.chip) { display: grid; gap: 4px; flex: 0 1 220px; }
+.calm .access-form .filters { flex: 1 0 100%; margin: 4px 0; }
+.calm .copyline.access-value { width: 100%; height: auto; min-height: 36px; margin-top: 4px; }
+.calm .copyline.access-value .mono { white-space: normal; overflow-wrap: anywhere; user-select: all; }
+
+/* Usage: figures in a table, one row per group. */
+.calm .usage-choices { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 14px; }
+.calm .usage-choices .filters { margin: 0; }
+.calm .usage-by { display: flex; align-items: center; gap: 8px; }
+.calm .usage-scroll { overflow-x: auto; }
+.calm .usage-table { width: 100%; border-collapse: collapse; font-size: 13px; font-variant-numeric: tabular-nums; }
+.calm .usage-table th, .calm .usage-table td { padding: 9px 10px; border-bottom: 1px solid var(--rule-soft); text-align: right; color: var(--text-2); }
+.calm .usage-table thead th { color: var(--text-3); font-weight: 400; font-size: 12.5px; white-space: nowrap; }
+.calm .usage-table th:first-child { text-align: left; }
+.calm .usage-table tbody th { min-width: 150px; color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
+.calm .usage-table td:not(.outcomes) { white-space: nowrap; }
+.calm .usage-table .outcomes small { display: block; color: var(--text-3); font-size: 12px; }
+.calm .usage-records { margin-top: 32px; }
+
 /* Find models: one result row per Hugging Face model. It shares the Library
    row's kind, name, status, progress and action styles; its own grid keeps
    the result's metadata on one wrapping line under the name. */

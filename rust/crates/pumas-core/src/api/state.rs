@@ -207,8 +207,11 @@ pub(crate) struct PrimaryState {
     pub(crate) secret_store: crate::secret_store::SecretStore,
     /// Who may use which model (ADR 0018 section 6).
     pub(crate) access_policy: crate::access::AccessPolicy,
+    /// What each model request used (ADR 0018 section 7).
+    pub(crate) usage_ledger: crate::usage::UsageLedger,
     pub(crate) acquisition: Arc<crate::acquisition::AcquisitionService>,
     pub(crate) intent_service: Arc<crate::intent::IntentService>,
+    pub(crate) card_media: Arc<super::card_media::CardMediaService>,
     pub(crate) model_importer: model_library::ModelImporter,
     pub(crate) conversion_manager: Arc<conversion::ConversionManager>,
     pub(crate) runtime_profile_service: Arc<runtime_profiles::RuntimeProfileService>,
@@ -1655,6 +1658,12 @@ impl PrimaryState {
                 None,
                 tasks.clone(),
             )),
+            card_media: super::card_media::start(
+                &root.join("launcher-data"),
+                &library,
+                None,
+                &tasks,
+            ),
             model_library: library,
             acquisition,
             hf_client: None,
@@ -1663,6 +1672,7 @@ impl PrimaryState {
                 root,
                 crate::secret_store::SecretStore::platform_default(),
             ),
+            usage_ledger: crate::usage::UsageLedger::open(&root.join("usage")),
             runtime_tasks: tasks,
             reconciliation: Arc::new(ReconciliationCoordinator::new(
                 Duration::ZERO,

@@ -1,14 +1,16 @@
 //! The listener's routes, key check and shared-call admission.
 
-use super::usage::{shared_answer, CallOutcome, CallRecord, InFlight, Tokens};
+use super::usage::{shared_answer, CallRecord, CallUsage, InFlight, BUSY_CODE, LISTENER_REFUSALS};
 use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared, SharedModel};
 use crate::access::Caller;
 use crate::http_transport::RequestDisconnect;
+use crate::request_record::Ending;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use pumas_library::usage::Outcome;
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -16,6 +18,8 @@ use tokio::sync::watch;
 
 /// The gateway's request-body bound applies (`server::MAX_REQUEST_BODY_BYTES`).
 const MAX_BODY_BYTES: usize = crate::server::MAX_REQUEST_BODY_BYTES;
+/// More than any error of the pipeline.
+const MAX_ERROR_BYTES: usize = 64 * 1024;
 
 /// Tool-calling fields, refused unless the owner allows tools.
 const TOOL_FIELDS: [&str; 4] = ["tools", "tool_choice", "functions", "function_call"];
@@ -414,10 +418,10 @@ async fn shared_call(
         Ok(decoded) => decoded,
         Err(response) => return response,
     };
+    let usage = CallUsage::begin(&shared, &config.connector_id, endpoint);
     let refuse = |status, code, message| {
-        shared
-            .usage
-            .record(endpoint, CallOutcome::Refused, Tokens::default());
+        debug_assert!(LISTENER_REFUSALS.contains(&code), "{code}");
+        usage.finish(Outcome::Refused, Some(code));
         error(status, code, message)
     };
     if let Decoded::Json(object) = &decoded {
@@ -463,7 +467,8 @@ async fn shared_call(
         .find(|model| model.alias == alias)
         .cloned()
     else {
-        if config.unserved_aliases.contains(&alias) {
+        if let Some(model_id) = config.unserved_aliases.get(&alias) {
+            usage.record.set_meant_model(model_id);
             return unserved();
         }
         return refuse(
@@ -472,6 +477,7 @@ async fn shared_call(
             "That model is not offered on this box; see /v1/models.",
         );
     };
+    usage.record.set_meant_model(&model.model_id);
     if !model.endpoints.contains(&endpoint) {
         return refuse(
             StatusCode::FORBIDDEN,
@@ -494,9 +500,7 @@ async fn shared_call(
     // Admission: lower priority than the owner. Nothing is admitted while
     // an owner generation is in flight, or after admission closed.
     if !shared.admission_open.load(Ordering::SeqCst) || shared.deps.owner_activity.is_active() {
-        shared
-            .usage
-            .record(endpoint, CallOutcome::Busy, Tokens::default());
+        usage.finish(Outcome::Refused, Some(BUSY_CODE));
         return busy();
     }
     // Concurrency from capacity: a model already running a shared call takes
@@ -513,9 +517,7 @@ async fn shared_call(
     {
         // Recorded before the slot is released, as every call is, so a
         // status that sees the count drop sees the call.
-        shared
-            .usage
-            .record(endpoint, CallOutcome::Busy, Tokens::default());
+        usage.finish(Outcome::Refused, Some(BUSY_CODE));
         drop(in_flight);
         return busy();
     }
@@ -544,11 +546,13 @@ async fn shared_call(
         }
     });
     let record = CallRecord {
-        endpoint,
+        usage: usage.clone(),
         alias: model.alias.clone(),
-        success: false,
         preempted: preempted.clone(),
-        shared: shared.clone(),
+        ending: Ending::new(
+            Some(RequestDisconnect::from_signal(disconnect.clone())),
+            Default::default(),
+        ),
         watcher: watcher.abort_handle(),
         preempt: preempt.clone(),
     };
@@ -564,7 +568,7 @@ async fn shared_call(
         .insert(RequestDisconnect::from_signal(disconnect));
     forwarded
         .extensions_mut()
-        .insert(Caller::connector(&config.connector_id));
+        .insert(Caller::connector(&config.connector_id).with_record(usage.record.clone()));
 
     let mut preempt_head = preempt.clone();
     let response = tokio::select! {
@@ -576,21 +580,23 @@ async fn shared_call(
         // Dropping the handler before its answer cancels it, as a caller
         // that disconnects does.
         watcher.abort();
-        shared
-            .usage
-            .record(endpoint, CallOutcome::Cancelled, Tokens::default());
+        usage.finish(Outcome::Cancelled, None);
         drop(in_flight);
         return busy();
     };
     let (mut parts, body) = response.into_parts();
     if !parts.status.is_success() {
         // The pipeline's own reasons may name a library id or a local path,
-        // so a shared caller gets only a neutral code and the status.
-        drop(body);
+        // so a shared caller gets only a neutral code and the status. The
+        // ledger keeps the pipeline's own code.
+        let answer = axum::body::to_bytes(body, MAX_ERROR_BYTES).await;
+        let answer: Value = answer
+            .ok()
+            .and_then(|answer| serde_json::from_slice(&answer).ok())
+            .unwrap_or_default();
+        let gone = record.gone();
         watcher.abort();
-        shared
-            .usage
-            .record(endpoint, CallOutcome::Failed, Tokens::default());
+        usage.finish_with_error(answer.get("error"), parts.status, gone);
         drop(in_flight);
         let mut neutral = error(
             parts.status,
@@ -604,10 +610,6 @@ async fn shared_call(
         }
         return neutral;
     }
-    let record = CallRecord {
-        success: true,
-        ..record
-    };
     parts.headers.remove(header::CONTENT_LENGTH);
     let body = shared_answer(&parts.headers, body, record, in_flight);
     Response::from_parts(parts, body)

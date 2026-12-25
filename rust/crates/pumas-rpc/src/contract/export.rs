@@ -26,6 +26,7 @@ use pumas_library::models::{
     ServingStatusResponse, ServingStatusUpdateFeed, StatusTelemetrySnapshot,
     StatusTelemetryUpdateNotification,
 };
+use pumas_library::usage::UsageReportQuery;
 use schemars::{generate::SchemaSettings, JsonSchema};
 
 // System status, runtime profiles, serving, model operations, generated
@@ -1094,6 +1095,8 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         SearchHfModelsParams,
         SetHfCacheSettingsParams,
         HfCacheSettingsOutcome,
+        SetCardMediaSettingsParams,
+        CardMediaSettingsOutcome,
         DownloadModelFromHfParams,
         StartModelConversionParams,
         ConversionIdParams,
@@ -1166,6 +1169,11 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         CheckLauncherUpdatesParams,
         UpdateCheckResult,
         PluginsOutcome,
+        UsageReportQuery,
+        UsageReportOutcome,
+        SetUsageSettingsParams,
+        UsageSettingsOutcome,
+        ClearUsageOutcome,
         AccessPolicyOutcome,
         SetAccessGrantParams,
         RemoveAccessGrantParams,

@@ -93,6 +93,7 @@ import {
   type SetRemoteProviderParams,
   type SetAccessGrantParams,
   type SetAccessSettingsParams,
+  type UsageReportQuery,
 } from './desktop-contract';
 
 const launcherRootPresentationTimeoutListeners = new Set<() => void>();
@@ -465,6 +466,9 @@ const electronAPI = {
         query, kind, limit, hydrate_limit: hydrateLimit, refresh,
         local: options?.local, session: options?.session,
       })),
+  get_card_media_settings: () => apiCall('get_card_media_settings', {}),
+  set_card_media_settings: (maxBytes: number, maxFiles: number) =>
+    apiCall('set_card_media_settings', { max_bytes: maxBytes, max_files: maxFiles }),
   get_hf_cache_settings: () => apiCall('get_hf_cache_settings', {}),
   set_hf_cache_settings: (maxBytes: number) =>
     apiCall('set_hf_cache_settings', { max_bytes: maxBytes }),
@@ -887,6 +891,9 @@ const electronAPI = {
   set_remote_provider: (change: SetRemoteProviderParams) => apiCall('set_remote_provider', change),
   get_remote_catalog: (providerId: string) => apiCall('get_remote_catalog', { provider_id: providerId }),
   refresh_remote_catalog: (providerId: string) => apiCall('refresh_remote_catalog', { provider_id: providerId }),
+  get_usage_report: (query: UsageReportQuery) => apiCall('get_usage_report', query),
+  set_usage_settings: (settings: { retention_days: number | null }) => apiCall('set_usage_settings', settings),
+  clear_usage_records: () => apiCall('clear_usage_records'),
   get_access_policy: () => apiCall('get_access_policy'),
   set_access_grant: (grant: SetAccessGrantParams) => apiCall('set_access_grant', grant),
   remove_access_grant: (grantId: string) => apiCall('remove_access_grant', { grant_id: grantId }),

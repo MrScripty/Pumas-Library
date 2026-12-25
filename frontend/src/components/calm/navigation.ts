@@ -7,6 +7,8 @@ export type CalmView =
   | { kind: 'discover' }
   | { kind: 'sharing' }
   | { kind: 'cloud' }
+  | { kind: 'access' }
+  | { kind: 'usage' }
   | { kind: 'engine'; provider: RuntimeProviderId };
 
 /** The rail place a view belongs to: library maintenance is a page of the library. */

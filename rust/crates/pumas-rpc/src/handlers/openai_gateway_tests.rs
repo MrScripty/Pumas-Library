@@ -228,7 +228,7 @@ async fn proxy_response_preserves_success_status_content_type_and_body_under_lim
     let endpoint = spawn_gateway_response_server(StatusCode::CREATED, "created").await;
     let provider_response = reqwest::Client::new().get(endpoint).send().await.unwrap();
 
-    let response = proxy_response(provider_response, None).await;
+    let response = proxy_response(provider_response, None, &Caller::owner()).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     assert_eq!(
         response.headers().get(header::CONTENT_TYPE).unwrap(),
@@ -276,7 +276,7 @@ async fn proxy_response_rejects_streamed_overflow_without_content_length() {
         .headers()
         .get(header::CONTENT_LENGTH)
         .is_none());
-    let response = proxy_response(provider_response, None).await;
+    let response = proxy_response(provider_response, None, &Caller::owner()).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let body = to_bytes(response.into_body(), 1_048_576).await.unwrap();
     let error: Value = serde_json::from_slice(&body).unwrap();
@@ -302,7 +302,7 @@ async fn proxy_response_maps_truncated_body_to_bad_gateway() {
     });
 
     let provider_response = reqwest::Client::new().get(endpoint).send().await.unwrap();
-    let response = proxy_response(provider_response, None).await;
+    let response = proxy_response(provider_response, None, &Caller::owner()).await;
     assert_eq!(response.status(), StatusCode::BAD_GATEWAY);
     let body = to_bytes(response.into_body(), 1_048_576).await.unwrap();
     let error: Value = serde_json::from_slice(&body).unwrap();

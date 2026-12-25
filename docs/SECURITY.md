@@ -80,6 +80,21 @@ maintainer explicitly announces otherwise.
   elements are not on the list. Any other SVG gets a placeholder that says why.
   What an image may draw grows with its size, so a card with many or very large
   images is still slow to show.
+- Fetching a card's media lets the card name an address Pumas contacts
+  (`network/public_fetch.rs`). Only `http` and `https` addresses on the public
+  internet are contacted: names are resolved by Pumas, every non-public result
+  is dropped, the connection goes to the addresses that were checked, and each
+  redirect is checked again. No proxy is used, because a proxy would resolve
+  the name itself. No cookies, referrer or credentials from the address are
+  sent; the Hugging Face token goes only to Hugging Face, and only for files of
+  the model's own repository. A file is stored only when its first bytes are a
+  known image, video or audio type, under a name Pumas makes, in
+  `.pumas-card/` of the model's folder, within the per-model limits. The
+  manifest there is read as untrusted input. Files that are refused count
+  against limits of their own, so a card cannot keep Pumas downloading. A
+  public address that belongs to this computer or its network, which IPv6
+  allows, cannot be told from any other; what it answers never reaches the
+  card's author.
 - Model paths, import roots, URLs, archives, and generated runtime commands are
   privileged inputs and must be validated at their receiving boundary.
 
@@ -140,6 +155,16 @@ one is then refused too.
 the owner requires one (off by default). A key that is unknown, rotated or
 revoked is refused with 401. The desktop's routes (`/rpc`, `/events/*`) refuse
 endpoint keys, and stay limited to loopback callers without a browser origin.
+
+### Usage records
+
+`launcher-data/usage/ledger.db` has one record for each request that runs a
+model ([ADR 0018](adr/0018-remote-providers-access-policy.md), section 7): the
+principal, model, operation, times, outcome, a refusal's code, the usage the
+response reported, and the app and group labels the caller sent. It holds no
+prompt, file or answer text, no error message and no key. Records stay on this
+machine, are kept until the owner sets a retention or clears them, and are not
+sent anywhere.
 
 ### Redaction
 
@@ -250,7 +275,7 @@ scanners such as Scorecard read each bound as the installed version.
 ### Dependency scans
 
 The `dependency-audit` job in `.github/workflows/build.yml` runs
-`scripts/release/dependency-audit.mjs` on every pull request, push to `main`,
+`scripts/release/dependency-audit.mjs` on every pull request, push to `main` or a `dev/` branch,
 version tag and manual dispatch. It produces the `current-vulnerability-results`
 review that [the artifact plan](../scripts/release/artifact-plan.json) requires
 for a release. The scanners are pinned: `cargo-deny` by release archive SHA-256,
@@ -267,7 +292,7 @@ the root `packageManager`.
 
 The scan fails when a gating scan has a finding that is not accepted, when a
 gating scan cannot audit one of its packages, or when any scanner fails to run.
-On pull requests and pushes to `main` that failure is advisory: the scan step
+On pull requests and branch pushes that failure is advisory: the scan step
 may fail without failing the job, and the run shows a warning that points to the
 results artifact. On version tags and `build_candidates`
 dispatches it blocks: `release-candidate` needs the job, and it refuses a

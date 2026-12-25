@@ -34,9 +34,10 @@ run_clippy() {
 }
 
 # Also runs the doctests. pumas-rpc/test-support adds the RPC tests that drive
-# a real native download; nothing in the default build enables it.
+# a real native download; nothing in the default build enables it. A failing
+# test binary does not stop the ones after it, so one run reports every failure.
 run_test() {
-  cargo test "${workspace_args[@]}" --features pumas-rpc/test-support
+  cargo test "${workspace_args[@]}" --features pumas-rpc/test-support --no-fail-fast
 }
 
 run_doc() {

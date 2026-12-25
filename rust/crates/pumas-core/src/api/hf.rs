@@ -4745,7 +4745,14 @@ pub(super) mod tests {
             tasks.clone(),
         ));
         let provider_registry = crate::providers::ProviderRegistry::builtin();
+        let card_media = crate::api::card_media::start(
+            &root.join("launcher-data"),
+            &library,
+            Some(client.clone()),
+            &tasks,
+        );
         let primary = PrimaryState {
+            card_media,
             _state: Arc::new(RwLock::new(crate::api::state::ApiState {
                 background_fetch_completed: false,
             })),
@@ -4780,6 +4787,7 @@ pub(super) mod tests {
                 root,
                 crate::secret_store::SecretStore::platform_default(),
             ),
+            usage_ledger: crate::usage::UsageLedger::open(&root.join("usage")),
             intent_service,
             runtime_tasks: tasks.clone(),
             reconciliation: Arc::new(ReconciliationCoordinator::new(

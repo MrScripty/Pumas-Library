@@ -88,6 +88,10 @@ pub(super) fn find(
         .remote_providers
         .model(id)
         .filter(|_| profile.is_none_or(|profile| profile == provider.id));
+    access.caller.record(|record| match &found {
+        Some(_) => record.set_cloud_model(&provider.id, asked.clone(), access.operation),
+        None => record.set_operation(access.operation),
+    });
     let decision = access
         .caller
         .decide_model(policy, &asked, found.is_some(), access.operation);

@@ -1,12 +1,12 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { Rail } from './Rail';
 import type { CalmView } from './navigation';
 
-function renderRail(view: CalmView, onNavigate = vi.fn(), showSharing = false, showCloud = false) {
+function renderRail(view: CalmView, onNavigate = vi.fn(), showServing = false) {
   render(
-    <Rail view={view} engines={[]} showEngines={false} showSharing={showSharing} showCloud={showCloud} ramTotalBytes={null} vramTotalBytes={null} onNavigate={onNavigate} />
+    <Rail view={view} engines={[]} showEngines={false} showServing={showServing} ramTotalBytes={null} vramTotalBytes={null} onNavigate={onNavigate} />
   );
   return onNavigate;
 }
@@ -27,22 +27,30 @@ describe('Rail', () => {
     expect(screen.getByRole('button', { name: 'Library' })).not.toHaveAttribute('aria-current');
   });
 
-  it('offers Sharing as a place and marks it current in its view', async () => {
-    const onNavigate = renderRail({ kind: 'sharing' }, vi.fn(), true);
-    const sharing = screen.getByRole('button', { name: 'Sharing' });
-    expect(sharing).toHaveAttribute('aria-current', 'page');
-    await userEvent.click(sharing);
-    expect(onNavigate).toHaveBeenCalledWith({ kind: 'sharing' });
+  it.each([
+    ['Cloud models', 'cloud'],
+    ['Sharing', 'sharing'],
+    ['Access', 'access'],
+    ['Usage', 'usage'],
+  ] as const)('offers %s as a place and marks it current in its view', async (name, kind) => {
+    const onNavigate = renderRail({ kind }, vi.fn(), true);
+    const place = screen.getByRole('button', { name });
+    expect(place).toHaveAttribute('aria-current', 'page');
+    await userEvent.click(place);
+    expect(onNavigate).toHaveBeenCalledWith({ kind });
   });
 
-  it('offers Cloud models as a place only where it is shown', async () => {
-    const onNavigate = renderRail({ kind: 'cloud' }, vi.fn(), false, true);
-    const cloud = screen.getByRole('button', { name: 'Cloud models' });
-    expect(cloud).toHaveAttribute('aria-current', 'page');
-    await userEvent.click(cloud);
-    expect(onNavigate).toHaveBeenCalledWith({ kind: 'cloud' });
-    cleanup();
+  it('has no places about serving in the library-only build', () => {
     renderRail({ kind: 'library' });
-    expect(screen.queryByRole('button', { name: 'Cloud models' })).toBeNull();
+    for (const name of ['Cloud models', 'Access', 'Usage', 'Sharing']) {
+      expect(screen.queryByRole('button', { name })).toBeNull();
+    }
+  });
+
+  it('keeps the places about serving together, after those for models on this machine', () => {
+    renderRail({ kind: 'library' }, vi.fn(), true);
+    expect(screen.getAllByRole('button').map((place) => place.getAttribute('aria-label'))).toEqual([
+      'Library', 'Find models', 'Cloud models', 'Access', 'Usage', 'Sharing',
+    ]);
   });
 });

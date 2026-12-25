@@ -8,6 +8,7 @@
 //! route then asks [`Caller::decide`], which is the policy's one decision.
 
 use crate::contract::model_operations::{Capability, ErrorCode};
+use crate::request_record::RequestRecord;
 use crate::server::AppState;
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::{header, request::Parts, HeaderMap, HeaderValue, StatusCode};
@@ -21,27 +22,55 @@ use pumas_library::access::{
 use serde_json::json;
 use std::sync::Arc;
 
-/// Who a request belongs to.
+/// Who a request belongs to, and its record in the usage ledger when it runs
+/// a model.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Caller(Principal);
+pub(crate) struct Caller {
+    principal: Principal,
+    record: Option<RequestRecord>,
+}
+
+impl From<Principal> for Caller {
+    fn from(principal: Principal) -> Self {
+        Self {
+            principal,
+            record: None,
+        }
+    }
+}
 
 impl Caller {
     /// The desktop, and `/v1` requests without an endpoint key.
     pub(crate) fn owner() -> Self {
-        Self(Principal::Owner)
+        Principal::Owner.into()
     }
 
     /// The callers of a connector's listener.
     pub(crate) fn connector(id: &str) -> Self {
-        Self(Principal::Plugin(id.to_owned()))
+        Principal::Plugin(id.to_owned()).into()
+    }
+
+    /// This caller, making the request that `record` is of.
+    pub(crate) fn with_record(self, record: RequestRecord) -> Self {
+        Self {
+            record: Some(record),
+            ..self
+        }
+    }
+
+    /// Tell the request's record something, when it has one.
+    pub(crate) fn record(&self, tell: impl FnOnce(&RequestRecord)) {
+        if let Some(record) = &self.record {
+            tell(record);
+        }
     }
 
     pub(crate) fn principal(&self) -> &Principal {
-        &self.0
+        &self.principal
     }
 
     pub(crate) fn is_owner(&self) -> bool {
-        self.0 == Principal::Owner
+        self.principal == Principal::Owner
     }
 
     /// Whether this caller may use a served library model for the operation
@@ -66,7 +95,7 @@ impl Caller {
         operation: &[OperationName],
     ) -> Decision {
         policy.decide(&AccessQuery {
-            principal: &self.0,
+            principal: &self.principal,
             model,
             model_exists,
             operation,
@@ -94,7 +123,7 @@ impl Caller {
     pub(crate) fn unknown_model(&self, policy: &AccessPolicy) -> Option<Denial> {
         policy
             .decide(&AccessQuery {
-                principal: &self.0,
+                principal: &self.principal,
                 model: &ModelRef::Local(String::new()),
                 model_exists: false,
                 operation: &[],
@@ -214,7 +243,7 @@ pub(crate) async fn authenticate(
         None => policy.authenticate_without_key(),
     };
     let caller = match caller {
-        Ok(principal) => Caller(principal),
+        Ok(principal) => Caller::from(principal),
         Err(refused) if refused.code == KeyRefusalCode::Unverifiable => {
             return refusal(
                 &path,
@@ -293,6 +322,6 @@ fn refusal(path: &str, status: StatusCode, code: ErrorCode, reason: &str) -> Res
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 #[cfg(test)]
 mod unkeyed_tests;

@@ -15,6 +15,7 @@ use pumas_library::models::{RuntimeEndpointUrl, ServedModelStatus};
 use pumas_library::plugins::remote_provider::{PricingSource, RemoteProviderManifest};
 use pumas_library::remote_providers::{CredentialChange, RemoteProviderChange, RemoteProviders};
 use pumas_library::secret_store::SecretStore;
+use pumas_library::usage::{GroupBy, Outcome, UsageReportQuery};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -265,6 +266,10 @@ impl Pumas {
             )
             .layer(axum::middleware::from_fn_with_state(
                 self.state.clone(),
+                crate::request_record::record_request,
+            ))
+            .layer(axum::middleware::from_fn_with_state(
+                self.state.clone(),
                 authenticate,
             ))
             .with_state(self.state.clone());
@@ -412,6 +417,18 @@ async fn each_providers_model_is_listed_only_when_granted_with_its_price_and_sou
             assert!(reason.contains("does not send requests"), "{reason}");
         }
         assert!(pumas.api.seen().is_empty());
+        // The ledger names the model of each refused request.
+        let query = UsageReportQuery {
+            group_by: vec![GroupBy::Provider, GroupBy::Model],
+            ..Default::default()
+        };
+        let ledger = pumas.state.api.usage_ledger().unwrap();
+        let rows = ledger.report(query).await.unwrap().rows;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].key["provider"].as_deref(), Some(provider));
+        assert!(rows[0].key["model"].as_deref().unwrap().contains(id));
+        // Three before the grant, three after.
+        assert_eq!(rows[0].totals.outcomes[&Outcome::Refused], 6, "{rows:?}");
         assert!(pumas.page.seen().iter().all(|path| path == "/pricing"));
 
         // Taking the grant back takes effect at once.

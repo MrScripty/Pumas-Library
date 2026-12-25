@@ -64,6 +64,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   base model, languages and so on) are listed by name. Markdown licenses and
   your own notes use the same display. Nothing loads from the web when you
   open a card; a file that is not stored shows a placeholder with the reason.
+- The images, video and audio a model card shows are saved with the model when
+  it is downloaded or imported. For models you already have, **Library
+  maintenance** and the card's own tab show how many files and bytes are
+  missing and fetch them when you ask. A setting limits the size (200 MB) and
+  number (200) of files per model. Files on private or local addresses are
+  never fetched, and each file that is not saved says why.
+- `get_card_media_settings` and `set_card_media_settings`; the companion
+  backfill reports `card_media` per model and in total.
 - `get_model_documents` also returns each document's `format`, `body`,
   `front_matter` and `assets`. `content` is unchanged.
 - The library crate has one access policy (`pumas_library::access`): grants
@@ -85,9 +93,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `session` (one search box, whose typing sends only the last search). Its
   answer says where it comes from (`answered_from`, `observed_at`) and why
   Hugging Face did not answer (`notice`).
+- A usage ledger: Pumas records each request that runs a model, with who asked,
+  the model, how it ended and the tokens, images or audio seconds the answer
+  reported. It keeps no prompt or answer text. `get_usage_report` gives totals
+  by principal, user, app, group, provider, model, operation or day. Records
+  are kept until you set a retention (`set_usage_settings`) or clear them
+  (`clear_usage_records`). Requests may name their app and group in the
+  `X-Pumas-App` and `X-Pumas-Group` headers.
+- **Access** page: shows who may use the models Pumas serves, and lets you make,
+  replace and revoke endpoint keys, choose what each key may use, and refuse
+  apps that send no key.
+- **Usage** page: requests, tokens, images and audio by model, caller, user,
+  app, group, use, engine or day. It also sets how long records are kept and
+  clears them.
 
 ### Changed
 
+- The usage totals of a connector are now read from the usage ledger. Counts
+  from earlier versions are taken over at the first start.
+  A shared call whose stream reports an error now counts as failed, not as
+  completed.
 - The models you share through a connector are now grants of the access policy,
   so a model can be shared for some endpoints only. Your picked models, their
   names and the allowed endpoints are taken over at the first start.

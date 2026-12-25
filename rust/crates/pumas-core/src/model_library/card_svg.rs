@@ -1,22 +1,38 @@
 //! Checks on the SVG images of model cards.
 //!
 //! The page shows them with `<img>`, where they run no script and load
-//! nothing. It still draws them on its own thread, and parts that refer to
-//! other parts let a kilobyte ask for billions of shapes. This does not try
-//! to predict what the page draws. It accepts only images whose parts are not
-//! nested, which bounds what they can repeat, and refuses the rest.
+//! nothing. It still draws them on its own thread, and SVG has many ways for
+//! a small file to ask for endless drawing. This is a list of what is
+//! allowed: shapes, text, gradients, clips, masks, embedded pictures, plain
+//! blurs and shadows, and `<use>` of a single shape, as in badges, icons and
+//! charts. Everything else that repeats or changes other parts (groups in
+//! `<use>`, patterns, markers, dashes, animation) is refused, so what an
+//! image draws stays in proportion to its size.
 
-use super::model_card::{embedded_svg, is_data_address};
+use super::model_card::embedded_svg;
 use roxmltree::{Document, Node, NodeId, ParsingOptions};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 /// The largest SVG text that is checked, and so shown.
-pub(super) const MAX_SVG_BYTES: usize = 8 * 1024 * 1024;
+pub(super) const MAX_SVG_BYTES: usize = 2 * 1024 * 1024;
 
-/// How many shapes an image of any size may draw at most, and how many times
-/// its own number of elements a large one may.
-const MAX_DRAWN: u64 = 20_000;
-const MAX_DRAWN_PER_ELEMENT: u64 = 10;
+/// How much an image may draw, in bytes of its own text: gradients, clips and
+/// masks count again for everything they apply to.
+const DRAWN_BYTES: usize = 64 * 1024;
+const DRAWN_PER_BYTE: usize = 4;
+
+/// Text is laid out as a whole, which takes longer the more there is.
+const MAX_TEXT_BYTES: usize = 64 * 1024;
+
+/// What drawing through a clip or a mask costs besides the clip itself.
+const COVER_COST: usize = 512;
+
+/// What one step of a filter costs, and how many steps one may take when each
+/// step is counted again wherever its result is used.
+const FILTER_STEP_COST: usize = 4096;
+const MAX_FILTER_STEPS: usize = 16;
+
+const MAX_DEPTH: usize = 256;
 
 /// The XML reader compares each attribute of an element with the others, and
 /// copies namespaces to the elements inside.
@@ -26,10 +42,70 @@ const MAX_NAMESPACES: usize = 1_000;
 /// How deep SVG images may contain each other.
 const MAX_NESTED_IMAGES: usize = 2;
 
+const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
+const XHTML_NAMESPACE: &str = "http://www.w3.org/1999/xhtml";
+
+const ALLOWED_ELEMENTS: &[&str] = &[
+    "svg",
+    "g",
+    "a",
+    "defs",
+    "title",
+    "desc",
+    "metadata",
+    "style",
+    "path",
+    "rect",
+    "circle",
+    "ellipse",
+    "line",
+    "polyline",
+    "polygon",
+    "text",
+    "tspan",
+    "image",
+    "linearGradient",
+    "radialGradient",
+    "stop",
+    "clipPath",
+    "mask",
+    "use",
+    "filter",
+    "feMerge",
+    "feMergeNode",
+    "feComponentTransfer",
+    "feFuncR",
+    "feFuncG",
+    "feFuncB",
+    "feFuncA",
+];
+
+/// The steps of a filter whose work depends only on the area they cover.
+const FILTER_STEPS: &[&str] = &[
+    "feGaussianBlur",
+    "feDropShadow",
+    "feFlood",
+    "feBlend",
+    "feColorMatrix",
+    "feOffset",
+    "feComposite",
+    "feMerge",
+    "feComponentTransfer",
+];
+
+/// The shapes `<use>` may repeat.
+const SHAPES: &[&str] = &[
+    "path", "rect", "circle", "ellipse", "line", "polyline", "polygon",
+];
+
+/// The properties that may refer to a part of the image.
+const PAINT: &[&str] = &["fill", "stroke"];
+const COVER: &[&str] = &["clip-path", "mask"];
+
 /// Whether the page can draw the image in reasonable time. The error is the
 /// reason, for a person.
 pub(crate) fn check_svg(bytes: &[u8]) -> Result<(), String> {
-    drawn(bytes, 0).map(|_| ())
+    drawn_bytes(bytes, 0).map(|_| ())
 }
 
 fn unreadable(reason: &str) -> String {
@@ -40,8 +116,8 @@ fn unsupported(what: &str) -> String {
     format!("The SVG image uses {what}, which Pumas does not show")
 }
 
-/// The most shapes the image can draw, when that is within the limit.
-fn drawn(bytes: &[u8], nested_in: usize) -> Result<u64, String> {
+/// How much the image draws, when that is within the limit.
+fn drawn_bytes(bytes: &[u8], nested_in: usize) -> Result<usize, String> {
     if bytes.len() > MAX_SVG_BYTES {
         return Err(format!(
             "The SVG image is larger than {} MiB, so it is not shown",
@@ -64,11 +140,9 @@ fn drawn(bytes: &[u8], nested_in: usize) -> Result<u64, String> {
     }
     // `<` cannot be written inside a tag, so this counts at least the
     // attributes of every one.
-    if text
-        .split('<')
-        .any(|tag| tag.bytes().filter(|byte| *byte == b'=').count() > MAX_ATTRIBUTES)
-        || text.matches("xmlns").count() > MAX_NAMESPACES
-    {
+    let many_attributes =
+        |tag: &str| tag.bytes().filter(|byte| *byte == b'=').count() > MAX_ATTRIBUTES;
+    if text.split('<').any(many_attributes) || text.matches("xmlns").count() > MAX_NAMESPACES {
         return Err(unsupported("too many attributes"));
     }
     let document = Document::parse_with_options(
@@ -79,7 +153,11 @@ fn drawn(bytes: &[u8], nested_in: usize) -> Result<u64, String> {
         },
     )
     .map_err(|error| unreadable(&error.to_string()))?;
-    Image::read(&document, nested_in)?.drawn()
+    let drawn = measure(&document, nested_in)?;
+    if drawn > DRAWN_BYTES.saturating_add(bytes.len().saturating_mul(DRAWN_PER_BYTE)) {
+        return Err("The SVG image applies its parts too many times to be drawn".into());
+    }
+    Ok(drawn)
 }
 
 /// The encoding named by the XML declaration.
@@ -101,311 +179,370 @@ fn declared_encoding(text: &str) -> Option<&str> {
         .map(|(name, _)| name)
 }
 
-/// An SVG document with what its elements refer to.
-struct Image<'a, 'input> {
-    document: &'a Document<'input>,
-    ids: HashMap<&'a str, Node<'a, 'input>>,
-    /// Shapes each element with an image inside draws besides itself.
-    inside: HashMap<NodeId, u64>,
-    /// Everything that something refers to, except gradients: they are
-    /// colours and draw nothing.
-    parts: HashSet<NodeId>,
-    /// Elements that refer to a part with elements in it, and whether the
-    /// elements inside them inherit the reference.
-    referring: HashMap<NodeId, bool>,
-    /// How many references by `href` there are.
-    copies: u64,
+/// What an element draws with.
+#[derive(Default)]
+struct Element {
+    depth: usize,
+    /// It is a clip or a mask, or stands in one.
+    covers: bool,
+    /// A filter applies to it or around it.
+    filtered: bool,
+    /// The size of the gradients it and everything around it name: paint is
+    /// inherited.
+    paint: usize,
+    /// Its own text and attributes, and an image inside it.
+    own: usize,
 }
 
-impl<'a, 'input> Image<'a, 'input> {
-    fn read(document: &'a Document<'input>, nested_in: usize) -> Result<Self, String> {
-        let mut image = Self {
-            document,
-            ids: HashMap::new(),
-            inside: HashMap::new(),
-            parts: HashSet::new(),
-            referring: HashMap::new(),
-            copies: 0,
-        };
-        for node in document.descendants() {
-            if node.is_pi() {
-                return Err(unsupported("a processing instruction"));
-            }
-            if node.tag_name().namespace() == Some("http://www.w3.org/1999/xhtml")
-                || node.tag_name().name() == "foreignObject"
-            {
-                return Err(unsupported("HTML"));
-            }
-            if let Some(id) = node.attribute("id") {
-                image.ids.entry(id).or_insert(node);
-            }
+fn measure(document: &Document<'_>, nested_in: usize) -> Result<usize, String> {
+    let mut ids = HashMap::new();
+    let mut text_bytes = 0_usize;
+    for node in document.descendants() {
+        if node.is_pi() {
+            return Err(unsupported("a processing instruction"));
         }
-        let mut classes = HashSet::new();
-        for style in image.elements().filter(|node| name(*node) == "style") {
-            let sheet = style
+        let shown = node
+            .parent()
+            .is_some_and(|parent| matches!(parent.tag_name().name(), "text" | "tspan" | "a"));
+        if node.is_text() && shown {
+            text_bytes = text_bytes.saturating_add(node.text().map_or(0, str::len));
+        }
+        if let Some(id) = node.attribute("id") {
+            ids.entry(id).or_insert(node);
+        }
+    }
+    if text_bytes > MAX_TEXT_BYTES {
+        return Err(unsupported("more text than a picture needs"));
+    }
+
+    // Parents come before what is inside them.
+    let mut elements = HashMap::<NodeId, Element>::new();
+    let mut covers = Vec::new();
+    let mut total = 0_usize;
+    for node in document.descendants().filter(Node::is_element) {
+        let around = node.parent().and_then(|parent| elements.get(&parent.id()));
+        let mut element = Element {
+            depth: around.map_or(0, |around| around.depth) + 1,
+            covers: around.is_some_and(|around| around.covers) || is_cover(node),
+            filtered: around.is_some_and(|around| around.filtered),
+            paint: around.map_or(0, |around| around.paint),
+            own: node
                 .children()
                 .filter(Node::is_text)
-                .filter_map(|text| text.text())
-                .collect::<String>();
-            image.read_style_sheet(&sheet, &mut classes)?;
+                .filter_map(|child| child.text())
+                .map(str::len)
+                .sum(),
+        };
+        if element.depth > MAX_DEPTH {
+            return Err(unsupported("too many levels"));
         }
-        for node in document.descendants().filter(Node::is_element) {
-            image.read_element(node, &classes, nested_in)?;
-        }
-        Ok(image)
-    }
-
-    fn elements(&self) -> impl Iterator<Item = Node<'a, 'input>> {
-        self.document.descendants().filter(Node::is_element)
-    }
-
-    fn read_element(
-        &mut self,
-        node: Node<'a, 'input>,
-        classes: &HashSet<String>,
-        nested_in: usize,
-    ) -> Result<(), String> {
-        let animates = node.attribute("attributeName").map(str::trim);
-        if animates.is_some_and(|name| name.ends_with("href") || ["class", "style"].contains(&name))
-        {
-            return Err(unsupported("a reference that changes"));
+        allow_element(node)?;
+        for reference in references(node)? {
+            let Some(part) = ids.get(reference.id).copied() else {
+                continue;
+            };
+            if reference.property == "filter" {
+                if element.filtered {
+                    return Err(unsupported("a filter inside another"));
+                }
+                if part.tag_name().name() == "filter" {
+                    element.filtered = true;
+                    element.own = element
+                        .own
+                        .saturating_add(filter_steps(part)?.saturating_mul(FILTER_STEP_COST));
+                }
+            } else if COVER.contains(&reference.property) {
+                if element.covers {
+                    return Err(unsupported("a clip or mask inside another"));
+                }
+                if is_cover(part) {
+                    covers.push(part);
+                }
+            } else if is_gradient(part) {
+                element.paint = element.paint.saturating_add(gradient_size(part, &ids)?);
+            }
         }
         for attribute in node.attributes() {
-            let value = attribute.value();
-            if attribute.name() == "href" {
-                match (name(node), embedded_svg(value)) {
-                    // A link is followed only by a click, and an image has none.
-                    ("a", _) => {}
-                    ("image" | "feImage", Some(inside)) if nested_in < MAX_NESTED_IMAGES => {
-                        self.inside
-                            .insert(node.id(), drawn(&inside, nested_in + 1)?);
-                    }
-                    (_, Some(_)) => return Err(unsupported("another SVG image in an unusual way")),
-                    (_, None) => {
-                        self.copies += 1;
-                        if let Some(part) = self.part(value)? {
-                            self.refer(node, part, false);
-                        }
-                    }
-                }
-            } else if attribute.namespace().is_none() {
-                if attribute.name() == "class"
-                    && value
-                        .split_whitespace()
-                        .any(|class| classes.contains(class))
-                {
-                    self.referring.insert(node.id(), true);
-                }
-                let parts = self.parts_in_css(value)?;
-                if animates.is_some() && !parts.is_empty() {
-                    return Err(unsupported("a reference that changes"));
-                }
-                let inherited = !["clip-path", "mask", "filter"].contains(&attribute.name());
-                for part in parts {
-                    self.refer(node, part, inherited);
-                }
+            element.own = element.own.saturating_add(attribute.value().len());
+            if attribute.name() == "href" && node.tag_name().name() == "use" {
+                element.own = element
+                    .own
+                    .saturating_add(repeated_shape(attribute.value(), &ids)?);
+            } else if attribute.name() == "href" {
+                element.own =
+                    element
+                        .own
+                        .saturating_add(check_address(node, attribute.value(), nested_in)?);
             }
         }
-        Ok(())
+        total = total.saturating_add(size(&element));
+        elements.insert(node.id(), element);
     }
-
-    fn refer(&mut self, node: Node<'a, 'input>, part: Node<'a, 'input>, inherited: bool) {
-        if is_gradient(part) {
-            return;
-        }
-        self.parts.insert(part.id());
-        if part.first_element_child().is_some() {
-            *self.referring.entry(node.id()).or_default() |= inherited;
-        }
+    // A clip or mask is drawn once for each element that names it.
+    let mut cover_sizes = HashMap::new();
+    for cover in covers {
+        let drawn = *cover_sizes.entry(cover.id()).or_insert_with(|| {
+            cover
+                .descendants()
+                .filter_map(|node| elements.get(&node.id()))
+                .fold(0_usize, |total, element| {
+                    total.saturating_add(size(element))
+                })
+        });
+        total = total.saturating_add(drawn).saturating_add(COVER_COST);
     }
-
-    /// Note the classes that a style sheet makes refer to parts. A sheet that
-    /// refers to them in any other way than `.name { ... }` is refused: this
-    /// reads CSS only as far as it is sure to agree with the page.
-    fn read_style_sheet(
-        &mut self,
-        sheet: &str,
-        classes: &mut HashSet<String>,
-    ) -> Result<(), String> {
-        if sheet.to_ascii_lowercase().contains("@import") {
-            return Err(unsupported("an imported style sheet"));
-        }
-        let mut parts = self.parts_in_css(sheet)?;
-        parts.retain(|part| !is_gradient(*part));
-        if parts.is_empty() {
-            return Ok(());
-        }
-        let unclear = || unsupported("a style sheet that refers to its parts in an unusual way");
-        if sheet.contains(['"', '\'', '@']) || sheet.contains("/*") {
-            return Err(unclear());
-        }
-        self.parts.extend(parts.iter().map(Node::id));
-        // Every `}` ends a rule, so what a reference applies to is what
-        // stands between it and the one before.
-        for rule in sheet.split('}').filter(|rule| rule.contains('#')) {
-            let (selectors, declarations) = rule.split_once('{').ok_or_else(unclear)?;
-            if declarations.contains('{') || selectors.contains('(') {
-                return Err(unclear());
-            }
-            if !declarations.to_ascii_lowercase().contains("url(") {
-                continue;
-            }
-            for selector in selectors.split(',') {
-                let class = selector.trim().strip_prefix('.').filter(|name| {
-                    name.chars().all(|character| {
-                        character.is_ascii_alphanumeric() || matches!(character, '-' | '_')
-                    })
-                });
-                classes.insert(class.ok_or_else(unclear)?.to_owned());
-            }
-        }
-        Ok(())
-    }
-
-    /// The parts that `url(#id)` names in a CSS value or sheet, each once.
-    fn parts_in_css(&self, css: &str) -> Result<Vec<Node<'a, 'input>>, String> {
-        let lower = css.to_ascii_lowercase();
-        // A `data:` address is read without its line breaks and tabs.
-        if lower.replace(['\t', '\n', '\r'], "").contains("image/svg") {
-            return Err(unsupported("an SVG image in a style"));
-        }
-        let mut seen = HashSet::new();
-        let mut parts = Vec::new();
-        for (at, _) in lower.match_indices("url(") {
-            let value = css[at + 4..].trim_start();
-            let address = match value.chars().next() {
-                Some(quote @ ('"' | '\'')) => value[1..].split(quote).next(),
-                _ => value.split(')').next(),
-            };
-            if let Some(part) = self.part(address.unwrap_or_default())? {
-                if seen.insert(part.id()) {
-                    parts.push(part);
-                }
-            }
-        }
-        // An escape can hide a reference, and a variable can move it.
-        if css.contains('\\') || (!parts.is_empty() && css.contains("--")) {
-            return Err(unsupported("CSS escapes or variables"));
-        }
-        Ok(parts)
-    }
-
-    /// The part that an address inside the image names.
-    fn part(&self, address: &str) -> Result<Option<Node<'a, 'input>>, String> {
-        let address = address.trim();
-        let Some(id) = address.strip_prefix('#') else {
-            // An image loads no other file, but this could be its own address.
-            return if address.contains('#') && !is_data_address(address) {
-                Err(unsupported("a reference to another file"))
-            } else {
-                Ok(None)
-            };
-        };
-        if id.contains(|character: char| {
-            character == '%' || character.is_whitespace() || character.is_control()
-        }) {
-            return Err(unsupported("an escaped reference"));
-        }
-        Ok(self.ids.get(id).copied())
-    }
-
-    /// The most shapes the image can draw. No part with elements in it is
-    /// repeated inside another, so each shape draws a part at most once for
-    /// each of its points, and each element of a part at most one more.
-    fn drawn(&self) -> Result<u64, String> {
-        let nested = || unsupported("parts inside other parts");
-        let weight = |node: Node<'_, '_>| {
-            self.inside
-                .get(&node.id())
-                .map_or(1, |inside| inside.saturating_add(1))
-        };
-        let (mut largest, mut largest_single) = (1_u64, 1_u64);
-        let mut measured = 0_u64;
-        let elements = self.elements().count() as u64;
-        for part in self
-            .parts
-            .iter()
-            .filter_map(|id| self.document.get_node(*id))
-        {
-            if part.first_element_child().is_none() {
-                if self.referring.contains_key(&part.id()) {
-                    return Err(nested());
-                }
-                largest_single = largest_single.max(weight(part));
-                continue;
-            }
-            let mut size = 0_u64;
-            for node in part.descendants().filter(Node::is_element) {
-                if self.referring.contains_key(&node.id()) {
-                    return Err(nested());
-                }
-                size = size.saturating_add(weight(node));
-                measured += 1;
-            }
-            // What a part draws inherits from what the part stands in.
-            for outer in part.ancestors().skip(1) {
-                if self.referring.get(&outer.id()) == Some(&true) {
-                    return Err(nested());
-                }
-                measured += 1;
-            }
-            largest = largest.max(size);
-            // Parts that stand inside each other are measured again.
-            if measured
-                > elements
-                    .saturating_mul(MAX_DRAWN_PER_ELEMENT)
-                    .max(MAX_DRAWN)
-            {
-                return Err(nested());
-            }
-        }
-        let mut shapes = self
-            .elements()
-            .fold(0_u64, |total, node| total.saturating_add(weight(node)));
-        if self.elements().any(|node| name(node) == "marker") {
-            shapes = shapes.saturating_add(self.points()?);
-        }
-        let drawn = shapes
-            .saturating_mul(largest)
-            .saturating_mul(largest_single);
-        if drawn > MAX_DRAWN.max(elements.saturating_mul(MAX_DRAWN_PER_ELEMENT)) {
-            return Err("The SVG image repeats its parts too many times to be drawn".into());
-        }
-        Ok(drawn)
-    }
-
-    /// The most points that markers can be drawn at.
-    fn points(&self) -> Result<u64, String> {
-        let (mut total, mut most) = (0_u64, 0_u64);
-        for node in self.elements() {
-            let animated = node.attribute("attributeName").map(str::trim);
-            let mut styles = node.attribute("style").into_iter().chain(
-                node.children()
-                    .filter(|child| name(node) == "style" && child.is_text())
-                    .filter_map(|child| child.text()),
-            );
-            if animated.is_some_and(|name| ["d", "points"].contains(&name))
-                || styles.any(|css| css.to_ascii_lowercase().contains("path("))
-            {
-                return Err(unsupported("markers on a shape that changes"));
-            }
-            for shape in ["d", "points"] {
-                // A point takes at least two characters.
-                let points = node.attribute(shape).map_or(0, |path| path.len() / 2 + 1) as u64;
-                total = total.saturating_add(points);
-                most = most.max(points);
-            }
-        }
-        Ok(total.saturating_add(self.copies.saturating_mul(most)))
-    }
+    Ok(total)
 }
 
-fn name<'a>(node: Node<'a, '_>) -> &'a str {
-    node.tag_name().name()
+/// An element costs something however short it is.
+fn size(element: &Element) -> usize {
+    element.own.saturating_add(element.paint).saturating_add(32)
 }
 
 fn is_gradient(node: Node<'_, '_>) -> bool {
-    matches!(name(node), "linearGradient" | "radialGradient")
+    matches!(node.tag_name().name(), "linearGradient" | "radialGradient")
+}
+
+fn is_cover(node: Node<'_, '_>) -> bool {
+    matches!(node.tag_name().name(), "clipPath" | "mask")
+}
+
+/// The size of the shape a `<use>` repeats. It brings nothing but itself.
+fn repeated_shape(address: &str, ids: &HashMap<&str, Node<'_, '_>>) -> Result<usize, String> {
+    let id = address
+        .trim()
+        .strip_prefix('#')
+        .filter(|id| is_plain_id(id))
+        .ok_or_else(|| unsupported("a reference written in an unusual way"))?;
+    let Some(shape) = ids.get(id) else {
+        return Ok(0);
+    };
+    if !SHAPES.contains(&shape.tag_name().name())
+        || shape.children().any(|child| child.is_element())
+        || !references(*shape)?.is_empty()
+    {
+        return Err(unsupported("<use> of more than a plain shape"));
+    }
+    Ok(shape.range().len())
+}
+
+/// How many steps a filter takes, when every use of a result is worked out
+/// again.
+fn filter_steps(filter: Node<'_, '_>) -> Result<usize, String> {
+    let mut named = HashMap::<&str, usize>::new();
+    let mut previous = 1_usize;
+    for step in filter.children().filter(Node::is_element) {
+        let name = step.tag_name().name();
+        if !FILTER_STEPS.contains(&name) {
+            continue;
+        }
+        let input = |node: Node<'_, '_>, attribute: &str| match node.attribute(attribute) {
+            Some("SourceGraphic" | "SourceAlpha") => 1,
+            // An unknown name is the previous result.
+            Some(name) => named.get(name).copied().unwrap_or(1).max(previous),
+            None => previous,
+        };
+        let steps = match name {
+            "feMerge" => step
+                .children()
+                .filter(Node::is_element)
+                .fold(1_usize, |steps, node| {
+                    steps.saturating_add(input(node, "in"))
+                }),
+            "feFlood" => 1,
+            "feBlend" | "feComposite" => input(step, "in")
+                .saturating_add(input(step, "in2"))
+                .saturating_add(1),
+            _ => input(step, "in").saturating_add(1),
+        };
+        if steps > MAX_FILTER_STEPS {
+            return Err(unsupported("a filter with too many steps"));
+        }
+        if let Some(result) = step.attribute("result") {
+            let known = named.entry(result).or_default();
+            *known = steps.max(*known);
+        }
+        previous = steps;
+    }
+    Ok(previous)
+}
+
+/// The size of a gradient with the one it takes its stops from.
+fn gradient_size(
+    gradient: Node<'_, '_>,
+    ids: &HashMap<&str, Node<'_, '_>>,
+) -> Result<usize, String> {
+    let own = |node: Node<'_, '_>| node.range().len();
+    let base = |node: Node<'_, '_>| {
+        node.attributes()
+            .find(|attribute| attribute.name() == "href")
+            .and_then(|attribute| ids.get(attribute.value().trim().trim_start_matches('#')))
+            .map(|base| (base.id(), base.range().len(), *base))
+    };
+    match base(gradient) {
+        None => Ok(own(gradient)),
+        Some((_, size, next)) if base(next).is_none() => Ok(own(gradient).saturating_add(size)),
+        Some(_) => Err(unsupported("a long chain of gradients")),
+    }
+}
+
+fn allow_element(node: Node<'_, '_>) -> Result<(), String> {
+    let name = node.tag_name().name();
+    match node.tag_name().namespace() {
+        Some(SVG_NAMESPACE) if ALLOWED_ELEMENTS.contains(&name) || FILTER_STEPS.contains(&name) => {
+        }
+        Some(SVG_NAMESPACE) => return Err(unsupported(&format!("<{name}>"))),
+        Some(XHTML_NAMESPACE) => return Err(unsupported("HTML")),
+        // An editor's own notes: the page does not draw them.
+        _ => return Ok(()),
+    }
+    if name == "style" {
+        let sheet = node
+            .children()
+            .filter(Node::is_text)
+            .filter_map(|child| child.text())
+            .collect::<String>();
+        allow_css(&sheet)?;
+    }
+    Ok(())
+}
+
+/// Allow CSS that refers to nothing and asks for nothing slow. It looks for
+/// words and does not read the rules, so there is no reading of them that
+/// the page could disagree with.
+fn allow_css(css: &str) -> Result<(), String> {
+    let mut lower = css.to_ascii_lowercase();
+    lower.retain(|character| !character.is_ascii_whitespace());
+    // Editors write out these; neither asks for anything.
+    let lower = lower
+        .replace("stroke-dasharray:none", ";")
+        .replace("image-rendering:", ";")
+        .replace("color-interpolation-filters:", ";");
+    const REFUSED: &[&str] = &[
+        "\\",
+        "@",
+        "url",
+        "src(",
+        "attr(",
+        "image",
+        "gradient(",
+        "path(",
+        "shape(",
+        "filter",
+        "shadow",
+        "dasharray",
+        "--",
+        "var(",
+        ":has",
+        "animation",
+    ];
+    match REFUSED.iter().find(|word| lower.contains(**word)) {
+        None => Ok(()),
+        Some(word) => Err(unsupported(&format!("\"{word}\" in a style"))),
+    }
+}
+
+/// A part that an element names.
+struct Reference<'a> {
+    id: &'a str,
+    property: &'static str,
+}
+
+/// The parts that an element's own properties name.
+fn references<'a>(node: Node<'a, '_>) -> Result<Vec<Reference<'a>>, String> {
+    let mut found = Vec::new();
+    if node.tag_name().namespace() != Some(SVG_NAMESPACE) {
+        return Ok(found);
+    }
+    for attribute in node.attributes() {
+        if attribute.namespace().is_some() {
+            continue;
+        }
+        let (name, value) = (attribute.name(), attribute.value());
+        if name == "style" {
+            // Without quotes, comments and escapes, `;` separates properties.
+            if value.contains("url(")
+                && !value.contains(['"', '\'', '\\', '{', '}'])
+                && !value.contains("/*")
+            {
+                let mut rest = String::new();
+                for property in value.split(';') {
+                    let (name, value) = property.split_once(':').unwrap_or((property, ""));
+                    match reference(name.trim(), value)? {
+                        Some(reference) => found.push(reference),
+                        None => {
+                            rest.push_str(property);
+                            rest.push(';');
+                        }
+                    }
+                }
+                allow_css(&rest)?;
+            } else {
+                allow_css(value)?;
+            }
+        } else if let Some(reference) = reference(name, value)? {
+            found.push(reference);
+        } else if name == "stroke-dasharray" && !["none", "0", ""].contains(&value.trim()) {
+            return Err(unsupported(name));
+        }
+    }
+    Ok(found)
+}
+
+/// Read `url(#id)`, with a colour after it or not, as the value of a property
+/// that may refer to a part.
+fn reference<'a>(property: &str, value: &'a str) -> Result<Option<Reference<'a>>, String> {
+    let Some(property) = PAINT
+        .iter()
+        .chain(COVER)
+        .chain(&["filter"])
+        .find(|known| **known == property)
+        .copied()
+    else {
+        return Ok(None);
+    };
+    if !value.contains(['(', '\\']) || value.trim_start().starts_with("rgb") {
+        return Ok(None);
+    }
+    let unusual = || unsupported("a reference written in an unusual way");
+    let (id, after) = value
+        .trim()
+        .strip_prefix("url(#")
+        .and_then(|rest| rest.split_once(')'))
+        .ok_or_else(unusual)?;
+    let colour = |character: char| character.is_alphanumeric() || " #".contains(character);
+    if !is_plain_id(id) || !after.chars().all(colour) {
+        return Err(unusual());
+    }
+    Ok(Some(Reference { id, property }))
+}
+
+/// Whether an id means the same however it is read: no escapes, no spaces.
+fn is_plain_id(id: &str) -> bool {
+    id.chars()
+        .all(|character| character.is_alphanumeric() || "-_.:".contains(character))
+}
+
+/// Check what an `href` leads to. The answer is the size of an SVG image
+/// inside this one.
+fn check_address(node: Node<'_, '_>, address: &str, nested_in: usize) -> Result<usize, String> {
+    // A link is followed only by a click, and an image has none.
+    if node.tag_name().name() == "a" {
+        return Ok(0);
+    }
+    if is_gradient(node) {
+        return match address.trim().strip_prefix('#') {
+            Some(id) if is_plain_id(id) => Ok(0),
+            _ => Err(unsupported("a reference written in an unusual way")),
+        };
+    }
+    match embedded_svg(address) {
+        Some(_) if nested_in >= MAX_NESTED_IMAGES => {
+            Err(unsupported("images inside images inside images"))
+        }
+        Some(image) => drawn_bytes(&image, nested_in + 1),
+        None => Ok(0),
+    }
 }
 
 #[cfg(test)]

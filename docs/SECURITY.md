@@ -73,10 +73,12 @@ maintainer explicitly announces otherwise.
   that would expand far past its own size (link definitions, table grids) is
   shown as written. The page lays out and paints what is left on its own
   thread, so an SVG is shown, and served, only when `model_library/card_svg.rs`
-  accepts it: its parts may not be repeated inside other parts, and what is
-  left may not draw far more than the file contains. Any other SVG gets a
-  placeholder. These limits cover the known ways a small card can stall the
-  window; a card with many or very large images is still slow to show.
+  accepts it: a list of allowed elements (shapes, text, gradients, clips, masks,
+  embedded pictures, blurs and shadows, and `<use>` of a single shape), and a
+  limit on how often parts apply to others. Patterns, markers, dashes,
+  animation, and style sheets with references are not on the list. Any other
+  SVG gets a placeholder that says why. What an image may draw grows with
+  its size, so a card with many or very large images is still slow to show.
 - Fetching a card's media lets the card name an address Pumas contacts
   (`network/public_fetch.rs`). Only `http` and `https` addresses on the public
   internet are contacted: names are resolved by Pumas, every non-public result

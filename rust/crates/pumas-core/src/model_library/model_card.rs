@@ -492,7 +492,7 @@ pub(crate) fn asset_id(document_path: &str, reference: &CardReference) -> String
     hex::encode(&hasher.finalize()[..16])
 }
 
-pub(crate) fn is_data_address(reference: &str) -> bool {
+fn is_data_address(reference: &str) -> bool {
     reference
         .get(..5)
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))

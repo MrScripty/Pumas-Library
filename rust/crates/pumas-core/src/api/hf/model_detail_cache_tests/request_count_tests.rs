@@ -475,13 +475,18 @@ async fn what_one_access_learns_or_loses_leaves_the_others_answers() {
     hub.taken();
     // Listed with the token: signed out, a lookup asks for itself.
     client.set_metadata_fixture_auth(token()).await;
-    search(&api, "unrelated", 25).await;
+    let live = search(&api, "unrelated", 25).await;
+    assert!(live.iter().all(|model| model.seen_with.is_none()));
     client
         .get_model_info_cached("other/unrelated")
         .await
         .unwrap();
     assert_eq!(hub.count(), 1);
     client.set_metadata_fixture_auth(None).await;
+    // The saved search still shows it, saying how it was seen.
+    let saved = search(&api, "unrelated", 25).await;
+    assert_eq!(saved[0].seen_with, Some(model_library::HfSeenWith::Token));
+    assert_eq!(hub.count(), 0);
     client
         .get_model_info_cached("other/unrelated")
         .await

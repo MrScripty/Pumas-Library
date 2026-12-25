@@ -334,8 +334,10 @@ export function FindModelRow({
           {!isCached && model.cached && model.observedAt && (
             <span title="From Pumas' saved results, not from this search's answer by Hugging Face">
               Saved, last seen <time dateTime={model.observedAt}>{formatReleaseDate(model.observedAt)}</time>
-              {model.seenWith === 'token' && ' with your Hugging Face token'}
             </span>
+          )}
+          {!isCached && model.cached && model.seenWith === 'token' && (
+            <span title="It may be private or gated for others">Seen with your Hugging Face token</span>
           )}
           {engines.length > 0 && (
             <span className="engines-meta" title={model.servingTask?.reason ?? 'Engines that run it'}>

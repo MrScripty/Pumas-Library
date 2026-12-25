@@ -180,7 +180,8 @@ shape engines q4_lite 0.1.79, hy4 0.1.67, inkling2 0.1.73 and ling32 0.1.73:
   `{slot, model_id?, file}` per filled slot). A slot's file is in the model's
   own package, or in another library model's package (`model_id`), so a shared
   file is stored once. `set_model_components`, `get_model_components` and
-  `clear_model_components` record, read and remove it. Known limitation:
+  `clear_model_components` record, read and remove it; `get_model_parts`
+  says which library files could fill each slot. Known limitation:
   deleting a model whose files another model's declaration names is not
   refused or warned about yet; the declaring model's next launch is refused,
   naming the missing model, until its declaration is set again.

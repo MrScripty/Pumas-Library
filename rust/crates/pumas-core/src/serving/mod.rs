@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::broadcast;
 
 use engine_match::{ModelArtifacts, ProviderRefusal};
-pub use engine_match::{ModelServingTask, ModelTaskState, RuntimeProviderMatch};
+pub use engine_match::{ModelServingTask, ModelTaskState, PrimaryFileFacts, RuntimeProviderMatch};
 pub use gateway_alias::{effective_gateway_model_alias, MAX_GATEWAY_ALIAS_BYTES};
 use gateway_alias::{validate_gateway_alias_contract, validate_gateway_alias_is_unique};
 use placement::validate_provider_placement;
@@ -62,10 +62,8 @@ pub struct ServingValidationProfile {
 pub struct ServingValidationContext {
     pub model_exists: bool,
     pub primary_artifact_format: Option<ExecutableArtifactFormat>,
-    /// The model is a reranker whose GGUF has no ranking head
-    /// (`cls.output.weight`), so a reranking runtime would score it with
-    /// meaningless values.
-    pub reranker_without_ranking_head: bool,
+    /// What the model's primary file shows beyond its format.
+    pub primary_file: PrimaryFileFacts,
     /// The model's task, which the provider must serve.
     pub model_task: ModelServingTask,
     pub profile: Option<ServingValidationProfile>,
@@ -574,7 +572,7 @@ fn validate_provider_artifact_compatibility(
         engine_match::provider_model_refusal(
             ModelArtifacts::Primary(context.primary_artifact_format),
             &context.model_task,
-            context.reranker_without_ranking_head,
+            &context.primary_file,
             behavior,
         )
     } else {
@@ -684,7 +682,7 @@ mod tests {
         ServingValidationContext {
             model_exists: true,
             primary_artifact_format: Some(ExecutableArtifactFormat::Gguf),
-            reranker_without_ranking_head: false,
+            primary_file: Default::default(),
             model_task: ModelServingTask::resolve("llm", [Some("text-generation")]),
             profile: Some(ServingValidationProfile {
                 provider: RuntimeProviderId::Ollama,
@@ -811,7 +809,7 @@ mod tests {
         ServingValidationContext {
             model_exists: true,
             primary_artifact_format: Some(ExecutableArtifactFormat::Onnx),
-            reranker_without_ranking_head: false,
+            primary_file: Default::default(),
             model_task: ModelServingTask::resolve("embedding", [Some("feature-extraction")]),
             profile: Some(ServingValidationProfile {
                 provider: RuntimeProviderId::OnnxRuntime,
@@ -1211,7 +1209,7 @@ mod tests {
     #[test]
     fn reranking_runtimes_refuse_a_reranker_gguf_without_a_ranking_head() {
         let mut context = valid_context();
-        context.reranker_without_ranking_head = true;
+        context.primary_file.reranker_without_ranking_head = true;
         // A provider with no reranking runtime is not judged by this fact.
         let plain = ServingService::with_provider_registry(ProviderRegistry::from_behaviors([
             ProviderBehavior::ollama(),
@@ -1230,7 +1228,7 @@ mod tests {
                     .message
                     .contains("no ranking head (cls.output.weight)")
         }));
-        context.reranker_without_ranking_head = false;
+        context.primary_file.reranker_without_ranking_head = false;
         assert!(service.validate_request(&request(), &context).valid);
     }
 

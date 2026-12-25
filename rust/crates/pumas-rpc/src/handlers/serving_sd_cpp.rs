@@ -16,6 +16,7 @@ use super::serving::{
 };
 use crate::sd_cpp_runtime::{self, Capabilities, ServedFacts};
 use crate::server::AppState;
+use pumas_library::model_library::parts::RecipeCatalog;
 use pumas_library::models::{
     ModelServeErrorCode, RuntimeLifecycleState, RuntimeProfileId, RuntimeProviderId,
     RuntimeProviderMode, ServeModelRequest, ServeModelResponse, ServedModelLoadState,
@@ -44,6 +45,78 @@ pub(super) fn boxed_serve_sd_cpp_model<'a>(
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = pumas_library::Result<Value>> + Send + 'a>>
 {
     Box::pin(serve_sd_cpp_model(state, request, operation))
+}
+
+/// The recipes of the stable-diffusion.cpp version a model is served with,
+/// for telling which parts it needs: the one `profile` launches, else the
+/// active one.
+pub(super) async fn recipe_catalog(state: &AppState, profile: Option<&str>) -> RecipeCatalog {
+    let read = async {
+        if let Some(reason) = sd::host_unavailable_reason() {
+            return Err(reason);
+        }
+        let not_installed = "no version is installed and active. Install stable-diffusion.cpp \
+                             in its settings, then come back here.";
+        let manager = super::get_version_manager(state, "sd-cpp")
+            .await
+            .ok_or("this build does not manage its versions")?;
+        let lease = manager.lifecycle_lease().await;
+        let profiles = state
+            .api
+            .get_runtime_profiles_snapshot()
+            .await
+            .map_err(|error| error.to_string())?
+            .snapshot
+            .profiles;
+        let profile = profiles.iter().find(|known| {
+            known.provider == RuntimeProviderId::SdCpp && Some(known.profile_id.as_str()) == profile
+        });
+        let (tag, version_dir) = match profile {
+            Some(profile) => match super::resolve_profile_runtime_version(
+                state,
+                &manager,
+                &profile.profile_id,
+                None,
+            )
+            .await
+            .map_err(|error| error.to_string())?
+            {
+                Ok(version) => version,
+                Err(super::ProfileRuntimeVersionRefusal::NoActiveVersion) => {
+                    return Err(not_installed.into())
+                }
+                Err(super::ProfileRuntimeVersionRefusal::NotInstalled(reason)) => {
+                    return Err(reason)
+                }
+            },
+            None => {
+                let tag = manager
+                    .get_active_version()
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .ok_or(not_installed)?;
+                let version_dir = manager
+                    .version_path(&tag)
+                    .map_err(|error| error.to_string())?;
+                (tag, version_dir)
+            }
+        };
+        state
+            .sd_cpp_runtimes
+            .installed_recipes(&version_dir, lease)
+            .await
+            .map_err(|reason| format!("version {tag}: {reason}"))
+    };
+    match read.await {
+        Ok(recipes) => RecipeCatalog {
+            recipes: recipes.iter().map(Into::into).collect(),
+            unavailable: None,
+        },
+        Err(reason) => RecipeCatalog {
+            recipes: Vec::new(),
+            unavailable: Some(crate::public_text::public_reason_within(&reason, 512)),
+        },
+    }
 }
 
 async fn serve_sd_cpp_model(
@@ -77,8 +150,9 @@ async fn serve_sd_cpp_model(
             let error = refuse(
                 ModelServeErrorCode::ModelNotExecutable,
                 format!(
-                    "{} declares no components; record which file fills each \
-                     stable-diffusion.cpp slot (set_model_components) before serving it",
+                    "stable-diffusion.cpp loads {} from several files, and none are connected \
+                     yet (it declares no components). Connect them under Parts in the \
+                     model's details, or with set_model_components.",
                     request.model_id
                 ),
             );

@@ -92,6 +92,10 @@ export function rpcRequestTimeoutMs(method: string): number {
   // GitHub stops sending, not after a fixed time, so a listing arriving on a
   // slow connection finishes; this deadline only bounds an abandoned call.
   if (method === 'get_available_versions') return 900_000;
+  // The first question starts the installed runtime to read its recipes and
+  // reads the header of every library file, which may be on drives that are
+  // asleep. The backend bounds the runtime; this only bounds an abandoned call.
+  if (method === 'get_model_parts') return 900_000;
   // A slow drive, and a database that must be copied before it is read: the
   // backend gives up after five minutes and says why.
   if (method === 'open_found_library_volume') return 330_000;

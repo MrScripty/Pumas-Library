@@ -187,7 +187,7 @@ async fn an_svg_is_saved_only_when_it_can_be_shown() {
     };
     assert!(file.ends_with(".svg"), "{file}");
     let missing = model.assets(&card)[1].missing.clone().unwrap();
-    assert!(missing.message.contains("parts inside"), "{missing:?}");
+    assert!(missing.message.contains("<use>"), "{missing:?}");
 }
 
 #[tokio::test]

@@ -425,6 +425,8 @@ mod tests {
         /// repository is known already, so only the tree is added.
         fn tree(&self, repo: &str, bytes: usize, days: u64) {
             let model = model("acme/row");
+            // One time for both writes: its text is shorter when it ends in zeros.
+            let at = days_ago(days);
             let write = |json: &str| {
                 self.search
                     .store_tree(
@@ -434,7 +436,7 @@ mod tests {
                             json,
                             etag: None,
                             seen_with: None,
-                            cached_at: days_ago(days),
+                            cached_at: at,
                         },
                         &RepoWrite {
                             model: &model,
@@ -442,7 +444,7 @@ mod tests {
                             seen_with: None,
                             facts: None,
                             learned_from: LearnedFrom::Tree,
-                            observed_at: Some(days_ago(days)),
+                            observed_at: Some(at),
                         },
                     )
                     .unwrap();

@@ -5178,12 +5178,13 @@ impl ModelLibrary {
             model_id,
             model_dir,
             original_metadata,
-            metadata,
+            mut metadata,
             current_type,
             new_type,
             new_family,
             action,
         } = plan;
+        metadata.model_id = Some(model_id.clone());
         // Before the old ID in the metadata of a hand-moved folder is gone.
         self.carry_records_of_moved_folder(&model_id, &model_dir, &original_metadata)?;
         let (new_model_id, new_dir) = match action {

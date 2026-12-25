@@ -161,7 +161,7 @@ pub use model_type_resolver::{
     resolve_model_type_from_huggingface_evidence, resolve_model_type_with_rules,
     ModelTypeResolution,
 };
-pub(crate) use mutation_authority::{CustodyRefusal, MutationTargets};
+pub(crate) use mutation_authority::{CustodyRefusal, MutationTargets, ANOTHER_MODELS_FOLDER};
 pub use naming::normalize_name;
 #[cfg(test)]
 pub(crate) use package_facts::gguf::test_gguf_with_string_keys;

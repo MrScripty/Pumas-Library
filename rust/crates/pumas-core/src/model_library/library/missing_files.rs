@@ -163,8 +163,16 @@ impl ModelLibrary {
         if metadata.import_publication.is_some()
             || publication_observation::claims_publication(&old.metadata)
             || !matches!(self.library_root.join(old_id).try_exists(), Ok(false))
-            || !self.identity_is_free(model_id)?
         {
+            return Ok(false);
+        }
+        if let Some(replaced) = self.index.get(model_id)? {
+            let files = metadata_to_record(model_id, model_dir, metadata).hashes;
+            if same_files(&replaced.hashes, &files) == Some(false) {
+                self.mark_files_missing(&replaced, "the folder of another model took its place")?;
+            }
+        }
+        if !self.identity_is_free(model_id)? {
             return Ok(false);
         }
         self.index.delete(model_id)?;
@@ -206,7 +214,7 @@ impl ModelLibrary {
         let stands_in = replaced
             && self.index.get(other)?.is_some()
             && matches!(self.library_root.join(other).try_exists(), Ok(false))
-            && !self.identity_is_free(model_id)?;
+            && self.keeps_records(&record)?;
         Ok(stands_in.then(|| other.to_string()))
     }
 
@@ -262,11 +270,15 @@ impl ModelLibrary {
     pub(super) fn identity_is_free(&self, model_id: &str) -> Result<bool> {
         Ok(match self.index.get(model_id)? {
             None => true,
-            Some(record) => {
-                record.files_missing()
-                    && !publication_observation::claims_publication(&record.metadata)
-                    && !self.index.holds_person_records(model_id)?
-            }
+            Some(record) => record.files_missing() && !self.keeps_records(&record)?,
         })
+    }
+
+    /// A person recorded something about the model, or it is a copied import.
+    fn keeps_records(&self, record: &ModelRecord) -> Result<bool> {
+        Ok(
+            publication_observation::claims_publication(&record.metadata)
+                || self.index.holds_person_records(&record.id)?,
+        )
     }
 }

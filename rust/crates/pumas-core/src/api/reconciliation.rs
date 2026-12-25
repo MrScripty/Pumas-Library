@@ -27,7 +27,7 @@ use crate::model_library::download_store::PersistedDownload;
 use crate::model_library::{
     has_download_leftovers, has_importable_model_files, resolve_model_type_with_rules,
     CustodyRefusal, InPlaceImportSpec, ModelLibraryWatcher, ModelMetadata, ModelType,
-    MutationTargets, ReclassifyPlacement, RepoFileTree,
+    MutationTargets, ReclassifyPlacement, RepoFileTree, ANOTHER_MODELS_FOLDER,
 };
 
 use super::runtime_tasks::{RuntimeTaskContext, RuntimeTasks};
@@ -1958,14 +1958,17 @@ async fn reconcile_model_scope(
     if path_exists(&model_dir.join("metadata.json")).await? {
         let library = primary.model_library.clone();
         let (scope_id, scope_dir) = (model_id.to_string(), model_dir.clone());
-        if let Err(error) = context
+        match context
             .run_blocking("check whose folder a model has", move || {
                 library.refuse_another_models_folder(&scope_id, &scope_dir)
             })
             .await?
         {
-            tracing::warn!(model_id, %error, "Reconcile(model): left as it is");
-            return Ok(Vec::new());
+            Err(PumasError::Validation { field, message }) if field == ANOTHER_MODELS_FOLDER => {
+                tracing::warn!(model_id, message, "Reconcile(model): left as it is");
+                return Ok(Vec::new());
+            }
+            outcome => outcome?,
         }
         if primary
             .model_library

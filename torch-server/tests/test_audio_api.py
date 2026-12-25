@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_validation_and_app import (  # noqa: E402
     _install_optional_dependency_stubs as _install_dependency_stubs,
+    mounted_routes,
 )
 
 _install_dependency_stubs()
@@ -68,7 +69,7 @@ async def ready_lease(_model_id, task):
 class AudioRouteTests(unittest.TestCase):
     def test_route_is_private_and_advertised(self):
         app = serve.create_app()
-        paths = [route.path for route in app.routes]
+        paths = [route.path for route in mounted_routes(app)]
         self.assertIn("/api/audio/transcriptions", paths)
         self.assertIn("/api/audio/speech", paths)
         self.assertIn("audio_transcription", serve.TORCH_CAPABILITIES)

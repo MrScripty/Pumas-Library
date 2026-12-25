@@ -23,7 +23,7 @@ mod model_info_cache;
 pub(super) use model_info_cache::seed_test_detail_record;
 pub(super) use model_info_cache::{
     admitted_detail, detail_record_evictable, is_detail_file_name, remaining_seconds,
-    requested_pause, response_etag, Visibility,
+    requested_pause, response_etag, Visibility, RECORD_LIMIT as DETAIL_RECORD_LIMIT,
 };
 
 #[derive(serde::Deserialize)]

@@ -207,7 +207,7 @@ fn write_target(max_bytes: u64) -> u64 {
 }
 
 /// Keep the store within the bound after a write.
-fn enforce(store: &HfSearchCache) -> Result<()> {
+pub(super) fn enforce(store: &HfSearchCache) -> Result<()> {
     let max_bytes = store.get_config()?.max_size_bytes;
     let known = estimate(store);
     if known.is_some_and(|known| {

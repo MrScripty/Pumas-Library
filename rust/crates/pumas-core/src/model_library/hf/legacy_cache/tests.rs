@@ -153,6 +153,35 @@ fn a_newer_stored_record_is_kept_and_its_older_file_still_goes() {
     assert!(legacy.files().is_empty());
 }
 
+#[tokio::test]
+async fn a_file_too_large_to_keep_is_not_read_and_the_import_ends_within_the_bound() {
+    let legacy = Legacy::new();
+    // Larger than any detail record; sparse, so it takes no space.
+    let detail = format!("hf_{}_metadata_v1.json", "a".repeat(64));
+    let huge = std::fs::File::create(legacy.dir().join(&detail)).unwrap();
+    huge.set_len(metadata::DETAIL_RECORD_LIMIT as u64 + 1)
+        .unwrap();
+    for index in 0..40 {
+        let repo = format!("acme/m{index}");
+        legacy.write(
+            &format!("hf_acme_m{index}_files.json"),
+            &tree(&repo, &format!("2026-09-03T00:00:{index:02}+00:00")).to_string(),
+        );
+    }
+    let store = std::sync::Arc::new(legacy.store());
+    // Room for a few of them besides the empty database, which counts too.
+    let bound = store.usage().unwrap().total() + 8 * 1024;
+    store.set_max_size_bytes(bound).unwrap();
+    let mut client = HuggingFaceClient::new(legacy.dir()).unwrap();
+    client.set_search_cache(store.clone());
+    client.store().await.unwrap();
+    assert_eq!(legacy.files(), BTreeSet::from([detail]));
+    assert!(store.usage().unwrap().total() <= bound);
+    // The newest are what is kept.
+    assert!(store.read_tree("acme/m39", "main").unwrap().is_some());
+    assert!(store.read_tree("acme/m0", "main").unwrap().is_none());
+}
+
 #[cfg(unix)]
 #[test]
 fn files_that_cannot_be_deleted_do_not_keep_the_rest_out() {
@@ -222,14 +251,14 @@ fn a_file_rewritten_while_it_was_imported_stays_for_the_next_run() {
     let write = |at: &str| legacy.write(name, &tree("acme/tiny", at).to_string());
     write("2026-09-01T00:00:00+00:00");
     let root = crate::platform::capability_fs::open_directory(&legacy.dir()).unwrap();
-    let old = read(&root, name).unwrap();
+    let old = read(&root, name, u64::MAX).unwrap();
     // Replaced by rename, as earlier builds write, with the same length.
     std::fs::remove_file(legacy.dir().join(name)).unwrap();
     std::thread::sleep(std::time::Duration::from_millis(20));
     write("2026-10-01T00:00:00+00:00");
     assert!(!remove_if_unchanged(&root, name, &old.identity).unwrap());
     assert_eq!(legacy.files().len(), 1);
-    let new = read(&root, name).unwrap();
+    let new = read(&root, name, u64::MAX).unwrap();
     assert!(remove_if_unchanged(&root, name, &new.identity).unwrap());
     assert!(!remove_if_unchanged(&root, name, &new.identity).unwrap());
 }

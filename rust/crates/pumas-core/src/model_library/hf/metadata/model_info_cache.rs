@@ -15,7 +15,7 @@ use std::{
 };
 
 const BODY_LIMIT: usize = 4 * 1024 * 1024;
-const RECORD_LIMIT: usize = BODY_LIMIT + 64 * 1024;
+pub(in crate::model_library::hf) const RECORD_LIMIT: usize = BODY_LIMIT + 64 * 1024;
 const DEFAULT_COOLDOWN: u64 = 300;
 // Bound untrusted reset times to a representable, useful admission deadline.
 const MAX_COOLDOWN: u64 = 24 * 60 * 60;

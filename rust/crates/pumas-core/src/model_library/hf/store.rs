@@ -32,8 +32,16 @@ impl HuggingFaceClient {
                         )?),
                     };
                     // Files that could not be imported stay for the next start.
-                    if let Err(error) = super::legacy_cache::import(&cache_dir, &store) {
-                        tracing::warn!(%error, "Earlier Hugging Face cache files not imported");
+                    match super::legacy_cache::import(&cache_dir, &store) {
+                        Ok(imported) if imported.records == 0 => {}
+                        Ok(_) => {
+                            if let Err(error) = super::cache_bound::enforce(&store) {
+                                tracing::warn!(%error, "Hugging Face cache size bound not enforced");
+                            }
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, "Earlier Hugging Face cache files not imported");
+                        }
                     }
                     crate::Result::Ok(store)
                 });

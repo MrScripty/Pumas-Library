@@ -1,13 +1,15 @@
-//! HuggingFace search cache using SQLite.
+//! The one Hugging Face store: what Pumas has learned from Hugging Face, in
+//! `search.sqlite`.
 //!
-//! Provides intelligent caching for HuggingFace model searches:
-//! - Search results are reused until they are evicted; nothing expires by age
-//! - Model detail caching with lastModified-based invalidation
-//! - One size bound shared with the other HF cache stores, evicting the
-//!   records observed longest ago first (`hf::cache_bound`)
-//! - Graceful degradation when database unavailable
+//! - Searches, each the repositories Hugging Face listed for it
+//! - The local catalog: every repository seen, with full-text search
+//!   (`catalog`)
+//! - Repository file trees, model details and rate-limit cooldowns
+//!   (`records`)
 //!
-//! See CACHING.md for detailed documentation.
+//! Nothing expires by age. One size bound covers it all; the records observed
+//! longest ago go first (`hf::cache_bound`). Contract:
+//! `docs/contracts/hf-model-detail-cache.md`.
 
 use crate::error::{PumasError, Result};
 use crate::model_library::hf::cache_bound::{oldest_first, BoundRecord};
@@ -18,6 +20,13 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use tracing::debug;
+
+mod catalog;
+mod records;
+
+pub(crate) use catalog::{LearnedFrom, RepoFacts, RepoRow, RepoWrite};
+pub(crate) use records::{ImportRecord, TreeWrite};
+use records::{DETAIL_ROW_BYTES, TREE_ROW_BYTES};
 
 /// Default size bound for the Hugging Face caches together: about 2 GB, a
 /// rolling window the user can change (owner decision on #376).
@@ -45,20 +54,9 @@ const SIZE_BOUND_SCOPE: &str = "hf-cache-stores";
 const SEARCH_ROW_BYTES: &str = "(2 * (length(CAST(query_normalized AS BLOB)) \
      + COALESCE(length(CAST(kind AS BLOB)), 0) + 16) \
      + length(CAST(result_repo_ids AS BLOB)) + 2 * length(CAST(searched_at AS BLOB)) \
-     + COALESCE(length(CAST(seen_with AS BLOB)), 0) + 16 + 41)";
-
-/// A repository row's bytes against the size bound, as for searches: its
-/// stored values, plus `repo_id`, `last_accessed` and `last_modified` again
-/// in their indexes, plus a row id in each index, plus each b-tree entry's
-/// bookkeeping as for searches (24 for the table, 11 per index).
-const REPO_ROW_BYTES: &str = "(2 * length(CAST(repo_id AS BLOB)) \
-     + 2 * COALESCE(length(CAST(last_modified AS BLOB)), 0) \
-     + length(CAST(name AS BLOB)) + length(CAST(developer AS BLOB)) \
-     + length(CAST(kind AS BLOB)) + length(CAST(formats AS BLOB)) \
-     + length(CAST(quants AS BLOB)) + COALESCE(length(CAST(download_options AS BLOB)), 0) \
-     + length(CAST(url AS BLOB)) + length(CAST(cached_at AS BLOB)) \
-     + 2 * length(CAST(last_accessed AS BLOB)) + COALESCE(length(CAST(seen_with AS BLOB)), 0) \
-     + 3 * 8 + 3 * 8 + 24 + 3 * 11)";
+     + COALESCE(length(CAST(seen_with AS BLOB)), 0) \
+     + COALESCE(length(CAST(etag AS BLOB)), 0) \
+     + COALESCE(length(CAST(source_url AS BLOB)), 0) + 16 + 43)";
 
 /// Default search TTL (24 hours). No longer applied: kept for the
 /// configuration's shape.
@@ -190,14 +188,12 @@ pub struct HfSearchCache {
     /// Cache configuration.
     config: HfCacheConfig,
     _store_lifetime: crate::platform::store_lifetime::StoreLifetime,
-    /// Bytes this handle's writes grew the rows by (`SEARCH_ROW_BYTES`,
-    /// `REPO_ROW_BYTES`), each write's new size less the old size of the
-    /// rows it replaced, floored at 0. The size bound checks a write against
-    /// this instead of reading every row.
+    /// Bytes this handle's writes grew the rows by, each write's new size
+    /// less the old size of the rows it replaced, floored at 0. The size
+    /// bound checks a write against this instead of reading every row.
     grown: std::sync::atomic::AtomicU64,
-    /// Distinct per handle in this process, so a size-bound estimate made
-    /// from one handle's `grown` is not applied to another's.
-    handle_id: u64,
+    /// The size bound's figures from its last measurement, for this handle.
+    pub(crate) bound_estimate: Mutex<Option<crate::model_library::hf::cache_bound::Estimate>>,
     /// Full row reads, for tests that a write did not read every row.
     #[cfg(test)]
     row_scans: std::sync::atomic::AtomicUsize,
@@ -242,16 +238,14 @@ impl HfSearchCache {
             config,
             _store_lifetime: store_lifetime,
             grown: std::sync::atomic::AtomicU64::new(0),
-            handle_id: {
-                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            },
+            bound_estimate: Mutex::new(None),
             #[cfg(test)]
             row_scans: std::sync::atomic::AtomicUsize::new(0),
         };
 
+        #[cfg(unix)]
+        restrict_to_owner(db_path);
         cache.init_schema()?;
-        cache.add_seen_with_columns()?;
         cache.init_config()?;
         cache.migrate_size_bound()?;
         cache.dedupe_search_rows()?;
@@ -260,152 +254,118 @@ impl HfSearchCache {
         Ok(cache)
     }
 
-    /// Initialize database schema.
-    fn init_schema(&self) -> Result<()> {
+    /// Run a read against the store, naming it in a failure.
+    fn read<T>(
+        &self,
+        what: &str,
+        read: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<T> {
         let conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
             source: None,
         })?;
-
-        conn.execute_batch(
-            r#"
-            -- Search results cache
-            CREATE TABLE IF NOT EXISTS search_cache (
-                query_normalized TEXT NOT NULL,
-                kind TEXT,
-                result_limit INTEGER NOT NULL,
-                result_offset INTEGER NOT NULL,
-                result_repo_ids TEXT NOT NULL,
-                searched_at TEXT NOT NULL,
-                PRIMARY KEY (query_normalized, kind, result_limit, result_offset)
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_search_cache_time
-                ON search_cache(searched_at);
-
-            -- Repository details cache
-            CREATE TABLE IF NOT EXISTS repo_details (
-                repo_id TEXT PRIMARY KEY,
-                last_modified TEXT,
-                name TEXT NOT NULL,
-                developer TEXT NOT NULL,
-                kind TEXT NOT NULL,
-                formats TEXT NOT NULL,
-                quants TEXT NOT NULL,
-                download_options TEXT,
-                url TEXT NOT NULL,
-                downloads INTEGER,
-                total_size_bytes INTEGER,
-                cached_at TEXT NOT NULL,
-                last_accessed TEXT NOT NULL,
-                data_size_bytes INTEGER NOT NULL
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_repo_last_accessed
-                ON repo_details(last_accessed);
-            CREATE INDEX IF NOT EXISTS idx_repo_last_modified
-                ON repo_details(last_modified);
-
-            -- Configuration table
-            CREATE TABLE IF NOT EXISTS cache_config (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL
-            );
-            "#,
-        )
-        .map_err(|e| PumasError::Database {
-            message: format!("Failed to initialize schema: {}", e),
+        read(&conn).map_err(|e| PumasError::Database {
+            message: format!("Failed to {what} in the Hugging Face cache: {e}"),
             source: Some(e),
-        })?;
-
-        Ok(())
+        })
     }
 
-    /// Add the nullable `seen_with` tag to both tables of an older database.
-    /// Additive: existing rows keep `NULL` (not recorded), and older builds,
-    /// which name their columns, keep working against the same file.
-    fn add_seen_with_columns(&self) -> Result<()> {
-        let conn = self.conn.lock().map_err(|e| PumasError::Database {
+    /// Run a write in one transaction, naming it in a failure. Immediate: the
+    /// write lock is taken up front, waiting out the busy timeout, rather
+    /// than upgraded after the first read (which SQLite refuses at once when
+    /// another connection is writing).
+    fn write<T>(
+        &self,
+        what: &str,
+        write: impl FnOnce(&rusqlite::Transaction<'_>) -> rusqlite::Result<T>,
+    ) -> Result<T> {
+        let database_error = |e: rusqlite::Error| PumasError::Database {
+            message: format!("Failed to {what} in the Hugging Face cache: {e}"),
+            source: Some(e),
+        };
+        let mut conn = self.conn.lock().map_err(|e| PumasError::Database {
             message: format!("Failed to lock database: {}", e),
             source: None,
         })?;
-        for table in ["search_cache", "repo_details"] {
-            let has_column = conn
-                .prepare(&format!(
-                    "SELECT 1 FROM pragma_table_info('{table}') WHERE name = 'seen_with'"
-                ))
-                .and_then(|mut statement| statement.exists([]))
-                .map_err(|e| PumasError::Database {
-                    message: format!("Failed to inspect HF cache table {table}: {}", e),
-                    source: Some(e),
-                })?;
-            if !has_column {
-                match conn.execute(
-                    &format!("ALTER TABLE {table} ADD COLUMN seen_with TEXT"),
-                    [],
-                ) {
-                    Ok(_) => {}
-                    // Another process opening the same older database added
-                    // it between the check and the ALTER.
-                    Err(e) if e.to_string().contains("duplicate column name") => {}
-                    Err(e) => {
-                        return Err(PumasError::Database {
-                            message: format!(
-                                "Failed to add seen_with to HF cache table {table}: {}",
-                                e
-                            ),
-                            source: Some(e),
-                        })
-                    }
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(database_error)?;
+        let value = write(&tx).map_err(database_error)?;
+        tx.commit().map_err(database_error)?;
+        Ok(value)
+    }
+
+    /// Create the store, or bring an earlier build's to this shape, in one
+    /// transaction: interrupted, it stays as it was. Additive: an earlier
+    /// build still works on the result, as it names its columns.
+    fn init_schema(&self) -> Result<()> {
+        self.write("prepare the tables", |tx| {
+            tx.execute_batch(
+                r#"
+                CREATE TABLE IF NOT EXISTS search_cache (
+                    query_normalized TEXT NOT NULL,
+                    kind TEXT,
+                    result_limit INTEGER NOT NULL,
+                    result_offset INTEGER NOT NULL,
+                    result_repo_ids TEXT NOT NULL,
+                    searched_at TEXT NOT NULL,
+                    PRIMARY KEY (query_normalized, kind, result_limit, result_offset)
+                );
+                CREATE INDEX IF NOT EXISTS idx_search_cache_time
+                    ON search_cache(searched_at);
+
+                CREATE TABLE IF NOT EXISTS cache_config (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL
+                );
+                "#,
+            )?;
+            tx.execute_batch(records::SCHEMA)?;
+            // `seen_with`: `anonymous`, `token`, or NULL for a row written
+            // before it was recorded. `etag` and `source_url`: the validator
+            // of an anonymous search and the request it belongs to.
+            for (table, column) in [
+                ("search_cache", "seen_with"),
+                ("search_cache", "etag"),
+                ("search_cache", "source_url"),
+                ("repo_details", "seen_with"),
+            ] {
+                let missing: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1) \
+                        AND NOT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+                    [table, column],
+                    |row| row.get(0),
+                )?;
+                if missing {
+                    tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {column} TEXT"))?;
                 }
             }
-        }
-        Ok(())
+            catalog::upgrade(tx)
+        })
     }
 
+    /// Drop download choices extracted by an earlier version of the
+    /// extraction. The repositories and searches themselves stay.
     fn invalidate_stale_extraction_cache(&self) -> Result<()> {
-        let conn = self.conn.lock().map_err(|e| PumasError::Database {
-            message: format!("Failed to lock database: {}", e),
-            source: None,
-        })?;
-
-        let current: Option<String> = conn
-            .query_row(
-                "SELECT value FROM cache_config WHERE key = ?1",
-                params!["download_option_extraction_version"],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| PumasError::Database {
-                message: format!("Failed to read HF cache extraction version: {}", e),
-                source: Some(e),
-            })?;
-
-        if current.as_deref() != Some(&DOWNLOAD_OPTION_EXTRACTION_VERSION.to_string()) {
-            conn.execute("DELETE FROM search_cache", [])
-                .map_err(|e| PumasError::Database {
-                    message: format!("Failed to clear stale HF search cache: {}", e),
-                    source: Some(e),
-                })?;
-            conn.execute("DELETE FROM repo_details", [])
-                .map_err(|e| PumasError::Database {
-                    message: format!("Failed to clear stale HF repo details cache: {}", e),
-                    source: Some(e),
-                })?;
-            conn.execute(
-                "INSERT OR REPLACE INTO cache_config (key, value) VALUES (?1, ?2)",
-                params![
-                    "download_option_extraction_version",
-                    DOWNLOAD_OPTION_EXTRACTION_VERSION.to_string()
-                ],
-            )
-            .map_err(|e| PumasError::Database {
-                message: format!("Failed to update HF cache extraction version: {}", e),
-                source: Some(e),
-            })?;
-        }
-
-        Ok(())
+        const KEY: &str = "download_option_extraction_version";
+        self.write("check the extraction version", |tx| {
+            let current: Option<String> = tx
+                .query_row(
+                    "SELECT value FROM cache_config WHERE key = ?1",
+                    [KEY],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let version = DOWNLOAD_OPTION_EXTRACTION_VERSION.to_string();
+            if current.as_deref() != Some(&version) {
+                tx.execute("UPDATE repo_details SET download_options = '[]'", [])?;
+                tx.execute(
+                    "INSERT OR REPLACE INTO cache_config (key, value) VALUES (?1, ?2)",
+                    [KEY, version.as_str()],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     /// Initialize default configuration values.
@@ -658,178 +618,91 @@ impl HfSearchCache {
         limit: usize,
         offset: usize,
     ) -> Result<Option<Vec<HuggingFaceModel>>> {
-        let query_normalized = Self::normalize_query(query);
-
-        let conn = self.conn.lock().map_err(|e| PumasError::Database {
-            message: format!("Failed to lock database: {}", e),
-            source: None,
-        })?;
-
-        // Check search cache
-        let cached: Option<(String, String)> = conn
-            .query_row(
-                r#"
-                SELECT result_repo_ids, searched_at
-                FROM search_cache
-                WHERE query_normalized = ?1
-                  AND kind IS ?2
-                  AND result_limit = ?3
-                  AND result_offset = ?4
-                ORDER BY searched_at DESC
-                LIMIT 1
-                "#,
-                params![query_normalized, kind, limit as i64, offset as i64],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(|e| PumasError::Database {
-                message: format!("Failed to query search cache: {}", e),
-                source: Some(e),
-            })?;
-
-        let (repo_ids_json, searched_at_str) = match cached {
-            Some(c) => c,
-            None => return Ok(None),
-        };
-
-        let searched_at = chrono::DateTime::parse_from_rfc3339(&searched_at_str)
-            .map(|dt| dt.with_timezone(&chrono::Utc))
-            .map_err(|_e| PumasError::Database {
-                message: "Invalid searched_at timestamp".to_string(),
-                source: None,
-            })?;
-
-        // Parse repo IDs
-        let repo_ids: Vec<String> =
-            serde_json::from_str(&repo_ids_json).map_err(|e| PumasError::Database {
-                message: format!("Failed to parse repo IDs: {}", e),
-                source: None,
-            })?;
-
-        // Get details for each repo
-        let mut models = Vec::with_capacity(repo_ids.len());
-        let now = chrono::Utc::now().to_rfc3339();
-
-        for repo_id in &repo_ids {
-            let Some(details) = self.get_repo_details_internal(&conn, repo_id, &now)? else {
-                // Evicted since the search ran: ask Hugging Face again rather
-                // than answer with part of the result.
-                debug!(
-                    "Search cache for '{}' lost repository '{}' to eviction",
-                    query_normalized, repo_id
-                );
-                return Ok(None);
-            };
-            // A cached search result was observed when the search ran.
-            models.push(HuggingFaceModel {
-                observed_at: Some(searched_at.to_rfc3339()),
-                cached: true,
-                ..details.into()
-            });
-        }
-
-        debug!(
-            "Cache hit for search '{}': {} models",
-            query_normalized,
-            models.len()
-        );
-
-        Ok(Some(models))
+        Ok(self
+            .cached_search(query, kind, limit, offset)?
+            .map(|search| search.models))
     }
 
-    /// Internal helper to get repo details without locking.
-    fn get_repo_details_internal(
+    /// Hugging Face's own earlier answer to this search: the newest one that
+    /// covers `limit` results from `offset`. A search that asked for more
+    /// answers one that asks for fewer, and one that returned fewer than it
+    /// asked for has them all.
+    pub(crate) fn cached_search(
         &self,
-        conn: &Connection,
-        repo_id: &str,
-        now: &str,
-    ) -> Result<Option<CachedRepoDetails>> {
-        let row: Option<RepoDetailsRow> = conn
-            .query_row(
-                r#"
-                SELECT repo_id, last_modified, name, developer, kind,
-                       formats, quants, download_options, url,
-                       downloads, total_size_bytes, cached_at, seen_with
-                FROM repo_details
-                WHERE repo_id = ?1
-                "#,
-                params![repo_id],
-                repo_details_row,
-            )
-            .optional()
-            .map_err(|e| PumasError::Database {
-                message: format!("Failed to query repo details: {}", e),
-                source: Some(e),
-            })?;
-
-        let row = match row {
-            Some(r) => r,
-            None => return Ok(None),
-        };
-
-        // Update last_accessed. Timestamps vary in length, and the column is
-        // counted twice (row and index), so record any growth.
-        let previous: Option<i64> = conn
-            .query_row(
-                "SELECT length(CAST(last_accessed AS BLOB)) FROM repo_details WHERE repo_id = ?1",
-                params![repo_id],
-                |row| row.get(0),
-            )
-            .ok();
-        if conn
-            .execute(
-                "UPDATE repo_details SET last_accessed = ?1 WHERE repo_id = ?2",
-                params![now, repo_id],
-            )
-            .is_ok()
-        {
-            let now_len = i64::try_from(now.len()).unwrap_or(i64::MAX);
-            self.record_growth(2 * (now_len - previous.unwrap_or(0)));
-        }
-
-        Ok(Some(repo_details_from_row(row)))
+        query: &str,
+        kind: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Option<CachedSearch>> {
+        let query_normalized = Self::normalize_query(query);
+        self.read("look up a search", |conn| {
+            let mut searches = conn.prepare(
+                "SELECT result_repo_ids, searched_at, result_limit, etag, source_url, seen_with \
+                 FROM search_cache \
+                 WHERE query_normalized = ?1 AND kind IS ?2 AND result_offset = ?3 \
+                 ORDER BY searched_at DESC",
+            )?;
+            let mut rows = searches.query(params![query_normalized, kind, offset as i64])?;
+            while let Some(row) = rows.next()? {
+                let repo_ids: Vec<String> =
+                    serde_json::from_str(row.get_ref(0)?.as_str()?).unwrap_or_default();
+                let searched_at: String = row.get(1)?;
+                let asked = usize::try_from(row.get::<_, i64>(2)?).unwrap_or(0);
+                let covers = asked >= limit || repo_ids.len() < asked;
+                let Ok(searched_at) = chrono::DateTime::parse_from_rfc3339(&searched_at) else {
+                    continue;
+                };
+                if !covers {
+                    continue;
+                }
+                let wanted = repo_ids.len().min(limit);
+                let models = repo_ids
+                    .iter()
+                    .take(limit)
+                    .map(|repo_id| catalog::row_of(conn, repo_id))
+                    .collect::<rusqlite::Result<Vec<_>>>()?
+                    .into_iter()
+                    .flatten()
+                    // A cached result was observed when the search ran.
+                    .map(|row| HuggingFaceModel {
+                        observed_at: Some(searched_at.to_rfc3339()),
+                        cached: true,
+                        ..row.into_model()
+                    })
+                    .collect::<Vec<_>>();
+                if models.len() < wanted {
+                    // Some were evicted since: an earlier search may still
+                    // hold, else ask Hugging Face again rather than answer
+                    // with part of the result.
+                    continue;
+                }
+                return Ok(Some(CachedSearch {
+                    models,
+                    searched_at: searched_at.with_timezone(&chrono::Utc),
+                    same_limit: asked == limit,
+                    etag: row.get(3)?,
+                    source_url: row.get(4)?,
+                    seen_with: row
+                        .get::<_, Option<String>>(5)?
+                        .as_deref()
+                        .and_then(HfSeenWith::parse),
+                }));
+            }
+            Ok(None)
+        })
     }
 
     /// Every cached repository record without its download options, for
-    /// offline browsing.
-    ///
-    /// Read-only: unlike a search hit, this does not touch `last_accessed`,
-    /// so browsing the offline view does not reorder eviction. Download
-    /// options are not read (they come back empty): the offline view never
-    /// shows them, and they are most of each row.
+    /// offline browsing. Read-only.
     pub fn list_repo_summaries(&self) -> Result<Vec<CachedRepoDetails>> {
-        let conn = self.conn.lock().map_err(|e| PumasError::Database {
-            message: format!("Failed to lock database: {}", e),
-            source: None,
-        })?;
-        let mut statement = conn
-            .prepare(
-                r#"
-                SELECT repo_id, last_modified, name, developer, kind,
-                       formats, quants, NULL AS download_options, url,
-                       downloads, total_size_bytes, cached_at, seen_with
-                FROM repo_details
-                ORDER BY repo_id
-                "#,
-            )
-            .map_err(|e| PumasError::Database {
-                message: format!("Failed to prepare repo details listing: {}", e),
-                source: Some(e),
-            })?;
-        let rows = statement
-            .query_map([], repo_details_row)
-            .map_err(|e| PumasError::Database {
-                message: format!("Failed to list repo details: {}", e),
-                source: Some(e),
-            })?;
-        rows.map(|row| {
-            row.map(repo_details_from_row)
-                .map_err(|e| PumasError::Database {
-                    message: format!("Failed to read repo details row: {}", e),
-                    source: Some(e),
-                })
-        })
-        .collect()
+        Ok(self
+            .repo_rows()?
+            .into_iter()
+            .map(|row| CachedRepoDetails {
+                download_options: Vec::new(),
+                ..row.details
+            })
+            .collect())
     }
 
     /// Whether the cached repository row reports a Hugging Face
@@ -864,13 +737,7 @@ impl HfSearchCache {
 
     /// Get cached repo details if available.
     pub fn get_repo_details(&self, repo_id: &str) -> Result<Option<CachedRepoDetails>> {
-        let conn = self.conn.lock().map_err(|e| PumasError::Database {
-            message: format!("Failed to lock database: {}", e),
-            source: None,
-        })?;
-
-        let now = chrono::Utc::now().to_rfc3339();
-        self.get_repo_details_internal(&conn, repo_id, &now)
+        Ok(self.repo_row(repo_id)?.map(|row| row.details))
     }
 
     /// Check if cached repo needs refresh based on lastModified.
@@ -929,89 +796,121 @@ impl HfSearchCache {
         repo_ids: &[String],
         seen_with: Option<HfSeenWith>,
     ) -> Result<()> {
-        let query_normalized = Self::normalize_query(query);
-        let repo_ids_json = serde_json::to_string(repo_ids).map_err(|e| PumasError::Json {
+        self.record_search(
+            &SearchWrite {
+                query,
+                kind,
+                limit,
+                offset,
+                repo_ids,
+                seen_with,
+                etag: None,
+                source_url: None,
+            },
+            &[],
+        )
+    }
+
+    /// Store a search and the repositories it listed, together: a search is
+    /// never stored without them.
+    pub(crate) fn record_search(
+        &self,
+        search: &SearchWrite<'_>,
+        repos: &[RepoWrite<'_>],
+    ) -> Result<()> {
+        let query = Self::normalize_query(search.query);
+        let repo_ids = serde_json::to_string(search.repo_ids).map_err(|e| PumasError::Json {
             message: format!("Failed to serialize repo IDs: {}", e),
             source: None,
         })?;
-        let now = chrono::Utc::now().to_rfc3339();
-
-        let mut conn = self.conn.lock().map_err(|e| PumasError::Database {
-            message: format!("Failed to lock database: {}", e),
-            source: None,
+        let key = params![
+            query,
+            search.kind,
+            search.limit as i64,
+            search.offset as i64
+        ];
+        const KEY: &str = "query_normalized = ?1 AND kind IS ?2 AND result_limit = ?3 \
+             AND result_offset = ?4";
+        let grown = self.write("store a search", |tx| {
+            let mut grown = 0;
+            for repo in repos {
+                grown += catalog::put_repo(tx, repo)?;
+            }
+            // The key's `kind` is nullable and SQLite keeps NULLs distinct in
+            // a primary key, so `INSERT OR REPLACE` alone would add a second
+            // row for a search with no kind. Replace every row for the key,
+            // keeping the newest row's tag when this write has none.
+            let bytes = || {
+                tx.query_row(
+                    &format!(
+                        "SELECT COALESCE(SUM({SEARCH_ROW_BYTES}), 0) FROM search_cache WHERE {KEY}"
+                    ),
+                    key,
+                    |row| row.get::<_, i64>(0),
+                )
+            };
+            let replaced = bytes()?;
+            let kept_tag: Option<String> = tx
+                .query_row(
+                    &format!(
+                        "SELECT seen_with FROM search_cache WHERE {KEY} \
+                         ORDER BY searched_at DESC LIMIT 1"
+                    ),
+                    key,
+                    |row| row.get(0),
+                )
+                .optional()?
+                .flatten();
+            tx.execute(&format!("DELETE FROM search_cache WHERE {KEY}"), key)?;
+            tx.execute(
+                "INSERT INTO search_cache (query_normalized, kind, result_limit, result_offset, \
+                     result_repo_ids, searched_at, seen_with, etag, source_url) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    query,
+                    search.kind,
+                    search.limit as i64,
+                    search.offset as i64,
+                    repo_ids,
+                    chrono::Utc::now().to_rfc3339(),
+                    search
+                        .seen_with
+                        .map(HfSeenWith::as_str)
+                        .or(kept_tag.as_deref()),
+                    search.etag,
+                    search.source_url,
+                ],
+            )?;
+            Ok(grown + bytes()? - replaced)
         })?;
-        let database_error = |e: rusqlite::Error| PumasError::Database {
-            message: format!("Failed to cache search results: {}", e),
-            source: Some(e),
-        };
-
-        // The key's `kind` is nullable and SQLite keeps NULLs distinct in a
-        // primary key, so `INSERT OR REPLACE` alone would add a second row
-        // for a search with no kind. Replace every row for the key instead,
-        // keeping the newest row's tag when this write has none.
-        // Immediate: the write lock is taken up front, waiting out the busy
-        // timeout, rather than upgraded after the first read (which SQLite
-        // refuses at once when another connection is writing).
-        let tx = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(database_error)?;
-        let key_bytes = |tx: &rusqlite::Transaction<'_>| {
-            tx.query_row(
-                &format!(
-                    "SELECT COALESCE(SUM({SEARCH_ROW_BYTES}), 0) FROM search_cache \
-                     WHERE query_normalized = ?1 AND kind IS ?2 \
-                     AND result_limit = ?3 AND result_offset = ?4"
-                ),
-                params![query_normalized, kind, limit as i64, offset as i64],
-                |row| row.get::<_, i64>(0),
-            )
-        };
-        let replaced = key_bytes(&tx).map_err(database_error)?;
-        let kept_tag: Option<String> = tx
-            .query_row(
-                "SELECT seen_with FROM search_cache WHERE query_normalized = ?1 AND kind IS ?2 \
-                 AND result_limit = ?3 AND result_offset = ?4 ORDER BY searched_at DESC LIMIT 1",
-                params![query_normalized, kind, limit as i64, offset as i64],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(database_error)?
-            .flatten();
-        tx.execute(
-            "DELETE FROM search_cache WHERE query_normalized = ?1 AND kind IS ?2 \
-             AND result_limit = ?3 AND result_offset = ?4",
-            params![query_normalized, kind, limit as i64, offset as i64],
-        )
-        .map_err(database_error)?;
-        tx.execute(
-            r#"
-            INSERT INTO search_cache
-            (query_normalized, kind, result_limit, result_offset, result_repo_ids, searched_at,
-             seen_with)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-            "#,
-            params![
-                query_normalized,
-                kind,
-                limit as i64,
-                offset as i64,
-                repo_ids_json,
-                now,
-                seen_with.map(HfSeenWith::as_str).or(kept_tag.as_deref())
-            ],
-        )
-        .map_err(database_error)?;
-        let written = key_bytes(&tx).map_err(database_error)?;
-        tx.commit().map_err(database_error)?;
-        self.record_growth(written - replaced);
-
-        debug!(
-            "Cached search '{}' with {} results",
-            query_normalized,
-            repo_ids.len()
-        );
-
+        self.record_growth(grown);
         Ok(())
+    }
+
+    /// Hugging Face confirmed (304) that the search it answered at
+    /// `searched_at` still stands: it, and the repositories it listed, were
+    /// observed now.
+    pub(crate) fn confirm_search(
+        &self,
+        source_url: &str,
+        searched_at: chrono::DateTime<chrono::Utc>,
+        repo_ids: &[String],
+    ) -> Result<()> {
+        self.write("confirm a search", |tx| {
+            let now = chrono::Utc::now().to_rfc3339();
+            tx.execute(
+                "UPDATE search_cache SET searched_at = ?1 WHERE source_url = ?2 \
+                 AND searched_at = ?3",
+                params![now, source_url, searched_at.to_rfc3339()],
+            )?;
+            for repo_id in repo_ids {
+                tx.execute(
+                    "UPDATE repo_details SET cached_at = ?1 WHERE repo_id = ?2",
+                    params![now, repo_id],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     /// Cache repository details.
@@ -1039,7 +938,14 @@ impl HfSearchCache {
         download_options: &[DownloadOption],
         seen_with: Option<HfSeenWith>,
     ) -> Result<()> {
-        self.write_repo_details(model, download_options, seen_with, false)
+        self.put_repo(&RepoWrite {
+            model,
+            download_options: Some(download_options),
+            seen_with,
+            facts: None,
+            learned_from: LearnedFrom::Search,
+            observed_at: Some(chrono::Utc::now()),
+        })
     }
 
     /// Rewrite a repository row from data already held (a cache hit's
@@ -1051,116 +957,27 @@ impl HfSearchCache {
         model: &HuggingFaceModel,
         seen_with: Option<HfSeenWith>,
     ) -> Result<()> {
-        self.write_repo_details(model, &model.download_options, seen_with, true)
+        self.put_repo(&RepoWrite {
+            model,
+            download_options: Some(&model.download_options),
+            seen_with,
+            facts: None,
+            learned_from: LearnedFrom::Search,
+            observed_at: None,
+        })
     }
 
-    fn write_repo_details(
-        &self,
-        model: &HuggingFaceModel,
-        download_options: &[DownloadOption],
-        seen_with: Option<HfSeenWith>,
-        keep_cached_at: bool,
-    ) -> Result<()> {
-        let formats_json = serde_json::to_string(&model.formats).unwrap_or_else(|_| "[]".into());
-        let quants_json = serde_json::to_string(&model.quants).unwrap_or_else(|_| "[]".into());
-        let download_options_json =
-            serde_json::to_string(download_options).unwrap_or_else(|_| "[]".into());
-
-        let now = chrono::Utc::now().to_rfc3339();
-
-        // Estimate data size for LRU tracking
-        let data_size = formats_json.len()
-            + quants_json.len()
-            + download_options_json.len()
-            + model.repo_id.len()
-            + model.name.len()
-            + model.developer.len()
-            + model.kind.len()
-            + model.url.len()
-            + 200; // Base overhead
-
-        let mut conn = self.conn.lock().map_err(|e| PumasError::Database {
-            message: format!("Failed to lock database: {}", e),
-            source: None,
-        })?;
-        // One transaction: the sizes before and after are this write's, and
-        // a failure records no growth for a write that did not happen.
-        // Immediate, as for searches: take the write lock up front.
-        let tx = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| PumasError::Database {
-                message: format!("Failed to cache repo details: {}", e),
-                source: Some(e),
-            })?;
-        let row_bytes = |tx: &rusqlite::Transaction<'_>| {
-            tx.query_row(
-                &format!(
-                    "SELECT COALESCE(SUM({REPO_ROW_BYTES}), 0) FROM repo_details \
-                     WHERE repo_id = ?1"
-                ),
-                params![model.repo_id],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(|e| PumasError::Database {
-                message: format!("Failed to size cached repo details: {}", e),
-                source: Some(e),
-            })
-        };
-        let replaced = row_bytes(&tx)?;
-
-        tx.execute(
-            r#"
-            INSERT OR REPLACE INTO repo_details
-            (repo_id, last_modified, name, developer, kind, formats, quants,
-             download_options, url, downloads, total_size_bytes,
-             cached_at, last_accessed, data_size_bytes, seen_with)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
-                    CASE WHEN ?16 THEN COALESCE(
-                        (SELECT cached_at FROM repo_details WHERE repo_id = ?1), ?12)
-                    ELSE ?12 END,
-                    ?13, ?14,
-                    COALESCE(?15, (SELECT seen_with FROM repo_details WHERE repo_id = ?1)))
-            "#,
-            params![
-                model.repo_id,
-                model.release_date,
-                model.name,
-                model.developer,
-                model.kind,
-                formats_json,
-                quants_json,
-                download_options_json,
-                model.url,
-                model.downloads.map(|d| d as i64),
-                model.total_size_bytes.map(|s| s as i64),
-                now,
-                now,
-                data_size as i64,
-                seen_with.map(HfSeenWith::as_str),
-                keep_cached_at
-            ],
-        )
-        .map_err(|e| PumasError::Database {
-            message: format!("Failed to cache repo details: {}", e),
-            source: Some(e),
-        })?;
-
-        let written = row_bytes(&tx)?;
-        tx.commit().map_err(|e| PumasError::Database {
-            message: format!("Failed to cache repo details: {}", e),
-            source: Some(e),
-        })?;
-        self.record_growth(written - replaced);
-        debug!("Cached repo details for '{}'", model.repo_id);
-
-        // The caller enforces the size bound once per batch of writes, over
-        // every HF cache store (`HuggingFaceClient::enforce_cache_bound`).
+    fn put_repo(&self, repo: &RepoWrite<'_>) -> Result<()> {
+        let grown = self.write("store a repository", |tx| catalog::put_repo(tx, repo))?;
+        self.record_growth(grown);
+        // The caller enforces the size bound once per batch of writes
+        // (`HuggingFaceClient::enforce_cache_bound`).
         Ok(())
     }
 
-    /// Evict this store's records observed longest ago until it alone fits
-    /// `max_size_bytes`. A `HuggingFaceClient` enforces the bound over all
-    /// its cache stores instead; this serves a search cache used on its own.
+    /// Evict the records observed longest ago until the store fits
+    /// `max_size_bytes`. A `HuggingFaceClient` enforces the bound after its
+    /// own writes; this serves a store used on its own.
     pub fn check_and_evict(&self) -> Result<usize> {
         let max_size_bytes = self.get_config()?.max_size_bytes;
         let victims = oldest_first(self.bound_records()?, max_size_bytes, |_| true);
@@ -1169,109 +986,102 @@ impl HfSearchCache {
     }
 
     /// Every row as a record against the size bound, sized by its stored
-    /// bytes and the copies its table's indexes keep (`SEARCH_ROW_BYTES`,
-    /// `REPO_ROW_BYTES`). A row whose time cannot be read counts as the
-    /// oldest.
-    pub(crate) fn bound_records(&self) -> Result<Vec<BoundRecord<SearchCacheKey>>> {
+    /// bytes and the copies its indexes keep. A row whose time cannot be read
+    /// counts as the oldest.
+    pub(crate) fn bound_records(&self) -> Result<Vec<BoundRecord<StoreKey>>> {
         self.count_row_scan();
-        let conn = self.conn.lock().map_err(|e| PumasError::Database {
-            message: format!("Failed to lock database: {}", e),
-            source: None,
-        })?;
-        let observed = |value: String| {
-            chrono::DateTime::parse_from_rfc3339(&value)
-                .map(|time| time.with_timezone(&chrono::Utc))
-                .unwrap_or(chrono::DateTime::UNIX_EPOCH)
-        };
-        let database_error = |e: rusqlite::Error| PumasError::Database {
-            message: format!("Failed to list HF cache rows for the size bound: {}", e),
-            source: Some(e),
-        };
-        let mut records = Vec::new();
-        let mut statement = conn
-            .prepare(&format!(
-                "SELECT query_normalized, kind, result_limit, result_offset, searched_at, \
-                 {SEARCH_ROW_BYTES} FROM search_cache"
-            ))
-            .map_err(database_error)?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((
-                    SearchCacheKey::Search {
-                        query: row.get(0)?,
-                        kind: row.get(1)?,
-                        limit: row.get(2)?,
-                        offset: row.get(3)?,
-                        at: String::new(),
-                    },
-                    row.get::<_, String>(4)?,
-                    row.get::<_, i64>(5)?,
-                ))
-            })
-            .map_err(database_error)?;
-        for row in rows {
-            let (mut key, stored_at, bytes) = row.map_err(database_error)?;
-            if let SearchCacheKey::Search { at, .. } = &mut key {
-                at.clone_from(&stored_at);
-            }
-            records.push(BoundRecord {
-                observed: observed(stored_at),
-                bytes: u64::try_from(bytes).unwrap_or(0),
-                key,
-            });
-        }
-        drop(statement);
-        let mut statement = conn
-            .prepare(&format!(
-                "SELECT repo_id, cached_at, {REPO_ROW_BYTES} FROM repo_details"
-            ))
-            .map_err(database_error)?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })
-            .map_err(database_error)?;
-        for row in rows {
-            let (repo_id, at, bytes) = row.map_err(database_error)?;
-            records.push(BoundRecord {
-                observed: observed(at.clone()),
-                bytes: u64::try_from(bytes).unwrap_or(0),
-                key: SearchCacheKey::Repo { repo_id, at },
-            });
-        }
-        Ok(records)
+        let repo_row_bytes = catalog::repo_row_bytes();
+        self.read("list the records", |conn| {
+            let mut records = Vec::new();
+            let mut list =
+                |sql: String,
+                 key: &dyn Fn(&rusqlite::Row<'_>, String) -> rusqlite::Result<StoreKey>|
+                 -> rusqlite::Result<()> {
+                    let mut statement = conn.prepare(&sql)?;
+                    let mut rows = statement.query([])?;
+                    while let Some(row) = rows.next()? {
+                        let at: String = row.get(0)?;
+                        records.push(BoundRecord {
+                            observed: chrono::DateTime::parse_from_rfc3339(&at)
+                                .map(|time| time.with_timezone(&chrono::Utc))
+                                .unwrap_or(chrono::DateTime::UNIX_EPOCH),
+                            bytes: u64::try_from(row.get::<_, i64>(1)?).unwrap_or(0),
+                            key: key(row, at)?,
+                        });
+                    }
+                    Ok(())
+                };
+            list(
+                format!(
+                    "SELECT searched_at, {SEARCH_ROW_BYTES}, query_normalized, kind, \
+                     result_limit, result_offset FROM search_cache"
+                ),
+                &|row, at| {
+                    Ok(StoreKey::Search {
+                        query: row.get(2)?,
+                        kind: row.get(3)?,
+                        limit: row.get(4)?,
+                        offset: row.get(5)?,
+                        at,
+                    })
+                },
+            )?;
+            list(
+                format!("SELECT cached_at, {repo_row_bytes}, repo_id FROM repo_details"),
+                &|row, at| {
+                    Ok(StoreKey::Repo {
+                        repo_id: row.get(2)?,
+                        at,
+                    })
+                },
+            )?;
+            list(
+                format!("SELECT cached_at, {TREE_ROW_BYTES}, repo_id, revision FROM repo_trees"),
+                &|row, at| {
+                    Ok(StoreKey::Tree {
+                        repo_id: row.get(2)?,
+                        revision: row.get(3)?,
+                        at,
+                    })
+                },
+            )?;
+            list(
+                format!("SELECT observed_at, {DETAIL_ROW_BYTES}, record_key FROM model_details"),
+                &|row, at| {
+                    Ok(StoreKey::Detail {
+                        key: row.get(2)?,
+                        at,
+                    })
+                },
+            )?;
+            Ok(records)
+        })
     }
 
-    /// The bytes the search store counts against the size bound: every
-    /// row's estimate (as `bound_records` gives it) plus the schema pages.
-    /// Reads every row, so it runs when the stores are measured, not per
-    /// write.
-    pub(crate) fn store_bytes(&self) -> Result<u64> {
+    /// The bytes each part of the store counts against the size bound: every
+    /// row's estimate (as `bound_records` gives it), and the schema pages
+    /// with the searches. Reads every row, so it runs when the store is
+    /// measured, not per write.
+    pub(crate) fn usage(&self) -> Result<StoreUsage> {
         self.count_row_scan();
-        let conn = self.conn.lock().map_err(|e| PumasError::Database {
-            message: format!("Failed to lock database: {}", e),
-            source: None,
-        })?;
-        let rows: i64 = conn
-            .query_row(
-                &format!(
-                    "SELECT (SELECT COALESCE(SUM({SEARCH_ROW_BYTES}), 0) FROM search_cache) \
-                          + (SELECT COALESCE(SUM({REPO_ROW_BYTES}), 0) FROM repo_details)"
-                ),
-                [],
-                |row| row.get(0),
-            )
-            .map_err(|e| PumasError::Database {
-                message: format!("Failed to measure the HF search cache: {}", e),
-                source: Some(e),
-            })?;
-        Ok(u64::try_from(rows)
-            .unwrap_or(0)
-            .saturating_add(Self::schema_bytes_of(&conn)?))
+        let repo_row_bytes = catalog::repo_row_bytes();
+        self.read("measure the records", |conn| {
+            let sum = |bytes: &str, table: &str| {
+                conn.query_row(
+                    &format!("SELECT COALESCE(SUM({bytes}), 0) FROM {table}"),
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map(|bytes| u64::try_from(bytes).unwrap_or(0))
+            };
+            Ok(StoreUsage {
+                search: sum(SEARCH_ROW_BYTES, "search_cache")?
+                    .saturating_add(sum(&repo_row_bytes, "repo_details")?)
+                    .saturating_add(schema_bytes_of(conn)?),
+                tree: sum(TREE_ROW_BYTES, "repo_trees")?,
+                detail: sum(DETAIL_ROW_BYTES, "model_details")?,
+            })
+        })
     }
 
     fn record_growth(&self, bytes: i64) {
@@ -1288,11 +1098,6 @@ impl HfSearchCache {
         self.grown.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// This handle's id among the handles opened in this process.
-    pub(crate) fn handle_id(&self) -> u64 {
-        self.handle_id
-    }
-
     #[cfg(test)]
     pub(crate) fn row_scans(&self) -> usize {
         self.row_scans.load(std::sync::atomic::Ordering::Relaxed)
@@ -1307,35 +1112,11 @@ impl HfSearchCache {
     #[cfg(not(test))]
     fn count_row_scan(&self) {}
 
-    /// The pages every SQLite database holds whatever its rows: the header
-    /// page and one root page per table and index. Counted against the
-    /// bound, never evicted.
+    /// The pages the store holds whatever its rows: the header page and one
+    /// root page per table and index. Counted against the bound, never
+    /// evicted.
     pub(crate) fn schema_bytes(&self) -> Result<u64> {
-        let conn = self.conn.lock().map_err(|e| PumasError::Database {
-            message: format!("Failed to lock database: {}", e),
-            source: None,
-        })?;
-        Self::schema_bytes_of(&conn)
-    }
-
-    fn schema_bytes_of(conn: &Connection) -> Result<u64> {
-        let database_error = |e: rusqlite::Error| PumasError::Database {
-            message: format!("Failed to read the HF search cache schema: {}", e),
-            source: Some(e),
-        };
-        let trees: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE rootpage > 0",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(database_error)?;
-        let page_size: i64 = conn
-            .query_row("PRAGMA page_size", [], |row| row.get(0))
-            .map_err(database_error)?;
-        Ok(u64::try_from(trees.saturating_add(1))
-            .unwrap_or(0)
-            .saturating_mul(u64::try_from(page_size).unwrap_or(0)))
+        self.read("measure the schema", schema_bytes_of)
     }
 
     /// Return the database's free pages to the file system, after evictions
@@ -1355,97 +1136,153 @@ impl HfSearchCache {
 
     /// Delete the given rows in one transaction, each only if it still
     /// holds the observation that was measured. Returns how many went.
-    pub(crate) fn remove_bound_records(&self, keys: &[SearchCacheKey]) -> Result<usize> {
+    pub(crate) fn remove_bound_records(&self, keys: &[StoreKey]) -> Result<usize> {
         if keys.is_empty() {
             return Ok(0);
         }
-        let mut conn = self.conn.lock().map_err(|e| PumasError::Database {
-            message: format!("Failed to lock database: {}", e),
-            source: None,
-        })?;
-        let database_error = |e: rusqlite::Error| PumasError::Database {
-            message: format!("Failed to evict HF cache rows: {}", e),
-            source: Some(e),
-        };
-        let tx = conn.transaction().map_err(database_error)?;
-        let mut removed = 0;
-        for key in keys {
-            removed += match key {
-                SearchCacheKey::Search {
-                    query,
-                    kind,
-                    limit,
-                    offset,
-                    at,
-                } => tx.execute(
-                    "DELETE FROM search_cache WHERE query_normalized = ?1 AND kind IS ?2 \
-                     AND result_limit = ?3 AND result_offset = ?4 AND searched_at = ?5",
-                    params![query, kind, limit, offset, at],
-                ),
-                SearchCacheKey::Repo { repo_id, at } => tx.execute(
-                    "DELETE FROM repo_details WHERE repo_id = ?1 AND cached_at = ?2",
-                    params![repo_id, at],
-                ),
+        let removed = self.write("evict records", |tx| {
+            let mut removed = 0;
+            for key in keys {
+                removed += match key {
+                    StoreKey::Search {
+                        query,
+                        kind,
+                        limit,
+                        offset,
+                        at,
+                    } => tx.execute(
+                        "DELETE FROM search_cache WHERE query_normalized = ?1 AND kind IS ?2 \
+                         AND result_limit = ?3 AND result_offset = ?4 AND searched_at = ?5",
+                        params![query, kind, limit, offset, at],
+                    ),
+                    StoreKey::Repo { repo_id, at } => tx.execute(
+                        "DELETE FROM repo_details WHERE repo_id = ?1 AND cached_at = ?2",
+                        params![repo_id, at],
+                    ),
+                    StoreKey::Tree {
+                        repo_id,
+                        revision,
+                        at,
+                    } => tx.execute(
+                        "DELETE FROM repo_trees WHERE repo_id = ?1 AND revision = ?2 \
+                         AND cached_at = ?3",
+                        params![repo_id, revision, at],
+                    ),
+                    StoreKey::Detail { key, at } => tx.execute(
+                        "DELETE FROM model_details WHERE record_key = ?1 AND observed_at = ?2",
+                        params![key, at],
+                    ),
+                }?;
             }
-            .map_err(database_error)?;
-        }
-        tx.commit().map_err(database_error)?;
-        debug!("Evicted {removed} HF search cache rows");
+            Ok(removed)
+        })?;
+        debug!("Evicted {removed} Hugging Face cache records");
         Ok(removed)
     }
 
     /// Get cache statistics.
     pub fn get_stats(&self) -> Result<CacheStats> {
-        let conn = self.conn.lock().map_err(|e| PumasError::Database {
-            message: format!("Failed to lock database: {}", e),
-            source: None,
-        })?;
-
-        let search_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM search_cache", [], |row| row.get(0))
-            .unwrap_or(0);
-
-        let repo_count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM repo_details", [], |row| row.get(0))
-            .unwrap_or(0);
-
-        drop(conn);
-        let total_size = self
-            .bound_records()?
-            .iter()
-            .fold(0_u64, |total, record| total.saturating_add(record.bytes));
-        let config = self.get_config()?;
-
+        let count = |table: &str| {
+            self.read("count the records", |conn| {
+                conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                    row.get::<_, usize>(0)
+                })
+            })
+        };
         Ok(CacheStats {
-            search_count: search_count as usize,
-            repo_count: repo_count as usize,
-            total_size_bytes: total_size,
-            max_size_bytes: config.max_size_bytes,
+            search_count: count("search_cache")?,
+            repo_count: count("repo_details")?,
+            total_size_bytes: self
+                .bound_records()?
+                .iter()
+                .fold(0_u64, |total, record| total.saturating_add(record.bytes)),
+            max_size_bytes: self.get_config()?.max_size_bytes,
         })
     }
 
     /// Clear all cached data.
     pub fn clear(&self) -> Result<()> {
-        let conn = self.conn.lock().map_err(|e| PumasError::Database {
-            message: format!("Failed to lock database: {}", e),
-            source: None,
+        self.write("clear the records", |tx| {
+            for table in [
+                "search_cache",
+                "repo_details",
+                "repo_trees",
+                "model_details",
+            ] {
+                tx.execute(&format!("DELETE FROM {table}"), [])?;
+            }
+            Ok(())
         })?;
-
-        conn.execute("DELETE FROM search_cache", [])
-            .map_err(|e| PumasError::Database {
-                message: format!("Failed to clear search cache: {}", e),
-                source: Some(e),
-            })?;
-
-        conn.execute("DELETE FROM repo_details", [])
-            .map_err(|e| PumasError::Database {
-                message: format!("Failed to clear repo details: {}", e),
-                source: Some(e),
-            })?;
-
         debug!("Cleared all cache data");
-
         Ok(())
+    }
+}
+
+/// The store holds what the user's token could see, including private and
+/// gated repositories: keep it to this user, as the cache directory is.
+#[cfg(unix)]
+fn restrict_to_owner(db_path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Err(error) = std::fs::set_permissions(db_path, std::fs::Permissions::from_mode(0o600)) {
+        tracing::warn!(
+            path = %db_path.display(),
+            %error,
+            "Could not make the Hugging Face cache owner-only"
+        );
+    }
+}
+
+fn schema_bytes_of(conn: &Connection) -> rusqlite::Result<u64> {
+    let trees: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE rootpage > 0",
+        [],
+        |row| row.get(0),
+    )?;
+    let page_size: i64 = conn.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+    Ok(u64::try_from(trees.saturating_add(1))
+        .unwrap_or(0)
+        .saturating_mul(u64::try_from(page_size).unwrap_or(0)))
+}
+
+/// Hugging Face's earlier answer to a search, from the store.
+#[derive(Debug, Clone)]
+pub(crate) struct CachedSearch {
+    pub(crate) models: Vec<HuggingFaceModel>,
+    pub(crate) searched_at: chrono::DateTime<chrono::Utc>,
+    /// Whether that search asked for exactly this many results, so its
+    /// validator belongs to the same request.
+    pub(crate) same_limit: bool,
+    pub(crate) etag: Option<String>,
+    pub(crate) source_url: Option<String>,
+    pub(crate) seen_with: Option<HfSeenWith>,
+}
+
+/// A search to store: Hugging Face's answer to it, in its order.
+pub(crate) struct SearchWrite<'a> {
+    pub(crate) query: &'a str,
+    pub(crate) kind: Option<&'a str>,
+    pub(crate) limit: usize,
+    pub(crate) offset: usize,
+    pub(crate) repo_ids: &'a [String],
+    /// `None` keeps the stored tag.
+    pub(crate) seen_with: Option<HfSeenWith>,
+    pub(crate) etag: Option<&'a str>,
+    pub(crate) source_url: Option<&'a str>,
+}
+
+/// Bytes each part of the store holds against the size bound.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StoreUsage {
+    pub(crate) search: u64,
+    pub(crate) tree: u64,
+    pub(crate) detail: u64,
+}
+
+impl StoreUsage {
+    pub(crate) fn total(self) -> u64 {
+        self.search
+            .saturating_add(self.tree)
+            .saturating_add(self.detail)
     }
 }
 
@@ -1509,21 +1346,29 @@ pub struct CacheStats {
     pub max_size_bytes: u64,
 }
 
-/// A search-cache row, as the size bound names it for eviction.
+/// A record, as the size bound names it for eviction. `at` is its stored
+/// observation time: a record rewritten since it was measured is a newer
+/// observation and is not evicted.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SearchCacheKey {
+pub(crate) enum StoreKey {
     Search {
         query: String,
         kind: Option<String>,
         limit: i64,
         offset: i64,
-        /// The row's stored `searched_at`: a row rewritten since it was
-        /// measured is a newer observation and is not evicted.
         at: String,
     },
     Repo {
         repo_id: String,
-        /// The row's stored `cached_at`, as for searches.
+        at: String,
+    },
+    Tree {
+        repo_id: String,
+        revision: String,
+        at: String,
+    },
+    Detail {
+        key: String,
         at: String,
     },
 }

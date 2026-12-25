@@ -371,6 +371,8 @@ impl PumasApi {
     ///   `refresh` asks again)
     /// - Model details including download sizes are enriched from cache
     /// - Falls back to the API when the search is not cached
+    /// - When Hugging Face does not answer, returns the models Pumas has seen
+    ///   that match (marked `cached`), and fails only when there are none
     pub async fn search_hf_models(
         &self,
         query: &str,
@@ -422,6 +424,19 @@ impl PumasApi {
             refresh,
         )
         .await
+    }
+
+    /// Search Hugging Face for a person, answering from the local cache when
+    /// it can: the stored answer to the same search, or, when Hugging Face
+    /// does not answer or the options ask for them, the models Pumas has
+    /// seen. The answer says where it comes from.
+    pub async fn search_hf_models_answer(
+        &self,
+        params: &model_library::HfSearchParams,
+        options: &model_library::HfSearchOptions,
+    ) -> Result<model_library::HfSearchAnswer> {
+        self.try_primary()?;
+        super::state_hf::search_hf_models_answer(self.primary(), params, options).await
     }
 
     /// The size bound over the Hugging Face caches and what each store holds.
@@ -4960,11 +4975,11 @@ pub(super) mod tests {
             last_modified: None,
             cache_version: crate::model_library::REPO_FILE_TREE_VERSION,
         };
-        std::fs::write(
-            root.path().join("cache/hf_acme_model_files.json"),
-            serde_json::to_vec(&tree).unwrap(),
-        )
-        .unwrap();
+        api.primary()
+            .hf_client
+            .as_ref()
+            .unwrap()
+            .seed_test_tree("main", &tree);
 
         let result = api
             .resume_partial_download_with_ticket(&model_id, &token)
@@ -5010,11 +5025,11 @@ pub(super) mod tests {
             last_modified: None,
             cache_version: crate::model_library::REPO_FILE_TREE_VERSION,
         };
-        std::fs::write(
-            root.path().join("cache/hf_acme_model_files.json"),
-            serde_json::to_vec(&tree).unwrap(),
-        )
-        .unwrap();
+        api.primary()
+            .hf_client
+            .as_ref()
+            .unwrap()
+            .seed_test_tree("main", &tree);
         let (requested, request_received) = tokio::sync::oneshot::channel();
         let mut server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();

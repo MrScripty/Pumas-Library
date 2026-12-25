@@ -2,20 +2,30 @@
 //!
 //! Provides search against the HuggingFace Hub API with transparent
 //! SQLite caching, result enrichment with download options, and
-//! conversion from API response types to internal model types.
+//! conversion from API response types to internal model types. `answer` decides
+//! whether Hugging Face or the local store answers.
 
+use super::metadata::Visibility;
 use super::types::{infer_pipeline_tag_from_config, HfSearchResult, HfSibling};
 use super::HuggingFaceClient;
-use crate::error::{PumasError, Result};
+use crate::error::Result;
+use crate::model_library::hf_cache::{
+    CachedSearch, LearnedFrom, RepoFacts, RepoWrite, SearchWrite,
+};
 use crate::model_library::sharding::group_weight_files;
 use crate::model_library::types::HfSeenWith;
 use crate::model_library::types::{HfSearchParams, HuggingFaceModel, RepoFileTree};
-use crate::model_library::HfSearchCache;
 use crate::models::{DownloadOption, FileGroup};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, OnceLock};
-use tracing::{debug, info, warn};
+use std::sync::OnceLock;
+use tracing::{debug, warn};
 
+mod answer;
+
+pub(super) use answer::SearchCoordination;
+use answer::SearchFailure;
+
+const DEFAULT_SEARCH_LIMIT: usize = 20;
 const MIN_QUANT_COVERAGE_GAP_BYTES: u64 = 5 * 1024 * 1024 * 1024;
 const MIN_EXPECTED_QUANT_COVERAGE_PERCENT: u64 = 90;
 
@@ -112,92 +122,46 @@ fn likely_missing_quant_variants(
     gap > MIN_QUANT_COVERAGE_GAP_BYTES && coverage_percent < MIN_EXPECTED_QUANT_COVERAGE_PERCENT
 }
 
-async fn get_cached_search_results_async(
-    cache: Arc<HfSearchCache>,
-    query: String,
-    kind: Option<String>,
-    limit: usize,
-    offset: usize,
-) -> Result<Option<Vec<HuggingFaceModel>>> {
-    tokio::task::spawn_blocking(move || {
-        cache.get_search_results(&query, kind.as_deref(), limit, offset)
-    })
-    .await
-    .map_err(|err| {
-        PumasError::Other(format!(
-            "Failed to join HF search cache lookup task: {}",
-            err
-        ))
-    })?
+/// One entry of a search answer.
+#[derive(serde::Deserialize)]
+struct ListedModel {
+    #[serde(flatten)]
+    model: HfSearchResult,
+    // Read apart: a form this build does not know must not lose the search.
+    #[serde(default)]
+    private: serde_json::Value,
+    #[serde(default)]
+    gated: serde_json::Value,
+    #[serde(default)]
+    disabled: serde_json::Value,
+    #[serde(default)]
+    sha: Option<String>,
 }
 
-async fn cache_search_results_async(
-    cache: Arc<HfSearchCache>,
-    query: String,
-    kind: Option<String>,
-    limit: usize,
-    offset: usize,
-    repo_ids: Vec<String>,
+/// Hugging Face's answer to a search.
+struct SearchPage {
+    models: Vec<HuggingFaceModel>,
+    /// What each entry says besides the model, in the same order.
+    facts: Vec<RepoFacts>,
     seen_with: HfSeenWith,
-) -> Result<()> {
-    tokio::task::spawn_blocking(move || {
-        cache.cache_search_results_seen_with(
-            &query,
-            kind.as_deref(),
-            limit,
-            offset,
-            &repo_ids,
-            Some(seen_with),
-        )
-    })
-    .await
-    .map_err(|err| {
-        PumasError::Other(format!(
-            "Failed to join HF search cache write task: {}",
-            err
-        ))
-    })?
+    etag: Option<String>,
 }
 
-async fn cache_repo_details_async(
-    cache: Arc<HfSearchCache>,
-    model: HuggingFaceModel,
-    seen_with: Option<HfSeenWith>,
-) -> Result<()> {
-    tokio::task::spawn_blocking(move || {
-        cache.cache_repo_details_seen_with(&model, &model.download_options, seen_with)
-    })
-    .await
-    .map_err(|err| PumasError::Other(format!("Failed to join HF repo cache write task: {}", err)))?
+enum SearchReply {
+    Page(SearchPage),
+    /// The page the sent validator belongs to still stands.
+    Unchanged,
 }
 
-async fn rewrite_repo_details_unobserved_async(
-    cache: Arc<HfSearchCache>,
-    model: HuggingFaceModel,
-    seen_with: Option<HfSeenWith>,
-) -> Result<()> {
-    tokio::task::spawn_blocking(move || cache.rewrite_repo_details_unobserved(&model, seen_with))
-        .await
-        .map_err(|err| {
-            PumasError::Other(format!("Failed to join HF repo cache write task: {}", err))
-        })?
-}
-
-async fn needs_repo_refresh_async(
-    cache: Arc<HfSearchCache>,
-    repo_id: String,
-    search_last_modified: Option<String>,
-) -> Result<bool> {
-    tokio::task::spawn_blocking(move || {
-        cache.needs_refresh(&repo_id, search_last_modified.as_deref())
-    })
-    .await
-    .map_err(|err| {
-        PumasError::Other(format!(
-            "Failed to join HF repo refresh check task: {}",
-            err
-        ))
-    })?
+/// The Hub's pipeline tag for a search's kind filter.
+fn pipeline_tag(kind: &str) -> &str {
+    match kind {
+        "llm" => "text-generation",
+        "reranker" => "text-ranking",
+        "diffusion" => "text-to-image",
+        "audio" => "automatic-speech-recognition",
+        tag => tag,
+    }
 }
 
 /// The tag for a repository row written from a search: `search` is how a
@@ -221,230 +185,314 @@ fn row_seen_with(
     }
 }
 
-async fn get_cached_repo_details_async(
-    cache: Arc<HfSearchCache>,
-    repo_id: String,
-) -> Result<Option<crate::model_library::hf_cache::CachedRepoDetails>> {
-    tokio::task::spawn_blocking(move || cache.get_repo_details(&repo_id))
-        .await
-        .map_err(|err| {
-            PumasError::Other(format!("Failed to join HF repo cache lookup task: {}", err))
-        })?
-}
-
 impl HuggingFaceClient {
-    /// Search for models on HuggingFace with automatic caching.
-    ///
-    /// This method transparently handles caching:
-    /// - Reuses cached search results until they are evicted, unless
-    ///   `params.refresh` asks Hugging Face again
-    /// - Falls back to HuggingFace API on a cache miss
-    /// - Enriches results with download options (file sizes)
-    /// - Caches results for future queries
-    ///
-    /// # Arguments
-    ///
-    /// * `params` - Search parameters
-    pub async fn search(&self, params: &HfSearchParams) -> Result<Vec<HuggingFaceModel>> {
-        // If we have a cache, use it transparently
-        let cache = match &self.search_cache {
-            Some(c) => c.clone(),
-            None => {
-                // No cache configured, use direct API
-                return self.search_api(params).await;
-            }
-        };
-
-        let limit = params.limit.unwrap_or(20);
-        let offset = params.offset.unwrap_or(0);
-        let kind = params.kind.as_deref();
-
-        // Cached results are reused until evicted; an explicit refresh asks
-        // Hugging Face again and replaces them.
-        let cached = if params.refresh {
-            Ok(None)
-        } else {
-            get_cached_search_results_async(
-                cache.clone(),
-                params.query.clone(),
-                kind.map(str::to_string),
-                limit,
-                offset,
+    /// The stored answer to this search, if there is one.
+    async fn cached_search(&self, params: &HfSearchParams) -> Option<CachedSearch> {
+        let params = params.clone();
+        self.with_store(move |store| {
+            store.cached_search(
+                &params.query,
+                params.kind.as_deref(),
+                params.limit.unwrap_or(DEFAULT_SEARCH_LIMIT),
+                params.offset.unwrap_or(0),
             )
-            .await
-        };
-        match cached {
-            Ok(Some(models)) => {
-                info!(
-                    "Cache hit for search '{}': {} models",
-                    params.query,
-                    models.len()
-                );
-                // Re-enrich cached search hits so extraction fixes and cache
-                // migration heuristics can self-heal stale repo entries.
-                // No new search was sent, so a rewrite keeps each row's tag
-                // unless it now carries details learned with the token.
-                let enriched = self
-                    .enrich_models_observed(&models, params.hydrate_limit.unwrap_or(limit))
-                    .await;
+        })
+        .await?
+        .unwrap_or_else(|error| {
+            warn!("Search cache unavailable, asking Hugging Face: {error}");
+            None
+        })
+    }
 
-                for (model, learned) in &enriched {
-                    let rewrite_seen_with = row_seen_with(None, *learned);
-                    // No search was sent, so the row keeps its observation
-                    // time (and its place in the size bound's order); a tree
-                    // fetched meanwhile keeps its own file time.
-                    if let Err(e) = rewrite_repo_details_unobserved_async(
-                        cache.clone(),
-                        model.clone(),
-                        rewrite_seen_with,
-                    )
-                    .await
-                    {
-                        warn!(
-                            "Failed to refresh cached repo details for {}: {}",
-                            model.repo_id, e
-                        );
-                    }
-                }
-
-                // The search store records its own growth; nothing to pass.
-                self.enforce_cache_bound(0).await;
-                return Ok(enriched.into_iter().map(|(model, _)| model).collect());
-            }
-            Ok(None) => {
-                debug!("Cache miss for search '{}'", params.query);
-            }
-            Err(e) => {
-                warn!("Cache error, falling back to API: {}", e);
+    /// Add download details to a stored answer, so extraction fixes reach
+    /// repositories cached before them. No search was sent: a changed row
+    /// keeps its observation time (and its place in the size bound's order),
+    /// and its tag unless it now carries details learned with the token.
+    async fn enrich_cached_search(
+        &self,
+        params: &HfSearchParams,
+        models: Vec<HuggingFaceModel>,
+    ) -> Vec<HuggingFaceModel> {
+        let hydrate_limit = params.hydrate_limit.unwrap_or(models.len());
+        let enriched = self.enrich_models_observed(&models, hydrate_limit).await;
+        let mut changed = Vec::new();
+        for (before, (after, learned)) in models.iter().zip(&enriched) {
+            if learned.is_some()
+                && (before.download_options != after.download_options
+                    || before.total_size_bytes != after.total_size_bytes)
+            {
+                changed.push((after.clone(), row_seen_with(None, *learned)));
             }
         }
+        if !changed.is_empty() {
+            let rewritten = self
+                .with_store(move |store| {
+                    changed.iter().try_for_each(|(model, seen_with)| {
+                        store.rewrite_repo_details_unobserved(model, *seen_with)
+                    })
+                })
+                .await;
+            if let Some(Err(error)) = rewritten {
+                warn!("Failed to refresh cached repo details: {error}");
+            }
+            self.enforce_cache_bound().await;
+        }
+        enriched.into_iter().map(|(model, _)| model).collect()
+    }
 
-        // Cache miss - perform API search
-        let (models, seen_with) = self.search_api_observed(params).await?;
+    /// Ask Hugging Face and store its answer. `cached` is the answer already
+    /// held, whose validator is sent when it belongs to this same request;
+    /// `source` names the API and access a cooldown applies to.
+    async fn search_huggingface(
+        &self,
+        params: &HfSearchParams,
+        cached: Option<CachedSearch>,
+        source: String,
+    ) -> std::result::Result<Vec<HuggingFaceModel>, SearchFailure> {
+        let limit = params.limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
+        let url = self.search_url(params);
+        // A validator learned with a token is never sent.
+        let known = cached.filter(|cached| {
+            cached.same_limit
+                && cached.seen_with == Some(HfSeenWith::Anonymous)
+                && cached.source_url.as_deref() == Some(url.as_str())
+        });
+        let etag = known.as_ref().and_then(|cached| cached.etag.clone());
+        let page = match self.request_search(&url, etag.as_deref(), source).await? {
+            SearchReply::Page(page) => page,
+            SearchReply::Unchanged => {
+                let Some(known) = known else {
+                    return Err(SearchFailure::Status(reqwest::StatusCode::NOT_MODIFIED));
+                };
+                return Ok(self.confirm_search(params, url, known).await);
+            }
+        };
 
         // Enrich models with download options from cache or API
         let enriched = self
-            .enrich_models_observed(&models, params.hydrate_limit.unwrap_or(limit))
+            .enrich_models_observed(&page.models, params.hydrate_limit.unwrap_or(limit))
             .await;
+        let models = enriched.iter().map(|(model, _)| model.clone()).collect();
 
-        // Cache the search results
-        let repo_ids: Vec<String> = enriched.iter().map(|(m, _)| m.repo_id.clone()).collect();
-        if let Err(e) = cache_search_results_async(
-            cache.clone(),
-            params.query.clone(),
-            kind.map(str::to_string),
-            limit,
-            offset,
-            repo_ids,
-            seen_with,
-        )
-        .await
-        {
-            warn!("Failed to cache search results: {}", e);
+        let params = params.clone();
+        let stored = self
+            .with_store(move |store| {
+                let observed_at = Some(chrono::Utc::now());
+                let repo_ids: Vec<String> = enriched
+                    .iter()
+                    .map(|(model, _)| model.repo_id.clone())
+                    .collect();
+                let repos: Vec<RepoWrite<'_>> = enriched
+                    .iter()
+                    .zip(&page.facts)
+                    .map(|((model, learned), facts)| RepoWrite {
+                        model,
+                        download_options: Some(&model.download_options),
+                        seen_with: row_seen_with(Some(page.seen_with), *learned),
+                        facts: Some(facts),
+                        learned_from: LearnedFrom::Search,
+                        observed_at,
+                    })
+                    .collect();
+                store.record_search(
+                    &SearchWrite {
+                        query: &params.query,
+                        kind: params.kind.as_deref(),
+                        limit,
+                        offset: params.offset.unwrap_or(0),
+                        repo_ids: &repo_ids,
+                        seen_with: Some(page.seen_with),
+                        etag: page.etag.as_deref(),
+                        source_url: page.etag.as_ref().map(|_| url.as_str()),
+                    },
+                    &repos,
+                )
+            })
+            .await;
+        match stored {
+            Some(Ok(())) => self.enforce_cache_bound().await,
+            Some(Err(error)) => warn!("Failed to cache search results: {error}"),
+            None => {}
         }
-
-        // Cache individual model details
-        for (model, learned) in &enriched {
-            let row_tag = row_seen_with(Some(seen_with), *learned);
-            if let Err(e) = cache_repo_details_async(cache.clone(), model.clone(), row_tag).await {
-                warn!("Failed to cache repo details for {}: {}", model.repo_id, e);
-            }
-        }
-        // The search store records its own growth; nothing to pass.
-        self.enforce_cache_bound(0).await;
-
-        Ok(enriched.into_iter().map(|(model, _)| model).collect())
+        Ok(models)
     }
 
-    /// Direct API search without caching (internal use).
-    ///
-    /// # Arguments
-    ///
-    /// * `params` - Search parameters
-    pub(super) async fn search_api(
+    /// Hugging Face confirmed `known`: record that, and answer with it as
+    /// seen now.
+    async fn confirm_search(
         &self,
         params: &HfSearchParams,
-    ) -> Result<Vec<HuggingFaceModel>> {
-        Ok(self.search_api_observed(params).await?.0)
+        url: String,
+        known: CachedSearch,
+    ) -> Vec<HuggingFaceModel> {
+        let repo_ids: Vec<String> = known
+            .models
+            .iter()
+            .map(|model| model.repo_id.clone())
+            .collect();
+        let confirmed = self
+            .with_store(move |store| store.confirm_search(&url, known.searched_at, &repo_ids))
+            .await;
+        if let Some(Err(error)) = confirmed {
+            warn!("Failed to record a confirmed search: {error}");
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        self.enrich_cached_search(params, known.models)
+            .await
+            .into_iter()
+            .map(|model| HuggingFaceModel {
+                observed_at: Some(now.clone()),
+                cached: false,
+                ..model
+            })
+            .collect()
     }
 
-    /// Direct API search that also reports whether the request carried the
-    /// token. The credential is read once, so the tag matches the request.
-    async fn search_api_observed(
-        &self,
-        params: &HfSearchParams,
-    ) -> Result<(Vec<HuggingFaceModel>, HfSeenWith)> {
-        let limit = params.limit.unwrap_or(20);
-        let offset = params.offset.unwrap_or(0);
-
-        // Build search URL
-        // Note: full=true gets lastModified, config=true gets architectures/model_type
+    /// The search request. `full`: last-modified times and file names;
+    /// `config`: architectures; `cardData`: what a model lookup would add, so
+    /// a listed model needs none.
+    fn search_url(&self, params: &HfSearchParams) -> String {
         let mut url = format!(
-            "{}/models?search={}&limit={}&offset={}&full=true&config=true",
+            "{}/models?search={}&limit={}&offset={}&full=true&config=true&cardData=true",
             self.api_base_url(),
             urlencoding::encode(&params.query),
-            limit,
-            offset
+            params.limit.unwrap_or(DEFAULT_SEARCH_LIMIT),
+            params.offset.unwrap_or(0)
         );
-
-        // Add kind filter
-        if let Some(ref kind) = params.kind {
-            let pipeline_tag = match kind.as_str() {
-                "text-generation" | "llm" => "text-generation",
-                "text-ranking" | "reranker" => "text-ranking",
-                "text-to-image" | "diffusion" => "text-to-image",
-                "image-to-image" => "image-to-image",
-                "automatic-speech-recognition" | "audio" => "automatic-speech-recognition",
-                _ => kind,
-            };
+        if let Some(kind) = &params.kind {
             url.push_str(&format!(
                 "&pipeline_tag={}",
-                urlencoding::encode(pipeline_tag)
+                urlencoding::encode(pipeline_tag(kind))
             ));
         }
+        url
+    }
 
-        // Execute request
-        let mut request = self.client.get(&url);
+    /// Send a search. The credential is read once, so the reported tag
+    /// matches the request; `etag` goes only with an anonymous one. A pause
+    /// Hugging Face asks for is recorded for `source`.
+    async fn request_search(
+        &self,
+        url: &str,
+        etag: Option<&str>,
+        source: String,
+    ) -> std::result::Result<SearchReply, SearchFailure> {
+        let mut request = self.client.get(url);
         let auth = self.auth_header_value().await;
         let seen_with = HfSeenWith::from_auth(auth.as_ref());
+        let etag = etag.filter(|_| auth.is_none());
+        if let Some(etag) = etag {
+            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+        }
         if let Some(auth) = auth {
             request = request.header("Authorization", auth);
         }
 
-        let response = request.send().await.map_err(|e| PumasError::Network {
-            message: format!("HuggingFace API request failed: {}", e),
-            cause: Some(e.to_string()),
-        })?;
+        let response = request
+            .send()
+            .await
+            .map_err(|e| SearchFailure::Unreachable {
+                message: format!("HuggingFace API request failed: {}", e),
+                cause: e.to_string(),
+            })?;
 
+        let retry_after_secs = self.record_pause(source, &response).await;
+        if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return Err(SearchFailure::RateLimited { retry_after_secs });
+        }
+        if etag.is_some() && response.status() == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(SearchReply::Unchanged);
+        }
         if !response.status().is_success() {
-            return Err(PumasError::Network {
-                message: format!("HuggingFace API returned {}", response.status()),
-                cause: None,
-            });
+            return Err(SearchFailure::Status(response.status()));
         }
 
-        let results: Vec<HfSearchResult> = response.json().await.map_err(|e| PumasError::Json {
-            message: format!("Failed to parse HuggingFace response: {}", e),
-            source: None,
+        let etag = super::metadata::response_etag(response.headers());
+        let results: Vec<ListedModel> = response.json().await.map_err(|e| {
+            SearchFailure::Unreadable(format!("Failed to parse HuggingFace response: {}", e))
         })?;
 
         // Convert to our model type, recording when HuggingFace answered.
         let observed_at = chrono::Utc::now().to_rfc3339();
-        let models: Vec<HuggingFaceModel> = results
+        let (models, facts) = results
             .into_iter()
-            .map(|result| HuggingFaceModel {
-                observed_at: Some(observed_at.clone()),
-                cached: false,
-                ..Self::convert_search_result(result)
+            .map(|listed| {
+                let visibility = serde_json::json!({
+                    "private": listed.private,
+                    "gated": listed.gated,
+                    "disabled": listed.disabled,
+                });
+                let visibility = serde_json::from_value::<Visibility>(visibility)
+                    .map_or("unknown", |visibility| visibility.observed());
+                let facts = RepoFacts {
+                    tags: listed.model.tags.clone(),
+                    visibility: visibility.to_owned(),
+                    revision: listed.sha,
+                };
+                let model = HuggingFaceModel {
+                    observed_at: Some(observed_at.clone()),
+                    cached: false,
+                    ..Self::convert_search_result(listed.model)
+                };
+                (model, facts)
             })
-            .collect();
-
-        Ok((models, seen_with))
+            .unzip();
+        Ok(SearchReply::Page(SearchPage {
+            models,
+            facts,
+            seen_with,
+            etag,
+        }))
     }
 
-    /// Enrich models with download options (file sizes) from cache or API.
-    /// Enrich models with download options from the search cache or the
-    /// Hub, also saying for each model how the download details it now
+    /// What a repository's file tree alone says about it.
+    pub(in crate::model_library) fn model_from_tree(tree: &RepoFileTree) -> HuggingFaceModel {
+        let files: Vec<HfSibling> = tree
+            .lfs_files
+            .iter()
+            .map(|file| &file.filename)
+            .chain(&tree.regular_files)
+            .map(|name| HfSibling {
+                rfilename: name.clone(),
+            })
+            .collect();
+        let has = |endings: &[&str]| {
+            files.iter().any(|file| {
+                let name = file.rfilename.to_lowercase();
+                endings.iter().any(|ending| name.ends_with(ending))
+            })
+        };
+        // As the Hub tags formats, for the formats a file name gives away.
+        let tags = [
+            ("gguf", has(&[".gguf"])),
+            ("safetensors", has(&[".safetensors"])),
+            ("pytorch", has(&[".bin", ".pt", ".pth"])),
+            ("onnx", has(&[".onnx"])),
+        ]
+        .into_iter()
+        .filter(|(_, present)| *present)
+        .map(|(format, _)| format.to_owned())
+        .collect();
+        HuggingFaceModel {
+            total_size_bytes: tree
+                .lfs_files
+                .iter()
+                .try_fold(0_u64, |total, file| total.checked_add(file.size)),
+            ..Self::convert_search_result(HfSearchResult {
+                model_id: tree.repo_id.clone(),
+                tags,
+                pipeline_tag: None,
+                last_modified: None,
+                downloads: None,
+                siblings: files,
+                config: None,
+                card_data: None,
+            })
+        }
+    }
+
+    /// Enrich models with download options from the local catalog or the Hub,
+    /// also saying for each model how the download details it now
     /// carries were seen: `None` when it gained none, `Some(None)` when they
     /// come from a record that has no tag.
     async fn enrich_models_observed(
@@ -457,57 +505,52 @@ impl HuggingFaceClient {
         for (index, model) in models.iter().enumerate() {
             let mut model = model.clone();
 
-            // Try to get download options from cache first
-            if let Some(cache) = &self.search_cache {
-                // Check if we need to refresh based on lastModified
-                let needs_refresh = needs_repo_refresh_async(
-                    cache.clone(),
-                    model.repo_id.clone(),
-                    model.release_date.clone(),
-                )
+            // The catalog row, unless Hugging Face reports a newer change.
+            let (repo_id, last_modified) = (model.repo_id.clone(), model.release_date.clone());
+            let cached = self
+                .with_store(move |store| {
+                    let stale = store
+                        .needs_refresh(&repo_id, last_modified.as_deref())
+                        .unwrap_or(true);
+                    if stale {
+                        None
+                    } else {
+                        store.get_repo_details(&repo_id).ok().flatten()
+                    }
+                })
                 .await
-                .unwrap_or(true);
-
-                if !needs_refresh {
-                    // Use cached details
-                    if let Ok(Some(cached)) =
-                        get_cached_repo_details_async(cache.clone(), model.repo_id.clone()).await
-                    {
-                        if !cached.download_options.is_empty() {
-                            // For non-quant repos, re-enrich if cached options
-                            // lack file_group data (pre-grouping cache entries).
-                            let needs_regroup = model.quants.is_empty()
-                                && cached
-                                    .download_options
-                                    .iter()
-                                    .all(|o| o.file_group.is_none());
-                            // Self-heal stale quant caches where only the first
-                            // shard size was stored per quant (shows as ~0.01 GB).
-                            let likely_truncated_quant_sizes = !model.quants.is_empty()
+                .flatten();
+            if let Some(cached) = cached {
+                if !cached.download_options.is_empty() {
+                    // For non-quant repos, re-enrich if cached options
+                    // lack file_group data (pre-grouping cache entries).
+                    let needs_regroup = model.quants.is_empty()
+                        && cached
+                            .download_options
+                            .iter()
+                            .all(|o| o.file_group.is_none());
+                    // Self-heal stale quant caches where only the first
+                    // shard size was stored per quant (shows as ~0.01 GB).
+                    let likely_truncated_quant_sizes = !model.quants.is_empty()
                                 && cached.download_options.len() > 1
                                 && cached.total_size_bytes.unwrap_or(0) > 10 * 1024 * 1024 * 1024
                                 && cached.download_options.iter().any(|o| {
                                     o.file_group.is_none()
                                         && matches!(o.size_bytes, Some(size) if size > 0 && size < 128 * 1024 * 1024)
                                 });
-                            // Self-heal legacy quant extraction where IQ/UD variants
-                            // were not included in cached options.
-                            let missing_quant_variants = likely_missing_quant_variants(
-                                &model.quants,
-                                cached.total_size_bytes,
-                                &cached.download_options,
-                            );
+                    // Self-heal legacy quant extraction where IQ/UD variants
+                    // were not included in cached options.
+                    let missing_quant_variants = likely_missing_quant_variants(
+                        &model.quants,
+                        cached.total_size_bytes,
+                        &cached.download_options,
+                    );
 
-                            if !needs_regroup
-                                && !likely_truncated_quant_sizes
-                                && !missing_quant_variants
-                            {
-                                model.download_options = cached.download_options;
-                                model.total_size_bytes = cached.total_size_bytes;
-                                enriched.push((model, Some(cached.seen_with)));
-                                continue;
-                            }
-                        }
+                    if !needs_regroup && !likely_truncated_quant_sizes && !missing_quant_variants {
+                        model.download_options = cached.download_options;
+                        model.total_size_bytes = cached.total_size_bytes;
+                        enriched.push((model, Some(cached.seen_with)));
+                        continue;
                     }
                 }
             }
@@ -525,7 +568,7 @@ impl HuggingFaceClient {
                 .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
                 .map(|value| value.with_timezone(&chrono::Utc));
             match self
-                .download_details_observed(&model.repo_id, &model.quants, changed_at)
+                .download_details_observed(&model.repo_id, &model.quants, changed_at, true)
                 .await
             {
                 Ok((details, seen_with)) => {
@@ -832,19 +875,21 @@ impl HuggingFaceClient {
         repo_id: &str,
         quants: &[String],
     ) -> Result<crate::models::HfDownloadDetails> {
-        self.download_details_observed(repo_id, quants, None)
+        self.download_details_observed(repo_id, quants, None, false)
             .await
             .map(|(details, _)| details)
     }
 
     /// Download details and how the tree they come from was seen. A cached
     /// tree from before `changed_at` (a fresh search's `lastModified`) is
-    /// fetched again.
+    /// fetched again. `optional` ones are not asked for while Hugging Face
+    /// wants a pause.
     async fn download_details_observed(
         &self,
         repo_id: &str,
         quants: &[String],
         changed_at: Option<chrono::DateTime<chrono::Utc>>,
+        optional: bool,
     ) -> Result<(crate::models::HfDownloadDetails, Option<HfSeenWith>)> {
         let (tree, seen_with) = self
             .repo_files_at_revision_observed(
@@ -852,6 +897,7 @@ impl HuggingFaceClient {
                 &crate::model_library::artifact_identity::DownloadRevision::legacy_main(),
                 true,
                 changed_at,
+                optional,
             )
             .await?;
         let download_options = Self::extract_download_options_from_tree(&tree, quants);
@@ -952,7 +998,7 @@ mod tests {
         });
         let before = chrono::Utc::now();
         let models = client
-            .search_api(&HfSearchParams {
+            .search(&HfSearchParams {
                 query: "fixture".into(),
                 kind: None,
                 limit: Some(1),

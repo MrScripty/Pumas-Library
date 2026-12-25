@@ -185,7 +185,7 @@ bound is refused with `request_limit` (HTTP 413), and the message names the
 bound and the request's value, for example
 `the request has more than 4 images; the limit is 4`.
 
-PNG uses `image`'s PNG codec. JPEG uses the safe `turbojpeg` 1.5.1 wrapper
+PNG uses `image`'s PNG codec. JPEG uses the safe `turbojpeg` 1.6.0 wrapper
 with `turbojpeg-sys` 1.2.0's checksum-pinned bundled libjpeg-turbo 3.1.0.
 Header dimensions and pixel counts are checked before allocating the RGB output
 raster. The full decode must return success: warnings, including premature

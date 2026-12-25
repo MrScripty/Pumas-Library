@@ -533,6 +533,92 @@ async fn a_folder_renamed_onto_an_edited_missing_model_joins_nothing() {
     tasks.shutdown_owned().await.unwrap();
 }
 
+/// Neither the category pass, an edit nor a delete may join two models, or
+/// remove what tells them apart.
+#[tokio::test]
+async fn nothing_joins_a_folder_with_the_missing_model_it_replaced() {
+    let (_temp, library, tasks) = fixture().await;
+    let (moved, other) = ("llm/llama/moved", "llm/qwen/other");
+    insert_model(&library, other, with_hash("other"), true);
+    library.index.give_person_records(other);
+    lose_the_files(&library, other).await;
+    let path = insert_model(&library, moved, with_hash("moved"), true);
+    library.index.give_person_records(moved);
+    library.rebuild_index().await.unwrap();
+    let rows = [moved, other].map(|id| library.index.record_rows(id));
+    let place = library.library_root().join(other);
+    std::fs::rename(&path, &place).unwrap();
+    let file = std::fs::read(place.join(METADATA_FILENAME)).unwrap();
+
+    let pass = library.reclassify_all_models().await.unwrap();
+    assert_eq!(pass.errors.len(), 1, "{:?}", pass.errors);
+    let note = |metadata: &mut ModelMetadata| metadata.notes = Some("mine".into());
+    let edit = library.update_metadata(&place, note).await;
+    assert!(edit.is_err());
+    let patch = serde_json::json!({"notes": "mine"});
+    let review = library.submit_model_review(other, patch, "person", None);
+    assert!(review.await.is_err());
+    let delete = library.delete_model(moved, true).await.unwrap_err();
+    assert!(delete.to_string().contains(other), "{delete}");
+    rebuild_every_way(&library).await;
+
+    assert_eq!([moved, other].map(|id| library.index.record_rows(id)), rows);
+    let now = std::fs::read(place.join(METADATA_FILENAME)).unwrap();
+    assert_eq!(now, file);
+    tasks.shutdown_owned().await.unwrap();
+}
+
+/// The first pass after a hand move may be the category pass or an edit.
+#[tokio::test]
+async fn a_hand_moved_folder_keeps_its_records_whatever_sees_it_first() {
+    for edit_first in [false, true] {
+        let (_temp, library, tasks) = fixture().await;
+        let (old, new) = ("llm/llama/before", "llm/qwen/after");
+        let path = insert_model(&library, old, with_hash("same"), true);
+        library.index.give_person_records(old);
+        let place = library.library_root().join(new);
+        std::fs::create_dir_all(place.parent().unwrap()).unwrap();
+        std::fs::rename(&path, &place).unwrap();
+
+        if edit_first {
+            library
+                .update_metadata(&place, |metadata| metadata.tags = Some(vec!["new".into()]))
+                .await
+                .unwrap();
+        } else {
+            let pass = library.reclassify_all_models().await.unwrap();
+            assert!(pass.errors.is_empty(), "{:?}", pass.errors);
+        }
+        library.rebuild_index().await.unwrap();
+
+        let models = library.list_models().await.unwrap();
+        assert_eq!(models.len(), 1, "edit first: {edit_first}");
+        assert!(!models[0].files_missing());
+        assert!(library.index.holds_person_records(&models[0].id).unwrap());
+        tasks.shutdown_owned().await.unwrap();
+    }
+}
+
+/// A copied folder can still name the model it was copied from.
+#[tokio::test]
+async fn a_models_own_files_are_not_taken_for_another_models() {
+    let (temp, library, tasks) = fixture().await;
+    let first = insert_model(&library, "llm/review/first", with_hash("same"), true);
+    let path = insert_model(&library, ID, with_hash("same"), true);
+    std::fs::copy(first.join(METADATA_FILENAME), path.join(METADATA_FILENAME)).unwrap();
+    library.index.give_person_records(ID);
+    let away = temp.path().join("away");
+    std::fs::rename(&path, &away).unwrap();
+    lose_the_files(&library, "llm/review/first").await;
+    std::fs::rename(&away, &path).unwrap();
+
+    library.rebuild_index().await.unwrap();
+
+    assert!(!library.index.get(ID).unwrap().unwrap().files_missing());
+    assert!(library.index.holds_person_records(ID).unwrap());
+    tasks.shutdown_owned().await.unwrap();
+}
+
 /// The moved folder is the copy that cleanup would remove.
 #[tokio::test]
 async fn duplicate_cleanup_keeps_a_hand_moved_copy_with_records() {

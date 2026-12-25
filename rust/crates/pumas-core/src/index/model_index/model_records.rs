@@ -54,12 +54,25 @@ impl FilesArrived {
         if !stored.files_missing() {
             return None;
         }
-        let differ = record
-            .hashes
-            .iter()
-            .any(|(kind, hash)| stored.hashes.get(kind).is_some_and(|stored| stored != hash));
-        Some(if differ { Self::New } else { Self::Returned })
+        Some(match same_files(&stored.hashes, &record.hashes) {
+            Some(false) => Self::New,
+            _ => Self::Returned,
+        })
     }
+}
+
+/// Whether two sets of hashes name the same files; `None` when they have no
+/// kind of hash in common.
+pub(crate) fn same_files(
+    one: &HashMap<String, String>,
+    other: &HashMap<String, String>,
+) -> Option<bool> {
+    let mut common = one
+        .iter()
+        .filter_map(|(kind, hash)| other.get(kind).map(|other| other == hash))
+        .peekable();
+    common.peek()?;
+    Some(common.all(|same| same))
 }
 
 fn is_unfinished_download(metadata: &Value) -> bool {

@@ -13,7 +13,7 @@ mod intent_declarations;
 mod metadata_overlays;
 mod model_library_updates;
 mod model_records;
-pub(crate) use model_records::AUTOMATIC_BINDING_ACTOR;
+pub(crate) use model_records::{same_files, AUTOMATIC_BINDING_ACTOR};
 mod model_selector_snapshot;
 mod package_facts_cache;
 #[cfg(test)]

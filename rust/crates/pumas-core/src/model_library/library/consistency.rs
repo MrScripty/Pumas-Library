@@ -418,12 +418,9 @@ impl ModelLibrary {
             ),
         };
         let weak_evidence = is_weak_category_source(source.as_deref());
-        let target_row_is_stale = target.as_deref().is_some_and(|target| {
-            self.index
-                .get(target)
-                .map(|row| row.is_some())
-                .unwrap_or(true)
-        });
+        let target_row_is_stale = target
+            .as_deref()
+            .is_some_and(|target| !self.identity_is_free(target).unwrap_or(false));
         // Application links (`ModelMapper`) point at files inside the model's
         // directory. A move would leave them dangling, so it waits until a
         // person removes or re-maps them.
@@ -456,8 +453,8 @@ impl ModelLibrary {
             ReclassificationAction::Relocate { .. } if target_row_is_stale => Some((
                 ConsistencyBlockCode::StaleTargetRow,
                 format!(
-                    "an index row already holds {} without its directory; refresh the model \
-                     index first",
+                    "an index row already holds {} without its files; refresh the model index, \
+                     or delete that missing model, first",
                     target.as_deref().unwrap_or_default()
                 ),
             )),

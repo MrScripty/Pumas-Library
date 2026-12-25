@@ -1,0 +1,290 @@
+//! Who may remove a model's row, and what becomes of a model without files.
+//!
+//! A `models` row is derived from the files on disk, but a person's records
+//! hang on it: review edits and their history, dependency bindings, and link
+//! exclusions. SQLite deletes most of them together with the row, so removing
+//! a row is never part of re-deriving the index.
+//!
+//! - A scan, rebuild or cleanup that finds no files keeps the row and marks it
+//!   ([`ModelRecord::files_missing`]). The mark goes when the files return.
+//! - [`ModelIndex::delete`] removes only a row nobody recorded anything on.
+//! - [`ModelIndex::delete_with_records`] is a person's own delete.
+//! - A move carries the records to the new ID before the old row goes
+//!   (`replace_model_id_preserving_references`).
+//!
+//! A trigger on every writing connection holds the rule for any other
+//! statement. It is a TEMP trigger, so the library file keeps the schema that
+//! released versions know.
+use super::*;
+
+/// What Pumas itself writes as the author of a dependency binding.
+pub(crate) const AUTOMATIC_BINDING_ACTOR: &str = "model-runtime-autobind";
+
+/// The validation error code of a model whose files are not in the library.
+pub(crate) const MODEL_FILES_MISSING: &str = "model_files_missing";
+
+/// The unfinished-download `match_source`; such a row stands for a download,
+/// not for a model the library has.
+const UNFINISHED_DOWNLOAD: &str = "download_partial";
+
+const PERSON_RECORDS_REFUSAL: &str = "the model has a person's records (review edits, dependency \
+                                      bindings or link exclusions); only deleting the model \
+                                      removes them";
+
+impl ModelRecord {
+    /// The model's files are not in the library. The row and its records are
+    /// kept until the files return or a person deletes the model.
+    pub fn files_missing(&self) -> bool {
+        marked_missing(&self.metadata)
+    }
+
+    /// Why the model's files are missing, or `None` when they are not.
+    pub fn files_missing_reason(&self) -> Option<&str> {
+        missing_mark(&self.metadata)?.get("message")?.as_str()
+    }
+}
+
+/// [`ModelRecord::files_missing`] for the metadata of a row.
+pub(super) fn marked_missing(metadata: &serde_json::Value) -> bool {
+    missing_mark(metadata).is_some()
+}
+
+fn missing_mark(metadata: &serde_json::Value) -> Option<&serde_json::Value> {
+    metadata
+        .get("validation_errors")?
+        .as_array()?
+        .iter()
+        .find(|error| {
+            error.get("code").and_then(serde_json::Value::as_str) == Some(MODEL_FILES_MISSING)
+        })
+}
+
+/// SQL that is true when a person's records hang on the model `id` names.
+/// `id` is a column or parameter of the enclosing statement, never a value.
+fn person_records_sql(id: &str) -> String {
+    format!(
+        "(EXISTS (SELECT 1 FROM model_metadata_overlays WHERE model_id = {id})
+          OR EXISTS (SELECT 1 FROM model_metadata_history
+                     WHERE model_id = {id} AND action != 'baseline_created')
+          OR EXISTS (SELECT 1 FROM model_dependency_bindings
+                     WHERE model_id = {id}
+                       AND attached_by IS NOT '{AUTOMATIC_BINDING_ACTOR}')
+          OR EXISTS (SELECT 1 FROM dependency_binding_history
+                     WHERE model_id = {id} AND actor != '{AUTOMATIC_BINDING_ACTOR}')
+          OR EXISTS (SELECT 1 FROM model_link_exclusions WHERE model_id = {id}))"
+    )
+}
+
+impl ModelIndex {
+    /// Refuse, on this connection, to delete a row that holds a person's
+    /// records, whatever statement asks for it.
+    pub(super) fn guard_person_records(conn: &Connection) -> Result<()> {
+        conn.execute_batch(&format!(
+            "CREATE TEMP TABLE person_deletes (model_id TEXT PRIMARY KEY);
+             CREATE TEMP TRIGGER keep_person_records
+             BEFORE DELETE ON main.models
+             WHEN NOT EXISTS (SELECT 1 FROM person_deletes WHERE model_id = OLD.id)
+                  AND {}
+             BEGIN
+               SELECT RAISE(ABORT, 'a person''s records hang on this model');
+             END;",
+            person_records_sql("OLD.id")
+        ))?;
+        Ok(())
+    }
+
+    /// Whether the index names a model that has its files. A missing model does
+    /// not keep another one from taking its identity.
+    pub(crate) fn holds_model(&self, id: &str) -> Result<bool> {
+        Ok(self.get(id)?.is_some_and(|record| !record.files_missing()))
+    }
+
+    /// Whether a person recorded anything about this model.
+    pub fn holds_person_records(&self, id: &str) -> Result<bool> {
+        let conn = self.lock_conn()?;
+        Self::holds_person_records_with_conn(&conn, id)
+    }
+
+    fn holds_person_records_with_conn(conn: &Connection, id: &str) -> Result<bool> {
+        Ok(conn.query_row(
+            &format!("SELECT {}", person_records_sql("?1")),
+            params![id],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Remove the row of a model nobody recorded anything about.
+    ///
+    /// Refused, with the reason, while a person's records hang on the model;
+    /// [`Self::delete_with_records`] is that person's own delete. The removal
+    /// and its update-feed event commit together, so a cursor-following
+    /// consumer can never miss a removal that took effect.
+    pub fn delete(&self, id: &str) -> Result<bool> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if Self::holds_person_records_with_conn(&tx, id)? {
+            return Err(PumasError::Validation {
+                field: "model_id".into(),
+                message: format!("{id} was not removed from the index: {PERSON_RECORDS_REFUSAL}"),
+            });
+        }
+        let event = Self::delete_row_in_tx(&tx, id)?;
+        tx.commit()?;
+        self.publish_events(&conn, event)?;
+        Ok(event.is_some())
+    }
+
+    /// A person deletes the model: its row goes with every record of it.
+    pub fn delete_with_records(&self, id: &str) -> Result<bool> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO person_deletes (model_id) VALUES (?1)",
+            params![id],
+        )?;
+        let event = Self::delete_row_in_tx(&tx, id)?;
+        tx.execute(
+            "DELETE FROM model_link_exclusions WHERE model_id = ?1",
+            params![id],
+        )?;
+        tx.execute("DELETE FROM person_deletes", [])?;
+        tx.commit()?;
+        self.publish_events(&conn, event)?;
+        Ok(event.is_some())
+    }
+
+    /// Settle a model whose files a scan did not find.
+    ///
+    /// The row stays, marked as missing with `reason`. Only a row that stood
+    /// for a download that never finished, and that nobody recorded anything
+    /// on, is removed. Nothing changes when the row is no longer `expected`: a
+    /// newer writer knows more. A copied import keeps its own diagnosis and is
+    /// never settled here. Returns whether anything was written.
+    pub(crate) fn settle_model_without_files(
+        &self,
+        expected: &ModelRecord,
+        reason: &str,
+    ) -> Result<bool> {
+        if publication_projection::has_publication(expected) {
+            return Ok(false);
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current = Self::projection_row(&tx, &expected.id)?;
+        if serde_json::to_value(&current)? != serde_json::to_value(Some(expected))? {
+            return Ok(false);
+        }
+        let unfinished = expected
+            .metadata
+            .get("match_source")
+            .and_then(serde_json::Value::as_str)
+            == Some(UNFINISHED_DOWNLOAD);
+        let event = if unfinished && !Self::holds_person_records_with_conn(&tx, &expected.id)? {
+            Self::delete_row_in_tx(&tx, &expected.id)?
+        } else if expected.files_missing() || !expected.metadata.is_object() {
+            None
+        } else {
+            // The baseline is the model's own metadata, never the mark.
+            Self::ensure_metadata_baseline_in_tx(
+                &tx,
+                &expected.id,
+                "pumas-library",
+                &expected.updated_at,
+            )?;
+            tx.execute(
+                "DELETE FROM model_package_facts_cache WHERE model_id = ?1",
+                params![expected.id],
+            )?;
+            let mut marked = expected.clone();
+            marked.metadata["validation_state"] = serde_json::json!("invalid");
+            marked.metadata["validation_errors"] = serde_json::json!([{
+                "code": MODEL_FILES_MISSING, "message": reason, "path": expected.path,
+            }]);
+            self.upsert_with_conn(&tx, &marked)?.1
+        };
+        tx.commit()?;
+        self.publish_events(&conn, event)?;
+        Ok(event.is_some())
+    }
+
+    /// A model that was missing has files again. When nobody edited it, its
+    /// baseline is taken anew: other files may have been put in its place.
+    pub(super) fn renew_unedited_baseline(tx: &Connection, id: &str) -> Result<()> {
+        tx.execute(
+            "DELETE FROM model_metadata_baselines
+             WHERE model_id = ?1
+               AND baseline_json != (SELECT metadata_json FROM models WHERE id = ?1)
+               AND NOT EXISTS (SELECT 1 FROM model_metadata_history
+                               WHERE model_id = ?1 AND action != 'baseline_created')",
+            params![id],
+        )?;
+        Self::ensure_metadata_baseline_in_tx(
+            tx,
+            id,
+            "pumas-library",
+            &chrono::Utc::now().to_rfc3339(),
+        )
+    }
+
+    fn delete_row_in_tx(tx: &Connection, id: &str) -> Result<Option<i64>> {
+        if tx.execute("DELETE FROM models WHERE id = ?1", params![id])? == 0 {
+            return Ok(None);
+        }
+        debug!("Deleted model: {}", id);
+        Self::append_model_library_update_event_with_conn(
+            tx,
+            id,
+            ModelLibraryChangeKind::ModelRemoved,
+            ModelFactFamily::ModelRecord,
+            ModelLibraryRefreshScope::SummaryAndDetail,
+            None,
+            None,
+        )
+        .map(Some)
+    }
+
+    /// Empty the index of everything the files on disk can restore.
+    ///
+    /// A model with a person's records stays, with them. The removals and
+    /// their update-feed events commit as one transaction.
+    pub fn clear(&self) -> Result<()> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let removable = {
+            let mut statement = tx.prepare(&format!(
+                "SELECT id FROM models WHERE NOT {} ORDER BY id ASC",
+                person_records_sql("models.id")
+            ))?;
+            let ids = statement
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            ids
+        };
+        let mut events = Vec::with_capacity(removable.len());
+        for id in removable {
+            events.extend(Self::delete_row_in_tx(&tx, &id)?);
+        }
+        tx.commit()?;
+        self.publish_events(&conn, events)?;
+        debug!("Cleared model index");
+        Ok(())
+    }
+
+    fn publish_events(
+        &self,
+        conn: &Connection,
+        events: impl IntoIterator<Item = i64>,
+    ) -> Result<()> {
+        for event in events {
+            self.publish_model_library_update_event_with_conn(conn, event)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn lock_conn(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+        self.conn.lock().map_err(|_| PumasError::Database {
+            message: "Failed to acquire connection lock".into(),
+            source: None,
+        })
+    }
+}

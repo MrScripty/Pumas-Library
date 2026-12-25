@@ -1866,7 +1866,7 @@ impl ModelLibrary {
 
                 if metadata_path.is_file() {
                     index_metadata_model_count += 1;
-                } else if !is_partial_download {
+                } else if !is_partial_download && !record.files_missing() {
                     index_stale_model_count += 1;
                     stale_ids.push(model_id);
                 }

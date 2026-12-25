@@ -406,8 +406,8 @@ impl ModelIndex {
         Ok(Some(token))
     }
 
-    fn ensure_metadata_baseline_in_tx(
-        tx: &rusqlite::Transaction<'_>,
+    pub(super) fn ensure_metadata_baseline_in_tx(
+        tx: &rusqlite::Connection,
         model_id: &str,
         actor: &str,
         now: &str,

@@ -1,0 +1,153 @@
+//! Models the index names whose files a scan did not find.
+//!
+//! Re-deriving the index never removes such a model: its row stays, marked as
+//! missing, with everything a person recorded about it (see
+//! `index/model_index/model_records.rs`). The mark goes when the files return.
+use super::*;
+
+/// A model file at the top of `model_dir` or one folder below it.
+pub(crate) fn has_importable_model_files(model_dir: &Path) -> bool {
+    has_file(model_dir, |path, name| {
+        name != METADATA_FILENAME
+            && name != OVERRIDES_FILENAME
+            && path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    crate::model_library::MODEL_FILE_EXTENSIONS
+                        .contains(&extension.to_lowercase().as_str())
+                })
+    })
+}
+
+/// What an unfinished download leaves in `model_dir`.
+pub(crate) fn has_download_leftovers(model_dir: &Path) -> bool {
+    has_file(model_dir, |_, name| {
+        name.ends_with(".part") || name == ".pumas_download"
+    })
+}
+
+fn has_file(model_dir: &Path, wanted: impl Fn(&Path, &str) -> bool) -> bool {
+    WalkDir::new(model_dir)
+        .min_depth(1)
+        .max_depth(2)
+        .into_iter()
+        .filter_map(|entry| entry.ok())
+        .any(|entry| {
+            entry.file_type().is_file()
+                && wanted(entry.path(), &entry.file_name().to_string_lossy())
+        })
+}
+
+impl ModelLibrary {
+    /// Settle a model the index names and a scan did not find: `record` stays
+    /// and is marked as missing, unless its folder still holds model files.
+    /// Returns whether anything was written.
+    pub(super) async fn settle_unfound_model(&self, record: &ModelRecord) -> Result<bool> {
+        if publication_observation::claims_publication(&record.metadata) {
+            return self.refresh_retained_publication_record_async(record).await;
+        }
+        let library = self.clone();
+        let record = record.clone();
+        self.store_lifetime
+            .spawn_blocking(move || {
+                let model_dir = library.library_root.join(&record.id);
+                match model_dir.try_exists() {
+                    Ok(false) => library.mark_files_missing(&record, "its folder is not there"),
+                    Ok(true)
+                        if !has_importable_model_files(&model_dir)
+                            && !has_download_leftovers(&model_dir) =>
+                    {
+                        library.mark_files_missing(&record, "its folder has no model files")
+                    }
+                    // The files are there, or nobody can tell now.
+                    Ok(true) | Err(_) => Ok(false),
+                }
+            })
+            .await
+            .map_err(|error| {
+                PumasError::Other(format!("Failed to join the missing-model task: {error}"))
+            })?
+    }
+
+    /// [`Self::settle_unfound_model`] for a model known only by its ID.
+    pub(crate) async fn settle_unfound_model_id(&self, model_id: &str) -> Result<bool> {
+        match self.index.get(model_id)? {
+            Some(record) => self.settle_unfound_model(&record).await,
+            None => Ok(false),
+        }
+    }
+
+    /// Settle a model whose folder holds files that make no usable model.
+    pub(crate) fn settle_unusable_model(&self, model_id: &str, why: &str) -> Result<bool> {
+        match self.index.get(model_id)? {
+            Some(record) if !publication_observation::claims_publication(&record.metadata) => {
+                self.mark_files_missing(&record, why)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    pub(super) fn mark_files_missing(&self, record: &ModelRecord, why: &str) -> Result<bool> {
+        let changed = self.index.settle_model_without_files(
+            record,
+            &format!(
+                "The files of {} are missing: {why}. Its details are kept until the files \
+                 return or the model is deleted.",
+                record.id
+            ),
+        )?;
+        if changed {
+            tracing::info!(model_id = %record.id, why, "The files of an indexed model are missing");
+        }
+        Ok(changed)
+    }
+
+    /// Move the records of a model whose folder was moved by hand.
+    ///
+    /// The folder's own `metadata.json` still names the model it was, that
+    /// model has no folder any more, and no model is indexed at the new place.
+    /// A copied import keeps its own identity rules and is never carried here.
+    pub(super) fn carry_records_of_moved_folder(
+        &self,
+        model_id: &str,
+        model_dir: &Path,
+        metadata: &ModelMetadata,
+    ) -> Result<bool> {
+        let Some(old_id) = metadata.model_id.as_deref().filter(|id| *id != model_id) else {
+            return Ok(false);
+        };
+        let Some(old) = self.index.get(old_id)? else {
+            return Ok(false);
+        };
+        if metadata.import_publication.is_some()
+            || publication_observation::claims_publication(&old.metadata)
+            || !matches!(self.library_root.join(old_id).try_exists(), Ok(false))
+        {
+            return Ok(false);
+        }
+        self.index.replace_model_id_preserving_references(
+            old_id,
+            &metadata_to_record(model_id, model_dir, metadata),
+        )?;
+        tracing::info!(
+            old_id,
+            model_id,
+            "A model folder was moved; its records moved with it"
+        );
+        Ok(true)
+    }
+
+    /// Whether another model may take the identity `model_id`: nothing is
+    /// indexed there, or only a missing model nobody recorded anything about.
+    pub(super) fn identity_is_free(&self, model_id: &str) -> Result<bool> {
+        Ok(match self.index.get(model_id)? {
+            None => true,
+            Some(record) => {
+                record.files_missing()
+                    && !publication_observation::claims_publication(&record.metadata)
+                    && !self.index.holds_person_records(model_id)?
+            }
+        })
+    }
+}

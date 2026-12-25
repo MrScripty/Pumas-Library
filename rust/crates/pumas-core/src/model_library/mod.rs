@@ -132,6 +132,7 @@ pub use importer::{
 pub(crate) use library::is_weak_category_source;
 pub use library::license_status_unresolved;
 pub(crate) use library::MetadataRewrite;
+pub(crate) use library::{has_download_leftovers, has_importable_model_files};
 pub use library::{
     ConsistencyBlockCode, ConsistencyRepair, ConsistencyRepairAction, ConsistencyRepairOutcome,
     DownloadWithoutModel, LibraryConsistencyReport, MisfiledModel,

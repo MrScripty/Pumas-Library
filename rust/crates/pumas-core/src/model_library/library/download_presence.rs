@@ -39,12 +39,17 @@ impl ModelLibrary {
         Ok(())
     }
 
-    async fn complete_models_from_repos(&self, repo_ids: Vec<String>) -> Result<Vec<ModelRecord>> {
+    pub(super) async fn complete_models_from_repos(
+        &self,
+        repo_ids: Vec<String>,
+    ) -> Result<Vec<ModelRecord>> {
         let library = self.clone();
         self.store_lifetime
             .spawn_blocking(move || {
                 let mut records = library.index.find_by_repo_ids(&repo_ids)?;
-                records.retain(|record| !record_is_download_incomplete(record));
+                records.retain(|record| {
+                    !record_is_download_incomplete(record) && !record.files_missing()
+                });
                 Ok(records)
             })
             .await

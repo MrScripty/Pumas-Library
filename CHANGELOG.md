@@ -43,6 +43,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Before, only requests with an image did.
 - The **Try it** panel no longer shows Width and Height twice for models that
   take an image.
+- Rescanning or rebuilding the library no longer loses your review edits, their
+  history, dependency choices or link exclusions. Before, a deep scan removed
+  them for every model, and a normal start or rescan removed them for any model
+  whose folder was away for a moment, for example with its drive unplugged.
+- A model whose files are missing stays in the list, marked **Files missing**
+  with the reason, and returns to normal when its files do. It can be deleted,
+  and a new download or import may take its place. Before, it disappeared with
+  everything you had recorded about it.
+- A model folder you move by hand keeps its review edits, dependency choices and
+  link exclusions at the new place.
+- Automatic duplicate cleanup leaves a copy in place, and reports it, when you
+  have recorded something about that copy.
 - Moving the pointer off a hold-to-delete button now cancels the delete. It
   used to carry on, and deleted the model or cancelled the download even
   though the pointer had left the button.

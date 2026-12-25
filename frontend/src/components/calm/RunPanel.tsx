@@ -741,12 +741,12 @@ export function RunPanel({
           </div>
         </fieldset>
 
-        {engine && engineParts && runOption?.runnable && (
-          <div className={`parts-line${partsNeeded ? ' open' : ''}`}>
+        {engine && engineParts && runOption?.runnable && !partsNeeded && (
+          <div className="parts-line">
             <Blocks className="i sm" aria-hidden="true" />
-            <span role="status">{engineParts.reason}</span>
+            <span>{engineParts.reason}</span>
             <button ref={partsOpenRef} type="button" className="btn" onClick={() => setConnecting(true)}>
-              {partsNeeded ? 'Connect parts' : 'Parts'}
+              Parts
             </button>
           </div>
         )}
@@ -1064,9 +1064,23 @@ export function RunPanel({
         )}
       </div>
       <div className="dr-foot" style={hue}>
+        {partsNeeded && !blockReason && (
+          <>
+            <button
+              ref={partsOpenRef}
+              type="button"
+              className="btn big primary"
+              onClick={() => setConnecting(true)}
+            >
+              <Blocks className="i" aria-hidden="true" />
+              Connect parts
+            </button>
+            <span className="note">{engineParts.reason}</span>
+          </>
+        )}
         <button
           type="button"
-          className="btn big primary"
+          className={`btn big${partsNeeded ? '' : ' primary'}`}
           onClick={() => void start()}
           disabled={
             Boolean(blockReason) ||
@@ -1084,7 +1098,7 @@ export function RunPanel({
         {blockReason ? (
           <span className="note">{blockReason}</span>
         ) : partsNeeded ? (
-          <span className="note">Connect this model’s parts first.</span>
+          <span className="sr">Connect this model’s parts first.</span>
         ) : servingUnobservable ? (
           <span className="note">Serving status unavailable. Wait for it to be confirmed before running again.</span>
         ) : (

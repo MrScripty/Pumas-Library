@@ -263,7 +263,10 @@ fn a_gguf_that_is_not_a_language_model_is_refused_with_the_engine_that_runs_it()
 
     // A wrong category would refuse the right engine, so the reason says so.
     let message = reason(&refusals("llm"), RuntimeProviderId::LlamaCpp);
-    assert!(message.contains("set the model's category"), "{message}");
+    assert!(
+        message.contains("after setting the model's category"),
+        "{message}"
+    );
 
     // A file of no known kind names no engine.
     let other = write(

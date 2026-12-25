@@ -105,11 +105,14 @@ describe('ModelPartsPanel', () => {
     // Only a likely file: it is offered with its reason, not chosen.
     const vae = screen.getByLabelText(/^VAE/);
     expect(vae).toHaveValue('');
+    expect(vae).toHaveAccessibleDescription('1 file in the library fits or likely fits. Choose one.');
     expect(within(vae).getByRole('group', { name: 'Likely fits' })).toBeInTheDocument();
     expect(screen.getByLabelText(/^TAE/)).toHaveAccessibleDescription('No file in the library is a preview VAE.');
 
     fireEvent.change(vae, { target: { value: `${VAE}\nsplit/vae.safetensors` } });
     expect(vae).toHaveAccessibleDescription('Its channels match.');
+    // The other of the two is no longer asked for.
+    expect(screen.getByLabelText(/^TAE/)).not.toHaveAccessibleDescription();
     fireEvent.click(screen.getByRole('button', { name: 'Connect parts' }));
     await waitFor(() => expect(onChanged).toHaveBeenCalledOnce());
     expect(setComponents).toHaveBeenCalledWith(MODEL, {

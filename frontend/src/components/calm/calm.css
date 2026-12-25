@@ -681,4 +681,3 @@
 .calm .parts-actions { display: flex; gap: 10px; margin-top: 18px; }
 .calm .parts-line { display: flex; align-items: center; gap: 10px; margin-top: 12px; padding: 9px 11px; border-radius: 10px; background: var(--ink); font-size: 13px; color: var(--text-2); }
 .calm .parts-line span { flex: 1; min-width: 0; }
-.calm .parts-line.open svg { color: var(--warn); }

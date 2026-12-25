@@ -53,6 +53,17 @@ function startingChoice(part: ModelPart, files: readonly PartFile[]): string {
   return proposed ? fileKey(proposed) : '';
 }
 
+/** How many files are worth looking at, for a part nothing is chosen for. */
+function openHint(part: ModelPart): string | null {
+  const count = (...fits: PartFit[]) =>
+    part.candidates.filter((candidate) => fits.includes(candidate.fit)).length;
+  const files = (total: number) => (total === 1 ? '1 file' : `${total} files`);
+  const fitting = count('confirmed', 'likely');
+  if (fitting > 0) return `${files(fitting)} in the library ${fitting === 1 ? 'fits or likely fits' : 'fit or likely fit'}. Choose one.`;
+  const open = count('unconfirmed', 'unrecognized');
+  return open > 0 ? `${files(open)} may fit, but Pumas cannot confirm it.` : null;
+}
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -61,10 +72,12 @@ interface PartFieldProps {
   part: ModelPart;
   files: readonly PartFile[];
   choice: string;
+  /** Another part that can stand in for this one is chosen. */
+  covered: boolean;
   onChoose: (key: string) => void;
 }
 
-function PartField({ part, files, choice, onChoose }: PartFieldProps) {
+function PartField({ part, files, choice, covered, onChoose }: PartFieldProps) {
   const id = useId();
   const chosen = part.candidates.find((candidate) => {
     const file = files[candidate.file];
@@ -75,13 +88,16 @@ function PartField({ part, files, choice, onChoose }: PartFieldProps) {
   const listed = choice === '' || chosen !== undefined;
   const proposed =
     chosen !== undefined && chosen.file === part.proposed && connectedKey !== choice;
-  const detail = chosen?.reason ?? (choice === '' ? (part.missing ?? part.note) : null);
-  const needed = part.need === 'required' || part.need === 'one_of';
+  const needed = part.need === 'required' || (part.need === 'one_of' && !covered);
+  const missing = needed || part.need === 'optional' ? part.missing : null;
+  const detail =
+    chosen?.reason ??
+    (choice === '' ? (missing ?? part.note ?? (needed ? openHint(part) : null)) : null);
   return (
     <div className="part">
       <label className="part-name" htmlFor={id}>
         {part.label}
-        <small>{NEED_LABELS[part.need]}</small>
+        <small>{covered && choice === '' ? 'Not needed with this choice' : NEED_LABELS[part.need]}</small>
       </label>
       <select
         id={id}
@@ -119,7 +135,7 @@ function PartField({ part, files, choice, onChoose }: PartFieldProps) {
           </p>
         )}
         {detail && (
-          <p className={choice === '' && needed && part.missing ? 'warn' : undefined}>
+          <p className={choice === '' && part.need === 'required' && missing ? 'warn' : undefined}>
             {chosen?.fit === 'confirmed' ? (
               <Check className="i xs ok" aria-hidden="true" />
             ) : (
@@ -257,6 +273,7 @@ function RuntimePartsForm({ modelId, runtime, files, busy, onRecipe, onSaved }: 
           part={part}
           files={files}
           choice={choiceOf(part)}
+          covered={parts.some((other) => part.alternatives.includes(other.slot) && choiceOf(other) !== '')}
           onChoose={(key) => setPicked((current) => ({ ...current, [part.slot]: key }))}
         />
       ))}

@@ -296,7 +296,7 @@ pub(crate) fn gguf_not_a_language_model(
             {
                 ""
             } else {
-                "; set the model's category to diffusion or video first"
+                " after setting the model's category to image or video generation"
             };
             format!("Run it on {}{category}.", names.join(" or "))
         }

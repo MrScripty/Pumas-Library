@@ -196,6 +196,7 @@ struct Element {
 
 fn measure(document: &Document<'_>, nested_in: usize) -> Result<usize, String> {
     let mut ids = HashMap::new();
+    let mut styles = Styles::default();
     let mut text_bytes = 0_usize;
     for node in document.descendants() {
         if node.is_pi() {
@@ -206,6 +207,10 @@ fn measure(document: &Document<'_>, nested_in: usize) -> Result<usize, String> {
             .is_some_and(|parent| matches!(parent.tag_name().name(), "text" | "tspan" | "a"));
         if node.is_text() && shown {
             text_bytes = text_bytes.saturating_add(node.text().map_or(0, str::len));
+        }
+        if node.has_tag_name((SVG_NAMESPACE, "style")) {
+            let sheet = node.children().filter(Node::is_text);
+            styles.add(&sheet.filter_map(|child| child.text()).collect::<String>())?;
         }
         if let Some(id) = node.attribute("id") {
             ids.entry(id).or_insert(node);
@@ -249,6 +254,7 @@ fn measure(document: &Document<'_>, nested_in: usize) -> Result<usize, String> {
                     element.filtered = true;
                     element.own = element
                         .own
+                        .saturating_add(part.range().len())
                         .saturating_add(filter_steps(part)?.saturating_mul(FILTER_STEP_COST));
                 }
             } else if COVER.contains(&reference.property) {
@@ -262,6 +268,7 @@ fn measure(document: &Document<'_>, nested_in: usize) -> Result<usize, String> {
                 element.paint = element.paint.saturating_add(gradient_size(part, &ids)?);
             }
         }
+        element.own = element.own.saturating_add(styles.bytes_for(node));
         for attribute in node.attributes() {
             element.own = element.own.saturating_add(attribute.value().len());
             if attribute.name() == "href" && node.tag_name().name() == "use" {
@@ -396,20 +403,106 @@ fn allow_element(node: Node<'_, '_>) -> Result<(), String> {
         // An editor's own notes: the page does not draw them.
         _ => return Ok(()),
     }
-    if name == "style" {
-        let sheet = node
-            .children()
-            .filter(Node::is_text)
-            .filter_map(|child| child.text())
-            .collect::<String>();
-        allow_css(&sheet)?;
-    }
     Ok(())
 }
 
+/// What the style sheets of an image add to the elements they apply to.
+#[derive(Default)]
+struct Styles {
+    /// The bytes of the rules that name a tag, class, id or `*`.
+    named: HashMap<String, usize>,
+}
+
+impl Styles {
+    /// Add a sheet. Its rules may name elements only by themselves, not by
+    /// what stands around them.
+    fn add(&mut self, sheet: &str) -> Result<(), String> {
+        allow_css(sheet)?;
+        let mut rules = sheet.split('}').collect::<Vec<_>>();
+        if rules.pop().is_some_and(|rest| !rest.trim().is_empty()) {
+            return Err(unsupported("an unfinished style sheet"));
+        }
+        for rule in rules {
+            let unusual = || unsupported("a style sheet written in an unusual way");
+            let (selectors, properties) = rule.split_once('{').ok_or_else(unusual)?;
+            if properties.contains('{') || !ends_its_strings(properties) {
+                return Err(unusual());
+            }
+            for selector in selectors.split(',').map(str::trim) {
+                let plain = |character: char| {
+                    character.is_ascii_alphanumeric() || "-_.#*".contains(character)
+                };
+                if selector.is_empty() || !selector.chars().all(plain) {
+                    return Err(unsupported("a style for elements inside others"));
+                }
+                // Counted for every name in it, so at least where it applies.
+                let mut rest = selector;
+                while !rest.is_empty() {
+                    let end = rest[1..].find(['.', '#']).map_or(rest.len(), |at| at + 1);
+                    let bytes = self.named.entry(rest[..end].to_owned()).or_default();
+                    *bytes = bytes.saturating_add(rule.len());
+                    rest = &rest[end..];
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The bytes of the rules that may apply to an element.
+    fn bytes_for(&self, node: Node<'_, '_>) -> usize {
+        if self.named.is_empty() {
+            return 0;
+        }
+        let of = |name: &str| self.named.get(name).copied().unwrap_or(0);
+        let classes = node.attribute("class").unwrap_or_default();
+        let id = node.attribute("id").unwrap_or_default();
+        classes
+            .split_ascii_whitespace()
+            .map(|class| of(&format!(".{class}")))
+            .fold(
+                of("*")
+                    .saturating_add(of(node.tag_name().name()))
+                    .saturating_add(of(&format!("#{id}"))),
+                usize::saturating_add,
+            )
+    }
+}
+
+/// Whether every quoted string ends on its own line.
+fn ends_its_strings(css: &str) -> bool {
+    let mut quote = None;
+    for character in css.chars() {
+        match quote {
+            None if matches!(character, '"' | '\'') => quote = Some(character),
+            Some(open) if character == open => quote = None,
+            Some(_) if matches!(character, '\n' | '\r' | '\u{c}') => return false,
+            _ => {}
+        }
+    }
+    quote.is_none()
+}
+
+/// The functions a style may use: colours and transforms.
+const FUNCTIONS: &[&str] = &[
+    "rgb",
+    "rgba",
+    "hsl",
+    "hsla",
+    "matrix",
+    "translate",
+    "translatex",
+    "translatey",
+    "scale",
+    "scalex",
+    "scaley",
+    "rotate",
+    "skewx",
+    "skewy",
+];
+
 /// Allow CSS that refers to nothing and asks for nothing slow. It looks for
-/// words and does not read the rules, so there is no reading of them that
-/// the page could disagree with.
+/// words, so there is no reading of the rules that the page could disagree
+/// with.
 fn allow_css(css: &str) -> Result<(), String> {
     let mut lower = css.to_ascii_lowercase();
     lower.retain(|character| !character.is_ascii_whitespace());
@@ -420,26 +513,35 @@ fn allow_css(css: &str) -> Result<(), String> {
         .replace("color-interpolation-filters:", ";");
     const REFUSED: &[&str] = &[
         "\\",
+        "/*",
+        "[",
+        "]",
         "@",
         "url",
-        "src(",
-        "attr(",
         "image",
-        "gradient(",
-        "path(",
-        "shape(",
         "filter",
         "shadow",
         "dasharray",
-        "--",
-        "var(",
-        ":has",
         "animation",
+        "--",
     ];
-    match REFUSED.iter().find(|word| lower.contains(**word)) {
-        None => Ok(()),
-        Some(word) => Err(unsupported(&format!("\"{word}\" in a style"))),
+    if let Some(word) = REFUSED.iter().find(|word| lower.contains(**word)) {
+        return Err(unsupported(&format!("\"{word}\" in a style")));
     }
+    let mut parts = lower.split('(').peekable();
+    while let Some(part) = parts.next() {
+        let Some(after) = parts.peek() else { break };
+        let start = part
+            .rfind(|character: char| !character.is_ascii_alphanumeric())
+            .map_or(0, |at| at + 1);
+        let closed = after
+            .split_once(')')
+            .is_some_and(|(inside, _)| !inside.contains(['{', '}', ';', '"', '\'']));
+        if !closed || !FUNCTIONS.contains(&&part[start..]) {
+            return Err(unsupported("a function in a style"));
+        }
+    }
+    Ok(())
 }
 
 /// A part that an element names.

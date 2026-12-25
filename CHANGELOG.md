@@ -344,7 +344,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   upstream's add-on zips (ROCm, MLX) are not offered. Pumas's install,
   launch, health and stop handling is verified in Windows CI against a stub;
   it has never been run on real Ollama or a GPU
-  ([evidence/ollama-windows.json](launcher-data/plugins/evidence/ollama-windows.json)).
+  ([evidence/ollama-windows.json](https://github.com/MrScripty/Pumas-Library/blob/v0.9.0/launcher-data/plugins/evidence/ollama-windows.json)).
   The CI runners are x64: arm64 is covered by the archive selection tests
   only.
 

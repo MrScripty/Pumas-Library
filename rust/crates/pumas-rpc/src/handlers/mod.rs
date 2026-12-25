@@ -2756,15 +2756,14 @@ mod tests {
             } else {
                 "Process manager not initialized".to_string()
             };
-            for response in [api.launch_torch("fixture", path).await.unwrap()] {
-                let raw = serde_json::to_value(&response).unwrap();
-                assert_eq!(raw, json!({"success":false,"error":expected_error}));
-                assert_eq!(
-                    serde_json::to_value(crate::contract::RuntimeLaunchOutcome::from(response))
-                        .unwrap(),
-                    raw
-                );
-            }
+            let response = api.launch_torch("fixture", path).await.unwrap();
+            let raw = serde_json::to_value(&response).unwrap();
+            assert_eq!(raw, json!({"success":false,"error":expected_error}));
+            assert_eq!(
+                serde_json::to_value(crate::contract::RuntimeLaunchOutcome::from(response))
+                    .unwrap(),
+                raw
+            );
         }
     }
 
@@ -2772,43 +2771,42 @@ mod tests {
     async fn runtime_launch_rpc_admission_and_missing_manager() {
         let temp = TempDir::new().unwrap();
         let state = Arc::new(test_support::build_test_app_state(temp.path()).await);
-        for method in ["launch_torch"] {
-            for (params, accepted) in crate::contract::runtime_launch_requests() {
-                let mut request = json!({"jsonrpc":"2.0","id":"launch-fixture","method":method});
-                if let Some(params) = params {
-                    request["params"] = params;
-                }
-                let response = handle_rpc(
-                    State(state.clone()),
-                    Bytes::from(serde_json::to_vec(&request).unwrap()),
-                )
+        let method = "launch_torch";
+        for (params, accepted) in crate::contract::runtime_launch_requests() {
+            let mut request = json!({"jsonrpc":"2.0","id":"launch-fixture","method":method});
+            if let Some(params) = params {
+                request["params"] = params;
+            }
+            let response = handle_rpc(
+                State(state.clone()),
+                Bytes::from(serde_json::to_vec(&request).unwrap()),
+            )
+            .await
+            .into_response();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 65_536)
                 .await
-                .into_response();
-                assert_eq!(response.status(), StatusCode::OK);
-                let body = axum::body::to_bytes(response.into_body(), 65_536)
-                    .await
-                    .unwrap();
-                let wire = invalid_params_without_reason(serde_json::from_slice(&body).unwrap());
-                #[cfg(feature = "inference-plugins")]
-                if accepted {
-                    assert_eq!(
-                        wire,
-                        json!({"jsonrpc":"2.0","id":"launch-fixture","result":{"success":false,"error":"Version manager not initialized for torch"}})
-                    );
-                    continue;
-                }
-                #[cfg(feature = "inference-plugins")]
-                let error = crate::contract::PublicError::invalid_params();
-                #[cfg(not(feature = "inference-plugins"))]
-                let error = {
-                    let _ = accepted;
-                    crate::contract::PublicError::method_not_found()
-                };
+                .unwrap();
+            let wire = invalid_params_without_reason(serde_json::from_slice(&body).unwrap());
+            #[cfg(feature = "inference-plugins")]
+            if accepted {
                 assert_eq!(
                     wire,
-                    json!({"jsonrpc":"2.0","id":"launch-fixture","error":{"code":error.code,"message":error.message,"data":{"class":error.class.as_str()}}})
+                    json!({"jsonrpc":"2.0","id":"launch-fixture","result":{"success":false,"error":"Version manager not initialized for torch"}})
                 );
+                continue;
             }
+            #[cfg(feature = "inference-plugins")]
+            let error = crate::contract::PublicError::invalid_params();
+            #[cfg(not(feature = "inference-plugins"))]
+            let error = {
+                let _ = accepted;
+                crate::contract::PublicError::method_not_found()
+            };
+            assert_eq!(
+                wire,
+                json!({"jsonrpc":"2.0","id":"launch-fixture","error":{"code":error.code,"message":error.message,"data":{"class":error.class.as_str()}}})
+            );
         }
     }
 
@@ -2816,43 +2814,42 @@ mod tests {
     async fn runtime_running_rpc_admission_without_process_manager() {
         let temp = TempDir::new().unwrap();
         let state = Arc::new(test_support::build_test_app_state(temp.path()).await);
-        for method in ["is_torch_running"] {
-            for (params, accepted) in crate::contract::runtime_launch_requests() {
-                let mut request = json!({"jsonrpc":"2.0","id":"running-fixture","method":method});
-                if let Some(params) = params {
-                    request["params"] = params;
-                }
-                let response = handle_rpc(
-                    State(state.clone()),
-                    Bytes::from(serde_json::to_vec(&request).unwrap()),
-                )
+        let method = "is_torch_running";
+        for (params, accepted) in crate::contract::runtime_launch_requests() {
+            let mut request = json!({"jsonrpc":"2.0","id":"running-fixture","method":method});
+            if let Some(params) = params {
+                request["params"] = params;
+            }
+            let response = handle_rpc(
+                State(state.clone()),
+                Bytes::from(serde_json::to_vec(&request).unwrap()),
+            )
+            .await
+            .into_response();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 65_536)
                 .await
-                .into_response();
-                assert_eq!(response.status(), StatusCode::OK);
-                let body = axum::body::to_bytes(response.into_body(), 65_536)
-                    .await
-                    .unwrap();
-                let wire = invalid_params_without_reason(serde_json::from_slice(&body).unwrap());
-                #[cfg(feature = "inference-plugins")]
-                if accepted {
-                    assert_eq!(
-                        wire,
-                        json!({"jsonrpc":"2.0","id":"running-fixture","result":false})
-                    );
-                    continue;
-                }
-                #[cfg(feature = "inference-plugins")]
-                let error = crate::contract::PublicError::invalid_params();
-                #[cfg(not(feature = "inference-plugins"))]
-                let error = {
-                    let _ = accepted;
-                    crate::contract::PublicError::method_not_found()
-                };
+                .unwrap();
+            let wire = invalid_params_without_reason(serde_json::from_slice(&body).unwrap());
+            #[cfg(feature = "inference-plugins")]
+            if accepted {
                 assert_eq!(
                     wire,
-                    json!({"jsonrpc":"2.0","id":"running-fixture","error":{"code":error.code,"message":error.message,"data":{"class":error.class.as_str()}}})
+                    json!({"jsonrpc":"2.0","id":"running-fixture","result":false})
                 );
+                continue;
             }
+            #[cfg(feature = "inference-plugins")]
+            let error = crate::contract::PublicError::invalid_params();
+            #[cfg(not(feature = "inference-plugins"))]
+            let error = {
+                let _ = accepted;
+                crate::contract::PublicError::method_not_found()
+            };
+            assert_eq!(
+                wire,
+                json!({"jsonrpc":"2.0","id":"running-fixture","error":{"code":error.code,"message":error.message,"data":{"class":error.class.as_str()}}})
+            );
         }
     }
 
@@ -2861,56 +2858,54 @@ mod tests {
         let temp = TempDir::new().unwrap();
         // This helper explicitly disables process management; never use a real runtime manager.
         let api = test_support::build_test_api(temp.path()).await;
-        for raw in [api.is_torch_running().await] {
-            assert!(!raw);
-            assert_eq!(
-                serde_json::to_value(crate::contract::RuntimeRunningOutcome::new(raw)).unwrap(),
-                json!(false)
-            );
-        }
+        let raw = api.is_torch_running().await;
+        assert!(!raw);
+        assert_eq!(
+            serde_json::to_value(crate::contract::RuntimeRunningOutcome::new(raw)).unwrap(),
+            json!(false)
+        );
     }
 
     #[tokio::test]
     async fn runtime_stop_rpc_admission_without_process_manager() {
         let temp = TempDir::new().unwrap();
         let state = Arc::new(test_support::build_test_app_state(temp.path()).await);
-        for method in ["stop_torch"] {
-            for (params, accepted) in crate::contract::runtime_launch_requests() {
-                let mut request = json!({"jsonrpc":"2.0","id":"stop-fixture","method":method});
-                if let Some(params) = params {
-                    request["params"] = params;
-                }
-                let response = handle_rpc(
-                    State(state.clone()),
-                    Bytes::from(serde_json::to_vec(&request).unwrap()),
-                )
+        let method = "stop_torch";
+        for (params, accepted) in crate::contract::runtime_launch_requests() {
+            let mut request = json!({"jsonrpc":"2.0","id":"stop-fixture","method":method});
+            if let Some(params) = params {
+                request["params"] = params;
+            }
+            let response = handle_rpc(
+                State(state.clone()),
+                Bytes::from(serde_json::to_vec(&request).unwrap()),
+            )
+            .await
+            .into_response();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = axum::body::to_bytes(response.into_body(), 65_536)
                 .await
-                .into_response();
-                assert_eq!(response.status(), StatusCode::OK);
-                let body = axum::body::to_bytes(response.into_body(), 65_536)
-                    .await
-                    .unwrap();
-                let wire = invalid_params_without_reason(serde_json::from_slice(&body).unwrap());
-                #[cfg(feature = "inference-plugins")]
-                if accepted {
-                    assert_eq!(
-                        wire,
-                        json!({"jsonrpc":"2.0","id":"stop-fixture","result":{"success":false}})
-                    );
-                    continue;
-                }
-                #[cfg(feature = "inference-plugins")]
-                let error = crate::contract::PublicError::invalid_params();
-                #[cfg(not(feature = "inference-plugins"))]
-                let error = {
-                    let _ = accepted;
-                    crate::contract::PublicError::method_not_found()
-                };
+                .unwrap();
+            let wire = invalid_params_without_reason(serde_json::from_slice(&body).unwrap());
+            #[cfg(feature = "inference-plugins")]
+            if accepted {
                 assert_eq!(
                     wire,
-                    json!({"jsonrpc":"2.0","id":"stop-fixture","error":{"code":error.code,"message":error.message,"data":{"class":error.class.as_str()}}})
+                    json!({"jsonrpc":"2.0","id":"stop-fixture","result":{"success":false}})
                 );
+                continue;
             }
+            #[cfg(feature = "inference-plugins")]
+            let error = crate::contract::PublicError::invalid_params();
+            #[cfg(not(feature = "inference-plugins"))]
+            let error = {
+                let _ = accepted;
+                crate::contract::PublicError::method_not_found()
+            };
+            assert_eq!(
+                wire,
+                json!({"jsonrpc":"2.0","id":"stop-fixture","error":{"code":error.code,"message":error.message,"data":{"class":error.class.as_str()}}})
+            );
         }
     }
 
@@ -2919,13 +2914,12 @@ mod tests {
         let temp = TempDir::new().unwrap();
         // This helper explicitly disables process management; never use a real stop manager.
         let api = test_support::build_test_api(temp.path()).await;
-        for raw in [api.stop_torch().await.unwrap()] {
-            assert!(!raw);
-            assert_eq!(
-                serde_json::to_value(crate::contract::RuntimeStopOutcome::new(raw)).unwrap(),
-                json!({"success":false})
-            );
-        }
+        let raw = api.stop_torch().await.unwrap();
+        assert!(!raw);
+        assert_eq!(
+            serde_json::to_value(crate::contract::RuntimeStopOutcome::new(raw)).unwrap(),
+            json!({"success":false})
+        );
     }
 
     #[tokio::test]

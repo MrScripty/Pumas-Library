@@ -6836,12 +6836,11 @@ mod runtime_running_tests {
             let expected = json!(raw);
             // The original handler serialized the core boolean directly.
             let handler_wire = serde_json::to_value(raw).unwrap();
-            for method in ["is_torch_running"] {
-                assert_eq!(
-                    crate::wrapper::wrap_response(method, handler_wire.clone()),
-                    expected
-                );
-            }
+            let method = "is_torch_running";
+            assert_eq!(
+                crate::wrapper::wrap_response(method, handler_wire.clone()),
+                expected
+            );
             let outcome = RuntimeRunningOutcome::new(raw);
             assert_eq!(serde_json::to_value(&outcome).unwrap(), expected);
             #[cfg(feature = "inference-plugins")]
@@ -6867,12 +6866,11 @@ mod runtime_stop_tests {
             // The old handler wrapped the core bool before the passthrough wrapper.
             let handler_wire = json!({"success":raw});
             assert_eq!(handler_wire, expected);
-            for method in ["stop_torch"] {
-                assert_eq!(
-                    crate::wrapper::wrap_response(method, handler_wire.clone()),
-                    expected
-                );
-            }
+            let method = "stop_torch";
+            assert_eq!(
+                crate::wrapper::wrap_response(method, handler_wire.clone()),
+                expected
+            );
             let outcome = RuntimeStopOutcome::new(raw);
             assert_eq!(serde_json::to_value(&outcome).unwrap(), expected);
             #[cfg(feature = "inference-plugins")]
@@ -6944,9 +6942,8 @@ mod runtime_launch_tests {
         for ((_, response), expected) in runtime_launch_responses().into_iter().zip(expected) {
             let raw = serde_json::to_value(&response).unwrap();
             assert_eq!(raw, expected);
-            for method in ["launch_torch"] {
-                assert_eq!(crate::wrapper::wrap_response(method, raw.clone()), expected);
-            }
+            let method = "launch_torch";
+            assert_eq!(crate::wrapper::wrap_response(method, raw.clone()), expected);
             let outcome = RuntimeLaunchOutcome::from(response);
             assert_eq!(serde_json::to_value(&outcome).unwrap(), expected);
             #[cfg(feature = "inference-plugins")]

@@ -833,7 +833,18 @@ async fn a_price_list_that_cannot_be_fetched_is_asked_for_again_soon() {
     );
     bench.refreshed().await;
     assert!((800..=901).contains(&wait()), "{}", wait());
-    assert!(bench.service.refresh("anthropic").await.is_err());
+    // The wait is the price list's alone.
+    bench.page.seen();
+    bench.api.seen();
+    let view = bench.refreshed().await;
+    assert_eq!(state(&view).0, ProviderState::Reachable);
+    let reason = view.pricing_failure.unwrap().reason;
+    assert!(
+        reason.contains("its site asked not to be contacted"),
+        "{reason}"
+    );
+    assert!(bench.page.seen().is_empty());
+    assert!(!bench.api.seen().is_empty());
 }
 
 #[tokio::test]
@@ -1482,6 +1493,32 @@ async fn a_key_change_that_cannot_be_saved_is_undone() {
         .seen()
         .iter()
         .all(|seen| seen.headers["x-api-key"] == KEY));
+}
+
+#[tokio::test]
+async fn a_key_that_cannot_be_read_is_not_replaced_by_one_for_another_gateway() {
+    let bench = Bench::new(shipped!("community-tokens-gateway")).await;
+    bench
+        .api
+        .on("/v1/models", ok(json!({"object": "list", "data": []})));
+    bench.turned_on().await;
+    let change = || RemoteProviderChange {
+        base_url: Some(Some("https://gateway.example.org".into())),
+        credential: Some(CredentialChange::Save("key-for-the-new-one".into())),
+        ..Default::default()
+    };
+    bench.secrets.set_unreachable(true);
+    let refused = bench.set(change()).await.unwrap_err();
+    assert!(refused.contains("was not replaced"), "{refused}");
+    bench.secrets.set_unreachable(false);
+    // The key from before is still in use.
+    bench.api.seen();
+    assert_eq!(state(&bench.refreshed().await).0, ProviderState::Reachable);
+    let seen = bench.api.seen();
+    assert!(!seen.is_empty());
+    assert!(seen
+        .iter()
+        .all(|seen| seen.headers["authorization"] == format!("Bearer {KEY}")));
 }
 
 #[tokio::test]

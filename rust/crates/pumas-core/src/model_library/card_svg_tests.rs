@@ -192,6 +192,22 @@ fn an_image_names_only_a_few_fonts() {
         (0..17)
             .map(|at| format!(r#"<text font-family="F{at}"/>"#))
             .collect(),
+        (0..17)
+            .map(|at| format!(r#"<text font-family="'{}q'"/>"#, " ".repeat(at)))
+            .collect(),
+        (0..17)
+            .map(|at| format!(r#"<text font-weight="{}"/>"#, 100 + at))
+            .collect(),
+        (0..17)
+            .map(|at| format!(r#"<text style="font-stretch:{at}%"/>"#))
+            .collect(),
+        (0..17)
+            .map(|at| format!(r#"<text xml:lang="q{at}"/>"#))
+            .collect(),
+        (0..17)
+            .map(|at| svg(&format!(r#"<text font-family="F{at}"/>"#)))
+            .map(|image| format!(r#"<image href="{}"/>"#, embedded(&image)))
+            .collect(),
     ] {
         assert!(refused(&content), "{content}");
     }

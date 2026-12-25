@@ -130,6 +130,23 @@ describe('AccessPage', () => {
     });
   });
 
+  it('shows every use of a grant to change, and none of it for another model', async () => {
+    const { user } = open(policy({
+      grants: [grant('g1', LAPTOP, { kind: 'model', model: 'llm/qwen' }, { operations: ['chat'] })],
+    }));
+    const laptop = await row('Laptop');
+    await user.click(within(laptop).getByRole('button', { name: 'Let Laptop use a model' }));
+    const uses = within(laptop).getByLabelText('For');
+    expect(uses).toBeDisabled();
+    await user.selectOptions(within(laptop).getByLabelText('Model'), 'Qwen');
+    // `chat` is a name of its own here: without its box it could not be taken away.
+    expect(within(laptop).getByRole('checkbox', { name: 'Chat' })).toBeChecked();
+    await user.selectOptions(within(laptop).getByLabelText('Model'), 'Other');
+    expect(uses).toHaveValue('all');
+    await user.selectOptions(uses, 'Only some uses');
+    expect(within(laptop).queryByRole('checkbox', { checked: true })).toBeNull();
+  });
+
   it('tells a grant for nothing from one for everything', async () => {
     open(policy({ grants: [grant('g1', LAPTOP, { kind: 'model', model: 'llm/qwen' }, { operations: [] })] }));
     expect(await row('Laptop')).toHaveTextContent('QwenNo uses');
@@ -144,6 +161,18 @@ describe('AccessPage', () => {
     expect(await screen.findByTestId('access-issued')).toHaveTextContent(VALUE);
     expect(screen.getByRole('button', { name: 'New key' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Replace the key of Laptop' })).toBeDisabled();
+  });
+
+  it('makes no key from a form that was open while another was replaced', async () => {
+    const { api, user } = open();
+    await user.click(await screen.findByRole('button', { name: 'New key' }));
+    await user.keyboard('Tablet');
+    await user.click(screen.getByRole('button', { name: 'Replace the key of Laptop' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Replace' }));
+    await screen.findByTestId('access-issued');
+    expect(screen.getByRole('button', { name: 'Make key' })).toBeDisabled();
+    await user.type(screen.getByLabelText('Name'), '{Enter}');
+    expect(api.create_endpoint_key).not.toHaveBeenCalled();
   });
 
   it('keeps a value while another change is refused', async () => {

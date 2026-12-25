@@ -155,7 +155,7 @@ function Policy({ policy, libraryModels, busy, change, onCopy, onShowSharing }: 
         </div>
         {making && (
           <NewKey
-            busy={busy}
+            busy={!makesKeys}
             onCancel={() => setMaking(false)}
             onCreate={async (label, user) => {
               if (await change(async (api) => show(await api.create_endpoint_key(label, user)))) setMaking(false);

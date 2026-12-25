@@ -33,13 +33,13 @@ export function AddGrant({ name, operations, grants, libraryModels, busy, onAdd,
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
   const grantFor = (value: string) => grants.find((grant) => choiceOf(grant.selector) === value);
   const choose = (value: string) => {
-    const present = grantFor(value);
+    const present = grantFor(value)?.operations;
     setChoice(value);
-    if (present) {
-      setLimited(Boolean(present.operations));
-      setChosen(new Set(present.operations));
-    }
+    setLimited(Boolean(present));
+    setChosen(new Set(present));
   };
+  // A grant made elsewhere can name a use by another of its names.
+  const uses = [...new Set([...operations, ...(grantFor(choice)?.operations ?? [])])];
   const toggle = (operation: string) =>
     setChosen((current) => {
       const next = new Set(current);
@@ -70,14 +70,14 @@ export function AddGrant({ name, operations, grants, libraryModels, busy, onAdd,
       </label>
       <label>
         <span className="lbl">For</span>
-        <select className="input" value={limited ? 'some' : 'all'} onChange={(event) => setLimited(event.target.value === 'some')}>
+        <select className="input" disabled={!choice} value={limited ? 'some' : 'all'} onChange={(event) => setLimited(event.target.value === 'some')}>
           <option value="all">Everything it does</option>
           <option value="some">Only some uses</option>
         </select>
       </label>
       {limited && (
         <div className="filters" role="group" aria-label="Uses">
-          {operations.map((operation) => (
+          {uses.map((operation) => (
             <label key={operation} className="chip" data-checked={chosen.has(operation)}>
               <input type="checkbox" checked={chosen.has(operation)} onChange={() => toggle(operation)} />
               {codeWords(operation)}

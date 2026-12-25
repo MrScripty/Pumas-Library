@@ -18,10 +18,8 @@ use super::super::model_operations::{
 use super::super::{
     AccessGrant, AccessGrantOutcome, AccessPolicyOutcome, AccessPrincipal, AccessSettingsOutcome,
     CheckAccessOutcome, ClearUsageOutcome, EndpointKeyOutcome, LauncherVersionOutcome,
-    LocalOllamaRemovalOutcome, LocalOllamaVersionsRemovedOutcome, OllamaCreateModelOutcome,
-    OllamaModel, OllamaModelsOutcome, OllamaRunningModel, OllamaRunningModelsOutcome,
-    OperationStatusOutcome, PluginsOutcome, RuntimeProfileStopOutcome, UsageReportOutcome,
-    UsageSettingsOutcome,
+    LocalOllamaRemovalOutcome, LocalOllamaVersionsRemovedOutcome, OperationStatusOutcome,
+    PluginsOutcome, RuntimeProfileStopOutcome, UsageReportOutcome, UsageSettingsOutcome,
 };
 use pumas_library::access::{
     DenialCode, EndpointKeyRecord, ModelRef, ModelSelector, OperationName, Principal,
@@ -58,7 +56,7 @@ pub(super) fn refine(name: &str, schema: &mut Value) {
     let Some(object) = schema.as_object_mut() else {
         return;
     };
-    if name == "OllamaCreateModelOutcome" || name == "OperationStatusOutcome" {
+    if name == "OperationStatusOutcome" {
         object.insert("pumasMutation".into(), true.into());
     }
     if name == "ModalityInput" {
@@ -90,11 +88,7 @@ pub(super) fn refine(name: &str, schema: &mut Value) {
     }
     if matches!(
         name,
-        "LocalOllamaRemovalOutcome"
-            | "LocalOllamaVersionsRemovedOutcome"
-            | "OllamaModelsOutcome"
-            | "OllamaRunningModelsOutcome"
-            | "PluginsOutcome"
+        "LocalOllamaRemovalOutcome" | "LocalOllamaVersionsRemovedOutcome" | "PluginsOutcome"
     ) {
         properties["success"]["const"] = true.into();
     }
@@ -592,23 +586,6 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         ))?,
         "generated_artifact_not_deleted": serde_json::to_value(DeleteGeneratedArtifactReply::Refused(not_found))?,
         "local_ollama": local_ollama_fixtures()?,
-        "ollama_models": serde_json::to_value(OllamaModelsOutcome::new(vec![OllamaModel {
-            name: "example:latest".into(),
-            size: 4_000_000_000,
-            digest: "b".repeat(64),
-            modified_at: "2026-12-01T00:00:00Z".into(),
-        }]))?,
-        "ollama_running_models": serde_json::to_value(OllamaRunningModelsOutcome::new(vec![OllamaRunningModel {
-            name: "example:latest".into(),
-            size: 4_000_000_000,
-            digest: "b".repeat(64),
-            size_vram: 3_000_000_000,
-            expires_at: "2026-12-01T00:05:00Z".into(),
-        }]))?,
-        "ollama_model_created": serde_json::to_value(OllamaCreateModelOutcome::created("example:latest".into()))?,
-        "ollama_model_refused": serde_json::to_value(OllamaCreateModelOutcome::refused(
-            "Model file is not GGUF format (found .safetensors)".into(),
-        ))?,
         "release_size": ReleaseSize {
             tag: "v2.7.0".into(),
             archive_size: 1_000_000,

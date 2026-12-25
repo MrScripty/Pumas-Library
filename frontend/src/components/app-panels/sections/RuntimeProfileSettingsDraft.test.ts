@@ -44,7 +44,7 @@ describe('runtime profile draft runtime_version', () => {
     });
     expect(
       newProfileDraft({
-        ...testRuntimeProvider('ollama'),
+        ...testRuntimeProvider('llama_cpp'),
         supports_managed_profiles: false,
         device_modes: ['cpu'],
         default_device_mode: 'cpu',

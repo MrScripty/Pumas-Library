@@ -20,7 +20,7 @@ function createModel(overrides: Partial<RemoteModelInfo> = {}): RemoteModelInfo 
     releaseDate: '2026-01-01T00:00:00Z',
     downloads: 1234,
     totalSizeBytes: null,
-    compatibleEngines: ['llama.cpp', 'ollama'],
+    compatibleEngines: ['llama.cpp', 'strata'],
     servingTask: {
       state: 'known',
       tasks: ['chat', 'completion'],
@@ -29,7 +29,7 @@ function createModel(overrides: Partial<RemoteModelInfo> = {}): RemoteModelInfo 
       reason: 'llm models (text-generation) need an engine that serves chat or completion',
     },
     runtimeProviders: [
-      { provider: 'ollama', display_name: 'Ollama', runnable: true, refusal: null },
+      { provider: 'strata', display_name: 'Strata', runnable: true, refusal: null },
       { provider: 'llama_cpp', display_name: 'llama.cpp', runnable: true, refusal: null },
       {
         provider: 'trellis_cpp',
@@ -132,13 +132,13 @@ describe('FindModelRow', () => {
   it('names the engines the backend says run the result, not the deprecated format table', () => {
     render(<Row props={callbacks()} engineInfo={(provider) => ({ name: provider, iconSrc: `/${provider}.svg` })} />);
     const row = screen.getByRole('listitem');
-    expect(within(row).getByText('Runs on Ollama, llama.cpp')).toBeInTheDocument();
+    expect(within(row).getByText('Runs on Strata, llama.cpp')).toBeInTheDocument();
     expect(within(row).getByText('llama.cpp').closest('.engines-meta')).toHaveAttribute(
       'title',
       'llm models (text-generation) need an engine that serves chat or completion',
     );
     expect(within(row).queryByText('trellis.cpp')).not.toBeInTheDocument();
-    expect(within(row).queryByText('llama.cpp, ollama')).not.toBeInTheDocument();
+    expect(within(row).queryByText('llama.cpp, strata')).not.toBeInTheDocument();
   });
 
   it('labels engines matched on format only when the backend could not read the task', () => {
@@ -152,7 +152,7 @@ describe('FindModelRow', () => {
         })}
       />,
     );
-    expect(screen.getByText('Loads its format, task unknown: Ollama, llama.cpp')).toBeInTheDocument();
+    expect(screen.getByText('Loads its format, task unknown: Strata, llama.cpp')).toBeInTheDocument();
     expect(screen.getByText('Loads its format:').closest('.engines-meta')).toHaveAttribute('title', reason);
     expect(screen.queryByText(/^Runs on/)).not.toBeInTheDocument();
   });

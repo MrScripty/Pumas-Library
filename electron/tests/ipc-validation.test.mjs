@@ -127,9 +127,9 @@ test('validateApiCallPayload rejects unknown methods and non-record params', () 
     method: 'get_disk_space',
     params: {},
   });
-  assert.deepEqual(plain(validateApiCallPayload('get_installed_versions', { app_id: 'ollama' })), {
+  assert.deepEqual(plain(validateApiCallPayload('get_installed_versions', { app_id: 'llama-cpp' })), {
     method: 'get_installed_versions',
-    params: { app_id: 'ollama' },
+    params: { app_id: 'llama-cpp' },
   });
 
   assert.throws(
@@ -217,14 +217,14 @@ test('installation-start IPC uses the generated request contract', () => {
 });
 
 test('runtime process-control IPC uses the generated empty request contract', () => {
-  for (const method of ['launch_ollama', 'launch_torch', 'stop_ollama', 'stop_torch']) {
+  for (const method of ['launch_torch', 'stop_torch']) {
     for (const params of [undefined, {}]) {
       const decoded = validateApiCallPayload(method, params);
       assert.deepEqual(JSON.parse(JSON.stringify(decoded.params)), {});
       assert.ok(Object.isFrozen(decoded.params));
     }
     for (const params of [null, [], true, 42, 'runtime',
-      { extra: true }, { app_id: 'ollama' }]) {
+      { extra: true }, { app_id: 'llama-cpp' }]) {
       assert.throws(() => validateApiCallPayload(method, params), /Invalid API params/);
     }
   }
@@ -255,8 +255,8 @@ test('validateApiCallPayload enforces method request schemas', () => {
   const request = {
     model_id: 'models/example',
     config: {
-      provider: 'ollama',
-      profile_id: 'ollama-default',
+      provider: 'llama_cpp',
+      profile_id: 'llama-cpp-default',
       device_mode: 'auto',
     },
   };
@@ -280,7 +280,7 @@ test('validateApiCallPayload enforces method request schemas', () => {
   );
   assert.throws(
     () => validateApiCallPayload('get_installed_versions', {
-      app_id: 'ollama',
+      app_id: 'llama-cpp',
       extra: true,
     }),
     /Invalid API params for method: get_installed_versions/

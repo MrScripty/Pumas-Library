@@ -67,14 +67,14 @@ afterEach(() => {
 describe('found drives', () => {
   it('shows nothing when this Pumas does not search', async () => {
     respond([], { state: 'off' });
-    render(<LibraryVolumesPanel />);
+    render(<LibraryVolumesPanel isShown />);
     await screen.findByRole('list', { name: 'Library volumes' });
     expect(screen.queryByText('Found drives')).toBeNull();
   });
 
   it('offers a drive, says why another cannot be opened, and never offers to add one', async () => {
     respond([placed, damaged]);
-    render(<LibraryVolumesPanel />);
+    render(<LibraryVolumesPanel isShown />);
     const list = await screen.findByRole('list', { name: 'Found drives' });
     expect(within(list).getByText(placed.reason)).toBeInTheDocument();
     expect(within(list).getByText(`Can't be opened: ${damaged.reason}`)).toBeInTheDocument();
@@ -86,7 +86,7 @@ describe('found drives', () => {
   it('lists what is inside, with sizes, states, the owner and what was left out', async () => {
     respond([placed]);
     openFoundLibraryVolume.mockResolvedValue({ success: true, result: { outcome: 'opened', contents } });
-    render(<LibraryVolumesPanel />);
+    render(<LibraryVolumesPanel isShown />);
     fireEvent.click(await screen.findByRole('button', { name: 'Look inside Old drive' }));
     const models = await screen.findByRole('list', { name: 'Models on Old drive' });
     expect(openFoundLibraryVolume).toHaveBeenCalledWith('placed');
@@ -101,15 +101,76 @@ describe('found drives', () => {
     expect(screen.queryByRole('list', { name: 'Models on Old drive' })).toBeNull();
   });
 
-  it('shows the reason when a drive is refused after all', async () => {
+  it('shows the reason when a drive is refused after all, also when the drive is gone', async () => {
     respond([placed]);
     const reason = 'this drive is not there any more. Look for drives again';
-    openFoundLibraryVolume.mockResolvedValue({
-      success: false, result: { outcome: 'refused', code: 'not_found', reason },
+    openFoundLibraryVolume.mockImplementation(async () => {
+      respond([]);
+      return { success: false, result: { outcome: 'refused', code: 'not_found', reason } };
     });
-    render(<LibraryVolumesPanel />);
+    render(<LibraryVolumesPanel isShown />);
     fireEvent.click(await screen.findByRole('button', { name: 'Look inside Old drive' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(reason);
+    await waitFor(() => expect(screen.queryByRole('list', { name: 'Found drives' })).toBeNull());
+    expect(screen.getByRole('alert')).toHaveTextContent(`Old drive: ${reason}`);
+  });
+
+  it('says that it is looking inside, keeps focus, and tells how much it found', async () => {
+    respond([placed]);
+    let answer: (value: unknown) => void = () => undefined;
+    openFoundLibraryVolume.mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+    render(<LibraryVolumesPanel isShown />);
+    const button = await screen.findByRole('button', { name: 'Look inside Old drive' });
+    button.focus();
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(await screen.findByText('Looking inside…')).toHaveAttribute('role', 'status');
+    expect(openFoundLibraryVolume).toHaveBeenCalledTimes(1);
+    answer({ success: true, result: { outcome: 'opened', contents } });
+    expect(await screen.findByText('1 model listed')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Close Old drive' })).toHaveFocus();
+  });
+
+  it('shows what failed when the backend does not answer an action', async () => {
+    respond([placed]);
+    openFoundLibraryVolume.mockRejectedValue(new Error('no answer'));
+    findLibraryVolumes.mockRejectedValue(new Error('not started'));
+    render(<LibraryVolumesPanel isShown />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Look inside Old drive' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('no answer');
+    fireEvent.click(screen.getByRole('button', { name: 'Look for drives' }));
+    expect(await screen.findByText('not started')).toBeInTheDocument();
+  });
+
+  it('says that the list may be old when it cannot be read again', async () => {
+    vi.useFakeTimers();
+    respond([placed]);
+    render(<LibraryVolumesPanel isShown />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    listLibraryVolumes.mockRejectedValue(new Error('no answer'));
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    expect(screen.getByText(/this may be out of date: no answer/)).toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'Found drives' })).toBeInTheDocument();
+  });
+
+  it('reads again after an action, not a report that was already on its way', async () => {
+    vi.useFakeTimers();
+    respond([placed]);
+    render(<LibraryVolumesPanel isShown />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    // A slow check from before the click.
+    const before: unknown = await listLibraryVolumes();
+    let answer: (value: unknown) => void = () => undefined;
+    listLibraryVolumes.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    dismissFoundLibraryVolume.mockImplementation(async () => {
+      respond([{ ...placed, dismissed: true }]);
+      return { success: true, result: { outcome: 'recorded', volume: { ...placed, dismissed: true } } };
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss Old drive' }));
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    answer(before);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(screen.queryByRole('list', { name: 'Found drives' })).toBeNull();
   });
 
   it('puts a dismissed offer away, and brings it back on request', async () => {
@@ -118,13 +179,15 @@ describe('found drives', () => {
       respond([{ ...placed, dismissed }]);
       return { success: true, result: { outcome: 'recorded', volume: { ...placed, dismissed } } };
     });
-    render(<LibraryVolumesPanel />);
+    render(<LibraryVolumesPanel isShown />);
     fireEvent.click(await screen.findByRole('button', { name: 'Dismiss Old drive' }));
     await waitFor(() => expect(screen.queryByRole('list', { name: 'Found drives' })).toBeNull());
     expect(dismissFoundLibraryVolume).toHaveBeenLastCalledWith('placed', true);
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Found drives' })).toHaveFocus());
+    expect(screen.getByText('No library drives found except dismissed ones.')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Show dismissed (1)' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Show Old drive again' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Show again: Old drive' }));
     await screen.findByRole('list', { name: 'Found drives' });
     expect(dismissFoundLibraryVolume).toHaveBeenLastCalledWith('placed', false);
   });
@@ -133,36 +196,49 @@ describe('found drives', () => {
     respond([]);
     findLibraryVolumes.mockImplementation(async () => {
       respond([placed], {
-        not_checked: [{ root: '/media/slow', code: 'timed_out', reason: '/media/slow does not answer' }],
+        not_checked: [{ root: '/media/slow', code: 'timed_out', reason: 'it does not answer' }],
       });
     });
-    render(<LibraryVolumesPanel />);
+    render(<LibraryVolumesPanel isShown />);
     expect(await screen.findByText('No other library drives found.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Look for drives' }));
     await screen.findByRole('list', { name: 'Found drives' });
     expect(findLibraryVolumes).toHaveBeenCalledTimes(1);
-    expect(screen.getByRole('list', { name: 'Drives not checked' })).toHaveTextContent('/media/slow does not answer');
+    expect(screen.getByRole('list', { name: 'Drives not checked' })).toHaveTextContent(
+      '/media/slow was not checked: it does not answer'
+    );
+    expect(screen.getByText('1 drive found.')).toBeInTheDocument();
   });
 
-  it('notices a drive that is connected while the panel is open, and stops asking when it closes', async () => {
+  it('notices a drive that is connected while the panel is seen, and stops asking when it is hidden or closed', async () => {
     vi.useFakeTimers();
     respond([]);
-    const { unmount } = render(<LibraryVolumesPanel />);
+    const { rerender, unmount } = render(<LibraryVolumesPanel isShown />);
     await act(() => vi.advanceTimersByTimeAsync(0));
     expect(screen.queryByRole('list', { name: 'Found drives' })).toBeNull();
     respond([placed]);
     await act(() => vi.advanceTimersByTimeAsync(5000));
     expect(screen.getByRole('list', { name: 'Found drives' })).toBeInTheDocument();
-    unmount();
+    // Back to the library: the page stays mounted, also during a search.
+    respond([placed], { state: 'searching' });
+    await act(() => vi.advanceTimersByTimeAsync(5000));
+    rerender(<LibraryVolumesPanel isShown={false} />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
     const calls = listLibraryVolumes.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(20_000);
+    await act(() => vi.advanceTimersByTimeAsync(20_000));
     expect(listLibraryVolumes).toHaveBeenCalledTimes(calls);
+    rerender(<LibraryVolumesPanel isShown />);
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(listLibraryVolumes).toHaveBeenCalledTimes(calls + 1);
+    unmount();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(listLibraryVolumes).toHaveBeenCalledTimes(calls + 1);
   });
 
   it('says quietly that the main drive could not be marked', async () => {
     const reason = 'Pumas may not write at the top of /: Permission denied';
     respond([], {}, { main_drive_marker: { state: 'not_writable', drive: '/', reason } });
-    render(<LibraryVolumesPanel />);
+    render(<LibraryVolumesPanel isShown />);
     expect(await screen.findByText(new RegExp(reason))).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
   });

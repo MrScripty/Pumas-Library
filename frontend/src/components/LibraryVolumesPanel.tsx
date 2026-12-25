@@ -10,7 +10,7 @@ import { HardDrive } from 'lucide-react';
 import { modelsAPI } from '../api/models';
 import {
   offlineState,
-  refreshLibraryVolumes,
+  refreshAfterAction,
   useLibraryVolumesAndDrives,
   type LibraryVolume,
   type LibraryVolumeIssue,
@@ -35,8 +35,9 @@ function spaceText(volume: LibraryVolume): string {
   return `${formatGb(volume.available_bytes)} free of ${formatGb(volume.total_bytes)}`;
 }
 
-export function LibraryVolumesPanel() {
-  const { report, error } = useLibraryVolumesAndDrives();
+/** `isShown` is false while the panel is mounted but hidden. */
+export function LibraryVolumesPanel({ isShown }: { isShown: boolean }) {
+  const { report, error } = useLibraryVolumesAndDrives(isShown);
   const [path, setPath] = useState('');
   const [label, setLabel] = useState('');
   const [busy, setBusy] = useState(false);
@@ -66,7 +67,7 @@ export function LibraryVolumesPanel() {
       setRefusal(describe(cause, 'The volume could not be added.'));
     } finally {
       setBusy(false);
-      await refreshLibraryVolumes();
+      await refreshAfterAction();
     }
   };
 
@@ -81,7 +82,7 @@ export function LibraryVolumesPanel() {
       setRefusal(describe(cause, 'The volume could not be removed.'));
     } finally {
       setBusy(false);
-      await refreshLibraryVolumes();
+      await refreshAfterAction();
     }
   };
 
@@ -96,8 +97,10 @@ export function LibraryVolumesPanel() {
         model stays in the library wherever its files are. Open a model&apos;s details to move its files to
         another volume.
       </p>
-      {error && !report && (
-        <p className="text-xs text-[hsl(var(--text-muted))]">Volumes could not be read: {error}</p>
+      {error && (
+        <p className="text-xs text-[hsl(var(--text-muted))]">
+          {report ? 'Volumes could not be read again, so this may be out of date' : 'Volumes could not be read'}: {error}
+        </p>
       )}
       {report && (
         <ul className="flex flex-col gap-1" aria-label="Library volumes">

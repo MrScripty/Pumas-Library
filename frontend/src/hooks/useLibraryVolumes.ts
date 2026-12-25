@@ -5,10 +5,11 @@
  *
  * - when a view first subscribes and when the window regains focus;
  * - after a volume or move action;
- * - every second while a move or a search for drives runs (the report is
- *   pull-based, like conversion progress);
- * - every few seconds while a view that shows found drives is open, because
- *   the backend notices connected drives by itself.
+ * - every second while a move runs (the report is pull-based, like conversion
+ *   progress);
+ * - while a person sees found drives: every second during a search, and every
+ *   few seconds otherwise, because the backend notices connected drives by
+ *   itself. Each read visits the drives in use, so it stops when nobody looks.
  */
 import { useEffect, useSyncExternalStore } from 'react';
 import type { LibraryVolumesOutcome, OpenFoundLibraryVolumeOutcome } from '@pumas/desktop-contract';
@@ -56,15 +57,17 @@ function schedulePoll() {
     pollTimer = null;
   }
   const { report } = snapshot;
-  const running =
-    report != null && (report.moves.some(isMoveRunning) || report.found_search.state === 'searching');
-  if (listeners.size > 0 && (running || drivesViews > 0)) {
+  const moving = report?.moves.some(isMoveRunning) ?? false;
+  const searching = drivesViews > 0 && report?.found_search.state === 'searching';
+  if (listeners.size > 0 && (moving || drivesViews > 0)) {
     pollTimer = setTimeout(
       () => {
         pollTimer = null;
-        void refreshLibraryVolumes();
+        // A minimised window shows no drives.
+        if (!moving && document.hidden) schedulePoll();
+        else void refreshLibraryVolumes();
       },
-      running ? RUNNING_POLL_MS : DRIVES_POLL_MS
+      moving || searching ? RUNNING_POLL_MS : DRIVES_POLL_MS
     );
   }
 }
@@ -88,6 +91,12 @@ export function refreshLibraryVolumes(): Promise<void> {
     }
   })();
   return inFlight;
+}
+
+/** Read the report after an action: one already being read may not show it. */
+export async function refreshAfterAction(): Promise<void> {
+  if (inFlight) await inFlight;
+  await refreshLibraryVolumes();
 }
 
 function subscribe(listener: () => void) {
@@ -126,16 +135,20 @@ export function useLibraryVolumes(): LibraryVolumesSnapshot {
   return current;
 }
 
-/** [`useLibraryVolumes`] for a view that shows found drives as they come and go. */
-export function useLibraryVolumesAndDrives(): LibraryVolumesSnapshot {
+/**
+ * [`useLibraryVolumes`] for a view that shows found drives as they come and
+ * go, while `isShown`: a mounted view may be hidden.
+ */
+export function useLibraryVolumesAndDrives(isShown: boolean): LibraryVolumesSnapshot {
   useEffect(() => {
+    if (!isShown) return undefined;
     drivesViews += 1;
-    schedulePoll();
+    void refreshLibraryVolumes();
     return () => {
       drivesViews -= 1;
       schedulePoll();
     };
-  }, []);
+  }, [isShown]);
   return useLibraryVolumes();
 }
 

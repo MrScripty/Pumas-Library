@@ -4,10 +4,10 @@
  * inside. The backend finds, checks and words everything. Nothing here adds
  * a drive.
  */
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { modelsAPI } from '../api/models';
 import {
-  refreshLibraryVolumes,
+  refreshAfterAction,
   type FoundVolume,
   type FoundVolumeContents,
   type LibraryVolumesReport,
@@ -84,51 +84,70 @@ function Contents({ contents }: { contents: FoundVolumeContents }) {
   );
 }
 
-function FoundDrive({ volume }: { volume: FoundVolume }) {
-  const [contents, setContents] = useState<FoundVolumeContents | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [refusal, setRefusal] = useState<string | null>(null);
+interface FoundDriveProps {
+  volume: FoundVolume;
+  refusal: string | null;
+  /** Kept outside the row: a refused drive may have left the list. */
+  onRefusal: (reason: string | null) => void;
+  /** The row moved to the other list, so its buttons are gone. */
+  onMoved: () => void;
+}
 
-  const run = async (action: () => Promise<string | null>, fallback: string) => {
-    setBusy(true);
-    setRefusal(null);
+function FoundDrive({ volume, refusal, onRefusal, onMoved }: FoundDriveProps) {
+  const [contents, setContents] = useState<FoundVolumeContents | null>(null);
+  const [busy, setBusy] = useState<'looking' | 'saving' | null>(null);
+
+  const run = async (
+    kind: 'looking' | 'saving',
+    action: () => Promise<string | null>,
+    fallback: string
+  ): Promise<boolean> => {
+    if (busy) return false;
+    setBusy(kind);
+    onRefusal(null);
+    let reason: string | null;
     try {
-      setRefusal(await action());
+      reason = await action();
     } catch (cause) {
-      setRefusal(describe(cause, fallback));
-    } finally {
-      setBusy(false);
-      await refreshLibraryVolumes();
+      reason = describe(cause, fallback);
     }
+    onRefusal(reason);
+    setBusy(null);
+    await refreshAfterAction();
+    return reason === null;
   };
 
   const look = () =>
-    run(async () => {
+    run('looking', async () => {
       const { result } = await modelsAPI.openFoundLibraryVolume(volume.found_id);
       if (result.outcome === 'refused') return result.reason;
       setContents(result.contents);
       return null;
     }, 'The drive could not be opened.');
 
-  const dismiss = () =>
-    run(async () => {
+  const dismiss = async () => {
+    const saved = await run('saving', async () => {
       const { result } = await modelsAPI.dismissFoundLibraryVolume(volume.found_id, !volume.dismissed);
       return result.outcome === 'refused' ? result.reason : null;
     }, 'The choice could not be saved.');
+    if (saved) onMoved();
+  };
 
+  // `aria-disabled` and not `disabled`, which would drop keyboard focus.
+  const waiting = busy ? ' opacity-50' : '';
   return (
     <li className="flex flex-col gap-1 text-xs">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium text-[hsl(var(--text-primary))]">{volume.label}</span>
         <span className={`break-all ${MUTED}`}>{volume.root}</span>
         {volume.payload_bytes != null && <span>{formatBytes(volume.payload_bytes)}</span>}
-        {volume.can_open && (
+        {(volume.can_open || contents) && (
           <button
             type="button"
-            className="btn"
+            className={`btn${waiting}`}
             aria-label={contents ? `Close ${volume.label}` : `Look inside ${volume.label}`}
             aria-expanded={contents !== null}
-            disabled={busy}
+            aria-disabled={busy !== null}
             onClick={() => (contents ? setContents(null) : void look())}
           >
             {contents ? 'Close' : 'Look inside'}
@@ -136,13 +155,17 @@ function FoundDrive({ volume }: { volume: FoundVolume }) {
         )}
         <button
           type="button"
-          className="btn quiet"
-          aria-label={volume.dismissed ? `Show ${volume.label} again` : `Dismiss ${volume.label}`}
-          disabled={busy}
+          className={`btn quiet${waiting}`}
+          aria-label={volume.dismissed ? `Show again: ${volume.label}` : `Dismiss ${volume.label}`}
+          aria-disabled={busy !== null}
           onClick={() => void dismiss()}
         >
           {volume.dismissed ? 'Show again' : 'Dismiss'}
         </button>
+        <span role="status" className={MUTED}>
+          {busy === 'looking' && 'Looking inside…'}
+          {!busy && contents && `${counted(contents.models.length, 'model')} listed`}
+        </span>
       </div>
       <p className={volume.can_open ? MUTED : 'text-[hsl(var(--accent-warning))]'}>
         {volume.can_open ? volume.reason : `Can't be opened: ${volume.reason}`}
@@ -157,10 +180,18 @@ function FoundDrive({ volume }: { volume: FoundVolume }) {
   );
 }
 
+function statusText(searching: boolean, offered: number, dismissed: number): string {
+  if (searching) return 'Looking for drives…';
+  if (offered > 0) return `${counted(offered, 'drive')} found.`;
+  return dismissed > 0 ? 'No library drives found except dismissed ones.' : 'No other library drives found.';
+}
+
 export function FoundLibraryVolumes({ report }: { report: LibraryVolumesReport }) {
   const [asking, setAsking] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const [showDismissed, setShowDismissed] = useState(false);
+  const [refusals, setRefusals] = useState<Record<string, { label: string; reason: string }>>({});
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const { found, found_search: search, main_drive_marker: marker } = report;
   if (search.state === 'off') return null;
 
@@ -171,28 +202,45 @@ export function FoundLibraryVolumes({ report }: { report: LibraryVolumesReport }
   const lookForDrives = async () => {
     setAsking(true);
     setFailure(null);
+    setRefusals({});
     try {
       await modelsAPI.findLibraryVolumes();
     } catch (cause) {
       setFailure(describe(cause, 'The search could not be started.'));
     } finally {
-      await refreshLibraryVolumes();
+      await refreshAfterAction();
       setAsking(false);
     }
   };
 
+  const drive = (volume: FoundVolume) => (
+    <FoundDrive
+      key={volume.found_id}
+      volume={volume}
+      refusal={refusals[volume.found_id]?.reason ?? null}
+      onRefusal={(reason) =>
+        setRefusals((before) => {
+          const others = Object.fromEntries(Object.entries(before).filter(([id]) => id !== volume.found_id));
+          return reason ? { ...others, [volume.found_id]: { label: volume.label, reason } } : others;
+        })
+      }
+      onMoved={() => headingRef.current?.focus({ preventScroll: true })}
+    />
+  );
+  // Why a drive was refused stays readable when the drive is gone.
+  const gone = Object.entries(refusals).filter(([id]) => !found.some((volume) => volume.found_id === id));
+
   return (
     <section aria-labelledby="found-drives-heading" className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
-        <h4 id="found-drives-heading" className="font-medium text-[hsl(var(--text-primary))]">
+        <h4 id="found-drives-heading" ref={headingRef} tabIndex={-1} className="font-medium text-[hsl(var(--text-primary))]">
           Found drives
         </h4>
         <button type="button" className="btn" disabled={searching} onClick={() => void lookForDrives()}>
           Look for drives
         </button>
         <span role="status" className={`text-xs ${MUTED}`}>
-          {searching && 'Looking for drives…'}
-          {!searching && offered.length === 0 && !search.reason && 'No other library drives found.'}
+          {(searching || !search.reason) && statusText(searching, offered.length, dismissed.length)}
         </span>
       </div>
       {(failure || search.reason) && (
@@ -200,18 +248,21 @@ export function FoundLibraryVolumes({ report }: { report: LibraryVolumesReport }
           {failure ?? search.reason}
         </p>
       )}
+      {gone.map(([id, refusal]) => (
+        <p key={id} role="alert" className="text-xs text-[hsl(var(--accent-error))]">
+          {refusal.label}: {refusal.reason}
+        </p>
+      ))}
       {offered.length > 0 && (
         <ul className="flex flex-col gap-2" aria-label="Found drives">
-          {offered.map((volume) => (
-            <FoundDrive key={volume.found_id} volume={volume} />
-          ))}
+          {offered.map(drive)}
         </ul>
       )}
       {search.not_checked.length > 0 && (
         <ul className="flex flex-col gap-1" aria-label="Drives not checked">
-          {search.not_checked.map((drive) => (
-            <li key={drive.root} className="text-xs text-[hsl(var(--accent-warning))]">
-              Not checked: {drive.reason}
+          {search.not_checked.map((unchecked) => (
+            <li key={unchecked.root} className="text-xs text-[hsl(var(--accent-warning))]">
+              <span className="break-all">{unchecked.root}</span> was not checked: {unchecked.reason}
             </li>
           ))}
         </ul>
@@ -228,9 +279,7 @@ export function FoundLibraryVolumes({ report }: { report: LibraryVolumesReport }
           </button>
           {showDismissed && (
             <ul className="flex flex-col gap-2" aria-label="Dismissed drives">
-              {dismissed.map((volume) => (
-                <FoundDrive key={volume.found_id} volume={volume} />
-              ))}
+              {dismissed.map(drive)}
             </ul>
           )}
         </div>

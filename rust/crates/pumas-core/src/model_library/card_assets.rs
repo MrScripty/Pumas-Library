@@ -5,6 +5,7 @@
 //! model's folder: nothing outside it, no link and no special file is read,
 //! whatever the card says.
 
+use super::card_media::{open_media, read_manifest, CardMediaManifest, CardMediaState};
 use super::companion_files::is_reserved_model_path;
 use super::model_card::{
     asset_id, card_references, media_type, resolve_reference, split_card, CardReference,
@@ -52,9 +53,10 @@ pub(crate) fn card_assets(
         return Ok(Vec::new());
     }
     let dir = held(model_dir)?;
+    let media = manifest_for_display(&dir);
     Ok(references
         .iter()
-        .map(|reference| describe(&dir, card_path, reference, repository))
+        .map(|reference| describe(&dir, card_path, reference, repository, &media))
         .collect())
 }
 
@@ -89,7 +91,8 @@ pub(crate) fn open_card_asset(
         );
     };
     let dir = held(model_dir)?;
-    match locate(&dir, card_path, &reference, repository).stored {
+    let media = manifest_for_display(&dir);
+    match locate(&dir, card_path, &reference, repository, &media).stored {
         Some(Ok(Stored {
             opened: Some(opened),
             ..
@@ -105,31 +108,40 @@ pub(crate) fn open_card_asset(
     }
 }
 
-fn held(model_dir: &Path) -> Result<Dir> {
+/// The record of the card's saved media. One that cannot be read must not
+/// keep the card from being shown.
+fn manifest_for_display(dir: &Dir) -> CardMediaManifest {
+    read_manifest(dir).unwrap_or_default()
+}
+
+pub(super) fn held(model_dir: &Path) -> Result<Dir> {
     open_directory(model_dir).map_err(|error| PumasError::io_with_path(error, model_dir))
 }
 
-struct Stored {
-    path: String,
-    size_bytes: u64,
+pub(super) struct Stored {
+    pub path: String,
+    pub size_bytes: u64,
     /// The file, when it is a type Pumas shows.
-    opened: Option<OpenedCardAsset>,
+    pub opened: Option<OpenedCardAsset>,
 }
 
-struct Located {
-    target: ReferenceTarget,
+pub(super) struct Located {
+    pub target: ReferenceTarget,
     /// The stored file, or why an existing one could not be read.
-    stored: Option<std::io::Result<Stored>>,
+    pub stored: Option<std::io::Result<Stored>>,
 }
 
-fn locate(
+/// Find a reference's file: the repository file in the model's folder, or
+/// the copy saved with the card.
+pub(super) fn locate(
     dir: &Dir,
     card_path: &str,
     reference: &CardReference,
     repository: Option<&CardRepository>,
+    media: &CardMediaManifest,
 ) -> Located {
     let target = resolve_reference(reference, card_path, repository);
-    let stored = match &target {
+    let own_file = match &target {
         ReferenceTarget::Repository { path, .. } if !is_reserved_model_path(path) => {
             open_regular(dir, path).transpose().map(|opened| {
                 let (file, size_bytes) = opened?;
@@ -142,12 +154,23 @@ fn locate(
         }
         _ => None,
     };
+    let stored = own_file.or_else(|| {
+        let record = media.record(&target, repository)?;
+        open_media(dir, record).transpose().map(|opened| {
+            let (path, file, size_bytes) = opened?;
+            Ok(Stored {
+                path,
+                size_bytes,
+                opened: identify(file, size_bytes)?,
+            })
+        })
+    });
     Located { target, stored }
 }
 
 /// Open a regular file of the model's folder. `None` when there is none:
 /// nothing is there, or it is a link, a directory or a special file.
-fn open_regular(dir: &Dir, path: &str) -> std::io::Result<Option<(std::fs::File, u64)>> {
+pub(super) fn open_regular(dir: &Dir, path: &str) -> std::io::Result<Option<(std::fs::File, u64)>> {
     // Checked before opening: opening a FIFO would wait for its writer.
     match dir.symlink_metadata(path) {
         Ok(metadata) if metadata.is_file() => {}
@@ -179,8 +202,15 @@ fn describe(
     card_path: &str,
     reference: &CardReference,
     repository: Option<&CardRepository>,
+    media: &CardMediaManifest,
 ) -> ModelCardAsset {
-    let Located { target, stored } = locate(dir, card_path, reference, repository);
+    let Located { target, stored } = locate(dir, card_path, reference, repository, media);
+    let refused = media
+        .record(&target, repository)
+        .and_then(|record| match &record.state {
+            CardMediaState::Missing { code, message } => Some((*code, message.clone())),
+            CardMediaState::Stored { .. } => None,
+        });
     let is_link = reference.used_as == ReferenceUse::Link;
     let mut asset = ModelCardAsset {
         id: asset_id(reference),
@@ -225,10 +255,11 @@ fn describe(
             );
         }
         _ if !is_link => {
-            asset.missing = missing(
+            let (code, message) = refused.unwrap_or((
                 ModelCardAssetMissingCode::NotStored,
                 "This file is not saved with the model".into(),
-            );
+            ));
+            asset.missing = missing(code, message);
         }
         _ => {}
     }

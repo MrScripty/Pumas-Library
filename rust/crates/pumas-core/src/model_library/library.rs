@@ -40,6 +40,7 @@ use crate::metadata::{atomic_read_json, atomic_write_json};
 use crate::model_library::artifact_load_target::{
     library_unavailable_response, resolve_artifact_load_target_from_index,
 };
+use crate::model_library::card_media::is_model_content;
 use crate::model_library::download_store::{
     canonical_json_sha256, HfCompletionOutputProof, HfPackageFactsProof,
 };
@@ -196,6 +197,8 @@ type MetadataWriteNotifier = Arc<dyn Fn(PathBuf) + Send + Sync>;
 /// owners of records that name it (completed downloads) follow it.
 pub type ModelRelocationNotifier =
     Arc<dyn Fn(String, String) -> futures::future::BoxFuture<'static, ()> + Send + Sync>;
+/// Told the id of each model that an import or a download just added.
+pub(crate) type ModelImportedNotifier = Arc<dyn Fn(&str) + Send + Sync>;
 #[cfg(feature = "test-support")]
 type BlockingEffectObserver = Arc<dyn Fn(&'static str) + Send + Sync>;
 #[cfg(test)]
@@ -277,6 +280,7 @@ pub struct ModelLibrary {
     metadata_write_notifier: Arc<StdMutex<Option<MetadataWriteNotifier>>>,
     /// Optional callback the composition owner installs to follow relocations.
     relocation_notifier: Arc<StdMutex<Option<ModelRelocationNotifier>>>,
+    imported_notifier: Arc<StdMutex<Option<ModelImportedNotifier>>>,
     /// Installed once by the composition owner. Standalone libraries remain
     /// read-only for destructive operations until trusted authority is supplied.
     mutation_authority: Arc<OnceLock<LibraryMutationAuthority>>,
@@ -342,6 +346,7 @@ impl ModelLibrary {
             package_facts_locks: Arc::new(Mutex::new(HashMap::new())),
             metadata_write_notifier: Arc::new(StdMutex::new(None)),
             relocation_notifier: Arc::new(StdMutex::new(None)),
+            imported_notifier: Arc::default(),
             mutation_authority: Arc::new(OnceLock::new()),
             import_guard: None,
             volumes,
@@ -382,6 +387,26 @@ impl ModelLibrary {
             Err(poisoned) => poisoned.into_inner(),
         };
         *slot = notifier;
+    }
+
+    pub(crate) fn set_model_imported_notifier(&self, notifier: ModelImportedNotifier) {
+        *self
+            .imported_notifier
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(notifier);
+    }
+
+    /// Tell the installed owner that a person's import or download added
+    /// `model_id`. Models found in the library by a scan are not reported.
+    pub(crate) fn notify_model_imported(&self, model_id: &str) {
+        let notifier = self
+            .imported_notifier
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(notifier) = notifier {
+            notifier(model_id);
+        }
     }
 
     /// Tell the installed owner that `old_model_id` now lives at `new_model_id`.
@@ -7012,6 +7037,7 @@ fn count_payload_files_in_model_dir(model_dir: &Path) -> usize {
     WalkDir::new(model_dir)
         .min_depth(1)
         .into_iter()
+        .filter_entry(is_model_content)
         .filter_map(|entry| entry.ok())
         .filter(|entry| {
             crate::model_library::volumes::placement::is_payload_file(
@@ -7030,6 +7056,7 @@ fn payload_size_bytes_in_model_dir(model_dir: &Path) -> u64 {
     WalkDir::new(model_dir)
         .min_depth(1)
         .into_iter()
+        .filter_entry(is_model_content)
         .filter_map(|entry| entry.ok())
         .filter(|entry| {
             crate::model_library::volumes::placement::is_payload_file(
@@ -7539,6 +7566,7 @@ fn collect_relative_file_paths(root: &Path) -> Result<BTreeSet<PathBuf>> {
     for entry in WalkDir::new(root)
         .min_depth(1)
         .into_iter()
+        .filter_entry(is_model_content)
         .filter_map(|e| e.ok())
     {
         if !entry.file_type().is_file() {

@@ -10,6 +10,9 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+#[path = "card_media_tests.rs"]
+mod card_media;
+
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const LATEST: &str = "89abcdef0123456789abcdef0123456789abcdef";
 const WEIGHTS: &[u8] = b"pretend safetensors weights";

@@ -981,6 +981,14 @@ impl HuggingFaceClient {
         }
     }
 
+    /// Hugging Face's address and the user's access to it.
+    pub(crate) async fn hub_access(&self) -> crate::Result<crate::network::HubAccess> {
+        crate::network::HubAccess::new(
+            self.hub_base_url(),
+            self.auth_header_value().await.as_deref(),
+        )
+    }
+
     /// Get the current Bearer header value for authenticated requests.
     pub(super) async fn auth_header_value(&self) -> Option<String> {
         let guard = self.auth_token.read().await;

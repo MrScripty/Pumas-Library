@@ -846,6 +846,12 @@ impl PumasApiBuilder {
                 error.kind()
             );
         }
+        let card_media = super::card_media::start(
+            &self.launcher_root.join("launcher-data"),
+            &model_library,
+            hf_client.clone(),
+            &runtime_tasks,
+        );
         let primary_state = Arc::new(PrimaryState {
             _state: state,
             network_manager,
@@ -858,6 +864,7 @@ impl PumasApiBuilder {
             secret_store: self.secret_store.clone(),
             acquisition,
             intent_service,
+            card_media,
             model_importer,
             conversion_manager,
             runtime_profile_service: Arc::new(

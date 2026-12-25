@@ -1444,7 +1444,19 @@ pub(super) async fn import_in_place_with_source(
             spec.download_url = spec.download_url.or(source.download_url);
         }
     }
-    primary.model_importer.import_in_place(&spec).await
+    let result = primary.model_importer.import_in_place(&spec).await?;
+    notify_imported(primary, &result);
+    Ok(result)
+}
+
+/// A model a person imported has its card's media saved, in the background.
+fn notify_imported(
+    primary: &super::state::PrimaryState,
+    result: &model_library::ModelImportResult,
+) {
+    if let (true, Some(model_id)) = (result.success, result.model_id.as_deref()) {
+        primary.model_library.notify_model_imported(model_id);
+    }
 }
 
 /// One copied import with its source repository's declarations.
@@ -1453,10 +1465,12 @@ pub(super) async fn import_copy(
     spec: &model_library::ModelImportSpec,
 ) -> Result<model_library::ModelImportResult> {
     let source = copy_import_source(primary, spec.repo_id.as_deref()).await;
-    primary
+    let result = primary
         .model_importer
         .import_with_source(spec, source)
-        .await
+        .await?;
+    notify_imported(primary, &result);
+    Ok(result)
 }
 
 /// Copied imports in order, each with its source repository's declarations.
@@ -1496,6 +1510,7 @@ pub(super) async fn import_copies(
                 error: Some(error.to_string()),
                 security_tier: None,
             });
+        notify_imported(primary, &result);
         results.push(result);
     }
     results

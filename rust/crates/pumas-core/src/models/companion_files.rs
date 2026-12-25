@@ -128,6 +128,55 @@ pub struct CompanionBackfillModelReport {
     /// gave up after.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_wait_ms: Option<u64>,
+    /// The images, video and audio the model's card embeds. Independent of
+    /// `outcome`: a model with nothing else to fetch can still miss them.
+    /// Absent when the model's files live outside the library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_media: Option<CardMediaReport>,
+}
+
+/// What was, or in a dry run would be, saved of the media a card embeds.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct CardMediaReport {
+    /// Files fetched, or that a real run would fetch.
+    pub files: Vec<CardMediaFile>,
+    /// Their size, as far as it is known.
+    pub total_bytes: u64,
+    /// Files whose server gave a dry run no size.
+    pub unknown_size_files: usize,
+    /// Files the card embeds that were already with the model.
+    pub stored_files: usize,
+    /// Files that cannot be saved, each with the reason.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped: Vec<CardMediaSkip>,
+    /// Why nothing was saved, when the whole step stopped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct CardMediaFile {
+    /// The address as the card gives it.
+    pub reference: String,
+    /// Where the file is fetched from.
+    pub url: String,
+    /// Absent when a dry run's server does not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    /// Read from the file's first bytes.
+    pub media_type: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct CardMediaSkip {
+    pub reference: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    pub code: ModelCardAssetMissingCode,
+    pub message: String,
 }
 
 /// How one top-level `metadata.json` field changes.
@@ -181,6 +230,19 @@ pub struct CompanionBackfillReport {
     /// tried again on the next library backfill.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stale_stage_errors: Vec<String>,
+    /// Files that model cards embed, planned (dry run) or saved. Not part of
+    /// `file_count`.
+    #[serde(default)]
+    pub card_media_files: usize,
+    /// Their size, as far as it is known.
+    #[serde(default)]
+    pub card_media_bytes: u64,
+    /// Planned files whose server gave no size.
+    #[serde(default)]
+    pub card_media_unknown_size_files: usize,
+    /// Files that cannot be saved; each model's report has the reasons.
+    #[serde(default)]
+    pub card_media_skipped: usize,
 }
 
 impl CompanionBackfillReport {
@@ -200,8 +262,15 @@ impl CompanionBackfillReport {
                     .fold(bytes, |total, file| total.saturating_add(file.size_bytes)),
             )
         });
+        let media = || models.iter().filter_map(|model| model.card_media.as_ref());
         Self {
             dry_run,
+            card_media_files: media().map(|media| media.files.len()).sum(),
+            card_media_bytes: media().fold(0, |total, media| {
+                u64::saturating_add(total, media.total_bytes)
+            }),
+            card_media_unknown_size_files: media().map(|media| media.unknown_size_files).sum(),
+            card_media_skipped: media().map(|media| media.skipped.len()).sum(),
             generated_at: chrono::Utc::now().to_rfc3339(),
             file_count,
             total_bytes,
@@ -300,6 +369,18 @@ pub enum ModelCardAssetMissingCode {
     UnsupportedAddress,
     /// The file is not an image, video or audio type Pumas shows.
     UnsupportedType,
+    /// The model records no repository to fetch the file from.
+    NoSource,
+    /// The address is on this computer or a private network.
+    BlockedAddress,
+    /// The file is no longer at its address.
+    NotFound,
+    /// The server asks for access Pumas does not have.
+    AccessRefused,
+    /// The server could not be reached, or did not answer with the file.
+    Unreachable,
+    /// Saving the file would pass the card media setting.
+    OverLimit,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,4 +466,9 @@ pub struct ModelDocumentsResponse {
     /// The model records a Hugging Face repository, so missing companion
     /// files can be backfilled.
     pub backfill_available: bool,
+    /// The card embeds media that is not saved with the model, which a
+    /// backfill would try to fetch. It can also be true for a model without a
+    /// recorded repository.
+    #[serde(default)]
+    pub card_media_missing: bool,
 }

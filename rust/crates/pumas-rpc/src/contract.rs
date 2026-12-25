@@ -3975,7 +3975,7 @@ fn inference_settings_view(
 }
 
 /// Settings Pumas applies: a GGUF text model whose chat template toggles
-/// thinking, with one saved value.
+/// thinking, with one saved value and one setting stored for other apps.
 #[cfg(any(test, feature = "export-contract"))]
 fn applied_inference_settings_fixture() -> Vec<pumas_library::models::InferenceParamSchema> {
     let surface = pumas_library::models::InferenceSurface::GgufText {
@@ -3983,6 +3983,11 @@ fn applied_inference_settings_fixture() -> Vec<pumas_library::models::InferenceP
     };
     let mut settings = surface.settings();
     settings[1].default = serde_json::json!(0.6);
+    let stored = pumas_library::models::InferenceParamSchema {
+        key: "gpu_layers".into(),
+        ..settings[1].clone()
+    };
+    settings.extend(surface.stored_for_other_apps(Some(&[stored]), None));
     settings
 }
 

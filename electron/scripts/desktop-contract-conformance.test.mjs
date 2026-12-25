@@ -1049,7 +1049,7 @@ test('update-stream payloads made by Rust decode exactly and stay closed', () =>
     models: [{...model, modelCard: {...model.modelCard, anything: [1, 'two']}}]}).status, 'valid');
   // The engine answer: chat engines run a text GGUF, the 3D engine refuses its task.
   assert.deepEqual(model.runtimeProviders.filter((entry) => entry.runnable).map((entry) => entry.provider),
-    ['ollama', 'llama_cpp']);
+    ['llama_cpp']);
   const trellis = model.runtimeProviders.find((entry) => entry.provider === 'trellis_cpp');
   assert.equal(trellis.refusal.code, 'unsupported_task');
   assert.equal(model.servingTask.state, 'known');

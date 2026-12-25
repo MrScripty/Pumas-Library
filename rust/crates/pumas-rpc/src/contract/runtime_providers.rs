@@ -357,7 +357,7 @@ mod tests {
                 "preset_parallel_requests": [],
             })
         );
-        let llama = &providers[1];
+        let llama = &providers[0];
         assert_eq!(
             llama["launch_on_serve_modes"],
             serde_json::json!(["llama_cpp_router", "llama_cpp_dedicated"])
@@ -378,14 +378,10 @@ mod tests {
         assert_eq!(presets[0]["default_slots"], 4);
         assert_eq!(presets[1]["scope"], "per_run");
         assert_eq!(presets[1]["default_slots"], serde_json::Value::Null);
+        assert_eq!(llama["app_id"], "llama-cpp");
+        assert_eq!(llama["version_managed"], false);
         assert_eq!(
-            providers[0]["preset_parallel_requests"][0]["default_slots"],
-            1
-        );
-        assert_eq!(providers[1]["app_id"], "llama-cpp");
-        assert_eq!(providers[1]["version_managed"], false);
-        assert_eq!(
-            providers[3]["device_modes"],
+            providers[2]["device_modes"],
             serde_json::json!(["gpu", "hybrid", "cpu"])
         );
     }

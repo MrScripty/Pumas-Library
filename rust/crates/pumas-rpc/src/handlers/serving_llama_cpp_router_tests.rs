@@ -1012,6 +1012,7 @@ async fn an_external_router_needs_no_installed_llama_cpp_and_keeps_the_routes_na
         serde_json::json!({"model_id": MODEL, "model_type": "llm"}).to_string(),
     )
     .unwrap();
+    state.api.model_library().rebuild_index().await.unwrap();
     let app = axum::Router::new()
         .route(
             "/v1/models",

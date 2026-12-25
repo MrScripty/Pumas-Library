@@ -395,14 +395,6 @@ impl VersionManager {
         self.python_server = Some(Arc::new(spec));
         self
     }
-
-    /// Whether this runtime's installs run under the shared install control
-    /// (cancellation serialized with publication).
-    fn uses_install_control(&self) -> bool {
-        self.app_id == AppId::Torch
-            || self.app_id.uses_native_archive_installer()
-            || self.app_id.uses_python_server_installer()
-    }
 }
 
 fn active_version_path(root: &Path, app_id: AppId) -> PathBuf {
@@ -1345,7 +1337,7 @@ impl VersionManager {
             return Ok(false);
         }
 
-        if self.uses_install_control() && !self.torch_control.request_cancel() {
+        if !self.torch_control.request_cancel() {
             return Ok(false);
         }
 
@@ -1571,9 +1563,7 @@ impl VersionManager {
                 });
             }
             self.cancel_flag.store(false, Ordering::SeqCst);
-            if self.uses_install_control() {
-                self.torch_control.start();
-            }
+            self.torch_control.start();
             *installing = Some(tag.to_string());
             // A new attempt replaces the last failed one.
             *lock_failure(&self.last_failure) = None;
@@ -6359,6 +6349,7 @@ mod tests {
     async fn native_cancelled_shutdown_waiter_does_not_interrupt_cancellation() {
         let (manager, _root) = create_test_manager().await;
         *manager.installing_tag.lock().await = Some("owned-attempt".into());
+        assert!(manager.torch_control.start());
         let tracker = manager.progress_tracker.write().await;
         let (completed, observed) = tokio::sync::oneshot::channel();
         let flag = manager.cancel_flag.clone();

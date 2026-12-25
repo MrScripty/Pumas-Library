@@ -115,6 +115,7 @@ def backend_environment(root):
         TMP=str(root / "tmp"),
         TEMP=str(root / "tmp"),
     )
+    env["PUMAS_VOLUME_ROOTS"] = ""  # looks at, and marks, no real drive
     # The backend reads saved tokens from the OS keychain at startup: never the
     # caller's Secret Service (ADR 0016).
     if sys.platform.startswith("linux"):

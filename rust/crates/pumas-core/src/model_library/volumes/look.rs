@@ -1,0 +1,1005 @@
+//! Look at a drive that was found, not added (ADR 0019 §7 and §8).
+//!
+//! Such a drive may come from anyone. Everything here only reads: no file on
+//! the drive is created, changed or removed. Symbolic links are not
+//! followed, sizes are checked before anything is read, and every recorded
+//! path must be a plain path inside its folder. One bad model is left out
+//! with a reason; the rest are still listed.
+
+use super::journal::{PayloadManifest, MANIFEST_VERSION, PAYLOAD_RECORD};
+use super::mounts::MountList;
+use super::placement::{parse_placed_target, same_path, valid_payload_id};
+use super::registry::{marker_path, VolumeMarker};
+use super::types::{
+    FoundLeftOut, FoundModel, FoundModelFile, FoundModelFileState, FoundVolumeCode, FoundVolumeKind,
+};
+use super::{INDEX_FILENAME, PAYLOADS_DIR, VOLUME_LIBRARY_DIR, VOLUME_STATE_DIR};
+use crate::index::found_index::{
+    read_found_index, FoundIndexAccess, FoundIndexError, FoundIndexProblem,
+};
+use std::collections::HashSet;
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+use std::time::Instant;
+
+/// Pumas's markers are a few hundred bytes.
+const MAX_MARKER_BYTES: u64 = 64 * 1024;
+/// A payload record holds about 300 bytes for each file.
+const MAX_RECORD_BYTES: u64 = 16 * 1024 * 1024;
+/// Files listed for one drive, over all its models.
+const MAX_FILES: usize = 100_000;
+/// The longest path Pumas shows or follows.
+const MAX_PATH_BYTES: usize = 4096;
+
+/// Why something on a found drive cannot be used.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LookRefusal {
+    pub code: FoundVolumeCode,
+    pub reason: String,
+}
+
+impl LookRefusal {
+    pub(crate) fn new(code: FoundVolumeCode, reason: impl AsRef<str>) -> Self {
+        Self {
+            code,
+            reason: shown(reason.as_ref()),
+        }
+    }
+
+    fn unreadable(path: &Path, error: &std::io::Error) -> Self {
+        Self::new(
+            FoundVolumeCode::Unreadable,
+            format!("{} cannot be read: {error}", path.display()),
+        )
+    }
+}
+
+impl From<FoundIndexError> for LookRefusal {
+    fn from(error: FoundIndexError) -> Self {
+        let code = match error.problem {
+            FoundIndexProblem::NewerVersion => FoundVolumeCode::NewerVersion,
+            FoundIndexProblem::UnknownSchema => FoundVolumeCode::UnknownSchema,
+            FoundIndexProblem::Damaged => FoundVolumeCode::DatabaseDamaged,
+            FoundIndexProblem::Unreadable => FoundVolumeCode::Unreadable,
+            FoundIndexProblem::TooLarge => FoundVolumeCode::TooLarge,
+            FoundIndexProblem::TimedOut => FoundVolumeCode::TimedOut,
+        };
+        Self::new(code, error.reason)
+    }
+}
+
+type Looked<T> = std::result::Result<T, LookRefusal>;
+
+/// When to give up on a slow drive.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Deadline(pub Instant);
+
+impl Deadline {
+    fn check(self) -> Looked<()> {
+        if Instant::now() < self.0 {
+            Ok(())
+        } else {
+            Err(LookRefusal::new(
+                FoundVolumeCode::TimedOut,
+                "the drive took too long to answer",
+            ))
+        }
+    }
+}
+
+/// What the look at one drive needs to know.
+pub(crate) struct Look<'a> {
+    pub mounts: &'a MountList,
+    /// Where a private copy of a database may be made, on this computer.
+    pub scratch: &'a Path,
+    /// A person asked to see what is inside. The search itself leaves out
+    /// what can take long: it copies no database, and a library with too
+    /// many files for its time limit is offered without their number.
+    pub asked: bool,
+    pub deadline: Deadline,
+}
+
+/// What a library or volume folder holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Contents {
+    pub models: Vec<FoundModel>,
+    pub left_out: Vec<FoundLeftOut>,
+    /// The models are listed only when a person asks ([`Look::asked`]).
+    pub not_listed: bool,
+}
+
+impl Contents {
+    fn not_listed() -> Self {
+        Self {
+            not_listed: true,
+            ..Self::default()
+        }
+    }
+}
+
+/// A folder and, on Unix, its device and inode, so that it is known again
+/// under another path without touching the drive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Place {
+    pub path: PathBuf,
+    identity: Option<(u64, u64)>,
+}
+
+impl Place {
+    pub(crate) fn of(path: &Path) -> Self {
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::symlink_metadata(path)
+                .ok()
+                .map(|found| (found.dev(), found.ino()))
+        };
+        #[cfg(not(unix))]
+        let identity = None;
+        Self {
+            path: path.to_path_buf(),
+            identity,
+        }
+    }
+
+    pub(crate) fn is(&self, other: &Self) -> bool {
+        same_path(&self.path, &other.path)
+            || (self.identity.is_some() && self.identity == other.identity)
+    }
+}
+
+/// A marked folder on a drive, and what is behind the marker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Sighting {
+    /// The folder holding `.pumas-volume`.
+    pub marked: Place,
+    /// The folder of the library, or the volume with placed files.
+    pub root: Place,
+    pub marker: Option<VolumeMarker>,
+    pub kind: Option<FoundVolumeKind>,
+    /// The library's own ID, when the folder holds a library.
+    pub library_id: Option<String>,
+    pub contents: Looked<Contents>,
+}
+
+/// What looking at a whole drive gave.
+#[derive(Debug, Default)]
+pub(crate) struct DriveLook {
+    pub sightings: Vec<Sighting>,
+    /// Why the drive was not looked at to the end.
+    pub problem: Option<LookRefusal>,
+}
+
+impl Look<'_> {
+    /// Look for marked folders at the top of the drive at `top` and in the
+    /// folders directly inside it, and no deeper. Other mounts below it are
+    /// told by their path alone and not touched.
+    pub(crate) fn at_drive(&self, top: &Path) -> DriveLook {
+        let mut look = DriveLook::default();
+        look.sightings.extend(self.at_folder(top));
+        let entries = match std::fs::read_dir(top) {
+            Ok(entries) => entries,
+            // Another user's drive, or a system one: nothing to offer.
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => return look,
+            Err(error) => {
+                look.problem = Some(LookRefusal::unreadable(top, &error));
+                return look;
+            }
+        };
+        let mut folders = Vec::new();
+        for entry in entries {
+            if let Err(refusal) = self.deadline.check() {
+                look.problem = Some(refusal);
+                break;
+            }
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    look.problem = Some(LookRefusal::unreadable(top, &error));
+                    break;
+                }
+            };
+            let path = entry.path();
+            if entry.file_name() == VOLUME_STATE_DIR || self.mounts.is_mount_point(&path) {
+                continue;
+            }
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push(path);
+            }
+        }
+        folders.sort();
+        for folder in folders {
+            if let Err(refusal) = self.deadline.check() {
+                look.problem.get_or_insert(refusal);
+                break;
+            }
+            look.sightings.extend(self.at_folder(&folder));
+        }
+        look
+    }
+
+    /// What the marker in `folder` leads to; `None` without a marker, or
+    /// when this user may not see it.
+    pub(crate) fn at_folder(&self, folder: &Path) -> Option<Sighting> {
+        let refused = |refusal| {
+            Some(Sighting {
+                marked: Place::of(folder),
+                root: Place::of(folder),
+                marker: None,
+                kind: None,
+                library_id: None,
+                contents: Err(refusal),
+            })
+        };
+        let state = folder.join(VOLUME_STATE_DIR);
+        match std::fs::symlink_metadata(&state) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(metadata) if metadata.is_symlink() => return refused(link_refusal(&state)),
+            Ok(_) => return None,
+            Err(error) => {
+                return match error.kind() {
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied => None,
+                    _ => refused(LookRefusal::unreadable(&state, &error)),
+                }
+            }
+        }
+        let path = marker_path(folder);
+        let bytes = match read_small_file(&path, MAX_MARKER_BYTES) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return None,
+            Err(refusal) => return refused(refusal),
+        };
+        let marker = match serde_json::from_slice::<VolumeMarker>(&bytes) {
+            // Pumas names every volume by a UUID.
+            Ok(marker) if uuid::Uuid::parse_str(&marker.volume_id).is_ok() => marker,
+            Ok(_) => {
+                return refused(LookRefusal::new(
+                    FoundVolumeCode::MarkerDamaged,
+                    format!("{} names no valid volume ID", path.display()),
+                ))
+            }
+            Err(error) => {
+                return refused(LookRefusal::new(
+                    FoundVolumeCode::MarkerDamaged,
+                    format!("{} is not a marker Pumas writes: {error}", path.display()),
+                ))
+            }
+        };
+        let mut sighting = Sighting {
+            marked: Place::of(folder),
+            root: Place::of(folder),
+            marker: Some(marker.clone()),
+            kind: None,
+            library_id: None,
+            contents: Ok(Contents::default()),
+        };
+        sighting.contents = self.behind_marker(&marker, &mut sighting);
+        Some(sighting)
+    }
+
+    /// Follow the marker's path, if it has one, and read what is there.
+    fn behind_marker(&self, marker: &VolumeMarker, sighting: &mut Sighting) -> Looked<Contents> {
+        if let Some(path) = &marker.library_path {
+            sighting.root = Place::of(&self.folder_inside(&sighting.marked.path, path)?);
+            if present(&sighting.root.path.join(INDEX_FILENAME))? {
+                return self.library(&sighting.root.path.clone(), sighting);
+            }
+        }
+        // A volume: its own library (from v0.10.0), files a library on
+        // another drive placed there (v0.9.0), or both while it is migrated.
+        let state = sighting.root.path.join(VOLUME_STATE_DIR);
+        let library = state.join(VOLUME_LIBRARY_DIR);
+        let payloads = state.join(PAYLOADS_DIR);
+        let mut contents = Contents::default();
+        let own_library = real_folder(&library)? && present(&library.join(INDEX_FILENAME))?;
+        if own_library {
+            contents = self.library(&library, sighting)?;
+        }
+        if real_folder(&payloads)? {
+            self.placed_files(&payloads, &marker.volume_id, &mut contents)?;
+            sighting.kind.get_or_insert(FoundVolumeKind::PlacedFiles);
+        }
+        if sighting.kind.is_none() && marker.library_path.is_some() {
+            return Err(LookRefusal::new(
+                FoundVolumeCode::LibraryMissing,
+                format!(
+                    "the marker on this drive points to a Pumas library in {}, but there is none",
+                    sighting.root.path.display()
+                ),
+            ));
+        }
+        if !own_library && contents.models.is_empty() && contents.left_out.is_empty() {
+            return Err(LookRefusal::new(
+                FoundVolumeCode::Empty,
+                "this folder is marked for a Pumas library, but holds no model files",
+            ));
+        }
+        Ok(contents)
+    }
+
+    /// The folder `path` names below `top`: a plain relative path whose
+    /// every step is a real folder on the same filesystem.
+    fn folder_inside(&self, top: &Path, path: &str) -> Looked<PathBuf> {
+        if path == "." {
+            return Ok(top.to_path_buf());
+        }
+        let steps = plain_path(path).map_err(|why| {
+            LookRefusal::new(
+                FoundVolumeCode::UnsafePath,
+                format!("the marker on this drive names a folder Pumas does not follow: {why}"),
+            )
+        })?;
+        let mut folder = top.to_path_buf();
+        for step in steps {
+            folder.push(step);
+            if self.mounts.is_mount_point(&folder) {
+                return Err(LookRefusal::new(
+                    FoundVolumeCode::UnsafePath,
+                    format!(
+                        "the marker on this drive points to {}, which is on another drive",
+                        folder.display()
+                    ),
+                ));
+            }
+            if !real_folder(&folder)? {
+                return Err(LookRefusal::new(
+                    FoundVolumeCode::LibraryMissing,
+                    format!(
+                        "the marker on this drive points to a Pumas library in {}, which is not \
+                         there",
+                        folder.display()
+                    ),
+                ));
+            }
+            if !same_device(top, &folder) {
+                return Err(LookRefusal::new(
+                    FoundVolumeCode::UnsafePath,
+                    format!(
+                        "the marker on this drive points to {}, which is on another drive",
+                        folder.display()
+                    ),
+                ));
+            }
+        }
+        Ok(folder)
+    }
+
+    /// The models of the library in `root`, from its index and folders.
+    fn library(&self, root: &Path, sighting: &mut Sighting) -> Looked<Contents> {
+        sighting.kind = Some(FoundVolumeKind::Library);
+        sighting.library_id =
+            crate::model_library::library_id_at(root).map(|library_id| library_id.to_string());
+        match self.library_models(root) {
+            Err(refusal) if refusal.code == FoundVolumeCode::TimedOut && !self.asked => {
+                Ok(Contents::not_listed())
+            }
+            looked => looked,
+        }
+    }
+
+    fn library_models(&self, root: &Path) -> Looked<Contents> {
+        let Some(rows) = self.index(root)? else {
+            return Ok(Contents::not_listed());
+        };
+        let mut contents = Contents::default();
+        let mut files = 0;
+        for row in rows {
+            self.deadline.check()?;
+            let model = match row {
+                Ok(model) => model,
+                Err(reason) => {
+                    contents.leave_out(
+                        "a model without a usable ID",
+                        LookRefusal::new(FoundVolumeCode::DatabaseDamaged, reason),
+                    );
+                    continue;
+                }
+            };
+            match self.model_files(root, &model.id, &mut files) {
+                Ok(listed) => contents.models.push(found_model(
+                    &model.id,
+                    model.official_name.as_deref(),
+                    model.model_type.as_deref(),
+                    listed,
+                )),
+                Err(refusal) if stops_the_look(&refusal) => return Err(refusal),
+                Err(refusal) => contents.leave_out(&model.id, refusal),
+            }
+        }
+        Ok(contents)
+    }
+
+    /// Read the index in place, or from a private copy when it was left with
+    /// a journal, which SQLite can only apply by writing. `None` when that
+    /// waits until a person asks.
+    fn index(&self, root: &Path) -> Looked<Option<IndexRows>> {
+        let index = root.join(INDEX_FILENAME);
+        let read = |path: &Path, access| {
+            read_found_index(path, access, self.deadline.0).map_err(LookRefusal::from)
+        };
+        if file_length(&index)?.unwrap_or_default() == 0 {
+            return Err(LookRefusal::new(
+                FoundVolumeCode::DatabaseDamaged,
+                "the library database is empty",
+            ));
+        }
+        let beside = |suffix: &str| root.join(format!("{INDEX_FILENAME}{suffix}"));
+        let left_over = || -> Looked<Vec<&str>> {
+            let mut left_over = Vec::new();
+            for suffix in ["-wal", "-journal"] {
+                if file_length(&beside(suffix))?.unwrap_or_default() > 0 {
+                    left_over.push(suffix);
+                }
+            }
+            Ok(left_over)
+        };
+        let journals = left_over()?;
+        if journals.is_empty() {
+            let before = file_state(&index)?;
+            let rows = read(&index, FoundIndexAccess::InPlace);
+            // SQLite was told that nothing changes the file. If something
+            // did, whatever was read, or found damaged, says nothing.
+            if file_state(&index)? != before || !left_over()?.is_empty() {
+                return Err(in_use());
+            }
+            return rows.map(Some);
+        }
+        if !self.asked {
+            return Ok(None);
+        }
+        if journals.contains(&"-journal") {
+            refuse_shared_journal(&beside("-journal"))?;
+        }
+        let copy = self.private_copy(root, &journals)?;
+        let rows = read(
+            &copy.path().join(INDEX_FILENAME),
+            FoundIndexAccess::PrivateCopy,
+        );
+        // Removed now, not at the end of a longer look.
+        drop(copy);
+        rows.map(Some)
+    }
+
+    /// Copy the index and its journals to this computer. Refused when they
+    /// change meanwhile: another program is using the library.
+    fn private_copy(&self, root: &Path, suffixes: &[&str]) -> Looked<tempfile::TempDir> {
+        let names: Vec<String> = std::iter::once("")
+            .chain(suffixes.iter().copied())
+            .map(|suffix| format!("{INDEX_FILENAME}{suffix}"))
+            .collect();
+        let state = || -> Looked<Vec<_>> {
+            names
+                .iter()
+                .map(|name| file_state(&root.join(name)))
+                .collect()
+        };
+        let before = state()?;
+        let needed = before
+            .iter()
+            .fold(0_u64, |total, (length, _)| total.saturating_add(*length));
+        let here = |error: std::io::Error| {
+            LookRefusal::new(
+                FoundVolumeCode::InsufficientSpace,
+                format!("the library database could not be copied to this computer: {error}"),
+            )
+        };
+        std::fs::create_dir_all(self.scratch).map_err(here)?;
+        let available = fs2::available_space(self.scratch).map_err(here)?;
+        if needed > available {
+            return Err(LookRefusal::new(
+                FoundVolumeCode::InsufficientSpace,
+                format!(
+                    "the library was not closed cleanly, so its database must be copied to this \
+                     computer to read it. That needs {}, and {} is free",
+                    super::bytes_text(needed),
+                    super::bytes_text(available)
+                ),
+            ));
+        }
+        let copy = tempfile::Builder::new()
+            .prefix(PRIVATE_COPY_PREFIX)
+            .tempdir_in(self.scratch)
+            .map_err(here)?;
+        for name in &names {
+            self.copy_file(&root.join(name), &copy.path().join(name), here)?;
+        }
+        if state()? != before {
+            return Err(in_use());
+        }
+        Ok(copy)
+    }
+
+    fn copy_file(
+        &self,
+        from: &Path,
+        to: &Path,
+        here: impl Fn(std::io::Error) -> LookRefusal,
+    ) -> Looked<()> {
+        use std::io::Write;
+        let there = |error: std::io::Error| LookRefusal::unreadable(from, &error);
+        let mut source = open_real_file(from).map_err(there)?;
+        let mut target = std::fs::File::create_new(to).map_err(&here)?;
+        let mut buffer = vec![0_u8; 1024 * 1024];
+        loop {
+            self.deadline.check()?;
+            let read = source.read(&mut buffer).map_err(there)?;
+            if read == 0 {
+                return Ok(());
+            }
+            target.write_all(&buffer[..read]).map_err(&here)?;
+        }
+    }
+
+    /// The files in a model's folder. A folder that is not there has none.
+    fn model_files(
+        &self,
+        library: &Path,
+        model_id: &str,
+        total: &mut usize,
+    ) -> Looked<Vec<FoundModelFile>> {
+        let steps = plain_path(model_id).map_err(|why| {
+            LookRefusal::new(
+                FoundVolumeCode::UnsafePath,
+                format!("its ID is not a plain path: {why}"),
+            )
+        })?;
+        let mut folder = library.to_path_buf();
+        for step in steps {
+            folder.push(step);
+            if self.mounts.is_mount_point(&folder) || !real_folder(&folder)? {
+                return Ok(Vec::new());
+            }
+        }
+        let mut files = Vec::new();
+        let walk = walkdir::WalkDir::new(&folder)
+            .min_depth(1)
+            .follow_links(false)
+            .same_file_system(true)
+            .sort_by_file_name()
+            .into_iter()
+            .filter_entry(|entry| {
+                !entry.file_name().to_string_lossy().starts_with('.')
+                    && !self.mounts.is_mount_point(entry.path())
+            });
+        for entry in walk {
+            self.deadline.check()?;
+            let entry = entry.map_err(|error| {
+                LookRefusal::new(
+                    FoundVolumeCode::Unreadable,
+                    format!("its folder cannot be read: {error}"),
+                )
+            })?;
+            let kind = entry.file_type();
+            let (size_bytes, state) = if kind.is_file() {
+                let size = entry.metadata().ok().map(|metadata| metadata.len());
+                (size, FoundModelFileState::Present)
+            } else if kind.is_symlink() {
+                let elsewhere = std::fs::read_link(entry.path())
+                    .is_ok_and(|target| leads_to_another_volume(&target));
+                let state = if elsewhere {
+                    FoundModelFileState::OnAnotherDrive
+                } else {
+                    FoundModelFileState::LinkNotFollowed
+                };
+                (None, state)
+            } else {
+                continue;
+            };
+            count_file(total)?;
+            files.push(FoundModelFile {
+                path: shown_path(entry.path().strip_prefix(&folder).unwrap_or(entry.path())),
+                size_bytes,
+                state,
+            });
+        }
+        Ok(files)
+    }
+
+    /// The models a v0.9.0 volume holds files of, from the record in each
+    /// payload folder.
+    fn placed_files(
+        &self,
+        payloads: &Path,
+        volume_id: &str,
+        contents: &mut Contents,
+    ) -> Looked<()> {
+        let unreadable = |error: std::io::Error| LookRefusal::unreadable(payloads, &error);
+        let mut folders = Vec::new();
+        for entry in std::fs::read_dir(payloads).map_err(unreadable)? {
+            self.deadline.check()?;
+            folders.push(entry.map_err(unreadable)?.path());
+        }
+        folders.sort();
+        let mut listed: HashSet<String> = contents
+            .models
+            .iter()
+            .map(|model| model.model_id.clone())
+            .collect();
+        let mut total = 0;
+        for folder in folders {
+            self.deadline.check()?;
+            let name = folder
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            match self.payload(&folder, &name, volume_id, &mut total) {
+                Ok(model) if listed.insert(model.model_id.clone()) => contents.models.push(model),
+                Ok(model) => contents.leave_out(
+                    &name,
+                    LookRefusal::new(
+                        FoundVolumeCode::MarkerDamaged,
+                        format!(
+                            "it holds files of {}, which is already listed",
+                            model.model_id
+                        ),
+                    ),
+                ),
+                Err(refusal) if stops_the_look(&refusal) => return Err(refusal),
+                Err(refusal) => contents.leave_out(&name, refusal),
+            }
+        }
+        contents
+            .models
+            .sort_by(|left, right| left.model_id.cmp(&right.model_id));
+        Ok(())
+    }
+
+    fn payload(
+        &self,
+        folder: &Path,
+        name: &str,
+        volume_id: &str,
+        total: &mut usize,
+    ) -> Looked<FoundModel> {
+        let damaged = |reason: String| LookRefusal::new(FoundVolumeCode::MarkerDamaged, reason);
+        if !valid_payload_id(name) || !real_folder(folder)? {
+            return Err(damaged("it is not a folder Pumas makes".into()));
+        }
+        let record = folder.join(PAYLOAD_RECORD);
+        let bytes = read_small_file(&record, MAX_RECORD_BYTES)?
+            .ok_or_else(|| damaged(format!("its record {PAYLOAD_RECORD} is missing")))?;
+        let manifest: PayloadManifest = serde_json::from_slice(&bytes)
+            .map_err(|error| damaged(format!("its record cannot be read: {error}")))?;
+        if manifest.version > MANIFEST_VERSION {
+            return Err(LookRefusal::new(
+                FoundVolumeCode::NewerVersion,
+                "a newer Pumas wrote its record",
+            ));
+        }
+        if manifest.payload_id != name || manifest.volume_id != volume_id {
+            return Err(damaged("its record belongs to another folder".into()));
+        }
+        let unsafe_path = |what: &str, why: String| {
+            LookRefusal::new(
+                FoundVolumeCode::UnsafePath,
+                format!("its record {what} that is not a plain path: {why}"),
+            )
+        };
+        plain_path(&manifest.model_id).map_err(|why| unsafe_path("names a model", why))?;
+        let mut files = Vec::with_capacity(manifest.files.len().min(MAX_FILES));
+        for file in &manifest.files {
+            self.deadline.check()?;
+            // A drive written on Windows records `\` between names.
+            let relative = file
+                .relative
+                .to_str()
+                .map(|text| text.replace('\\', "/"))
+                .ok_or_else(|| unsafe_path("names a file", "it is not valid Unicode".into()))?;
+            let steps = plain_path(&relative).map_err(|why| unsafe_path("names a file", why))?;
+            count_file(total)?;
+            let (size_bytes, state) = placed_file_state(folder, &steps, file.size)?;
+            files.push(FoundModelFile {
+                path: shown(&relative),
+                size_bytes: Some(size_bytes),
+                state,
+            });
+        }
+        Ok(found_model(&manifest.model_id, None, None, files))
+    }
+}
+
+/// Private copies of a found library's database, under the library's own
+/// state directory. They live only while a drive is looked at.
+pub(crate) const PRIVATE_COPY_PREFIX: &str = "look-";
+
+impl Contents {
+    fn leave_out(&mut self, name: &str, refusal: LookRefusal) {
+        self.left_out.push(FoundLeftOut {
+            name: shown(name),
+            code: refusal.code,
+            reason: refusal.reason,
+        });
+    }
+}
+
+/// Refusals about the drive or its size end the look; the others are about
+/// one model.
+fn stops_the_look(refusal: &LookRefusal) -> bool {
+    matches!(refusal.code, FoundVolumeCode::TimedOut)
+        || (refusal.code == FoundVolumeCode::TooLarge && refusal.reason == TOO_MANY_FILES)
+}
+
+const TOO_MANY_FILES: &str = "it holds more files than Pumas lists for a found drive";
+
+fn count_file(total: &mut usize) -> Looked<()> {
+    *total += 1;
+    if *total > MAX_FILES {
+        return Err(LookRefusal::new(FoundVolumeCode::TooLarge, TOO_MANY_FILES));
+    }
+    Ok(())
+}
+
+fn found_model(
+    model_id: &str,
+    name: Option<&str>,
+    model_type: Option<&str>,
+    files: Vec<FoundModelFile>,
+) -> FoundModel {
+    let last = model_id.rsplit('/').next().unwrap_or(model_id);
+    FoundModel {
+        model_id: shown(model_id),
+        name: name
+            .map(shown)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| shown(last)),
+        model_type: model_type.map(shown).filter(|kind| !kind.is_empty()),
+        payload_bytes: files
+            .iter()
+            .filter(|file| {
+                matches!(
+                    file.state,
+                    FoundModelFileState::Present | FoundModelFileState::DifferentSize
+                )
+            })
+            .filter_map(|file| file.size_bytes)
+            .fold(0, u64::saturating_add),
+        files,
+    }
+}
+
+fn placed_file_state(
+    folder: &Path,
+    steps: &[&str],
+    recorded: u64,
+) -> Looked<(u64, FoundModelFileState)> {
+    let mut path = folder.to_path_buf();
+    for (position, step) in steps.iter().enumerate() {
+        path.push(step);
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok((recorded, FoundModelFileState::Missing));
+            }
+            Err(error) => return Err(LookRefusal::unreadable(&path, &error)),
+        };
+        if metadata.is_symlink() {
+            return Ok((recorded, FoundModelFileState::LinkNotFollowed));
+        }
+        if position + 1 < steps.len() {
+            if !metadata.is_dir() {
+                return Ok((recorded, FoundModelFileState::Missing));
+            }
+        } else if !metadata.is_file() {
+            return Ok((recorded, FoundModelFileState::Missing));
+        } else if metadata.len() != recorded {
+            return Ok((metadata.len(), FoundModelFileState::DifferentSize));
+        }
+    }
+    Ok((recorded, FoundModelFileState::Present))
+}
+
+/// Whether a link in a model folder leads into a volume of that library: a
+/// v0.9.0 payload, or a volume's own library. The path is not followed.
+fn leads_to_another_volume(target: &Path) -> bool {
+    parse_placed_target(target).is_some()
+        || target
+            .components()
+            .zip(target.components().skip(1))
+            .any(|(first, second)| {
+                first.as_os_str() == VOLUME_STATE_DIR && second.as_os_str() == VOLUME_LIBRARY_DIR
+            })
+}
+
+/// The steps of a plain relative path with `/` between names, or why it is
+/// not one. The rule is the same on every platform, because a drive moves
+/// between them.
+fn plain_path(path: &str) -> std::result::Result<Vec<&str>, String> {
+    if path.is_empty() {
+        return Err("it is empty".into());
+    }
+    if path.len() > MAX_PATH_BYTES {
+        return Err("it is too long".into());
+    }
+    if path.chars().any(hidden_character) {
+        return Err("it has control characters".into());
+    }
+    let steps: Vec<&str> = path.split('/').collect();
+    for step in &steps {
+        // `Component` finds drive letters and other prefixes on Windows.
+        let mut parts = Path::new(step).components();
+        let plain = matches!(
+            (parts.next(), parts.next()),
+            (Some(Component::Normal(_)), None)
+        );
+        if !plain || step.contains('\\') || (cfg!(windows) && step.contains(':')) {
+            return Err(format!("\"{}\"", shown(path)));
+        }
+    }
+    Ok(steps)
+}
+
+/// Characters that hide or reorder what a person reads: controls, and the
+/// marks that change text direction.
+fn hidden_character(character: char) -> bool {
+    character.is_control()
+        || matches!(character,
+            '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Text from the drive as a person may be shown it.
+pub(crate) fn shown(text: &str) -> String {
+    let mut out = String::new();
+    for character in text.chars().filter(|c| !hidden_character(*c)) {
+        if out.len() + character.len_utf8() > MAX_PATH_BYTES {
+            out.push('…');
+            break;
+        }
+        out.push(character);
+    }
+    out
+}
+
+fn shown_path(path: &Path) -> String {
+    let steps: Vec<String> = path
+        .components()
+        .map(|step| step.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    shown(&steps.join("/"))
+}
+
+fn link_refusal(path: &Path) -> LookRefusal {
+    LookRefusal::new(
+        FoundVolumeCode::UnsafeLink,
+        format!(
+            "{} is a symbolic link. Pumas does not follow links on a drive that was not added",
+            path.display()
+        ),
+    )
+}
+
+/// Whether `path` is a folder itself. A link is refused; anything else is
+/// not a folder.
+fn real_folder(path: &Path) -> Looked<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_symlink() => Err(link_refusal(path)),
+        Ok(metadata) => Ok(metadata.is_dir()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(LookRefusal::unreadable(path, &error)),
+    }
+}
+
+fn present(path: &Path) -> Looked<bool> {
+    Ok(file_length(path)?.is_some())
+}
+
+/// The length of the regular file at `path`; `None` when nothing is there.
+fn file_length(path: &Path) -> Looked<Option<u64>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_symlink() => Err(link_refusal(path)),
+        Ok(metadata) if metadata.is_file() => Ok(Some(metadata.len())),
+        Ok(_) => Err(LookRefusal::new(
+            FoundVolumeCode::Unreadable,
+            format!("{} is not a file", path.display()),
+        )),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(LookRefusal::unreadable(path, &error)),
+    }
+}
+
+type IndexRows = Vec<std::result::Result<crate::index::found_index::FoundIndexModel, String>>;
+
+/// What changes when a program writes to a file.
+fn file_state(path: &Path) -> Looked<(u64, Option<std::time::SystemTime>)> {
+    let metadata =
+        std::fs::symlink_metadata(path).map_err(|error| LookRefusal::unreadable(path, &error))?;
+    Ok((metadata.len(), metadata.modified().ok()))
+}
+
+fn in_use() -> LookRefusal {
+    LookRefusal::new(
+        FoundVolumeCode::InUse,
+        "another program is changing this library now. Try again when it is closed",
+    )
+}
+
+/// Open a file without following a link at its name, even if one replaced it
+/// after it was checked.
+fn open_real_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path)?;
+    if file.metadata()?.is_file() {
+        Ok(file)
+    } else {
+        Err(std::io::Error::other("it is not a file"))
+    }
+}
+
+/// A file of at most `limit` bytes; `None` when it is not there.
+fn read_small_file(path: &Path, limit: u64) -> Looked<Option<Vec<u8>>> {
+    let too_large = || {
+        LookRefusal::new(
+            FoundVolumeCode::TooLarge,
+            format!(
+                "{} is larger than any Pumas writes ({})",
+                path.display(),
+                super::bytes_text(limit)
+            ),
+        )
+    };
+    match file_length(path)? {
+        None => return Ok(None),
+        Some(length) if length > limit => return Err(too_large()),
+        Some(_) => {}
+    }
+    let mut bytes = Vec::new();
+    open_real_file(path)
+        .and_then(|file| file.take(limit + 1).read_to_end(&mut bytes))
+        .map_err(|error| LookRefusal::unreadable(path, &error))?;
+    if bytes.len() as u64 > limit {
+        return Err(too_large());
+    }
+    Ok(Some(bytes))
+}
+
+/// Refuse a rollback journal that names a journal shared with other
+/// databases. Pumas never makes one, and SQLite would open, and could
+/// delete, whatever file it names on this computer. The name is followed by
+/// its length, a checksum and these 8 bytes at the end of the journal.
+fn refuse_shared_journal(path: &Path) -> Looked<()> {
+    use std::io::{Seek, SeekFrom};
+    const MAGIC: [u8; 8] = [0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7];
+    let mut end = [0_u8; 8];
+    let read = open_real_file(path).and_then(|mut file| {
+        if file.metadata()?.len() < end.len() as u64 {
+            return Ok(());
+        }
+        file.seek(SeekFrom::End(-(end.len() as i64)))?;
+        file.read_exact(&mut end)
+    });
+    read.map_err(|error| LookRefusal::unreadable(path, &error))?;
+    if end == MAGIC {
+        return Err(LookRefusal::new(
+            FoundVolumeCode::DatabaseDamaged,
+            "the library database was left with a journal Pumas does not make",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn same_device(left: &Path, right: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let device = |path: &Path| std::fs::symlink_metadata(path).map(|metadata| metadata.dev());
+    matches!((device(left), device(right)), (Ok(left), Ok(right)) if left == right)
+}
+
+/// Windows reaches another volume only through a mount point, which is a
+/// link to `symlink_metadata` and refused before this.
+#[cfg(not(unix))]
+fn same_device(_left: &Path, _right: &Path) -> bool {
+    true
+}
+
+#[cfg(test)]
+mod tests;

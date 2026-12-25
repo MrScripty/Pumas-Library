@@ -2,6 +2,7 @@
 
 mod catalog_snapshot;
 mod dependency_profiles;
+pub(crate) mod found_index;
 mod publication_projection;
 pub(crate) use publication_projection::ProjectionCommit;
 #[cfg(test)]

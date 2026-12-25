@@ -1,0 +1,360 @@
+//! The marker at the top of the library's own drive (ADR 0019 §7).
+//!
+//! The library stays at its path, deeper in the drive than Pumas looks. A
+//! small `.pumas-volume/volume.json` at the top of the drive says where it
+//! is, so another computer finds it there. Pumas writes only this file, and
+//! only when it may: it never asks for more rights, and never replaces a
+//! marker that is another library's.
+
+use super::journal::sync_dir;
+use super::look::shown;
+use super::mounts::MountList;
+use super::registry::{library_identity, marker_path, VolumeMarker};
+use super::types::{MainDriveMarker, MainDriveMarkerState};
+use super::{INDEX_FILENAME, VOLUME_STATE_DIR};
+use crate::metadata::atomic_write_json;
+use crate::platform::platform_display_path;
+use std::path::{Component, Path};
+
+/// Mark the top of the drive holding `library_root`, or say why it is not.
+pub(crate) fn mark_main_drive(mounts: &MountList, library_root: &Path) -> MainDriveMarker {
+    let Some((drive, relative)) = mounts.drive_of(library_root) else {
+        return MainDriveMarker {
+            state: MainDriveMarkerState::Unavailable,
+            drive: None,
+            reason: Some(
+                "the library is not on a drive of this computer that Pumas looks at".into(),
+            ),
+        };
+    };
+    let outcome = mark(&drive.point, &relative, library_root);
+    let (state, reason) = match outcome {
+        Ok(()) => (MainDriveMarkerState::Marked, None),
+        Err((state, reason)) => (state, Some(shown(&reason))),
+    };
+    MainDriveMarker {
+        state,
+        drive: Some(platform_display_path(&drive.point)),
+        reason,
+    }
+}
+
+type NotMarked = (MainDriveMarkerState, String);
+
+fn mark(top: &Path, relative: &Path, library_root: &Path) -> Result<(), NotMarked> {
+    let unavailable = |reason: String| (MainDriveMarkerState::Unavailable, reason);
+    let library_path = portable(relative).ok_or_else(|| {
+        unavailable("the path of the library has a name that a marker cannot hold".into())
+    })?;
+    let set_id = crate::model_library::library_id_at(library_root)
+        .ok_or_else(|| unavailable("the library has no ID yet".into()))?
+        .to_string();
+    let path = marker_path(top);
+    let existing = existing_marker(top, &path)?;
+    let volume_id = match existing {
+        Some(marker) => {
+            let ours = marker.set_id.as_deref() == Some(set_id.as_str());
+            if ours && marker.library_path.as_deref() == Some(library_path.as_str()) {
+                return Ok(());
+            }
+            let Some(other) = &marker.library_path else {
+                return Err((
+                    MainDriveMarkerState::OtherLibrary,
+                    format!(
+                        "{} is a volume of another Pumas library",
+                        platform_display_path(top)
+                    ),
+                ));
+            };
+            // The marker and what it points to are on one drive, so an empty
+            // place proves that library gone or moved.
+            if !holds_nothing(top, other, ours) {
+                return Err((
+                    MainDriveMarkerState::OtherLibrary,
+                    format!(
+                        "the marker at the top of {} points to another Pumas library ({other})",
+                        platform_display_path(top)
+                    ),
+                ));
+            }
+            // This library was moved on its drive: the drive stays the same.
+            ours.then_some(marker.volume_id)
+        }
+        None => None,
+    };
+    let marker = VolumeMarker {
+        volume_id: volume_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        library_root: Some(library_root.to_path_buf()),
+        library_identity: library_identity(library_root),
+        set_id: Some(set_id),
+        library_path: Some(library_path),
+    };
+    let state = top.join(VOLUME_STATE_DIR);
+    let created = match std::fs::create_dir(&state) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+        Err(error) => return Err(not_written(top, &error.to_string())),
+    };
+    if let Err(error) = atomic_write_json(&path, &marker, false) {
+        if created {
+            let _ = std::fs::remove_dir(&state);
+        }
+        return Err(not_written(top, &error.to_string()));
+    }
+    if let Err(error) = sync_dir(top) {
+        tracing::debug!(%error, "The marker of the main drive may not survive a power loss");
+    }
+    Ok(())
+}
+
+fn existing_marker(top: &Path, path: &Path) -> Result<Option<VolumeMarker>, NotMarked> {
+    let state = top.join(VOLUME_STATE_DIR);
+    let unavailable = |reason: String| (MainDriveMarkerState::Unavailable, reason);
+    for (place, folder) in [(state.as_path(), true), (path, false)] {
+        match std::fs::symlink_metadata(place) {
+            Ok(metadata) if folder && metadata.is_dir() => {}
+            Ok(metadata) if !folder && metadata.is_file() => {}
+            Ok(_) => {
+                return Err(unavailable(format!(
+                    "{} is not one Pumas made",
+                    platform_display_path(place)
+                )))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(unavailable(format!(
+                    "{} cannot be read: {error}",
+                    platform_display_path(place)
+                )))
+            }
+        }
+    }
+    let unread = |error: String| {
+        unavailable(format!(
+            "{} cannot be read, so it is left as it is: {error}",
+            platform_display_path(path)
+        ))
+    };
+    let bytes = std::fs::read(path).map_err(|error| unread(error.to_string()))?;
+    serde_json::from_slice(&bytes)
+        .map(Some)
+        .map_err(|error| unread(error.to_string()))
+}
+
+/// Whether the place a marker points to certainly has no library or, for
+/// another library's marker, volume.
+fn holds_nothing(top: &Path, library_path: &str, ours: bool) -> bool {
+    let plain = library_path
+        .split('/')
+        .all(|step| !step.is_empty() && step != "..");
+    let gone = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    let root = top.join(library_path);
+    // A path Pumas would not have written proves nothing.
+    plain && gone(&root.join(INDEX_FILENAME)) && (ours || gone(&marker_path(&root)))
+}
+
+/// `relative` with `/` between names on every platform; `.` for the drive's
+/// top. `None` when a name has a character that means something else there.
+fn portable(relative: &Path) -> Option<String> {
+    let mut steps = Vec::new();
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            return None;
+        };
+        let name = name.to_str()?;
+        if name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+            return None;
+        }
+        steps.push(name);
+    }
+    Some(if steps.is_empty() {
+        ".".into()
+    } else {
+        steps.join("/")
+    })
+}
+
+fn not_written(top: &Path, error: &str) -> NotMarked {
+    (
+        MainDriveMarkerState::NotWritable,
+        format!(
+            "Pumas may not write at the top of {}: {error}",
+            platform_display_path(top)
+        ),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::mounts::{Mount, MountKind};
+    use super::*;
+    use std::path::PathBuf;
+
+    fn drive() -> (tempfile::TempDir, PathBuf, MountList) {
+        let temp = tempfile::tempdir().unwrap();
+        let top = temp.path().canonicalize().unwrap();
+        let mounts = MountList::new(vec![Mount {
+            point: top.clone(),
+            kind: MountKind::Drive,
+            token: "drive".into(),
+        }]);
+        (temp, top, mounts)
+    }
+
+    fn library(top: &Path, path: &str) -> PathBuf {
+        let root = top.join(path);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join(INDEX_FILENAME), b"index").unwrap();
+        std::fs::write(
+            root.join(".pumas-library-id.json"),
+            format!(
+                r#"{{"schema_version":1,"library_id":"{}"}}"#,
+                uuid::Uuid::new_v4()
+            ),
+        )
+        .unwrap();
+        root
+    }
+
+    fn read(top: &Path) -> VolumeMarker {
+        serde_json::from_slice(&std::fs::read(marker_path(top)).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_top_of_the_drive_points_to_the_library_and_nothing_else_changes() {
+        let (_temp, top, mounts) = drive();
+        let root = library(&top, "My Software/pumas/shared-resources/models");
+        let before = std::fs::read(root.join(INDEX_FILENAME)).unwrap();
+
+        let marker = mark_main_drive(&mounts, &root);
+
+        assert_eq!(marker.state, MainDriveMarkerState::Marked);
+        assert_eq!(marker.reason, None);
+        let written = read(&top);
+        assert_eq!(
+            written.library_path.as_deref(),
+            Some("My Software/pumas/shared-resources/models")
+        );
+        assert_eq!(
+            written.set_id,
+            crate::model_library::library_id_at(&root).map(|id| id.to_string())
+        );
+        let names = |dir: &Path| -> Vec<_> {
+            let mut names: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(names(&top), [".pumas-volume", "My Software"]);
+        assert_eq!(names(&top.join(VOLUME_STATE_DIR)), ["volume.json"]);
+        assert_eq!(std::fs::read(root.join(INDEX_FILENAME)).unwrap(), before);
+
+        // A second start writes nothing.
+        let first = std::fs::metadata(marker_path(&top)).unwrap().modified();
+        assert_eq!(
+            mark_main_drive(&mounts, &root).state,
+            MainDriveMarkerState::Marked
+        );
+        assert_eq!(read(&top), written);
+        assert_eq!(
+            std::fs::metadata(marker_path(&top))
+                .unwrap()
+                .modified()
+                .unwrap(),
+            first.unwrap()
+        );
+    }
+
+    #[test]
+    fn a_library_moved_on_its_drive_is_followed_and_a_live_one_is_never_replaced() {
+        let (_temp, top, mounts) = drive();
+        let root = library(&top, "old/models");
+        assert_eq!(
+            mark_main_drive(&mounts, &root).state,
+            MainDriveMarkerState::Marked
+        );
+        let first = read(&top);
+
+        let other = library(&top, "other/models");
+        let refused = mark_main_drive(&mounts, &other);
+        assert_eq!(refused.state, MainDriveMarkerState::OtherLibrary);
+        assert!(refused.reason.unwrap().contains("old/models"));
+        assert_eq!(read(&top), first);
+
+        let moved = top.join("new-models");
+        std::fs::rename(&root, &moved).unwrap();
+        assert_eq!(
+            mark_main_drive(&mounts, &moved).state,
+            MainDriveMarkerState::Marked
+        );
+        let second = read(&top);
+        assert_eq!(second.library_path.as_deref(), Some("new-models"));
+        assert_eq!(second.volume_id, first.volume_id);
+
+        std::fs::remove_dir_all(&moved).unwrap();
+        assert_eq!(
+            mark_main_drive(&mounts, &other).state,
+            MainDriveMarkerState::Marked
+        );
+        assert_ne!(read(&top).volume_id, first.volume_id);
+    }
+
+    #[test]
+    fn a_volume_marker_and_a_damaged_one_stay_as_they_are() {
+        let (_temp, top, mounts) = drive();
+        let root = library(&top, "pumas/models");
+        std::fs::create_dir(top.join(VOLUME_STATE_DIR)).unwrap();
+        for (text, state) in [
+            (
+                r#"{"volume_id":"816c25f1-85f6-4eca-9200-aabbd4cb16bb","library_root":"/other"}"#,
+                MainDriveMarkerState::OtherLibrary,
+            ),
+            ("{", MainDriveMarkerState::Unavailable),
+        ] {
+            std::fs::write(marker_path(&top), text).unwrap();
+            assert_eq!(mark_main_drive(&mounts, &root).state, state);
+            assert_eq!(std::fs::read_to_string(marker_path(&top)).unwrap(), text);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_top_that_may_not_be_written_is_reported_and_left_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_temp, top, mounts) = drive();
+        let root = library(&top, "pumas/models");
+        std::fs::set_permissions(&top, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::write(top.join("probe"), b"").is_ok() {
+            eprintln!("skipped: the administrator may write anywhere");
+            return;
+        }
+
+        let marker = mark_main_drive(&mounts, &root);
+
+        std::fs::set_permissions(&top, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(marker.state, MainDriveMarkerState::NotWritable);
+        assert!(marker.reason.unwrap().contains("may not write"));
+        assert!(!top.join(VOLUME_STATE_DIR).exists());
+    }
+
+    #[test]
+    fn a_library_on_a_network_share_is_not_marked() {
+        let (_temp, top, _) = drive();
+        let root = library(&top, "pumas/models");
+        let mounts = MountList::new(vec![Mount {
+            point: top.clone(),
+            kind: MountKind::Untouchable,
+            token: "share".into(),
+        }]);
+        assert_eq!(
+            mark_main_drive(&mounts, &root).state,
+            MainDriveMarkerState::Unavailable
+        );
+        assert!(!top.join(VOLUME_STATE_DIR).exists());
+    }
+}

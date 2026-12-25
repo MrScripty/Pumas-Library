@@ -84,6 +84,23 @@ fn with_plugin_providers(
     builder
 }
 
+/// Where to look for library drives: this computer's own drives, or only the
+/// folders listed in `PUMAS_VOLUME_ROOTS` (separated as in `PATH`), each
+/// standing for a drive. Empty, no drive is looked at or marked.
+fn volume_search_source() -> pumas_library::model_library::MountSource {
+    use pumas_library::model_library::MountSource;
+    match std::env::var_os("PUMAS_VOLUME_ROOTS") {
+        Some(roots) => MountSource::Folders(
+            std::env::split_paths(&roots)
+                .filter(|root| !root.as_os_str().is_empty())
+                .collect(),
+        ),
+        // Unit tests start servers in this process, on scratch libraries.
+        None if cfg!(test) => MountSource::Folders(Vec::new()),
+        None => MountSource::System,
+    }
+}
+
 async fn start_authority(
     authority: pumas_library::discovery::LocalStartAuthority,
 ) -> pumas_library::Result<pumas_library::discovery::LocalAccess> {
@@ -140,6 +157,9 @@ pub(crate) async fn start(
         root = api.instance_description()?.library_root;
         api
     };
+    if let Err(error) = api.start_library_volume_search(volume_search_source()) {
+        tracing::warn!(%error, "Library drives are not searched for");
+    }
     // PumasApi is owning and its Drop initiates shutdown. Only Arc shares are
     // passive; the actual server state retains the one API through its drain.
     let api = Arc::new(api);

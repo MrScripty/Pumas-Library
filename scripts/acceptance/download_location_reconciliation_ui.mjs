@@ -67,7 +67,7 @@ async function session(run) {
   const args = [...(sourceElectronArg ? [resolve(sourceElectronArg)] : []),
     '--launcher-root', fixture, `--user-data-dir=${profile}`, '--remote-debugging-port=0'];
   const env = {...process.env, XDG_CONFIG_HOME:join(fixture,'config'),
-    APPDATA:join(fixture,'config'), PUMAS_REGISTRY_DB_PATH:join(fixture,'registry.db')};
+    APPDATA:join(fixture,'config'), PUMAS_REGISTRY_DB_PATH:join(fixture,'registry.db'), PUMAS_VOLUME_ROOTS:''};
   // The backend reads saved tokens from the OS keychain at startup: never the
   // caller's Secret Service (ADR 0016); on macOS the config dir follows HOME.
   if (process.platform === 'linux') env.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/nonexistent/pumas-harness-bus';

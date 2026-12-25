@@ -1353,6 +1353,26 @@ async fn dispatch_admitted_command(
                 .map(Box::new)
                 .map(RpcOutcome::ModelMove)
         }
+        RpcCommand::FindLibraryVolumes => boxed(|| state.api.find_library_volumes())
+            .await
+            .map(crate::contract::LibraryVolumesOutcome::new)
+            .map(Box::new)
+            .map(RpcOutcome::LibraryVolumes),
+        RpcCommand::OpenFoundLibraryVolume { found_id } => {
+            boxed(|| state.api.open_found_library_volume(&found_id))
+                .await
+                .map(crate::contract::OpenFoundLibraryVolumeOutcome::new)
+                .map(Box::new)
+                .map(RpcOutcome::OpenFoundLibraryVolume)
+        }
+        RpcCommand::DismissFoundLibraryVolume {
+            found_id,
+            dismissed,
+        } => boxed(|| state.api.dismiss_found_library_volume(&found_id, dismissed))
+            .await
+            .map(crate::contract::DismissFoundLibraryVolumeOutcome::new)
+            .map(Box::new)
+            .map(RpcOutcome::DismissFoundLibraryVolume),
         RpcCommand::CheckLibraryConsistency => boxed(|| state.api.check_library_consistency())
             .await
             .map(Box::new)

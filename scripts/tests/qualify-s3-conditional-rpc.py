@@ -158,6 +158,7 @@ class Process:
         if os.name == "posix" and os.uname().sysname == "Linux":
             # The product binary reads saved tokens from the OS keychain (ADR
             # 0016); an unreachable session bus keeps this fixture anonymous.
+            env["PUMAS_VOLUME_ROOTS"] = ""  # looks at, and marks, no real drive
             env["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-qualification-bus"
         proxy_url = f"http://127.0.0.1:{proxy.server_port}"
         for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]:

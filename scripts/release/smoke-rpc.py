@@ -48,6 +48,7 @@ with tempfile.TemporaryDirectory(prefix="pumas-release-smoke-") as temporary:
         "PUMAS_GITHUB_TOKEN",
     ):
         environment.pop(name, None)
+    environment["PUMAS_VOLUME_ROOTS"] = ""  # looks at, and marks, no real drive
     if sys.platform.startswith("linux"):
         environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-release-smoke-bus"
     with log_path.open("wb") as log:

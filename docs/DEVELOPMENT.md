@@ -123,6 +123,11 @@ executable per file, because each executable links the whole library:
   focused `tests/physical_store_lifetime.rs` harness.
 - `pumas-rpc`: `tests/integration/`.
 
+A backend you start for a test looks at this computer's drives for other
+libraries, and marks the top of the drive its own library is on. Start it with
+`PUMAS_VOLUME_ROOTS=` (empty) to prevent both, or list folders in it, separated
+as in `PATH`, to stand in for drives. The test harnesses set it.
+
 Filter by module, for example
 `cargo test -p pumas-library --test integration intent_ipc_tests::`. A test that
 re-runs its executable as a child names itself with

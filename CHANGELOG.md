@@ -30,6 +30,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   models and for models of remote providers. Endpoint keys are kept in the OS
   keychain. No route uses the policy yet, so nothing changes for callers.
 
+- Pumas looks for library drives it does not use yet: at startup, on request and
+  when a drive is connected. It offers them and never adds one by itself; a
+  dismissed offer stays dismissed. A found library or v0.9.0 volume can be
+  opened to see its models, their files and sizes and which library owns it,
+  without changing anything on the drive. A drive that cannot be opened says
+  why. Network drives are not touched. The new RPC methods are
+  `find_library_volumes`, `open_found_library_volume` and
+  `dismiss_found_library_volume`; `list_library_volumes` also returns `found`,
+  `found_search` and `main_drive_marker`.
+- Pumas puts a small `.pumas-volume` marker at the top of the drive the library
+  is on, if it may write there, so another computer finds the library.
 - Find models shows matching models Pumas has already seen at once, and adds
   Hugging Face's own results when they arrive. Saved results say when they were
   last seen, and no model is listed twice.

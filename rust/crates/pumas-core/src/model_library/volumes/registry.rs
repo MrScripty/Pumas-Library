@@ -55,23 +55,58 @@ pub(crate) struct RegisteredVolume {
     pub registered_at: String,
 }
 
+/// A found drive a person does not want offered (ADR 0019 §7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct DismissedOffer {
+    /// The volume ID in the drive's marker. A drive whose marker gives none
+    /// is known by its folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_id: Option<String>,
+    /// The folder it was found in.
+    pub root: PathBuf,
+    pub dismissed_at: String,
+}
+
+impl DismissedOffer {
+    pub(crate) fn covers(&self, volume_id: Option<&str>, root: &Path) -> bool {
+        match (self.volume_id.as_deref(), volume_id) {
+            (Some(dismissed), Some(found)) => dismissed == found,
+            (None, None) => self.root == root,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct RegistryFile {
     version: u32,
     volumes: Vec<RegisteredVolume>,
+    /// Added in v0.10.0. v0.9.0 ignores it, and loses it when it next saves.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    dismissed: Vec<DismissedOffer>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct VolumeMarker {
-    volume_id: String,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct VolumeMarker {
+    pub(crate) volume_id: String,
     /// Where the owning library was when it last wrote the marker (shown in
     /// reasons; ownership is decided by `library_identity` where known).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    library_root: Option<PathBuf>,
+    pub(crate) library_root: Option<PathBuf>,
     /// The owning library's root directory by filesystem and inode. A copy
     /// of the library has another inode; a remount at a new path keeps both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    library_identity: Option<LibraryIdentity>,
+    pub(crate) library_identity: Option<LibraryIdentity>,
+    /// The ID of the main library (its `.pumas-library-id.json`), in markers
+    /// written from v0.10.0 on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) set_id: Option<String>,
+    /// In a marker at the top of a drive that points to a library or volume
+    /// in a deeper folder: where, relative to the folder the marker is in,
+    /// with `/` between names (`.` for that folder itself). See
+    /// [`super::main_drive`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) library_path: Option<String>,
 }
 
 /// A library root directory: its filesystem's stable (UUID-derived) identity
@@ -213,7 +248,7 @@ impl VolumeRegistry {
 
     /// Whether this library owns the volume `marker` belongs to. A marker
     /// written before owners were recorded belongs to whoever holds it.
-    fn owns(&self, marker: &VolumeMarker) -> bool {
+    pub(crate) fn owns(&self, marker: &VolumeMarker) -> bool {
         match (marker.library_identity, self.identity) {
             (Some(owner), Some(here)) => owner == here,
             _ => marker
@@ -318,9 +353,49 @@ impl VolumeRegistry {
     }
 
     pub(crate) fn load(&self) -> Result<Vec<RegisteredVolume>> {
+        Ok(self.load_file()?.volumes)
+    }
+
+    /// The offers of found drives a person dismissed.
+    pub(crate) fn dismissed(&self) -> Result<Vec<DismissedOffer>> {
+        Ok(self.load_file()?.dismissed)
+    }
+
+    /// Remember, or forget, that the offer of a found drive was dismissed.
+    pub(crate) fn set_dismissed(
+        &self,
+        volume_id: Option<&str>,
+        root: &Path,
+        dismissed: bool,
+    ) -> Result<()> {
+        let _guard = lock_registry();
+        let mut file = self.load_file()?;
+        let covered = file
+            .dismissed
+            .iter()
+            .any(|offer| offer.covers(volume_id, root));
+        if covered == dismissed {
+            return Ok(());
+        }
+        file.dismissed
+            .retain(|offer| !offer.covers(volume_id, root));
+        if dismissed {
+            file.dismissed.push(DismissedOffer {
+                volume_id: volume_id.map(str::to_string),
+                root: root.to_path_buf(),
+                dismissed_at: chrono::Utc::now().to_rfc3339(),
+            });
+        }
+        self.save_file(&file)
+    }
+
+    fn load_file(&self) -> Result<RegistryFile> {
         let path = self.registry_path();
         if !path.exists() {
-            return Ok(Vec::new());
+            return Ok(RegistryFile {
+                version: REGISTRY_VERSION,
+                ..RegistryFile::default()
+            });
         }
         let file: RegistryFile = atomic_read_json(&path)?.unwrap_or_default();
         if file.version != REGISTRY_VERSION {
@@ -333,18 +408,22 @@ impl VolumeRegistry {
                 ),
             });
         }
-        Ok(file.volumes)
+        Ok(file)
     }
 
+    /// Record the volumes, keeping everything else the file holds.
     fn save(&self, volumes: &[RegisteredVolume]) -> Result<()> {
+        let mut file = self.load_file()?;
+        file.volumes = volumes.to_vec();
+        self.save_file(&file)
+    }
+
+    fn save_file(&self, file: &RegistryFile) -> Result<()> {
         std::fs::create_dir_all(self.state_dir())
             .map_err(|error| PumasError::io_with_path(error, self.state_dir()))?;
         atomic_write_json(
             &self.registry_path(),
-            &RegistryFile {
-                version: REGISTRY_VERSION,
-                volumes: volumes.to_vec(),
-            },
+            file,
             // A lost registry is also recoverable: registering the directory
             // again adopts its marker.
             true,
@@ -429,6 +508,22 @@ impl VolumeRegistry {
             }
         };
         if let Some(marker) = marker {
+            if marker.library_path.is_some() {
+                // The top of another library's main drive (ADR 0019 §7): its
+                // marker is how that library is found, so it stays.
+                return refuse(
+                    VolumeRefusalCode::MarkerConflict,
+                    format!(
+                        "{} is marked as the drive of the Pumas library in {}. Choose or make \
+                         another folder on this drive",
+                        root.display(),
+                        marker.library_root.as_deref().map_or_else(
+                            || "one of its folders".to_string(),
+                            |owner| owner.display().to_string()
+                        )
+                    ),
+                );
+            }
             let existing = volumes
                 .iter()
                 .position(|volume| volume.volume_id == marker.volume_id);
@@ -737,7 +832,7 @@ pub(crate) fn space(root: &Path) -> (Option<u64>, Option<u64>) {
     (fs2::total_space(root).ok(), fs2::available_space(root).ok())
 }
 
-fn marker_path(root: &Path) -> PathBuf {
+pub(super) fn marker_path(root: &Path) -> PathBuf {
     root.join(VOLUME_STATE_DIR).join(MARKER_FILENAME)
 }
 
@@ -760,13 +855,15 @@ fn write_marker(root: &Path, volume_id: &str, owner: &VolumeRegistry) -> Result<
             volume_id: volume_id.to_string(),
             library_root: Some(owner.library_root.clone()),
             library_identity: owner.identity,
+            set_id: None,
+            library_path: None,
         },
         false,
     )?;
     super::journal::sync_dir(root)
 }
 
-fn volume_label(label: Option<&str>, root: &Path) -> String {
+pub(super) fn volume_label(label: Option<&str>, root: &Path) -> String {
     label
         .map(str::trim)
         .filter(|label| !label.is_empty())
@@ -992,8 +1089,8 @@ fn mount_points() -> Vec<PathBuf> {
 }
 
 /// mountinfo escapes space, tab, newline and backslash as `\ooo`.
-#[cfg(target_os = "linux")]
-fn unescape_mountinfo(field: &str) -> String {
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn unescape_mountinfo(field: &str) -> String {
     let bytes = field.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut index = 0;

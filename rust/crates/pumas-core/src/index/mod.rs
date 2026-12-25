@@ -11,6 +11,7 @@ mod query;
 mod savepoint;
 
 pub use fts5::{FTS5Config, FTS5Manager};
+pub(crate) use model_index::found_index;
 pub(crate) use model_index::{classify_package_facts_cache_record, ProjectionCommit};
 pub(crate) use model_index::{
     BoundTarget, IntentDeclarationRecord, IntentDeclarationRelease, IntentDeletionClaimResult,

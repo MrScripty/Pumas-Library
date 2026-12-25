@@ -164,6 +164,7 @@ def main():
     if os.name == "posix" and os.uname().sysname == "Linux":
         # The product binary reads saved tokens from the OS keychain (ADR
         # 0016); an unreachable session bus keeps this fixture anonymous.
+        environment["PUMAS_VOLUME_ROOTS"] = ""  # looks at, and marks, no real drive
         environment["DBUS_SESSION_BUS_ADDRESS"] = "unix:path=/nonexistent/pumas-qualification-bus"
     for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy"):
         environment.pop(name, None)

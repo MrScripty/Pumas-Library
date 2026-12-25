@@ -1,0 +1,225 @@
+use super::*;
+use std::time::Duration;
+use tempfile::TempDir;
+
+const INDEX_0_8_0: &str = include_str!("../schema_identity/index_0_8_0.sql");
+
+fn soon() -> Instant {
+    Instant::now() + Duration::from_secs(30)
+}
+
+/// The resolved path: a link above the file is refused too, and the
+/// temporary folder is behind one on macOS.
+fn folder(temp: &TempDir) -> std::path::PathBuf {
+    temp.path().canonicalize().unwrap()
+}
+
+fn add(conn: &Connection, id: &str, name: &str) {
+    conn.execute(
+        "INSERT INTO models (id, path, cleaned_name, official_name, model_type, tags_json, \
+         hashes_json, metadata_json, updated_at) \
+         VALUES (?1, '/elsewhere/' || ?1, ?1, ?2, 'llm', '[]', '{}', '{}', '2026-01-01')",
+        rusqlite::params![id, name],
+    )
+    .unwrap();
+}
+
+/// An index this build made, closed cleanly, with one model.
+fn index(temp: &TempDir) -> std::path::PathBuf {
+    let path = folder(temp).join("models.db");
+    drop(ModelIndex::new(&path).unwrap());
+    let conn = Connection::open(&path).unwrap();
+    add(&conn, "llm/acme/tiny", "Tiny");
+    conn.close().unwrap();
+    path
+}
+
+fn change(path: &Path, sql: &str) {
+    let conn = Connection::open(path).unwrap();
+    conn.execute_batch(sql).unwrap();
+    conn.close().unwrap();
+}
+
+fn read(path: &Path) -> std::result::Result<Vec<String>, FoundIndexProblem> {
+    read_found_index(path, FoundIndexAccess::InPlace, soon())
+        .map(|models| {
+            models
+                .into_iter()
+                .map(|model| model.map_or_else(|reason| reason, |model| model.id))
+                .collect()
+        })
+        .map_err(|error| error.problem)
+}
+
+fn names(temp: &TempDir) -> Vec<String> {
+    let mut names: Vec<_> = std::fs::read_dir(temp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn a_current_index_is_read_in_place_and_stays_as_it_was() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = index(&temp);
+    // Bytes 18 and 19 say the file uses write-ahead logging, for which a
+    // plain read-only open makes `-wal` and `-shm` files.
+    let before = std::fs::read(&path).unwrap();
+    assert_eq!(&before[18..20], [2, 2]);
+
+    let models = read_found_index(&path, FoundIndexAccess::InPlace, soon()).unwrap();
+
+    assert_eq!(
+        models,
+        [Ok(FoundIndexModel {
+            id: "llm/acme/tiny".into(),
+            official_name: Some("Tiny".into()),
+            model_type: Some("llm".into()),
+        })]
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert_eq!(names(&temp), ["models.db"]);
+}
+
+#[test]
+fn an_index_0_8_0_left_is_read() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = folder(&temp).join("models.db");
+    change(&path, INDEX_0_8_0);
+    let conn = Connection::open(&path).unwrap();
+    add(&conn, "llm/acme/old", "Old");
+    conn.close().unwrap();
+    assert_eq!(read(&path).unwrap(), ["llm/acme/old"]);
+}
+
+#[test]
+fn a_path_cannot_end_the_uri_or_add_parameters() {
+    let temp = tempfile::tempdir().unwrap();
+    // `?` is not a file name character on Windows.
+    let odd = if cfg!(windows) {
+        "a#b%41 &mode=rwc é"
+    } else {
+        "a?mode=rwc&immutable=0#b%41 é"
+    };
+    let odd_folder = folder(&temp).join(odd);
+    std::fs::create_dir(&odd_folder).unwrap();
+    let path = odd_folder.join("models.db");
+    std::fs::rename(index(&temp), &path).unwrap();
+    assert_eq!(read(&path).unwrap(), ["llm/acme/tiny"]);
+    assert_eq!(names(&temp), [odd]);
+}
+
+#[test]
+fn objects_pumas_does_not_make_are_refused() {
+    let hostile = [
+        ("view", "CREATE VIEW extra AS SELECT load_extension('x')"),
+        (
+            "table replaced by a view",
+            "DROP TABLE models; CREATE VIEW models AS SELECT 1 AS id",
+        ),
+        (
+            "trigger",
+            "CREATE TRIGGER extra AFTER INSERT ON models BEGIN SELECT 1; END",
+        ),
+        (
+            "own trigger with other code",
+            "DROP TRIGGER model_search_ai; CREATE TRIGGER model_search_ai AFTER INSERT ON models \
+             BEGIN SELECT 1; END",
+        ),
+        ("table", "CREATE TABLE extra (id TEXT)"),
+        (
+            "virtual table",
+            "CREATE VIRTUAL TABLE extra USING fts5(text)",
+        ),
+        (
+            "own table as a virtual one",
+            "DROP TABLE model_dependency_bindings; \
+             CREATE VIRTUAL TABLE model_dependency_bindings USING rtree(id, a, b)",
+        ),
+        ("index", "CREATE INDEX extra ON models (abs(length(id)))"),
+        (
+            "generated column",
+            "ALTER TABLE models ADD COLUMN extra AS (upper(id))",
+        ),
+        ("column", "ALTER TABLE models ADD COLUMN extra TEXT"),
+    ];
+    for (what, sql) in hostile {
+        let temp = tempfile::tempdir().unwrap();
+        let path = index(&temp);
+        change(&path, &format!("PRAGMA foreign_keys=OFF; {sql};"));
+        assert_eq!(
+            read(&path).unwrap_err(),
+            FoundIndexProblem::UnknownSchema,
+            "{what}"
+        );
+        assert_eq!(names(&temp), ["models.db"], "{what}");
+    }
+}
+
+#[test]
+fn versions_are_told_apart() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = index(&temp);
+    change(&path, "PRAGMA user_version = 99; CREATE TABLE later (id)");
+    let error = read_found_index(&path, FoundIndexAccess::InPlace, soon()).unwrap_err();
+    // The version is checked first: its schema is newer, not foreign.
+    assert_eq!(error.problem, FoundIndexProblem::NewerVersion);
+    assert!(error.reason.contains("Update Pumas"), "{}", error.reason);
+    change(&path, "PRAGMA user_version = -1");
+    assert_eq!(read(&path).unwrap_err(), FoundIndexProblem::UnknownSchema);
+}
+
+#[test]
+fn damage_is_refused() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = index(&temp);
+    let whole = std::fs::read(&path).unwrap();
+    std::fs::write(&path, b"not a database, but long enough to look").unwrap();
+    assert_eq!(read(&path).unwrap_err(), FoundIndexProblem::Damaged);
+    std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+    assert_eq!(read(&path).unwrap_err(), FoundIndexProblem::Damaged);
+    // Every page after the schema's first one filled with noise.
+    let mut noise = whole.clone();
+    noise[4096..].fill(0xa5);
+    std::fs::write(&path, &noise).unwrap();
+    assert_eq!(read(&path).unwrap_err(), FoundIndexProblem::Damaged);
+}
+
+#[test]
+fn a_row_that_cannot_be_used_leaves_the_others() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = index(&temp);
+    let conn = Connection::open(&path).unwrap();
+    add(&conn, &"x".repeat(5000), "Long");
+    add(&conn, "llm/acme/long-name", &"n".repeat(20_000));
+    conn.close().unwrap();
+    let models = read_found_index(&path, FoundIndexAccess::InPlace, soon()).unwrap();
+    assert_eq!(models.iter().filter(|model| model.is_err()).count(), 1);
+    let long = models
+        .iter()
+        .flatten()
+        .find(|model| model.id == "llm/acme/long-name")
+        .unwrap();
+    assert_eq!(long.official_name, None);
+    assert!(models
+        .iter()
+        .flatten()
+        .any(|model| model.id == "llm/acme/tiny"));
+}
+
+#[test]
+fn a_read_past_its_time_limit_stops() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = index(&temp);
+    let mut conn = Connection::open(&path).unwrap();
+    let batch = conn.transaction().unwrap();
+    for number in 0..20_000 {
+        add(&batch, &format!("llm/acme/m{number}"), "Many");
+    }
+    batch.commit().unwrap();
+    conn.close().unwrap();
+    let error = read_found_index(&path, FoundIndexAccess::InPlace, Instant::now()).unwrap_err();
+    assert_eq!(error.problem, FoundIndexProblem::TimedOut);
+}

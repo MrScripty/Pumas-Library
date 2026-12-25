@@ -22,7 +22,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 const JOURNAL_VERSION: u32 = 1;
-const MANIFEST_VERSION: u32 = 1;
+pub(crate) const MANIFEST_VERSION: u32 = 1;
+
+/// A copy of the payload record, kept inside each payload directory so an
+/// additional volume can be mapped back to its models without the primary
+/// volume.
+pub(crate) const PAYLOAD_RECORD: &str = ".pumas-payload.json";
 const COPY_BUFFER: usize = 1 << 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

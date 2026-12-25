@@ -58,6 +58,8 @@ function report(overrides: Partial<LibraryVolumesReport> = {}): LibraryVolumesRe
     placements: [],
     moves: [],
     issues: [],
+    found: [],
+    found_search: { state: 'off', drives: 0, not_checked: [] },
     ...overrides,
   };
 }

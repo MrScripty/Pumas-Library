@@ -97,6 +97,7 @@ Important launcher-root paths are:
 | `shared-resources/models/models.db` | SQLite model index and durable update feed |
 | `shared-resources/models/.pumas-volumes/` | Library volume registrations, move journals and placed-payload manifests |
 | `<volume>/.pumas-volume/` | A registered volume's marker, placed payloads and copies in progress |
+| `<top of the library's drive>/.pumas-volume/volume.json` | Where the library is on that drive, so another computer finds it |
 | `shared-resources/cache/search.sqlite` | Hugging Face search cache |
 | `launcher-data/cache/` | Download and runtime cache state |
 | `launcher-data/metadata/` | Launcher metadata |
@@ -124,6 +125,13 @@ verified copy, so its ID, links and runtime routes do not change. Moves are
 journaled and recovered at startup, and a volume that is away leaves its
 models listed as offline, never removed. See
 [ADR 0013](adr/0013-library-volumes.md).
+
+Pumas also looks for library drives it does not use: at the top of each local
+drive and one folder down, at startup, on request and when a drive is
+connected. It offers what it finds and never adds it. A found drive is
+untrusted: it is only read, within limits, and nothing on it changes. Network
+filesystems and automount points are not touched. See
+[ADR 0019](adr/0019-self-contained-library-volumes.md).
 
 The download store is schema 7. Older supported stores need the explicit,
 one-way offline upgrade in [Opening an older library](library-upgrade.md);

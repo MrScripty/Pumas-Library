@@ -29,6 +29,8 @@ fn ordinary_images_are_shown() {
         svg(r##"<style type="text/css"> .a , .b{fill:#fff;font-family:'A-B';} rect.a{fill:rgba(1, 2, 3, .5)} </style><path class="a" fill="url(#g) none"/><g mask="url(#m)"><path/></g><mask id="m"><path fill="url(#g)"/></mask><linearGradient id="g"><stop/></linearGradient>"##),
         // The blur in the badges of shields.io, and a shadow.
         svg(r##"<filter id="blur"><feGaussianBlur stdDeviation="16"/></filter><g filter="url(#blur)"><path/></g><filter id="d"><feGaussianBlur in="SourceAlpha" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter><rect style="filter:url(#d)"/>"##),
+        // The icons in the cards of LiquidAI.
+        svg("<style>path{stroke:#000}@media (prefers-color-scheme:dark){path{stroke:#d1d5dc}} g{fill:red}</style><path/>"),
         // Letters drawn by Matplotlib.
         svg(&format!(r##"<defs><path id="d-31" d="{}"/></defs>{}"##, "M 1 2 ".repeat(30), r##"<g style="stroke-width:0.8"><use xlink:href="#d-31" x="3"/></g>"##.repeat(150))),
         // Large but flat.
@@ -60,6 +62,12 @@ fn what_repeats_or_changes_parts_is_refused() {
         // Styles.
         r##"<style>rect{fill:url(#g)}</style>"##,
         r##"<style>rect{fill:u\72l(#g)}</style>"##,
+        r##"<style>@media (prefers-color-scheme:dark){g rect{x:1}}</style>"##,
+        r##"<style>@media (prefers-color-scheme:dark){rect{x:1}</style>"##,
+        r##"<style>@media (prefers-color-scheme:dark){g{x:1}g}rect{x:1}</style>"##,
+        r##"<style>@media (min-width:1px){rect{x:1}}</style>"##,
+        r##"<style>@media (prefers-color-scheme:dark){@media (prefers-color-scheme:dark){rect{x:1}}}</style>"##,
+        r##"<style>g @media (prefers-color-scheme:dark){rect{x:1}}</style>"##,
         r##"<style>@import "x";</style>"##,
         r##"<style>g{FILTER: blur(9px)}</style>"##,
         r##"<style>path{stroke-dasharray:none;stroke-dasharray:.001}</style>"##,
@@ -156,6 +164,37 @@ fn applying_a_part_counts_every_time() {
         assert!(refused(&content), "{content:.200}");
     }
     assert!(refused(&format!("<text>{}</text>", "x".repeat(100_000))));
+}
+
+#[test]
+fn an_image_names_only_a_few_fonts() {
+    let names = |from: usize, count: usize| {
+        (from..from + count)
+            .map(|at| format!("'Font {at}'"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    for content in [
+        format!(r#"<text font-family="{}"/>"#, names(0, 16)),
+        format!(
+            r#"<text style="font: 9px {0}"/><style>g{{font-family:{0}}}</style>"#,
+            names(0, 9)
+        ),
+    ] {
+        assert!(!refused(&content), "{content}");
+    }
+    for content in [
+        format!(r#"<text font-family="{}"/>"#, names(0, 17)),
+        format!(r#"<text font-family="{}"/>"#, "a,".repeat(17)),
+        format!(r#"<text style="fill:red; FONT : 9px {}"/>"#, names(0, 17)),
+        format!("<style>g{{font-family:{}}}</style>", names(0, 17)),
+        format!(r#"<style>g{{font-family:";",{}}}</style>"#, names(0, 17)),
+        (0..17)
+            .map(|at| format!(r#"<text font-family="F{at}"/>"#))
+            .collect(),
+    ] {
+        assert!(refused(&content), "{content}");
+    }
 }
 
 #[test]

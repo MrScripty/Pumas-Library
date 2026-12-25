@@ -75,7 +75,7 @@ maintainer explicitly announces otherwise.
   thread, so an SVG is shown, and served, only when `model_library/card_svg.rs`
   accepts it: a list of allowed elements (shapes, text, gradients, clips, masks,
   embedded pictures, blurs and shadows, and `<use>` of a single shape), and a
-  limit on how often parts apply to others. Patterns, markers, dashes,
+  limit on fonts and on how often parts apply to others. Patterns, markers, dashes,
   animation, and style sheets with references or with selectors that combine
   elements are not on the list. Any other SVG gets a placeholder that says why.
   What an image may draw grows with its size, so a card with many or very large

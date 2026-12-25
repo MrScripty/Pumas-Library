@@ -726,6 +726,24 @@ async fn execute_reconciliation(
     }
 }
 
+/// Give empty space of the library index back to the disk. The instance owns the
+/// work, so shutdown waits for it, and nobody else does.
+pub(crate) fn start_index_upkeep(
+    runtime_tasks: &RuntimeTasks,
+    library: &crate::model_library::ModelLibrary,
+) {
+    let index = library.index().clone();
+    let started =
+        runtime_tasks.start_owned("keep the library index small", move |context| async move {
+            context
+                .run_blocking("shrink the library index", move || index.keep_file_small())
+                .await
+        });
+    if let Err(error) = started {
+        tracing::debug!(%error, "Library index upkeep was not admitted");
+    }
+}
+
 /// Admit startup inspection without changing startup behavior for empty stores.
 pub(crate) fn start_intent_reconciliation(primary: Arc<PrimaryState>) {
     let inputs = ReconciliationInputs::from(primary.as_ref());
@@ -2280,6 +2298,7 @@ async fn run_scope(
 
             let _ = primary.model_library.rebuild_index().await?;
             stage_partial_download_rows(primary, context).await?;
+            start_index_upkeep(&primary.runtime_tasks, &primary.model_library);
             Ok(reclassify.changes)
         }
         ReconcileScope::Model(model_id) => {

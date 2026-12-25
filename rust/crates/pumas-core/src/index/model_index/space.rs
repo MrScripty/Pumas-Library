@@ -4,10 +4,11 @@
 //! more of the file is empty than in use, the file is rewritten without the
 //! empty pages (`VACUUM`).
 //!
-//! It works on the index's own connection: a second one would make SQLite
-//! refuse writes that began by reading. Other work on the index waits for the
-//! rewrite, as it does for any large write. It is the last step of a library
-//! rebuild, so shutdown waits for it too.
+//! It runs once the instance has started and after each full reconciliation,
+//! as work the instance owns: a start never waits for it, and shutdown does.
+//! It writes on the index's own connection, because a second writer would make
+//! SQLite refuse writes that began by reading. Other work on the index waits
+//! for the rewrite, as it does for any large write.
 //!
 //! `VACUUM` rather than incremental auto-vacuum: an existing file would need a
 //! full `VACUUM` first to enable that, every write would maintain extra
@@ -25,9 +26,12 @@ use std::sync::TryLockError;
 /// that matters.
 const WORTH_SHRINKING_BYTES: u64 = 4 * 1024 * 1024;
 
-/// Rows deleted per transaction. Other work on the index runs in between, and
-/// the write-ahead log stays small.
-const PRUNE_BATCH: i64 = 20_000;
+/// Rows looked at per transaction that deletes. Other work on the index runs in
+/// between, and the write-ahead log stays small.
+const PRUNE_BATCH: i64 = 5_000;
+
+/// Between two batches, so that whoever waits for the index gets it.
+const PRUNE_PAUSE: std::time::Duration = std::time::Duration::from_millis(1);
 
 /// Automatic updates of an automatic binding. Its creation, and every row a
 /// person caused, is not among them.
@@ -112,6 +116,14 @@ pub(crate) enum IndexSpaceOutcome {
     },
 }
 
+/// Rows of one table that may go: those from `first` to `last` that are not in
+/// the JSON array `keep`.
+struct Superseded {
+    first: i64,
+    last: i64,
+    keep: String,
+}
+
 /// Held by the one maintenance that runs: why the last one was postponed, so
 /// that a reason is logged once.
 pub(super) type LastPostponed = Mutex<Option<&'static str>>;
@@ -129,18 +141,7 @@ impl ModelIndex {
 
     /// Give empty space back to the disk when there is enough of it to matter,
     /// and log what happened. Never fails: the index works at any size.
-    pub(crate) async fn keep_file_small(&self) {
-        let index = self.clone();
-        let done = self
-            ._store_lifetime
-            .spawn_blocking(move || index.keep_file_small_now())
-            .await;
-        if let Err(error) = done {
-            tracing::warn!(%error, "The check of the library index size did not finish");
-        }
-    }
-
-    fn keep_file_small_now(&self) {
+    pub(crate) fn keep_file_small(&self) {
         let mut last = match self.last_postponed.try_lock() {
             Ok(last) => last,
             Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
@@ -234,41 +235,73 @@ impl ModelIndex {
     fn remove_superseded_rows(&self) -> Result<usize> {
         let mut removed = 0;
         for (table, removable, keep) in SUPERSEDED {
-            self.lock_conn()?.execute_batch(&format!(
-                "DROP TABLE IF EXISTS temp.superseded_rows;
-                 CREATE TEMP TABLE superseded_rows (event_id INTEGER PRIMARY KEY);
-                 INSERT INTO superseded_rows
-                   SELECT event_id FROM {table}
-                   WHERE {removable} AND event_id NOT IN ({keep});"
-            ))?;
+            let Some(superseded) = self.find_superseded_rows(table, removable, keep)? else {
+                continue;
+            };
+            let mut seen = superseded.first - 1;
             loop {
-                let mut conn = self.lock_conn()?;
-                let last: Option<i64> = conn.query_row(
-                    "SELECT MAX(event_id) FROM
-                       (SELECT event_id FROM superseded_rows ORDER BY event_id LIMIT ?1)",
-                    params![PRUNE_BATCH],
-                    |row| row.get(0),
-                )?;
-                let Some(last) = last else {
-                    conn.execute_batch("DROP TABLE temp.superseded_rows")?;
-                    break;
-                };
-                let tx = conn.transaction()?;
-                removed += tx.execute(
-                    &format!(
-                        "DELETE FROM {table} WHERE event_id IN
-                           (SELECT event_id FROM superseded_rows WHERE event_id <= ?1)"
-                    ),
-                    params![last],
-                )?;
-                tx.execute(
-                    "DELETE FROM superseded_rows WHERE event_id <= ?1",
-                    params![last],
-                )?;
-                tx.commit()?;
+                {
+                    let conn = self.lock_conn()?;
+                    let end: Option<i64> = conn.query_row(
+                        &format!(
+                            "SELECT MAX(event_id) FROM
+                               (SELECT event_id FROM {table}
+                                WHERE event_id > ?1 AND event_id <= ?2
+                                ORDER BY event_id LIMIT ?3)"
+                        ),
+                        params![seen, superseded.last, PRUNE_BATCH],
+                        |row| row.get(0),
+                    )?;
+                    let Some(end) = end else {
+                        break;
+                    };
+                    removed += conn.execute(
+                        &format!(
+                            "DELETE FROM {table}
+                             WHERE event_id > ?1 AND event_id <= ?2 AND {removable}
+                               AND event_id NOT IN (SELECT value FROM json_each(?3))"
+                        ),
+                        params![seen, end, superseded.keep],
+                    )?;
+                    seen = end;
+                }
+                std::thread::sleep(PRUNE_PAUSE);
             }
         }
         Ok(removed)
+    }
+
+    /// Reading a long history takes a while, so this uses a connection that
+    /// only reads: nothing else on the index waits for it.
+    fn find_superseded_rows(
+        &self,
+        table: &str,
+        removable: &str,
+        keep: &str,
+    ) -> Result<Option<Superseded>> {
+        let reader = Connection::open_with_flags(
+            &self.db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        reader.busy_timeout(std::time::Duration::from_secs(30))?;
+        let mut statement = reader.prepare(keep)?;
+        let keep = statement
+            .query_map([], |row| row.get::<_, Option<i64>>(0))?
+            .filter_map(rusqlite::Result::transpose)
+            .collect::<rusqlite::Result<Vec<i64>>>()?;
+        let keep = serde_json::to_string(&keep)?;
+        // Rows written after this read are newer and stay out of this round.
+        let (first, last): (Option<i64>, Option<i64>) = reader.query_row(
+            &format!(
+                "SELECT MIN(event_id), MAX(event_id) FROM {table}
+                 WHERE {removable} AND event_id NOT IN (SELECT value FROM json_each(?1))"
+            ),
+            params![keep],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        Ok(first
+            .zip(last)
+            .map(|(first, last)| Superseded { first, last, keep }))
     }
 
     /// `VACUUM` builds the new contents in memory and writes them to the

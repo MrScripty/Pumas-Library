@@ -248,9 +248,9 @@ async fn work_on_the_index_goes_on_while_it_shrinks() {
     let (index, _temp) = index_with_profile();
     index.give_person_records("model");
     bloat(&index, 60_000, true);
-    let shrinking = tokio::spawn({
+    let shrinking = tokio::task::spawn_blocking({
         let index = index.clone();
-        async move { index.keep_file_small().await }
+        move || index.keep_file_small()
     });
     let mut change = binding("person", "t");
     let mut round = 0;
@@ -277,7 +277,7 @@ async fn work_on_the_index_goes_on_while_it_shrinks() {
     let shown = index.get("model").unwrap().unwrap();
     assert_eq!(shown.metadata["round"], round);
     // Whatever was written after the check stays small as well.
-    index.keep_file_small().await;
+    index.keep_file_small();
     index.checkpoint_wal().unwrap();
     let space = index.space().unwrap();
     assert!(space.file_bytes < 8 * 1024 * 1024, "{space:?}");

@@ -52,6 +52,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   cannot supply random numbers. Before, it carried on with a predictable
   directory name.
 
+### Documentation
+
+- ADR 0019 records the design for library drives that each open on their own as
+  a complete library. It is not implemented and changes nothing yet.
+
 ### Removed
 
 - The `.spdx.json` package lists (SBOMs) in each release. They named the

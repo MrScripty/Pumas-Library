@@ -406,6 +406,34 @@ fn a_plugins_models_are_replaced_together_and_keep_their_order_and_ids() {
 }
 
 #[test]
+fn settings_are_taken_over_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (policy, _) = open(dir.path());
+    let plugin = community_tokens(&policy);
+    let picks = || {
+        vec![
+            GrantRequest::new(plugin.clone(), one(local("llm/a"))).with_alias("a"),
+            GrantRequest::new(plugin.clone(), one(local("llm/b"))).with_alias("b"),
+        ]
+    };
+    assert!(policy
+        .import_model_grants("connectors/x", &plugin, picks())
+        .unwrap());
+    let imported = policy.grants_of(&plugin);
+    assert_eq!(imported.len(), 2);
+    // What the owner removes afterwards stays removed, across a restart too.
+    policy.remove_grant(&imported[0].id).unwrap();
+    let (reopened, _) = open(dir.path());
+    community_tokens(&reopened);
+    for policy in [&policy, &reopened] {
+        assert!(!policy
+            .import_model_grants("connectors/x", &plugin, picks())
+            .unwrap());
+        assert_eq!(policy.grants_of(&plugin), imported[1..]);
+    }
+}
+
+#[test]
 fn a_grant_follows_a_library_model_that_moves() {
     let dir = tempfile::tempdir().unwrap();
     let (policy, _) = open(dir.path());

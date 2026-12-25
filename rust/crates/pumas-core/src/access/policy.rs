@@ -10,7 +10,7 @@ use crate::platform::store_lifetime::StoreLifetime;
 use crate::secret_store::{SecretKind, SecretStore};
 use futures::future::{BoxFuture, FutureExt, Shared};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
@@ -36,6 +36,10 @@ struct PolicyDocument {
     keys: Vec<EndpointKeyRecord>,
     #[serde(default)]
     require_endpoint_key: bool,
+    /// Settings of earlier versions already turned into grants, by the name
+    /// of where they came from. Each is taken over once.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    imported: BTreeSet<String>,
 }
 
 impl Default for PolicyDocument {
@@ -45,6 +49,7 @@ impl Default for PolicyDocument {
             grants: Vec::new(),
             keys: Vec::new(),
             require_endpoint_key: false,
+            imported: BTreeSet::new(),
         }
     }
 }
@@ -501,6 +506,35 @@ impl AccessPolicy {
         })
     }
 
+    /// Take over the models an earlier version kept for `principal` in the
+    /// settings `source`, in one change. Done once per source: later calls
+    /// change nothing and answer `false`, whatever the grants are by then.
+    pub fn import_model_grants(
+        &self,
+        source: &str,
+        principal: &Principal,
+        requests: Vec<GrantRequest>,
+    ) -> Result<bool, AccessError> {
+        for request in &requests {
+            request.validate()?;
+            if request.principal != *principal {
+                return Err(AccessError::invalid(
+                    "only one principal's grants can be taken over together",
+                ));
+            }
+        }
+        self.change(|document| {
+            self.check_principal(principal)?;
+            if !document.imported.insert(source.to_owned()) {
+                return Ok(false);
+            }
+            for request in requests {
+                upsert(document, request)?;
+            }
+            Ok(true)
+        })
+    }
+
     /// Remove the grant `id` and return it.
     pub fn remove_grant(&self, id: &str) -> Result<Grant, AccessError> {
         if id == OWNER_LOCAL_GRANT {
@@ -682,6 +716,13 @@ impl AccessPolicy {
             record,
             not_removed,
         })
+    }
+
+    /// Whether a bearer token is meant as an endpoint key, valid or not.
+    /// Anything else (such as the placeholder many OpenAI clients insist on
+    /// sending) is not one.
+    pub fn is_endpoint_key(presented: &str) -> bool {
+        keys::resembles_key(presented)
     }
 
     /// The principal a presented endpoint key establishes, or why it is

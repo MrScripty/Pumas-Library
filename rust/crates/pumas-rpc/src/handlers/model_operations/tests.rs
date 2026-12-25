@@ -475,6 +475,7 @@ async fn record_with(
 pub(super) async fn operation(state: Arc<AppState>, value: Value) -> Response {
     handle_model_operations(
         State(state),
+        crate::access::Caller::owner(),
         None,
         Ok(Bytes::from(serde_json::to_vec(&value).unwrap())),
     )
@@ -512,6 +513,10 @@ pub(super) async fn public_server(
     let app = Router::new()
         .route("/v1/capabilities", get(handle_capabilities))
         .route("/v1/model-operations", post(handle_model_operations))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::access::authenticate,
+        ))
         .with_state(state);
     (
         address,
@@ -531,6 +536,7 @@ async fn capabilities_are_selected_semantic_truthful_and_audio_fails_before_wire
     let caps = json_body(
         handle_capabilities(
             State(state.clone()),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "llama".into(),
                 profile: None,
@@ -577,6 +583,7 @@ async fn capabilities_and_served_models_report_the_servings_output_parsers() {
         json_body(
             handle_capabilities(
                 State(state),
+                crate::access::Caller::owner(),
                 Ok(Query(CapabilityQuery {
                     model: "llama".into(),
                     profile: None,
@@ -619,7 +626,9 @@ async fn capabilities_and_served_models_report_the_servings_output_parsers() {
         caps["reasoning"],
         json!({"state": "unavailable", "reason": "no_matching_rule", "detail": unavailable})
     );
-    let served = json_body(handle_served_models(State(state.clone())).await).await;
+    let served =
+        json_body(handle_served_models(State(state.clone()), crate::access::Caller::owner()).await)
+            .await;
     assert_eq!(served["models"][0]["tool_calls"], caps["tool_calls"]);
     assert_eq!(served["models"][0]["reasoning"], caps["reasoning"]);
 }
@@ -792,6 +801,7 @@ async fn audio_capability(state: Arc<AppState>) -> Value {
     let caps = json_body(
         handle_capabilities(
             State(state),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "speech".into(),
                 profile: None,
@@ -925,6 +935,7 @@ async fn unknown_task_fails_closed_and_exact_profile_resolves_ambiguity() {
     let caps = json_body(
         handle_capabilities(
             State(state.clone()),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "llama".into(),
                 profile: None,
@@ -941,6 +952,7 @@ async fn unknown_task_fails_closed_and_exact_profile_resolves_ambiguity() {
     record(&state, "http://127.0.0.1:12346", "llama-second", "llama").await;
     let response = handle_capabilities(
         State(state.clone()),
+        crate::access::Caller::owner(),
         Ok(Query(CapabilityQuery {
             model: "llama".into(),
             profile: None,
@@ -951,6 +963,7 @@ async fn unknown_task_fails_closed_and_exact_profile_resolves_ambiguity() {
     let caps = json_body(
         handle_capabilities(
             State(state),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "llama".into(),
                 profile: Some("llama-second".into()),
@@ -982,6 +995,7 @@ async fn a_model_its_router_cannot_route_is_refused_with_the_router_reason() {
         "the llama.cpp router's model state is uncertain; stop and restart its runtime profile";
     let response = handle_capabilities(
         State(state.clone()),
+        crate::access::Caller::owner(),
         Ok(Query(CapabilityQuery {
             model: "llama".into(),
             profile: None,
@@ -1017,9 +1031,12 @@ async fn the_model_list_keeps_a_busy_runtimes_capabilities() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (_root, state) = fixture(&endpoint, Some("text->text")).await;
-    let response = crate::handlers::openai_gateway::handle_openai_models(State(state))
-        .await
-        .into_response();
+    let response = crate::handlers::openai_gateway::handle_openai_models(
+        State(state),
+        crate::access::Caller::owner(),
+    )
+    .await
+    .into_response();
     let body = json_body(response).await;
     assert_eq!(body["data"][0]["id"], "llama", "{body}");
     assert_eq!(body["data"][0]["capabilities"], json!(["chat"]), "{body}");
@@ -1312,6 +1329,7 @@ async fn native_fake_embedding_session_is_available_and_projects_finite_vectors(
     let caps = json_body(
         handle_capabilities(
             State(state.clone()),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "nomic".into(),
                 profile: None,
@@ -1449,6 +1467,10 @@ async fn body_extractor_limit_returns_the_fixed_typed_not_admitted_error() {
     let (_root, state) = fixture("http://127.0.0.1:12345", None).await;
     let app = Router::new()
         .route("/v1/model-operations", post(handle_model_operations))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::access::authenticate,
+        ))
         .layer(axum::extract::DefaultBodyLimit::max(16))
         .with_state(state);
     let response = app
@@ -2003,7 +2025,7 @@ async fn modality_facade_and_legacy_reject_raw_duplicate_fields_before_provider_
                 "test must introduce {contract} duplicate {field}"
             );
             let response = tokio::select! {
-                response = handle_model_operations(State(state.clone()), None, Ok(Bytes::from(duplicated))) => response,
+                response = handle_model_operations(State(state.clone()), crate::access::Caller::owner(), None, Ok(Bytes::from(duplicated))) => response,
                 connection = listener.accept() => panic!("{contract} duplicate {field} reached provider: {connection:?}"),
             };
             assert_eq!(
@@ -2021,7 +2043,7 @@ async fn modality_facade_and_legacy_reject_raw_duplicate_fields_before_provider_
         "\"capability\":\"chat_generation\",\"capability\":\"chat_generation\"",
     );
     let response = tokio::select! {
-        response = handle_model_operations(State(state), None, Ok(Bytes::from(raw))) => response,
+        response = handle_model_operations(State(state), crate::access::Caller::owner(), None, Ok(Bytes::from(raw))) => response,
         connection = listener.accept() => panic!("duplicate capability reached provider: {connection:?}"),
     };
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -2141,7 +2163,9 @@ async fn unavailable_streaming_preserves_nontext_refusal_and_available_text_ambi
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
-    let served = selected(&state, "llama", None).await.unwrap();
+    let served = selected(&state, &Caller::owner(), "llama", None)
+        .await
+        .unwrap();
     let declarations = descriptors(&state, &served).await;
     for capability in [Capability::ChatGeneration, Capability::TextGeneration] {
         let descriptor = declarations
@@ -2213,6 +2237,7 @@ async fn rejections_explain_the_problem_and_echo_a_readable_request_id() {
     // Invalid JSON still returns a reason, with a null request_id.
     let response = handle_model_operations(
         State(state.clone()),
+        crate::access::Caller::owner(),
         None,
         Ok(Bytes::from_static(b"{\"request_id\":")),
     )
@@ -2335,7 +2360,9 @@ async fn served_models_lists_each_alias_profile_pair_once_with_capabilities() {
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
     // The same alias on a second profile must be listed separately and flagged.
     record(&state, &endpoint, "llama-gpu", "llama").await;
-    let body = json_body(handle_served_models(State(state.clone())).await).await;
+    let body =
+        json_body(handle_served_models(State(state.clone()), crate::access::Caller::owner()).await)
+            .await;
     assert_eq!(body["supported_contract_versions"], json!([1]));
     let models = body["models"].as_array().unwrap();
     let pairs: Vec<_> = models
@@ -2389,7 +2416,7 @@ async fn openai_model_list_has_unique_ids_with_their_profiles() {
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
     record(&state, &endpoint, "llama-gpu", "llama").await;
     let body = json_body(
-        openai_gateway::handle_openai_models(State(state))
+        openai_gateway::handle_openai_models(State(state), crate::access::Caller::owner())
             .await
             .into_response(),
     )
@@ -2639,6 +2666,7 @@ async fn decision_models_answer_typed_questions_and_only_advertise_decision() {
     let caps = json_body(
         handle_capabilities(
             State(state.clone()),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "llama".into(),
                 profile: None,
@@ -2749,6 +2777,7 @@ async fn rerankers_score_documents_and_only_advertise_rerank() {
     let caps = json_body(
         handle_capabilities(
             State(state.clone()),
+            crate::access::Caller::owner(),
             Ok(Query(CapabilityQuery {
                 model: "llama".into(),
                 profile: None,

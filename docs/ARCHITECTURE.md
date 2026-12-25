@@ -173,6 +173,17 @@ Generated artifacts reach the renderer through one read-only scheme,
 the backend's `GET /v1/artifacts/{id}` for a well-formed id and nothing else,
 and the renderer's CSP admits it only as media.
 
+Model cards are rendered by the frontend from what the backend parsed:
+`get_model_documents` returns each document's body, front matter and the files
+it refers to (`model_library/model_card.rs`, `model_library/card_assets.rs`),
+and `frontend/src/components/markdown/` draws cards, Markdown licenses and
+notes. A card's own files are read through a second scheme,
+`pumas-card-asset://asset/<model id>/<asset id>`
+(`electron/src/card-assets.ts`), which main streams from the backend's
+`GET /model-card-assets`. The backend looks the id up among the files that
+model's card refers to and refuses anything else with a code and a reason.
+Viewing a card makes no web request.
+
 The RPC server accepts loopback binding only. There is no supported
 `--allow-lan` mode; standalone deployment does not broaden exposure.
 

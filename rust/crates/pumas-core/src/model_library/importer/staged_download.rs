@@ -370,47 +370,12 @@ fn read_declaration(dir: &Path, name: &str) -> Option<String> {
     Some(text)
 }
 
-fn yaml_to_json(value: &yaml_rust2::Yaml) -> serde_json::Value {
-    use yaml_rust2::Yaml;
-    match value {
-        Yaml::String(text) | Yaml::Real(text) => serde_json::Value::String(text.clone()),
-        Yaml::Integer(number) => serde_json::Value::from(*number),
-        Yaml::Boolean(flag) => serde_json::Value::Bool(*flag),
-        Yaml::Array(items) => serde_json::Value::Array(items.iter().map(yaml_to_json).collect()),
-        Yaml::Hash(map) => serde_json::Value::Object(
-            map.iter()
-                .filter_map(|(key, value)| {
-                    key.as_str()
-                        .map(|key| (key.to_owned(), yaml_to_json(value)))
-                })
-                .collect(),
-        ),
-        _ => serde_json::Value::Null,
-    }
-}
-
-/// The YAML front matter of a model card, as a JSON object.
-fn card_front_matter(readme: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let body = readme
-        .trim_start()
-        .strip_prefix("---")?
-        .trim_start_matches([' ', '\t']);
-    let body = body
-        .strip_prefix("\r\n")
-        .or_else(|| body.strip_prefix('\n'))?;
-    let end = body.find("\n---")?;
-    let documents = yaml_rust2::YamlLoader::load_from_str(&body[..end]).ok()?;
-    match yaml_to_json(documents.first()?) {
-        serde_json::Value::Object(map) => Some(map),
-        _ => None,
-    }
-}
-
 fn package_declarations(dir: &Path) -> PackageDeclarations {
     let config = read_declaration(dir, "config.json").and_then(|text| {
         serde_json::from_str::<crate::model_library::hf::HfModelConfig>(&text).ok()
     });
-    let card = read_declaration(dir, "README.md").and_then(|text| card_front_matter(&text));
+    let card = read_declaration(dir, "README.md")
+        .and_then(|text| crate::model_library::model_card::split_card(&text).front_matter);
     let text = |key: &str| {
         card.as_ref()
             .and_then(|card| card.get(key))

@@ -1,12 +1,15 @@
 //! JSON-RPC request handlers, split by domain.
 
 #[cfg(feature = "inference-plugins")]
+mod access;
+#[cfg(feature = "inference-plugins")]
 pub(crate) mod connectors;
 mod conversion;
 #[cfg(feature = "inference-plugins")]
 mod gateway_stream;
 mod intent;
 pub(crate) mod links;
+pub(crate) mod model_card_assets;
 #[cfg(feature = "inference-plugins")]
 mod model_operations;
 mod models;
@@ -115,11 +118,13 @@ pub use artifacts::{handle_delete_artifact, handle_get_artifact, handle_list_art
 #[cfg(feature = "inference-plugins")]
 pub(crate) use gateway_stream::ACTIVE_GENERATIONS;
 #[cfg(feature = "inference-plugins")]
+pub(crate) use model_operations::capability_name;
+#[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
-pub(crate) use openai_gateway::openai_gateway_generates;
-#[cfg(feature = "inference-plugins")]
 pub use openai_gateway::{handle_openai_models, handle_openai_proxy};
+#[cfg(feature = "inference-plugins")]
+pub(crate) use openai_gateway::{openai_endpoint_name, openai_gateway_generates};
 #[cfg(feature = "inference-plugins")]
 pub use openai_gateway_audio::{handle_audio_speech, handle_audio_transcriptions};
 #[cfg(feature = "inference-plugins")]
@@ -2351,6 +2356,22 @@ async fn dispatch_method(
         "get_plugins" => boxed(|| plugins::get_plugins(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "get_plugin" => boxed(|| plugins::get_plugin(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "get_access_policy" => boxed(|| access::get_access_policy(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_access_grant" => boxed(|| access::set_access_grant(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "remove_access_grant" => boxed(|| access::remove_access_grant(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "check_access" => boxed(|| access::check_access(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_access_settings" => boxed(|| access::set_access_settings(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "create_endpoint_key" => boxed(|| access::create_endpoint_key(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "rotate_endpoint_key" => boxed(|| access::rotate_endpoint_key(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "revoke_endpoint_key" => boxed(|| access::revoke_endpoint_key(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "get_connectors" => boxed(|| plugins::get_connectors(state, params)).await,
         #[cfg(feature = "inference-plugins")]

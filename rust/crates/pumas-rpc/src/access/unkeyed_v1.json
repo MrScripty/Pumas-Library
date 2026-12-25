@@ -1,0 +1,2290 @@
+[
+  {
+    "answer": {
+      "body": {
+        "data": [
+          {
+            "capabilities": [
+              "text_embedding"
+            ],
+            "context_length": 4096,
+            "created": 0,
+            "device": "cpu",
+            "engine": {
+              "name": "llama.cpp"
+            },
+            "id": "vectors",
+            "object": "model",
+            "operations": [
+              "text_embedding"
+            ],
+            "owned_by": "pumas",
+            "profiles": [
+              "vectors"
+            ]
+          },
+          {
+            "capabilities": [
+              "chat"
+            ],
+            "context_length": 4096,
+            "created": 0,
+            "device": "cpu",
+            "engine": {
+              "name": "llama.cpp"
+            },
+            "id": "writer",
+            "object": "model",
+            "operations": [
+              "text_generation"
+            ],
+            "owned_by": "pumas",
+            "profiles": [
+              "writer"
+            ]
+          }
+        ],
+        "object": "list"
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 200
+    },
+    "request": "GET /v1/models",
+    "sent": null
+  },
+  {
+    "answer": {
+      "body": {
+        "max_request_bytes": 33554432,
+        "max_response_bytes": 33554432,
+        "max_stream_event_bytes": 262144,
+        "models": [
+          {
+            "capabilities": [
+              {
+                "availability": {
+                  "detail": "the model's recorded task does not support this capability",
+                  "reason": "model_task_mismatch",
+                  "state": "unavailable"
+                },
+                "capability": "chat_generation",
+                "input_formats": [
+                  "messages_text",
+                  "messages_multimodal"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "max_tokens"
+                  },
+                  {
+                    "maximum": 2.0,
+                    "minimum": 0.0,
+                    "option": "temperature"
+                  },
+                  {
+                    "maximum": 1.0,
+                    "minimum": 0.0,
+                    "option": "top_p"
+                  }
+                ],
+                "output_formats": [
+                  "text"
+                ],
+                "output_modalities": [
+                  "text"
+                ],
+                "semantic_task": "chat_generation",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the model's recorded task does not support this capability",
+                  "reason": "model_task_mismatch",
+                  "state": "unavailable"
+                },
+                "capability": "text_generation",
+                "input_formats": [
+                  "text"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "max_tokens"
+                  },
+                  {
+                    "maximum": 2.0,
+                    "minimum": 0.0,
+                    "option": "temperature"
+                  },
+                  {
+                    "maximum": 1.0,
+                    "minimum": 0.0,
+                    "option": "top_p"
+                  }
+                ],
+                "output_formats": [
+                  "text"
+                ],
+                "output_modalities": [
+                  "text"
+                ],
+                "semantic_task": "text_generation",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "state": "available"
+                },
+                "capability": "text_embedding",
+                "input_formats": [
+                  "text",
+                  "text_batch"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 1.0,
+                    "option": "dimensions"
+                  }
+                ],
+                "output_formats": [
+                  "embeddings_float32"
+                ],
+                "output_modalities": [
+                  "vector"
+                ],
+                "semantic_task": "text_embedding",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the serving provider has no adapter for this capability",
+                  "reason": "unsupported_adapter",
+                  "state": "unavailable"
+                },
+                "capability": "image_generation",
+                "input_formats": [
+                  "text"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 1.0,
+                    "option": "width"
+                  },
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 1.0,
+                    "option": "height"
+                  },
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 0.0,
+                    "option": "seed"
+                  },
+                  {
+                    "maximum": 4000.0,
+                    "minimum": 1.0,
+                    "option": "input_characters"
+                  }
+                ],
+                "output_formats": [
+                  "png_base64"
+                ],
+                "output_modalities": [
+                  "image"
+                ],
+                "semantic_task": "text_to_image",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the model's recorded task does not support this capability",
+                  "reason": "model_task_mismatch",
+                  "state": "unavailable"
+                },
+                "capability": "audio_transcription",
+                "input_formats": [
+                  "pcm_s16le",
+                  "pcm_f32le",
+                  "audio_file"
+                ],
+                "input_modalities": [],
+                "option_bounds": [],
+                "output_formats": [
+                  "text"
+                ],
+                "output_modalities": [
+                  "text"
+                ],
+                "semantic_task": "speech_to_text",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the serving provider has no adapter for this capability",
+                  "reason": "unsupported_adapter",
+                  "state": "unavailable"
+                },
+                "capability": "audio_classification",
+                "input_formats": [
+                  "pcm_s16le",
+                  "pcm_f32le"
+                ],
+                "input_modalities": [],
+                "option_bounds": [],
+                "output_formats": [
+                  "labels"
+                ],
+                "output_modalities": [
+                  "json"
+                ],
+                "semantic_task": "audio_classification",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the model's recorded task does not support this capability",
+                  "reason": "model_task_mismatch",
+                  "state": "unavailable"
+                },
+                "capability": "image_to_text",
+                "input_formats": [
+                  "png_base64",
+                  "jpeg_base64",
+                  "messages_image"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "max_tokens"
+                  },
+                  {
+                    "maximum": 2.0,
+                    "minimum": 0.0,
+                    "option": "temperature"
+                  },
+                  {
+                    "maximum": 1.0,
+                    "minimum": 0.0,
+                    "option": "top_p"
+                  },
+                  {
+                    "maximum": 8388608.0,
+                    "minimum": 1.0,
+                    "option": "image_bytes"
+                  },
+                  {
+                    "maximum": 16777216.0,
+                    "minimum": 1.0,
+                    "option": "total_image_bytes"
+                  },
+                  {
+                    "maximum": 4194304.0,
+                    "minimum": 1.0,
+                    "option": "image_pixels"
+                  },
+                  {
+                    "maximum": 4.0,
+                    "minimum": 1.0,
+                    "option": "image_count"
+                  },
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "width"
+                  },
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "height"
+                  },
+                  {
+                    "maximum": 128.0,
+                    "minimum": 1.0,
+                    "option": "message_count"
+                  },
+                  {
+                    "maximum": 128.0,
+                    "minimum": 1.0,
+                    "option": "content_parts"
+                  }
+                ],
+                "output_formats": [
+                  "text"
+                ],
+                "output_modalities": [
+                  "text"
+                ],
+                "semantic_task": "image_to_text",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the serving runtime is not ready for this model",
+                  "reason": "runtime_unavailable",
+                  "state": "unavailable"
+                },
+                "capability": "multimodal_embedding",
+                "input_formats": [
+                  "png_base64",
+                  "jpeg_base64",
+                  "content_batch"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 1.0,
+                    "option": "dimensions"
+                  },
+                  {
+                    "maximum": 8388608.0,
+                    "minimum": 1.0,
+                    "option": "image_bytes"
+                  },
+                  {
+                    "maximum": 16777216.0,
+                    "minimum": 1.0,
+                    "option": "total_image_bytes"
+                  },
+                  {
+                    "maximum": 4194304.0,
+                    "minimum": 1.0,
+                    "option": "image_pixels"
+                  },
+                  {
+                    "maximum": 4.0,
+                    "minimum": 1.0,
+                    "option": "image_count"
+                  },
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "width"
+                  },
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "height"
+                  }
+                ],
+                "output_formats": [
+                  "embeddings_float32"
+                ],
+                "output_modalities": [
+                  "vector"
+                ],
+                "semantic_task": "multimodal_embedding",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the model's recorded task does not support this capability",
+                  "reason": "model_task_mismatch",
+                  "state": "unavailable"
+                },
+                "capability": "decision",
+                "input_formats": [
+                  "decision"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 8388608.0,
+                    "minimum": 1.0,
+                    "option": "image_bytes"
+                  },
+                  {
+                    "maximum": 16777216.0,
+                    "minimum": 1.0,
+                    "option": "total_image_bytes"
+                  },
+                  {
+                    "maximum": 4194304.0,
+                    "minimum": 1.0,
+                    "option": "image_pixels"
+                  },
+                  {
+                    "maximum": 4.0,
+                    "minimum": 0.0,
+                    "option": "image_count"
+                  },
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "width"
+                  },
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "height"
+                  }
+                ],
+                "output_formats": [
+                  "decisions"
+                ],
+                "output_modalities": [
+                  "json"
+                ],
+                "semantic_task": "decision",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the model's recorded task does not support this capability",
+                  "reason": "model_task_mismatch",
+                  "state": "unavailable"
+                },
+                "capability": "rerank",
+                "input_formats": [
+                  "rerank"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 1.0,
+                    "option": "top_n"
+                  }
+                ],
+                "output_formats": [
+                  "relevance_scores"
+                ],
+                "output_modalities": [
+                  "json"
+                ],
+                "semantic_task": "rerank",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the serving provider has no adapter for this capability",
+                  "reason": "unsupported_adapter",
+                  "state": "unavailable"
+                },
+                "capability": "video_generation",
+                "input_formats": [
+                  "text",
+                  "prompt"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [],
+                "output_formats": [
+                  "video_artifact"
+                ],
+                "output_modalities": [
+                  "video"
+                ],
+                "semantic_task": "text_to_video",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the serving provider has no adapter for this capability",
+                  "reason": "unsupported_adapter",
+                  "state": "unavailable"
+                },
+                "capability": "mesh_generation",
+                "input_formats": [
+                  "png_base64",
+                  "jpeg_base64"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [],
+                "output_formats": [
+                  "mesh_artifact"
+                ],
+                "output_modalities": [
+                  "mesh"
+                ],
+                "semantic_task": "image_to_3d",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the model's recorded task does not support this capability",
+                  "reason": "model_task_mismatch",
+                  "state": "unavailable"
+                },
+                "capability": "speech_generation",
+                "input_formats": [
+                  "text"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [],
+                "output_formats": [
+                  "pcm_s16le",
+                  "pcm_f32le"
+                ],
+                "output_modalities": [
+                  "audio"
+                ],
+                "semantic_task": "text_to_speech",
+                "streaming": false
+              }
+            ],
+            "context_tokens": 4096,
+            "load_state": "loaded",
+            "modalities": {
+              "input": [
+                "text"
+              ],
+              "output": [
+                "vector"
+              ]
+            },
+            "model": "vectors",
+            "model_id": "embedding/acme/vectors",
+            "profile": "vectors",
+            "profile_required": false,
+            "provider": "llama_cpp"
+          },
+          {
+            "capabilities": [
+              {
+                "availability": {
+                  "state": "available"
+                },
+                "capability": "chat_generation",
+                "input_formats": [
+                  "messages_text",
+                  "messages_multimodal"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "max_tokens"
+                  },
+                  {
+                    "maximum": 2.0,
+                    "minimum": 0.0,
+                    "option": "temperature"
+                  },
+                  {
+                    "maximum": 1.0,
+                    "minimum": 0.0,
+                    "option": "top_p"
+                  }
+                ],
+                "output_formats": [
+                  "text"
+                ],
+                "output_modalities": [
+                  "text"
+                ],
+                "semantic_task": "chat_generation",
+                "streaming": true
+              },
+              {
+                "availability": {
+                  "state": "available"
+                },
+                "capability": "text_generation",
+                "input_formats": [
+                  "text"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "max_tokens"
+                  },
+                  {
+                    "maximum": 2.0,
+                    "minimum": 0.0,
+                    "option": "temperature"
+                  },
+                  {
+                    "maximum": 1.0,
+                    "minimum": 0.0,
+                    "option": "top_p"
+                  }
+                ],
+                "output_formats": [
+                  "text"
+                ],
+                "output_modalities": [
+                  "text"
+                ],
+                "semantic_task": "text_generation",
+                "streaming": true
+              },
+              {
+                "availability": {
+                  "detail": "the model's recorded task does not support this capability",
+                  "reason": "model_task_mismatch",
+                  "state": "unavailable"
+                },
+                "capability": "text_embedding",
+                "input_formats": [
+                  "text",
+                  "text_batch"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 1.0,
+                    "option": "dimensions"
+                  }
+                ],
+                "output_formats": [
+                  "embeddings_float32"
+                ],
+                "output_modalities": [
+                  "vector"
+                ],
+                "semantic_task": "text_embedding",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the serving provider has no adapter for this capability",
+                  "reason": "unsupported_adapter",
+                  "state": "unavailable"
+                },
+                "capability": "image_generation",
+                "input_formats": [
+                  "text"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 1.0,
+                    "option": "width"
+                  },
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 1.0,
+                    "option": "height"
+                  },
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 0.0,
+                    "option": "seed"
+                  },
+                  {
+                    "maximum": 4000.0,
+                    "minimum": 1.0,
+                    "option": "input_characters"
+                  }
+                ],
+                "output_formats": [
+                  "png_base64"
+                ],
+                "output_modalities": [
+                  "image"
+                ],
+                "semantic_task": "text_to_image",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the model's recorded task does not support this capability",
+                  "reason": "model_task_mismatch",
+                  "state": "unavailable"
+                },
+                "capability": "audio_transcription",
+                "input_formats": [
+                  "pcm_s16le",
+                  "pcm_f32le",
+                  "audio_file"
+                ],
+                "input_modalities": [],
+                "option_bounds": [],
+                "output_formats": [
+                  "text"
+                ],
+                "output_modalities": [
+                  "text"
+                ],
+                "semantic_task": "speech_to_text",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the serving provider has no adapter for this capability",
+                  "reason": "unsupported_adapter",
+                  "state": "unavailable"
+                },
+                "capability": "audio_classification",
+                "input_formats": [
+                  "pcm_s16le",
+                  "pcm_f32le"
+                ],
+                "input_modalities": [],
+                "option_bounds": [],
+                "output_formats": [
+                  "labels"
+                ],
+                "output_modalities": [
+                  "json"
+                ],
+                "semantic_task": "audio_classification",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the model's recorded task does not support this capability",
+                  "reason": "model_task_mismatch",
+                  "state": "unavailable"
+                },
+                "capability": "image_to_text",
+                "input_formats": [
+                  "png_base64",
+                  "jpeg_base64",
+                  "messages_image"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "max_tokens"
+                  },
+                  {
+                    "maximum": 2.0,
+                    "minimum": 0.0,
+                    "option": "temperature"
+                  },
+                  {
+                    "maximum": 1.0,
+                    "minimum": 0.0,
+                    "option": "top_p"
+                  },
+                  {
+                    "maximum": 8388608.0,
+                    "minimum": 1.0,
+                    "option": "image_bytes"
+                  },
+                  {
+                    "maximum": 16777216.0,
+                    "minimum": 1.0,
+                    "option": "total_image_bytes"
+                  },
+                  {
+                    "maximum": 4194304.0,
+                    "minimum": 1.0,
+                    "option": "image_pixels"
+                  },
+                  {
+                    "maximum": 4.0,
+                    "minimum": 1.0,
+                    "option": "image_count"
+                  },
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "width"
+                  },
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "height"
+                  },
+                  {
+                    "maximum": 128.0,
+                    "minimum": 1.0,
+                    "option": "message_count"
+                  },
+                  {
+                    "maximum": 128.0,
+                    "minimum": 1.0,
+                    "option": "content_parts"
+                  }
+                ],
+                "output_formats": [
+                  "text"
+                ],
+                "output_modalities": [
+                  "text"
+                ],
+                "semantic_task": "image_to_text",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the model's recorded task does not support this capability",
+                  "reason": "model_task_mismatch",
+                  "state": "unavailable"
+                },
+                "capability": "multimodal_embedding",
+                "input_formats": [
+                  "png_base64",
+                  "jpeg_base64",
+                  "content_batch"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 1.0,
+                    "option": "dimensions"
+                  },
+                  {
+                    "maximum": 8388608.0,
+                    "minimum": 1.0,
+                    "option": "image_bytes"
+                  },
+                  {
+                    "maximum": 16777216.0,
+                    "minimum": 1.0,
+                    "option": "total_image_bytes"
+                  },
+                  {
+                    "maximum": 4194304.0,
+                    "minimum": 1.0,
+                    "option": "image_pixels"
+                  },
+                  {
+                    "maximum": 4.0,
+                    "minimum": 1.0,
+                    "option": "image_count"
+                  },
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "width"
+                  },
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "height"
+                  }
+                ],
+                "output_formats": [
+                  "embeddings_float32"
+                ],
+                "output_modalities": [
+                  "vector"
+                ],
+                "semantic_task": "multimodal_embedding",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the model's recorded task does not support this capability",
+                  "reason": "model_task_mismatch",
+                  "state": "unavailable"
+                },
+                "capability": "decision",
+                "input_formats": [
+                  "decision"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 8388608.0,
+                    "minimum": 1.0,
+                    "option": "image_bytes"
+                  },
+                  {
+                    "maximum": 16777216.0,
+                    "minimum": 1.0,
+                    "option": "total_image_bytes"
+                  },
+                  {
+                    "maximum": 4194304.0,
+                    "minimum": 1.0,
+                    "option": "image_pixels"
+                  },
+                  {
+                    "maximum": 4.0,
+                    "minimum": 0.0,
+                    "option": "image_count"
+                  },
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "width"
+                  },
+                  {
+                    "maximum": 4096.0,
+                    "minimum": 1.0,
+                    "option": "height"
+                  }
+                ],
+                "output_formats": [
+                  "decisions"
+                ],
+                "output_modalities": [
+                  "json"
+                ],
+                "semantic_task": "decision",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the model's recorded task does not support this capability",
+                  "reason": "model_task_mismatch",
+                  "state": "unavailable"
+                },
+                "capability": "rerank",
+                "input_formats": [
+                  "rerank"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [
+                  {
+                    "maximum": 4294967295.0,
+                    "minimum": 1.0,
+                    "option": "top_n"
+                  }
+                ],
+                "output_formats": [
+                  "relevance_scores"
+                ],
+                "output_modalities": [
+                  "json"
+                ],
+                "semantic_task": "rerank",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the serving provider has no adapter for this capability",
+                  "reason": "unsupported_adapter",
+                  "state": "unavailable"
+                },
+                "capability": "video_generation",
+                "input_formats": [
+                  "text",
+                  "prompt"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [],
+                "output_formats": [
+                  "video_artifact"
+                ],
+                "output_modalities": [
+                  "video"
+                ],
+                "semantic_task": "text_to_video",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the serving provider has no adapter for this capability",
+                  "reason": "unsupported_adapter",
+                  "state": "unavailable"
+                },
+                "capability": "mesh_generation",
+                "input_formats": [
+                  "png_base64",
+                  "jpeg_base64"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [],
+                "output_formats": [
+                  "mesh_artifact"
+                ],
+                "output_modalities": [
+                  "mesh"
+                ],
+                "semantic_task": "image_to_3d",
+                "streaming": false
+              },
+              {
+                "availability": {
+                  "detail": "the model's recorded task does not support this capability",
+                  "reason": "model_task_mismatch",
+                  "state": "unavailable"
+                },
+                "capability": "speech_generation",
+                "input_formats": [
+                  "text"
+                ],
+                "input_modalities": [
+                  "text"
+                ],
+                "option_bounds": [],
+                "output_formats": [
+                  "pcm_s16le",
+                  "pcm_f32le"
+                ],
+                "output_modalities": [
+                  "audio"
+                ],
+                "semantic_task": "text_to_speech",
+                "streaming": false
+              }
+            ],
+            "context_tokens": 4096,
+            "load_state": "loaded",
+            "modalities": {
+              "input": [
+                "text"
+              ],
+              "output": [
+                "text"
+              ]
+            },
+            "model": "writer",
+            "model_id": "llm/acme/writer",
+            "profile": "writer",
+            "profile_required": false,
+            "provider": "llama_cpp"
+          }
+        ],
+        "supported_contract_versions": [
+          1
+        ]
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 200
+    },
+    "request": "GET /v1/served-models",
+    "sent": null
+  },
+  {
+    "answer": {
+      "body": {
+        "contract_version": 1,
+        "error": {
+          "code": "invalid_request",
+          "message": "Failed to deserialize query string: missing field `model`",
+          "outcome": "not_admitted"
+        },
+        "request_id": null
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 400
+    },
+    "request": "GET /v1/capabilities",
+    "sent": null
+  },
+  {
+    "answer": {
+      "body": {
+        "capabilities": [
+          {
+            "availability": {
+              "state": "available"
+            },
+            "capability": "chat_generation",
+            "input_formats": [
+              "messages_text",
+              "messages_multimodal"
+            ],
+            "input_modalities": [
+              "text"
+            ],
+            "option_bounds": [
+              {
+                "maximum": 4096.0,
+                "minimum": 1.0,
+                "option": "max_tokens"
+              },
+              {
+                "maximum": 2.0,
+                "minimum": 0.0,
+                "option": "temperature"
+              },
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "option": "top_p"
+              }
+            ],
+            "output_formats": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "semantic_task": "chat_generation",
+            "streaming": true
+          },
+          {
+            "availability": {
+              "state": "available"
+            },
+            "capability": "text_generation",
+            "input_formats": [
+              "text"
+            ],
+            "input_modalities": [
+              "text"
+            ],
+            "option_bounds": [
+              {
+                "maximum": 4096.0,
+                "minimum": 1.0,
+                "option": "max_tokens"
+              },
+              {
+                "maximum": 2.0,
+                "minimum": 0.0,
+                "option": "temperature"
+              },
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "option": "top_p"
+              }
+            ],
+            "output_formats": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "semantic_task": "text_generation",
+            "streaming": true
+          },
+          {
+            "availability": {
+              "detail": "the model's recorded task does not support this capability",
+              "reason": "model_task_mismatch",
+              "state": "unavailable"
+            },
+            "capability": "text_embedding",
+            "input_formats": [
+              "text",
+              "text_batch"
+            ],
+            "input_modalities": [
+              "text"
+            ],
+            "option_bounds": [
+              {
+                "maximum": 4294967295.0,
+                "minimum": 1.0,
+                "option": "dimensions"
+              }
+            ],
+            "output_formats": [
+              "embeddings_float32"
+            ],
+            "output_modalities": [
+              "vector"
+            ],
+            "semantic_task": "text_embedding",
+            "streaming": false
+          },
+          {
+            "availability": {
+              "detail": "the serving provider has no adapter for this capability",
+              "reason": "unsupported_adapter",
+              "state": "unavailable"
+            },
+            "capability": "image_generation",
+            "input_formats": [
+              "text"
+            ],
+            "input_modalities": [
+              "text"
+            ],
+            "option_bounds": [
+              {
+                "maximum": 4294967295.0,
+                "minimum": 1.0,
+                "option": "width"
+              },
+              {
+                "maximum": 4294967295.0,
+                "minimum": 1.0,
+                "option": "height"
+              },
+              {
+                "maximum": 4294967295.0,
+                "minimum": 0.0,
+                "option": "seed"
+              },
+              {
+                "maximum": 4000.0,
+                "minimum": 1.0,
+                "option": "input_characters"
+              }
+            ],
+            "output_formats": [
+              "png_base64"
+            ],
+            "output_modalities": [
+              "image"
+            ],
+            "semantic_task": "text_to_image",
+            "streaming": false
+          },
+          {
+            "availability": {
+              "detail": "the model's recorded task does not support this capability",
+              "reason": "model_task_mismatch",
+              "state": "unavailable"
+            },
+            "capability": "audio_transcription",
+            "input_formats": [
+              "pcm_s16le",
+              "pcm_f32le",
+              "audio_file"
+            ],
+            "input_modalities": [],
+            "option_bounds": [],
+            "output_formats": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "semantic_task": "speech_to_text",
+            "streaming": false
+          },
+          {
+            "availability": {
+              "detail": "the serving provider has no adapter for this capability",
+              "reason": "unsupported_adapter",
+              "state": "unavailable"
+            },
+            "capability": "audio_classification",
+            "input_formats": [
+              "pcm_s16le",
+              "pcm_f32le"
+            ],
+            "input_modalities": [],
+            "option_bounds": [],
+            "output_formats": [
+              "labels"
+            ],
+            "output_modalities": [
+              "json"
+            ],
+            "semantic_task": "audio_classification",
+            "streaming": false
+          },
+          {
+            "availability": {
+              "detail": "the model's recorded task does not support this capability",
+              "reason": "model_task_mismatch",
+              "state": "unavailable"
+            },
+            "capability": "image_to_text",
+            "input_formats": [
+              "png_base64",
+              "jpeg_base64",
+              "messages_image"
+            ],
+            "input_modalities": [
+              "text"
+            ],
+            "option_bounds": [
+              {
+                "maximum": 4096.0,
+                "minimum": 1.0,
+                "option": "max_tokens"
+              },
+              {
+                "maximum": 2.0,
+                "minimum": 0.0,
+                "option": "temperature"
+              },
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "option": "top_p"
+              },
+              {
+                "maximum": 8388608.0,
+                "minimum": 1.0,
+                "option": "image_bytes"
+              },
+              {
+                "maximum": 16777216.0,
+                "minimum": 1.0,
+                "option": "total_image_bytes"
+              },
+              {
+                "maximum": 4194304.0,
+                "minimum": 1.0,
+                "option": "image_pixels"
+              },
+              {
+                "maximum": 4.0,
+                "minimum": 1.0,
+                "option": "image_count"
+              },
+              {
+                "maximum": 4096.0,
+                "minimum": 1.0,
+                "option": "width"
+              },
+              {
+                "maximum": 4096.0,
+                "minimum": 1.0,
+                "option": "height"
+              },
+              {
+                "maximum": 128.0,
+                "minimum": 1.0,
+                "option": "message_count"
+              },
+              {
+                "maximum": 128.0,
+                "minimum": 1.0,
+                "option": "content_parts"
+              }
+            ],
+            "output_formats": [
+              "text"
+            ],
+            "output_modalities": [
+              "text"
+            ],
+            "semantic_task": "image_to_text",
+            "streaming": false
+          },
+          {
+            "availability": {
+              "detail": "the model's recorded task does not support this capability",
+              "reason": "model_task_mismatch",
+              "state": "unavailable"
+            },
+            "capability": "multimodal_embedding",
+            "input_formats": [
+              "png_base64",
+              "jpeg_base64",
+              "content_batch"
+            ],
+            "input_modalities": [
+              "text"
+            ],
+            "option_bounds": [
+              {
+                "maximum": 4294967295.0,
+                "minimum": 1.0,
+                "option": "dimensions"
+              },
+              {
+                "maximum": 8388608.0,
+                "minimum": 1.0,
+                "option": "image_bytes"
+              },
+              {
+                "maximum": 16777216.0,
+                "minimum": 1.0,
+                "option": "total_image_bytes"
+              },
+              {
+                "maximum": 4194304.0,
+                "minimum": 1.0,
+                "option": "image_pixels"
+              },
+              {
+                "maximum": 4.0,
+                "minimum": 1.0,
+                "option": "image_count"
+              },
+              {
+                "maximum": 4096.0,
+                "minimum": 1.0,
+                "option": "width"
+              },
+              {
+                "maximum": 4096.0,
+                "minimum": 1.0,
+                "option": "height"
+              }
+            ],
+            "output_formats": [
+              "embeddings_float32"
+            ],
+            "output_modalities": [
+              "vector"
+            ],
+            "semantic_task": "multimodal_embedding",
+            "streaming": false
+          },
+          {
+            "availability": {
+              "detail": "the model's recorded task does not support this capability",
+              "reason": "model_task_mismatch",
+              "state": "unavailable"
+            },
+            "capability": "decision",
+            "input_formats": [
+              "decision"
+            ],
+            "input_modalities": [
+              "text"
+            ],
+            "option_bounds": [
+              {
+                "maximum": 8388608.0,
+                "minimum": 1.0,
+                "option": "image_bytes"
+              },
+              {
+                "maximum": 16777216.0,
+                "minimum": 1.0,
+                "option": "total_image_bytes"
+              },
+              {
+                "maximum": 4194304.0,
+                "minimum": 1.0,
+                "option": "image_pixels"
+              },
+              {
+                "maximum": 4.0,
+                "minimum": 0.0,
+                "option": "image_count"
+              },
+              {
+                "maximum": 4096.0,
+                "minimum": 1.0,
+                "option": "width"
+              },
+              {
+                "maximum": 4096.0,
+                "minimum": 1.0,
+                "option": "height"
+              }
+            ],
+            "output_formats": [
+              "decisions"
+            ],
+            "output_modalities": [
+              "json"
+            ],
+            "semantic_task": "decision",
+            "streaming": false
+          },
+          {
+            "availability": {
+              "detail": "the model's recorded task does not support this capability",
+              "reason": "model_task_mismatch",
+              "state": "unavailable"
+            },
+            "capability": "rerank",
+            "input_formats": [
+              "rerank"
+            ],
+            "input_modalities": [
+              "text"
+            ],
+            "option_bounds": [
+              {
+                "maximum": 4294967295.0,
+                "minimum": 1.0,
+                "option": "top_n"
+              }
+            ],
+            "output_formats": [
+              "relevance_scores"
+            ],
+            "output_modalities": [
+              "json"
+            ],
+            "semantic_task": "rerank",
+            "streaming": false
+          },
+          {
+            "availability": {
+              "detail": "the serving provider has no adapter for this capability",
+              "reason": "unsupported_adapter",
+              "state": "unavailable"
+            },
+            "capability": "video_generation",
+            "input_formats": [
+              "text",
+              "prompt"
+            ],
+            "input_modalities": [
+              "text"
+            ],
+            "option_bounds": [],
+            "output_formats": [
+              "video_artifact"
+            ],
+            "output_modalities": [
+              "video"
+            ],
+            "semantic_task": "text_to_video",
+            "streaming": false
+          },
+          {
+            "availability": {
+              "detail": "the serving provider has no adapter for this capability",
+              "reason": "unsupported_adapter",
+              "state": "unavailable"
+            },
+            "capability": "mesh_generation",
+            "input_formats": [
+              "png_base64",
+              "jpeg_base64"
+            ],
+            "input_modalities": [
+              "text"
+            ],
+            "option_bounds": [],
+            "output_formats": [
+              "mesh_artifact"
+            ],
+            "output_modalities": [
+              "mesh"
+            ],
+            "semantic_task": "image_to_3d",
+            "streaming": false
+          },
+          {
+            "availability": {
+              "detail": "the model's recorded task does not support this capability",
+              "reason": "model_task_mismatch",
+              "state": "unavailable"
+            },
+            "capability": "speech_generation",
+            "input_formats": [
+              "text"
+            ],
+            "input_modalities": [
+              "text"
+            ],
+            "option_bounds": [],
+            "output_formats": [
+              "pcm_s16le",
+              "pcm_f32le"
+            ],
+            "output_modalities": [
+              "audio"
+            ],
+            "semantic_task": "text_to_speech",
+            "streaming": false
+          }
+        ],
+        "context_tokens": 4096,
+        "max_request_bytes": 33554432,
+        "max_response_bytes": 33554432,
+        "max_stream_event_bytes": 262144,
+        "modalities": {
+          "input": [
+            "text"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "model": "writer",
+        "profile": "writer",
+        "supported_contract_versions": [
+          1
+        ]
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 200
+    },
+    "request": "GET /v1/capabilities?model=writer",
+    "sent": null
+  },
+  {
+    "answer": {
+      "body": {
+        "contract_version": 1,
+        "error": {
+          "code": "model_not_found",
+          "message": "no served model \"absent\"; list served models with GET /v1/served-models",
+          "outcome": "not_admitted"
+        },
+        "request_id": null
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 404
+    },
+    "request": "GET /v1/capabilities?model=absent",
+    "sent": null
+  },
+  {
+    "answer": {
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": 1,
+        "id": "chatcmpl-1",
+        "model": "writer",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 2,
+          "prompt_tokens": 3,
+          "total_tokens": 5
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [
+        {
+          "authorization": null,
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "llm/acme/writer"
+          },
+          "path": "/v1/chat/completions"
+        }
+      ],
+      "status": 200
+    },
+    "request": "POST /v1/chat/completions",
+    "sent": {
+      "messages": [
+        {
+          "content": "hi",
+          "role": "user"
+        }
+      ],
+      "model": "writer"
+    }
+  },
+  {
+    "answer": {
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "hello",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": 1,
+        "id": "chatcmpl-1",
+        "model": "llm/acme/writer",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 2,
+          "prompt_tokens": 3,
+          "total_tokens": 5
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [
+        {
+          "authorization": null,
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "llm/acme/writer"
+          },
+          "path": "/v1/chat/completions"
+        }
+      ],
+      "status": 200
+    },
+    "request": "POST /v1/chat/completions",
+    "sent": {
+      "messages": [
+        {
+          "content": "hi",
+          "role": "user"
+        }
+      ],
+      "model": "llm/acme/writer"
+    }
+  },
+  {
+    "answer": {
+      "body": {
+        "error": {
+          "message": "model is not served: absent",
+          "type": "pumas_error"
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 404
+    },
+    "request": "POST /v1/chat/completions",
+    "sent": {
+      "messages": [
+        {
+          "content": "hi",
+          "role": "user"
+        }
+      ],
+      "model": "absent"
+    }
+  },
+  {
+    "answer": {
+      "body": {
+        "error": {
+          "message": "model is not served: xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "type": "pumas_error"
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 404
+    },
+    "request": "POST /v1/chat/completions",
+    "sent": {
+      "messages": [
+        {
+          "content": "hi",
+          "role": "user"
+        }
+      ],
+      "model": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+  },
+  {
+    "answer": {
+      "body": {
+        "error": {
+          "message": "request body must include a string model field",
+          "type": "pumas_error"
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 400
+    },
+    "request": "POST /v1/chat/completions",
+    "sent": {
+      "messages": []
+    }
+  },
+  {
+    "answer": {
+      "body": "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n",
+      "content_type": "text/event-stream",
+      "runtime_was_sent": [
+        {
+          "authorization": null,
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "llm/acme/writer",
+            "stream": true
+          },
+          "path": "/v1/chat/completions"
+        }
+      ],
+      "status": 200
+    },
+    "request": "POST /v1/chat/completions",
+    "sent": {
+      "messages": [
+        {
+          "content": "hi",
+          "role": "user"
+        }
+      ],
+      "model": "writer",
+      "stream": true
+    }
+  },
+  {
+    "answer": {
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "text": "hello"
+          }
+        ],
+        "created": 1,
+        "id": "cmpl-1",
+        "object": "text_completion",
+        "usage": {
+          "completion_tokens": 2,
+          "prompt_tokens": 3,
+          "total_tokens": 5
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [
+        {
+          "authorization": null,
+          "body": {
+            "model": "llm/acme/writer",
+            "prompt": "hi"
+          },
+          "path": "/v1/completions"
+        }
+      ],
+      "status": 200
+    },
+    "request": "POST /v1/completions",
+    "sent": {
+      "model": "writer",
+      "prompt": "hi"
+    }
+  },
+  {
+    "answer": {
+      "body": {
+        "data": [
+          {
+            "embedding": [
+              0.5,
+              -1.5
+            ],
+            "index": 0,
+            "object": "embedding"
+          }
+        ],
+        "object": "list",
+        "usage": {
+          "completion_tokens": 2,
+          "prompt_tokens": 3,
+          "total_tokens": 5
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [
+        {
+          "authorization": null,
+          "body": {
+            "input": [
+              "hi"
+            ],
+            "model": "embedding/acme/vectors"
+          },
+          "path": "/v1/embeddings"
+        }
+      ],
+      "status": 200
+    },
+    "request": "POST /v1/embeddings",
+    "sent": {
+      "input": [
+        "hi"
+      ],
+      "model": "vectors"
+    }
+  },
+  {
+    "answer": {
+      "body": {
+        "data": [
+          {
+            "embedding": [
+              0.5,
+              -1.5
+            ],
+            "index": 0,
+            "object": "embedding"
+          }
+        ],
+        "object": "list",
+        "usage": {
+          "completion_tokens": 2,
+          "prompt_tokens": 3,
+          "total_tokens": 5
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [
+        {
+          "authorization": null,
+          "body": {
+            "input": [
+              "hi"
+            ],
+            "model": "llm/acme/writer"
+          },
+          "path": "/v1/embeddings"
+        }
+      ],
+      "status": 200
+    },
+    "request": "POST /v1/embeddings",
+    "sent": {
+      "input": [
+        "hi"
+      ],
+      "model": "writer"
+    }
+  },
+  {
+    "answer": {
+      "body": {
+        "error": {
+          "code": "unsupported_model",
+          "message": "model \"writer\" does not generate images; it serves chat, text_generation",
+          "type": "pumas_error"
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 400
+    },
+    "request": "POST /v1/images/generations",
+    "sent": {
+      "model": "writer",
+      "prompt": "hi"
+    }
+  },
+  {
+    "answer": {
+      "body": {
+        "error": {
+          "code": "capability_unavailable",
+          "message": "model \"writer\" cannot run this request now (speech_generation: model_task_mismatch: the model's recorded task does not support this capability)",
+          "outcome": "not_admitted",
+          "type": "pumas_error"
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 503
+    },
+    "request": "POST /v1/audio/speech",
+    "sent": {
+      "input": "hi",
+      "model": "writer"
+    }
+  },
+  {
+    "answer": {
+      "body": {
+        "contract_version": 1,
+        "request_id": "request-1",
+        "result": {
+          "finish_reason": "stop",
+          "kind": "text",
+          "text": "hello"
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [
+        {
+          "authorization": null,
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "llm/acme/writer",
+            "n": 1,
+            "stream": false
+          },
+          "path": "/v1/chat/completions"
+        }
+      ],
+      "status": 200
+    },
+    "request": "POST /v1/model-operations",
+    "sent": {
+      "capability": "chat_generation",
+      "contract_version": 1,
+      "input": {
+        "kind": "messages",
+        "messages": [
+          {
+            "content": "hi",
+            "role": "user"
+          }
+        ]
+      },
+      "model": "writer",
+      "options": {
+        "kind": "text_generation"
+      },
+      "output": "text",
+      "request_id": "request-1",
+      "stream": false
+    }
+  },
+  {
+    "answer": {
+      "body": "event: started\ndata: {\"kind\":\"started\",\"contract_version\":1,\"request_id\":\"request-1\",\"capability\":\"chat_generation\",\"model\":\"writer\",\"profile\":\"writer\"}\n\nevent: delta\ndata: {\"kind\":\"delta\",\"request_id\":\"request-1\",\"text\":\"hello\"}\n\nevent: completed\ndata: {\"kind\":\"completed\",\"request_id\":\"request-1\",\"finish_reason\":\"stop\"}\n\n",
+      "content_type": "text/event-stream",
+      "runtime_was_sent": [
+        {
+          "authorization": null,
+          "body": {
+            "messages": [
+              {
+                "content": "hi",
+                "role": "user"
+              }
+            ],
+            "model": "llm/acme/writer",
+            "n": 1,
+            "stream": true
+          },
+          "path": "/v1/chat/completions"
+        }
+      ],
+      "status": 200
+    },
+    "request": "POST /v1/model-operations",
+    "sent": {
+      "capability": "chat_generation",
+      "contract_version": 1,
+      "input": {
+        "kind": "messages",
+        "messages": [
+          {
+            "content": "hi",
+            "role": "user"
+          }
+        ]
+      },
+      "model": "writer",
+      "options": {
+        "kind": "text_generation"
+      },
+      "output": "text",
+      "request_id": "request-1",
+      "stream": true
+    }
+  },
+  {
+    "answer": {
+      "body": {
+        "contract_version": 1,
+        "error": {
+          "code": "model_not_found",
+          "message": "no served model \"absent\"; list served models with GET /v1/served-models",
+          "outcome": "not_admitted"
+        },
+        "request_id": "request-1"
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 404
+    },
+    "request": "POST /v1/model-operations",
+    "sent": {
+      "capability": "chat_generation",
+      "contract_version": 1,
+      "input": {
+        "kind": "messages",
+        "messages": [
+          {
+            "content": "hi",
+            "role": "user"
+          }
+        ]
+      },
+      "model": "absent",
+      "options": {
+        "kind": "text_generation"
+      },
+      "output": "text",
+      "request_id": "request-1",
+      "stream": false
+    }
+  },
+  {
+    "answer": {
+      "body": {
+        "contract_version": 1,
+        "error": {
+          "code": "capability_unavailable",
+          "message": "model \"vectors\" cannot run this request now (chat_generation: model_task_mismatch: the model's recorded task does not support this capability)",
+          "outcome": "not_admitted"
+        },
+        "request_id": "request-1"
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 503
+    },
+    "request": "POST /v1/model-operations",
+    "sent": {
+      "capability": "chat_generation",
+      "contract_version": 1,
+      "input": {
+        "kind": "messages",
+        "messages": [
+          {
+            "content": "hi",
+            "role": "user"
+          }
+        ]
+      },
+      "model": "vectors",
+      "options": {
+        "kind": "text_generation"
+      },
+      "output": "text",
+      "request_id": "request-1",
+      "stream": false
+    }
+  },
+  {
+    "answer": {
+      "body": {
+        "contract_version": 1,
+        "error": {
+          "code": "invalid_request",
+          "message": "request does not match the contract: missing field `request_id` at line 1 column 22",
+          "outcome": "not_admitted"
+        },
+        "request_id": null
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 400
+    },
+    "request": "POST /v1/model-operations",
+    "sent": {
+      "contract_version": 1
+    }
+  },
+  {
+    "answer": {
+      "body": {
+        "artifacts": [],
+        "recent_evictions": [],
+        "retention": {
+          "max_age_seconds": 2592000,
+          "max_age_source": "default",
+          "max_bytes": "<disk>",
+          "max_bytes_source": "default"
+        },
+        "total_bytes": 0
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 200
+    },
+    "request": "GET /v1/artifacts",
+    "sent": null
+  },
+  {
+    "answer": {
+      "body": {
+        "error": {
+          "code": "artifact_not_found",
+          "message": "no generated artifact has id 00000000000000000000000000000000"
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 404
+    },
+    "request": "GET /v1/artifacts/00000000000000000000000000000000",
+    "sent": null
+  },
+  {
+    "answer": {
+      "body": {
+        "error": {
+          "code": "artifact_not_found",
+          "message": "an artifact id is 32 lowercase hexadecimal characters"
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 404
+    },
+    "request": "GET /v1/artifacts/not-an-id",
+    "sent": null
+  },
+  {
+    "answer": {
+      "body": {
+        "error": {
+          "code": "artifact_not_found",
+          "message": "no generated artifact has id 00000000000000000000000000000000"
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 404
+    },
+    "request": "DELETE /v1/artifacts/00000000000000000000000000000000",
+    "sent": null
+  },
+  {
+    "answer": {
+      "body": {
+        "error": {
+          "code": "route_not_found",
+          "message": "No route exists at this path."
+        }
+      },
+      "content_type": "application/json",
+      "runtime_was_sent": [],
+      "status": 404
+    },
+    "request": "GET /v1/unknown",
+    "sent": null
+  }
+]

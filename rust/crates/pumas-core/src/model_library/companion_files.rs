@@ -10,7 +10,7 @@
 //! this module grants permission to import or execute it; loaders keep
 //! `trust_remote_code=False` and `local_files_only=True`.
 
-use crate::models::{MetadataArtifactRef, ModelMetadata};
+use crate::models::{MetadataArtifactRef, ModelDocumentFormat, ModelMetadata};
 use crate::{PumasError, Result};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -327,6 +327,17 @@ impl CompanionInventory {
 
 fn is_markdown(path: &str) -> bool {
     path.to_ascii_lowercase().ends_with(".md")
+}
+
+/// How a stored card or license is written. A `README` without an extension
+/// is Markdown, as on Hugging Face; a `LICENSE` without one is plain text.
+pub(crate) fn document_format(path: &str) -> ModelDocumentFormat {
+    let name = basename(path).to_ascii_lowercase();
+    if name == "readme" || name.ends_with(".md") || name.ends_with(".markdown") {
+        ModelDocumentFormat::Markdown
+    } else {
+        ModelDocumentFormat::Text
+    }
 }
 
 /// Every visible file in a model directory with its size, as `/`-separated

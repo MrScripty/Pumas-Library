@@ -1934,6 +1934,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "html5gum"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ab2ccf7fd3df0a813616f38ff8f557cdae34f06664ceb81a67241cc54bc2626"
+
+[[package]]
 name = "http"
 version = "1.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3094,6 +3100,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags",
+ "memchr",
+ "unicase",
+]
+
+[[package]]
 name = "pumas-app-manager"
 version = "0.9.0"
 dependencies = [
@@ -3134,6 +3151,7 @@ dependencies = [
  "aws-sdk-s3",
  "aws-smithy-runtime-api",
  "aws-smithy-types",
+ "base64 0.23.1",
  "blake3",
  "bytes",
  "cap-primitives",
@@ -3145,6 +3163,7 @@ dependencies = [
  "futures",
  "half",
  "hex",
+ "html5gum",
  "http",
  "http-body",
  "http-body-util",
@@ -3155,6 +3174,7 @@ dependencies = [
  "nix",
  "notify",
  "ort",
+ "pulldown-cmark",
  "pumas-library",
  "rand 0.10.5",
  "regex",

@@ -1863,6 +1863,30 @@ async fn v0_9_0_settings_become_grants_once_and_the_connector_is_as_it_was() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn without_a_ledger_the_earlier_counts_show_until_the_enrolment_goes() {
+    if !on_this_host() {
+        return;
+    }
+    let harness = start_from_v0_9_0_after(|policy| {
+        let usage = policy.parent().unwrap().parent().unwrap().join("usage");
+        std::fs::create_dir_all(&usage).unwrap();
+        std::fs::write(usage.join("ledger.db"), "not a database").unwrap();
+    });
+    assert!(harness.usage.unavailable().is_some());
+    let before: Value = serde_json::from_str(STATUS_V0_9_0).unwrap();
+    harness
+        .wait("the earlier counts", |status| {
+            status["totals"] == before["totals"]
+        })
+        .await;
+    assert_ne!(before["totals"]["calls"], json!([]));
+    harness.command(Command::RemoveEnrollment).await;
+    harness
+        .wait("no counts", |status| status["totals"]["calls"] == json!([]))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn v0_9_0_settings_wait_for_a_policy_that_can_be_read() {
     if !on_this_host() {
         return;

@@ -500,9 +500,9 @@ async fn torch_call<T>(
         TorchOperationError::RuntimeBusy => {
             unavailable("the Torch runtime is busy with another operation on this device; retry")
         }
-        TorchOperationError::Transport | TorchOperationError::Cancelled => {
-            Failure::Admitted(ErrorCode::TransportLost.into())
-        }
+        TorchOperationError::Unreached
+        | TorchOperationError::Transport
+        | TorchOperationError::Cancelled => Failure::Admitted(ErrorCode::TransportLost.into()),
         TorchOperationError::InvalidBackendResult => {
             Failure::Admitted(ErrorCode::InvalidProviderResult.into())
         }

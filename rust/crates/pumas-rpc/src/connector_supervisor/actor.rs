@@ -304,10 +304,6 @@ pub(super) fn spawn(
         actor.last_error = Some((None, error, now()));
     }
     actor.read_picks();
-    if actor.ledger.unavailable().is_some() {
-        // All that can be shown is what an earlier version had counted.
-        actor.usage.totals = actor.settings.usage.clone();
-    }
     let status = actor.status.subscribe();
     actor.publish();
     tokio::spawn(actor.run_loop(messages));
@@ -1039,13 +1035,16 @@ impl Actor {
             let session = self.ledger.session_totals(&scope.session).await?;
             Ok::<_, UsageError>((counted(totals), counted(session)))
         };
-        // Without a ledger nothing is counted; the usage report says why.
         let read = read.await;
         self.usage.recorded = recorded;
         self.usage.stale = read.is_err();
         if let Ok((totals, session)) = read {
             self.usage.totals = totals;
             self.usage.session = session;
+        } else if self.ledger.unavailable().is_some() {
+            // Nothing is counted, and the usage report says why. What an
+            // earlier version had counted for this enrolment can be shown.
+            self.usage.totals = self.settings.usage.clone();
         }
     }
 

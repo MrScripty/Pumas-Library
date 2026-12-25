@@ -176,7 +176,9 @@ pub(super) fn provider_error(failure: &TorchImageError) -> Response {
         TorchImageError::Cancelled => {
             error(cancelled_status(), "cancelled", "Image generation stopped")
         }
-        TorchImageError::BackendFailure | TorchImageError::Transport => error(
+        TorchImageError::BackendFailure
+        | TorchImageError::Unreached
+        | TorchImageError::Transport => error(
             StatusCode::BAD_GATEWAY,
             "backend_failure",
             "Image runtime failed; inspect its Pumas log",
@@ -417,6 +419,7 @@ mod tests {
             TorchImageError::OutOfMemory,
             TorchImageError::Cancelled,
             TorchImageError::BackendFailure,
+            TorchImageError::Unreached,
             TorchImageError::Transport,
             TorchImageError::InvalidBackendResult,
         ] {

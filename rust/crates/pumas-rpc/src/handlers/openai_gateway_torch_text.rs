@@ -213,6 +213,7 @@ mod tests {
     async fn an_answer_the_torch_runtime_lost_is_not_recorded_as_a_failure() {
         use pumas_library::usage::{Outcome, RequestStart, UsageLedger};
         for (error, outcome) in [
+            (TorchOperationError::Unreached, Outcome::Failed),
             (TorchOperationError::Transport, Outcome::Unknown),
             (TorchOperationError::Cancelled, Outcome::Cancelled),
             (TorchOperationError::BackendFailure, Outcome::Failed),

@@ -1,8 +1,9 @@
 //! Model search handlers.
 
 use crate::contract::{
-    GetRelatedModelsParams, HfCacheSettingsOutcome, HfModelSearchOutcome, RelatedModelsOutcome,
-    SearchHfModelsParams, SetHfCacheSettingsParams, DEFAULT_RELATED_MODELS_LIMIT,
+    CardMediaSettingsOutcome, GetRelatedModelsParams, HfCacheSettingsOutcome, HfModelSearchOutcome,
+    RelatedModelsOutcome, SearchHfModelsParams, SetCardMediaSettingsParams,
+    SetHfCacheSettingsParams, DEFAULT_RELATED_MODELS_LIMIT,
 };
 use crate::handlers::parse_params;
 use crate::server::AppState;
@@ -64,6 +65,27 @@ pub async fn set_hf_cache_settings(
     let outcome = HfCacheSettingsOutcome::from_result(
         state.api.set_hf_cache_max_bytes(params.max_bytes).await,
     );
+    Ok(serde_json::to_value(outcome)?)
+}
+
+/// `get_card_media_settings`: how much card media each model may store.
+pub async fn get_card_media_settings(state: &AppState) -> pumas_library::Result<Value> {
+    let outcome = CardMediaSettingsOutcome::from_result(state.api.get_card_media_settings().await);
+    Ok(serde_json::to_value(outcome)?)
+}
+
+/// `set_card_media_settings`: save the limits. Stored media stays.
+pub async fn set_card_media_settings(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: SetCardMediaSettingsParams = parse_params("set_card_media_settings", params)?;
+    let limits = pumas_library::model_library::CardMediaLimits {
+        max_bytes: params.max_bytes,
+        max_files: params.max_files,
+    };
+    let outcome =
+        CardMediaSettingsOutcome::from_result(state.api.set_card_media_settings(limits).await);
     Ok(serde_json::to_value(outcome)?)
 }
 
@@ -155,6 +177,26 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn card_media_settings_are_saved_and_read_back() {
+        let root = tempfile::TempDir::new().unwrap();
+        let state = build_test_app_state(root.path()).await;
+        let read = get_card_media_settings(&state).await.unwrap();
+        let defaults = json!({
+            "max_bytes": 200_000_000, "max_files": 200,
+            "default_max_bytes": 200_000_000, "default_max_files": 200,
+        });
+        assert_eq!(read, json!({"success": true, "settings": defaults}));
+        let saved = set_card_media_settings(&state, &json!({"max_bytes": 0, "max_files": 5}))
+            .await
+            .unwrap();
+        assert_eq!(saved["settings"]["max_bytes"], 0);
+        assert_eq!(get_card_media_settings(&state).await.unwrap(), saved);
+        assert!(set_card_media_settings(&state, &json!({"max_bytes": 5}))
+            .await
+            .is_err());
     }
 
     #[tokio::test]

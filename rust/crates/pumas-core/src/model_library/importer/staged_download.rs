@@ -287,13 +287,18 @@ impl ModelImporter {
             license_status: declarations.license,
             source_unavailable: None,
         };
-        self.import_in_place_with_mode(
-            &finalize,
-            InPlaceImportMode::FinalizeDownload,
-            &DownloadRevision::legacy_main(),
-            crate::model_library::CustodyRefusal::default(),
-        )
-        .await
+        let result = self
+            .import_in_place_with_mode(
+                &finalize,
+                InPlaceImportMode::FinalizeDownload,
+                &DownloadRevision::legacy_main(),
+                crate::model_library::CustodyRefusal::default(),
+            )
+            .await?;
+        if let (true, Some(model_id)) = (result.success, result.model_id.as_deref()) {
+            self.library.notify_model_imported(model_id);
+        }
+        Ok(result)
     }
 }
 

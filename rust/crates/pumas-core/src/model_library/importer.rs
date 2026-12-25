@@ -8,6 +8,7 @@ use crate::model_library::artifact_identity::{
     apply_download_artifact_metadata_at_revision, keep_recorded_artifact_identity,
     keep_recorded_download_facts, recorded_source_matches, DownloadRevision,
 };
+use crate::model_library::card_media::is_model_content;
 use crate::model_library::external_assets::{
     build_diffusers_bundle_metadata, build_external_diffusers_metadata,
     validate_diffusers_directory_for_import, DiffusersBundleMetadataSpec,
@@ -843,6 +844,7 @@ impl ModelImporter {
         self.library
             .issue_managed_hf_completion_receipt(&model_id, revision.as_persisted().is_some())
             .await?;
+        self.library.notify_model_imported(&model_id);
         Ok(result)
     }
 
@@ -1848,7 +1850,11 @@ impl ModelImporter {
     /// Missing metadata or traversal errors cannot establish a complete set.
     fn enumerate_model_files(&self, dir: &Path) -> Result<Vec<ModelFileInfo>> {
         let mut files = Vec::new();
-        for entry in WalkDir::new(dir).min_depth(1) {
+        for entry in WalkDir::new(dir)
+            .min_depth(1)
+            .into_iter()
+            .filter_entry(is_model_content)
+        {
             let entry = entry.map_err(|error| PumasError::Io {
                 message: "Could not enumerate the complete in-place import".into(),
                 path: error.path().map(Path::to_path_buf),

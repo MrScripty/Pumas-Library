@@ -6,6 +6,7 @@
 //! (`selected_artifact_id`, `selected_artifact_files`, `expected_files`,
 //! `upstream_revision`) or the model directory name.
 
+use super::card_media::ArrivingCompanions;
 use crate::model_library::card_assets::{card_assets, open_card_asset, OpenedCardAsset};
 use crate::model_library::companion_files::{
     custom_code_sources, document_format, model_files, names_custom_code, record_repository_rename,
@@ -21,9 +22,9 @@ use crate::model_library::{
 use crate::models::{
     CompanionBackfillFile, CompanionBackfillModelReport, CompanionBackfillOutcome,
     CompanionBackfillReason, CompanionBackfillReport, CompanionMetadataChange,
-    CompanionMetadataChangeKind, MetadataArtifactRef, ModelCardAssetRefusal,
-    ModelCardAssetRefusalCode, ModelCodeFile, ModelDocument, ModelDocumentFormat,
-    ModelDocumentsResponse, ModelMetadata, StorageKind,
+    CompanionMetadataChangeKind, MetadataArtifactRef, ModelCardAssetKind, ModelCardAssetRefusal,
+    ModelCardAssetRefusalCode, ModelCardAssetUse, ModelCodeFile, ModelDocument,
+    ModelDocumentFormat, ModelDocumentsResponse, ModelMetadata, StorageKind,
 };
 use crate::{PumasApi, PumasError, Result};
 use futures::StreamExt;
@@ -113,7 +114,7 @@ impl PumasApi {
                 &primary.model_library,
             )
         });
-        let report = execute(&primary.model_library, planned, dry_run).await;
+        let report = backfill_one(primary, planned, dry_run).await;
         Ok(CompanionBackfillReport::from_models(dry_run, vec![report]))
     }
 
@@ -134,7 +135,7 @@ impl PumasApi {
             BTreeSet::new()
         } else {
             let root = primary.model_library.library_root().to_path_buf();
-            tokio::task::spawn_blocking(move || companion_stage_names(&root))
+            tokio::task::spawn_blocking(move || stage_names(&root, COMPANION_STAGE_PREFIX))
                 .await
                 .map_err(|error| {
                     PumasError::Other(format!("Companion stage listing failed: {error}"))
@@ -172,7 +173,7 @@ impl PumasApi {
         });
         let mut reports = Vec::with_capacity(plans.len());
         for planned in plans {
-            reports.push(execute(&primary.model_library, planned, dry_run).await);
+            reports.push(backfill_one(primary, planned, dry_run).await);
         }
         let mut report = CompanionBackfillReport::from_models(dry_run, reports);
         if let (false, Some(client)) = (stages_before.is_empty(), &primary.hf_client) {
@@ -182,10 +183,10 @@ impl PumasApi {
     }
 }
 
-/// Names (without the import prefix) of the companion stages in the library
-/// root. Blocking.
-fn companion_stage_names(library_root: &Path) -> Result<BTreeSet<String>> {
-    let prefix = format!("{TEMP_IMPORT_PREFIX}{COMPANION_STAGE_PREFIX}");
+/// Names (without the import prefix) of the import stages in the library
+/// root that start with `prefix`. Blocking.
+pub(super) fn stage_names(library_root: &Path, prefix: &str) -> Result<BTreeSet<String>> {
+    let prefix = format!("{TEMP_IMPORT_PREFIX}{prefix}");
     let entries = match std::fs::read_dir(library_root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeSet::new()),
@@ -300,6 +301,16 @@ fn model_documents(
             )
         })
         .transpose()?;
+    let library_owned = metadata.storage_kind != Some(StorageKind::ExternalReference);
+    let card_media_missing = library_owned
+        && model_card
+            .iter()
+            .flat_map(|card| &card.assets)
+            .any(|asset| {
+                asset.used_as != ModelCardAssetUse::Link
+                    && asset.kind != ModelCardAssetKind::Stored
+                    && asset.url.is_some()
+            });
     let primary_license = inventory.license().map(|license| license.path.clone());
     let mut licenses = inventory
         .of_kind(CompanionKind::License)
@@ -331,8 +342,8 @@ fn model_documents(
             metadata.custom_code_sources.as_deref(),
             &inventory,
         ),
-        backfill_available: metadata.repo_id.is_some()
-            && metadata.storage_kind != Some(StorageKind::ExternalReference),
+        backfill_available: metadata.repo_id.is_some() && library_owned,
+        card_media_missing,
     })
 }
 
@@ -349,6 +360,7 @@ fn report(model_id: &str, outcome: CompanionBackfillOutcome) -> CompanionBackfil
         moved_to: None,
         metadata_changes: Vec::new(),
         root_wait_ms: None,
+        card_media: None,
     }
 }
 
@@ -683,11 +695,44 @@ async fn plan_one(
     }
 }
 
-/// Report a dry run, or fetch, place and record one planned model.
+/// Backfill one planned model: its companion files, then the media its card
+/// embeds, which does not depend on how the companion files went.
+async fn backfill_one(
+    primary: &super::state::PrimaryState,
+    planned: PlannedModel,
+    dry_run: bool,
+) -> CompanionBackfillModelReport {
+    let mut card = None;
+    let mut report = execute(&primary.model_library, planned, dry_run, &mut card).await;
+    if report.reason == Some(CompanionBackfillReason::NotLibraryOwned) {
+        return report;
+    }
+    let arriving = dry_run.then(|| ArrivingCompanions {
+        card,
+        paths: report.files.iter().map(|file| file.path.clone()).collect(),
+    });
+    report.card_media = Some(
+        primary
+            .card_media
+            .save(
+                &primary.model_library,
+                primary.hf_client.as_deref(),
+                &report.model_id,
+                arriving,
+                dry_run,
+            )
+            .await,
+    );
+    report
+}
+
+/// Report a dry run, or fetch, place and record one planned model. A dry run
+/// puts the text of a card it read from the Hub into `arriving_card`.
 async fn execute(
     library: &Arc<ModelLibrary>,
     planned: PlannedModel,
     dry_run: bool,
+    arriving_card: &mut Option<(String, String)>,
 ) -> CompanionBackfillModelReport {
     let PlannedModel {
         mut report,
@@ -718,9 +763,17 @@ async fn execute(
         revision: plan.revision.as_str().to_string(),
     };
     let result = if dry_run {
-        preview_record(library, &client, &model_dir, &plan, source, rename)
-            .await
-            .map(|recorded| (None, recorded))
+        preview_record(
+            library,
+            &client,
+            &model_dir,
+            &plan,
+            source,
+            rename,
+            arriving_card,
+        )
+        .await
+        .map(|recorded| (None, recorded))
     } else {
         let model_id = report.model_id.clone();
         let mut root_wait = None;
@@ -849,6 +902,7 @@ async fn preview_record(
     plan: &CompanionFetchPlan,
     source: CompanionSource,
     rename: Option<(String, String)>,
+    arriving_card: &mut Option<(String, String)>,
 ) -> std::result::Result<Recorded, Failure> {
     let scan_dir = model_dir.to_path_buf();
     let present = match tokio::task::spawn_blocking(move || scan_companions(&scan_dir))
@@ -879,14 +933,24 @@ async fn preview_record(
     .filter(|path| planned.contains(path))
     .map(str::to_string)
     .collect::<BTreeSet<_>>();
-    let contents = client
-        .read_planned_companions(
-            plan,
-            &content_paths,
-            &BTreeSet::from(["config.json".into()]),
-        )
+    let card = layout
+        .model_card()
+        .map(|card| card.path.clone())
+        .filter(|path| content_paths.contains(path));
+    let keep = card
+        .iter()
+        .cloned()
+        .chain(["config.json".to_string()])
+        .collect::<BTreeSet<_>>();
+    let mut contents = client
+        .read_planned_companions(plan, &content_paths, &keep)
         .await
         .map_err(failed)?;
+    if let Some(path) = card {
+        if let Some(bytes) = contents.get_mut(&path).and_then(|card| card.bytes.take()) {
+            *arriving_card = Some((path, String::from_utf8_lossy(&bytes).into_owned()));
+        }
+    }
     // The config is parsed whole, as the real run's scan reads the stored one.
     let inventory = present.with_added(
         added,
@@ -935,7 +999,7 @@ async fn preview_record(
 /// bounds and the same backoff, waking early when a holder in this process
 /// releases the root.
 #[derive(Debug, Clone)]
-struct RootWait {
+pub(super) struct RootWait {
     /// `0` means unbounded attempts (then `max_elapsed` bounds the wait).
     max_attempts: u32,
     /// Zero disables the elapsed bound (then `max_attempts` bounds it).
@@ -944,7 +1008,7 @@ struct RootWait {
 }
 
 impl RootWait {
-    fn from_config() -> Result<Self> {
+    pub(super) fn from_config() -> Result<Self> {
         let (max_attempts, max_elapsed) = crate::config::NetworkConfig::hf_download_retry_bounds()?;
         Ok(Self {
             max_attempts,
@@ -958,7 +1022,7 @@ impl RootWait {
 
 /// Take the library-root grant, waiting within `wait` while it is busy.
 /// Returns how long it waited, `None` when the root was free at once.
-async fn acquire_root_grant(
+pub(super) async fn acquire_root_grant(
     root: &DownloadDestinationRoot,
     wait: &RootWait,
 ) -> (Result<RootExecutionGrant>, Option<std::time::Duration>) {

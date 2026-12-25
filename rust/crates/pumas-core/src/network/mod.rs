@@ -13,6 +13,7 @@ mod circuit_breaker;
 pub(crate) mod client;
 pub(crate) mod github;
 mod manager;
+mod public_fetch;
 mod retry;
 mod ttl_cache;
 mod web_source;
@@ -30,5 +31,9 @@ pub use github::{
     GitHubAsset, GitHubClient, GitHubRelease, ReleaseListing, ReleaseRefreshFailure, ReleasesCache,
 };
 pub use manager::{ConnectivityConfig, ConnectivityState, NetworkManager, NetworkStatus};
+pub(crate) use public_fetch::{FetchRefusal, HubAccess, PublicFetcher};
 pub use retry::{retry_async, RetryConfig, RetryStats};
 pub use web_source::{CacheStrategy, DynWebSource, WebSource, WebSourceId};
+
+#[cfg(test)]
+pub(crate) use public_fetch::tests as fixtures;

@@ -209,6 +209,9 @@ them. It never holds a model name, a fact about a model or a price.
   `rows` (which table, which column is which unit, how a row joins a model),
   or by the family adapter when `adapter.custom.parts` has `price_list`. A
   row with a qualifier the manifest does not declare is not read.
+  `rows.scaleText` is the page's own sentence that prices are per
+  `rows.perTokens` tokens, and a condition's `statedIn` is the page text that
+  states it; when the page no longer says so, those prices are not read.
   `unclear` lists price fields whose unit the provider does not state
   clearly; they are left unread with that reason.
 - `remote.dataControls` are the provider's request fields that limit how it

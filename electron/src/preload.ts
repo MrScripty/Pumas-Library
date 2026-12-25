@@ -443,6 +443,9 @@ const electronAPI = {
   ) =>
     apiCall('search_hf_models',
       withoutUndefined({ query, kind, limit, hydrate_limit: hydrateLimit, refresh })),
+  get_card_media_settings: () => apiCall('get_card_media_settings', {}),
+  set_card_media_settings: (maxBytes: number, maxFiles: number) =>
+    apiCall('set_card_media_settings', { max_bytes: maxBytes, max_files: maxFiles }),
   get_hf_cache_settings: () => apiCall('get_hf_cache_settings', {}),
   set_hf_cache_settings: (maxBytes: number) =>
     apiCall('set_hf_cache_settings', { max_bytes: maxBytes }),

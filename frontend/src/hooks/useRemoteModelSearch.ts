@@ -265,6 +265,7 @@ export function useRemoteModelSearch({
 
     const generation = generationRef.current;
     const isCurrent = () => generation === generationRef.current && hydrationContextRef.current === requestContext;
+    const revision = revisionsRef.current.get(repoId);
     let outdated = false;
     // Register before invocation: even a synchronous transport throw must
     // settle the registered request, so a later explicit retry remains usable.
@@ -295,7 +296,7 @@ export function useRemoteModelSearch({
         }
         // A newer result arrived meanwhile: these may be the older files.
         const newest = revisionsRef.current.get(repoId);
-        if (newest !== undefined && newest !== revisionOf(currentModel)) {
+        if (newest !== undefined && newest !== revision) {
           outdated = true;
           return;
         }

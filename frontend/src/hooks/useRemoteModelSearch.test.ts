@@ -157,6 +157,31 @@ describe('useRemoteModelSearch', () => {
     expect(getHfDownloadDetailsMock).toHaveBeenCalledTimes(asked + 1);
   });
 
+  it('asks once more, not twice, for details a newer result overtook before it was rendered', async () => {
+    let answer!: (value: unknown) => void;
+    const loads: Array<(value: unknown) => void> = [];
+    const details = (quant: string) => ({ success: true, details: { repoId: 'acme/model-a',
+      downloadOptions: [{ quant, sizeBytes: 1 }], totalSizeBytes: 1 } });
+    const known = baseRemoteModel({ cached: true, releaseDate: '2026-11-01T00:00:00Z' });
+    answerWith([known], () => new Promise((resolve) => { answer = resolve; }));
+    getHfDownloadDetailsMock.mockReset().mockImplementation(() => new Promise((resolve) => { loads.push(resolve); }));
+    const { result } = renderHook(() => useRemoteModelSearch({ enabled: true, searchQuery: 'model' }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    await act(async () => { void result.current.hydrateModelDetails(known); });
+    // Within one `act` nothing is rendered between the answers.
+    await act(async () => {
+      answer({ success: true, answered_from: 'huggingface',
+        models: [baseRemoteModel({ releaseDate: '2026-12-01T00:00:00Z' })] });
+      for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+      loads[0]?.(details('OLD'));
+      for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+      loads[1]?.(details('NEW'));
+      for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();
+    });
+    expect(loads).toHaveLength(2);
+    expect(result.current.results[0]?.downloadOptions?.map((option) => option.quant)).toEqual(['NEW']);
+  });
+
   it.each([0, 1, 2, 3, 4, 8])('does not show details that were asked for before a newer result arrived (%s turns apart)', async (turns) => {
     let answer!: (value: unknown) => void;
     let load!: (value: unknown) => void;

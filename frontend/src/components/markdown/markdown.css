@@ -74,6 +74,18 @@
   & audio { max-width: 100%; vertical-align: middle; }
 }
 
+/* Shown only when parsing takes long enough to notice. */
+.markdown-pending {
+  color: hsl(var(--text-muted));
+  font-size: 0.75rem;
+  animation: markdown-pending 0s 0.4s both;
+}
+
+@keyframes markdown-pending {
+  from { visibility: hidden; }
+  to { visibility: visible; }
+}
+
 .markdown-missing {
   display: inline-flex;
   align-items: center;

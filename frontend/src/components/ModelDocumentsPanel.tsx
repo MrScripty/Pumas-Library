@@ -55,11 +55,14 @@ function BackfillSummary({ report }: { report: CompanionBackfillReport }) {
 function DocumentText({ document, modelId }: { document: ModelDocument; modelId: string }) {
   if (document.format === 'markdown') {
     return (
-      <MarkdownDocument
-        markdown={document.body ?? document.content}
-        modelId={modelId}
-        assets={document.assets}
-      />
+      <div className="space-y-3">
+        <CardFacts frontMatter={document.front_matter} error={document.front_matter_error} />
+        <MarkdownDocument
+          markdown={document.body ?? document.content}
+          modelId={modelId}
+          assets={document.assets}
+        />
+      </div>
     );
   }
   return (
@@ -163,10 +166,6 @@ export function ModelDocumentsPanel({ modelId }: { modelId: string }) {
             <div className="text-xs font-mono text-[hsl(var(--text-muted))]">
               {documents.model_card.path}
             </div>
-            <CardFacts
-              frontMatter={documents.model_card.front_matter}
-              error={documents.model_card.front_matter_error}
-            />
             <DocumentText document={documents.model_card} modelId={modelId} />
           </div>
         ) : (

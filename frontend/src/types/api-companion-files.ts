@@ -14,6 +14,7 @@ export type {
   CompanionMetadataChange,
   CompanionMetadataChangeKind,
   CompanionRevisionBinding,
+  ModelCardAsset,
   ModelCodeFile,
   ModelDocument,
   ModelDocumentsResponse,

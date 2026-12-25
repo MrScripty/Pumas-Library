@@ -45,6 +45,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   change, on models that start from one.
 - Image-to-image models without reference images, such as FLUX.1 Fill and
   SDXL inpainting, now accept an image to edit.
+- Model cards are shown formatted, with headings, lists, wide tables, code and
+  the images stored with the model. The facts at the top of a card (license,
+  base model, languages and so on) are listed by name. Markdown licenses and
+  your own notes use the same display. Nothing loads from the web when you
+  open a card; a file that is not stored shows a placeholder with the reason.
+- `get_model_documents` also returns each document's `format`, `body`,
+  `front_matter` and `assets`. `content` is unchanged.
 - The library crate has one access policy (`pumas_library::access`): grants
   say which models the owner, a plugin or an endpoint key may use, for local
   models and for models of remote providers. Endpoint keys are kept in the OS

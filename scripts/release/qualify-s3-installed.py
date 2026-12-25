@@ -223,6 +223,7 @@ class Backend:
             "AWS_SECRET_ACCESS_KEY": AMBIENT[1],
             "AWS_SESSION_TOKEN": AMBIENT[2],
         }
+        env["PUMAS_VOLUME_ROOTS"] = ""  # looks at, and marks, no real drive
         # The backend reads saved tokens from the OS keychain at startup: never the
         # caller's Secret Service (ADR 0016).
         if sys.platform.startswith("linux"):

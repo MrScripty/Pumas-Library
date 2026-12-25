@@ -1314,6 +1314,53 @@ impl PumasApi {
         self.primary().model_library.list_library_volumes().await
     }
 
+    /// Look for library drives this library does not use, now and whenever a
+    /// drive is connected, until the instance shuts down (ADR 0019 §7). Found
+    /// drives are offered in [`Self::list_library_volumes`], never added.
+    ///
+    /// Off until this is called: it reads every local drive in `source`, and
+    /// writes this library's marker at the top of its own drive.
+    pub fn start_library_volume_search(&self, source: model_library::MountSource) -> Result<()> {
+        self.try_primary()?;
+        let search = self.primary().model_library.find_volumes(source);
+        self.runtime_tasks.spawn(search);
+        Ok(())
+    }
+
+    /// Look at every connected drive again. The search runs in the
+    /// background; `found_search` in the report says how far it is.
+    pub async fn find_library_volumes(&self) -> Result<model_library::LibraryVolumesReport> {
+        self.try_primary()?;
+        self.primary().model_library.find_library_volumes().await
+    }
+
+    /// What a found drive holds: its models, their files and sizes, and which
+    /// library owns it. Nothing on the drive is changed.
+    pub async fn open_found_library_volume(
+        &self,
+        found_id: &str,
+    ) -> Result<model_library::OpenFoundVolumeOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .open_found_library_volume(found_id)
+            .await
+    }
+
+    /// Dismiss the offer of a found drive, or with `dismissed: false` offer
+    /// it again.
+    pub async fn dismiss_found_library_volume(
+        &self,
+        found_id: &str,
+        dismissed: bool,
+    ) -> Result<model_library::DismissFoundVolumeOutcome> {
+        self.try_primary()?;
+        self.primary()
+            .model_library
+            .dismiss_found_library_volume(found_id, dismissed)
+            .await
+    }
+
     /// Register a directory on another filesystem as a library volume.
     ///
     /// `take_over` adopts a volume whose owning library cannot be checked

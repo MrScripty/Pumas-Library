@@ -265,6 +265,8 @@ async function runReleaseSmoke(runtime) {
         PUMAS_RPC_BINARY: platformService.releaseBackendBinary(context),
         PUMAS_RELEASE_SMOKE: '1',
         PUMAS_RELEASE_SMOKE_EXIT_MS: String(RELEASE_SMOKE_EXIT_DELAY_MS),
+        // A startup check looks at, and marks, no drive of this computer.
+        PUMAS_VOLUME_ROOTS: '',
         // The backend reads saved tokens from the OS keychain at startup: a
         // startup check never reads the caller's Secret Service (ADR 0016),
         // so a legacy token file is also kept, not moved.

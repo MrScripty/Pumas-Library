@@ -259,6 +259,262 @@ pub struct LibraryVolumesReport {
     /// volume, journals that cannot be read, and placed bytes nothing uses.
     #[serde(default)]
     pub issues: Vec<LibraryVolumeIssue>,
+    /// Library drives Pumas found that this library does not use (ADR 0019
+    /// §7). They are offered, never added.
+    #[serde(default)]
+    pub found: Vec<FoundVolume>,
+    /// How far the search for library drives is.
+    #[serde(default)]
+    pub found_search: FoundVolumeSearch,
+    /// Whether the top of the library's own drive is marked, so that another
+    /// computer finds the library on it. Absent until it was looked at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_drive_marker: Option<MainDriveMarker>,
+}
+
+/// What a found folder holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum FoundVolumeKind {
+    /// A library with its own database.
+    Library,
+    /// Model files placed there by a library on another drive (v0.9.0). The
+    /// records of those models are with that library.
+    PlacedFiles,
+}
+
+/// Whether a found drive can be opened, and why not. New codes may be added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum FoundVolumeCode {
+    /// It can be opened to look at.
+    Ready,
+    /// It is marked as a library drive, but holds no library and no models.
+    Empty,
+    /// The operating system could not read something on it.
+    Unreadable,
+    /// The marker is not one Pumas writes.
+    MarkerDamaged,
+    /// A record is larger than Pumas reads from a drive that was not added.
+    TooLarge,
+    /// A marker, folder or database is a symbolic link, which could lead
+    /// outside the drive.
+    UnsafeLink,
+    /// A recorded path is not a plain path inside the drive.
+    UnsafePath,
+    /// The library the marker points to is not there.
+    LibraryMissing,
+    /// A newer Pumas wrote it.
+    NewerVersion,
+    /// The database has a table, view, trigger or index this Pumas does not
+    /// know.
+    UnknownSchema,
+    DatabaseDamaged,
+    /// The database was changed while it was read: another program uses it.
+    InUse,
+    /// The database was not closed cleanly, and this computer has no room
+    /// for the private copy it must be read from.
+    InsufficientSpace,
+    /// Another connected drive has the same volume ID (a copy).
+    DuplicateVolume,
+    TimedOut,
+    /// The drive or folder is no longer there.
+    NotFound,
+    /// This Pumas does not look for library drives.
+    SearchOff,
+}
+
+/// The library a found drive belongs to, as its own records say.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct FoundVolumeOwner {
+    /// Where that library was when it wrote the marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_root: Option<String>,
+    /// That library's ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_id: Option<String>,
+    /// The owner is this library.
+    pub this_library: bool,
+}
+
+/// A library drive Pumas found and does not use.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct FoundVolume {
+    /// Names the offer in `open_found_library_volume` and
+    /// `dismiss_found_library_volume`.
+    pub found_id: String,
+    pub label: String,
+    /// The folder of the library, or of the placed files.
+    pub root: String,
+    /// Absent when it could not be found out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<FoundVolumeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub volume_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<FoundVolumeOwner>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_count: Option<u32>,
+    /// Bytes of model files on this drive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_bytes: Option<u64>,
+    /// Whether `open_found_library_volume` can show what is inside.
+    pub can_open: bool,
+    pub code: FoundVolumeCode,
+    /// What was found and, when it cannot be opened, why.
+    pub reason: String,
+    /// A person dismissed the offer. Views leave it out unless asked.
+    pub dismissed: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum FoundVolumeSearchState {
+    /// This Pumas does not look for library drives.
+    #[default]
+    Off,
+    /// Drives are being looked at; `found` holds what was found so far.
+    Searching,
+    Finished,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct FoundVolumeSearch {
+    pub state: FoundVolumeSearchState,
+    /// When the last drive was looked at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<String>,
+    /// Drives that were looked at.
+    pub drives: u32,
+    /// Drives that could not be looked at, or not to the end.
+    #[serde(default)]
+    pub not_checked: Vec<UncheckedDrive>,
+    /// Why no drive could be looked at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct UncheckedDrive {
+    pub root: String,
+    pub code: FoundVolumeCode,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum MainDriveMarkerState {
+    /// The marker is there and points to this library.
+    Marked,
+    /// Pumas may not write at the top of the drive. The library works as
+    /// before; only finding it on another computer needs its folder.
+    NotWritable,
+    /// The top of the drive holds another library's marker.
+    OtherLibrary,
+    /// The drive cannot be marked, for the reason given.
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct MainDriveMarker {
+    pub state: MainDriveMarkerState,
+    /// The top of the drive holding the library.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drive: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum FoundModelFileState {
+    /// It is there and, where a size is recorded, has it.
+    Present,
+    /// It is recorded but not there.
+    Missing,
+    /// It is there with another size than recorded.
+    DifferentSize,
+    /// It is on another drive of that library.
+    OnAnotherDrive,
+    /// It is a symbolic link, which Pumas does not follow here.
+    LinkNotFollowed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct FoundModelFile {
+    /// Relative to the model's folder, with `/` between names.
+    pub path: String,
+    /// The size on this drive, or the recorded size of a missing file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    pub state: FoundModelFileState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct FoundModel {
+    pub model_id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_type: Option<String>,
+    pub files: Vec<FoundModelFile>,
+    /// Bytes of its files on this drive.
+    pub payload_bytes: u64,
+}
+
+/// A record left out of a found drive's contents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct FoundLeftOut {
+    pub name: String,
+    pub code: FoundVolumeCode,
+    pub reason: String,
+}
+
+/// What a found drive holds, read without changing it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct FoundVolumeContents {
+    pub volume: FoundVolume,
+    pub models: Vec<FoundModel>,
+    /// Records that could not be used; the rest are in `models`.
+    pub left_out: Vec<FoundLeftOut>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum OpenFoundVolumeOutcome {
+    Opened {
+        contents: Box<FoundVolumeContents>,
+    },
+    Refused {
+        code: FoundVolumeCode,
+        reason: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub enum DismissFoundVolumeOutcome {
+    /// `volume.dismissed` says how the offer stands now.
+    Recorded { volume: FoundVolume },
+    Refused {
+        code: FoundVolumeCode,
+        reason: String,
+    },
 }
 
 /// What a [`LibraryVolumeIssue`] is about.

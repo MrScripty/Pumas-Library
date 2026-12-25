@@ -155,6 +155,7 @@ class Process:
                        ROOT / "rust/crates/pumas-core/tests/fixtures/http-tls/localhost.pem"))
         for name in ["HF_TOKEN", "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "PUMAS_GITHUB_TOKEN"]:
             env.pop(name, None)
+        env["PUMAS_VOLUME_ROOTS"] = ""  # looks at, and marks, no real drive
         if os.name == "posix" and os.uname().sysname == "Linux":
             # The product binary reads saved tokens from the OS keychain (ADR
             # 0016); an unreachable session bus keeps this fixture anonymous.

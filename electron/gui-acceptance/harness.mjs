@@ -163,6 +163,8 @@ export async function launchScenario(scratch, name, inputs, options = {}) {
     // config folder, which on Windows ignores APPDATA; name it explicitly so
     // no run touches the user's registry.
     PUMAS_REGISTRY_DB_PATH: path.join(directory, 'registry.db'),
+    // Nor does it look at, or mark, a drive of this computer.
+    PUMAS_VOLUME_ROOTS: '',
   };
   if (options.launcherRoot !== undefined) extra.PUMAS_LAUNCHER_ROOT = options.launcherRoot;
   if (options.openDialogPath !== undefined) extra.PUMAS_GUI_ACCEPTANCE_OPEN_DIALOG_PATH = options.openDialogPath;

@@ -26,7 +26,8 @@ function fixture(name) {
   writeFileSync(join(root, 'launcher-data/downloads.json'), legacy, { mode: 0o600 });
   const config = join(base, `${name}-config`);
   mkdirSync(config);
-  const env = { ...process.env, XDG_CONFIG_HOME: config, PUMAS_CONFIG_DIR: config, APPDATA: config };
+  const env = { ...process.env, XDG_CONFIG_HOME: config, PUMAS_CONFIG_DIR: config, APPDATA: config,
+    PUMAS_VOLUME_ROOTS: '' /* looks at, and marks, no real drive */ };
   for (const key of ['PUMAS_LAUNCHER_ROOT', 'PUMAS_RPC_BINARY', 'ELECTRON_RUN_AS_NODE', 'PUMAS_RELEASE_SMOKE']) delete env[key];
   // The backend reads saved tokens from the OS keychain at startup: never the
   // caller's Secret Service (ADR 0016).

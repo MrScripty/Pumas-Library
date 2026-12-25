@@ -729,6 +729,7 @@ def smoke(destination, manifest, expected_contract, timeout=45):
                 "PUMAS_REGISTRY_DB_PATH": str(root / "registry.db"),
             }
         )
+        environment["PUMAS_VOLUME_ROOTS"] = ""  # looks at, and marks, no real drive
         # The backend reads saved tokens from the OS keychain at startup: never
         # the caller's Secret Service (ADR 0016).
         if sys.platform.startswith("linux"):

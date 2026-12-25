@@ -510,6 +510,10 @@ test('library volume replies decode exactly, refusals in band', () => {
     ['unregister_library_volume_refused', contract.decodeUnregisterLibraryVolumeOutcome],
     ['move_model_to_volume_accepted', contract.decodeModelMoveRequestOutcome],
     ['move_model_to_volume_refused', contract.decodeModelMoveRequestOutcome],
+    ['open_found_library_volume_opened', contract.decodeOpenFoundLibraryVolumeOutcome],
+    ['open_found_library_volume_refused', contract.decodeOpenFoundLibraryVolumeOutcome],
+    ['dismiss_found_library_volume_recorded', contract.decodeDismissFoundLibraryVolumeOutcome],
+    ['dismiss_found_library_volume_refused', contract.decodeDismissFoundLibraryVolumeOutcome],
   ]) {
     const value = fixtures[key];
     assert.ok(value, key);
@@ -1257,6 +1261,8 @@ test('model-library and link requests never admit what the backend refuses (SF-0
     unregister_library_volume: contract.decodeLibraryVolumeIdParams,
     move_model_to_volume: contract.decodeMoveModelToVolumeParams,
     cancel_model_move: contract.decodeCancelModelMoveParams,
+    open_found_library_volume: contract.decodeOpenFoundLibraryVolumeParams,
+    dismiss_found_library_volume: contract.decodeDismissFoundLibraryVolumeParams,
   };
   const probes = fixtures.model_library_request_probes;
   assert.ok(Array.isArray(probes) && probes.length > 0);

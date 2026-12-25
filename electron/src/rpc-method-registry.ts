@@ -94,6 +94,10 @@ import {
   decodeMoveModelToVolumeParams,
   decodeCancelModelMoveParams,
   decodeModelMoveRequestOutcome,
+  decodeOpenFoundLibraryVolumeParams,
+  decodeOpenFoundLibraryVolumeOutcome,
+  decodeDismissFoundLibraryVolumeParams,
+  decodeDismissFoundLibraryVolumeOutcome,
   decodeGeneratedArtifactsReply,
   decodeGetAvailableVersionsParams,
   decodeGetBackendSetupParams,
@@ -450,6 +454,9 @@ export const RPC_METHOD_CONTRACTS = {
   unregister_library_volume: contract(decodeLibraryVolumeIdParams, decodeUnregisterLibraryVolumeOutcome),
   move_model_to_volume: contract(decodeMoveModelToVolumeParams, decodeModelMoveRequestOutcome),
   cancel_model_move: contract(decodeCancelModelMoveParams, decodeModelMoveRequestOutcome),
+  find_library_volumes: contract(decodeEmptyParams, decodeLibraryVolumesOutcome),
+  open_found_library_volume: contract(decodeOpenFoundLibraryVolumeParams, decodeOpenFoundLibraryVolumeOutcome),
+  dismiss_found_library_volume: contract(decodeDismissFoundLibraryVolumeParams, decodeDismissFoundLibraryVolumeOutcome),
 
   // Links
   get_link_health: contract(decodeGetLinkHealthParams, decodeLinkHealthOutcome),

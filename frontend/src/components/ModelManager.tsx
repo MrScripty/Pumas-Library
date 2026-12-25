@@ -479,6 +479,7 @@ export function ModelManager({
       activeVersion={activeVersion}
       onModelsImported={onModelsImported}
       runsModels={Boolean(onServeModel)}
+      onOpenRuntimeInstall={onOpenRuntimeInstall}
       onBack={() => {
         returnFocusToMaintenanceRef.current = true;
         onShowLibrary();

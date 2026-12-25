@@ -223,6 +223,10 @@ const bridgeStreamControls: Record<UpdateStream, {
     start: (bridge, onUpdate, onLoss) => bridge.startConnectorUpdateStream(onUpdate, onLoss),
     stop: (bridge) => bridge.stopConnectorUpdateStream(),
   },
+  'remote-provider': {
+    start: (bridge, onUpdate, onLoss) => bridge.startRemoteProviderUpdateStream(onUpdate, onLoss),
+    stop: (bridge) => bridge.stopRemoteProviderUpdateStream(),
+  },
 };
 
 /** Each renderer window owns its update-stream subscriptions (stream-subscriptions.ts). */

@@ -210,6 +210,26 @@ read the status it publishes.
   plus what is not saved yet, so nothing is counted twice.
   Status changes stream on `/events/connector-updates` (`connector-update`).
 
+## Cloud providers
+
+`get_remote_providers`, `set_remote_provider`, `get_remote_catalog` and
+`refresh_remote_catalog` show and change the cloud providers of
+[ADR 0018](../../../docs/adr/0018-remote-providers-access-policy.md). The core
+library's `remote_providers` module holds their settings and catalogs, in
+`<launcher data>/remote-providers/<id>/`, never in the model library.
+
+- A provider is contacted only while it is on, which needs the current version
+  of its notice accepted.
+- An API key goes in through `set_remote_provider` and into the OS keychain.
+  No answer, event, log line or error holds it.
+- `set_remote_provider` applies its changes together or not at all. An absent
+  field stays as it is; `null` goes back to the default.
+- A refresh that reaches no provider still succeeds: the provider's `status`
+  says what happened, and the last list and prices stay with their age. It is
+  refused with the time while a provider's own waiting time lasts.
+- `/events/remote-provider-updates` sends every provider's state on connect and
+  after each change (`remote-provider-update`).
+
 ## Explicit S3 model import
 
 The optional `s3` Cargo feature composes the existing native

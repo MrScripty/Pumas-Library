@@ -51,6 +51,7 @@ import {
   decodeServingStatusUpdateFeed,
   decodeStatusTelemetryUpdateNotification,
   decodeConnectorStatus,
+  decodeRemoteProvidersOutcome,
   decodeUpdateStreamError,
   decodeDownloadResolutionRequest,
   type DownloadResolutionRequest,
@@ -84,6 +85,8 @@ import {
   type ServingStatusUpdateFeed,
   type StatusTelemetryUpdateNotification,
   type ConnectorStatus,
+  type RemoteProvidersOutcome,
+  type SetRemoteProviderParams,
 } from './desktop-contract';
 
 const launcherRootPresentationTimeoutListeners = new Set<() => void>();
@@ -861,6 +864,10 @@ const electronAPI = {
   set_connector_sharing: (connectorId: string, enabled: boolean, abort = false) => apiCall('set_connector_sharing', { connector_id: connectorId, enabled, abort }),
   set_connector_policy: (policy: { connector_id: string; picked_models?: { model_id: string; alias?: string }[]; allowed_endpoints?: string[]; allow_tools?: boolean; vouched_only?: boolean }) => apiCall('set_connector_policy', policy),
   remove_connector_enrollment: (connectorId: string) => apiCall('remove_connector_enrollment', { connector_id: connectorId }),
+  get_remote_providers: () => apiCall('get_remote_providers'),
+  set_remote_provider: (change: SetRemoteProviderParams) => apiCall('set_remote_provider', change),
+  get_remote_catalog: (providerId: string) => apiCall('get_remote_catalog', { provider_id: providerId }),
+  refresh_remote_catalog: (providerId: string) => apiCall('refresh_remote_catalog', { provider_id: providerId }),
 
   // ========================================
   // Window Controls (Electron-specific)
@@ -897,6 +904,11 @@ const electronAPI = {
     callback: (status: ConnectorStatus) => void,
     onError: (message: string) => void
   ): (() => void) => subscribeUpdateStream('connector', decodeConnectorStatus,
+    { callback, onError }),
+  onRemoteProviderUpdate: (
+    callback: (providers: RemoteProvidersOutcome) => void,
+    onError: (message: string) => void
+  ): (() => void) => subscribeUpdateStream('remote-provider', decodeRemoteProvidersOutcome,
     { callback, onError }),
 
   // ========================================

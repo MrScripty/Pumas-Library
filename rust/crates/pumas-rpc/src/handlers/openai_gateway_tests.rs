@@ -72,6 +72,11 @@ async fn gateway_test_state_with_clients(
     let launcher_root = temp_dir.path().to_path_buf();
     let api = crate::handlers::test_support::build_test_api(&launcher_root).await;
     let onnx_session_manager = OnnxSessionManager::new(onnx_backend, 2).unwrap();
+    let remote_providers = pumas_library::remote_providers::RemoteProviders::new(
+        &crate::plugins::registry(),
+        &api.launcher_data_dir(),
+        api.secret_store(),
+    );
     let state = Arc::new(AppState {
         #[cfg(feature = "s3")]
         s3_imports: crate::s3_imports::S3Imports::unavailable(),
@@ -98,6 +103,7 @@ async fn gateway_test_state_with_clients(
         owner_activity: Default::default(),
         #[cfg(feature = "inference-plugins")]
         connectors: Default::default(),
+        remote_providers,
         trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
             reqwest::Client::new().into(),
             crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),

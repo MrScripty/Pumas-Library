@@ -2,6 +2,10 @@ import type { LibraryUpgradeConfirmation, LibraryUpgradeResult } from '../../../
 import type {
   ModelImportSelection,
   ReleaseSize,
+  RemoteCatalogOutcome,
+  RemoteProviderOutcome,
+  RemoteProvidersOutcome,
+  SetRemoteProviderParams,
   StaleInstanceReleaseConfirmation,
   StaleInstanceReleaseResult,
 } from '@pumas/desktop-contract';
@@ -101,6 +105,14 @@ export interface DesktopBridgeUtilityAPI {
     vouched_only?: boolean;
   }): Promise<ConnectorCommandResponse>;
   remove_connector_enrollment(connectorId: string): Promise<ConnectorCommandResponse>;
+  /** Every cloud provider's settings and state (ADR 0018) */
+  get_remote_providers(): Promise<RemoteProvidersOutcome>;
+  /** The owner's changes to one provider, applied together or not at all */
+  set_remote_provider(change: SetRemoteProviderParams): Promise<RemoteProviderOutcome>;
+  /** An enabled provider's models with the prices that apply */
+  get_remote_catalog(providerId: string): Promise<RemoteCatalogOutcome>;
+  /** Read the provider's model list and prices now */
+  refresh_remote_catalog(providerId: string): Promise<RemoteProviderOutcome>;
 
 
 

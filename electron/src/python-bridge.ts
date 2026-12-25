@@ -92,6 +92,8 @@ export function rpcRequestTimeoutMs(method: string): number {
   // GitHub stops sending, not after a fixed time, so a listing arriving on a
   // slow connection finishes; this deadline only bounds an abandoned call.
   if (method === 'get_available_versions') return 900_000;
+  // Likewise a cloud provider's model list and price page.
+  if (method === 'refresh_remote_catalog') return 900_000;
   return 60_000;
 }
 
@@ -101,6 +103,7 @@ export type RuntimeProfileUpdateListener = (payload: unknown) => void;
 export type ServingStatusUpdateListener = (payload: unknown) => void;
 export type StatusTelemetryUpdateListener = (payload: unknown) => void;
 export type ConnectorUpdateListener = (payload: unknown) => void;
+export type RemoteProviderUpdateListener = (payload: unknown) => void;
 export type StreamErrorListener = (message: string) => void;
 
 export interface ParsedSseChunk {
@@ -186,6 +189,13 @@ export function parseConnectorUpdateSseChunk(
   chunk: string
 ): ParsedSseChunk {
   return parseNamedSseChunk(previousBuffer, chunk, 'connector-update', 'connector');
+}
+
+export function parseRemoteProviderUpdateSseChunk(
+  previousBuffer: string,
+  chunk: string
+): ParsedSseChunk {
+  return parseNamedSseChunk(previousBuffer, chunk, 'remote-provider-update', 'remote-provider');
 }
 
 interface NamedSseStreamSpec {
@@ -448,6 +458,7 @@ export class PythonBridge {
   private servingStatusUpdateStream: NamedSseStreamOwner;
   private statusTelemetryUpdateStream: NamedSseStreamOwner;
   private connectorUpdateStream: NamedSseStreamOwner;
+  private remoteProviderUpdateStream: NamedSseStreamOwner;
 
   constructor(options: PythonBridgeOptions) {
     const { timerController, onReady, onExit, ...runtimeOptions } = options;
@@ -512,6 +523,14 @@ export class PythonBridge {
       path: '/events/connector-updates',
       expectedEventName: 'connector-update',
       warningLabel: 'connector',
+      supportsCursor: false,
+    }, this.timerController, streamRuntime);
+    // Cloud providers (ADR 0018): each event is every provider's state.
+    this.remoteProviderUpdateStream = new NamedSseStreamOwner({
+      label: 'Cloud provider update',
+      path: '/events/remote-provider-updates',
+      expectedEventName: 'remote-provider-update',
+      warningLabel: 'remote-provider',
       supportsCursor: false,
     }, this.timerController, streamRuntime);
 
@@ -902,6 +921,7 @@ export class PythonBridge {
       this.stopServingStatusUpdateStream();
       this.stopStatusTelemetryUpdateStream();
       this.stopConnectorUpdateStream();
+      this.stopRemoteProviderUpdateStream();
       for (const cancel of [...this.pendingRpcCalls]) cancel();
       if (!child && !starting) return;
 
@@ -1068,6 +1088,17 @@ export class PythonBridge {
     this.connectorUpdateStream.stop();
   }
 
+  startRemoteProviderUpdateStream(
+    listener: RemoteProviderUpdateListener,
+    errorListener?: StreamErrorListener
+  ): void {
+    this.remoteProviderUpdateStream.start(listener, errorListener);
+  }
+
+  stopRemoteProviderUpdateStream(): void {
+    this.remoteProviderUpdateStream.stop();
+  }
+
   private resumeListeningUpdateStreams(): void {
     this.modelLibraryUpdateStream.resumeIfListening();
     this.modelDownloadUpdateStream.resumeIfListening();
@@ -1075,6 +1106,7 @@ export class PythonBridge {
     this.servingStatusUpdateStream.resumeIfListening();
     this.statusTelemetryUpdateStream.resumeIfListening();
     this.connectorUpdateStream.resumeIfListening();
+    this.remoteProviderUpdateStream.resumeIfListening();
   }
 
   private closeAllUpdateStreams(): void {
@@ -1084,6 +1116,7 @@ export class PythonBridge {
     this.servingStatusUpdateStream.close();
     this.statusTelemetryUpdateStream.close();
     this.connectorUpdateStream.close();
+    this.remoteProviderUpdateStream.close();
   }
 
   private clearAllUpdateStreamReconnectTimers(): void {
@@ -1093,6 +1126,7 @@ export class PythonBridge {
     this.servingStatusUpdateStream.clearReconnectTimer();
     this.statusTelemetryUpdateStream.clearReconnectTimer();
     this.connectorUpdateStream.clearReconnectTimer();
+    this.remoteProviderUpdateStream.clearReconnectTimer();
   }
 
   private clearHealthCheckTimer(): void {

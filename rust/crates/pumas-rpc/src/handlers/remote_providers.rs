@@ -1,0 +1,204 @@
+//! Remote provider JSON-RPC methods and the `/events/remote-provider-updates`
+//! stream (ADR 0018 section 4). Every refusal carries a reason.
+
+use super::shared::parse_params;
+use crate::contract::{
+    RemoteCatalogOutcome, RemoteProviderIdParams, RemoteProviderOutcome, RemoteProvidersOutcome,
+    SetRemoteProviderParams,
+};
+use crate::server::AppState;
+use axum::extract::State;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::Response;
+use futures::StreamExt;
+use pumas_library::remote_providers::RemoteProviders;
+use serde_json::Value;
+use std::convert::Infallible;
+use std::sync::Arc;
+
+pub(crate) async fn get_remote_providers(state: &AppState) -> pumas_library::Result<Value> {
+    let providers = state.remote_providers.list().await;
+    Ok(serde_json::to_value(RemoteProvidersOutcome::new(
+        providers,
+    ))?)
+}
+
+pub(crate) async fn set_remote_provider(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: SetRemoteProviderParams = parse_params("set_remote_provider", params)?;
+    let id = params.provider_id.clone();
+    let result = match params.into_change() {
+        Ok(change) => state.remote_providers.set(&id, change).await,
+        Err(reason) => Err(reason),
+    };
+    Ok(serde_json::to_value(RemoteProviderOutcome::from(result))?)
+}
+
+pub(crate) async fn get_remote_catalog(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: RemoteProviderIdParams = parse_params("get_remote_catalog", params)?;
+    let result = state.remote_providers.catalog(&params.provider_id);
+    Ok(serde_json::to_value(RemoteCatalogOutcome::from(result))?)
+}
+
+pub(crate) async fn refresh_remote_catalog(
+    state: &AppState,
+    params: &Value,
+) -> pumas_library::Result<Value> {
+    let params: RemoteProviderIdParams = parse_params("refresh_remote_catalog", params)?;
+    let result = state.remote_providers.refresh(&params.provider_id).await;
+    Ok(serde_json::to_value(RemoteProviderOutcome::from(result))?)
+}
+
+async fn update_event(providers: &RemoteProviders) -> Event {
+    let outcome = RemoteProvidersOutcome::new(providers.list().await);
+    match serde_json::to_string(&outcome) {
+        Ok(payload) => Event::default()
+            .event("remote-provider-update")
+            .data(payload),
+        Err(_) => Event::default()
+            .event("remote-provider-error")
+            .data(r#"{"reason":"the providers' state did not encode"}"#),
+    }
+}
+
+/// `/events/remote-provider-updates`: every provider's state on connect, and
+/// again after each change. Changes that come together are sent once.
+pub(crate) async fn handle_remote_provider_update_events(
+    State(state): State<Arc<AppState>>,
+) -> Response {
+    let shutdown = state.shutdown_request.clone();
+    let providers = state.remote_providers.clone();
+    let mut changes = providers.subscribe();
+    changes.mark_changed();
+    let stream = futures::stream::unfold(
+        (changes, providers),
+        |(mut changes, providers)| async move {
+            changes.changed().await.ok()?;
+            let event = update_event(&providers).await;
+            Some((Ok::<_, Infallible>(event), (changes, providers)))
+        },
+    )
+    .take_until(shutdown.requested())
+    .boxed();
+    super::observation_response(Sse::new(stream).keep_alive(KeepAlive::default()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::handlers::test_support::build_test_app_state;
+    use axum::routing::get;
+    use axum::{Json, Router};
+    use serde_json::json;
+
+    const KEY: &str = "fixture-key-4711";
+
+    /// OpenRouter's manifest pointed at a server on this machine, with its
+    /// key from the environment.
+    async fn state(root: &std::path::Path) -> Arc<AppState> {
+        let api = Router::new()
+            .route(
+                "/api/v1/models",
+                get(|| async {
+                    Json(json!({"data": [{"id": "example/one", "name": "One",
+                        "pricing": {"prompt": "0.000002", "completion": "0.000004"}}]}))
+                }),
+            )
+            .route("/api/v1/key", get(|| async { Json(json!({"data": {}})) }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut manifest = crate::plugins::registry()
+            .remote_providers()
+            .find(|manifest| manifest.id == "openrouter")
+            .unwrap()
+            .clone();
+        manifest.remote.base_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, api).await });
+        let mut state = build_test_app_state(root).await;
+        state.remote_providers = RemoteProviders::with_manifests(
+            vec![manifest],
+            &state.api.launcher_data_dir(),
+            state.api.secret_store(),
+            Arc::new(|name| (name == "OPENROUTER_API_KEY").then(|| KEY.to_string())),
+        );
+        Arc::new(state)
+    }
+
+    #[tokio::test]
+    async fn a_provider_is_turned_on_read_and_priced_over_rpc() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state(root.path()).await;
+        let listed = get_remote_providers(&state).await.unwrap();
+        let provider = &listed["providers"][0];
+        assert_eq!(provider["enabled"], false);
+        assert_eq!(provider["credential"]["source"], "environment");
+        let id = json!({"provider_id": "openrouter"});
+
+        for refused in [
+            get_remote_catalog(&state, &id).await.unwrap(),
+            refresh_remote_catalog(&state, &id).await.unwrap(),
+            set_remote_provider(
+                &state,
+                &json!({"provider_id": "openrouter", "enabled": true}),
+            )
+            .await
+            .unwrap(),
+            get_remote_catalog(&state, &json!({"provider_id": "nobody"}))
+                .await
+                .unwrap(),
+        ] {
+            assert_eq!(refused["success"], false);
+            assert!(!refused["reason"].as_str().unwrap().is_empty());
+        }
+
+        let accepted = set_remote_provider(
+            &state,
+            &json!({"provider_id": "openrouter", "enabled": true,
+                    "accept_notice": provider["notice"]["version"]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(accepted["provider"]["enabled"], true, "{accepted}");
+        let read = refresh_remote_catalog(&state, &id).await.unwrap();
+        assert_eq!(read["provider"]["status"]["state"], "reachable", "{read}");
+        let catalog = get_remote_catalog(&state, &id).await.unwrap();
+        let model = &catalog["catalog"]["models"][0];
+        assert_eq!(model["id"], "openrouter:example/one");
+        assert_eq!(model["pricing"]["source"], "catalog");
+        assert_eq!(model["headline_price"]["input"]["amount"], "2");
+        assert!(!format!("{listed}{accepted}{read}{catalog}").contains(KEY));
+    }
+
+    #[tokio::test]
+    async fn the_stream_sends_every_provider_first_and_after_a_change() {
+        let root = tempfile::tempdir().unwrap();
+        let state = state(root.path()).await;
+        let mut body = handle_remote_provider_update_events(State(state.clone()))
+            .await
+            .into_body()
+            .into_data_stream();
+        let mut next = async || {
+            let sent = tokio::time::timeout(std::time::Duration::from_secs(20), body.next());
+            let bytes = sent.await.unwrap().unwrap().unwrap();
+            String::from_utf8(bytes.to_vec()).unwrap()
+        };
+        let first = next().await;
+        assert!(first.contains("event: remote-provider-update"), "{first}");
+        assert!(first.contains(r#""id":"openrouter""#), "{first}");
+        set_remote_provider(
+            &state,
+            &json!({"provider_id": "openrouter", "refresh_interval_seconds": 4321}),
+        )
+        .await
+        .unwrap();
+        let second = next().await;
+        assert!(
+            second.contains(r#""refresh_interval_seconds":4321"#),
+            "{second}"
+        );
+    }
+}

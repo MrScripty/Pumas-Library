@@ -29,6 +29,8 @@ mod plugin_target;
 mod plugins;
 mod process;
 #[cfg(feature = "inference-plugins")]
+pub(crate) mod remote_providers;
+#[cfg(feature = "inference-plugins")]
 pub(crate) mod runtime_probes;
 #[cfg(feature = "inference-plugins")]
 mod runtime_profiles;
@@ -2296,6 +2298,18 @@ async fn dispatch_method(
         #[cfg(feature = "inference-plugins")]
         "remove_connector_enrollment" => {
             boxed(|| connectors::remove_connector_enrollment(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "get_remote_providers" => boxed(|| remote_providers::get_remote_providers(state)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_remote_provider" => {
+            boxed(|| remote_providers::set_remote_provider(state, params)).await
+        }
+        #[cfg(feature = "inference-plugins")]
+        "get_remote_catalog" => boxed(|| remote_providers::get_remote_catalog(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "refresh_remote_catalog" => {
+            boxed(|| remote_providers::refresh_remote_catalog(state, params)).await
         }
         #[cfg(feature = "inference-plugins")]
         "call_plugin_endpoint" => boxed(|| plugins::call_plugin_endpoint(state, params)).await,

@@ -1174,6 +1174,12 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         SetConnectorSharingParams,
         SetConnectorPolicyParams,
         ConnectorStatus,
+        // Cloud providers (ADR 0018).
+        RemoteProvidersOutcome,
+        SetRemoteProviderParams,
+        RemoteProviderIdParams,
+        RemoteProviderOutcome,
+        RemoteCatalogOutcome,
         OpenPathParams,
         OperationStatusOutcome,
         RuntimeAppParams,

@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   and its price with its age, or why there is none. When a read fails, the last
   list and prices stay, marked as old. The owner can enter a price of their
   own. The API key goes only to the origin it was entered for.
+- The desktop app can set up cloud providers: `get_remote_providers`,
+  `set_remote_provider`, `get_remote_catalog` and `refresh_remote_catalog` over
+  JSON-RPC, with state changes on `/events/remote-provider-updates`. No answer
+  or event holds an API key.
 - Masks for image editing with stable-diffusion.cpp models. An image part of
   a `/v1/model-operations` prompt can have `"role": "mask"`: white changes,
   black is kept. Models list the roles they take in `image_roles`, and a mask

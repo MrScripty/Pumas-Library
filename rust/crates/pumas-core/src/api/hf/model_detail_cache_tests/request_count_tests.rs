@@ -457,16 +457,18 @@ async fn a_changed_repository_is_asked_about_again_conditionally() {
 }
 
 #[tokio::test]
-async fn matching_a_file_asks_once_signed_in_or_not_and_a_lost_row_is_asked_for() {
+async fn matching_a_file_again_checks_only_its_revision_and_a_lost_row_is_asked_for() {
     let hub = Hub::new().await;
     let root = tempfile::tempdir().unwrap();
     let api = hub.api(root.path()).await;
     let path = root.path().join("qwen-image.gguf");
     std::fs::rename(local_file(root.path()), &path).unwrap();
     let path = path.to_str().unwrap();
-    // The search and the one candidate's files; its details came with it.
+    // The search, the candidate's current revision and the files at it; its
+    // details came with the search.
     lookup(&api, path).await;
-    assert_eq!(hub.count(), 2);
+    assert_eq!(hub.count(), 3);
+    // Again, signed in or not: only the revision, which is always live.
     lookup(&api, path).await;
     let client = api.primary().hf_client.as_ref().unwrap();
     client
@@ -476,7 +478,11 @@ async fn matching_a_file_asks_once_signed_in_or_not_and_a_lost_row_is_asked_for(
     assert_eq!(result.repo_id, "other/qwen-image");
     assert_eq!(result.license_status.as_deref(), Some("apache-2.0"));
     client.set_metadata_fixture_auth(None).await;
-    assert_eq!(hub.count(), 0);
+    let requests = hub.taken();
+    assert_eq!(requests.len(), 2);
+    assert!(requests
+        .iter()
+        .all(|request| request.contains("/revision/main ")));
     // Listed repositories evicted: the search is asked again, not answered
     // without them.
     assert_eq!(search(&api, "qwen", 25).await.len(), 3);

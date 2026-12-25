@@ -490,7 +490,10 @@ impl HuggingFaceClient {
         .map(|(format, _)| format.to_owned())
         .collect();
         HuggingFaceModel {
-            total_size_bytes: Some(tree.lfs_files.iter().map(|file| file.size).sum()),
+            total_size_bytes: tree
+                .lfs_files
+                .iter()
+                .try_fold(0_u64, |total, file| total.checked_add(file.size)),
             ..Self::convert_search_result(HfSearchResult {
                 model_id: tree.repo_id.clone(),
                 tags,

@@ -263,6 +263,14 @@ fn local_ollama_removal_fixture() -> anyhow::Result<LocalOllamaRemovalOutcome> {
     }))
 }
 
+/// One reply of each method that says or changes what local Ollama left.
+fn local_ollama_fixtures() -> anyhow::Result<Value> {
+    Ok(serde_json::json!({
+        "removal": local_ollama_removal_fixture()?,
+        "versions_removed": LocalOllamaVersionsRemovedOutcome::new(4_000_000_000),
+    }))
+}
+
 /// Replies built by the production types and constructors, with optional
 /// fields populated, and requests serialized from the types Rust reads.
 pub(super) fn fixtures() -> anyhow::Result<Value> {
@@ -578,8 +586,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             ArtifactDeleted { deleted: true },
         ))?,
         "generated_artifact_not_deleted": serde_json::to_value(DeleteGeneratedArtifactReply::Refused(not_found))?,
-        "local_ollama_removal": serde_json::to_value(local_ollama_removal_fixture()?)?,
-        "local_ollama_versions_removed": serde_json::to_value(LocalOllamaVersionsRemovedOutcome::new(4_000_000_000))?,
+        "local_ollama": local_ollama_fixtures()?,
         "ollama_models": serde_json::to_value(OllamaModelsOutcome::new(vec![OllamaModel {
             name: "example:latest".into(),
             size: 4_000_000_000,

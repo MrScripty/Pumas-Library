@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Budgets for cloud models, in US dollars, tokens, images or requests, for a
+  day, a week, a month, a number of days or in total. A budget covers a
+  provider, a caller, a user label or everything. What a request can cost at
+  most is reserved on the disk before it is sent and settled after it, so
+  concurrent requests cannot pass a limit together, nor can a crash lose what
+  was spent. `get_budgets`, `set_budget` and `remove_budget` over JSON-RPC. Usage
+  reports now hold the cost of cloud requests with its source; a cost that is
+  not known is counted, and never shown as zero.
 - Cloud providers as a new kind of plugin, `remote_provider`, with manifests
   for OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama Cloud and Community
   Tokens' gateway. A manifest says where a provider's model list and prices

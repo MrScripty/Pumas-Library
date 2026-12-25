@@ -1,6 +1,11 @@
 //! Questions the ledger answers.
 
+use super::budget::{Scope, Sum};
+use super::charge::{Charge, CostSource, BUDGET_CURRENCY};
+use super::fold::KEPT_FOR_BUDGETS;
+use super::money::{amount_text, Nanos};
 use super::{Outcome, UsageError, UsageUnit};
+use crate::remote_providers::pricing::PriceOrigin;
 use rusqlite::types::Value as Sql;
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -102,6 +107,42 @@ pub struct UsageReportQuery {
     pub filter: UsageFilter,
 }
 
+/// What requests cost, in one currency and from one source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct CostTotal {
+    /// The currency (`USD`).
+    pub unit: String,
+    /// Never `unknown`: those are counted in `unknown_cost`.
+    pub source: CostSource,
+    /// For a computed cost, where the prices came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prices: Option<PriceOrigin>,
+    /// A decimal amount.
+    pub amount: String,
+    pub requests: u64,
+}
+
+/// What was reserved for some requests, by currency.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct ReservedTotal {
+    pub requests: u64,
+    /// Decimal amounts. A request whose cost had no bound is in none.
+    pub amounts: BTreeMap<String, String>,
+}
+
+/// Requests that cost more than was reserved for them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+pub struct OverrunTotal {
+    pub requests: u64,
+    /// What was reserved, by currency.
+    pub reserved: BTreeMap<String, String>,
+    /// What they cost.
+    pub charged: BTreeMap<String, String>,
+}
+
 /// Requests and usage of some records.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
@@ -118,6 +159,30 @@ pub struct UsageTotals {
     /// over from an earlier version's counters, whose usage was kept only as
     /// one sum.
     pub without_usage: u64,
+    /// What cloud requests cost, by currency and source.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cost: Vec<CostTotal>,
+    /// What `cost` adds up to in each currency, as decimal amounts.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub known_cost: BTreeMap<String, String>,
+    /// Cloud requests that ran and whose cost is not known. They are in no
+    /// amount.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub unknown_cost: u64,
+    /// Cloud requests that ended without saying what they used. The provider
+    /// may bill them, so all that was reserved stays charged to budgets. It
+    /// is not in `cost`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unsettled: Option<ReservedTotal>,
+    /// Cloud requests that are running now. They are not in `requests`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub held: Option<ReservedTotal>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overruns: Option<OverrunTotal>,
+}
+
+fn is_zero(count: &u64) -> bool {
+    *count == 0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -204,9 +269,9 @@ pub(super) fn millis(what: &str, time: &str) -> Result<i64, UsageError> {
         })
 }
 
+/// Which records a query is over, running and ended.
 fn conditions(query: &UsageReportQuery) -> Result<(String, Vec<Sql>), UsageError> {
-    // Requests still running are not counted yet.
-    let mut sql = String::from("r.ended_ms IS NOT NULL");
+    let mut sql = format!("r.route <> '{KEPT_FOR_BUDGETS}'");
     let mut values = Vec::new();
     let mut add = |condition: &str, value: Sql| {
         values.push(value);
@@ -263,7 +328,9 @@ pub(super) fn report(
     let mut group_by = query.group_by.clone();
     let mut seen = std::collections::BTreeSet::new();
     group_by.retain(|by| seen.insert(*by));
-    let (conditions, values) = conditions(query)?;
+    let (selected, values) = conditions(query)?;
+    // Requests still running are not counted yet.
+    let conditions = format!("{selected} AND r.ended_ms IS NOT NULL");
     let columns: String = group_by
         .iter()
         .map(|by| format!("{}, ", by.sql()))
@@ -323,7 +390,52 @@ pub(super) fn report(
         }
     }
 
+    let mut costs = BTreeMap::<Key, Costs>::new();
+    let mut ended = connection.prepare(&format!(
+        "SELECT {columns}r.ended_ms IS NULL,
+                json_extract(r.details, '$.settlement'), json_extract(r.details, '$.cost.source'),
+                json_extract(r.details, '$.cost.prices.origin'),
+                json_extract(r.details, '$.reserved.currency'),
+                COALESCE(json_extract(r.details, '$.cost.unit'),
+                         json_extract(r.details, '$.charged.currency')),
+                json_extract(r.details, '$.overrun') IS NOT NULL,
+                json_extract(r.details, '$.charged.cost') IS NOT NULL,
+                SUM(r.calls),
+                {}, {}
+         FROM requests r WHERE {selected} AND r.details <> '{{}}'
+              AND json_extract(r.details, '$.charged') IS NOT NULL
+         GROUP BY {}",
+        wide_sum("json_extract(r.details, '$.charged.cost')"),
+        wide_sum("json_extract(r.details, '$.reserved.cost')"),
+        grouped(8)
+    ))?;
+    let mut found = ended.query(rusqlite::params_from_iter(&values))?;
+    while let Some(row) = found.next()? {
+        let group = key(row)?;
+        let part = CostPart {
+            running: row.get(width)?,
+            settlement: row.get(width + 1)?,
+            source: named(row.get(width + 2)?),
+            prices: named(row.get(width + 3)?),
+            reserved_unit: row.get(width + 4)?,
+            unit: row.get(width + 5)?,
+            overrun: row.get(width + 6)?,
+            has_cost: row.get(width + 7)?,
+            requests: row.get(width + 8)?,
+            charged: wide(row, width + 9)?,
+            reserved: wide(row, width + 11)?,
+        };
+        costs.entry(group).or_default().add(&part);
+    }
+    let mut all_costs = Costs::default();
+    for (key, group) in costs {
+        all_costs.merge(&group);
+        // A group whose only requests are running has a row too.
+        group.write(rows.entry(key).or_default());
+    }
+
     let mut totals = UsageTotals::default();
+    all_costs.write(&mut totals);
     for row in rows.values() {
         totals.requests += row.requests;
         totals.without_usage += row.without_usage;
@@ -337,8 +449,11 @@ pub(super) fn report(
             *totals.usage.entry(*unit).or_default() += amount;
         }
     }
-    let oldest: Option<i64> =
-        connection.query_row("SELECT MIN(started_ms) FROM requests", [], |row| row.get(0))?;
+    let oldest: Option<i64> = connection.query_row(
+        "SELECT MIN(started_ms) FROM requests WHERE route <> ?1",
+        [KEPT_FOR_BUDGETS],
+        |row| row.get(0),
+    )?;
     Ok(UsageReport {
         totals,
         rows: if width == 0 {
@@ -399,4 +514,215 @@ pub(super) fn connector_totals(
         })
         .collect();
     Ok(ConnectorTotals { calls, usage })
+}
+
+/// Money adds up to more than SQLite's integers hold, so whole units and the
+/// rest are summed apart.
+fn wide_sum(amount: &str) -> String {
+    format!("SUM({amount} / 1000000000), SUM({amount} % 1000000000)")
+}
+
+fn wide(row: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<u128> {
+    let part =
+        |at| -> rusqlite::Result<u128> { Ok(row.get::<_, Option<u64>>(at)?.unwrap_or(0).into()) };
+    Ok(part(at)? * 1_000_000_000 + part(at + 1)?)
+}
+
+/// A value by its name in a record. One that a later version wrote is none.
+fn named<T: serde::de::DeserializeOwned>(name: Option<String>) -> Option<T> {
+    serde_json::from_value(name?.into()).ok()
+}
+
+/// Records of one group that are alike in what their cost rests on.
+struct CostPart {
+    running: bool,
+    settlement: Option<String>,
+    source: Option<CostSource>,
+    prices: Option<PriceOrigin>,
+    reserved_unit: Option<String>,
+    unit: Option<String>,
+    overrun: bool,
+    has_cost: bool,
+    requests: u64,
+    charged: u128,
+    reserved: u128,
+}
+
+type Amounts = BTreeMap<String, u128>;
+
+fn texts(amounts: Amounts) -> BTreeMap<String, String> {
+    amounts
+        .into_iter()
+        .map(|(unit, amount)| (unit, amount_text(amount)))
+        .collect()
+}
+
+fn merge(into: &mut Amounts, from: &Amounts) {
+    for (unit, amount) in from {
+        *into.entry(unit.clone()).or_default() += amount;
+    }
+}
+
+type CostKey = (String, CostSource, Option<&'static str>);
+type CostSum = (Option<PriceOrigin>, u128, u64);
+
+#[derive(Default)]
+struct Costs {
+    /// By unit, source and prices: the amount and the requests.
+    known: BTreeMap<CostKey, CostSum>,
+    unknown: u64,
+    unsettled: (u64, Amounts),
+    held: (u64, Amounts),
+    overruns: (u64, Amounts, Amounts),
+}
+
+fn origin_name(origin: PriceOrigin) -> &'static str {
+    match origin {
+        PriceOrigin::Catalog => "catalog",
+        PriceOrigin::PriceList => "price_list",
+        PriceOrigin::Free => "free",
+        PriceOrigin::Owner => "owner",
+    }
+}
+
+impl Costs {
+    fn add(&mut self, part: &CostPart) {
+        let unit = |unit: &Option<String>| unit.clone().unwrap_or_else(|| BUDGET_CURRENCY.into());
+        let reserved = |(requests, amounts): &mut (u64, Amounts)| {
+            *requests += part.requests;
+            if let Some(unit) = &part.reserved_unit {
+                *amounts.entry(unit.clone()).or_default() += part.reserved;
+            }
+        };
+        if part.running {
+            return reserved(&mut self.held);
+        }
+        match part.settlement.as_deref() {
+            Some("released") => {}
+            Some("settled") => match part.source {
+                Some(source) if source != CostSource::Unknown && part.has_cost => {
+                    let key = (unit(&part.unit), source, part.prices.map(origin_name));
+                    let known = self.known.entry(key).or_insert((part.prices, 0, 0));
+                    known.1 += part.charged;
+                    known.2 += part.requests;
+                    if part.overrun {
+                        self.overruns.0 += part.requests;
+                        *self
+                            .overruns
+                            .1
+                            .entry(unit(&part.reserved_unit))
+                            .or_default() += part.reserved;
+                        *self.overruns.2.entry(unit(&part.unit)).or_default() += part.charged;
+                    }
+                }
+                _ => self.unknown += part.requests,
+            },
+            _ => {
+                reserved(&mut self.unsettled);
+                if part.reserved_unit.is_none() {
+                    self.unknown += part.requests;
+                }
+            }
+        }
+    }
+
+    fn merge(&mut self, other: &Self) {
+        for (key, (prices, amount, requests)) in &other.known {
+            let known = self.known.entry(key.clone()).or_insert((*prices, 0, 0));
+            known.1 += amount;
+            known.2 += requests;
+        }
+        self.unknown += other.unknown;
+        self.unsettled.0 += other.unsettled.0;
+        merge(&mut self.unsettled.1, &other.unsettled.1);
+        self.held.0 += other.held.0;
+        merge(&mut self.held.1, &other.held.1);
+        self.overruns.0 += other.overruns.0;
+        merge(&mut self.overruns.1, &other.overruns.1);
+        merge(&mut self.overruns.2, &other.overruns.2);
+    }
+
+    fn write(self, totals: &mut UsageTotals) {
+        let reserved = |(requests, amounts): (u64, Amounts)| {
+            (requests > 0).then(|| ReservedTotal {
+                requests,
+                amounts: texts(amounts),
+            })
+        };
+        let mut known = Amounts::new();
+        for ((unit, ..), (_, amount, _)) in &self.known {
+            *known.entry(unit.clone()).or_default() += amount;
+        }
+        totals.known_cost = texts(known);
+        totals.cost = self
+            .known
+            .into_iter()
+            .map(
+                |((unit, source, _), (prices, amount, requests))| CostTotal {
+                    unit,
+                    source,
+                    prices,
+                    amount: amount_text(amount),
+                    requests,
+                },
+            )
+            .collect();
+        totals.unknown_cost = self.unknown;
+        totals.unsettled = reserved(self.unsettled);
+        totals.held = reserved(self.held);
+        totals.overruns = (self.overruns.0 > 0).then(|| OverrunTotal {
+            requests: self.overruns.0,
+            reserved: texts(self.overruns.1),
+            charged: texts(self.overruns.2),
+        });
+    }
+}
+
+/// What the ended records of `scope` since `from` are charged.
+pub(super) fn charged(connection: &Connection, scope: &Scope, from: i64) -> rusqlite::Result<Sum> {
+    let mut sql = String::from(
+        "ended_ms IS NOT NULL AND started_ms >= ?1 AND details <> '{}'
+         AND json_extract(details, '$.charged') IS NOT NULL",
+    );
+    let mut values: Vec<Sql> = vec![from.into()];
+    for (column, value) in [
+        ("provider", &scope.provider),
+        ("principal", &scope.principal),
+        ("user_label", &scope.user),
+        ("app_label", &scope.app),
+        ("group_label", &scope.group),
+    ] {
+        if let Some(value) = value {
+            values.push(value.clone().into());
+            sql.push_str(&format!(" AND {column} = ?{}", values.len()));
+        }
+    }
+    let mut parts = connection.prepare(&format!(
+        "SELECT json_extract(details, '$.charged.currency'),
+                SUM(json_extract(details, '$.charged.tokens')),
+                SUM(json_extract(details, '$.charged.images')),
+                SUM(json_extract(details, '$.charged.requests')),
+                {}
+         FROM requests WHERE {sql} GROUP BY 1",
+        wide_sum("json_extract(details, '$.charged.cost')"),
+    ))?;
+    let mut found = parts.query(rusqlite::params_from_iter(&values))?;
+    let mut sum = Sum::default();
+    while let Some(row) = found.next()? {
+        let currency: Option<String> = row.get(0)?;
+        let known = currency.is_some();
+        let charge = Charge {
+            // The amount is added apart: it can be more than one record's.
+            cost: known.then_some(Nanos::ZERO),
+            tokens: row.get(1)?,
+            images: row.get(2)?,
+            requests: row.get::<_, Option<u64>>(3)?.unwrap_or(0),
+            currency: currency.clone(),
+        };
+        sum.add(&charge);
+        if currency.as_deref() == Some(BUDGET_CURRENCY) {
+            sum.usd += wide(row, 4)?;
+        }
+    }
+    Ok(sum)
 }

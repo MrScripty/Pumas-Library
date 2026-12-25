@@ -2332,6 +2332,12 @@ async fn dispatch_method(
         #[cfg(feature = "inference-plugins")]
         "clear_usage_records" => boxed(|| usage::clear_usage_records(state, params)).await,
         #[cfg(feature = "inference-plugins")]
+        "get_budgets" => boxed(|| usage::get_budgets(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_budget" => boxed(|| usage::set_budget(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "remove_budget" => boxed(|| usage::remove_budget(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
         "get_access_policy" => boxed(|| access::get_access_policy(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "set_access_grant" => boxed(|| access::set_access_grant(state, params)).await,

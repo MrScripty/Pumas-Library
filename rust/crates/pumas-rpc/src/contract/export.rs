@@ -26,7 +26,7 @@ use pumas_library::models::{
     ServingStatusResponse, ServingStatusUpdateFeed, StatusTelemetrySnapshot,
     StatusTelemetryUpdateNotification,
 };
-use pumas_library::usage::UsageReportQuery;
+use pumas_library::usage::{BudgetInput, UsageReportQuery};
 use schemars::{generate::SchemaSettings, JsonSchema};
 
 // System status, runtime profiles, serving, model operations, generated
@@ -1174,6 +1174,9 @@ pub(crate) fn desktop_contract_schema() -> Result<Value, serde_json::Error> {
         SetUsageSettingsParams,
         UsageSettingsOutcome,
         ClearUsageOutcome,
+        BudgetInput,
+        RemoveBudgetParams,
+        BudgetsOutcome,
         AccessPolicyOutcome,
         SetAccessGrantParams,
         RemoveAccessGrantParams,

@@ -1290,6 +1290,8 @@ test('runtime, serving, model-operation, artifact, Ollama, plugin and version re
     ['usage.report_refused', contract.decodeUsageReportOutcome],
     ['usage.settings', contract.decodeUsageSettingsOutcome],
     ['usage.cleared', contract.decodeClearUsageOutcome],
+    ['usage.budgets', contract.decodeBudgetsOutcome],
+    ['usage.budget_refused', contract.decodeBudgetsOutcome],
     ['access.policy', contract.decodeAccessPolicyOutcome],
     ['access.grant_refused', contract.decodeAccessGrantOutcome],
     ['access.allowed', contract.decodeCheckAccessOutcome],

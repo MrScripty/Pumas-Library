@@ -791,6 +791,9 @@ The usage ledger has these methods:
 | `get_usage_report` | `from`?, `to`? (RFC 3339), `group_by`?, `filter`? | `report` with `totals`, one row for each combination of the groupings, and `oldest`; the `settings`; `incomplete` with the reason when some requests could not be recorded |
 | `set_usage_settings` | `retention_days`; null keeps records until they are cleared | `settings`; older records are deleted at once |
 | `clear_usage_records` | none | `cleared`, the number of requests the deleted records stood for |
+| `get_budgets` | none | `budgets`, each with what is `spent`, `reserved` and `left`, and when it `resets_at` |
+| `set_budget` | `limit`, `period`, `id`?, `provider`?, and `principal`? or `user`? | `budgets` as they are now; an `id` changes that budget |
+| `remove_budget` | `id` | `budgets` as they are now |
 
 `group_by` takes `principal`, `user`, `app`, `group`, `provider`, `model`,
 `operation` and `day` (in the machine's time zone). `filter` takes the same
@@ -801,6 +804,27 @@ code, and `usage` by unit: `input_tokens`, `output_tokens`,
 `search_calls`. Usage is what the responses reported. It is never estimated:
 `without_usage` counts the requests that ran and reported none. A refusal's code
 is kept when Pumas gave it; any other error is `http_` and its status.
+
+For cloud requests the totals also hold what they cost: `cost`, one amount for
+each currency and `source` (`provider_reported`, `computed` with where the
+`prices` came from, or `free`); `known_cost`, their sum for each currency;
+`unknown_cost`, how many requests ran at a cost nothing states, which no amount
+includes; `unsettled`, those that ended without saying what they used, with what
+stays charged to budgets for them; `held`, those that are running; and
+`overruns`, those that cost more than was reserved, with both amounts. Amounts
+are exact decimal text.
+
+A budget limits cloud use, and only its owner sets it. Its `limit` is
+`{"unit": "usd", "amount": "12.50"}`, or `tokens`, `images` or `requests` with a
+whole number. Its `period` is a `kind` of `day`, `week` (from Monday), `month`,
+`rolling_days` with `days`, or `none`, which never resets; days are those of the
+machine's time zone. It covers one `provider`, one `principal` or one `user`
+label of endpoint keys, or everything when it names none. Before a request is
+sent, the most it can use is reserved in every budget that covers it, on the
+disk, so requests at the same time cannot pass a limit together. After it, what
+it did use stays charged. When Pumas is killed or the provider does not say
+what was used, the whole reservation stays charged. Clearing records does not
+clear what budgets count in their present periods.
 
 A request ends as `completed`, `failed`, `cancelled` (the caller left, or
 Pumas stopped it), `refused` (before a model ran, with its code) or `unknown`

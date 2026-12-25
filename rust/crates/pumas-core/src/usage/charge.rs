@@ -1,0 +1,168 @@
+//! What a remote request may cost, and what it did (ADR 0018 section 7).
+//!
+//! A record's `details` holds this as JSON. Before a request is sent its
+//! upper bound is reserved, and the row on the disk already says `unsettled`:
+//! if Pumas is killed, the whole reservation stays charged without anything
+//! having to be written then.
+
+use super::money::Nanos;
+use crate::remote_providers::pricing::PriceOrigin;
+use serde::{Deserialize, Serialize};
+
+/// The currency budgets and spend caps are in.
+pub const BUDGET_CURRENCY: &str = "USD";
+
+/// What counts against budgets. A part that is not known is absent, never
+/// zero.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Charge {
+    /// Billionths of `currency`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<Nanos>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// Input and output tokens together.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub images: Option<u64>,
+    pub requests: u64,
+}
+
+/// Where a request's cost comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum CostSource {
+    /// The provider's answer states it.
+    ProviderReported,
+    /// The reported usage times the prices the reservation was made with.
+    Computed,
+    /// The provider charges no money.
+    Free,
+    /// Nothing says what it cost.
+    Unknown,
+}
+
+/// The prices a cost was reserved and computed with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PriceBasis {
+    pub origin: PriceOrigin,
+    /// When they were read or entered. RFC 3339.
+    pub observed_at: String,
+}
+
+/// What a request cost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequestCost {
+    /// Billionths of `unit`; absent when it is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount: Option<Nanos>,
+    /// The currency.
+    pub unit: String,
+    pub source: CostSource,
+    /// For a computed cost, the prices' source and time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prices: Option<PriceBasis>,
+}
+
+/// How a reservation ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum SettlementKind {
+    /// The provider may still bill it: all of it stays charged.
+    Unsettled,
+    /// The charge is what the request used.
+    Settled,
+    /// The provider did not run the request.
+    Released,
+}
+
+/// What is known when a request that had a reservation is over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Settlement {
+    /// The provider was not reached, or refused to run the request.
+    Released,
+    /// The answer ended with what was used.
+    Used {
+        cost: RequestCost,
+        tokens: Option<u64>,
+        images: Option<u64>,
+    },
+}
+
+/// A record's `details`. An absent part does not apply to the record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Details {
+    /// Taken over from an earlier version's counters.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub carried_over: bool,
+    /// The upper bound that was reserved.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reserved: Option<Charge>,
+    /// What counts against budgets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub charged: Option<Charge>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub settlement: Option<SettlementKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<RequestCost>,
+    /// It cost more than was reserved.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub overrun: bool,
+}
+
+impl Details {
+    /// The record of a request whose `reserved` is held.
+    pub(super) fn held(reserved: Charge) -> Self {
+        Self {
+            charged: Some(reserved.clone()),
+            reserved: Some(reserved),
+            settlement: Some(SettlementKind::Unsettled),
+            ..Self::default()
+        }
+    }
+
+    /// The same record once the request is over. Without a settlement all of
+    /// the reservation stays charged.
+    pub(super) fn ended(reserved: Charge, settlement: Option<Settlement>) -> Self {
+        let held = Self::held(reserved);
+        match settlement {
+            None => held,
+            Some(Settlement::Released) => Self {
+                charged: Some(Charge::default()),
+                settlement: Some(SettlementKind::Released),
+                ..held
+            },
+            Some(Settlement::Used {
+                cost,
+                tokens,
+                images,
+            }) => {
+                let bound = held.reserved.as_ref();
+                let reserved_cost = bound.and_then(|bound| bound.cost);
+                Self {
+                    overrun: reserved_cost.is_some() && cost.amount > reserved_cost,
+                    charged: Some(Charge {
+                        currency: cost.amount.is_some().then(|| cost.unit.clone()),
+                        cost: cost.amount,
+                        // A figure the answer left out is charged as reserved.
+                        tokens: tokens.or(bound.and_then(|bound| bound.tokens)),
+                        images: images.or(bound.and_then(|bound| bound.images)),
+                        requests: 1,
+                    }),
+                    settlement: Some(SettlementKind::Settled),
+                    cost: Some(cost),
+                    ..held
+                }
+            }
+        }
+    }
+
+    pub(super) fn json(&self) -> String {
+        // Only text, numbers and flags: it cannot fail.
+        serde_json::to_string(self).unwrap_or_else(|_| "{}".to_owned())
+    }
+}

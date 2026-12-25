@@ -17,10 +17,10 @@ use super::super::model_operations::{
 };
 use super::super::{
     AccessGrant, AccessGrantOutcome, AccessPolicyOutcome, AccessPrincipal, AccessSettingsOutcome,
-    CheckAccessOutcome, ClearUsageOutcome, EndpointKeyOutcome, LauncherVersionOutcome,
-    OllamaCreateModelOutcome, OllamaModelsOutcome, OllamaRunningModelsOutcome,
-    OperationStatusOutcome, PluginsOutcome, RuntimeProfileStopOutcome, UsageReportOutcome,
-    UsageSettingsOutcome,
+    BudgetsOutcome, CheckAccessOutcome, ClearUsageOutcome, EndpointKeyOutcome,
+    LauncherVersionOutcome, OllamaCreateModelOutcome, OllamaModelsOutcome,
+    OllamaRunningModelsOutcome, OperationStatusOutcome, PluginsOutcome, RuntimeProfileStopOutcome,
+    UsageReportOutcome, UsageSettingsOutcome,
 };
 use pumas_library::access::{
     DenialCode, EndpointKeyRecord, ModelRef, ModelSelector, OperationName, Principal,
@@ -36,8 +36,10 @@ use pumas_library::models::{
     UnserveModelResponse,
 };
 use pumas_library::plugins::{ApiEndpoint, PanelSection};
+use pumas_library::remote_providers::pricing::PriceOrigin;
 use pumas_library::usage::{
-    Outcome, UsageReport, UsageReportRow, UsageSettings, UsageTotals, UsageUnit,
+    Budget, BudgetLimit, BudgetPeriod, BudgetStatus, CostSource, CostTotal, Outcome, OverrunTotal,
+    ReservedTotal, UsageReport, UsageReportRow, UsageSettings, UsageTotals, UsageUnit,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -547,13 +549,70 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
 
 /// One reply of each usage ledger method.
 fn usage_fixtures() -> Value {
+    let amounts = |amount: &str| BTreeMap::from([("USD".to_owned(), amount.to_owned())]);
+    let reserved = ReservedTotal {
+        requests: 1,
+        amounts: amounts("0.10"),
+    };
     let totals = UsageTotals {
         requests: 4,
         outcomes: Outcome::ALL.map(|outcome| (outcome, 1)).into(),
         refusals: [("access_denied".to_owned(), 1)].into(),
         usage: UsageUnit::ALL.map(|unit| (unit, 1.5)).into(),
         without_usage: 1,
+        cost: vec![
+            CostTotal {
+                unit: "USD".into(),
+                source: CostSource::ProviderReported,
+                prices: None,
+                amount: "1.25".into(),
+                requests: 2,
+            },
+            CostTotal {
+                unit: "USD".into(),
+                source: CostSource::Computed,
+                prices: Some(PriceOrigin::PriceList),
+                amount: "0.0125".into(),
+                requests: 1,
+            },
+        ],
+        known_cost: amounts("1.2625"),
+        unknown_cost: 1,
+        unsettled: Some(reserved.clone()),
+        held: Some(reserved),
+        overruns: Some(OverrunTotal {
+            requests: 1,
+            reserved: amounts("0.10"),
+            charged: amounts("0.20"),
+        }),
     };
+    let budget = |id: &str, period, limit| BudgetStatus {
+        budget: Budget {
+            id: id.into(),
+            provider: Some("openrouter".into()),
+            principal: Some("owner".into()),
+            user: None,
+            period,
+            limit,
+            created_at: "2026-12-25T00:00:00+00:00".into(),
+        },
+        spent: "1.25".into(),
+        reserved: "0.10".into(),
+        left: "3.65".into(),
+        used_fraction: 0.27,
+        period_start: "2026-12-01T00:00:00+01:00".into(),
+        resets_at: Some("2027-01-01T00:00:00+01:00".into()),
+        unknown_cost: 0,
+    };
+    let dollars = BudgetLimit::Usd { amount: "5".into() };
+    let budgets = [
+        (BudgetPeriod::Day, BudgetLimit::Tokens { amount: 1_000 }),
+        (BudgetPeriod::Week, BudgetLimit::Images { amount: 10 }),
+        (BudgetPeriod::Month, dollars.clone()),
+        (BudgetPeriod::RollingDays { days: 30 }, dollars),
+        (BudgetPeriod::None, BudgetLimit::Requests { amount: 100 }),
+    ]
+    .map(|(period, limit)| budget("fixture", period, limit));
     serde_json::json!({
         "report": UsageReportOutcome {
             success: true,
@@ -586,6 +645,16 @@ fn usage_fixtures() -> Value {
             reason: None,
         },
         "cleared": ClearUsageOutcome { success: true, cleared: 4, reason: None },
+        "budgets": BudgetsOutcome {
+            success: true,
+            budgets: Some(budgets.into()),
+            reason: None,
+        },
+        "budget_refused": BudgetsOutcome {
+            success: false,
+            budgets: None,
+            reason: Some("fixture".into()),
+        },
     })
 }
 

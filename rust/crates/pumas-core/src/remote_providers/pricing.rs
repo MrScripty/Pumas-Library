@@ -73,6 +73,11 @@ impl Amount {
         self.digits == 0
     }
 
+    /// The digits, and how many of them follow the decimal point.
+    pub(crate) fn parts(self) -> (u128, u32) {
+        (self.digits, self.scale)
+    }
+
     /// The amount times ten to the `places`.
     pub fn shifted(self, places: u32) -> Option<Self> {
         if places <= self.scale {
@@ -88,6 +93,11 @@ impl Amount {
             .digits
             .checked_mul(10u128.checked_pow(places - self.scale)?)?;
         Some(Self { digits, scale: 0 })
+    }
+
+    pub(crate) fn divided_by_ten(self) -> Option<Self> {
+        let scale = self.scale + 1;
+        (scale <= MAX_SCALE).then(|| Self { scale, ..self }.trimmed())
     }
 
     fn trimmed(mut self) -> Self {
@@ -273,7 +283,7 @@ impl PriceCondition {
             }
     }
 
-    fn applies_on(&self, today: NaiveDate) -> bool {
+    pub(super) fn applies_on(&self, today: NaiveDate) -> bool {
         let day = |text: &Option<String>| {
             text.as_deref()
                 .and_then(|text| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok())

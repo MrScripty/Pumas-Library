@@ -758,7 +758,7 @@ async fn extracts_processor_component_class_names_and_chat_templates() {
     let (_temp_dir, library) = setup_library().await;
     let model_id = "vlm/example/component-evidence";
     let model_dir = library.build_model_path("vlm", "example", "component-evidence");
-    tokio::fs::create_dir_all(model_dir.join("chat_templates"))
+    tokio::fs::create_dir_all(model_dir.join("additional_chat_templates"))
         .await
         .unwrap();
     tokio::fs::write(
@@ -792,7 +792,7 @@ async fn extracts_processor_component_class_names_and_chat_templates() {
     .await
     .unwrap();
     tokio::fs::write(
-        model_dir.join("chat_templates/default.jinja"),
+        model_dir.join("additional_chat_templates/tool_use.jinja"),
         "{{ messages }}",
     )
     .await
@@ -835,8 +835,16 @@ async fn extracts_processor_component_class_names_and_chat_templates() {
     }));
     assert!(facts.components.iter().any(|component| {
         component.kind == ProcessorComponentKind::ChatTemplate
-            && component.relative_path.as_deref() == Some("chat_templates/default.jinja")
+            && component.relative_path.as_deref()
+                == Some("additional_chat_templates/tool_use.jinja")
     }));
+    // The manifest covers the file too, so changing it refreshes the facts.
+    assert!(facts
+        .inspection_manifest
+        .unwrap()
+        .entries
+        .iter()
+        .any(|entry| entry.relative_path == "additional_chat_templates/tool_use.jinja"));
 }
 
 #[tokio::test]

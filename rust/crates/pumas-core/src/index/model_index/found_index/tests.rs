@@ -410,3 +410,21 @@ fn damaged_schema_pages_are_survived() {
         }
     }
 }
+
+/// The folder for private copies is this computer's own (`/var` on macOS is
+/// a link).
+#[cfg(unix)]
+#[test]
+fn a_private_copy_may_be_behind_a_link() {
+    let temp = tempfile::tempdir().unwrap();
+    let real = folder(&temp).join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::rename(index(&temp), real.join("models.db")).unwrap();
+    let link = folder(&temp).join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let path = link.join("models.db");
+    let models = read_found_index(&path, FoundIndexAccess::PrivateCopy, soon()).unwrap();
+    assert_eq!(models.len(), 1);
+    // On its drive, the same link is refused.
+    assert!(read(&path).is_err());
+}

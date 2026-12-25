@@ -111,11 +111,13 @@ pub(crate) fn read_found_index(
     deadline: Instant,
 ) -> std::result::Result<Vec<std::result::Result<FoundIndexModel, String>>, FoundIndexError> {
     let settled;
-    let path = match access {
-        FoundIndexAccess::InPlace => path,
+    let (path, links) = match access {
+        // A link anywhere in the path is refused, also one put there now.
+        FoundIndexAccess::InPlace => (path, OpenFlags::SQLITE_OPEN_NOFOLLOW),
+        // This computer's own folders may be behind links.
         FoundIndexAccess::PrivateCopy => {
             settled = settle(path, deadline)?;
-            &settled
+            (settled.as_path(), OpenFlags::empty())
         }
     };
     let own_indexes = check_schema(path)?;
@@ -124,7 +126,7 @@ pub(crate) fn read_found_index(
         OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_URI
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            | links,
     )?;
     limit(&mut conn, deadline)?;
     conn.execute_batch(

@@ -102,6 +102,7 @@ def child_environment(root):
         "XDG_STATE_HOME": str(root / "state"),
         "XDG_RUNTIME_DIR": str(root / "run"),
         "PUMAS_REGISTRY_DB_PATH": str(root / "registry.db"),
+        "PUMAS_VOLUME_ROOTS": "",  # looks at, and marks, no real drive
     }
     if sys.platform == "win32":
         # Read the OS directory from the OS, never from an ambient override.

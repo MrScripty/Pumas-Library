@@ -186,9 +186,19 @@ fn put(
     placed
 }
 
-/// Put a marker of `bytes` at `path` whole, or not at all. `false` when
-/// something is there; it stays.
+/// Put a marker of `bytes` at `path`. `false` when something is there; it
+/// stays.
 fn place(state: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    match written(state, bytes)?.persist_noclobber(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        Err(error) if cannot_refuse(&error.error) => reserve(path, error.path),
+        Err(error) => Err(error.error),
+    }
+}
+
+/// A complete file beside the marker, with its rights.
+fn written(state: &Path, bytes: &[u8]) -> std::io::Result<tempfile::TempPath> {
     let mut builder = tempfile::Builder::new();
     builder.prefix(".volume.json-");
     // Other computers and users read it.
@@ -200,31 +210,53 @@ fn place(state: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
     let mut file = builder.tempfile_in(state)?;
     file.write_all(bytes)?;
     file.as_file().sync_all()?;
-    match file.persist_noclobber(path) {
-        Ok(_) => Ok(true),
-        Err(error) => match error.error.kind() {
-            std::io::ErrorKind::AlreadyExists => Ok(false),
-            // exFAT and FAT on macOS cannot rename without replacing.
-            std::io::ErrorKind::Unsupported => create(path, bytes),
-            _ => Err(error.error),
-        },
-    }
+    Ok(file.into_temp_path())
 }
 
-/// Like [`place`], where the filesystem has no such rename. The name is
-/// taken first, and given up if the content cannot be written.
-fn create(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
-    let mut file = match std::fs::File::create_new(path) {
-        Ok(file) => file,
+/// Whether the filesystem has no rename that refuses to replace: exFAT and
+/// FAT on macOS, whose code for it Rust does not call unsupported.
+fn cannot_refuse(error: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ENOTSUP) {
+        return true;
+    }
+    error.kind() == std::io::ErrorKind::Unsupported
+}
+
+/// Like [`place`], where the filesystem has no such rename: take the name
+/// with an empty file, then put the complete one over it.
+fn reserve(path: &Path, complete: tempfile::TempPath) -> std::io::Result<bool> {
+    match std::fs::File::create_new(path) {
+        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
         Err(error) => return Err(error),
-    };
-    let written = file.write_all(bytes).and_then(|()| file.sync_all());
-    drop(file);
-    if written.is_err() {
-        let _ = std::fs::remove_file(path);
     }
-    written.map(|()| true)
+    complete.persist(path).map(|()| true).map_err(|error| {
+        let _ = std::fs::remove_file(path);
+        error.error
+    })
+}
+
+/// How long an empty marker may be another Pumas's [`reserve`]. After that
+/// it is what an interrupted one left, and holds nothing.
+const RESERVED_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn clear_reserved(path: &Path) -> Result<(), NotMarked> {
+    let left = std::fs::symlink_metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .is_ok_and(|at| at.elapsed().is_ok_and(|age| age >= RESERVED_FOR));
+    let unavailable = |reason: String| (MainDriveMarkerState::Unavailable, reason);
+    if !left {
+        return Err(unavailable(
+            "another Pumas is marking this drive now".into(),
+        ));
+    }
+    std::fs::remove_file(path).map_err(|error| {
+        unavailable(format!(
+            "{} is empty and cannot be removed: {error}",
+            platform_display_path(path)
+        ))
+    })
 }
 
 fn existing_marker(top: &Path, path: &Path) -> Result<Option<VolumeMarker>, NotMarked> {
@@ -260,6 +292,9 @@ fn existing_marker(top: &Path, path: &Path) -> Result<Option<VolumeMarker>, NotM
     else {
         return Ok(None);
     };
+    if bytes.is_empty() {
+        return clear_reserved(path).map(|()| None);
+    }
     serde_json::from_slice(&bytes)
         .map(Some)
         .map_err(|error| unread(error.to_string()))
@@ -537,7 +572,9 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         for (name, put) in [
             ("renamed", place as fn(&Path, &Path, &[u8]) -> _),
-            ("created", |_, path, bytes| create(path, bytes)),
+            ("reserved", |state, path, bytes| {
+                reserve(path, written(state, bytes)?)
+            }),
         ] {
             let path = temp.path().join(name);
             assert!(put(temp.path(), &path, b"first").unwrap());
@@ -545,5 +582,35 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), b"first");
         }
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 2);
+        assert!(cannot_refuse(&std::io::ErrorKind::Unsupported.into()));
+        #[cfg(unix)]
+        assert!(cannot_refuse(&std::io::Error::from_raw_os_error(
+            libc::ENOTSUP
+        )));
+        assert!(!cannot_refuse(&std::io::ErrorKind::PermissionDenied.into()));
+    }
+
+    /// What an interrupted marking leaves is empty. A new one waits for it
+    /// only as long as it could still be going on.
+    #[test]
+    fn an_empty_marker_left_behind_is_made_again() {
+        let (_temp, top, mounts) = drive();
+        let root = library(&top, "pumas/models");
+        std::fs::create_dir(top.join(VOLUME_STATE_DIR)).unwrap();
+        let empty = std::fs::File::create(marker_path(&top)).unwrap();
+        assert_eq!(
+            mark_main_drive(&mounts, &root).state,
+            MainDriveMarkerState::Unavailable
+        );
+        assert_eq!(std::fs::metadata(marker_path(&top)).unwrap().len(), 0);
+        empty
+            .set_modified(std::time::SystemTime::now() - 2 * RESERVED_FOR)
+            .unwrap();
+        drop(empty);
+        assert_eq!(
+            mark_main_drive(&mounts, &root).state,
+            MainDriveMarkerState::Marked
+        );
+        assert_eq!(read(&top).library_path.as_deref(), Some("pumas/models"));
     }
 }

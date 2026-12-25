@@ -269,6 +269,7 @@ class TorchValidationTests(unittest.TestCase):
 
         self.assertIsNot(first, second)
         self.assertIsNot(first.state.model_manager, second.state.model_manager)
+        self.assertIn("/health", first_paths)
         self.assertEqual(len(first_paths), len(set(first_paths)))
         self.assertEqual(first_paths, second_paths)
 

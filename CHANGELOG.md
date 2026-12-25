@@ -45,6 +45,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   change, on models that start from one.
 - Image-to-image models without reference images, such as FLUX.1 Fill and
   SDXL inpainting, now accept an image to edit.
+- Model cards are shown formatted, with headings, lists, wide tables, code and
+  the images stored with the model. The facts at the top of a card (license,
+  base model, languages and so on) are listed by name. Markdown licenses and
+  your own notes use the same display. Nothing loads from the web when you
+  open a card; a file that is not stored shows a placeholder with the reason.
+- `get_model_documents` also returns each document's `format`, `body`,
+  `front_matter` and `assets`. `content` is unchanged.
 - The library crate has one access policy (`pumas_library::access`): grants
   say which models the owner, a plugin or an endpoint key may use, for local
   models and for models of remote providers. Endpoint keys are kept in the OS
@@ -107,6 +114,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Before, only requests with an image did.
 - The **Try it** panel no longer shows Width and Height twice for models that
   take an image.
+- Rescanning or rebuilding the library no longer loses your review edits, their
+  history, dependency choices or link exclusions. Before, a deep scan removed
+  them for every model, and a normal start or rescan removed them for any model
+  whose folder was away for a moment, for example with its drive unplugged.
+- A model whose files are missing stays in the list, marked **Files missing**
+  with the reason, and returns to normal when its files do. It can be deleted,
+  and a new download or import may take its place. Before, it disappeared with
+  everything you had recorded about it.
+- A model folder you move by hand keeps its review edits, dependency choices and
+  link exclusions at the new place.
+- Downloading or importing a missing model again keeps your review edits and
+  their history. The list shows the details of the new files until you review
+  the model again.
+- An interrupted download no longer leaves its temporary details behind as the
+  model's original ones.
+- A model folder renamed onto a missing model is not joined with it when you
+  have recorded something about both. The log says how to settle it.
+- The library consistency report no longer lists a model that is marked as
+  missing under `stale_index_rows`.
+- Automatic duplicate cleanup leaves a copy in place, and reports it, when you
+  have recorded something about that copy.
+- The library database (`models.db`) no longer grows while nothing changes.
+  Starting, scanning and rebuilding an unchanged library add no rows. Older
+  versions could add one row per scan for some models; one library reached
+  3.35 GB with 14 MB of contents.
+- A library database that is much larger than its contents shrinks by itself
+  right after the first start of this version. The start does not wait for it.
+  The library may answer late for about a second, longer on a slow disk. The
+  log names the table that grew. If there is not enough room for it, the
+  database stays as it is, the log says why, and Pumas tries again at the next
+  start or full reconciliation.
+- The library update feed keeps only the latest event of each kind for each
+  model. Programs that follow it still receive every change they have not seen,
+  and are still told to read the library again when their cursor cannot be
+  answered.
 - Moving the pointer off a hold-to-delete button now cancels the delete. It
   used to carry on, and deleted the model or cancelled the download even
   though the pointer had left the button.

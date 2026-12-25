@@ -1,5 +1,5 @@
 import path from 'path';
-import { defineConfig } from 'vite';
+import { defaultClientConditions, defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { devServerCspPlugin } from './src/config/devServerCsp';
 
@@ -26,6 +26,9 @@ export default defineConfig(({ mode }) => {
     // its HMR WebSocket.
     plugins: [react(), devServerCspPlugin(DEV_SERVER_HOST, DEV_SERVER_PORT)],
     resolve: {
+      // Documents are parsed in a worker, which has no `document`: packages with
+      // a build for workers must not give it their build for pages.
+      conditions: ['worker', ...defaultClientConditions],
       alias: {
         '@app-entry': path.resolve(
           __dirname,

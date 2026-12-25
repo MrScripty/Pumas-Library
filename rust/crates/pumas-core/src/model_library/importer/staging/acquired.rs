@@ -179,7 +179,7 @@ impl ModelImporter {
             let grant = Arc::new(authority.root().try_acquire_execution_grant()?);
             let target = authority.root().resolve(&target_path)?;
             let model_id = target.library_model_id();
-            if self.library.index().get(&model_id)?.is_some() {
+            if self.library.index().holds_model(&model_id)? {
                 return Err(invalid_filename("Model identity already exists in the index; reconcile the existing asset before importing"));
             }
             let guard = authority

@@ -1,6 +1,8 @@
 //! SQLite model index for storing and querying model metadata.
 
 mod catalog_snapshot;
+mod content_change;
+pub(crate) use content_change::same_model;
 mod dependency_profiles;
 mod publication_projection;
 pub(crate) use publication_projection::ProjectionCommit;
@@ -10,10 +12,18 @@ mod governance;
 mod intent_declarations;
 mod metadata_overlays;
 mod model_library_updates;
+mod model_records;
+pub(crate) use model_records::{same_files, AUTOMATIC_BINDING_ACTOR};
 mod model_selector_snapshot;
 mod package_facts_cache;
+#[cfg(test)]
+mod record_testing;
 mod schema_identity;
+mod space;
+#[cfg(test)]
+mod space_tests;
 use schema_identity::IndexSchemaIdentity;
+pub use space::{IndexSpace, IndexTableSpace};
 
 pub(crate) use intent_declarations::{
     BoundTarget, IntentDeclarationRecord, IntentDeclarationRelease, IntentDeletionClaimResult,
@@ -262,6 +272,7 @@ pub struct ModelIndex {
     fts5_config: FTS5Config,
     update_tx: broadcast::Sender<ModelLibraryUpdateEvent>,
     _store_lifetime: crate::platform::store_lifetime::StoreLifetime,
+    last_postponed: Arc<space::LastPostponed>,
 }
 
 impl ModelIndex {
@@ -303,6 +314,7 @@ impl ModelIndex {
         // Ensure schema, including the FTS5 search projection, as one unit.
         Self::ensure_index_schema(&mut conn, &fts5_config)?;
         Self::ensure_intent_schema(&mut conn)?;
+        Self::guard_person_records(&conn)?;
 
         Ok(Self {
             _store_lifetime: store_lifetime,
@@ -310,6 +322,7 @@ impl ModelIndex {
             conn: Arc::new(Mutex::new(conn)),
             fts5_config,
             update_tx,
+            last_postponed: Default::default(),
         })
     }
 
@@ -328,6 +341,7 @@ impl ModelIndex {
             conn: Arc::new(Mutex::new(conn)),
             fts5_config: FTS5Config::default(),
             update_tx,
+            last_postponed: Default::default(),
         })
     }
 
@@ -413,8 +427,8 @@ impl ModelIndex {
 
     /// Insert or update a model record.
     ///
-    /// Returns `true` when SQLite inserted or updated a row and `false` when the
-    /// existing row already matched the projected record.
+    /// Returns `true` when the content changed and `false` when the existing row
+    /// already says the same (`content_change`).
     pub fn upsert(&self, record: &ModelRecord) -> Result<bool> {
         let mut conn = self.conn.lock().map_err(|_| PumasError::Database {
             message: "Failed to acquire connection lock".into(),
@@ -434,30 +448,39 @@ impl ModelIndex {
         conn: &Connection,
         record: &ModelRecord,
     ) -> Result<(bool, Option<i64>)> {
-        let tags_json = serde_json::to_string(&record.tags)?;
-        let hashes_json = serde_json::to_string(&record.hashes)?;
-        let metadata_json = serde_json::to_string_pretty(&record.metadata)?;
-
-        let existing_hashes: Option<String> = conn
+        let (existing, arrival) = match conn
             .query_row(
-                "SELECT hashes_json FROM models WHERE id = ?1",
+                "SELECT id, path, cleaned_name, official_name, model_type,
+                        tags_json, hashes_json, metadata_json, updated_at
+                 FROM models WHERE id = ?1",
                 params![record.id],
-                |row| row.get(0),
+                Self::row_to_record,
             )
-            .optional()?;
-        // HashMap key order is not a model change. Retain the stored encoding
-        // when its hashes match, leaving every other SQL update guard intact.
-        let hashes_json = match existing_hashes.as_ref() {
-            Some(stored)
-                if serde_json::from_str::<HashMap<String, String>>(stored)
-                    .is_ok_and(|hashes| hashes == record.hashes) =>
-            {
-                stored.clone()
+            .optional()
+        {
+            Ok(Some(stored)) if same_model(&stored, record) => {
+                if stored.updated_at != record.updated_at || stored.metadata != record.metadata {
+                    // Scans compare this time with the files' own, so it moves
+                    // with them. In place, and nothing to announce.
+                    conn.execute(
+                        "UPDATE models SET updated_at = ?2, metadata_json = ?3 WHERE id = ?1",
+                        params![
+                            record.id,
+                            record.updated_at,
+                            serde_json::to_string_pretty(&record.metadata)?
+                        ],
+                    )?;
+                }
+                return Ok((false, None));
             }
-            _ => hashes_json,
+            Ok(Some(stored)) => (true, model_records::FilesArrived::between(&stored, record)),
+            Ok(None) => (false, None),
+            // A row that cannot be read is repaired by writing it again.
+            Err(rusqlite::Error::FromSqlConversionFailure(..)) => (true, None),
+            Err(error) => return Err(error.into()),
         };
-        let existing = existing_hashes.is_some();
-        let changed = conn.execute(
+
+        conn.execute(
             "INSERT INTO models (id, path, cleaned_name, official_name, model_type,
                                  tags_json, hashes_json, metadata_json, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
@@ -469,48 +492,39 @@ impl ModelIndex {
                  tags_json=excluded.tags_json,
                  hashes_json=excluded.hashes_json,
                  metadata_json=excluded.metadata_json,
-                 updated_at=excluded.updated_at
-             WHERE path != excluded.path
-                OR cleaned_name != excluded.cleaned_name
-                OR official_name != excluded.official_name
-                OR model_type != excluded.model_type
-                OR tags_json != excluded.tags_json
-                OR hashes_json != excluded.hashes_json
-                OR metadata_json != excluded.metadata_json
-                OR updated_at != excluded.updated_at",
+                 updated_at=excluded.updated_at",
             params![
                 record.id,
                 record.path,
                 record.cleaned_name,
                 record.official_name,
                 record.model_type,
-                tags_json,
-                hashes_json,
-                metadata_json,
+                serde_json::to_string(&record.tags)?,
+                serde_json::to_string(&record.hashes)?,
+                serde_json::to_string_pretty(&record.metadata)?,
                 record.updated_at,
             ],
-        )? > 0;
-
-        let mut event = None;
-        if changed {
-            debug!("Upserted model: {}", record.id);
-            let change_kind = if existing {
-                ModelLibraryChangeKind::MetadataModified
-            } else {
-                ModelLibraryChangeKind::ModelAdded
-            };
-            let event_id = Self::append_model_library_update_event_with_conn(
-                conn,
-                &record.id,
-                change_kind,
-                ModelFactFamily::ModelRecord,
-                ModelLibraryRefreshScope::SummaryAndDetail,
-                None,
-                Some(record.updated_at.clone()),
-            )?;
-            event = Some(event_id);
+        )?;
+        debug!("Upserted model: {}", record.id);
+        if let Some(arrival) = arrival {
+            Self::renew_baseline(conn, record, arrival)?;
         }
-        Ok((changed, event))
+
+        let change_kind = if existing {
+            ModelLibraryChangeKind::MetadataModified
+        } else {
+            ModelLibraryChangeKind::ModelAdded
+        };
+        let event_id = Self::append_model_library_update_event_with_conn(
+            conn,
+            &record.id,
+            change_kind,
+            ModelFactFamily::ModelRecord,
+            ModelLibraryRefreshScope::SummaryAndDetail,
+            None,
+            Some(record.updated_at.clone()),
+        )?;
+        Ok((true, Some(event_id)))
     }
 
     /// Replace `old_id` with `record.id` while preserving durable references.
@@ -834,41 +848,6 @@ impl ModelIndex {
         Ok(models)
     }
 
-    /// Delete a model by ID.
-    ///
-    /// The row removal and its durable update-feed event commit together, so a
-    /// cursor-following consumer can never miss a removal that took effect.
-    pub fn delete(&self, id: &str) -> Result<bool> {
-        let mut conn = self.conn.lock().map_err(|_| PumasError::Database {
-            message: "Failed to acquire connection lock".to_string(),
-            source: None,
-        })?;
-
-        let tx = conn.transaction()?;
-        let rows_affected = tx.execute("DELETE FROM models WHERE id = ?1", params![id])?;
-        let event_id = if rows_affected > 0 {
-            Some(Self::append_model_library_update_event_with_conn(
-                &tx,
-                id,
-                ModelLibraryChangeKind::ModelRemoved,
-                ModelFactFamily::ModelRecord,
-                ModelLibraryRefreshScope::SummaryAndDetail,
-                None,
-                None,
-            )?)
-        } else {
-            None
-        };
-        tx.commit()?;
-
-        if let Some(event_id) = event_id {
-            debug!("Deleted model: {}", id);
-            self.publish_model_library_update_event_with_conn(&conn, event_id)?;
-        }
-
-        Ok(rows_affected > 0)
-    }
-
     /// Search models using FTS5 full-text search.
     pub fn search(
         &self,
@@ -1110,6 +1089,7 @@ impl ModelIndex {
 
     /// Find a model by hash value (sha256 or blake3).
     ///
+    /// A model whose files are there is preferred to one whose files are missing.
     /// Searches the `hashes_json` column using SQLite's `json_extract()` for
     /// matching hash values. Used by the library merge system for content-based
     /// duplicate detection.
@@ -1126,8 +1106,9 @@ impl ModelIndex {
                  FROM models
                  WHERE json_extract(hashes_json, '$.sha256') = ?1
                     OR json_extract(hashes_json, '$.blake3') = ?1
+                 ORDER BY instr(metadata_json, ?2) > 0, id
                  LIMIT 1",
-                params![hash],
+                params![hash, model_records::MODEL_FILES_MISSING],
                 Self::row_to_record,
             )
             .optional()?;
@@ -1209,49 +1190,6 @@ impl ModelIndex {
         // Use query_row since PRAGMA wal_checkpoint returns results
         let _: i32 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))?;
         debug!("Checkpointed WAL");
-        Ok(())
-    }
-
-    /// Clear all models from the index.
-    ///
-    /// The removals and their update-feed events commit as one transaction.
-    pub fn clear(&self) -> Result<()> {
-        let mut conn = self.conn.lock().map_err(|_| PumasError::Database {
-            message: "Failed to acquire connection lock".to_string(),
-            source: None,
-        })?;
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-
-        let removed_ids = {
-            let mut stmt = tx.prepare("SELECT id FROM models ORDER BY id ASC")?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            rows
-        };
-
-        // Delete from FTS5 table first, then models table.
-        // This avoids "Execute returned results" error from FTS5 triggers since the
-        // AFTER DELETE trigger will find nothing to delete from the FTS5 table.
-        let fts_table = &self.fts5_config.table_name;
-        tx.execute_batch(&format!("DELETE FROM {}; DELETE FROM models;", fts_table))?;
-        let mut event_ids = Vec::with_capacity(removed_ids.len());
-        for model_id in removed_ids {
-            event_ids.push(Self::append_model_library_update_event_with_conn(
-                &tx,
-                &model_id,
-                ModelLibraryChangeKind::ModelRemoved,
-                ModelFactFamily::ModelRecord,
-                ModelLibraryRefreshScope::SummaryAndDetail,
-                None,
-                None,
-            )?);
-        }
-        tx.commit()?;
-        for event_id in event_ids {
-            self.publish_model_library_update_event_with_conn(&conn, event_id)?;
-        }
-        debug!("Cleared model index");
         Ok(())
     }
 }
@@ -1477,7 +1415,7 @@ mod tests {
 
     #[test]
     fn test_upsert_still_reports_each_semantic_record_change() {
-        for field in 0..8 {
+        for field in 0..7 {
             let (index, _temp) = create_test_index();
             let record = create_test_record("changed-row", "Changed Row", "llm");
             index.upsert(&record).unwrap();
@@ -1493,7 +1431,6 @@ mod tests {
                     changed.hashes.insert("sha256".into(), "new-hash".into());
                 }
                 6 => changed.metadata["family"] = serde_json::json!("updated"),
-                7 => changed.updated_at = "2024-01-02T00:00:00Z".into(),
                 _ => unreachable!(),
             }
             assert!(index.upsert(&changed).unwrap(), "field {field}");

@@ -7,6 +7,7 @@ mod conversion;
 mod gateway_stream;
 mod intent;
 pub(crate) mod links;
+pub(crate) mod model_card_assets;
 #[cfg(feature = "inference-plugins")]
 mod model_operations;
 mod models;

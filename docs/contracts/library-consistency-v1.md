@@ -30,7 +30,7 @@ reason naming the field.
 | `models_checked` | Model directories examined. |
 | `misfiled_models` | Models whose storage bucket (first ID segment) differs from their category, whose record differs from what their files now say, or whose family directory differs from their recorded family. Each names `storage_bucket`, `recorded_category`, `category`, `category_source` (the evidence), `target_model_id` (absent when only the record changes), a `reason`, and, when the repair cannot place it, `blocked_reason` (text for people), `blocked_code` (why, as a code) and `needs_confirmation` (`true` when only a person's choice of category settles it). |
 | `empty_directories` | Library-relative directories whose whole tree holds no file. Storage bucket directories and hidden (Pumas-private) directories are not listed. |
-| `stale_index_rows` | Index rows whose model directory does not exist. Reported only; `refresh_model_index` reconciles them. |
+| `stale_index_rows` | Index rows whose model directory does not exist and that are not marked as missing yet. Reported only; `refresh_model_index` marks them. A marked model is in the catalog with `filesMissing`, not here. |
 | `unindexed_models` | Model directories with metadata but no index row. Reported only, as above. |
 | `downloads_without_model` | Completed downloads in this session whose record names no library model. |
 | `repairs` | One entry per action: `action` (`relocate`, `update_record`, `remove_empty_directory`), `subject`, `target`, `outcome` (`planned`, `applied`, `refused`), and for a refusal its `reason` (text for people), `reason_code` and `needs_confirmation`. |

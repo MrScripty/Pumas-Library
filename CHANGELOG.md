@@ -66,6 +66,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   installed Pumas.
 - The AWS SDK is updated, which brings in the `lru` release that fixes
   RUSTSEC-2026-0253. The advisory check has no exceptions left.
+- The desktop app moves from Electron 45.7.0 to 45.8.2, with Chromium
+  156.0.8078.159 and the security fixes Electron backported for Chromium, V8,
+  Skia, PDFium and ANGLE.
 
 ## [0.9.0] - 2026-12-23
 

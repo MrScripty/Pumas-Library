@@ -646,6 +646,31 @@ async fn a_backfill_transfer_holds_no_library_mutation_grant() {
     );
 }
 
+/// Files in place without their record look up to date to the next backfill, so
+/// quitting between the two must not stop the record.
+#[tokio::test]
+async fn placed_companions_are_recorded_after_their_caller_left() {
+    let hub = Hub::start().await;
+    standard_repo(&hub, "acme/model", COMMIT);
+    let root = tempfile::TempDir::new().unwrap();
+    let api = Arc::new(recovery_api_fixture(root.path(), Some(hub.base.clone())).await);
+    let id = "llm/acme/model";
+    let model_dir = install_model(&api, id, Some("acme/model"), Some(COMMIT), None).await;
+    let caller = {
+        let api = api.clone();
+        tokio::spawn(async move { api.backfill_model_companion_files(id, false).await })
+    };
+    while !model_dir.join("README.md").exists() {
+        assert!(!caller.is_finished());
+        tokio::task::yield_now().await;
+    }
+    caller.abort();
+    let _ = caller.await;
+    api.shutdown_instance().await.unwrap();
+    let recorded = read_document(&model_dir);
+    assert_eq!(recorded["model_card_artifact"]["path"], "README.md");
+}
+
 #[tokio::test]
 async fn interrupted_backfill_resumes_without_refetching_completed_files() {
     let hub = Hub::start().await;

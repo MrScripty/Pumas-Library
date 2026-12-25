@@ -960,59 +960,77 @@ async fn fetch_and_record(
         ),
         other => failed(other),
     })?;
-    let target = [(model_id.to_string(), model_dir.to_path_buf())];
-    let place_dir = model_dir.to_path_buf();
+    // Files in place without their record look up to date to the next run, so a
+    // caller that leaves must not split the two.
+    let tasks = authority.tasks();
+    let library = library.clone();
+    let model_id = model_id.to_string();
+    let model_dir = model_dir.to_path_buf();
     let files = plan.files.clone();
-    let record_library = library.clone();
-    let (placed, record, guard) = tokio::task::spawn_blocking(move || {
-        let mut guard = authority.protect_metadata_under_grant(&target, Arc::new(grant))?;
-        guard.mark_started();
-        // The backfill indexes the model itself: its placement is not an
-        // external change for the watcher to reconcile.
-        record_library.notify_owned_model_write(&place_dir);
-        let placed = place_companions(&place_dir, staged.dir(), &files)?;
-        record_library.notify_owned_model_write(&place_dir);
-        // Hash the card and license now; the fields are applied below to a
-        // record read under the library write lock.
-        let record = scan_companions(&place_dir).and_then(|inventory| {
-            prepare_record(&record_library, &place_dir, inventory, &source, &|path| {
-                sha256_of_file(&place_dir.join(path))
-            })
-        });
-        // The files are placed; the stage is no longer needed.
-        if let Err(error) = staged.remove() {
-            tracing::warn!("Failed to remove a placed companion stage: {error}");
-        }
-        Ok::<_, PumasError>((placed, record, guard))
-    })
-    .await
-    .map_err(join_failed)?
-    .map_err(failed)?;
-    let recorded = match record {
-        Ok(Some(record)) => {
-            // Re-read under the write lock and change only the companion
-            // fields, so a concurrent metadata write is never replaced by a
-            // stale copy.
-            let rewrite = library
-                .update_metadata_reporting(model_dir, move |metadata| {
-                    record.apply(metadata);
-                    if let Some((from, to)) = &rename {
-                        record_repository_rename(metadata, from, to);
+    tasks
+        .run_owned("record companion files", move |_| async move {
+            let result: std::result::Result<_, Failure> = async move {
+                let target = [(model_id, model_dir.clone())];
+                let place_dir = model_dir.clone();
+                let record_library = library.clone();
+                let (placed, record, guard) = tokio::task::spawn_blocking(move || {
+                    let mut guard =
+                        authority.protect_metadata_under_grant(&target, Arc::new(grant))?;
+                    guard.mark_started();
+                    // The backfill indexes the model itself: its placement is not an
+                    // external change for the watcher to reconcile.
+                    record_library.notify_owned_model_write(&place_dir);
+                    let placed = place_companions(&place_dir, staged.dir(), &files)?;
+                    record_library.notify_owned_model_write(&place_dir);
+                    // Hash the card and license now; the fields are applied below to a
+                    // record read under the library write lock.
+                    let record = scan_companions(&place_dir).and_then(|inventory| {
+                        prepare_record(&record_library, &place_dir, inventory, &source, &|path| {
+                            sha256_of_file(&place_dir.join(path))
+                        })
+                    });
+                    // The files are placed; the stage is no longer needed.
+                    if let Err(error) = staged.remove() {
+                        tracing::warn!("Failed to remove a placed companion stage: {error}");
                     }
+                    Ok::<_, PumasError>((placed, record, guard))
                 })
                 .await
-                .map_err(metadata_failed)?;
-            library.index_model_dir(model_dir).await.map_err(failed)?;
-            Ok(metadata_changes(rewrite.as_ref()))
-        }
-        Ok(None) => Ok(Vec::new()),
-        Err(error) => {
-            tracing::warn!("Recording companion files for {model_dir:?} failed: {error}");
-            Err(unrecorded(false, &error))
-        }
-    };
-    guard.finish_success().map_err(failed)?;
-    Ok((placed.into_iter().collect(), recorded))
+                .map_err(join_failed)?
+                .map_err(failed)?;
+                let recorded = match record {
+                    Ok(Some(record)) => {
+                        // Re-read under the write lock and change only the companion
+                        // fields, so a concurrent metadata write is never replaced by a
+                        // stale copy.
+                        let rewrite = library
+                            .update_metadata_reporting(&model_dir, move |metadata| {
+                                record.apply(metadata);
+                                if let Some((from, to)) = &rename {
+                                    record_repository_rename(metadata, from, to);
+                                }
+                            })
+                            .await
+                            .map_err(metadata_failed)?;
+                        library.index_model_dir(&model_dir).await.map_err(failed)?;
+                        Ok(metadata_changes(rewrite.as_ref()))
+                    }
+                    Ok(None) => Ok(Vec::new()),
+                    Err(error) => {
+                        tracing::warn!(
+                            "Recording companion files for {model_dir:?} failed: {error}"
+                        );
+                        Err(unrecorded(false, &error))
+                    }
+                };
+                guard.finish_success().map_err(failed)?;
+                Ok((placed.into_iter().collect(), recorded))
+            }
+            .await;
+            Ok(result)
+        })
+        .await
+        .map_err(failed)?
 }
 
 #[cfg(test)]

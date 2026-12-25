@@ -41,14 +41,6 @@ async fn path_exists(path: &Path) -> std::result::Result<bool, PumasError> {
         .map_err(|err| PumasError::io_with_path(err, path))
 }
 
-async fn path_is_symlink(path: &Path) -> std::result::Result<bool, PumasError> {
-    match fs::symlink_metadata(path).await {
-        Ok(metadata) => Ok(metadata.file_type().is_symlink()),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(PumasError::io_with_path(err, path)),
-    }
-}
-
 fn normalize_absolute_local_path(
     value: &str,
     field: &str,
@@ -1012,21 +1004,9 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let registry = self.model_library.link_registry().read().await;
                 Ok(serde_json::to_value(boxed(|| registry.health()).await?)?)
             }
-            "clean_broken_links" => {
-                let registry = self.model_library.link_registry().write().await;
-                let broken = boxed(|| registry.cleanup_broken()).await?;
-                for entry in &broken {
-                    if boxed(|| path_exists(&entry.target)).await?
-                        || boxed(|| path_is_symlink(&entry.target)).await?
-                    {
-                        let _ = boxed(|| self.model_library.remove_link_file(&entry.target)).await;
-                    }
-                }
-                Ok(serde_json::to_value(models::CleanBrokenLinksResponse {
-                    success: true,
-                    cleaned: broken.len(),
-                })?)
-            }
+            "clean_broken_links" => Ok(serde_json::to_value(
+                boxed(|| self.clean_broken_links()).await?,
+            )?),
             "get_links_for_model" => {
                 let model_id =
                     params["model_id"]

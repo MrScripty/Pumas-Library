@@ -52,6 +52,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   cannot supply random numbers. Before, it carried on with a predictable
   directory name.
 
+### Documentation
+
+- ADR 0019 records the design for library drives that each open on their own as
+  a complete library. It is not implemented and changes nothing yet.
+
 ### Removed
 
 - The `.spdx.json` package lists (SBOMs) in each release. They named the
@@ -66,9 +71,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   installed Pumas.
 - The AWS SDK is updated, which brings in the `lru` release that fixes
   RUSTSEC-2026-0253. The advisory check has no exceptions left.
+- The Python lock that continuous integration tests with moves to FastAPI
+  0.168.4, Uvicorn 0.58.0 and Starlette 1.11.2, close to what a new Torch
+  install gets. It had stayed on Starlette 0.50.0, which has five known
+  advisories. What Pumas installs is unchanged.
 - The desktop app moves from Electron 45.7.0 to 45.8.2, with Chromium
-  156.0.8078.159 and the security fixes Electron backported for Chromium, V8,
-  Skia, PDFium and ANGLE.
+  156.0.8078.159 and Electron's backported fixes for Chromium, V8, Skia, PDFium
+  and ANGLE.
 
 ## [0.9.0] - 2026-12-23
 

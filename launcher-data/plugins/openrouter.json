@@ -1,0 +1,242 @@
+{
+  "manifestVersion": 1,
+  "kind": "remote_provider",
+  "id": "openrouter",
+  "displayName": "OpenRouter",
+  "description": "Models of many companies, through OpenRouter's API",
+  "icon": "cloud",
+  "maintainer": "upstream",
+  "remote": {
+    "baseUrl": "https://openrouter.ai",
+    "keysUrl": "https://openrouter.ai/settings/keys",
+    "terms": "https://openrouter.ai/terms",
+    "privacyPolicy": "https://openrouter.ai/privacy",
+    "notice": [
+      "OpenRouter passes each request on to the company that runs the model."
+    ],
+    "credential": {
+      "header": "Authorization",
+      "scheme": "Bearer",
+      "env": "OPENROUTER_API_KEY"
+    },
+    "catalog": {
+      "path": "/api/v1/models",
+      "query": {
+        "output_modalities": "all"
+      },
+      "credential": "none",
+      "entries": "/data",
+      "refreshIntervalSeconds": 21600,
+      "fields": {
+        "id": {
+          "pointer": "/id"
+        },
+        "name": "/name",
+        "created": "/created",
+        "contextLength": "/context_length",
+        "maxOutputTokens": "/top_provider/max_completion_tokens",
+        "inputModalities": {
+          "list": "/architecture/input_modalities",
+          "map": {
+            "text": "text",
+            "image": "image",
+            "audio": "audio",
+            "video": "video"
+          }
+        },
+        "outputModalities": {
+          "list": "/architecture/output_modalities",
+          "map": {
+            "text": "text",
+            "image": "image",
+            "audio": "audio",
+            "video": "video",
+            "speech": "audio",
+            "transcription": "text",
+            "embeddings": "vector",
+            "rerank": "json",
+            "decisions": "json"
+          }
+        },
+        "category": {
+          "list": "/architecture/output_modalities",
+          "map": {
+            "rerank": "reranker",
+            "decisions": "decision",
+            "transcription": "audio"
+          }
+        },
+        "expiresAt": "/expiration_date",
+        "weightsRepo": "/hugging_face_id",
+        "aliasTarget": "/alias_target/slug"
+      }
+    },
+    "availabilityProbe": {
+      "path": "/api/v1/key"
+    },
+    "pricing": {
+      "source": "catalog",
+      "object": "/pricing",
+      "dynamic": [
+        "-1"
+      ],
+      "units": [
+        {
+          "field": "prompt",
+          "unit": "input_token"
+        },
+        {
+          "field": "completion",
+          "unit": "output_token"
+        },
+        {
+          "field": "input_cache_read",
+          "unit": "cached_input_token"
+        },
+        {
+          "field": "input_cache_write",
+          "unit": "cache_write_token"
+        },
+        {
+          "field": "input_cache_write_1h",
+          "unit": "cache_write_token",
+          "condition": {
+            "description": "1-hour cache",
+            "cacheTtlSeconds": 3600
+          }
+        },
+        {
+          "field": "internal_reasoning",
+          "unit": "reasoning_token"
+        },
+        {
+          "field": "audio",
+          "unit": "input_token",
+          "condition": {
+            "description": "audio",
+            "modalities": [
+              "audio"
+            ]
+          }
+        },
+        {
+          "field": "input_audio_cache",
+          "unit": "cached_input_token",
+          "condition": {
+            "description": "audio",
+            "modalities": [
+              "audio"
+            ]
+          }
+        },
+        {
+          "field": "audio_output",
+          "unit": "output_token",
+          "condition": {
+            "description": "audio",
+            "modalities": [
+              "audio"
+            ]
+          }
+        },
+        {
+          "field": "web_search",
+          "unit": "web_search"
+        },
+        {
+          "field": "request",
+          "unit": "request"
+        }
+      ],
+      "unclear": {
+        "image": "documented as a price per image, but stated in amounts that match a price per token",
+        "image_output": "documented as a price per image, but stated in amounts that match a price per token",
+        "image_token": "documented as a price per image token, without saying whether input or output"
+      },
+      "overrides": {
+        "field": "overrides",
+        "minPromptTokens": "min_prompt_tokens",
+        "utcStart": "utc_start",
+        "utcEnd": "utc_end",
+        "utcDays": "utc_days"
+      }
+    },
+    "currency": "USD",
+    "dataControls": [
+      {
+        "id": "data_collection",
+        "label": "Companies that may keep prompts",
+        "help": "Whether OpenRouter may use companies that store prompts or train on them.",
+        "field": "/provider/data_collection",
+        "options": [
+          {
+            "id": "allow",
+            "label": "Allowed",
+            "value": "allow"
+          },
+          {
+            "id": "deny",
+            "label": "Not allowed",
+            "value": "deny"
+          }
+        ]
+      },
+      {
+        "id": "zdr",
+        "label": "Zero data retention",
+        "help": "Use only endpoints that keep no prompt or answer.",
+        "field": "/provider/zdr",
+        "options": [
+          {
+            "id": "off",
+            "label": "Not required",
+            "value": false
+          },
+          {
+            "id": "required",
+            "label": "Required",
+            "value": true
+          }
+        ]
+      }
+    ]
+  },
+  "adapter": {
+    "tier": "openai_compatible",
+    "family": "openai_compatible",
+    "tasks": [
+      "chat",
+      "completion",
+      "embedding"
+    ],
+    "endpoints": {
+      "chat": "/api/v1/chat/completions",
+      "completion": "/api/v1/completions",
+      "embedding": "/api/v1/embeddings"
+    }
+  },
+  "pipeline": {
+    "errors": [
+      {
+        "status": 401,
+        "state": "missing_credential",
+        "reason": "the provider rejected the credential"
+      },
+      {
+        "status": 402,
+        "state": "provider_error",
+        "reason": "the account has insufficient credits"
+      },
+      {
+        "status": 403,
+        "state": "provider_error",
+        "reason": "the provider refused access for this API key"
+      },
+      {
+        "status": 429,
+        "state": "rate_limited",
+        "reason": "the provider's rate limit was reached"
+      }
+    ]
+  }
+}

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Cloud providers as a new kind of plugin, `remote_provider`, with manifests
+  for OpenAI, Anthropic, Google Gemini, OpenRouter, Ollama Cloud and Community
+  Tokens' gateway. A manifest says where a provider's model list and prices
+  are, and never holds a model name or a price. API keys get their own secret
+  kind, `pumas-library.provider-credential`. This is the groundwork for cloud
+  models; nothing contacts a provider yet.
 - Masks for image editing with stable-diffusion.cpp models. An image part of
   a `/v1/model-operations` prompt can have `"role": "mask"`: white changes,
   black is kept. Models list the roles they take in `image_roles`, and a mask

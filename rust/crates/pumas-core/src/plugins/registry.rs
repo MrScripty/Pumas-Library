@@ -14,6 +14,7 @@ use std::sync::Arc;
 use super::connector::ConnectorManifest;
 use super::ids::PluginId;
 use super::manifest::{PluginKind, PluginManifest};
+use super::remote_provider::RemoteProviderManifest;
 use super::schema::PluginConfig;
 
 /// One manifest as a build embeds it.
@@ -119,8 +120,8 @@ impl PluginRegistry {
     }
 
     /// Accepted inference backends, in registry order. Every engine-facing
-    /// lookup below reads only these, so a connector never appears as an
-    /// engine.
+    /// lookup below reads only these, so a connector or a remote provider
+    /// never appears as an engine.
     pub fn inference_backends(&self) -> impl Iterator<Item = &PluginManifest> {
         self.plugins()
             .filter(|plugin| plugin.kind() == PluginKind::InferenceBackend)
@@ -134,6 +135,17 @@ impl PluginRegistry {
     /// The connector whose app id is `id`.
     pub fn connector(&self, id: &str) -> Option<&ConnectorManifest> {
         self.connectors().find(|connector| connector.id == id)
+    }
+
+    /// Accepted remote providers (ADR 0018), in registry order.
+    pub fn remote_providers(&self) -> impl Iterator<Item = &RemoteProviderManifest> {
+        self.plugins()
+            .filter_map(PluginManifest::as_remote_provider)
+    }
+
+    /// The remote provider whose app id is `id`.
+    pub fn remote_provider(&self, id: &str) -> Option<&RemoteProviderManifest> {
+        self.remote_providers().find(|provider| provider.id == id)
     }
 
     /// Manifests the registry refused, with their reasons.

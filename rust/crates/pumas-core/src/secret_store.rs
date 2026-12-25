@@ -76,6 +76,10 @@ pub enum SecretKind {
     /// [`connector_token_account`]. It reaches the connector on a pipe and is
     /// never written to a file, a log, an event or the desktop contract.
     ConnectorToken,
+    /// The owner's API key for one remote provider (ADR 0018 section 3); the
+    /// account is the provider's plugin id. It is sent only to that
+    /// provider's origin.
+    ProviderCredential,
 }
 
 impl SecretKind {
@@ -88,6 +92,7 @@ impl SecretKind {
             Self::HuggingFaceToken => "pumas-library.huggingface-token",
             Self::GitHubToken => "pumas-library.github-token",
             Self::ConnectorToken => "pumas-library.connector-token",
+            Self::ProviderCredential => "pumas-library.provider-credential",
         }
     }
 
@@ -103,6 +108,9 @@ impl SecretKind {
             Self::GitHubToken => "set the PUMAS_GITHUB_TOKEN environment variable instead",
             Self::ConnectorToken => {
                 "a connector's credential is kept only in the keychain, so enrol once a keychain is available"
+            }
+            Self::ProviderCredential => {
+                "set the provider's API key environment variable instead, if it has one"
             }
         }
     }
@@ -743,6 +751,38 @@ mod tests {
             .is_none());
         store.delete(SecretKind::ConnectorToken, &account).unwrap();
         assert!(memory.services().is_empty());
+    }
+
+    #[test]
+    fn a_provider_credential_has_its_own_service_and_no_plain_text_fallback() {
+        assert_eq!(
+            SecretKind::ProviderCredential.service(),
+            "pumas-library.provider-credential"
+        );
+        let (store, memory) = SecretStore::in_memory();
+        store
+            .store(
+                SecretKind::ProviderCredential,
+                "openrouter",
+                &"fixture-key".into(),
+            )
+            .unwrap();
+        assert_eq!(
+            memory
+                .get(SecretKind::ProviderCredential, "openrouter")
+                .as_deref(),
+            Some("fixture-key")
+        );
+        memory.set_available(false);
+        let refusal = store
+            .store(
+                SecretKind::ProviderCredential,
+                "openrouter",
+                &"other-key".into(),
+            )
+            .unwrap_err();
+        assert!(refusal.reason().contains("environment variable"));
+        assert!(!refusal.reason().contains("other-key"));
     }
 
     #[test]

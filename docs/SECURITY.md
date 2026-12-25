@@ -71,8 +71,9 @@ Manager on Windows, a Secret Service such as GNOME Keyring or KWallet on
 Linux), through one store in `pumas_library::secret_store`
 ([ADR 0016](adr/0016-one-secret-store.md)). It holds the Hugging Face token
 (`pumas-library.huggingface-token`), a saved GitHub API token
-(`pumas-library.github-token`) and S3 source credentials
-(`pumas-library.s3-source`). No secret is written to a file in plain text.
+(`pumas-library.github-token`), S3 source credentials
+(`pumas-library.s3-source`) and one API key per remote provider
+(`pumas-library.provider-credential`). No secret is written to a file in plain text.
 Without a keychain, saving is refused with the reason and the alternatives
 (`HF_TOKEN` or the Hugging Face CLI login, `PUMAS_GITHUB_TOKEN`, AWS profiles
 or one-off S3 credentials); there is no plain-text fallback.

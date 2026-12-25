@@ -1,0 +1,94 @@
+{
+  "manifestVersion": 1,
+  "kind": "remote_provider",
+  "id": "community-tokens-gateway",
+  "displayName": "Community Tokens",
+  "description": "Models that other people share on the Community Tokens network",
+  "icon": "cloud",
+  "maintainer": "upstream",
+  "presentation": {
+    "image": "community-tokens-icon.png",
+    "credit": "Community Tokens logo © Economy of Wisdom Foundation, CC BY-NC-ND 4.0"
+  },
+  "remote": {
+    "baseUrl": "https://gateway.communitytokens.org",
+    "baseUrlOverride": true,
+    "keysUrl": "https://communitytokens.org/#get-an-api-key",
+    "terms": "https://communitytokens.org",
+    "privacyPolicy": "https://github.com/economyofwisdom/communitytokens.org/blob/main/docs/architecture/6-security-privacy-and-limits.md",
+    "notice": [
+      "Prompts go through the network's gateway to a computer run by a stranger, who may be able to read them."
+    ],
+    "credential": {
+      "header": "Authorization",
+      "scheme": "Bearer"
+    },
+    "catalog": {
+      "path": "/v1/models",
+      "credential": "required",
+      "entries": "/data",
+      "refreshIntervalSeconds": 300,
+      "fields": {
+        "id": {
+          "pointer": "/id"
+        },
+        "inputModalities": {
+          "list": "/capabilities",
+          "map": {
+            "chat": "text",
+            "images": "text",
+            "speech": "text",
+            "transcriptions": "audio",
+            "videos": "text"
+          }
+        },
+        "outputModalities": {
+          "list": "/capabilities",
+          "map": {
+            "chat": "text",
+            "images": "image",
+            "speech": "audio",
+            "transcriptions": "text",
+            "videos": "video"
+          }
+        }
+      }
+    },
+    "pricing": {
+      "source": "free",
+      "termsUrl": "https://github.com/economyofwisdom/communitytokens.org/blob/main/README.md"
+    },
+    "currency": "USD"
+  },
+  "adapter": {
+    "tier": "openai_compatible",
+    "family": "openai_compatible",
+    "tasks": [
+      "chat",
+      "image_generation"
+    ],
+    "endpoints": {
+      "chat": "/v1/chat/completions",
+      "image_generation": "/v1/images/generations"
+    }
+  },
+  "pipeline": {
+    "errors": [
+      {
+        "status": 401,
+        "state": "missing_credential",
+        "reason": "the provider rejected the credential"
+      },
+      {
+        "status": 403,
+        "state": "provider_error",
+        "reason": "the network refused access for this API key"
+      },
+      {
+        "status": 429,
+        "state": "rate_limited",
+        "reason": "the gateway's rate limit was reached"
+      }
+    ]
+  }
+}

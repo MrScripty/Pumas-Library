@@ -101,13 +101,10 @@ pub(crate) struct ProviderModeRequestControls {
 }
 
 impl RuntimeProviderDescriptor {
-    /// `inherited_ollama` is Pumas' own `OLLAMA_NUM_PARALLEL`, the default of
-    /// an Ollama preset that sets none.
     pub(crate) fn from_behavior(
         behavior: &ProviderBehavior,
         plugins: &PluginRegistry,
         version_managed: bool,
-        inherited_ollama: Option<u32>,
     ) -> Self {
         // Every served provider comes from a manifest; the fallbacks only
         // cover a registry built without one (tests of other fields).
@@ -166,9 +163,7 @@ impl RuntimeProviderDescriptor {
             preset_parallel_requests: behavior
                 .provider_modes
                 .iter()
-                .filter_map(|mode| {
-                    preset_parallel_requests(behavior.serving_adapter_kind, *mode, inherited_ollama)
-                })
+                .filter_map(|mode| preset_parallel_requests(behavior.serving_adapter_kind, *mode))
                 .collect(),
             preset_options: behavior.preset_options.clone(),
         }
@@ -213,13 +208,11 @@ impl RuntimeProvidersOutcome {
     }
 
     /// Projects `registry`, asking `is_version_managed` about each provider's
-    /// runtime app id. `inherited_ollama` is Pumas' own `OLLAMA_NUM_PARALLEL`
-    /// (fixtures and tests pass `None`).
+    /// runtime app id.
     pub(crate) fn from_registry(
         registry: &ProviderRegistry,
         plugins: &PluginRegistry,
         is_version_managed: impl Fn(&str) -> bool,
-        inherited_ollama: Option<u32>,
     ) -> Self {
         Self {
             success: true,
@@ -228,12 +221,7 @@ impl RuntimeProvidersOutcome {
                 .into_iter()
                 .map(|behavior| {
                     let managed = is_version_managed(&behavior.managed_runtime_app_id);
-                    RuntimeProviderDescriptor::from_behavior(
-                        behavior,
-                        plugins,
-                        managed,
-                        inherited_ollama,
-                    )
+                    RuntimeProviderDescriptor::from_behavior(behavior, plugins, managed)
                 })
                 .collect(),
         }
@@ -250,13 +238,11 @@ pub(crate) fn runtime_provider_fixtures() -> serde_json::Result<serde_json::Valu
             &registry,
             &plugins,
             |app_id| app_id != "torch",
-            None,
         ),
         "runtime_providers_empty": RuntimeProvidersOutcome::from_registry(
             &ProviderRegistry::from_behaviors([]),
             &PluginRegistry::empty(),
             |_| true,
-            None,
         ),
         "model_run_options": ModelRunOptionsOutcome::new(run_options_fixture(&registry, true)),
         "model_run_options_unsampled": ModelRunOptionsOutcome::new(
@@ -320,12 +306,10 @@ mod tests {
     #[test]
     fn projects_every_builtin_provider_with_its_runtime_app_and_modes() {
         let registry = ProviderRegistry::builtin();
-        let outcome = RuntimeProvidersOutcome::from_registry(
-            &registry,
-            &PluginRegistry::empty(),
-            |app_id| app_id == "onnx-runtime",
-            None,
-        );
+        let outcome =
+            RuntimeProvidersOutcome::from_registry(&registry, &PluginRegistry::empty(), |app_id| {
+                app_id == "onnx-runtime"
+            });
         let value = serde_json::to_value(&outcome).unwrap();
 
         assert_eq!(value["success"], true);
@@ -335,7 +319,6 @@ mod tests {
             .map(|provider| provider["provider"].as_str().unwrap())
             .collect();
         let mut expected = vec![
-            "ollama",
             "llama_cpp",
             "onnx_runtime",
             "torch",
@@ -348,7 +331,7 @@ mod tests {
         }
         assert_eq!(ids, expected);
 
-        let onnx = &providers[2];
+        let onnx = &providers[1];
         assert_eq!(
             onnx,
             &serde_json::json!({
@@ -410,12 +393,8 @@ mod tests {
     #[test]
     fn a_cpu_only_torch_install_narrows_torch_to_the_cpu() {
         let registry = ProviderRegistry::builtin();
-        let mut outcome = RuntimeProvidersOutcome::from_registry(
-            &registry,
-            &PluginRegistry::empty(),
-            |_| true,
-            None,
-        );
+        let mut outcome =
+            RuntimeProvidersOutcome::from_registry(&registry, &PluginRegistry::empty(), |_| true);
         outcome.apply_installed_device_modes("torch", Some(&[RuntimeDeviceMode::Cpu]));
         let value = serde_json::to_value(&outcome).unwrap();
         let providers = value["providers"].as_array().unwrap();

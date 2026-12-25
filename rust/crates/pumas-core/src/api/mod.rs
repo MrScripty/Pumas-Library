@@ -22,6 +22,7 @@ mod source_lookup;
 pub(crate) use hf::tests::recovery_api_fixture as intent_acquisition_test_fixture;
 pub(crate) use hf::PreparedIntentDownload;
 mod links;
+mod local_ollama;
 mod migration;
 mod models;
 mod network;

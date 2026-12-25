@@ -551,6 +551,27 @@ impl PumasApiBuilder {
             });
         }
 
+        // Local Ollama was removed: one that an earlier Pumas started and still
+        // runs is stopped here, before anything launches. A failure leaves it
+        // running and never keeps Pumas from starting.
+        if self.enable_process_manager {
+            let launcher_root = self.launcher_root.clone();
+            match store_lifetime
+                .spawn_blocking(move || {
+                    crate::local_ollama::stop_recorded_processes(&launcher_root)
+                })
+                .await
+            {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => {
+                    tracing::warn!(%error, "An old Ollama process could not be recorded");
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Checking for an old Ollama process stopped");
+                }
+            }
+        }
+
         // Initialize process manager (if enabled)
         let process_manager = if self.enable_process_manager {
             match process::ProcessManager::new(&self.launcher_root, None) {

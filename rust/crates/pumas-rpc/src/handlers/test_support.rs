@@ -1,5 +1,5 @@
 #[cfg(feature = "inference-plugins")]
-use crate::provider_clients::{LlamaCppRouterClient, OllamaClientFactory};
+use crate::provider_clients::LlamaCppRouterClient;
 use crate::server::AppState;
 #[cfg(feature = "inference-plugins")]
 use pumas_app_manager::SizeCalculator;
@@ -107,9 +107,6 @@ pub(crate) async fn build_test_app_state_with_api(
             .unwrap(),
             provider_registry: ProviderRegistry::builtin(),
             llama_cpp_router_client: LlamaCppRouterClient::new(reqwest::Client::new()),
-            ollama_client_factory: OllamaClientFactory::new(
-                pumas_app_manager::OllamaHttpClients::new().unwrap(),
-            ),
             onnx_session_manager,
             runtime_probes: Default::default(),
             owner_activity: Default::default(),

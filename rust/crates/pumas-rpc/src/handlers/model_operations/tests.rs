@@ -440,13 +440,14 @@ async fn record_with(
     alias: &str,
     parsers: pumas_library::models::ServedOutputParsers,
 ) {
-    let mut config = RuntimeProfileConfig::default_ollama();
-    config.profile_id = RuntimeProfileId::parse(profile).unwrap();
-    config.provider = RuntimeProviderId::LlamaCpp;
-    config.provider_mode = RuntimeProviderMode::LlamaCppDedicated;
+    let mut config = RuntimeProfileConfig::managed(
+        RuntimeProfileId::parse(profile).unwrap(),
+        RuntimeProviderId::LlamaCpp,
+        RuntimeProviderMode::LlamaCppDedicated,
+        "llama.cpp",
+    );
     config.management_mode = RuntimeManagementMode::External;
     config.endpoint_url = Some(RuntimeEndpointUrl::parse(endpoint).unwrap());
-    config.port = None;
     state.api.upsert_runtime_profile(config).await.unwrap();
     state
         .api
@@ -722,14 +723,13 @@ pub(super) async fn torch_audio_state(
     let root = TempDir::new().unwrap();
     let state = Arc::new(crate::handlers::test_support::build_test_app_state(root.path()).await);
     let profile = RuntimeProfileId::parse("torch-audio").unwrap();
-    let mut config = RuntimeProfileConfig::default_ollama();
-    config.profile_id = profile.clone();
-    config.provider = RuntimeProviderId::Torch;
-    config.provider_mode = RuntimeProviderMode::TorchServe;
     // Managed and never launched: the served model's endpoint is the stub.
-    config.management_mode = RuntimeManagementMode::Managed;
-    config.endpoint_url = None;
-    config.port = None;
+    let config = RuntimeProfileConfig::managed(
+        profile.clone(),
+        RuntimeProviderId::Torch,
+        RuntimeProviderMode::TorchServe,
+        "Torch",
+    );
     state.api.upsert_runtime_profile(config).await.unwrap();
     let model_root = state.api.model_library().library_root().join(SPEECH_MODEL);
     std::fs::create_dir_all(&model_root).unwrap();

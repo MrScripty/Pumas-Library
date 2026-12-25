@@ -13,7 +13,7 @@ use crate::handlers::{
 };
 use crate::http_admission::{enforce_local_request, is_allowed_origin};
 #[cfg(feature = "inference-plugins")]
-use crate::provider_clients::{LlamaCppRouterClient, OllamaClientFactory, ProviderHttp};
+use crate::provider_clients::{LlamaCppRouterClient, ProviderHttp};
 use axum::{
     extract::DefaultBodyLimit,
     http::{header, Method},
@@ -150,9 +150,6 @@ pub struct AppState {
     /// Shared llama.cpp router client for provider serving operations.
     #[cfg(feature = "inference-plugins")]
     pub llama_cpp_router_client: LlamaCppRouterClient,
-    /// Shared Ollama client factory for provider serving and app operations.
-    #[cfg(feature = "inference-plugins")]
-    pub ollama_client_factory: OllamaClientFactory,
     /// Shared ONNX Runtime session manager for in-process embedding serving.
     #[cfg(feature = "inference-plugins")]
     pub onnx_session_manager: OnnxSessionManager<OnnxEmbeddingBackendKind>,
@@ -375,8 +372,6 @@ pub(crate) async fn start_server_with_startup(
     #[cfg(feature = "inference-plugins")]
     let gateway_base_url = RuntimeEndpointUrl::parse(format!("http://{actual_addr}/v1"))
         .map_err(|message| anyhow::anyhow!("invalid gateway base URL: {message}"))?;
-    #[cfg(feature = "inference-plugins")]
-    let ollama_client_factory = build_ollama_client_factory()?;
     // ONNX sessions live in per-profile ONNX hosts: this executable run with
     // `--onnx-host`. Register it so ONNX Runtime profiles can launch.
     #[cfg(feature = "inference-plugins")]
@@ -440,8 +435,6 @@ pub(crate) async fn start_server_with_startup(
         sd_cpp_runtimes: crate::sd_cpp_runtime::SdCppRuntimes::new(provider_http_client.clone()),
         #[cfg(feature = "inference-plugins")]
         llama_cpp_router_client: LlamaCppRouterClient::new(provider_http_client),
-        #[cfg(feature = "inference-plugins")]
-        ollama_client_factory,
         #[cfg(feature = "inference-plugins")]
         onnx_session_manager,
         #[cfg(feature = "inference-plugins")]
@@ -876,13 +869,6 @@ fn build_provider_http_client() -> anyhow::Result<ProviderHttp> {
     })?)
 }
 
-#[cfg(feature = "inference-plugins")]
-fn build_ollama_client_factory() -> anyhow::Result<OllamaClientFactory> {
-    let http_clients = pumas_app_manager::OllamaHttpClients::new()
-        .map_err(|err| anyhow::anyhow!("failed to build Ollama HTTP clients: {err}"))?;
-    Ok(OllamaClientFactory::new(http_clients))
-}
-
 #[cfg(test)]
 mod tests {
     #[tokio::test]
@@ -1176,8 +1162,8 @@ mod tests {
         #[cfg(feature = "inference-plugins")]
         let mut version_managers = HashMap::new();
         #[cfg(feature = "inference-plugins")]
-        if let Ok(vm) = VersionManager::new(&launcher_root, AppId::Ollama).await {
-            version_managers.insert("ollama".to_string(), vm);
+        if let Ok(vm) = VersionManager::new(&launcher_root, AppId::LlamaCpp).await {
+            version_managers.insert("llama-cpp".to_string(), vm);
         }
 
         #[cfg(feature = "inference-plugins")]

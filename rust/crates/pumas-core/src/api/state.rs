@@ -12,8 +12,7 @@ use super::state_hf::{
     search_hf_models, search_hf_models_with_hydration, set_hf_token, start_hf_download,
 };
 use super::state_process::{
-    get_last_launch_error, get_last_launch_log, is_ollama_running, is_torch_running, launch_ollama,
-    launch_torch, stop_ollama, stop_torch,
+    get_last_launch_error, get_last_launch_log, is_torch_running, launch_torch, stop_torch,
 };
 use super::state_runtime::{
     disk_space_response, network_status_response, status_response, system_resources_response,
@@ -1367,30 +1366,9 @@ impl ipc::server::IpcDispatch for PrimaryState {
                 let response = boxed(|| system_resources_response(self)).await?;
                 Ok(serde_json::to_value(response)?)
             }
-            "is_ollama_running" => Ok(serde_json::to_value(
-                boxed(|| is_ollama_running(self)).await,
-            )?),
-            "stop_ollama" => {
-                let stopped = boxed(|| stop_ollama(self)).await?;
-                Ok(serde_json::to_value(stopped)?)
-            }
-            "launch_ollama" => {
-                let tag = params["tag"]
-                    .as_str()
-                    .ok_or_else(|| PumasError::InvalidParams {
-                        message: "tag is required".to_string(),
-                    })?;
-                let version_dir =
-                    params["version_dir"]
-                        .as_str()
-                        .ok_or_else(|| PumasError::InvalidParams {
-                            message: "version_dir is required".to_string(),
-                        })?;
-                let version_dir =
-                    boxed(|| validate_local_directory_target_path(version_dir, "version_dir"))
-                        .await?;
-                let response = boxed(|| launch_ollama(self, tag, version_dir.as_path())).await?;
-                Ok(serde_json::to_value(response)?)
+            // Pumas no longer runs a local Ollama; an older client learns why.
+            "is_ollama_running" | "stop_ollama" | "launch_ollama" => {
+                Err(crate::local_ollama::refusal())
             }
             "launch_runtime_profile" => {
                 let profile_id: models::RuntimeProfileId =

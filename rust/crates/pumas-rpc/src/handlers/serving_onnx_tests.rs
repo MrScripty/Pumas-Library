@@ -1,5 +1,5 @@
 use super::*;
-use crate::provider_clients::{LlamaCppRouterClient, OllamaClientFactory};
+use crate::provider_clients::LlamaCppRouterClient;
 use pumas_app_manager::SizeCalculator;
 use pumas_library::models::{ModelServingConfig, RuntimeDeviceMode};
 use pumas_library::{OnnxEmbeddingBackendKind, OnnxSessionManager};
@@ -33,9 +33,6 @@ async fn serving_test_state() -> (TempDir, AppState) {
             .unwrap(),
             provider_registry: ProviderRegistry::builtin(),
             llama_cpp_router_client: LlamaCppRouterClient::new(reqwest::Client::new()),
-            ollama_client_factory: OllamaClientFactory::new(
-                pumas_app_manager::OllamaHttpClients::new().unwrap(),
-            ),
             onnx_session_manager,
             runtime_probes: Default::default(),
             owner_activity: Default::default(),

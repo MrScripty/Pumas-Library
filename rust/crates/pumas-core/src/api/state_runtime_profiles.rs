@@ -189,9 +189,6 @@ fn runtime_profile_binary_launch_config(
             )
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(
-            RuntimeProfileBinaryLaunchKind::OllamaServe,
-        ) => BinaryLaunchConfig::ollama(tag, version_dir),
-        RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::LlamaCppRouter,
         ) => BinaryLaunchConfig::llama_cpp_router(
             tag,
@@ -643,9 +640,7 @@ async fn prepare_runtime_profile_launch_spec(
                 .await?,
             );
         }
-        RuntimeProfileLaunchStrategy::BinaryProcess(
-            RuntimeProfileBinaryLaunchKind::OllamaServe | RuntimeProfileBinaryLaunchKind::OnnxHost,
-        )
+        RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::OnnxHost)
         | RuntimeProfileLaunchStrategy::InProcessRuntime(_)
         | RuntimeProfileLaunchStrategy::ExternalOnly => {}
     }

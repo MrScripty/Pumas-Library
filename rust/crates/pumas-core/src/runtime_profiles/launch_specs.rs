@@ -13,9 +13,7 @@ use crate::models::{
     RuntimePort, RuntimeProfileConfig, RuntimeProfileId,
 };
 use crate::providers::{ProviderBehavior, ProviderRegistry};
-use crate::serving::parallel_requests::{
-    inherited_ollama_slots, llama_cpp_slot_args, AGENT_CLIENT_SLOTS, OLLAMA_NUM_PARALLEL_ENV,
-};
+use crate::serving::parallel_requests::{llama_cpp_slot_args, AGENT_CLIENT_SLOTS};
 use crate::{PumasError, Result};
 
 use super::{
@@ -81,8 +79,15 @@ pub(super) fn derive_managed_profile_launch_specs(
     for profile in profiles {
         let behavior = match provider_registry.get(profile.provider) {
             Some(behavior) => behavior,
-            // Basalt profiles can persist when a build disables this provider.
-            None if profile.provider == crate::models::RuntimeProviderId::Basalt => continue,
+            // Basalt profiles can persist when a build disables this provider,
+            // and local Ollama profiles after its removal.
+            None if matches!(
+                profile.provider,
+                crate::models::RuntimeProviderId::Basalt | crate::models::RuntimeProviderId::Ollama
+            ) =>
+            {
+                continue
+            }
             None => {
                 return Err(PumasError::InvalidParams {
                     message: "runtime profile provider is not registered".to_string(),
@@ -170,13 +175,7 @@ pub(super) fn derive_managed_profile_launch_specs(
             endpoint_url: endpoint_url.clone(),
             port,
             extra_args,
-            env_vars: profile_runtime_env_vars(
-                profile,
-                behavior,
-                &endpoint_url,
-                port,
-                launch_strategy,
-            )?,
+            env_vars: profile_runtime_env_vars(profile, behavior, launch_strategy)?,
             parallel_requests: launched_parallel_requests(profile, launch_strategy),
             pid_file: runtime_dir.join("runtime.pid"),
             log_file: runtime_dir.join("runtime.log"),
@@ -276,8 +275,6 @@ pub(super) fn endpoint_port(endpoint_url: &RuntimeEndpointUrl) -> Option<Runtime
 fn profile_runtime_env_vars(
     profile: &RuntimeProfileConfig,
     behavior: &ProviderBehavior,
-    endpoint_url: &RuntimeEndpointUrl,
-    port: RuntimePort,
     launch_strategy: RuntimeProfileLaunchStrategy,
 ) -> Result<HashMap<String, String>> {
     let mut env_vars = HashMap::new();
@@ -292,20 +289,6 @@ fn profile_runtime_env_vars(
             env_vars.insert("PYTHONNOUSERSITE".into(), "1".into());
             env_vars.insert(TORCH_API_TOKEN_ENV.into(), torch_api_token().into());
             env_vars.insert(TORCH_PARENT_PID_ENV.into(), std::process::id().to_string());
-        }
-        RuntimeProfileLaunchStrategy::BinaryProcess(
-            RuntimeProfileBinaryLaunchKind::OllamaServe,
-        ) => {
-            env_vars.insert(
-                "OLLAMA_HOST".to_string(),
-                runtime_host_port(endpoint_url, port)?,
-            );
-            // Only a preset's count is written: unset, Ollama keeps its own
-            // default, or the OLLAMA_NUM_PARALLEL it inherits from Pumas
-            // (`OLLAMA_*` passes to owned children).
-            if let Some(slots) = profile.scheduler.parallel_requests {
-                env_vars.insert(OLLAMA_NUM_PARALLEL_ENV.to_string(), slots.to_string());
-            }
         }
         RuntimeProfileLaunchStrategy::BinaryProcess(RuntimeProfileBinaryLaunchKind::OnnxHost) => {
             #[cfg(feature = "onnx-runtime")]
@@ -371,9 +354,6 @@ fn profile_runtime_extra_args(
             Ok(args)
         }
 
-        RuntimeProfileLaunchStrategy::BinaryProcess(
-            RuntimeProfileBinaryLaunchKind::OllamaServe,
-        ) => Ok(Vec::new()),
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::LlamaCppRouter,
         ) => {
@@ -462,22 +442,12 @@ fn profile_runtime_extra_args(
 
 /// The slots a managed profile's runtime is launched with per model: the
 /// preset's setting, else the runtime's default (see `parallel_requests`).
-/// Ollama's default is the `OLLAMA_NUM_PARALLEL` Pumas itself was started
-/// with, as Ollama would have read it, else Ollama's own 1.
 /// A dedicated llama.cpp launch keeps the preset's setting here and settles
 /// the count when its model and context are known. `None` where Pumas does
 /// not set the slots.
 fn launched_parallel_requests(
     profile: &RuntimeProfileConfig,
     launch_strategy: RuntimeProfileLaunchStrategy,
-) -> Option<u32> {
-    launched_parallel_requests_with(profile, launch_strategy, inherited_ollama_slots())
-}
-
-fn launched_parallel_requests_with(
-    profile: &RuntimeProfileConfig,
-    launch_strategy: RuntimeProfileLaunchStrategy,
-    inherited_ollama: Option<u32>,
 ) -> Option<u32> {
     let preset = profile.scheduler.parallel_requests;
     match launch_strategy {
@@ -487,9 +457,6 @@ fn launched_parallel_requests_with(
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::LlamaCppDedicated,
         ) => preset,
-        RuntimeProfileLaunchStrategy::BinaryProcess(
-            RuntimeProfileBinaryLaunchKind::OllamaServe,
-        ) => Some(preset.or(inherited_ollama).unwrap_or(1)),
         RuntimeProfileLaunchStrategy::BinaryProcess(
             RuntimeProfileBinaryLaunchKind::BasaltServe,
         ) => Some(preset.unwrap_or(1)),
@@ -707,11 +674,6 @@ fn runtime_host(endpoint_url: &RuntimeEndpointUrl) -> Result<String> {
         })
 }
 
-fn runtime_host_port(endpoint_url: &RuntimeEndpointUrl, port: RuntimePort) -> Result<String> {
-    let host = runtime_host(endpoint_url)?;
-    Ok(format!("{host}:{}", port.value()))
-}
-
 /// The device-visibility variables a CPU profile sets empty, so that no GPU
 /// backend of the runtime sees a device: CUDA, ROCm/HIP and ggml's Vulkan
 /// backend (`GGML_VK_VISIBLE_DEVICES`; an empty list leaves ggml with no
@@ -754,27 +716,56 @@ fn apply_device_visibility_env(
     }
 }
 
+/// A managed profile the launch-spec tests set to the runtime they check.
+#[cfg(test)]
+fn fixture_profile() -> RuntimeProfileConfig {
+    RuntimeProfileConfig::managed(
+        RuntimeProfileId::parse("fixture").unwrap(),
+        crate::models::RuntimeProviderId::LlamaCpp,
+        crate::models::RuntimeProviderMode::LlamaCppRouter,
+        "Fixture",
+    )
+}
+
 #[cfg(test)]
 mod gated_provider_tests {
     use super::*;
     use crate::models::{RuntimeProviderId, RuntimeProviderMode};
 
     #[test]
-    fn an_unregistered_basalt_profile_does_not_block_other_profiles() {
+    fn profiles_of_absent_providers_do_not_block_other_profiles() {
         let mut config = RuntimeProfilesConfigFile::default_seed();
-        let mut basalt = config.profiles[0].clone();
-        basalt.profile_id = RuntimeProfileId::parse("basalt-disabled").unwrap();
-        basalt.provider = RuntimeProviderId::Basalt;
-        basalt.provider_mode = RuntimeProviderMode::BasaltServe;
-        config.profiles.push(basalt);
-        let registry = ProviderRegistry::from_behaviors([ProviderBehavior::ollama()]);
+        for (id, provider, mode) in [
+            (
+                "basalt-disabled",
+                RuntimeProviderId::Basalt,
+                RuntimeProviderMode::BasaltServe,
+            ),
+            (
+                "ollama-default",
+                RuntimeProviderId::Ollama,
+                RuntimeProviderMode::OllamaServe,
+            ),
+            (
+                "llama-cpp-default",
+                RuntimeProviderId::LlamaCpp,
+                RuntimeProviderMode::LlamaCppRouter,
+            ),
+        ] {
+            config.profiles.push(RuntimeProfileConfig::managed(
+                RuntimeProfileId::parse(id).unwrap(),
+                provider,
+                mode,
+                id,
+            ));
+        }
+        let registry = ProviderRegistry::from_behaviors([ProviderBehavior::llama_cpp()]);
 
         let specs =
             derive_managed_profile_launch_specs(Path::new("/fixture"), &config, &registry).unwrap();
 
         assert_eq!(specs.len(), 1);
-        assert_eq!(specs[0].provider, RuntimeProviderId::Ollama);
-        assert_eq!(config.profiles.len(), 2);
+        assert_eq!(specs[0].provider, RuntimeProviderId::LlamaCpp);
     }
 }
 
@@ -786,6 +777,7 @@ mod torch_tests {
     #[test]
     fn torch_profile_uses_managed_python_entry_health_and_offline_assets() {
         let mut config = RuntimeProfilesConfigFile::default_seed();
+        config.profiles.push(fixture_profile());
         let profile = &mut config.profiles[0];
         profile.provider = RuntimeProviderId::Torch;
         profile.provider_mode = RuntimeProviderMode::TorchServe;
@@ -1002,6 +994,7 @@ mod onnx_host_tests {
     #[test]
     fn onnx_profile_launches_its_host_with_device_mode_token_and_parent_watch() {
         let mut config = RuntimeProfilesConfigFile::default_seed();
+        config.profiles.push(fixture_profile());
         let profile = &mut config.profiles[0];
         profile.provider = RuntimeProviderId::OnnxRuntime;
         profile.provider_mode = RuntimeProviderMode::OnnxServe;
@@ -1137,6 +1130,7 @@ mod sd_serve_tests {
     #[test]
     fn an_sd_serve_profile_listens_with_sd_servers_own_options() {
         let mut config = RuntimeProfilesConfigFile::default_seed();
+        config.profiles.push(fixture_profile());
         let profile = &mut config.profiles[0];
         profile.provider = RuntimeProviderId::SdCpp;
         profile.provider_mode = RuntimeProviderMode::SdServe;
@@ -1221,7 +1215,7 @@ mod openai_server_tests {
         options: std::collections::BTreeMap<String, crate::models::PresetOptionValue>,
     ) -> RuntimeProfileLaunchSpec {
         let mut config = RuntimeProfilesConfigFile::default_seed();
-        config.profiles.truncate(1);
+        config.profiles.push(fixture_profile());
         let profile = &mut config.profiles[0];
         profile.options = options;
         profile.provider = provider;

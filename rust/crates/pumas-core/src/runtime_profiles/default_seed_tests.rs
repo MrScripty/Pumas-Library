@@ -112,7 +112,7 @@ async fn a_provider_with_a_user_profile_keeps_it_and_gets_no_default() {
     service.upsert_profile(user_profile.clone()).await.unwrap();
 
     let created = service
-        .seed_default_profiles(&app_ids(&["llama-cpp", "ollama"]))
+        .seed_default_profiles(&app_ids(&["llama-cpp"]))
         .await
         .unwrap();
 
@@ -120,13 +120,6 @@ async fn a_provider_with_a_user_profile_keeps_it_and_gets_no_default() {
     assert_eq!(
         provider_profiles(&service, RuntimeProviderId::LlamaCpp).await,
         vec![user_profile]
-    );
-    // Ollama keeps its one seeded profile.
-    assert_eq!(
-        provider_profiles(&service, RuntimeProviderId::Ollama)
-            .await
-            .len(),
-        1
     );
 }
 

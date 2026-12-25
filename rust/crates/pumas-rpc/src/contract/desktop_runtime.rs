@@ -1,5 +1,5 @@
-//! Desktop requests and replies for runtime profiles, serving, Ollama,
-//! plugins and runtime versions.
+//! Desktop requests and replies for runtime profiles, serving, the
+//! removed local Ollama, plugins and runtime versions.
 //!
 //! Each params type is the one its handler deserializes and each outcome the
 //! one its handler serializes. The handlers sit behind `inference-plugins`;
@@ -7,9 +7,10 @@
 //! plugins) sees them. Params accept their legacy camelCase aliases; the
 //! exported declaration names the canonical snake_case spelling.
 
+use pumas_library::local_ollama::LocalOllamaRemoval;
 use pumas_library::models::{
-    ModelRuntimeRoute, OllamaModel, OllamaRunningModel, RuntimeProfileConfig, RuntimeProfileId,
-    RuntimeProviderId, ServeModelRequest, UnserveModelRequest,
+    ModelRuntimeRoute, RuntimeProfileConfig, RuntimeProfileId, RuntimeProviderId,
+    ServeModelRequest, UnserveModelRequest,
 };
 use pumas_library::PluginConfig;
 use serde::{Deserialize, Serialize};
@@ -99,13 +100,97 @@ pub(crate) struct UnserveModelParams {
 }
 
 // ---------------------------------------------------------------------------
-// Ollama model management (through an Ollama endpoint URL)
+// The removed local Ollama
 // ---------------------------------------------------------------------------
+
+/// A request that takes no parameters.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct NoParams {}
+
+/// `get_local_ollama_removal` reply: what an install that used local Ollama
+/// is told and offered.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct LocalOllamaRemovalOutcome {
+    success: bool,
+    removal: LocalOllamaRemoval,
+}
+
+impl LocalOllamaRemovalOutcome {
+    pub(crate) fn new(removal: LocalOllamaRemoval) -> Self {
+        Self {
+            success: true,
+            removal,
+        }
+    }
+}
+
+/// `accept_local_ollama_proposal` request.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct AcceptLocalOllamaProposalParams {
+    #[serde(alias = "modelId")]
+    pub(crate) model_id: String,
+}
+
+/// `remove_local_ollama_versions` request. It deletes the Ollama versions
+/// Pumas installed, so `confirm` must be `true`.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct RemoveLocalOllamaVersionsParams {
+    #[serde(default)]
+    pub(crate) confirm: bool,
+}
+
+/// `remove_local_ollama_versions` reply.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct LocalOllamaVersionsRemovedOutcome {
+    success: bool,
+    freed_bytes: u64,
+}
+
+impl LocalOllamaVersionsRemovedOutcome {
+    pub(crate) fn new(freed_bytes: u64) -> Self {
+        Self {
+            success: true,
+            freed_bytes,
+        }
+    }
+}
+
+// The wire shapes the refused `ollama_*` methods had. They are exported until
+// the desktop app drops the calls; no handler builds or reads them.
+
+/// A model registered in Ollama, as returned by `GET /api/tags`.
+#[cfg(feature = "export-contract")]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct OllamaModel {
+    pub name: String,
+    pub size: u64,
+    pub digest: String,
+    pub modified_at: String,
+}
+
+/// A model currently loaded in Ollama memory, as returned by `GET /api/ps`.
+#[cfg(feature = "export-contract")]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct OllamaRunningModel {
+    pub name: String,
+    pub size: u64,
+    pub digest: String,
+    #[serde(default)]
+    pub size_vram: u64,
+    pub expires_at: String,
+}
 
 /// `ollama_list_models` and `ollama_list_running` request. Without
 /// `connection_url` the default Ollama endpoint is used.
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[cfg(feature = "export-contract")]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct OllamaConnectionParams {
     #[serde(default, alias = "connectionUrl")]
     pub(crate) connection_url: Option<String>,
@@ -113,8 +198,8 @@ pub(crate) struct OllamaConnectionParams {
 
 /// `ollama_create_model` request: register a library GGUF model in Ollama.
 /// Without `model_name` the name derives from the library model's name.
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[cfg(feature = "export-contract")]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct OllamaCreateModelParams {
     #[serde(alias = "modelId")]
     pub(crate) model_id: String,
@@ -126,8 +211,8 @@ pub(crate) struct OllamaCreateModelParams {
 
 /// `ollama_delete_model`, `ollama_load_model` and `ollama_unload_model`
 /// request.
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[cfg(feature = "export-contract")]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
 pub(crate) struct OllamaModelNameParams {
     #[serde(alias = "modelName")]
     pub(crate) model_name: String,
@@ -136,13 +221,14 @@ pub(crate) struct OllamaModelNameParams {
 }
 
 /// `ollama_list_models` reply: the models Ollama has registered.
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[cfg(feature = "export-contract")]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(crate) struct OllamaModelsOutcome {
     success: bool,
     models: Vec<OllamaModel>,
 }
 
+#[cfg(feature = "export-contract")]
 impl OllamaModelsOutcome {
     pub(crate) fn new(models: Vec<OllamaModel>) -> Self {
         Self {
@@ -153,13 +239,14 @@ impl OllamaModelsOutcome {
 }
 
 /// `ollama_list_running` reply: the models loaded in Ollama memory.
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[cfg(feature = "export-contract")]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(crate) struct OllamaRunningModelsOutcome {
     success: bool,
     models: Vec<OllamaRunningModel>,
 }
 
+#[cfg(feature = "export-contract")]
 impl OllamaRunningModelsOutcome {
     pub(crate) fn new(models: Vec<OllamaRunningModel>) -> Self {
         Self {
@@ -171,8 +258,8 @@ impl OllamaRunningModelsOutcome {
 
 /// `ollama_create_model` reply: the registered Ollama name, or why the
 /// library model cannot be registered.
-#[derive(Debug, Serialize)]
-#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+#[cfg(feature = "export-contract")]
+#[derive(Debug, Serialize, schemars::JsonSchema)]
 pub(crate) struct OllamaCreateModelOutcome {
     success: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -181,6 +268,7 @@ pub(crate) struct OllamaCreateModelOutcome {
     error: Option<String>,
 }
 
+#[cfg(feature = "export-contract")]
 impl OllamaCreateModelOutcome {
     pub(crate) fn created(model_name: String) -> Self {
         Self {

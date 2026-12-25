@@ -2,7 +2,6 @@
 
 use super::parse_params;
 use super::serving_llama_cpp::{serve_llama_cpp_model, unserve_llama_cpp_model};
-use super::serving_ollama::{serve_ollama_model, unserve_ollama_model};
 use super::serving_onnx::{serve_onnx_model, unserve_onnx_model};
 use crate::contract::{ServeModelParams, UnserveModelParams, ValidateModelServingConfigParams};
 use crate::server::AppState;
@@ -10,9 +9,7 @@ use pumas_library::models::{
     ModelServeError, ModelServeErrorCode, RuntimeProviderId, ServeModelRequest, ServeModelResponse,
     ServingEndpointMode, ServingStatusResponse, ServingStatusSnapshot, UnserveModelResponse,
 };
-use pumas_library::{
-    ProviderGatewayAliasPolicy, ProviderServingAdapterKind, ProviderUnloadBehavior,
-};
+use pumas_library::{ProviderServingAdapterKind, ProviderUnloadBehavior};
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -101,9 +98,6 @@ pub(super) async fn serve_validated(
         .get(request.config.provider)
         .map(|behavior| behavior.serving_adapter_kind)
     {
-        Some(ProviderServingAdapterKind::OllamaProviderApi) => {
-            serve_ollama_model(state, request, operation).await
-        }
         Some(ProviderServingAdapterKind::LlamaCppRuntime) => {
             serve_llama_cpp_model(state, request, operation).await
         }
@@ -239,16 +233,18 @@ pub async fn unserve_model(state: &AppState, params: &Value) -> pumas_library::R
         .model_alias
         .clone()
         .or_else(|| served_status.model_alias.clone())
-        .unwrap_or_else(|| derive_fallback_model_alias(&command.request.model_id));
+        .unwrap_or_else(|| {
+            let model_id = &command.request.model_id;
+            pumas_library::serving::derive_model_alias(
+                model_id.split('/').next_back().unwrap_or(model_id),
+            )
+        });
 
     match state
         .provider_registry
         .get(served_status.provider)
         .map(|behavior| behavior.unload_behavior)
     {
-        Some(ProviderUnloadBehavior::ProviderApi) => {
-            unserve_ollama_model(state, command.request, profile_id, model_alias).await
-        }
         Some(ProviderUnloadBehavior::RouterPreset) => {
             unserve_llama_cpp_model(state, command.request, profile_id, model_alias).await
         }
@@ -335,21 +331,17 @@ async fn request_with_effective_gateway_alias(
         return Ok(request);
     }
 
-    let model_alias = match state
-        .provider_registry
-        .get(request.config.provider)
-        .map(|behavior| behavior.gateway_alias_policy)
-    {
-        Some(ProviderGatewayAliasPolicy::OllamaModelName) => {
-            let model = state.api.get_model(model_id).await?;
-            let display = model
-                .as_ref()
-                .map(|record| record.cleaned_name.clone())
-                .unwrap_or_else(|| derive_fallback_model_alias(model_id));
-            pumas_app_manager::derive_ollama_name(&display)
-        }
-        Some(ProviderGatewayAliasPolicy::LibraryModelId) | None => model_id.to_string(),
-    };
+    // The name the model's route keeps for clients, such as the one it had on
+    // the local Ollama Pumas no longer runs; else the library id.
+    let model_alias = state
+        .api
+        .model_runtime_route_alias(
+            request.config.provider,
+            model_id,
+            &request.config.profile_id,
+        )
+        .await?
+        .unwrap_or_else(|| model_id.to_string());
     request.config.model_alias = Some(model_alias);
     Ok(request)
 }
@@ -407,8 +399,4 @@ pub(super) fn serving_error(
         .for_model(request.model_id.clone())
         .for_profile(request.config.profile_id.clone())
         .for_provider(request.config.provider)
-}
-
-pub(super) fn derive_fallback_model_alias(model_id: &str) -> String {
-    pumas_app_manager::derive_ollama_name(model_id.split('/').next_back().unwrap_or(model_id))
 }

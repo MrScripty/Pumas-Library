@@ -4,10 +4,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use tracing::warn;
 
+use crate::local_ollama::first_supported_profile;
 use crate::metadata::{atomic_read_json, atomic_write_json};
 use crate::models::{
     ModelRuntimeRoute, RuntimeProfileConfig, RuntimeProfileId, RuntimeProfilesConfigFile,
-    RUNTIME_PROFILES_SCHEMA_VERSION,
+    RuntimeProviderId, RUNTIME_PROFILES_SCHEMA_VERSION,
 };
 use crate::{PumasError, Result};
 
@@ -15,8 +16,9 @@ pub(super) fn load_or_initialize_config(path: &Path) -> Result<RuntimeProfilesCo
     let raw_config: Option<Value> = atomic_read_json(path)?;
     match raw_config {
         Some(raw_config) => {
-            let (config, migrated) = migrate_runtime_profiles_config(raw_config)?;
-            if migrated {
+            let (mut config, migrated) = migrate_runtime_profiles_config(raw_config)?;
+            let moved = move_default_off_local_ollama(&mut config);
+            if migrated || moved {
                 atomic_write_json(path, &config, true)?;
             }
             Ok(config)
@@ -27,6 +29,20 @@ pub(super) fn load_or_initialize_config(path: &Path) -> Result<RuntimeProfilesCo
             Ok(config)
         }
     }
+}
+
+/// Before v0.10.0 every install's default profile was the local Ollama one.
+/// The profile stays as a record; the default moves to one that can run.
+fn move_default_off_local_ollama(config: &mut RuntimeProfilesConfigFile) -> bool {
+    let names_ollama = config.profiles.iter().any(|profile| {
+        profile.provider == RuntimeProviderId::Ollama
+            && config.default_profile_id.as_ref() == Some(&profile.profile_id)
+    });
+    if names_ollama {
+        config.default_profile_id = first_supported_profile(&config.profiles);
+        super::bump_cursor(config);
+    }
+    names_ollama
 }
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +95,7 @@ fn migrate_runtime_profiles_config(raw_config: Value) -> Result<(RuntimeProfiles
             model_id,
             profile_id: route.profile_id,
             auto_load: route.auto_load,
+            model_alias: None,
         });
     }
     if !dropped_ambiguous_routes.is_empty() {
@@ -107,5 +124,5 @@ pub(super) fn validate_model_route(route: &ModelRuntimeRoute) -> Result<()> {
             message: "model_id is required".to_string(),
         });
     }
-    Ok(())
+    super::refuse_local_ollama(route.provider)
 }

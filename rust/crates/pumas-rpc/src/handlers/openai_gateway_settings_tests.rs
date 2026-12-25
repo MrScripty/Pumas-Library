@@ -46,11 +46,8 @@ async fn save_settings(state: &AppState, model_id: &str, values: &[(&str, Value)
 }
 
 /// A provider that records the JSON body of the one generation request it
-/// gets and answers it. As Ollama, it reports `capabilities` from
-/// `/api/show`.
-async fn spawn_recording_engine_reporting(
-    capabilities: Value,
-) -> (String, tokio::sync::oneshot::Receiver<Value>) {
+/// gets and answers it.
+async fn spawn_recording_engine() -> (String, tokio::sync::oneshot::Receiver<Value>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (sent, received) = tokio::sync::oneshot::channel();
@@ -59,11 +56,6 @@ async fn spawn_recording_engine_reporting(
         loop {
             let (mut socket, _) = listener.accept().await.unwrap();
             let request = read_test_backend_request(&mut socket).await;
-            if request.starts_with("POST /api/show") {
-                let show = json!({"capabilities": capabilities}).to_string();
-                write_test_backend_response(&mut socket, StatusCode::OK, &show).await;
-                continue;
-            }
             let body = request.split_once("\r\n\r\n").unwrap().1;
             if let Some(sent) = sent.take() {
                 let _ = sent.send(serde_json::from_str::<Value>(body).unwrap());
@@ -79,21 +71,15 @@ async fn spawn_recording_engine_reporting(
     (endpoint, received)
 }
 
-async fn spawn_recording_engine() -> (String, tokio::sync::oneshot::Receiver<Value>) {
-    spawn_recording_engine_reporting(json!(["completion", "thinking"])).await
-}
-
 async fn record_text_model(state: &AppState, endpoint: &str, provider: RuntimeProviderId) {
-    let mut profile = pumas_library::models::RuntimeProfileConfig::default_ollama();
-    profile.profile_id = RuntimeProfileId::parse("text-profile").unwrap();
-    profile.provider = provider;
-    profile.provider_mode = match provider {
-        RuntimeProviderId::Ollama => pumas_library::models::RuntimeProviderMode::OllamaServe,
-        _ => pumas_library::models::RuntimeProviderMode::LlamaCppDedicated,
-    };
+    let mut profile = pumas_library::models::RuntimeProfileConfig::managed(
+        RuntimeProfileId::parse("text-profile").unwrap(),
+        provider,
+        pumas_library::models::RuntimeProviderMode::LlamaCppDedicated,
+        "Text",
+    );
     profile.management_mode = pumas_library::models::RuntimeManagementMode::External;
     profile.endpoint_url = Some(RuntimeEndpointUrl::parse(endpoint).unwrap());
-    profile.port = None;
     state.api.upsert_runtime_profile(profile).await.unwrap();
     let mut model = loaded_status("llm/test/thinker", "text-profile", Some("thinker"));
     model.provider = provider;
@@ -129,16 +115,7 @@ async fn saved_text_model(state: &AppState) {
 }
 
 async fn sent_body(provider: RuntimeProviderId, path: &str, request: Value) -> Value {
-    sent_body_reporting(provider, path, request, json!(["completion", "thinking"])).await
-}
-
-async fn sent_body_reporting(
-    provider: RuntimeProviderId,
-    path: &str,
-    request: Value,
-    capabilities: Value,
-) -> Value {
-    let (endpoint, received) = spawn_recording_engine_reporting(capabilities).await;
+    let (endpoint, received) = spawn_recording_engine().await;
     let (_temp_dir, state) = gateway_test_state().await;
     saved_text_model(&state).await;
     record_text_model(&state, &endpoint, provider).await;
@@ -258,70 +235,6 @@ async fn strata_chat_receives_saved_thinking_off_and_a_stated_level_wins() {
     let body = strata_body(&state, json!({"messages": [], "reasoning_effort": "low"})).await;
     assert!(body.get("chat_template_kwargs").is_none(), "{body}");
     assert_eq!(body["reasoning_effort"], "low");
-}
-
-#[tokio::test]
-async fn ollama_chat_receives_only_the_fields_its_openai_endpoint_takes() {
-    let body = sent_body(
-        RuntimeProviderId::Ollama,
-        "/v1/chat/completions",
-        json!({"model": "thinker", "messages": []}),
-    )
-    .await;
-    let mut fields: Vec<&str> = body
-        .as_object()
-        .unwrap()
-        .keys()
-        .map(String::as_str)
-        .collect();
-    fields.sort_unstable();
-    assert_eq!(
-        fields,
-        vec![
-            "max_tokens",
-            "messages",
-            "model",
-            "presence_penalty",
-            "reasoning_effort",
-            "seed",
-            "temperature"
-        ]
-    );
-    assert_eq!(body["reasoning_effort"], "high");
-}
-
-#[tokio::test]
-async fn ollama_gets_no_thinking_level_for_a_model_it_does_not_report_as_thinking() {
-    let body = sent_body_reporting(
-        RuntimeProviderId::Ollama,
-        "/v1/chat/completions",
-        json!({"model": "thinker", "messages": []}),
-        json!(["completion"]),
-    )
-    .await;
-    assert!(body.get("reasoning_effort").is_none(), "{body}");
-    assert_eq!(body["temperature"], 0.3);
-}
-
-#[tokio::test]
-async fn ollama_completions_receive_sampling_without_thinking() {
-    let body = sent_body(
-        RuntimeProviderId::Ollama,
-        "/v1/completions",
-        json!({"model": "thinker", "prompt": "hi"}),
-    )
-    .await;
-    assert_eq!(
-        body,
-        json!({
-            "model": "thinker",
-            "prompt": "hi",
-            "temperature": 0.3,
-            "presence_penalty": 0.5,
-            "seed": 11,
-            "max_tokens": 256
-        })
-    );
 }
 
 /// A Transformers model folder whose own `tokenizer_config.json` template

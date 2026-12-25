@@ -1,5 +1,5 @@
 use super::*;
-use crate::provider_clients::{LlamaCppRouterClient, OllamaClientFactory};
+use crate::provider_clients::LlamaCppRouterClient;
 use crate::server::AppState;
 use axum::body::{to_bytes, Bytes};
 use axum::extract::{OriginalUri, State};
@@ -90,9 +90,6 @@ async fn gateway_test_state_with_clients(
         .unwrap(),
         provider_registry: ProviderRegistry::builtin(),
         llama_cpp_router_client: LlamaCppRouterClient::new(reqwest::Client::new()),
-        ollama_client_factory: OllamaClientFactory::new(
-            pumas_app_manager::OllamaHttpClients::new().unwrap(),
-        ),
         onnx_session_manager,
         runtime_probes: Default::default(),
         owner_activity: Default::default(),
@@ -164,13 +161,14 @@ async fn load_onnx_session(temp_dir: &TempDir, state: &AppState) {
 }
 
 async fn record_llama_served_model(state: &AppState, endpoint_url: &str) {
-    let mut profile = pumas_library::models::RuntimeProfileConfig::default_ollama();
-    profile.profile_id = RuntimeProfileId::parse("llama-cpu").unwrap();
-    profile.provider = RuntimeProviderId::LlamaCpp;
-    profile.provider_mode = pumas_library::models::RuntimeProviderMode::LlamaCppDedicated;
+    let mut profile = pumas_library::models::RuntimeProfileConfig::managed(
+        RuntimeProfileId::parse("llama-cpu").unwrap(),
+        RuntimeProviderId::LlamaCpp,
+        pumas_library::models::RuntimeProviderMode::LlamaCppDedicated,
+        "llama.cpp",
+    );
     profile.management_mode = pumas_library::models::RuntimeManagementMode::External;
     profile.endpoint_url = Some(RuntimeEndpointUrl::parse(endpoint_url).unwrap());
-    profile.port = None;
     state.api.upsert_runtime_profile(profile).await.unwrap();
     state
         .api
@@ -400,10 +398,6 @@ fn provider_request_model_id_keeps_llama_cpp_catalog_id() {
         provider_request_model_id(&llama, &registry),
         "models/example"
     );
-
-    let mut ollama = loaded_status("models/example", "ollama-default", Some("example-gpu"));
-    ollama.provider = RuntimeProviderId::Ollama;
-    assert_eq!(provider_request_model_id(&ollama, &registry), "example-gpu");
 }
 
 #[test]
@@ -471,7 +465,7 @@ fn generation_policy_is_duration_unbounded_for_all_generation_routes() {
 
 #[test]
 fn provider_endpoint_capability_comes_from_registry_behavior() {
-    let mut behavior = ProviderBehavior::ollama();
+    let mut behavior = ProviderBehavior::llama_cpp();
     behavior.openai_endpoints = vec![
         OpenAiGatewayEndpoint::Models,
         OpenAiGatewayEndpoint::Embeddings,
@@ -479,12 +473,12 @@ fn provider_endpoint_capability_comes_from_registry_behavior() {
     let registry = ProviderRegistry::from_behaviors([behavior]);
 
     assert!(provider_supports_openai_gateway_endpoint(
-        RuntimeProviderId::Ollama,
+        RuntimeProviderId::LlamaCpp,
         OpenAiGatewayEndpoint::Embeddings,
         &registry
     ));
     assert!(!provider_supports_openai_gateway_endpoint(
-        RuntimeProviderId::Ollama,
+        RuntimeProviderId::LlamaCpp,
         OpenAiGatewayEndpoint::ChatCompletions,
         &registry
     ));
@@ -2038,7 +2032,7 @@ async fn generation_disconnect_drops_pumas_request_without_replay() {
     // Dropping the Pumas gateway future closes the provider transport: the
     // test observes the backend EOF and exactly one provider hit. This proves
     // the Pumas-boundary cancellation signal only; it claims nothing about
-    // external Ollama or llama.cpp worker cleanup, which stays with each
+    // external llama.cpp worker cleanup, which stays with each
     // provider lifecycle owner.
     for path in ["/v1/chat/completions", "/v1/completions"] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

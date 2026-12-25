@@ -20,7 +20,7 @@ fn test_root() -> TempDir {
         "launcher-data/cache",
         "launcher-data/logs",
         "shared-resources/models",
-        "ollama-versions",
+        "llama-cpp-versions",
     ] {
         std::fs::create_dir_all(root.path().join(relative)).unwrap();
     }

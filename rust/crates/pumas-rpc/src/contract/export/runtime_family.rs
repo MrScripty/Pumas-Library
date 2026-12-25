@@ -16,17 +16,18 @@ use super::super::model_operations::{
     UnavailableModality, CONTRACT_VERSION, MAX_BYTES, MAX_EVENT_BYTES,
 };
 use super::super::{
-    LauncherVersionOutcome, OllamaCreateModelOutcome, OllamaModelsOutcome,
+    LauncherVersionOutcome, LocalOllamaRemovalOutcome, LocalOllamaVersionsRemovedOutcome,
+    OllamaCreateModelOutcome, OllamaModel, OllamaModelsOutcome, OllamaRunningModel,
     OllamaRunningModelsOutcome, OperationStatusOutcome, PluginsOutcome, RuntimeProfileStopOutcome,
 };
 use pumas_library::launcher::{LauncherUpdater, UpdateCheckResult};
 use pumas_library::models::{
     CommitInfo, DiskSpaceResponse, LaunchResponse, ModelServeError, ModelServeErrorCode,
-    ModelServeValidationResponse, ModelServingConfig, OllamaModel, OllamaRunningModel,
-    ParserChoiceSource, ParserUnavailableReason, ReleaseSize, RuntimeDeviceMode,
-    RuntimeProfileConfig, RuntimeProfileMutationResponse, RuntimeProviderId, ServeModelRequest,
-    ServeModelResponse, ServedModelStatus, ServedOutputParsing, ServingStatusSnapshot,
-    UnserveModelResponse,
+    ModelServeValidationResponse, ModelServingConfig, ParserChoiceSource, ParserUnavailableReason,
+    ReleaseSize, RuntimeDeviceMode, RuntimeEndpointUrl, RuntimeManagementMode, RuntimePort,
+    RuntimeProfileConfig, RuntimeProfileId, RuntimeProfileMutationResponse, RuntimeProviderId,
+    RuntimeProviderMode, ServeModelRequest, ServeModelResponse, ServedModelStatus,
+    ServedOutputParsing, ServingStatusSnapshot, UnserveModelResponse,
 };
 use pumas_library::plugins::{ApiEndpoint, PanelSection};
 use serde_json::Value;
@@ -79,7 +80,11 @@ pub(super) fn refine(name: &str, schema: &mut Value) {
     }
     if matches!(
         name,
-        "OllamaModelsOutcome" | "OllamaRunningModelsOutcome" | "PluginsOutcome"
+        "LocalOllamaRemovalOutcome"
+            | "LocalOllamaVersionsRemovedOutcome"
+            | "OllamaModelsOutcome"
+            | "OllamaRunningModelsOutcome"
+            | "PluginsOutcome"
     ) {
         properties["success"]["const"] = true.into();
     }
@@ -179,11 +184,84 @@ fn rename_references(value: &mut Value, renamed: &[String]) {
     }
 }
 
+/// A managed llama.cpp profile with its address.
+pub(super) fn profile_fixture(id: &str) -> anyhow::Result<RuntimeProfileConfig> {
+    let mut profile = RuntimeProfileConfig::managed(
+        RuntimeProfileId::parse(id).map_err(anyhow::Error::msg)?,
+        RuntimeProviderId::LlamaCpp,
+        RuntimeProviderMode::LlamaCppRouter,
+        "llama.cpp",
+    );
+    profile.endpoint_url = RuntimeEndpointUrl::parse("http://127.0.0.1:18080").ok();
+    profile.port = RuntimePort::parse(18080).ok();
+    Ok(profile)
+}
+
+/// What an install that used local Ollama is told, from the core's types.
+fn local_ollama_removal_fixture() -> anyhow::Result<LocalOllamaRemovalOutcome> {
+    use pumas_library::local_ollama::{
+        LocalOllamaFiles, LocalOllamaProcess, LocalOllamaRemoval, OllamaProposalState,
+        OllamaServingProposal, RetiredOllamaProfile, REMOVED_REASON,
+    };
+    let profile_id = RuntimeProfileId::parse("ollama-default").map_err(anyhow::Error::msg)?;
+    let proposal = |model: &str, state, reason: Option<&str>, profile| OllamaServingProposal {
+        model_id: format!("llm/example/{model}"),
+        model_name: model.into(),
+        ollama_profile_id: Some(profile_id.clone()),
+        model_alias: model.into(),
+        state,
+        reason: reason.map(str::to_string),
+        creates_profile: Option::is_some(&profile),
+        llama_cpp_profile: profile,
+        runnable_engines: vec!["llama.cpp".into()],
+    };
+    Ok(LocalOllamaRemovalOutcome::new(LocalOllamaRemoval {
+        was_used: true,
+        acknowledged: false,
+        reason: REMOVED_REASON.into(),
+        profiles: vec![RetiredOllamaProfile {
+            profile_id: profile_id.clone(),
+            name: "Ollama Default".into(),
+            management_mode: RuntimeManagementMode::Managed,
+            endpoint_url: RuntimeEndpointUrl::parse("http://127.0.0.1:11434").ok(),
+        }],
+        proposals: vec![
+            proposal(
+                "model",
+                OllamaProposalState::Ready,
+                None,
+                Some(profile_fixture("llama-cpp-from-ollama-default")?),
+            ),
+            proposal(
+                "refused",
+                OllamaProposalState::Unavailable,
+                Some("This model is not in the library now."),
+                None,
+            ),
+        ],
+        installed_versions: Some(LocalOllamaFiles {
+            path: "/fixture/ollama-versions".into(),
+            bytes: 4_000_000_000,
+            versions: vec!["v0.13.0".into()],
+        }),
+        model_store: Some(LocalOllamaFiles {
+            path: "/fixture/.ollama/models".into(),
+            bytes: 9_000_000_000,
+            versions: Vec::new(),
+        }),
+        processes: vec![LocalOllamaProcess {
+            pid: Some(4242),
+            stopped: true,
+            reason: None,
+        }],
+    }))
+}
+
 /// Replies built by the production types and constructors, with optional
 /// fields populated, and requests serialized from the types Rust reads.
 pub(super) fn fixtures() -> anyhow::Result<Value> {
     let root = tempfile::TempDir::new()?;
-    let profile = RuntimeProfileConfig::default_ollama();
+    let profile = profile_fixture("llama-cpp-default")?;
     let profile_id = profile.profile_id.clone();
     let serving: ServingStatusSnapshot = serde_json::from_value(
         super::pull_snapshot_fixtures()?["serving_status"]["snapshot"].take(),
@@ -197,11 +275,11 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         ModelServeError::non_critical(ModelServeErrorCode::InsufficientMemory, "fixture")
             .for_model("llm/example/model")
             .for_profile(profile_id.clone())
-            .for_provider(RuntimeProviderId::Ollama);
+            .for_provider(RuntimeProviderId::LlamaCpp);
     let serve_request = ServeModelRequest {
         model_id: "llm/example/model".into(),
         config: ModelServingConfig {
-            provider: RuntimeProviderId::Ollama,
+            provider: RuntimeProviderId::LlamaCpp,
             profile_id: profile_id.clone(),
             device_mode: RuntimeDeviceMode::Gpu,
             device_id: Some("cuda:0".into()),
@@ -380,7 +458,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         "runtime_profile_launch": LaunchResponse {
             success: true,
             error: None,
-            log_path: Some("/fixture/logs/ollama.log".into()),
+            log_path: Some("/fixture/logs/llama-cpp.log".into()),
             ready: Some(true),
         },
         "runtime_profile_launch_refused": LaunchResponse {
@@ -492,6 +570,8 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
             ArtifactDeleted { deleted: true },
         ))?,
         "generated_artifact_not_deleted": serde_json::to_value(DeleteGeneratedArtifactReply::Refused(not_found))?,
+        "local_ollama_removal": serde_json::to_value(local_ollama_removal_fixture()?)?,
+        "local_ollama_versions_removed": serde_json::to_value(LocalOllamaVersionsRemovedOutcome::new(4_000_000_000))?,
         "ollama_models": serde_json::to_value(OllamaModelsOutcome::new(vec![OllamaModel {
             name: "example:latest".into(),
             size: 4_000_000_000,
@@ -526,7 +606,7 @@ pub(super) fn fixtures() -> anyhow::Result<Value> {
         // Requests serialized from the types the handlers deserialize.
         "upsert_runtime_profile_request": {"profile": profile},
         "set_model_runtime_route_request": {"route": {
-            "provider": "ollama", "model_id": "llm/example/model", "profile_id": "ollama-default", "auto_load": true,
+            "provider": "llama_cpp", "model_id": "llm/example/model", "profile_id": "llama-cpp-default", "auto_load": true,
         }},
         "serve_model_request": {"request": serve_request},
     }))

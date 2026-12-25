@@ -546,11 +546,11 @@ fn llama_cpp_speech_availability_follows_the_runtime_declaration() {
         speech_reason(facts(false, Some("any-to-any"), &unloaded)),
         Some(AvailabilityReason::RuntimeUnavailable)
     );
-    // Ollama and ONNX have no speech adapter.
-    let mut ollama = facts(false, None, &audio_model);
-    ollama.provider = RuntimeProviderId::Ollama;
+    // ONNX has no speech adapter.
+    let mut onnx = facts(false, None, &audio_model);
+    onnx.provider = RuntimeProviderId::OnnxRuntime;
     assert_eq!(
-        speech_reason(ollama),
+        speech_reason(onnx),
         Some(AvailabilityReason::UnsupportedAdapter)
     );
 }
@@ -578,7 +578,6 @@ fn video_and_speech_follow_the_runtime_manifest() {
         (RuntimeProviderId::Torch, true),
         (RuntimeProviderId::LlamaCpp, true),
         (RuntimeProviderId::OnnxRuntime, false),
-        (RuntimeProviderId::Ollama, false),
         (RuntimeProviderId::Strata, false),
     ] {
         let behavior = registry.get(provider).unwrap();

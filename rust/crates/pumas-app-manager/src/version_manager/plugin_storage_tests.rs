@@ -30,7 +30,6 @@ fn manifests_name_the_install_state_pumas_already_persists() {
         );
         let consumer = match app {
             AppId::Torch => Some(TORCH_WHEEL_CONSUMER),
-            AppId::Ollama => None,
             // A Tier 1 server's locked wheels have their own wheel scope.
             AppId::Vllm | AppId::Sglang => super::installer::wheel_consumer(app),
             // `NativeRuntime::for_app` refuses Basalt where it is not

@@ -891,7 +891,7 @@ pub struct ServedModelEntry {
     pub profile: String,
     /// The library model identifier behind the alias.
     pub model_id: String,
-    /// Serving provider, for example `llama_cpp`, `ollama`, `onnx_runtime`, `torch`.
+    /// Serving provider, for example `llama_cpp`, `onnx_runtime`, `torch`.
     pub provider: String,
     /// Serving load state, for example `loaded` or `loading`.
     pub load_state: String,

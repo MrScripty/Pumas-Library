@@ -59,7 +59,6 @@ const RPC_WORKER_THREADS: usize = 4;
 const RPC_MAX_BLOCKING_THREADS: usize = 16;
 #[cfg(feature = "inference-plugins")]
 const VERSION_MANAGED_APPS: &[AppId] = &[
-    AppId::Ollama,
     AppId::Torch,
     AppId::LlamaCpp,
     AppId::OnnxRuntime,
@@ -585,7 +584,6 @@ mod tests {
         assert_eq!(
             VERSION_MANAGED_APPS,
             &[
-                AppId::Ollama,
                 AppId::Torch,
                 AppId::LlamaCpp,
                 AppId::OnnxRuntime,

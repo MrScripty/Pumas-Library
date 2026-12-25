@@ -112,11 +112,7 @@ fn a_text_gguf_search_result_names_only_the_chat_engines() {
     assert_eq!(task.state, ModelTaskState::Known);
     assert_eq!(
         runnable(&matches),
-        [
-            RuntimeProviderId::Ollama,
-            RuntimeProviderId::LlamaCpp,
-            RuntimeProviderId::Strata
-        ]
+        [RuntimeProviderId::LlamaCpp, RuntimeProviderId::Strata]
     );
     let trellis = matches
         .iter()

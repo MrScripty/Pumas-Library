@@ -70,6 +70,17 @@ maintainer explicitly announces otherwise.
   file's type from its bytes and sends it with a sandboxing CSP and `nosniff`.
   The page's CSP admits no remote image or media, so viewing a card contacts no
   server.
+- Fetching a card's media lets the card name an address Pumas contacts
+  (`network/public_fetch.rs`). Only `http` and `https` addresses on the public
+  internet are contacted: names are resolved by Pumas, every non-public result
+  is dropped, the connection goes to the addresses that were checked, and each
+  redirect is checked again. No proxy is used, because a proxy would resolve
+  the name itself. No cookies, referrer or credentials from the address are
+  sent; the Hugging Face token goes only to Hugging Face, and only for files of
+  the model's own repository. A file is stored only when its first bytes are a
+  known image, video or audio type, under a name Pumas makes, in
+  `.pumas-card/` of the model's folder, within the per-model limits. The
+  manifest there is read as untrusted input.
 - Model paths, import roots, URLs, archives, and generated runtime commands are
   privileged inputs and must be validated at their receiving boundary.
 

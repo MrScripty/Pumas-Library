@@ -646,6 +646,7 @@ fn failure_status(rejection: &Rejection, admitted: bool) -> StatusCode {
 
 pub(super) async fn dispatch(
     state: Arc<AppState>,
+    caller: &crate::access::Caller,
     disconnect: Option<Extension<RequestDisconnect>>,
     request: OperationRequest,
     served: &ServedModelStatus,
@@ -681,7 +682,7 @@ pub(super) async fn dispatch(
     {
         return reject(id, rejection);
     }
-    let store = store(&state);
+    let store = store(&state).made_by(caller);
     let max_bytes = match store.retention().await {
         Ok((policy, _)) => match policy.max_bytes {
             Limit::Active { value, .. } => Some(value),

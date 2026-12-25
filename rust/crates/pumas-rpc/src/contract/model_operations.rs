@@ -36,6 +36,21 @@ pub enum Capability {
     SpeechGeneration,
 }
 impl Capability {
+    pub const ALL: [Self; 13] = [
+        Self::ChatGeneration,
+        Self::TextGeneration,
+        Self::TextEmbedding,
+        Self::ImageGeneration,
+        Self::ImageToText,
+        Self::AudioTranscription,
+        Self::AudioClassification,
+        Self::MultimodalEmbedding,
+        Self::Decision,
+        Self::Rerank,
+        Self::VideoGeneration,
+        Self::MeshGeneration,
+        Self::SpeechGeneration,
+    ];
     pub fn path(self) -> Option<&'static str> {
         Some(match self {
             Self::ChatGeneration | Self::ImageToText => "/v1/chat/completions",
@@ -657,6 +672,12 @@ pub enum ErrorCode {
     RequestLimit,
     ResponseLimit,
     TransportLost,
+    /// The caller may not use the model, or not for this operation. Waiting
+    /// does not help; the owner of this Pumas decides it.
+    AccessDenied,
+    /// The request's endpoint key is missing where one is required, unknown
+    /// or revoked.
+    Unauthenticated,
 }
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -688,6 +709,8 @@ impl ErrorCode {
             Self::RequestLimit => "the request exceeds the accepted size",
             Self::ResponseLimit => "the provider response exceeds the accepted size",
             Self::TransportLost => "the connection to the caller or provider was lost",
+            Self::AccessDenied => "the caller may not use this model",
+            Self::Unauthenticated => "the endpoint key is missing or not valid",
         }
     }
 }

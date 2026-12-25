@@ -59,6 +59,27 @@ maintainer explicitly announces otherwise.
   files inside those roots, with Transformers' native implementation and no
   repository code (`trust_remote_code=False`). There is no separate audio
   sandbox.
+- A model card is untrusted text. The renderer parses it as Markdown with raw
+  HTML, keeps only a listed set of elements and attributes
+  (`frontend/src/components/markdown/schema.ts`) and builds page elements from
+  the result; no HTML string is inserted. Scripts, styles, event attributes,
+  forms, frames, inline SVG and `javascript:` or `data:` links are removed. An
+  SVG is shown only by `<img>`, where it cannot run script. Images, video and
+  audio come only from the model's own folder, through a read-only route that
+  serves nothing but files the card refers to, never follows links, decides a
+  file's type from its bytes and sends it with a sandboxing CSP and `nosniff`.
+  The page's CSP admits no remote image or media, so viewing a card contacts no
+  server. Parsing runs in a worker that is stopped after ten seconds, and a text
+  that would expand far past its own size (link definitions, table grids) is
+  shown as written. The page lays out and paints what is left on its own
+  thread, so an SVG is shown, and served, only when `model_library/card_svg.rs`
+  accepts it: a list of allowed elements (shapes, text, gradients, clips, masks,
+  embedded pictures, blurs and shadows, and `<use>` of a single shape), and a
+  limit on fonts and on how often parts apply to others. Patterns, markers, dashes,
+  animation, and style sheets with references or with selectors that combine
+  elements are not on the list. Any other SVG gets a placeholder that says why.
+  What an image may draw grows with its size, so a card with many or very large
+  images is still slow to show.
 - Model paths, import roots, URLs, archives, and generated runtime commands are
   privileged inputs and must be validated at their receiving boundary.
 
@@ -114,6 +135,11 @@ answer that makes or rotates it. A policy file that cannot be read is left as
 it is and allows only the owner's use of local models. If the owner required an
 endpoint key, or the file no longer says whether they did, a request without
 one is then refused too.
+
+`/v1` and model operations take a request without a key as the owner's, unless
+the owner requires one (off by default). A key that is unknown, rotated or
+revoked is refused with 401. The desktop's routes (`/rpc`, `/events/*`) refuse
+endpoint keys, and stay limited to loopback callers without a browser origin.
 
 ### Redaction
 
@@ -224,7 +250,7 @@ scanners such as Scorecard read each bound as the installed version.
 ### Dependency scans
 
 The `dependency-audit` job in `.github/workflows/build.yml` runs
-`scripts/release/dependency-audit.mjs` on every pull request, push to `main`,
+`scripts/release/dependency-audit.mjs` on every pull request, push to `main` or a `dev/` branch,
 version tag and manual dispatch. It produces the `current-vulnerability-results`
 review that [the artifact plan](../scripts/release/artifact-plan.json) requires
 for a release. The scanners are pinned: `cargo-deny` by release archive SHA-256,
@@ -241,7 +267,7 @@ the root `packageManager`.
 
 The scan fails when a gating scan has a finding that is not accepted, when a
 gating scan cannot audit one of its packages, or when any scanner fails to run.
-On pull requests and pushes to `main` that failure is advisory: the scan step
+On pull requests and branch pushes that failure is advisory: the scan step
 may fail without failing the job, and the run shows a warning that points to the
 results artifact. On version tags and `build_candidates`
 dispatches it blocks: `release-candidate` needs the job, and it refuses a

@@ -86,7 +86,10 @@ import {
   type SearchHfModelsParams,
   type ServingStatusUpdateFeed,
   type StatusTelemetryUpdateNotification,
+  type CheckAccessParams,
   type ConnectorStatus,
+  type SetAccessGrantParams,
+  type SetAccessSettingsParams,
 } from './desktop-contract';
 
 const launcherRootPresentationTimeoutListeners = new Set<() => void>();
@@ -877,6 +880,14 @@ const electronAPI = {
   set_connector_sharing: (connectorId: string, enabled: boolean, abort = false) => apiCall('set_connector_sharing', { connector_id: connectorId, enabled, abort }),
   set_connector_policy: (policy: { connector_id: string; picked_models?: { model_id: string; alias?: string }[]; allowed_endpoints?: string[]; allow_tools?: boolean; vouched_only?: boolean }) => apiCall('set_connector_policy', policy),
   remove_connector_enrollment: (connectorId: string) => apiCall('remove_connector_enrollment', { connector_id: connectorId }),
+  get_access_policy: () => apiCall('get_access_policy'),
+  set_access_grant: (grant: SetAccessGrantParams) => apiCall('set_access_grant', grant),
+  remove_access_grant: (grantId: string) => apiCall('remove_access_grant', { grant_id: grantId }),
+  check_access: (query: CheckAccessParams) => apiCall('check_access', query),
+  set_access_settings: (settings: SetAccessSettingsParams) => apiCall('set_access_settings', settings),
+  create_endpoint_key: (label: string, user?: string) => apiCall('create_endpoint_key', { label, ...(user ? { user } : {}) }),
+  rotate_endpoint_key: (keyId: string) => apiCall('rotate_endpoint_key', { key_id: keyId }),
+  revoke_endpoint_key: (keyId: string) => apiCall('revoke_endpoint_key', { key_id: keyId }),
 
   // ========================================
   // Window Controls (Electron-specific)

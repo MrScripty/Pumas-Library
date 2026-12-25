@@ -54,11 +54,16 @@ fn create_model(root: &Path, model_id: &str, repo_id: &str, revision: Option<&st
     .unwrap();
 }
 
+/// The watcher is off: it reconciles on its own schedule, and one of its passes
+/// between two of the intent resolver's reads makes the resolver report, rightly,
+/// that the library changed meanwhile. These tests check what the resolver says
+/// about the files they change themselves.
 async fn api(root: &TempDir) -> (RegistryOverride, PumasApi) {
     let guard = registry_test_guard(root.path());
     let api = PumasApi::builder(root.path())
         .with_hf_client(false)
         .with_process_manager(false)
+        .with_model_library_watcher(false)
         .build()
         .await
         .unwrap();

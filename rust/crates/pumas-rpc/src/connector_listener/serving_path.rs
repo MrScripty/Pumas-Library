@@ -66,7 +66,10 @@ impl ConnectorServingPath for GatewayServingPath {
     fn served_models(&self) -> BoxFuture<'static, Result<Vec<Value>, String>> {
         let routes = self.routes.clone();
         Box::pin(async move {
+            // What this machine serves, for Pumas itself: the listener lists
+            // only what is shared of it.
             let request = Request::get("/v1/models")
+                .extension(crate::access::Caller::owner())
                 .body(Body::empty())
                 .map_err(|error| error.to_string())?;
             let response = routes

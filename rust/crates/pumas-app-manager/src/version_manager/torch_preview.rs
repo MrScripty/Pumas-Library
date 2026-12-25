@@ -1034,7 +1034,8 @@ pub(crate) struct TorchInstallSelection {
     /// For `build=auto`, the builds to try in order, decided from the host
     /// driver when the selection was made; empty for an explicit build.
     pub automatic_builds: Vec<String>,
-    pub created: Instant,
+    /// Unusable from this moment on.
+    pub expires: Instant,
 }
 
 pub(crate) type TorchInstallSelections = Arc<Mutex<HashMap<String, TorchInstallSelection>>>;
@@ -1641,15 +1642,16 @@ impl VersionManager {
             build: build.to_owned(),
             python: python.to_owned(),
             extras: extras.clone(),
-            created: Instant::now(),
+            expires: Instant::now() + PREVIEW_TTL,
         };
         {
             let mut selections = self.torch_install_selections.lock().await;
-            selections.retain(|_, retained| retained.created.elapsed() < PREVIEW_TTL);
+            let now = Instant::now();
+            selections.retain(|_, retained| now < retained.expires);
             while selections.len() >= MAX_RETAINED_TORCH_SELECTIONS {
                 if let Some(oldest) = selections
                     .iter()
-                    .min_by_key(|(_, retained)| retained.created)
+                    .min_by_key(|(_, retained)| retained.expires)
                     .map(|(id, _)| id.clone())
                 {
                     selections.remove(&oldest);
@@ -1690,7 +1692,7 @@ impl VersionManager {
             verified_constraints: None,
             automatic_builds: automatic_torch_builds(cuda_target(), self.nvidia_driver().await?)
                 .candidates,
-            created: Instant::now(),
+            expires: Instant::now() + PREVIEW_TTL,
         })
     }
 
@@ -1722,7 +1724,7 @@ impl VersionManager {
                 "Torch installation selection expired or was already used",
             ));
         };
-        if selection.created.elapsed() >= PREVIEW_TTL || selection.tag != tag {
+        if Instant::now() >= selection.expires || selection.tag != tag {
             return Err(failed(
                 "Torch installation selection does not match the requested tag or has expired",
             ));

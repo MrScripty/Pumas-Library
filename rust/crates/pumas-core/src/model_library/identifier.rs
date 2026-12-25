@@ -55,6 +55,19 @@ pub struct ModelTypeInfo {
     pub extra: HashMap<String, String>,
 }
 
+impl ModelTypeInfo {
+    /// Whether the file was long enough to hold its format's header. A local
+    /// import takes a shorter file and validation reports it; an acquired one
+    /// is refused.
+    pub(crate) fn header_was_read(&self) -> bool {
+        match self.format {
+            FileFormat::Unknown => false,
+            FileFormat::Gguf => self.extra.contains_key("gguf_version"),
+            _ => true,
+        }
+    }
+}
+
 impl Default for ModelTypeInfo {
     fn default() -> Self {
         Self {

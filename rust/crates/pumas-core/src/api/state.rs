@@ -207,6 +207,8 @@ pub(crate) struct PrimaryState {
     pub(crate) secret_store: crate::secret_store::SecretStore,
     /// Who may use which model (ADR 0018 section 6).
     pub(crate) access_policy: crate::access::AccessPolicy,
+    /// What each model request used (ADR 0018 section 7).
+    pub(crate) usage_ledger: crate::usage::UsageLedger,
     pub(crate) acquisition: Arc<crate::acquisition::AcquisitionService>,
     pub(crate) intent_service: Arc<crate::intent::IntentService>,
     pub(crate) card_media: Arc<super::card_media::CardMediaService>,
@@ -1670,6 +1672,7 @@ impl PrimaryState {
                 root,
                 crate::secret_store::SecretStore::platform_default(),
             ),
+            usage_ledger: crate::usage::UsageLedger::open(&root.join("usage")),
             runtime_tasks: tasks,
             reconciliation: Arc::new(ReconciliationCoordinator::new(
                 Duration::ZERO,

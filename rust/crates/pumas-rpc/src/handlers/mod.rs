@@ -72,6 +72,8 @@ pub(crate) mod test_support;
 #[cfg(feature = "inference-plugins")]
 mod torch;
 #[cfg(feature = "inference-plugins")]
+mod usage;
+#[cfg(feature = "inference-plugins")]
 mod versions;
 #[cfg(feature = "inference-plugins")]
 pub(crate) use versions::seed_default_runtime_profiles;
@@ -118,7 +120,7 @@ pub use artifacts::{handle_delete_artifact, handle_get_artifact, handle_list_art
 #[cfg(feature = "inference-plugins")]
 pub(crate) use gateway_stream::ACTIVE_GENERATIONS;
 #[cfg(feature = "inference-plugins")]
-pub(crate) use model_operations::capability_name;
+pub(crate) use model_operations::{capability_name, enum_name};
 #[cfg(feature = "inference-plugins")]
 pub use model_operations::{handle_capabilities, handle_model_operations, handle_served_models};
 #[cfg(feature = "inference-plugins")]
@@ -2323,6 +2325,12 @@ async fn dispatch_method(
         "get_plugins" => boxed(|| plugins::get_plugins(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "get_plugin" => boxed(|| plugins::get_plugin(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "get_usage_report" => boxed(|| usage::get_usage_report(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "set_usage_settings" => boxed(|| usage::set_usage_settings(state, params)).await,
+        #[cfg(feature = "inference-plugins")]
+        "clear_usage_records" => boxed(|| usage::clear_usage_records(state, params)).await,
         #[cfg(feature = "inference-plugins")]
         "get_access_policy" => boxed(|| access::get_access_policy(state, params)).await,
         #[cfg(feature = "inference-plugins")]

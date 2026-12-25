@@ -73,6 +73,7 @@ pub mod system;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_logs;
 pub mod trellis_cpp_distribution;
+pub mod usage;
 
 mod api;
 
@@ -242,6 +243,11 @@ impl PumasApi {
     /// The access policy: who may use which model (ADR 0018 section 6).
     pub fn access_policy(&self) -> Result<access::AccessPolicy> {
         Ok(self.try_primary()?.access_policy.clone())
+    }
+
+    /// The usage ledger: a record of each model request (ADR 0018 section 7).
+    pub fn usage_ledger(&self) -> Result<usage::UsageLedger> {
+        Ok(self.try_primary()?.usage_ledger.clone())
     }
 
     /// Returns true for an owning instance in either profile. Use

@@ -4787,6 +4787,7 @@ pub(super) mod tests {
                 root,
                 crate::secret_store::SecretStore::platform_default(),
             ),
+            usage_ledger: crate::usage::UsageLedger::open(&root.join("usage")),
             intent_service,
             runtime_tasks: tasks.clone(),
             reconciliation: Arc::new(ReconciliationCoordinator::new(

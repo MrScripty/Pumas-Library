@@ -57,6 +57,10 @@ pub(crate) mod model_operations;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use connectors::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod usage;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+pub(crate) use usage::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod access;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 pub(crate) use access::*;

@@ -474,6 +474,7 @@ pub(crate) async fn start_server_with_startup(
                 registry: state.plugin_registry.clone(),
                 secrets: state.api.secret_store(),
                 access: state.api.access_policy()?,
+                usage: state.api.usage_ledger()?,
                 tools: pumas_app_manager::source_build::HostTools::detect(),
                 // The cache every version manager's GitHub client shares.
                 github: pumas_library::network::GitHubClient::new(
@@ -579,6 +580,10 @@ pub(crate) async fn start_server_with_startup(
         .route_layer(middleware::from_fn_with_state(
             state.owner_activity.clone(),
             crate::connector_listener::track_owner_generation,
+        ))
+        .route_layer(middleware::from_fn_with_state(
+            state.clone(),
+            crate::request_record::record_request,
         ))
         .route_layer(middleware::from_fn_with_state(
             state.clone(),

@@ -20,6 +20,8 @@ use super::openai_gateway_onnx::{
     parse_openai_embedding_dimensions, parse_openai_embedding_input, parse_rerank_fields,
     sorted_rerank_response, validate_openai_embedding_encoding, GatewayRequestError,
 };
+use crate::access::Caller;
+use crate::request_record::RequestRecord;
 use crate::server::AppState;
 
 pub(super) async fn handle_torch_text(
@@ -28,6 +30,7 @@ pub(super) async fn handle_torch_text(
     requested_model: &str,
     endpoint: OpenAiGatewayEndpoint,
     body: Value,
+    caller: &Caller,
 ) -> Response {
     let work = match endpoint {
         OpenAiGatewayEndpoint::Embeddings => TorchWork::TextEmbedding,
@@ -69,6 +72,7 @@ pub(super) async fn handle_torch_text(
                 Ok(parsed) => parsed,
                 Err(error) => return error.into_response(),
             };
+            caller.record(RequestRecord::sent);
             match client
                 .embed_text(&served.model_id, &input, dimensions)
                 .await
@@ -85,6 +89,7 @@ pub(super) async fn handle_torch_text(
                 Ok(parsed) => parsed,
                 Err(error) => return error.into_response(),
             };
+            caller.record(RequestRecord::sent);
             match client
                 .rerank_text(&served.model_id, &query, &documents)
                 .await

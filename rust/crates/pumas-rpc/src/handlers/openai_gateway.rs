@@ -7,6 +7,7 @@ use crate::contract::model_operations::{Availability, Capability};
 use crate::contract::PublicError;
 use crate::http_transport::RequestDisconnect;
 use crate::provider_clients::ProviderHttp;
+use crate::request_record::RequestRecord;
 use crate::server::AppState;
 use axum::{
     body::Bytes,
@@ -1065,6 +1066,7 @@ pub(super) async fn dispatch_openai(
             requested_model.as_str(),
             policy.endpoint,
             body,
+            caller,
         )
         .await;
     }
@@ -1076,6 +1078,7 @@ pub(super) async fn dispatch_openai(
             requested_model.as_str(),
             policy.endpoint,
             body,
+            caller,
             admission.map(|context| context.marker),
         )
         .await;
@@ -1234,12 +1237,13 @@ pub(super) async fn dispatch_openai(
         if let Some(marker) = admission {
             marker.marker.store(true, Ordering::Release);
         }
+        caller.record(RequestRecord::sent);
         send.await
     };
     let response = match lifetime.as_mut() {
         Some(lifetime) => tokio::select! {
             biased;
-            () = lifetime.cancelled() => return openai_public_error_response(StatusCode::BAD_GATEWAY, PublicError::unavailable_because(GENERATION_CANCELLED)),
+            () = lifetime.cancelled() => return generation_cancelled(caller),
             response = send => response,
         },
         None => send.await,
@@ -1274,16 +1278,31 @@ pub(super) async fn dispatch_openai(
         Ok(response) => match lifetime.as_mut() {
             Some(lifetime) => tokio::select! {
                 biased;
-                () = lifetime.cancelled() => openai_public_error_response(StatusCode::BAD_GATEWAY, PublicError::unavailable_because(GENERATION_CANCELLED)),
+                () = lifetime.cancelled() => generation_cancelled(caller),
                 response = proxy_response(response, echo_model.as_deref()) => response,
             },
             None => proxy_response(response, echo_model.as_deref()).await,
         },
-        Err(error) => openai_public_error_response(
-            StatusCode::BAD_GATEWAY,
-            PublicError::unavailable_because(provider_send_failure(&error)),
-        ),
+        Err(error) => {
+            // A provider that was never reached did not run the request.
+            if !error.is_connect() {
+                caller.record(RequestRecord::result_unknown);
+            }
+            openai_public_error_response(
+                StatusCode::BAD_GATEWAY,
+                PublicError::unavailable_because(provider_send_failure(&error)),
+            )
+        }
     }
+}
+
+/// The caller left, or the model's session or Pumas stopped.
+fn generation_cancelled(caller: &Caller) -> Response {
+    caller.record(RequestRecord::stopped);
+    openai_public_error_response(
+        StatusCode::BAD_GATEWAY,
+        PublicError::unavailable_because(GENERATION_CANCELLED),
+    )
 }
 
 /// Tell an unreachable provider from a slow one; the URL is not repeated.
@@ -1515,6 +1534,7 @@ async fn handle_image_generation(
     if let Some(marker) = admission {
         marker.marker.store(true, Ordering::Release);
     }
+    access.caller.record(RequestRecord::sent);
     match torch_client
         .generate_image(&TorchImageRequest {
             model_id: provider_request_model_id(&served, &state.provider_registry),
@@ -1527,7 +1547,10 @@ async fn handle_image_generation(
         })
         .await
     {
-        Ok(result) => super::openai_gateway_images::success(&result),
+        Ok(result) => {
+            access.caller.record(|record| record.report_images(1));
+            super::openai_gateway_images::success(&result)
+        }
         Err(error) => super::openai_gateway_images::provider_error(&error),
     }
 }
@@ -2059,7 +2082,24 @@ pub(super) async fn find_selected_served_model(
         })
         .map(|model| model.model_id.clone())
         .collect();
+    // Which model was meant, for the request's record: also when it is
+    // refused.
+    let meant = snapshot
+        .served_models
+        .iter()
+        .find(|model| named.first() == Some(&model.model_id))
+        .cloned();
     let found = resolve_openai_served_model(snapshot, requested_model);
+    access.caller.record(|record| {
+        let model = match &found {
+            OpenAiServedModelLookup::Found(model) => Some(&**model),
+            _ => meant.as_ref(),
+        };
+        match model {
+            Some(model) => record.set_model(model, access.operation),
+            None => record.set_operation(access.operation),
+        }
+    });
     let denial = match &found {
         OpenAiServedModelLookup::Found(model) => denied(&model.model_id),
         // Not served, or not routable to one: say so only to a caller that
@@ -2075,7 +2115,12 @@ pub(super) async fn find_selected_served_model(
     };
     Ok(match denial {
         Some(denial) => OpenAiServedModelLookup::Denied(access.caller.told(denial)),
-        None => found,
+        None => {
+            if matches!(found, OpenAiServedModelLookup::Found(_)) {
+                access.caller.record(RequestRecord::started);
+            }
+            found
+        }
     })
 }
 

@@ -410,8 +410,11 @@ async fn llama_cpp_result(
     };
     match work {
         LlamaSpeech::Transcribe => {
-            let text = serde_json::from_slice::<Value>(&bytes)
-                .ok()
+            let answer = serde_json::from_slice::<Value>(&bytes).ok();
+            if let Some(answer) = &answer {
+                access.caller.record(|record| record.report_answer(answer));
+            }
+            let text = answer
                 .and_then(|value| value.get("text")?.as_str().map(str::to_owned))
                 .ok_or_else(|| invalid_result("the transcription has no text".into()))?;
             // llama.cpp reports a completed transcript without saying

@@ -1,123 +1,62 @@
-//! Per-session shared-call counts and token totals, and the response body
-//! that names the model by its shared alias and records the call's outcome.
+//! A shared call's record in the usage ledger, and the response body that
+//! names the model by its shared alias and ends the record.
 
 use super::ConnectorEndpoint;
+use crate::access::{capability_names, Caller};
+use crate::request_record::RequestRecord;
 use axum::body::{Body, Bytes};
 use axum::http::{header, HeaderMap};
 use futures::StreamExt;
-use serde::Serialize;
+use pumas_library::usage::{ConnectorScope, Outcome, RequestStart, UsageLedger};
 use serde_json::Value;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tokio::sync::watch;
 
-/// How a shared call ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum CallOutcome {
-    /// The pipeline answered with success and the answer was delivered.
-    Completed,
-    /// The pipeline answered with an error, or the answer broke off.
-    Failed,
-    /// The caller left, the owner's generation could not run beside it, or
-    /// the listener shut down before the answer was delivered.
-    Cancelled,
-    /// Refused by the listener's policy (a model not shared or not served,
-    /// a refused field).
-    Refused,
-    /// Refused because the box was busy with the owner's work or closed.
-    Busy,
+/// Where a listener's calls are recorded: the usage ledger, as one enrolment
+/// and session of one connector.
+#[derive(Clone, Debug)]
+pub(crate) struct ListenerUsage {
+    pub(crate) ledger: UsageLedger,
+    pub(crate) scope: ConnectorScope,
 }
 
-/// One endpoint's shared calls with one outcome.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub(crate) struct EndpointCallCount {
-    pub(crate) endpoint: ConnectorEndpoint,
-    pub(crate) outcome: CallOutcome,
-    pub(crate) count: u64,
+/// The code of a call refused because the box was busy with the owner's work
+/// or closed.
+pub(crate) const BUSY_CODE: &str = "busy";
+
+/// One shared call's record. Every way out of a call ends it.
+#[derive(Clone)]
+pub(crate) struct CallUsage {
+    pub(crate) record: RequestRecord,
+    shared: Arc<super::Shared>,
 }
 
-#[derive(Default)]
-struct Totals {
-    calls: BTreeMap<(ConnectorEndpoint, CallOutcome), u64>,
-    tokens_in: u64,
-    tokens_out: u64,
-}
-
-/// This session's totals.
-pub(crate) struct UsageTotals {
-    totals: Mutex<Totals>,
-    /// How many calls are recorded: each record changes it, so a watcher
-    /// (the supervisor, which persists usage) wakes for every call.
-    recorded: watch::Sender<u64>,
-}
-
-impl Default for UsageTotals {
-    fn default() -> Self {
+impl CallUsage {
+    pub(crate) fn begin(
+        shared: &Arc<super::Shared>,
+        connector_id: &str,
+        endpoint: ConnectorEndpoint,
+    ) -> Self {
+        let caller = Caller::connector(connector_id);
+        let record = RequestRecord::begin(
+            &shared.usage.ledger,
+            RequestStart {
+                connector: Some(shared.usage.scope.clone()),
+                ..RequestStart::new("connector", caller.principal().clone())
+            },
+        );
+        record.set_operation(&capability_names(endpoint.capability()));
         Self {
-            totals: Mutex::default(),
-            recorded: watch::Sender::new(0),
+            record,
+            shared: shared.clone(),
         }
     }
-}
 
-impl UsageTotals {
-    pub(crate) fn record(&self, endpoint: ConnectorEndpoint, outcome: CallOutcome, tokens: Tokens) {
-        {
-            let mut totals = self
-                .totals
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            *totals.calls.entry((endpoint, outcome)).or_default() += 1;
-            totals.tokens_in = totals.tokens_in.saturating_add(tokens.input.unwrap_or(0));
-            totals.tokens_out = totals.tokens_out.saturating_add(tokens.output.unwrap_or(0));
-        }
-        // After the totals hold the call, so a watcher reads it.
-        self.recorded.send_modify(|count| *count += 1);
-    }
-
-    /// Changes each time a call is recorded.
-    pub(crate) fn watch(&self) -> watch::Receiver<u64> {
-        self.recorded.subscribe()
-    }
-
-    pub(crate) fn snapshot(&self) -> (Vec<EndpointCallCount>, u64, u64) {
-        let totals = self
-            .totals
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let calls = totals
-            .calls
-            .iter()
-            .map(|(&(endpoint, outcome), &count)| EndpointCallCount {
-                endpoint,
-                outcome,
-                count,
-            })
-            .collect();
-        (calls, totals.tokens_in, totals.tokens_out)
-    }
-}
-
-/// Tokens the pipeline reported for one call.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Tokens {
-    pub(crate) input: Option<u64>,
-    pub(crate) output: Option<u64>,
-}
-
-impl Tokens {
-    /// The `usage` of a JSON answer: OpenAI's `prompt_tokens` and
-    /// `completion_tokens`, or `input_tokens` and `output_tokens`.
-    fn from_answer(answer: &Value) -> Option<Self> {
-        let usage = answer.get("usage")?.as_object()?;
-        let read = |names: [&str; 2]| names.iter().find_map(|name| usage.get(*name)?.as_u64());
-        let tokens = Self {
-            input: read(["prompt_tokens", "input_tokens"]),
-            output: read(["completion_tokens", "output_tokens"]),
-        };
-        (tokens.input.is_some() || tokens.output.is_some()).then_some(tokens)
+    pub(crate) fn finish(&self, outcome: Outcome, code: Option<&str>) {
+        self.record.finish(outcome, code);
+        // After the ledger has the call, so a watcher finds it there.
+        self.shared.recorded.send_modify(|count| *count += 1);
     }
 }
 
@@ -131,11 +70,9 @@ enum Shape {
 
 /// What the response body needs to finish the call's record.
 pub(crate) struct CallRecord {
-    pub(crate) endpoint: ConnectorEndpoint,
+    pub(crate) usage: CallUsage,
     pub(crate) alias: String,
-    pub(crate) success: bool,
     pub(crate) preempted: Arc<AtomicBool>,
-    pub(crate) shared: Arc<super::Shared>,
     /// Stops the preemption watcher when the body ends or is dropped.
     pub(crate) watcher: tokio::task::AbortHandle,
     /// Told when the owner's generation cannot run beside this call.
@@ -185,20 +122,16 @@ impl Drop for InFlight {
 
 struct Recorder {
     record: CallRecord,
-    tokens: Tokens,
     finished: bool,
     _in_flight: InFlight,
 }
 
 impl Recorder {
-    fn finish(&mut self, outcome: CallOutcome) {
+    fn finish(&mut self, outcome: Outcome) {
         if !self.finished {
             self.finished = true;
             self.record.watcher.abort();
-            self.record
-                .shared
-                .usage
-                .record(self.record.endpoint, outcome, self.tokens);
+            self.record.usage.finish(outcome, None);
         }
     }
 
@@ -208,9 +141,7 @@ impl Recorder {
                 continue;
             };
             if let Ok(answer) = serde_json::from_slice::<Value>(payload.trim_ascii()) {
-                if let Some(tokens) = Tokens::from_answer(&answer) {
-                    self.tokens = tokens;
-                }
+                self.record.usage.record.report_answer(&answer);
             }
         }
     }
@@ -219,7 +150,7 @@ impl Recorder {
 impl Drop for Recorder {
     fn drop(&mut self) {
         // Dropped before its end: the caller left or the call was cut off.
-        self.finish(CallOutcome::Cancelled);
+        self.finish(Outcome::Cancelled);
     }
 }
 
@@ -245,7 +176,6 @@ pub(crate) fn shared_answer(
     };
     let recorder = Recorder {
         record,
-        tokens: Tokens::default(),
         finished: false,
         _in_flight: in_flight,
     };
@@ -260,7 +190,7 @@ pub(crate) fn shared_answer(
                 let chunk = tokio::select! {
                     biased;
                     _ = preempt.wait_for(|preempted| *preempted) => {
-                        recorder.finish(CallOutcome::Cancelled);
+                        recorder.finish(Outcome::Cancelled);
                         return Err(std::io::Error::other("the shared call was cancelled for the owner's work"));
                     }
                     chunk = stream.next() => chunk,
@@ -282,9 +212,11 @@ pub(crate) fn shared_answer(
                     },
                     Some(Err(error)) => {
                         let outcome = if recorder.record.preempted.load(Ordering::SeqCst) {
-                            CallOutcome::Cancelled
+                            Outcome::Cancelled
                         } else {
-                            CallOutcome::Failed
+                            // It broke off: whether the runtime went on is
+                            // not known.
+                            Outcome::Unknown
                         };
                         recorder.finish(outcome);
                         return Err(std::io::Error::other(error.to_string()));
@@ -295,9 +227,7 @@ pub(crate) fn shared_answer(
                             Shape::Json(buffer) => {
                                 let buffer = std::mem::take(buffer);
                                 if let Ok(answer) = serde_json::from_slice::<Value>(&buffer) {
-                                    if let Some(tokens) = Tokens::from_answer(&answer) {
-                                        recorder.tokens = tokens;
-                                    }
+                                    recorder.record.usage.record.report_answer(&answer);
                                 }
                                 crate::handlers::echo_in_json(&buffer, &recorder.record.alias)
                                     .unwrap_or(buffer)
@@ -308,12 +238,7 @@ pub(crate) fn shared_answer(
                                 rest
                             }
                         };
-                        let outcome = if recorder.record.success {
-                            CallOutcome::Completed
-                        } else {
-                            CallOutcome::Failed
-                        };
-                        recorder.finish(outcome);
+                        recorder.finish(Outcome::Completed);
                         if rest.is_empty() {
                             return Ok(None);
                         }

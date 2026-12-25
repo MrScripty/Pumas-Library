@@ -861,6 +861,17 @@ impl PumasApiBuilder {
                 PumasError::Other(format!("the access policy could not be opened: {error}"))
             })?
         };
+        let usage_ledger = {
+            let directory = self.launcher_root.join("launcher-data").join("usage");
+            let lifetime = store_lifetime.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::usage::UsageLedger::open_owned(&directory, lifetime)
+            })
+            .await
+            .map_err(|error| {
+                PumasError::Other(format!("the usage ledger could not be opened: {error}"))
+            })?
+        };
         let primary_state = Arc::new(PrimaryState {
             _state: state,
             network_manager,
@@ -872,6 +883,7 @@ impl PumasApiBuilder {
             hf_client,
             secret_store: self.secret_store.clone(),
             access_policy,
+            usage_ledger,
             acquisition,
             intent_service,
             model_importer,

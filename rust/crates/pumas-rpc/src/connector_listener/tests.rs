@@ -5,6 +5,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::response::{IntoResponse, Response};
 use futures::future::BoxFuture;
+use pumas_library::usage::{ConnectorScope, Outcome, UsageLedger, UsageUnit};
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
@@ -156,7 +157,22 @@ fn config(endpoints: &[ConnectorEndpoint]) -> ConnectorListenerConfig {
     }
 }
 
+/// A ledger in a scratch directory, and its use by one listener.
+fn usage() -> (tempfile::TempDir, ListenerUsage) {
+    let directory = tempfile::tempdir().unwrap();
+    let usage = ListenerUsage {
+        ledger: UsageLedger::open(directory.path()),
+        scope: ConnectorScope {
+            enrolment: "enrolment".into(),
+            session: "session".into(),
+        },
+    };
+    (directory, usage)
+}
+
 struct Fixture {
+    _directory: tempfile::TempDir,
+    ledger: UsageLedger,
     stub: Arc<Stub>,
     owner: OwnerActivity,
     handle: ConnectorListenerHandle,
@@ -171,16 +187,21 @@ impl Fixture {
             served_entry("llm/unshared"),
         ]);
         let owner = OwnerActivity::default();
+        let (directory, usage) = usage();
+        let ledger = usage.ledger.clone();
         let handle = ConnectorListener::open(
             config(endpoints),
             ConnectorListenerDeps {
                 serving: Arc::new(StubPath(stub.clone())),
                 owner_activity: owner.clone(),
             },
+            usage,
         )
         .await
         .unwrap();
         Self {
+            _directory: directory,
+            ledger,
             stub,
             owner,
             handle,
@@ -205,22 +226,40 @@ impl Fixture {
         (status, response.json().await.unwrap_or(Value::Null))
     }
 
-    fn count(&self, endpoint: ConnectorEndpoint, outcome: CallOutcome) -> u64 {
-        self.handle
-            .status()
-            .calls
-            .iter()
-            .find(|count| count.endpoint == endpoint && count.outcome == outcome)
-            .map_or(0, |count| count.count)
+    /// How many calls ended so, by the ledger: `code` for a refusal whose
+    /// code matters.
+    async fn count(&self, endpoint: ConnectorEndpoint, outcome: Outcome) -> u64 {
+        self.count_coded(endpoint, outcome, None).await
     }
 
-    fn total_calls(&self) -> u64 {
-        self.handle
-            .status()
-            .calls
+    async fn count_coded(
+        &self,
+        endpoint: ConnectorEndpoint,
+        outcome: Outcome,
+        code: Option<&str>,
+    ) -> u64 {
+        let operation = crate::handlers::capability_name(endpoint.capability());
+        let calls = self.ledger.session_totals("session").await.unwrap().calls;
+        calls
             .iter()
-            .map(|count| count.count)
+            .filter(|call| call.operation == operation && call.outcome == outcome)
+            .filter(|call| code.is_none_or(|code| call.code.as_deref() == Some(code)))
+            .map(|call| call.count)
             .sum()
+    }
+
+    async fn total_calls(&self) -> u64 {
+        let calls = self.ledger.session_totals("session").await.unwrap().calls;
+        calls.iter().map(|call| call.count).sum()
+    }
+
+    /// Input and output tokens.
+    async fn tokens(&self) -> (f64, f64) {
+        let usage = self.ledger.session_totals("session").await.unwrap().usage;
+        (
+            usage[&UsageUnit::InputTokens],
+            usage[&UsageUnit::OutputTokens],
+        )
     }
 }
 
@@ -267,7 +306,7 @@ async fn every_request_without_the_key_is_401() {
         let body: Value = wrong.json().await.unwrap();
         assert_eq!(body["error"]["code"], "unauthorized");
     }
-    assert_eq!(fixture.total_calls(), 0);
+    assert_eq!(fixture.total_calls().await, 0);
     assert!(fixture.stub.seen.lock().unwrap().is_empty());
 }
 
@@ -299,7 +338,7 @@ async fn every_path_off_the_shared_surface_is_404_with_the_routes_served() {
             "{path}"
         );
     }
-    assert_eq!(fixture.total_calls(), 0);
+    assert_eq!(fixture.total_calls().await, 0);
 }
 
 #[tokio::test]
@@ -363,7 +402,7 @@ async fn openapi_and_options_describe_exactly_the_allowed_routes() {
             .collect::<Vec<_>>(),
         ["/v1/images/generations"]
     );
-    assert_eq!(fixture.total_calls(), 0);
+    assert_eq!(fixture.total_calls().await, 0);
 }
 
 #[tokio::test]
@@ -390,7 +429,7 @@ async fn a_body_that_fails_to_decode_is_400_before_admission_and_not_counted() {
         .await
         .unwrap();
     assert_eq!(response.status(), 400);
-    assert_eq!(fixture.total_calls(), 0);
+    assert_eq!(fixture.total_calls().await, 0);
     assert!(fixture.stub.seen.lock().unwrap().is_empty());
 }
 
@@ -429,7 +468,7 @@ async fn the_model_list_has_only_shared_models_served_now_with_the_allowed_field
     ] {
         assert!(!text.contains(hidden), "{hidden} in {text}");
     }
-    assert_eq!(fixture.total_calls(), 0);
+    assert_eq!(fixture.total_calls().await, 0);
 }
 
 #[tokio::test]
@@ -464,10 +503,12 @@ async fn a_shared_call_reaches_the_serving_path_and_names_the_model_by_its_alias
     assert_eq!(forwarded["model"], "llm/secret-model");
     let status = fixture.handle.status();
     assert_eq!(
-        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Completed),
+        fixture
+            .count(ConnectorEndpoint::Chat, Outcome::Completed)
+            .await,
         1
     );
-    assert_eq!((status.tokens_in, status.tokens_out), (5, 2));
+    assert_eq!(fixture.tokens().await, (5.0, 2.0));
     assert_eq!(status.in_flight, 0);
 }
 
@@ -485,10 +526,11 @@ async fn streamed_chunks_name_the_model_by_its_alias_and_carry_usage() {
     assert!(!text.contains("/library/"), "{text}");
     assert_eq!(text.matches("\"model\":\"llama\"").count(), 2, "{text}");
     assert!(text.contains("data: [DONE]"));
-    let status = fixture.handle.status();
-    assert_eq!((status.tokens_in, status.tokens_out), (7, 3));
+    assert_eq!(fixture.tokens().await, (7.0, 3.0));
     assert_eq!(
-        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Completed),
+        fixture
+            .count(ConnectorEndpoint::Chat, Outcome::Completed)
+            .await,
         1
     );
 }
@@ -517,7 +559,9 @@ async fn a_model_not_shared_or_not_served_is_refused_without_naming_anything_loc
         }
     }
     assert_eq!(
-        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Refused),
+        fixture
+            .count(ConnectorEndpoint::Chat, Outcome::Refused)
+            .await,
         5
     );
     assert!(fixture.stub.seen.lock().unwrap().is_empty());
@@ -622,9 +666,16 @@ async fn an_owner_generation_pauses_sharing_with_box_busy_and_sharing_resumes_af
         .chat(json!({"model": "llama", "messages": []}))
         .await;
     assert_eq!(status, 200);
-    assert_eq!(fixture.count(ConnectorEndpoint::Chat, CallOutcome::Busy), 1);
     assert_eq!(
-        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Completed),
+        fixture
+            .count_coded(ConnectorEndpoint::Chat, Outcome::Refused, Some(BUSY_CODE))
+            .await,
+        1
+    );
+    assert_eq!(
+        fixture
+            .count(ConnectorEndpoint::Chat, Outcome::Completed)
+            .await,
         1
     );
 }
@@ -657,7 +708,9 @@ async fn a_shared_call_that_cannot_run_beside_the_owner_is_cancelled() {
     assert_eq!(response.status(), 503);
     assert_eq!(fixture.stub.cancelled.load(Ordering::SeqCst), 1);
     assert_eq!(
-        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Cancelled),
+        fixture
+            .count(ConnectorEndpoint::Chat, Outcome::Cancelled)
+            .await,
         1
     );
     assert_eq!(fixture.handle.in_flight(), 0);
@@ -693,7 +746,9 @@ async fn a_shared_call_that_can_run_beside_the_owner_finishes() {
     assert_eq!(response.status(), 200);
     assert_eq!(fixture.stub.cancelled.load(Ordering::SeqCst), 0);
     assert_eq!(
-        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Completed),
+        fixture
+            .count(ConnectorEndpoint::Chat, Outcome::Completed)
+            .await,
         1
     );
     drop(owner);
@@ -793,7 +848,7 @@ async fn the_production_path_serves_the_gateway_handlers_on_the_servers_state() 
     let owner = state.owner_activity.enter();
     assert!(deps.owner_activity.is_active());
     drop(owner);
-    let handle = ConnectorListener::open(config(&[ConnectorEndpoint::Chat]), deps)
+    let handle = ConnectorListener::open(config(&[ConnectorEndpoint::Chat]), deps, usage().1)
         .await
         .unwrap();
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
@@ -835,7 +890,9 @@ async fn a_pipeline_error_reaches_the_caller_only_as_a_neutral_code() {
         "{text}"
     );
     assert_eq!(
-        fixture.count(ConnectorEndpoint::Chat, CallOutcome::Failed),
+        fixture
+            .count(ConnectorEndpoint::Chat, Outcome::Failed)
+            .await,
         1
     );
     assert_eq!(fixture.handle.in_flight(), 0);
@@ -899,7 +956,11 @@ async fn shared_calls_arriving_together_take_one_slot_when_capacity_is_unknown()
     let (first, second) = (send(), send());
     // Exactly one is refused at once; the other holds the one slot.
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        while fixture.count(ConnectorEndpoint::Chat, CallOutcome::Busy) == 0 {
+        while fixture
+            .count_coded(ConnectorEndpoint::Chat, Outcome::Refused, Some(BUSY_CODE))
+            .await
+            == 0
+        {
             tokio::task::yield_now().await;
         }
     })

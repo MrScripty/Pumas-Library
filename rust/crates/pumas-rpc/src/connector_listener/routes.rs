@@ -1,6 +1,6 @@
 //! The listener's routes, key check and shared-call admission.
 
-use super::usage::{shared_answer, CallOutcome, CallRecord, InFlight, Tokens};
+use super::usage::{shared_answer, CallRecord, CallUsage, InFlight, BUSY_CODE};
 use super::{ConnectorEndpoint, ConnectorListenerConfig, Shared, SharedModel};
 use crate::access::Caller;
 use crate::http_transport::RequestDisconnect;
@@ -9,6 +9,7 @@ use axum::extract::{Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
+use pumas_library::usage::Outcome;
 use serde_json::{json, Map, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -414,10 +415,9 @@ async fn shared_call(
         Ok(decoded) => decoded,
         Err(response) => return response,
     };
+    let usage = CallUsage::begin(&shared, &config.connector_id, endpoint);
     let refuse = |status, code, message| {
-        shared
-            .usage
-            .record(endpoint, CallOutcome::Refused, Tokens::default());
+        usage.finish(Outcome::Refused, Some(code));
         error(status, code, message)
     };
     if let Decoded::Json(object) = &decoded {
@@ -494,9 +494,7 @@ async fn shared_call(
     // Admission: lower priority than the owner. Nothing is admitted while
     // an owner generation is in flight, or after admission closed.
     if !shared.admission_open.load(Ordering::SeqCst) || shared.deps.owner_activity.is_active() {
-        shared
-            .usage
-            .record(endpoint, CallOutcome::Busy, Tokens::default());
+        usage.finish(Outcome::Refused, Some(BUSY_CODE));
         return busy();
     }
     // Concurrency from capacity: a model already running a shared call takes
@@ -513,9 +511,7 @@ async fn shared_call(
     {
         // Recorded before the slot is released, as every call is, so a
         // status that sees the count drop sees the call.
-        shared
-            .usage
-            .record(endpoint, CallOutcome::Busy, Tokens::default());
+        usage.finish(Outcome::Refused, Some(BUSY_CODE));
         drop(in_flight);
         return busy();
     }
@@ -544,11 +540,9 @@ async fn shared_call(
         }
     });
     let record = CallRecord {
-        endpoint,
+        usage: usage.clone(),
         alias: model.alias.clone(),
-        success: false,
         preempted: preempted.clone(),
-        shared: shared.clone(),
         watcher: watcher.abort_handle(),
         preempt: preempt.clone(),
     };
@@ -564,7 +558,7 @@ async fn shared_call(
         .insert(RequestDisconnect::from_signal(disconnect));
     forwarded
         .extensions_mut()
-        .insert(Caller::connector(&config.connector_id));
+        .insert(Caller::connector(&config.connector_id).with_record(usage.record.clone()));
 
     let mut preempt_head = preempt.clone();
     let response = tokio::select! {
@@ -576,9 +570,7 @@ async fn shared_call(
         // Dropping the handler before its answer cancels it, as a caller
         // that disconnects does.
         watcher.abort();
-        shared
-            .usage
-            .record(endpoint, CallOutcome::Cancelled, Tokens::default());
+        usage.finish(Outcome::Cancelled, None);
         drop(in_flight);
         return busy();
     };
@@ -588,9 +580,14 @@ async fn shared_call(
         // so a shared caller gets only a neutral code and the status.
         drop(body);
         watcher.abort();
-        shared
-            .usage
-            .record(endpoint, CallOutcome::Failed, Tokens::default());
+        usage.finish(
+            if usage.record.is_result_unknown() {
+                Outcome::Unknown
+            } else {
+                Outcome::Failed
+            },
+            Some(&format!("http_{}", parts.status.as_u16())),
+        );
         drop(in_flight);
         let mut neutral = error(
             parts.status,
@@ -604,10 +601,6 @@ async fn shared_call(
         }
         return neutral;
     }
-    let record = CallRecord {
-        success: true,
-        ..record
-    };
     parts.headers.remove(header::CONTENT_LENGTH);
     let body = shared_answer(&parts.headers, body, record, in_flight);
     Response::from_parts(parts, body)

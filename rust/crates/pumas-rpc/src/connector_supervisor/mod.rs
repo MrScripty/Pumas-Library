@@ -69,6 +69,8 @@ pub(crate) struct SupervisorConfig {
     pub(crate) secrets: SecretStore,
     /// Where the shared models are granted to each connector.
     pub(crate) access: AccessPolicy,
+    /// Where the calls through each connector are recorded.
+    pub(crate) usage: pumas_library::usage::UsageLedger,
     pub(crate) tools: HostTools,
     /// Lists and fetches `release_binary` installs; `None` refuses them
     /// with the reason.

@@ -17,6 +17,7 @@ use pumas_library::access::{
     AccessPolicy, Grant, GrantRequest, ModelRef, ModelSelector, OperationName, Principal,
 };
 use pumas_library::secret_store::{MemorySecrets, SecretKind};
+use pumas_library::usage::{Outcome, UsageFilter, UsageLedger, UsageReportQuery};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -169,6 +170,7 @@ struct Harness {
     memory: Arc<MemorySecrets>,
     host: Arc<FakeHost>,
     access: AccessPolicy,
+    usage: UsageLedger,
 }
 
 /// Install the fake as if `source_build` had built it.
@@ -221,7 +223,8 @@ fn start(install: bool) -> Harness {
     let (secrets, memory) = pumas_library::secret_store::SecretStore::in_memory();
     let host = FakeHost::new();
     let access = open_access(&root, &secrets);
-    let supervisor = supervise(&root, &secrets, &host, &access);
+    let usage = open_usage(&root);
+    let supervisor = supervise(&root, &secrets, &host, &access, &usage);
     Harness {
         _dir: dir,
         dir: root.join(CONNECTOR),
@@ -230,6 +233,7 @@ fn start(install: bool) -> Harness {
         memory,
         host,
         access,
+        usage,
     }
 }
 
@@ -242,11 +246,16 @@ fn open_access(root: &Path, secrets: &pumas_library::secret_store::SecretStore) 
     AccessPolicy::open(&root.join("metadata"), secrets.clone())
 }
 
+fn open_usage(root: &Path) -> UsageLedger {
+    UsageLedger::open(&root.join("usage"))
+}
+
 fn supervise(
     root: &Path,
     secrets: &pumas_library::secret_store::SecretStore,
     host: &Arc<FakeHost>,
     access: &AccessPolicy,
+    usage: &UsageLedger,
 ) -> ConnectorSupervisor {
     ConnectorSupervisor::start(
         SupervisorConfig {
@@ -254,6 +263,7 @@ fn supervise(
             registry: Arc::new(crate::plugins::registry()),
             secrets: secrets.clone(),
             access: access.clone(),
+            usage: usage.clone(),
             tools: HostTools {
                 git: None,
                 go: None,
@@ -274,7 +284,8 @@ impl Harness {
             .expect("the supervisor stops");
         let root = self.dir.parent().unwrap().to_owned();
         self.access = open_access(&root, &self.secrets);
-        self.supervisor = supervise(&root, &self.secrets, &self.host, &self.access);
+        self.usage = open_usage(&root);
+        self.supervisor = supervise(&root, &self.secrets, &self.host, &self.access, &self.usage);
     }
 
     fn instance(&self) -> PathBuf {
@@ -1515,6 +1526,7 @@ async fn quitting_does_not_wait_behind_a_host_read_that_never_answers() {
             connectors_dir: dir.path().join("connectors"),
             registry: Arc::new(crate::plugins::registry()),
             access: AccessPolicy::open(&dir.path().join("metadata"), secrets.clone()),
+            usage: open_usage(dir.path()),
             secrets,
             tools: HostTools {
                 git: None,
@@ -1588,73 +1600,49 @@ async fn the_status_follows_shared_calls_in_flight() {
     assert_eq!(counted["totals"], counted["session"], "{counted:#}");
 }
 
-/// The usage totals in the connector's settings file: what a killed Pumas
-/// finds when it starts again.
-fn saved_usage(harness: &Harness) -> Value {
-    let settings: Value =
-        serde_json::from_slice(&std::fs::read(harness.dir.join("settings.json")).unwrap()).unwrap();
-    settings["usage"].clone()
+/// How many calls of this enrolment the ledger holds with this outcome and
+/// code: what a killed Pumas finds when it starts again.
+async fn in_ledger(harness: &Harness, outcome: Outcome, code: Option<&str>) -> u64 {
+    let report = harness
+        .usage
+        .report(UsageReportQuery {
+            filter: UsageFilter {
+                principal: Some(format!("plugin:{CONNECTOR}")),
+                operation: Some("chat_generation".into()),
+                outcome: Some(outcome),
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    match code {
+        Some(code) => report.totals.refusals.get(code).copied().unwrap_or(0),
+        None => report.totals.requests,
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn usage_is_saved_as_calls_end_and_counted_once_when_sharing_stops() {
+async fn each_call_is_in_the_ledger_as_it_ends_and_counted_once() {
     if !on_this_host() {
         return;
     }
-    let harness = start(true);
+    let mut harness = start(true);
     harness.accept_notice().await;
     harness.pick(&["llm/qwen/qwen3-8b"]).await;
     harness.enrol().await;
     harness.share().await;
-    let online = harness
+    harness
         .wait("online", |status| status["state"]["state"] == "online")
         .await;
-    let url = online["listener"].as_str().unwrap().to_owned();
-    let key = harness
-        .read("run.secrets")
-        .lines()
-        .nth(1)
-        .unwrap()
-        .to_owned();
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let call = |model: &'static str| {
-        client
-            .post(format!("{url}/v1/chat/completions"))
-            .bearer_auth(&key)
-            .json(&json!({"model": model, "messages": []}))
-            .send()
-    };
-    let status = call("qwen3-8b").await.unwrap().status();
-    assert!(status.is_success(), "{status}");
+    assert_eq!(harness.shared_chat("qwen3-8b").await.0, 200);
     // A call the listener refuses never enters flight, and the connector
-    // reports nothing for it: it is saved all the same.
-    let status = call("never-picked").await.unwrap().status();
-    assert_eq!(status, 404);
+    // reports nothing for it: it is recorded all the same.
+    assert_eq!(harness.shared_chat("never-picked").await.0, 404);
 
-    // While sharing still runs, the settings file already holds the call
-    // that ended, the listener's refusal and the call the connector
-    // refused (the fake reports one at start): a Pumas killed now keeps
-    // them.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    let saved = loop {
-        let saved = saved_usage(&harness);
-        if saved["calls"]["chat:completed"] == 1
-            && saved["calls"]["chat:refused"] == 1
-            && saved["refused_by_connector"]["chat"] == 1
-        {
-            break saved;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the running session's usage was not saved: {saved:#}"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
-    // The status is published after the save, so wait for the one that
-    // shows the same calls. The totals count them once: the saved sums are
-    // not added to again.
+    // The connector refused one call itself (the fake reports one at start).
     let running = harness
-        .wait("the saved calls in the status", |status| {
+        .wait("the calls in the status", |status| {
             let count = |outcome: &str| {
                 status["totals"]["calls"].as_array().and_then(|calls| {
                     calls
@@ -1670,8 +1658,16 @@ async fn usage_is_saved_as_calls_end_and_counted_once_when_sharing_stops() {
         .await;
     assert_eq!(running["state"]["state"], "online", "{running:#}");
     assert_eq!(running["totals"], running["session"], "{running:#}");
+    // The ledger holds them while sharing still runs.
+    assert_eq!(in_ledger(&harness, Outcome::Completed, None).await, 1);
+    for code in ["model_not_shared", "refused_by_connector"] {
+        assert_eq!(
+            in_ledger(&harness, Outcome::Refused, Some(code)).await,
+            1,
+            "{code}"
+        );
+    }
 
-    // A clean stop adds only what no checkpoint saved: nothing here.
     let outcome = harness
         .command(Command::SetSharing {
             enabled: false,
@@ -1682,86 +1678,63 @@ async fn usage_is_saved_as_calls_end_and_counted_once_when_sharing_stops() {
     let stopped = harness
         .wait("stopped", |status| status["state"]["state"] == "stopped")
         .await;
-    assert_eq!(saved_usage(&harness), saved, "counted once");
     assert_eq!(stopped["totals"], running["totals"], "{stopped:#}");
+
+    // A new session of the same enrolment.
+    harness.restart().await;
+    let restarted = harness
+        .wait("the totals", |status| status["totals"] == running["totals"])
+        .await;
+    assert_eq!(restarted["session"]["calls"], json!([]));
+
+    // Clearing the ledger clears what is counted from it.
+    harness.usage.clear().await.unwrap();
+    harness
+        .wait("no calls", |status| {
+            status["totals"]["calls"] == json!([])
+                && status["totals"]["refused_by_connector"] == json!([])
+        })
+        .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_usage_save_that_failed_is_tried_again_on_the_next_event() {
+async fn settings_that_could_not_be_saved_are_saved_on_the_next_event() {
     if !on_this_host() {
         return;
     }
     let harness = start(true);
     harness.accept_notice().await;
-    harness.pick(&["llm/qwen/qwen3-8b"]).await;
-    harness.enrol().await;
-    harness.share().await;
-    let online = harness
-        .wait("online", |status| status["state"]["state"] == "online")
-        .await;
-    let url = online["listener"].as_str().unwrap().to_owned();
-    let key = harness
-        .read("run.secrets")
-        .lines()
-        .nth(1)
-        .unwrap()
-        .to_owned();
     // The settings file cannot be replaced while its temporary path is a
-    // directory, so the checkpoint for this call fails.
+    // directory.
     let blocker = harness.dir.join("settings.json.tmp");
-    // A save that is running now has a file there until it renames it.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    while let Err(error) = std::fs::create_dir(&blocker) {
-        assert!(
-            error.kind() == std::io::ErrorKind::AlreadyExists
-                && tokio::time::Instant::now() < deadline,
-            "the temporary path cannot be blocked: {error}"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
-    let status = reqwest::Client::builder()
-        .no_proxy()
-        .build()
-        .unwrap()
-        .post(format!("{url}/v1/chat/completions"))
-        .bearer_auth(key)
-        .json(&json!({"model": "qwen3-8b", "messages": []}))
-        .send()
-        .await
-        .unwrap()
-        .status();
-    assert!(status.is_success(), "{status}");
-    harness
-        .wait("the failed save", |status| {
-            status["session"]["calls"]
-                .as_array()
-                .is_some_and(|calls| !calls.is_empty())
-                && status["last_error"]["message"]
-                    .as_str()
-                    .is_some_and(|message| message.contains("cannot be saved"))
-        })
+    std::fs::create_dir(&blocker).unwrap();
+    let outcome = harness
+        .command(Command::SetPolicy(Box::new(SetConnectorPolicyParams {
+            connector_id: CONNECTOR.into(),
+            picked_models: None,
+            allowed_endpoints: None,
+            allow_tools: Some(true),
+            vouched_only: None,
+        })))
         .await;
-    assert!(saved_usage(&harness)["calls"]["chat:completed"].is_null());
-    // The disk recovers. The next event, which counts nothing new, saves
-    // the call, once.
+    assert_eq!(outcome["success"], false, "{outcome}");
+    assert!(outcome["reason"]
+        .as_str()
+        .unwrap()
+        .contains("cannot be saved"));
     std::fs::remove_dir(&blocker).unwrap();
-    harness
-        .host
-        .serve(&["llm/qwen/qwen3-8b", "llm/other/second"]);
+    harness.host.serve(&["llm/other/second"]);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
-        let saved = saved_usage(&harness);
-        if saved["calls"]["chat:completed"] == 1 {
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(harness.dir.join("settings.json")).unwrap())
+                .unwrap();
+        if saved["controls"]["allow_tools"] == true {
             break;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the failed save was not tried again: {saved:#}"
-        );
+        assert!(tokio::time::Instant::now() < deadline, "{saved:#}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    let running = harness.status();
-    assert_eq!(running["totals"], running["session"], "{running:#}");
 }
 
 /// The settings and the `get_connector_status` answer that v0.9.0 wrote for
@@ -1792,7 +1765,8 @@ fn start_from_v0_9_0_after(prepare: impl FnOnce(&Path)) -> Harness {
     host.serve(&["llm/qwen/qwen3-8b", "llm/meta/llama-3"]);
     let access = open_access(&root, &secrets);
     prepare(&policy_file(&root));
-    let supervisor = supervise(&root, &secrets, &host, &access);
+    let usage = open_usage(&root);
+    let supervisor = supervise(&root, &secrets, &host, &access, &usage);
     Harness {
         _dir: dir,
         dir: root.join(CONNECTOR),
@@ -1801,6 +1775,7 @@ fn start_from_v0_9_0_after(prepare: impl FnOnce(&Path)) -> Harness {
         memory,
         host,
         access,
+        usage,
     }
 }
 
@@ -1855,6 +1830,10 @@ async fn v0_9_0_settings_become_grants_once_and_the_connector_is_as_it_was() {
             let operations = serde_json::to_value(grant.operations).unwrap();
             assert_eq!(operations, json!(["chat", "images"]));
         }
+        // The counts in that status are the ledger's, taken over once.
+        assert_eq!(in_ledger(&harness, Outcome::Completed, None).await, 1);
+        let refused = in_ledger(&harness, Outcome::Refused, Some("refused_by_connector")).await;
+        assert_eq!(refused, 1);
         harness.restart().await;
     }
 

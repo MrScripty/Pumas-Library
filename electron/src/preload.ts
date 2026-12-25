@@ -87,6 +87,7 @@ import {
   type ConnectorStatus,
   type SetAccessGrantParams,
   type SetAccessSettingsParams,
+  type UsageReportQuery,
 } from './desktop-contract';
 
 const launcherRootPresentationTimeoutListeners = new Set<() => void>();
@@ -864,6 +865,9 @@ const electronAPI = {
   set_connector_sharing: (connectorId: string, enabled: boolean, abort = false) => apiCall('set_connector_sharing', { connector_id: connectorId, enabled, abort }),
   set_connector_policy: (policy: { connector_id: string; picked_models?: { model_id: string; alias?: string }[]; allowed_endpoints?: string[]; allow_tools?: boolean; vouched_only?: boolean }) => apiCall('set_connector_policy', policy),
   remove_connector_enrollment: (connectorId: string) => apiCall('remove_connector_enrollment', { connector_id: connectorId }),
+  get_usage_report: (query: UsageReportQuery) => apiCall('get_usage_report', query),
+  set_usage_settings: (settings: { retention_days: number | null }) => apiCall('set_usage_settings', settings),
+  clear_usage_records: () => apiCall('clear_usage_records'),
   get_access_policy: () => apiCall('get_access_policy'),
   set_access_grant: (grant: SetAccessGrantParams) => apiCall('set_access_grant', grant),
   remove_access_grant: (grantId: string) => apiCall('remove_access_grant', { grant_id: grantId }),

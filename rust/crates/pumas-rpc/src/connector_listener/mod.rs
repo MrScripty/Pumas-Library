@@ -32,8 +32,7 @@ mod tests;
 
 pub(crate) use owner_activity::{track_owner_generation, OwnerActivity};
 pub(crate) use serving_path::{ConnectorServingPath, GatewayServingPath};
-#[allow(unused_imports)]
-pub(crate) use usage::{CallOutcome, EndpointCallCount};
+pub(crate) use usage::{ListenerUsage, BUSY_CODE};
 
 use crate::contract::model_operations::Capability;
 use crate::server::ShutdownRequest;
@@ -271,11 +270,6 @@ pub(crate) struct ConnectorListenerStatus {
     pub(crate) state: ListenerState,
     /// Shared calls admitted and not yet finished.
     pub(crate) in_flight: usize,
-    /// Shared calls this session, by endpoint and outcome.
-    pub(crate) calls: Vec<EndpointCallCount>,
-    /// Tokens the pipeline reported in `usage`; never estimated.
-    pub(crate) tokens_in: u64,
-    pub(crate) tokens_out: u64,
 }
 
 /// State shared by the listener's request tasks and its handle.
@@ -286,7 +280,9 @@ pub(super) struct Shared {
     pub(super) in_flight: watch::Sender<usize>,
     /// Shared calls in flight per served model.
     pub(super) per_model: std::sync::Mutex<std::collections::HashMap<String, usize>>,
-    pub(super) usage: usage::UsageTotals,
+    pub(super) usage: ListenerUsage,
+    /// How many calls have ended, each already in the ledger.
+    pub(super) recorded: watch::Sender<u64>,
 }
 
 impl Shared {
@@ -327,6 +323,7 @@ impl ConnectorListener {
     pub(crate) async fn open(
         config: ConnectorListenerConfig,
         deps: ConnectorListenerDeps,
+        usage: ListenerUsage,
     ) -> Result<ConnectorListenerHandle, ConnectorListenerError> {
         config.validate()?;
         let listener = tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -347,7 +344,8 @@ impl ConnectorListener {
             deps,
             in_flight: watch::Sender::new(0),
             per_model: Default::default(),
-            usage: usage::UsageTotals::default(),
+            usage,
+            recorded: watch::Sender::new(0),
         });
         let shutdown = ShutdownRequest::default();
         let task = tokio::spawn(crate::http_transport::serve(
@@ -409,10 +407,10 @@ impl ConnectorListenerHandle {
         self.shared.in_flight.subscribe()
     }
 
-    /// Watch the shared calls recorded (each finished or refused call
-    /// changes it), so usage can be persisted as each call ends.
+    /// Watch the shared calls recorded in the usage ledger: each finished or
+    /// refused call changes it.
     pub(crate) fn watch_usage(&self) -> watch::Receiver<u64> {
-        self.shared.usage.watch()
+        self.shared.recorded.subscribe()
     }
 
     /// Resolves once no shared call is in flight. Callers bound the wait.
@@ -424,14 +422,10 @@ impl ConnectorListenerHandle {
 
     pub(crate) fn status(&self) -> ConnectorListenerStatus {
         let config = self.shared.config();
-        let (calls, tokens_in, tokens_out) = self.shared.usage.snapshot();
         ConnectorListenerStatus {
             connector_id: config.connector_id.clone(),
             state: self.shared.state(),
             in_flight: self.in_flight(),
-            calls,
-            tokens_in,
-            tokens_out,
         }
     }
 

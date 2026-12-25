@@ -6,7 +6,8 @@ use super::host::{ConnectorHost, ServedModelFact};
 use super::policy::{self, Effective, Pick, StopDelivery};
 use super::{Command, Request};
 use crate::connector_listener::{
-    ConnectorListener, ConnectorListenerConfig, ConnectorListenerHandle, ListenerState, PauseReason,
+    ConnectorEndpoint, ConnectorListener, ConnectorListenerConfig, ConnectorListenerHandle,
+    ListenerState, ListenerUsage, PauseReason, BUSY_CODE,
 };
 use crate::contract::{
     ConnectorBlocker, ConnectorBlockerCode, ConnectorCommandOutcome, ConnectorEngine,
@@ -34,6 +35,10 @@ use pumas_library::plugins::manifest::{host_variant, InstallerStrategy, Qualific
 use pumas_library::secret_store::{
     connector_token_account, generate_ephemeral_key, Secret, SecretKind, SecretStore,
     SecretStoreStatus,
+};
+use pumas_library::usage::{
+    CarriedOver, ConnectorScope, ConnectorTotals, Outcome, RequestStart, UsageError, UsageLedger,
+    UsageUnit, REFUSED_BY_CONNECTOR,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -78,7 +83,9 @@ struct Run {
     listener: ConnectorListenerHandle,
     /// The listener's in-flight count; each change republishes the status.
     in_flight: watch::Receiver<usize>,
-    /// The listener's recorded calls; each change checkpoints usage.
+    /// Tells this launch's recorded calls from the last one's.
+    launch: u64,
+    /// The listener's recorded calls; each change reads the usage again.
     usage: watch::Receiver<u64>,
     key: Secret,
     effective: Effective,
@@ -102,9 +109,6 @@ struct Run {
     /// The last error line the connector wrote (code, message, time): it
     /// explains the exit that follows it.
     reported_error: Option<(Option<String>, String, String)>,
-    /// What this launch's listener had counted when its usage was last
-    /// added to the persisted totals (see `Actor::checkpoint_usage`).
-    persisted: settings::UsageTotals,
 }
 
 struct Enrol {
@@ -137,6 +141,7 @@ enum Event {
     Drained,
     InFlight,
     Usage,
+    UsageDeleted,
 }
 
 enum InstallMessage {
@@ -194,11 +199,14 @@ pub(super) struct Actor {
     last_error: Option<(Option<String>, String, String)>,
     malformed: u64,
     reconciled: Option<String>,
-    session: settings::UsageTotals,
-    /// Connector-refused calls not yet added to the persisted totals.
-    pending_refused: BTreeMap<String, u64>,
-    /// The last save failed: the settings in memory (usage included) are
-    /// newer than the file, so the next checkpoint saves them again.
+    /// The one count of calls and tokens; `usage` is what it last said.
+    ledger: UsageLedger,
+    /// Names this session in the ledger: since the start, or since the box
+    /// was last enrolled anew.
+    session: String,
+    usage: UsageShown,
+    /// The last save failed: the settings in memory are newer than the file,
+    /// so the next event saves them again.
     unsaved: bool,
     shutting_down: bool,
     /// The last stop's result (`stopped`) is shown until the next start or
@@ -236,6 +244,7 @@ pub(super) fn spawn(
         ),
     };
     let principal = Principal::Plugin(manifest.id.clone());
+    let session = new_session(&manifest.id);
     let mut actor = Actor {
         id: manifest.id.clone(),
         manifest,
@@ -274,8 +283,12 @@ pub(super) fn spawn(
         last_error: settings_error.map(|error| (None, error, now())),
         malformed: 0,
         reconciled: None,
-        session: Default::default(),
-        pending_refused: BTreeMap::new(),
+        ledger: config.usage.clone(),
+        session,
+        usage: UsageShown {
+            stale: true,
+            ..Default::default()
+        },
         unsaved: false,
         shutting_down: false,
         keep_stopped: false,
@@ -291,6 +304,10 @@ pub(super) fn spawn(
         actor.last_error = Some((None, error, now()));
     }
     actor.read_picks();
+    if actor.ledger.unavailable().is_some() {
+        // All that can be shown is what an earlier version had counted.
+        actor.usage.totals = actor.settings.usage.clone();
+    }
     let status = actor.status.subscribe();
     actor.publish();
     tokio::spawn(actor.run_loop(messages));
@@ -499,12 +516,15 @@ impl Actor {
         let mut library_changes = self.host.library_changes();
         let mut owner = self.host.owner_activity().subscribe();
         let mut access = self.access.subscribe();
+        let mut deleted = self.ledger.subscribe_deleted();
         // Whatever changed between the start and this subscription.
         self.retry_import();
         self.read_picks();
+        self.carry_over_usage().await;
         self.refresh_served().await;
         self.refresh_library().await;
         self.reconcile().await;
+        self.refresh_usage().await;
         self.publish();
         loop {
             let event = {
@@ -547,6 +567,7 @@ impl Actor {
                     }
                     Ok(()) = owner.changed() => Event::Owner,
                     Ok(()) = access.changed() => Event::Access,
+                    Ok(()) = deleted.changed() => Event::UsageDeleted,
                     message = next(run_messages) => Event::Run(message),
                     message = next(enrol_messages) => Event::Enrol(message),
                     message = next(install_messages) => Event::Install(message),
@@ -586,6 +607,7 @@ impl Actor {
                 }
                 Event::Message(Some(Message::Shutdown(done))) => {
                     self.stop_everything().await;
+                    self.refresh_usage().await;
                     self.publish();
                     let _ = done.send(());
                     return;
@@ -593,6 +615,7 @@ impl Actor {
                 Event::Message(Some(Message::Request(request))) => {
                     let outcome = self.command(request.command).await;
                     self.reconcile().await;
+                    self.refresh_usage().await;
                     let status = self.publish();
                     let outcome = match outcome {
                         Ok(()) => ConnectorCommandOutcome::done(Some(status)),
@@ -620,15 +643,21 @@ impl Actor {
                 Event::Drained => self.signal_drain(),
                 // The published count changes.
                 Event::InFlight => {}
-                // A call was recorded: the checkpoint below saves it.
+                // A call was recorded: it is read below.
                 Event::Usage => {}
+                Event::UsageDeleted => self.usage.stale = true,
+            }
+            if self.unsaved {
+                if let Err(error) = self.save() {
+                    self.last_error = Some((None, error, now()));
+                }
             }
             self.retry_import();
             if access_changed {
                 self.read_picks();
             }
-            self.checkpoint_usage();
             self.reconcile().await;
+            self.refresh_usage().await;
             self.publish();
         }
     }
@@ -788,25 +817,11 @@ impl Actor {
         let mut state = self.state.clone();
         let mut listener = None;
         let mut in_flight = 0;
-        let mut session = self.session.clone();
-        // The enrolment's totals include the running launch: the persisted
-        // sums plus what the next checkpoint or the exit will add, so the
-        // figure never jumps when sharing stops.
-        let mut totals = self.settings.usage.clone();
-        for (endpoint, count) in &self.pending_refused {
-            *totals
-                .refused_by_connector
-                .entry(endpoint.clone())
-                .or_default() += count;
-        }
         if let Some(run) = &self.run {
             let status = run.listener.status();
             listener = Some(run.listener.url());
-            in_flight = status.in_flight as u64;
-            add_listener_usage(&mut session, &status);
-            let mut counted = settings::UsageTotals::default();
-            add_listener_usage(&mut counted, &status);
-            totals.add(&counted.since(&run.persisted));
+            // As when usage was read: a call that left since is not in it yet.
+            in_flight = self.usage.in_flight as u64;
             if matches!(state, ConnectorState::Online) {
                 if let ListenerState::Paused {
                     reason: PauseReason::OwnerActive,
@@ -920,8 +935,8 @@ impl Actor {
             listener,
             in_flight,
             engine: self.engine.clone(),
-            session: usage_parts(&session),
-            totals: usage_parts(&totals),
+            session: usage_parts(&self.usage.session),
+            totals: usage_parts(&self.usage.totals),
             last_error: self.last_error.clone(),
             malformed_lines: self.malformed,
             unknown_events: self.unknown_events,
@@ -947,30 +962,90 @@ impl Actor {
         saved
     }
 
-    /// Persist what the running launch counted since its last checkpoint
-    /// (finished shared calls, tokens, and calls the connector refused), so
-    /// a Pumas that is killed keeps the usage of the session it was in. It
-    /// runs after every event the actor handles and saves only when a count
-    /// changed. The listener signals each call it records (`Event::Usage`),
-    /// and the connector reports each call it refuses, so every call is
-    /// saved as it ends. A save that failed is tried again on the next
-    /// event, with nothing added twice: the counts are already in memory.
-    fn checkpoint_usage(&mut self) {
-        let Some(run) = self.run.as_mut() else {
+    /// Names this enrolment in the ledger.
+    fn enrolment_scope(&self) -> String {
+        let enrolled_at = self.settings.enrolment.as_ref().map(|it| &*it.enrolled_at);
+        format!("{}:{}", self.id, enrolled_at.unwrap_or_default())
+    }
+
+    fn listener_usage(&self) -> ListenerUsage {
+        ListenerUsage {
+            ledger: self.ledger.clone(),
+            scope: ConnectorScope {
+                enrolment: self.enrolment_scope(),
+                session: self.session.clone(),
+            },
+        }
+    }
+
+    /// Give the ledger what an earlier version counted in the settings file.
+    /// It takes each enrolment's counts once. The file keeps them for that
+    /// version and is not counted from again.
+    async fn carry_over_usage(&mut self) {
+        if self.settings.usage.is_empty() {
             return;
+        }
+        let usage = self.listener_usage();
+        let carried = CarriedOver {
+            since: self
+                .settings
+                .enrolment
+                .as_ref()
+                .map_or_else(now, |enrolment| enrolment.enrolled_at.clone()),
+            start: RequestStart {
+                connector: Some(ConnectorScope {
+                    session: format!("{}:earlier", usage.scope.enrolment),
+                    ..usage.scope.clone()
+                }),
+                ..RequestStart::new("connector", self.principal.clone())
+            },
+            calls: earlier_calls(&self.settings.usage),
+            usage: [
+                (UsageUnit::InputTokens, self.settings.usage.tokens_in),
+                (UsageUnit::OutputTokens, self.settings.usage.tokens_out),
+            ]
+            .into_iter()
+            .filter(|(_, tokens)| *tokens > 0)
+            .map(|(unit, tokens)| (unit, tokens as f64))
+            .collect(),
         };
-        let mut counted = settings::UsageTotals::default();
-        add_listener_usage(&mut counted, &run.listener.status());
-        let mut grown = counted.since(&run.persisted);
-        if grown.is_empty() && self.pending_refused.is_empty() && !self.unsaved {
+        if let Err(error) = self
+            .ledger
+            .carry_over(&format!("connector:{}", usage.scope.enrolment), carried)
+            .await
+        {
+            self.last_error = Some((None, error.to_string(), now()));
+        }
+    }
+
+    /// Ask the ledger for this enrolment's and session's calls, when any was
+    /// recorded or deleted since it was last asked. The listener records a
+    /// call before it leaves flight, so the calls in flight are read first.
+    async fn refresh_usage(&mut self) {
+        let mut recorded = self.usage.recorded;
+        match &self.run {
+            Some(run) => {
+                self.usage.in_flight = run.listener.in_flight();
+                recorded = (run.launch, *run.listener.watch_usage().borrow());
+            }
+            None => self.usage.in_flight = 0,
+        }
+        if !self.usage.stale && recorded == self.usage.recorded {
             return;
         }
-        grown.refused_by_connector = std::mem::take(&mut self.pending_refused);
-        self.settings.usage.add(&grown);
-        run.persisted = counted;
-        if let Err(error) = self.save() {
-            self.last_error = Some((None, error, now()));
+        let scope = self.listener_usage().scope;
+        let read = async {
+            let totals = self.ledger.enrolment_totals(&scope.enrolment).await?;
+            let session = self.ledger.session_totals(&scope.session).await?;
+            Ok::<_, UsageError>((counted(totals), counted(session)))
+        };
+        // Without a ledger nothing is counted; the usage report says why.
+        if let Ok((totals, session)) = read.await {
+            self.usage.totals = totals;
+            self.usage.session = session;
         }
+        self.usage.recorded = recorded;
+        self.usage.stale = false;
     }
 
     async fn refresh_served(&mut self) {
@@ -1594,6 +1669,7 @@ impl Actor {
             enrolled_at: now(),
         });
         self.settings.usage = Default::default();
+        self.usage.stale = true;
         self.enrol_state = EnrolState::None;
         self.held = None;
         if let Err(reason) = register(&self.access, &self.manifest, &self.settings) {
@@ -1629,7 +1705,8 @@ impl Actor {
         self.settings.enrolment = None;
         register(&self.access, &self.manifest, &self.settings)?;
         self.settings.usage = Default::default();
-        self.session = Default::default();
+        self.session = new_session(&self.id);
+        self.usage.stale = true;
         self.enrol_state = EnrolState::None;
         self.held = None;
         self.save()
@@ -1643,9 +1720,13 @@ impl Actor {
         key: Secret,
     ) -> Result<ConnectorListenerHandle, String> {
         let deps = self.host.listener_deps()?;
-        ConnectorListener::open(listener_config(&self.id, effective, key), deps)
-            .await
-            .map_err(|error| error.reason().to_owned())
+        ConnectorListener::open(
+            listener_config(&self.id, effective, key),
+            deps,
+            self.listener_usage(),
+        )
+        .await
+        .map_err(|error| error.reason().to_owned())
     }
 
     async fn reconcile(&mut self) {
@@ -1779,6 +1860,7 @@ impl Actor {
         self.run = Some(Run {
             phase: Phase::Configuring { token },
             in_flight: listener.watch_in_flight(),
+            launch: self.usage.recorded.0 + 1,
             usage: listener.watch_usage(),
             listener,
             key,
@@ -1796,7 +1878,6 @@ impl Actor {
             configured: false,
             last_stopped: None,
             reported_error: None,
-            persisted: Default::default(),
         });
     }
 
@@ -2035,6 +2116,7 @@ impl Actor {
     }
 
     fn on_event(&mut self, record: EventRecord) {
+        let scope = self.listener_usage().scope;
         let Some(run) = self.run.as_mut() else {
             return;
         };
@@ -2082,12 +2164,13 @@ impl Actor {
                         .map(|endpoint| endpoint.as_str().to_owned())
                         .or(record.unmapped_endpoint.map(|path| redact(&path)))
                         .unwrap_or_else(|| "unknown".into());
-                    *self
-                        .session
-                        .refused_by_connector
-                        .entry(endpoint.clone())
-                        .or_default() += 1;
-                    *self.pending_refused.entry(endpoint).or_default() += 1;
+                    let refused = self.ledger.begin(RequestStart {
+                        connector: Some(scope),
+                        ..RequestStart::new("connector", self.principal.clone())
+                    });
+                    refused.set_operation(operation_of(&endpoint));
+                    refused.finish(Outcome::Refused, Some(REFUSED_BY_CONNECTOR));
+                    self.usage.stale = true;
                 }
             }
             ConnectorEvent::Stopping if !stopping => {
@@ -2148,21 +2231,11 @@ impl Actor {
             }
             return;
         }
-        // Each listener counts its own launch; the session and the
-        // persisted totals keep the sums. Checkpoints persisted part of it
-        // already, so only what they did not is added.
-        let status = run.listener.status();
-        add_listener_usage(&mut self.session, &status);
-        let mut counted = settings::UsageTotals::default();
-        add_listener_usage(&mut counted, &status);
-        let mut totals = counted.since(&run.persisted);
-        totals.refused_by_connector = std::mem::take(&mut self.pending_refused);
-        self.settings.usage.add(&totals);
+        // Its last calls are read below, and nothing more is recorded after
+        // it stops.
+        self.usage.stale = true;
         let _ = run.listener.shutdown().await;
         connector_process::forget_process(&self.pid_file());
-        if let Err(error) = self.save() {
-            self.last_error = Some((None, error, now()));
-        }
         let results = &self.manifest.connector.results;
         let reported_code = reported.as_ref().and_then(|(code, _, _)| code.as_ref());
         let error_terminal = reported_code.is_some_and(|code| results.terminal.contains(code));
@@ -2307,22 +2380,89 @@ fn listener_config(id: &str, effective: &Effective, key: Secret) -> ConnectorLis
     }
 }
 
-fn add_listener_usage(
-    usage: &mut settings::UsageTotals,
-    status: &crate::connector_listener::ConnectorListenerStatus,
-) {
-    for call in &status.calls {
-        let value = serde_json::to_value(call).unwrap_or_default();
-        let endpoint = value["endpoint"].as_str().unwrap_or("unknown");
-        let outcome = value["outcome"].as_str().unwrap_or("unknown");
-        let count = value["count"].as_u64().unwrap_or(0);
-        *usage
+/// What the ledger last said, and when it has to be asked again.
+#[derive(Default)]
+struct UsageShown {
+    session: settings::UsageTotals,
+    totals: settings::UsageTotals,
+    in_flight: usize,
+    /// The launch, and how many calls its listener had recorded.
+    recorded: (u64, u64),
+    stale: bool,
+}
+
+/// A name no other session of the connector has.
+fn new_session(connector_id: &str) -> String {
+    format!("{connector_id}:{}", now())
+}
+
+/// The ledger's name for what an endpoint does, or the endpoint's own when
+/// Pumas does not know it.
+fn operation_of(endpoint: &str) -> String {
+    ConnectorEndpoint::ALL
+        .into_iter()
+        .find(|known| known.name() == endpoint)
+        .map_or_else(
+            || endpoint.to_owned(),
+            |known| crate::handlers::capability_name(known.capability()),
+        )
+}
+
+fn endpoint_of(operation: &str) -> String {
+    ConnectorEndpoint::ALL
+        .into_iter()
+        .map(|known| known.name())
+        .find(|name| operation_of(name) == operation)
+        .unwrap_or(operation)
+        .to_owned()
+}
+
+/// An earlier version's counters, in the ledger's words.
+fn earlier_calls(usage: &settings::UsageTotals) -> Vec<(String, Outcome, Option<String>, u64)> {
+    let calls = usage.calls.iter().map(|(key, count)| {
+        let (endpoint, outcome) = key.split_once(':').unwrap_or((key, "failed"));
+        let (outcome, code) = match outcome {
+            "completed" => (Outcome::Completed, None),
+            "cancelled" => (Outcome::Cancelled, None),
+            "refused" => (Outcome::Refused, None),
+            BUSY_CODE => (Outcome::Refused, Some(BUSY_CODE.to_owned())),
+            _ => (Outcome::Failed, None),
+        };
+        (operation_of(endpoint), outcome, code, *count)
+    });
+    let refused = usage.refused_by_connector.iter().map(|(endpoint, count)| {
+        let code = Some(REFUSED_BY_CONNECTOR.to_owned());
+        (operation_of(endpoint), Outcome::Refused, code, *count)
+    });
+    calls.chain(refused).collect()
+}
+
+/// The ledger's counts, in the words of a connector's status.
+fn counted(totals: ConnectorTotals) -> settings::UsageTotals {
+    let tokens = |unit| totals.usage.get(&unit).map_or(0, |amount| *amount as u64);
+    let mut counted = settings::UsageTotals {
+        tokens_in: tokens(UsageUnit::InputTokens),
+        tokens_out: tokens(UsageUnit::OutputTokens),
+        ..Default::default()
+    };
+    for call in totals.calls {
+        let endpoint = endpoint_of(&call.operation);
+        let outcome = match (call.outcome, call.code.as_deref()) {
+            (Outcome::Refused, Some(REFUSED_BY_CONNECTOR)) => {
+                *counted.refused_by_connector.entry(endpoint).or_default() += call.count;
+                continue;
+            }
+            (Outcome::Refused, Some(BUSY_CODE)) => BUSY_CODE,
+            // The status has no word for a result that is not known.
+            (Outcome::Unknown, _) => Outcome::Failed.as_str(),
+            (outcome, _) => outcome.as_str(),
+        };
+        *counted
             .calls
             .entry(format!("{endpoint}:{outcome}"))
-            .or_default() += count;
+            .or_default() += call.count;
     }
-    usage.tokens_in = usage.tokens_in.saturating_add(status.tokens_in);
-    usage.tokens_out = usage.tokens_out.saturating_add(status.tokens_out);
+    counted
 }
 
 fn usage_parts(usage: &settings::UsageTotals) -> ConnectorUsageParts {

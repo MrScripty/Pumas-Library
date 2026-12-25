@@ -37,8 +37,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `remove_access_grant`, `check_access`, `set_access_settings`,
   `create_endpoint_key`, `rotate_endpoint_key` and `revoke_endpoint_key`.
 
+- A usage ledger: Pumas records each request that runs a model, with who asked,
+  the model, how it ended and the tokens, images or audio seconds the answer
+  reported. It keeps no prompt or answer text. `get_usage_report` gives totals
+  by principal, user, app, group, provider, model, operation or day. Records
+  are kept until you set a retention (`set_usage_settings`) or clear them
+  (`clear_usage_records`). Requests may name their app and group in the
+  `X-Pumas-App` and `X-Pumas-Group` headers.
+
 ### Changed
 
+- The usage totals of a connector are now read from the usage ledger. Counts
+  from earlier versions are taken over at the first start.
 - The models you share through a connector are now grants of the access policy,
   so a model can be shared for some endpoints only. Your picked models, their
   names and the allowed endpoints are taken over at the first start.

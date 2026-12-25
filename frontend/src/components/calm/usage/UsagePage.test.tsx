@@ -113,6 +113,40 @@ describe('UsagePage', () => {
     expect(names()).toEqual(['Owner']);
   });
 
+  it('reads again with the period on the page after a change that took its time', async () => {
+    let cleared: (answer: { success: boolean; cleared: number }) => void = () => undefined;
+    const { api, user } = open({ clear_usage_records: vi.fn(() => new Promise((resolve) => { cleared = resolve; })) });
+    await screen.findByTestId('usage-totals');
+    await user.click(screen.getByRole('button', { name: 'Clear' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Clear' }));
+    await user.click(screen.getByRole('button', { name: 'All' }));
+    const reads = api.get_usage_report.mock.calls.length;
+    cleared({ success: true, cleared: 1 });
+    await waitFor(() => expect(api.get_usage_report).toHaveBeenCalledTimes(reads + 1));
+    expect(api.get_usage_report).toHaveBeenLastCalledWith(expect.objectContaining({ from: null }));
+  });
+
+  it('starts today anew at each read, also after midnight', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const { api, user } = open();
+    await user.click(await screen.findByRole('button', { name: 'Today' }));
+    const first = api.get_usage_report.mock.lastCall?.[0].from;
+    vi.setSystemTime(new Date(Date.now() + 24 * 60 * 60 * 1000));
+    await user.click(screen.getByRole('button', { name: 'Refresh' }));
+    const second = api.get_usage_report.mock.lastCall?.[0].from;
+    vi.useRealTimers();
+    expect(Date.parse(second ?? '')).toBeGreaterThan(Date.parse(first ?? ''));
+  });
+
+  it('shows no figures of another period when a read fails', async () => {
+    const { api, user } = open();
+    await screen.findByTestId('usage-totals');
+    api.get_usage_report.mockRejectedValue(new Error('The backend is not running.'));
+    await user.click(screen.getByRole('button', { name: 'All' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The backend is not running.');
+    expect(screen.queryByTestId('usage-totals')).toBeNull();
+  });
+
   it('drops an answer that a newer question overtook', async () => {
     let answerFirst: (answer: UsageReportResponse) => void = () => undefined;
     const get = vi.fn()
@@ -122,7 +156,7 @@ describe('UsagePage', () => {
     await user.click(screen.getByRole('button', { name: 'Today' }));
     await screen.findByTestId('usage-totals');
     answerFirst({ ...REPORT, report: { ...FULL, totals: totals({ requests: 7 }) } });
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled());
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh' })).toHaveAttribute('aria-busy', 'false'));
     expect(screen.getByTestId('usage-totals')).toHaveTextContent('Requests1,204');
   });
 

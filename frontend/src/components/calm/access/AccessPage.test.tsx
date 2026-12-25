@@ -74,8 +74,8 @@ describe('AccessPage', () => {
     const laptop = await row('Laptop');
     expect(laptop).toHaveTextContent('Sam');
     expect(laptop).toHaveTextContent('QwenChat generation');
-    // A grant outlives its model, and says so.
-    expect(laptop).toHaveTextContent('llm/deletednot in the library');
+    // A grant outlives its model, which then goes by its id.
+    expect(laptop).toHaveTextContent('llm/deleted');
     expect(await row('Community Tokens')).toHaveTextContent('Qwenas my-qwen');
     // The built-in grant and a connector's picks are not taken back here.
     expect(screen.getAllByRole('button', { name: /^Take back/ })).toHaveLength(2);
@@ -111,6 +111,66 @@ describe('AccessPage', () => {
     expect(api.remove_access_grant).toHaveBeenCalledWith('g1');
     // The policy shown is always the backend's: it is read after each change.
     await waitFor(() => expect(api.get_access_policy).toHaveBeenCalledTimes(3));
+    // The button that had focus goes away with its grant.
+    await waitFor(() => expect(within(laptop).getByRole('list', { name: 'What Laptop may use' })).toHaveFocus());
+  });
+
+  it('changes a grant from the uses it has', async () => {
+    const { api, user } = open();
+    const laptop = await row('Laptop');
+    await user.click(within(laptop).getByRole('button', { name: 'Let Laptop use a model' }));
+    await user.selectOptions(within(laptop).getByLabelText('Model'), 'Qwen');
+    expect(within(laptop).getByRole('checkbox', { name: 'Chat generation' })).toBeChecked();
+    await user.click(within(laptop).getByRole('checkbox', { name: 'Text embedding' }));
+    await user.click(within(laptop).getByRole('button', { name: 'Change' }));
+    expect(api.set_access_grant).toHaveBeenCalledWith({
+      principal: LAPTOP,
+      selector: { kind: 'model', model: 'llm/qwen' },
+      operations: ['chat_generation', 'text_embedding'],
+    });
+  });
+
+  it('tells a grant for nothing from one for everything', async () => {
+    open(policy({ grants: [grant('g1', LAPTOP, { kind: 'model', model: 'llm/qwen' }, { operations: [] })] }));
+    expect(await row('Laptop')).toHaveTextContent('QwenNo uses');
+  });
+
+  it('shows a value at once, and makes no other until it is put away', async () => {
+    const { api, user } = open();
+    await user.click(await screen.findByRole('button', { name: 'New key' }));
+    // The policy does not answer again: the value does not wait for it.
+    api.get_access_policy.mockImplementation(() => new Promise(() => undefined));
+    await user.keyboard('Laptop{Enter}');
+    expect(await screen.findByTestId('access-issued')).toHaveTextContent(VALUE);
+    expect(screen.getByRole('button', { name: 'New key' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Replace the key of Laptop' })).toBeDisabled();
+  });
+
+  it('keeps a value while another change is refused', async () => {
+    const { user } = open(policy(), {
+      set_access_settings: vi.fn(() => Promise.resolve({ success: false, reason: 'The keychain is locked.' })),
+    });
+    await user.click(await screen.findByRole('button', { name: 'New key' }));
+    await user.keyboard('Laptop{Enter}');
+    await screen.findByTestId('access-issued');
+    await waitFor(() => expect(screen.queryByRole('form', { name: 'New key' })).toBeNull());
+    await user.click(screen.getByRole('switch'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('The keychain is locked.');
+    expect(screen.getByRole('switch')).toHaveFocus();
+    expect(screen.getByTestId('access-issued')).toHaveTextContent(VALUE);
+    for (const name of ['New key', 'Replace the key of Laptop']) {
+      expect(screen.getByRole('button', { name })).toBeDisabled();
+    }
+  });
+
+  it('says when a revoked key is still in the keychain', async () => {
+    const { user } = open(policy(), {
+      revoke_endpoint_key: vi.fn(() => Promise.resolve({ success: true, reason: 'Its value is still in the keychain.' })),
+    });
+    await user.click(await screen.findByRole('button', { name: 'Revoke Laptop' }));
+    await user.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Revoke' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Its value is still in the keychain.');
+    await waitFor(() => expect(screen.getByRole('heading', { name: 'Endpoint keys' })).toHaveFocus());
   });
 
   it('shows a new key once, to copy', async () => {

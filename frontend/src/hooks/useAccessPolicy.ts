@@ -12,7 +12,7 @@ interface AccessPolicyState {
   /** `null` until the first answer. */
   policy: AccessPolicyResponse | null;
   loadError: string | null;
-  /** The backend's reason for the last refused change. */
+  /** The backend's reason for the last refused change, or what one that was made left undone. */
   refusal: string | null;
   busy: boolean;
   /** Makes one change, then reads the policy again. `null` when it was refused. */
@@ -69,7 +69,7 @@ export function useAccessPolicy(): AccessPolicyState {
     setBusy(true);
     try {
       const answer = await command(api);
-      setRefusal(answer.success ? null : answer.reason ?? 'The backend refused without giving a reason.');
+      setRefusal(answer.reason ?? (answer.success ? null : 'The backend refused without giving a reason.'));
       return answer.success ? answer : null;
     } catch (error) {
       setRefusal(message(error, 'The request did not reach the backend.'));

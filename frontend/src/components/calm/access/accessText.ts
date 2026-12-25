@@ -18,9 +18,10 @@ export function selectorText(selector: ModelSelector, models: ReadonlyMap<string
   }
 }
 
-/** The operations of a grant; `null` is everything the models do. */
+/** The operations of a grant; `null` is everything the models do, and an empty list nothing. */
 export function operationsText(operations: readonly string[] | null | undefined): string | null {
-  return operations ? operations.map(codeWords).join(', ') : null;
+  if (!operations) return null;
+  return operations.length > 0 ? operations.map(codeWords).join(', ') : 'No uses';
 }
 
 export function formatDay(iso: string): string {

@@ -25,16 +25,23 @@ function message(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
 }
 
-/** The usage ledger's report (ADR 0018 section 7). The backend counts; this holds its answer. */
-export function useUsageReport(query: UsageReportQuery): UsageReportState {
+/**
+ * The usage ledger's report (ADR 0018 section 7). The backend counts; this
+ * holds its answer. `ask` makes the query at each read, so a period that ends
+ * now does.
+ */
+export function useUsageReport(ask: () => UsageReportQuery): UsageReportState {
   const [last, setLast] = useState<{ answer: UsageReportResponse; query: UsageReportQuery } | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   // The newest read: an older one that answers late is dropped.
   const latest = useRef(0);
+  // What the page asks now, also for a change that began before.
+  const current = useRef(ask);
 
   const refresh = useCallback(async () => {
+    const query = current.current();
     const read = ++latest.current;
     const api = getElectronAPI();
     if (!api?.get_usage_report) {
@@ -50,18 +57,21 @@ export function useUsageReport(query: UsageReportQuery): UsageReportState {
     } catch (error) {
       if (read !== latest.current) return;
       logger.warn('get_usage_report failed', { error });
+      // Figures of another period would read as those of this one.
+      setLast(null);
       setLoadError(message(error, 'Usage could not be loaded.'));
     }
     setLoading(false);
-  }, [query]);
+  }, []);
 
   useEffect(() => {
+    current.current = ask;
     void refresh();
     return () => {
       // Drops the answer of the query this effect was for.
       latest.current += 1;
     };
-  }, [refresh]);
+  }, [ask, refresh]);
 
   const change = useCallback<UsageReportState['change']>(async (command) => {
     const api = getElectronAPI();

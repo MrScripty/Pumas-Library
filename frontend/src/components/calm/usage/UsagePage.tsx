@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, AudioWaveform, CircleOff, Image, RefreshCw, Sigma } from 'lucide-react';
 import type { ModelInfo } from '../../../types/apps';
 import type { AccessPolicyResponse } from '../../../types/api-access';
@@ -23,11 +23,11 @@ export function UsagePage({ libraryModels, engineNames }: {
 }) {
   const [days, setDays] = useState<number | null>(7);
   const [by, setBy] = useState<GroupBy>('model');
-  const query = useMemo<UsageReportQuery>(
-    () => ({ from: periodStart(days, new Date()), group_by: [by] }),
+  const ask = useCallback(
+    (): UsageReportQuery => ({ from: periodStart(days, new Date()), group_by: [by] }),
     [days, by],
   );
-  const { answer, answered, error, loading, refresh, change } = useUsageReport(query);
+  const { answer, answered, error, loading, refresh, change } = useUsageReport(ask);
   const callers = useCallerNames();
   const models = useMemo(() => new Map(libraryModels.map((model) => [model.id, model.name])), [libraryModels]);
   const report = answer?.report ?? null;
@@ -55,7 +55,7 @@ export function UsagePage({ libraryModels, engineNames }: {
         </div>
         <div className="end">
           <Tooltip content="Refresh">
-            <button type="button" className="btn icon" aria-label="Refresh" disabled={loading} onClick={() => void refresh()}>
+            <button type="button" className="btn icon" aria-label="Refresh" aria-busy={loading} onClick={() => void refresh()}>
               <RefreshCw className="i sm" aria-hidden="true" />
             </button>
           </Tooltip>

@@ -71,6 +71,8 @@ interface PolicyProps extends AccessPageProps {
 function Policy({ policy, libraryModels, busy, change, onCopy, onShowSharing }: PolicyProps) {
   const [making, setMaking] = useState(false);
   const [issued, setIssued] = useState<Issued | null>(null);
+  // One value at a time: making another would take this one away unseen.
+  const makesKeys = !busy && !issued;
   // Takes focus when what had it is gone: a key put away, or a revoked row.
   const keysHeading = useRef<HTMLHeadingElement>(null);
   const models = useMemo(() => new Map(libraryModels.map((model) => [model.id, model])), [libraryModels]);
@@ -80,8 +82,10 @@ function Policy({ policy, libraryModels, busy, change, onCopy, onShowSharing }: 
   const keyHolders = policy.principals.filter(({ principal }) => keys.has(principal));
   const plugins = policy.principals.filter(({ principal }) => principal !== 'owner' && !keys.has(principal));
 
-  const show = (answer: { key?: EndpointKeyRecord | null; value?: string | null } | null) => {
-    if (answer?.key && answer.value) setIssued({ key: answer.key, value: answer.value });
+  /** Shows a value as soon as it is there: it comes only once. */
+  const show = <Answer extends { key?: EndpointKeyRecord | null; value?: string | null }>(answer: Answer): Answer => {
+    if (answer.key && answer.value) setIssued({ key: answer.key, value: answer.value });
+    return answer;
   };
   const row = (principal: AccessPrincipal) => {
     const key = keys.get(principal.principal);
@@ -95,14 +99,16 @@ function Policy({ policy, libraryModels, busy, change, onCopy, onShowSharing }: 
         libraryModels={libraryModels}
         models={models}
         busy={busy}
+        canReplace={makesKeys}
         change={change}
         onShowSharing={onShowSharing}
         onRotate={async (id) => {
-          setIssued(null);
-          show(await change((api) => api.rotate_endpoint_key(id)));
+          await change(async (api) => show(await api.rotate_endpoint_key(id)));
         }}
         onRevoke={async (id) => {
-          if (await change((api) => api.revoke_endpoint_key(id))) keysHeading.current?.focus();
+          if (!(await change((api) => api.revoke_endpoint_key(id)))) return;
+          setIssued((shown) => (shown?.key.id === id ? null : shown));
+          keysHeading.current?.focus();
         }}
       />
     );
@@ -127,8 +133,11 @@ function Policy({ policy, libraryModels, busy, change, onCopy, onShowSharing }: 
             role="switch"
             aria-checked={policy.require_endpoint_key}
             aria-labelledby="access-require-key"
-            disabled={busy}
-            onClick={() => void change((api) => api.set_access_settings({ require_endpoint_key: !policy.require_endpoint_key }))}
+            disabled={Boolean(policy.unavailable_reason)}
+            onClick={() => {
+              // Disabling it while it saves would take the focus from it.
+              if (!busy) void change((api) => api.set_access_settings({ require_endpoint_key: !policy.require_endpoint_key }));
+            }}
           />
         </div>
       </section>
@@ -138,7 +147,7 @@ function Policy({ policy, libraryModels, busy, change, onCopy, onShowSharing }: 
           <h2 id="access-keys-h" ref={keysHeading} tabIndex={-1}>Endpoint keys</h2>
           <p>For apps and people that should use only some models</p>
           <div className="end">
-            <button type="button" className="btn" disabled={busy || making} onClick={() => setMaking(true)}>
+            <button type="button" className="btn" disabled={!makesKeys || making} onClick={() => setMaking(true)}>
               <Plus className="i sm" aria-hidden="true" />
               New key
             </button>
@@ -149,10 +158,7 @@ function Policy({ policy, libraryModels, busy, change, onCopy, onShowSharing }: 
             busy={busy}
             onCancel={() => setMaking(false)}
             onCreate={async (label, user) => {
-              setIssued(null);
-              const answer = await change((api) => api.create_endpoint_key(label, user));
-              if (answer) setMaking(false);
-              show(answer);
+              if (await change(async (api) => show(await api.create_endpoint_key(label, user)))) setMaking(false);
             }}
           />
         )}
@@ -257,6 +263,7 @@ interface PrincipalRowProps {
   libraryModels: readonly ModelInfo[];
   models: ReadonlyMap<string, ModelInfo>;
   busy: boolean;
+  canReplace: boolean;
   change: Change;
   onShowSharing: () => void;
   onRotate: (keyId: string) => Promise<void>;
@@ -265,10 +272,12 @@ interface PrincipalRowProps {
 
 /** One principal: its name, what it is granted, and what can be changed. */
 function PrincipalRow({
-  principal, endpointKey, grants, operations, libraryModels, models, busy, change, onShowSharing, onRotate, onRevoke,
+  principal, endpointKey, grants, operations, libraryModels, models, busy, canReplace, change, onShowSharing, onRotate, onRevoke,
 }: PrincipalRowProps) {
   const [adding, setAdding] = useState(false);
   const [asking, setAsking] = useState<'rotate' | 'revoke' | null>(null);
+  // Takes focus when the grant that had it is gone.
+  const granted = useRef<HTMLUListElement>(null);
   const isOwner = principal.principal === 'owner';
   const Icon = isOwner ? User : endpointKey ? KeyRound : Plug;
   const detail = endpointKey
@@ -286,17 +295,18 @@ function PrincipalRow({
           <span className="n1">{principal.name}</span>
           {detail && <span className="n2">{detail}</span>}
         </span>
-        <ul className="chips" aria-label={`What ${principal.name} may use`}>
+        <ul ref={granted} tabIndex={-1} className="chips" aria-label={`What ${principal.name} may use`}>
           {grants.length === 0 && <li className="none">No models</li>}
           {grants.map((grant) => (
             <GrantChip
               key={grant.id}
               grant={grant}
               name={selectorText(grant.selector, models)}
-              missing={grant.selector.kind === 'model' && !models.has(grant.selector.model)}
               removable={!grant.built_in && !principal.shares_by_name}
               busy={busy}
-              onRemove={() => void change((api) => api.remove_access_grant(grant.id))}
+              onRemove={async () => {
+                if (await change((api) => api.remove_access_grant(grant.id))) granted.current?.focus();
+              }}
             />
           ))}
         </ul>
@@ -304,6 +314,7 @@ function PrincipalRow({
           <AddGrant
             name={principal.name}
             operations={operations}
+            grants={grants}
             libraryModels={libraryModels}
             busy={busy}
             onCancel={() => setAdding(false)}
@@ -328,7 +339,7 @@ function PrincipalRow({
         )}
         {endpointKey && (
           <>
-            <RowAct label={`Replace the key of ${principal.name}`} disabled={busy} onClick={() => setAsking('rotate')}>
+            <RowAct label={`Replace the key of ${principal.name}`} disabled={!canReplace} onClick={() => setAsking('rotate')}>
               <RefreshCw className="i sm" aria-hidden="true" />
             </RowAct>
             <RowAct label={`Revoke ${principal.name}`} disabled={busy} onClick={() => setAsking('revoke')}>
@@ -357,13 +368,12 @@ function PrincipalRow({
   );
 }
 
-function GrantChip({ grant, name, missing, removable, busy, onRemove }: {
+function GrantChip({ grant, name, removable, busy, onRemove }: {
   grant: AccessGrant;
   name: string;
-  missing: boolean;
   removable: boolean;
   busy: boolean;
-  onRemove: () => void;
+  onRemove: () => Promise<void>;
 }) {
   const operations = operationsText(grant.operations);
   return (
@@ -371,10 +381,9 @@ function GrantChip({ grant, name, missing, removable, busy, onRemove }: {
       <span>{name}</span>
       {grant.alias && grant.alias !== name && <span className="note">as {grant.alias}</span>}
       {operations && <span className="note">{operations}</span>}
-      {missing && <span className="note">not in the library</span>}
       {removable && (
         <Tooltip content="Take back">
-          <button type="button" aria-label={`Take back ${name}`} disabled={busy} onClick={onRemove}>
+          <button type="button" aria-label={`Take back ${name}`} disabled={busy} onClick={() => void onRemove()}>
             <X className="i xs" aria-hidden="true" />
           </button>
         </Tooltip>

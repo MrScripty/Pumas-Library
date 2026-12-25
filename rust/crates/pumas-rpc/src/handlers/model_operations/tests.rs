@@ -2182,7 +2182,7 @@ async fn unavailable_streaming_preserves_nontext_refusal_and_available_text_ambi
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
-    let served = selected(&state, &Caller::owner(), "llama", None)
+    let served = selected(&state, &Caller::owner(), "llama", None, None)
         .await
         .unwrap();
     let declarations = descriptors(&state, &served).await;

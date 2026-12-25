@@ -72,6 +72,7 @@ def qualify(binary: Path, parent: Path):
         log = root / "rpc.log"
         environment = {**os.environ, "XDG_CONFIG_HOME": str(root / "config"), "APPDATA": str(root / "config"),
                        "PUMAS_REGISTRY_DB_PATH": str(root / "registry.db")}
+        environment["PUMAS_VOLUME_ROOTS"] = ""  # looks at, and marks, no real drive
         # The backend reads saved tokens from the OS keychain at startup: never the
         # caller's Secret Service (ADR 0016).
         if sys.platform.startswith("linux"):

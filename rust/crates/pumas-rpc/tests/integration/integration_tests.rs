@@ -777,6 +777,137 @@ fn validate_link_health_response(response: &Value) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Everything in `folder`: names, bytes and modification times.
+    fn snapshot(
+        folder: &std::path::Path,
+        into: &mut Vec<(PathBuf, std::time::SystemTime, Vec<u8>)>,
+    ) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let metadata = std::fs::symlink_metadata(&path).unwrap();
+            let bytes = if metadata.is_file() {
+                std::fs::read(&path).unwrap()
+            } else {
+                Vec::new()
+            };
+            into.push((path.clone(), metadata.modified().unwrap(), bytes));
+            if metadata.is_dir() {
+                snapshot(&path, into);
+            }
+        }
+    }
+
+    async fn finished_volume_search(port: u16) -> Value {
+        for _ in 0..200 {
+            let reply = rpc_call(port, "list_library_volumes", json!({}))
+                .await
+                .unwrap();
+            let report = &reply["report"];
+            if report["found_search"]["state"] == "finished"
+                && !report["main_drive_marker"].is_null()
+            {
+                return report.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("the search for library drives did not finish");
+    }
+
+    /// One computer's library, found on its drive by another computer's
+    /// Pumas: marked by the first, offered, opened and dismissed by the
+    /// second, and unchanged by it. Folders stand for the drives.
+    #[tokio::test]
+    async fn a_library_on_a_drive_is_found_and_opened_by_another_pumas() {
+        const MODEL_ID: &str = "llm/llama/on-the-drive";
+        let drive = TempDir::new().unwrap();
+        let root = drive.path().join("software/pumas");
+        std::fs::create_dir_all(root.join("launcher-data")).unwrap();
+        create_indexable_test_model(&root, MODEL_ID, "On The Drive");
+        let first = start_rpc_server_with(&root, |command| {
+            command.env("PUMAS_VOLUME_ROOTS", drive.path());
+        })
+        .await
+        .unwrap();
+        refresh_test_model_index(first.port).await;
+        let report = finished_volume_search(first.port).await;
+        assert_eq!(report["main_drive_marker"]["state"], "marked", "{report}");
+        // Its own library is not offered to it.
+        assert_eq!(report["found"], json!([]));
+        // Killed, as when a drive is pulled: its database may keep a `-wal`.
+        first.stop().await;
+        let journal = root.join("shared-resources/models/models.db-wal");
+        let clean = std::fs::metadata(journal).map_or(true, |found| found.len() == 0);
+        assert!(drive.path().join(".pumas-volume/volume.json").is_file());
+
+        let mut before = Vec::new();
+        snapshot(drive.path(), &mut before);
+        let other = create_test_env();
+        let roots = std::env::join_paths([other.path(), drive.path()]).unwrap();
+        // A killed process keeps its claim in the registry of libraries, so
+        // each start has its own.
+        let start = |registry: &str| {
+            let registry = other.path().join(registry);
+            start_rpc_server_with(other.path(), |command| {
+                command
+                    .env("PUMAS_VOLUME_ROOTS", &roots)
+                    .env("PUMAS_REGISTRY_DB_PATH", registry);
+            })
+        };
+        let second = start("first.db").await.unwrap();
+        let report = finished_volume_search(second.port).await;
+        let offers = report["found"].as_array().unwrap();
+        assert_eq!(offers.len(), 1, "{report}");
+        assert_eq!(offers[0]["kind"], "library");
+        assert_eq!(offers[0]["code"], "ready", "{report}");
+        // With a journal the database needs a private copy, which waits until
+        // the drive is opened.
+        let count = if clean { json!(1) } else { Value::Null };
+        assert_eq!(offers[0]["model_count"], count);
+        assert_eq!(offers[0]["owner"]["this_library"], false);
+        // Offered, not added.
+        assert_eq!(report["volumes"].as_array().unwrap().len(), 1);
+
+        let found_id = offers[0]["found_id"].clone();
+        let opened = rpc_call(
+            second.port,
+            "open_found_library_volume",
+            json!({"found_id": found_id}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(opened["success"], true, "{opened}");
+        assert_eq!(opened["result"]["contents"]["volume"]["model_count"], 1);
+        let model = &opened["result"]["contents"]["models"][0];
+        assert_eq!(model["model_id"], MODEL_ID);
+        let files: Vec<&str> = model["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["path"].as_str().unwrap())
+            .collect();
+        assert!(files.contains(&"model.safetensors"), "{files:?}");
+
+        let dismissed = rpc_call(
+            second.port,
+            "dismiss_found_library_volume",
+            json!({"found_id": found_id}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dismissed["result"]["volume"]["dismissed"], true);
+        second.stop().await;
+        let second = start("second.db").await.unwrap();
+        let report = finished_volume_search(second.port).await;
+        assert_eq!(report["found"][0]["dismissed"], true, "{report}");
+        second.stop().await;
+
+        let mut after = Vec::new();
+        snapshot(drive.path(), &mut after);
+        before.sort();
+        after.sort();
+        assert_eq!(before, after);
+    }
     use std::io::ErrorKind;
 
     fn can_bind_local_tcp_for_tests() -> bool {

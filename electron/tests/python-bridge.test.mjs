@@ -1467,12 +1467,13 @@ test('all named observation streams use separate nonpooled connections', async (
   });
   bridge.process = {};
   for (const method of ['startModelLibraryUpdateStream', 'startModelDownloadUpdateStream',
-    'startRuntimeProfileUpdateStream', 'startServingStatusUpdateStream', 'startStatusTelemetryUpdateStream', 'startConnectorUpdateStream']) {
+    'startRuntimeProfileUpdateStream', 'startServingStatusUpdateStream', 'startStatusTelemetryUpdateStream', 'startConnectorUpdateStream',
+    'startRemoteProviderUpdateStream']) {
     bridge[method](() => {});
   }
-  assert.equal(seen.length, 6);
+  assert.equal(seen.length, 7);
   assert.ok(seen.every((options) => options.agent === false));
-  assert.equal(new Set(seen.map((options) => options.path)).size, 6);
+  assert.equal(new Set(seen.map((options) => options.path)).size, 7);
   bridge.process = null;
   await bridge.stop();
 });

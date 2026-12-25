@@ -356,6 +356,9 @@ test('mutating model and credential requests use the Rust-exported request contr
     ['move_model_to_volume', { model_id: 'llm/org/model' }],
     ['move_model_to_volume', { model_id: ' ', volume_id: 'v' }],
     ['cancel_model_move', {}],
+    ['find_library_volumes', { path: '/media' }],
+    ['open_found_library_volume', { found_id: ' ' }],
+    ['dismiss_found_library_volume', { dismissed: true }],
   ]) {
     assert.throws(() => validateApiCallPayload(method, params), new RegExp(`Invalid API params for method: ${method}`));
   }

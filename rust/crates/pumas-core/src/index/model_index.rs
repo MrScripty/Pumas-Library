@@ -4,6 +4,7 @@ mod catalog_snapshot;
 mod content_change;
 pub(crate) use content_change::same_model;
 mod dependency_profiles;
+pub(crate) mod found_index;
 mod publication_projection;
 pub(crate) use publication_projection::ProjectionCommit;
 #[cfg(test)]

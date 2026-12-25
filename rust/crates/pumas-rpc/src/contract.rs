@@ -70,6 +70,11 @@ mod connector_status;
 #[allow(unused_imports)]
 pub(crate) use connector_status::*;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+mod remote_providers;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
+#[allow(unused_imports)]
+pub(crate) use remote_providers::*;
+#[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod runtime_installs;
 #[cfg(any(feature = "inference-plugins", feature = "export-contract", test))]
 mod runtime_providers;
@@ -668,6 +673,15 @@ pub(crate) enum RpcCommand {
     CancelModelMove {
         model_id: String,
     },
+    /// Library drives this library does not use (ADR 0019).
+    FindLibraryVolumes,
+    OpenFoundLibraryVolume {
+        found_id: String,
+    },
+    DismissFoundLibraryVolume {
+        found_id: String,
+        dismissed: bool,
+    },
     IntentQueryModels {
         requirement: ModelRequirement,
     },
@@ -843,6 +857,9 @@ impl RpcCommand {
             Self::UnregisterLibraryVolume { .. } => "unregister_library_volume",
             Self::MoveModelToVolume { .. } => "move_model_to_volume",
             Self::CancelModelMove { .. } => "cancel_model_move",
+            Self::FindLibraryVolumes => "find_library_volumes",
+            Self::OpenFoundLibraryVolume { .. } => "open_found_library_volume",
+            Self::DismissFoundLibraryVolume { .. } => "dismiss_found_library_volume",
             Self::IntentQueryModels { .. } => "intent_query_models",
             Self::IntentGetModel { .. } => "intent_get_model",
             Self::IntentGetModelStatus { .. } => "intent_get_model_status",
@@ -1000,6 +1017,8 @@ pub(crate) enum RpcOutcome {
     LibraryVolumes(Box<LibraryVolumesOutcome>),
     RegisterLibraryVolume(Box<RegisterLibraryVolumeOutcome>),
     UnregisterLibraryVolume(UnregisterLibraryVolumeOutcome),
+    OpenFoundLibraryVolume(Box<OpenFoundLibraryVolumeOutcome>),
+    DismissFoundLibraryVolume(Box<DismissFoundLibraryVolumeOutcome>),
     ModelMove(Box<ModelMoveRequestOutcome>),
     IntentQueryModels(Box<QueryModelsOutcome>),
     IntentGetModel(Box<ObservedModelState>),
@@ -1149,6 +1168,8 @@ impl RpcOutcome {
             Self::LibraryVolumes(value) => serde_json::to_value(value),
             Self::RegisterLibraryVolume(value) => serde_json::to_value(value),
             Self::UnregisterLibraryVolume(value) => serde_json::to_value(value),
+            Self::OpenFoundLibraryVolume(value) => serde_json::to_value(value),
+            Self::DismissFoundLibraryVolume(value) => serde_json::to_value(value),
             Self::ModelMove(value) => serde_json::to_value(value),
             Self::IntentQueryModels(value) => serde_json::to_value(value),
             Self::IntentGetModel(value) => serde_json::to_value(value),
@@ -8999,6 +9020,21 @@ fn parse_command(method: &str, params: Option<&Value>) -> Result<RpcCommand, Pub
             validate_bounded_non_empty("model_id", params.model_id, MAX_IDENTIFIER_BYTES)
                 .map(|model_id| RpcCommand::CancelModelMove { model_id })
         }),
+        "find_library_volumes" => empty().map(|()| RpcCommand::FindLibraryVolumes),
+        "open_found_library_volume" => parse_params::<OpenFoundLibraryVolumeParams>(params)
+            .and_then(|params| {
+                validate_bounded_non_empty("found_id", params.found_id, MAX_IDENTIFIER_BYTES)
+                    .map(|found_id| RpcCommand::OpenFoundLibraryVolume { found_id })
+            }),
+        "dismiss_found_library_volume" => parse_params::<DismissFoundLibraryVolumeParams>(params)
+            .and_then(|params| {
+                validate_bounded_non_empty("found_id", params.found_id, MAX_IDENTIFIER_BYTES).map(
+                    |found_id| RpcCommand::DismissFoundLibraryVolume {
+                        found_id,
+                        dismissed: params.dismissed,
+                    },
+                )
+            }),
         "repair_library_consistency" => parse_params::<RepairLibraryConsistencyParams>(params)
             .and_then(|params| {
                 // A repair moves models and changes their IDs: it is never
@@ -11013,6 +11049,23 @@ mod tests {
             decode("unregister_library_volume", Some(json!({"volume_id": "v"}))),
             RpcCommand::UnregisterLibraryVolume { .. }
         ));
+        assert!(matches!(
+            decode("find_library_volumes", None),
+            RpcCommand::FindLibraryVolumes
+        ));
+        assert!(matches!(
+            decode("open_found_library_volume", Some(json!({"found_id": "f"}))),
+            RpcCommand::OpenFoundLibraryVolume { found_id } if found_id == "f"
+        ));
+        for (params, expected) in [
+            (json!({"found_id": "f"}), true),
+            (json!({"found_id": "f", "dismissed": false}), false),
+        ] {
+            assert!(matches!(
+                decode("dismiss_found_library_volume", Some(params)),
+                RpcCommand::DismissFoundLibraryVolume { dismissed, .. } if dismissed == expected
+            ));
+        }
         for (method, params) in [
             ("list_library_volumes", json!({"unexpected": true})),
             ("register_library_volume", json!({})),
@@ -11025,6 +11078,10 @@ mod tests {
                 json!({"model_id": " ", "volume_id": "v"}),
             ),
             ("cancel_model_move", json!({})),
+            ("find_library_volumes", json!({"path": "/media"})),
+            ("open_found_library_volume", json!({"found_id": " "})),
+            ("open_found_library_volume", json!({"path": "/media/x"})),
+            ("dismiss_found_library_volume", json!({"dismissed": true})),
         ] {
             let error = admission_error(&request(method, Some(params)));
             assert_invalid_params(&error.error);

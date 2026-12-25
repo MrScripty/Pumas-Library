@@ -12,11 +12,13 @@ use crate::model_library::volumes::filesystem::{
     library_drive_failure, read_only_file, replace_blocked, replaceable, symlink_privilege_missing,
     write_failure_code, FilesystemProbe,
 };
+use crate::model_library::volumes::finder::{self, OwnVolumes, VolumeFinder};
 use crate::model_library::volumes::journal::{
     copy_verified, file_identity, new_journal, remove_dir_if_present, remove_file_if_present,
     replace_with_symlink, sync_dir, sync_tree, CopyControl, CopyError, FileIdentity, JournalKind,
-    JournalPhase, JournalStore, MoveJournal, PayloadManifest,
+    JournalPhase, JournalStore, MoveJournal, PayloadManifest, PAYLOAD_RECORD,
 };
+use crate::model_library::volumes::look::LookRefusal;
 use crate::model_library::volumes::placement::{
     payload_dir, payloads_root, placed_payload, same_path, scan_model_payload, PayloadEntry,
     PlacedTarget,
@@ -26,9 +28,10 @@ use crate::model_library::volumes::registry::{
     VolumeResolution,
 };
 use crate::model_library::volumes::{
-    bytes_text, LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind,
-    LibraryVolumeState, LibraryVolumesReport, ModelMoveDirection, ModelMoveOutcome, ModelMovePhase,
-    ModelMoveStatus, ModelPlacement, ModelPlacementState, RegisterVolumeOutcome,
+    bytes_text, DismissFoundVolumeOutcome, FoundVolumeContents, LibraryVolume, LibraryVolumeIssue,
+    LibraryVolumeIssueCode, LibraryVolumeKind, LibraryVolumeState, LibraryVolumesReport,
+    ModelMoveDirection, ModelMoveOutcome, ModelMovePhase, ModelMoveStatus, ModelPlacement,
+    ModelPlacementState, MountSource, OpenFoundVolumeOutcome, RegisterVolumeOutcome,
     UnregisterVolumeOutcome, VolumeRefusal, VolumeRefusalCode, LIBRARY_VOLUMES_CONTRACT_VERSION,
     PRIMARY_VOLUME_ID, PRIMARY_VOLUME_LABEL, STAGING_DIR, VOLUME_STATE_DIR,
 };
@@ -42,11 +45,6 @@ const SWITCH_RETRY: Duration = Duration::from_millis(250);
 /// How long a journal whose recovery failed waits before a volumes report
 /// tries it again (startup recovery always tries).
 const RECOVERY_BACKOFF: Duration = Duration::from_secs(60);
-
-/// A copy of the payload record, kept inside each payload directory so an
-/// additional volume can be mapped back to its models without the primary
-/// volume.
-const PAYLOAD_RECORD: &str = ".pumas-payload.json";
 
 #[cfg(test)]
 type SwitchHook = Box<dyn FnOnce(&ModelLibrary) + Send>;
@@ -64,6 +62,8 @@ pub(crate) struct VolumeService {
     /// How volume checks read filesystem facts and make links; tests stand
     /// in other filesystems.
     probe: StdMutex<FilesystemProbe>,
+    /// The search for library drives this library does not use.
+    finder: Arc<VolumeFinder>,
     #[cfg(test)]
     crash_point: StdMutex<Option<(JournalPhase, usize)>>,
     /// Runs once under the switch's lock, before the switch is checked.
@@ -118,6 +118,10 @@ impl VolumeService {
             recovery_failures: StdMutex::new(HashMap::new()),
             library_identity: StdMutex::new(None),
             probe: StdMutex::new(FilesystemProbe::SYSTEM),
+            finder: Arc::new(VolumeFinder::new(
+                library_root,
+                VolumeRegistry::new(library_root, false).state_dir(),
+            )),
             #[cfg(test)]
             crash_point: StdMutex::new(None),
             #[cfg(test)]
@@ -455,6 +459,137 @@ impl ModelLibrary {
             .map_err(join_error("list library volumes"))?
     }
 
+    /// Look for library drives this library does not use, until the task is
+    /// dropped (ADR 0019 §7).
+    pub(crate) fn find_volumes(
+        &self,
+        source: MountSource,
+    ) -> impl std::future::Future<Output = ()> + Send + 'static {
+        Arc::clone(&self.volumes.finder).run(source)
+    }
+
+    /// Look at every connected drive again. The search runs in the
+    /// background; follow it with [`Self::list_library_volumes`].
+    pub async fn find_library_volumes(&self) -> Result<LibraryVolumesReport> {
+        self.volumes.finder.search_again();
+        self.list_library_volumes().await
+    }
+
+    /// What the found drive `found_id` holds. It is read again now, and
+    /// nothing on it is changed.
+    pub async fn open_found_library_volume(
+        &self,
+        found_id: &str,
+    ) -> Result<OpenFoundVolumeOutcome> {
+        let refused = |refusal: LookRefusal| OpenFoundVolumeOutcome::Refused {
+            code: refusal.code,
+            reason: refusal.reason,
+        };
+        let id = found_id.to_string();
+        let offer = self
+            .with_own_volumes("find the drive to open", move |finder, own| {
+                finder.offer(&id, own)
+            })
+            .await?;
+        let marked = match offer {
+            Ok((offer, _)) if !offer.can_open => {
+                return Ok(refused(LookRefusal::new(offer.code, offer.reason)));
+            }
+            Ok((_, marked)) => marked,
+            Err(refusal) => return Ok(refused(refusal)),
+        };
+        let sighting = match self.volumes.finder.read_again(&marked).await {
+            Ok(sighting) => sighting,
+            Err(refusal) => return Ok(refused(refusal)),
+        };
+        let id = found_id.to_string();
+        let opened = self
+            .with_own_volumes("describe the opened drive", move |_, own| {
+                finder::opened(&id, sighting, own)
+            })
+            .await?;
+        Ok(match opened {
+            Ok((volume, contents)) => OpenFoundVolumeOutcome::Opened {
+                contents: Box::new(FoundVolumeContents {
+                    volume,
+                    models: contents.models,
+                    left_out: contents.left_out,
+                }),
+            },
+            Err(refusal) => refused(refusal),
+        })
+    }
+
+    /// Dismiss the offer of a found drive, or offer it again. The choice is
+    /// kept with the library.
+    pub async fn dismiss_found_library_volume(
+        &self,
+        found_id: &str,
+        dismissed: bool,
+    ) -> Result<DismissFoundVolumeOutcome> {
+        let library = self.clone();
+        let id = found_id.to_string();
+        self.with_own_volumes("dismiss the offer of a drive", move |finder, own| {
+            Ok(match finder.offer(&id, own) {
+                Ok((mut volume, marked)) => {
+                    library.volumes.registry().set_dismissed(
+                        volume.volume_id.as_deref(),
+                        &marked,
+                        dismissed,
+                    )?;
+                    volume.dismissed = dismissed;
+                    DismissFoundVolumeOutcome::Recorded { volume }
+                }
+                Err(refusal) => DismissFoundVolumeOutcome::Refused {
+                    code: refusal.code,
+                    reason: refusal.reason,
+                },
+            })
+        })
+        .await?
+    }
+
+    /// Run `work` with what tells this library's drives from others.
+    async fn with_own_volumes<T: Send + 'static>(
+        &self,
+        operation: &'static str,
+        work: impl FnOnce(&VolumeFinder, &OwnVolumes<'_>) -> T + Send + 'static,
+    ) -> Result<T> {
+        let library = self.clone();
+        self.store_lifetime
+            .spawn_blocking(move || {
+                let registry = library.volumes.registry();
+                let registered = registry.load()?;
+                let resolutions: Vec<VolumeResolution> = registered
+                    .iter()
+                    .map(|volume| registry.resolve(volume))
+                    .collect();
+                library.own_volumes(&registry, &registered, &resolutions, |own| {
+                    work(&library.volumes.finder, own)
+                })
+            })
+            .await
+            .map_err(join_error(operation))?
+    }
+
+    fn own_volumes<T>(
+        &self,
+        registry: &VolumeRegistry,
+        registered: &[RegisteredVolume],
+        resolutions: &[VolumeResolution],
+        work: impl FnOnce(&OwnVolumes<'_>) -> T,
+    ) -> Result<T> {
+        Ok(work(&OwnVolumes {
+            library_root: &self.library_root,
+            library_id: crate::model_library::library_id_at(&self.library_root)
+                .map(|id| id.to_string()),
+            registered,
+            resolutions,
+            dismissed: &registry.dismissed()?,
+            owns: &|marker| registry.owns(marker),
+        }))
+    }
+
     pub async fn register_library_volume(
         &self,
         path: &Path,
@@ -755,12 +890,19 @@ impl ModelLibrary {
                 &journals,
             ));
         }
+        let (found, found_search, main_drive_marker) =
+            self.own_volumes(&registry, &registered, &resolutions, |own| {
+                self.volumes.finder.report(own)
+            })?;
         Ok(LibraryVolumesReport {
             contract_version: LIBRARY_VOLUMES_CONTRACT_VERSION,
             volumes,
             placements,
             moves: statuses,
             issues,
+            found,
+            found_search,
+            main_drive_marker,
         })
     }
 

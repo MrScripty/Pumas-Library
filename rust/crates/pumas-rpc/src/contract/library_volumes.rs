@@ -1,11 +1,13 @@
 //! Library volume methods (ADR 0013): register a directory on another
 //! filesystem as a library volume, report where models' files are, and move
-//! a model's files between volumes. Every method is additive. Refusals are in-band: `success: false`
+//! a model's files between volumes. Library drives found on this computer are
+//! offered, looked into and dismissed (ADR 0019). Every method is additive. Refusals are in-band: `success: false`
 //! with `result.outcome: "refused"`, a `code` to decide on and a `reason` to
 //! show.
 
 use pumas_library::model_library::{
-    LibraryVolumesReport, ModelMoveOutcome, RegisterVolumeOutcome, UnregisterVolumeOutcome,
+    DismissFoundVolumeOutcome, LibraryVolumesReport, ModelMoveOutcome, OpenFoundVolumeOutcome,
+    RegisterVolumeOutcome, UnregisterVolumeOutcome,
 };
 use serde::{Deserialize, Serialize};
 
@@ -52,7 +54,31 @@ pub(crate) struct CancelModelMoveParams {
     pub(crate) model_id: String,
 }
 
-/// `list_library_volumes` reply.
+/// `open_found_library_volume` request.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct OpenFoundLibraryVolumeParams {
+    /// `found_id` of an entry of `found` in the volumes report.
+    pub(crate) found_id: String,
+}
+
+/// `dismiss_found_library_volume` request.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct DismissFoundLibraryVolumeParams {
+    pub(crate) found_id: String,
+    /// `false` offers the drive again.
+    #[serde(default = "dismissed_by_default")]
+    pub(crate) dismissed: bool,
+}
+
+fn dismissed_by_default() -> bool {
+    true
+}
+
+/// `list_library_volumes` and `find_library_volumes` reply.
 #[derive(Debug, Serialize)]
 #[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
 pub(crate) struct LibraryVolumesOutcome {
@@ -120,14 +146,51 @@ impl ModelMoveRequestOutcome {
     }
 }
 
+/// `open_found_library_volume` reply.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct OpenFoundLibraryVolumeOutcome {
+    success: bool,
+    result: OpenFoundVolumeOutcome,
+}
+
+impl OpenFoundLibraryVolumeOutcome {
+    pub(crate) fn new(result: OpenFoundVolumeOutcome) -> Self {
+        Self {
+            success: matches!(result, OpenFoundVolumeOutcome::Opened { .. }),
+            result,
+        }
+    }
+}
+
+/// `dismiss_found_library_volume` reply.
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "export-contract", derive(schemars::JsonSchema))]
+pub(crate) struct DismissFoundLibraryVolumeOutcome {
+    success: bool,
+    result: DismissFoundVolumeOutcome,
+}
+
+impl DismissFoundLibraryVolumeOutcome {
+    pub(crate) fn new(result: DismissFoundVolumeOutcome) -> Self {
+        Self {
+            success: matches!(result, DismissFoundVolumeOutcome::Recorded { .. }),
+            result,
+        }
+    }
+}
+
 /// Canonical replies the desktop decoders must accept exactly.
 #[cfg(feature = "export-contract")]
 pub(crate) fn library_volumes_fixtures(
 ) -> Result<Vec<(&'static str, serde_json::Value)>, serde_json::Error> {
     use pumas_library::model_library::{
-        LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode, LibraryVolumeKind,
-        LibraryVolumeState, ModelMoveDirection, ModelMovePhase, ModelMoveStatus, ModelPlacement,
-        ModelPlacementState, VolumeOfflineCategory, VolumeOfflineCode, VolumeRefusalCode,
+        FoundLeftOut, FoundModel, FoundModelFile, FoundModelFileState, FoundVolume,
+        FoundVolumeCode, FoundVolumeContents, FoundVolumeKind, FoundVolumeOwner, FoundVolumeSearch,
+        FoundVolumeSearchState, LibraryVolume, LibraryVolumeIssue, LibraryVolumeIssueCode,
+        LibraryVolumeKind, LibraryVolumeState, MainDriveMarker, MainDriveMarkerState,
+        ModelMoveDirection, ModelMovePhase, ModelMoveStatus, ModelPlacement, ModelPlacementState,
+        UncheckedDrive, VolumeOfflineCategory, VolumeOfflineCode, VolumeRefusalCode,
         LIBRARY_VOLUMES_CONTRACT_VERSION, PRIMARY_VOLUME_ID,
     };
     let volume_id = "6a1f9a7e-1c1e-4c39-9d3f-1b1e2c3d4e5f";
@@ -146,6 +209,40 @@ pub(crate) fn library_volumes_fixtures(
         available_bytes: Some(200_000_000_000),
         model_count: 1,
         payload_bytes: 4_000_000_000,
+    };
+    let found = FoundVolume {
+        found_id: "5f1d7c2e9b8a4d3c".into(),
+        label: "Old drive".into(),
+        root: "/media/old-drive".into(),
+        kind: Some(FoundVolumeKind::PlacedFiles),
+        volume_id: Some("2f0d9a55-7c1b-4f0e-8a83-5f6b1c2d3e4f".into()),
+        owner: Some(FoundVolumeOwner {
+            library_root: Some("/home/other/pumas/shared-resources/models".into()),
+            library_id: None,
+            this_library: false,
+        }),
+        model_count: Some(1),
+        payload_bytes: Some(4_000_000_000),
+        can_open: true,
+        code: FoundVolumeCode::Ready,
+        reason: "Files of 1 model that belong to the Pumas library in \
+                 /home/other/pumas/shared-resources/models"
+            .into(),
+        dismissed: false,
+    };
+    let damaged = FoundVolume {
+        found_id: "9c0b1a2d3e4f5061".into(),
+        label: "Stick".into(),
+        root: "/media/stick".into(),
+        kind: None,
+        volume_id: None,
+        owner: None,
+        model_count: None,
+        payload_bytes: None,
+        can_open: false,
+        code: FoundVolumeCode::MarkerDamaged,
+        reason: "/media/stick/.pumas-volume/volume.json is not a marker Pumas writes".into(),
+        dismissed: true,
     };
     let report = LibraryVolumesReport {
         contract_version: LIBRARY_VOLUMES_CONTRACT_VERSION,
@@ -217,6 +314,23 @@ pub(crate) fn library_volumes_fixtures(
                 "leftover files of llm/example/deleted on Travel drive are removed when that volume is connected"
                     .into(),
         }],
+        found: vec![found.clone(), damaged],
+        found_search: FoundVolumeSearch {
+            state: FoundVolumeSearchState::Finished,
+            finished_at: Some("2026-12-25T10:00:00+00:00".into()),
+            drives: 3,
+            not_checked: vec![UncheckedDrive {
+                root: "/media/slow".into(),
+                code: FoundVolumeCode::TimedOut,
+                reason: "/media/slow does not answer. It may be asleep or failing".into(),
+            }],
+            reason: None,
+        },
+        main_drive_marker: Some(MainDriveMarker {
+            state: MainDriveMarkerState::NotWritable,
+            drive: Some("/".into()),
+            reason: Some("Pumas may not write at the top of /: Permission denied".into()),
+        }),
     };
     let status = report.moves[0].clone();
     Ok(vec![
@@ -267,6 +381,68 @@ pub(crate) fn library_volumes_fixtures(
                 code: VolumeRefusalCode::InsufficientSpace,
                 reason: "Second drive has 1.0 GiB free; the move needs 7.5 GiB".into(),
             }))?,
+        ),
+        (
+            "open_found_library_volume_opened",
+            serde_json::to_value(OpenFoundLibraryVolumeOutcome::new(
+                OpenFoundVolumeOutcome::Opened {
+                    contents: Box::new(FoundVolumeContents {
+                        volume: found.clone(),
+                        models: vec![FoundModel {
+                            model_id: "llm/example/model".into(),
+                            name: "model".into(),
+                            model_type: None,
+                            files: vec![
+                                FoundModelFile {
+                                    path: "model.safetensors".into(),
+                                    size_bytes: Some(4_000_000_000),
+                                    state: FoundModelFileState::Present,
+                                },
+                                FoundModelFile {
+                                    path: "vae/model.safetensors".into(),
+                                    size_bytes: None,
+                                    state: FoundModelFileState::LinkNotFollowed,
+                                },
+                            ],
+                            payload_bytes: 4_000_000_000,
+                        }],
+                        left_out: vec![FoundLeftOut {
+                            name: "notes".into(),
+                            code: FoundVolumeCode::MarkerDamaged,
+                            reason: "it is not a folder Pumas makes".into(),
+                        }],
+                    }),
+                },
+            ))?,
+        ),
+        (
+            "open_found_library_volume_refused",
+            serde_json::to_value(OpenFoundLibraryVolumeOutcome::new(
+                OpenFoundVolumeOutcome::Refused {
+                    code: FoundVolumeCode::NotFound,
+                    reason: "this drive is not there any more. Look for drives again".into(),
+                },
+            ))?,
+        ),
+        (
+            "dismiss_found_library_volume_recorded",
+            serde_json::to_value(DismissFoundLibraryVolumeOutcome::new(
+                DismissFoundVolumeOutcome::Recorded {
+                    volume: FoundVolume {
+                        dismissed: true,
+                        ..found
+                    },
+                },
+            ))?,
+        ),
+        (
+            "dismiss_found_library_volume_refused",
+            serde_json::to_value(DismissFoundLibraryVolumeOutcome::new(
+                DismissFoundVolumeOutcome::Refused {
+                    code: FoundVolumeCode::SearchOff,
+                    reason: "this Pumas was started without the search for library drives".into(),
+                },
+            ))?,
         ),
     ])
 }

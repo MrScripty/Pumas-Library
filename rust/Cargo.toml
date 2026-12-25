@@ -33,7 +33,7 @@ tower-http = { version = "0.6", features = ["cors"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls-no-alpn", "charset", "http2", "system-proxy", "query"] }
 
 # Database (bundled SQLite includes FTS5 by default)
-rusqlite = { version = "0.44", features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.44", features = ["backup", "bundled", "fallible_uint", "hooks", "limits"] }
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
@@ -120,6 +120,7 @@ nix = { version = "0.32", features = ["signal", "process"] }
 libc = "0.2"
 windows-sys = { version = "0.61", features = [
     "Win32_Security",
+    "Win32_System_Diagnostics_Debug",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_JobObjects",
     "Win32_NetworkManagement_IpHelper",

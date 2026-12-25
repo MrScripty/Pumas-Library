@@ -53,6 +53,8 @@ export interface ModelCapabilities {
   model: string;
   profile: string;
   max_request_bytes: number;
+  /** Who runs the model when this machine does not; null for a local one. */
+  remote_provider: string | null;
   capabilities: CapabilityDescriptor[];
 }
 
@@ -128,7 +130,8 @@ type Field =
   | 'data_base64' | 'artifact' | 'width' | 'height' | 'frames' | 'fps' | 'seed' | 'vertices' | 'faces' | 'result' | 'png_base64'
   | 'file' | 'created_unix' | 'facts' | 'max_bytes' | 'max_bytes_source' | 'max_bytes_unavailable_reason'
   | 'max_age_seconds' | 'max_age_source' | 'max_age_unavailable_reason' | 'artifacts' | 'total_bytes'
-  | 'retention' | 'recent_evictions' | 'evicted_unix' | 'deleted' | 'status' | 'path';
+  | 'retention' | 'recent_evictions' | 'evicted_unix' | 'deleted' | 'status' | 'path'
+  | 'execution_location' | 'remote' | 'provider_name';
 type Fields = Partial<Record<Field, unknown>>;
 
 function record(value: unknown, what: string): Fields {
@@ -231,6 +234,13 @@ function descriptor(value: unknown, what: string): CapabilityDescriptor {
   };
 }
 
+/** Who runs a model that does not run on this machine; null for one that does. */
+function remoteProvider(raw: Fields): string | null {
+  if (raw.execution_location !== 'remote') return null;
+  if (raw.remote === undefined) return 'another machine';
+  return str(record(raw.remote, 'remote').provider_name, 'remote.provider_name');
+}
+
 /** `get_model_capabilities`: the served model's descriptors, or the backend's refusal. */
 export function decodeModelCapabilities(value: unknown): Decoded<ModelCapabilities> | { ok: 'refused'; failure: OperationFailure } {
   const failure = operationFailure(value);
@@ -241,6 +251,7 @@ export function decodeModelCapabilities(value: unknown): Decoded<ModelCapabiliti
       model: str(raw.model, 'model'),
       profile: str(raw.profile, 'profile'),
       max_request_bytes: num(raw.max_request_bytes, 'max_request_bytes'),
+      remote_provider: remoteProvider(raw),
       capabilities: list(raw.capabilities, 'capabilities', descriptor),
     };
   });

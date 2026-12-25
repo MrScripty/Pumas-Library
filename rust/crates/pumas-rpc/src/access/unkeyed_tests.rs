@@ -281,7 +281,8 @@ async fn unkeyed_v1_requests_are_answered_as_before_the_policy() {
         return;
     }
     let before: Value = serde_json::from_str(include_str!("unkeyed_v1.json")).unwrap();
-    let now: Value = serde_json::from_str(&answers).unwrap();
+    let mut now: Value = serde_json::from_str(&answers).unwrap();
+    without_additions(&mut now, &before);
     for (before, now) in before
         .as_array()
         .unwrap()
@@ -291,4 +292,27 @@ async fn unkeyed_v1_requests_are_answered_as_before_the_policy() {
         assert_eq!(before, now);
     }
     assert_eq!(before, now);
+}
+
+/// Drops the fields that discovery gained since (ADR 0018 section 4).
+fn without_additions(now: &mut Value, before: &Value) {
+    match (now, before) {
+        (Value::Object(now), Value::Object(before)) => {
+            now.retain(|name, _| {
+                before.contains_key(name)
+                    || !matches!(name.as_str(), "execution_location" | "provider")
+            });
+            for (name, now) in now {
+                if let Some(before) = before.get(name) {
+                    without_additions(now, before);
+                }
+            }
+        }
+        (Value::Array(now), Value::Array(before)) => {
+            for (now, before) in now.iter_mut().zip(before) {
+                without_additions(now, before);
+            }
+        }
+        _ => {}
+    }
 }

@@ -84,6 +84,17 @@ impl RequestRecord {
             .set_meant_model(ModelRef::Local(model_id.to_owned()));
     }
 
+    /// The cloud model the request is for, whether or not it can be used.
+    pub(crate) fn set_cloud_model(
+        &self,
+        provider: &str,
+        model: ModelRef,
+        operation: &[OperationName],
+    ) {
+        self.0.open.set_model(model, provider);
+        self.set_operation(operation);
+    }
+
     /// What is asked of the model: the first of the names it goes by.
     pub(crate) fn set_operation(&self, names: &[OperationName]) {
         if let Some(name) = names.first() {

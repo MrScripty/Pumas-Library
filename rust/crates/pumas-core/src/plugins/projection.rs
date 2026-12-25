@@ -163,7 +163,11 @@ impl ProviderProjection {
             }
         }
         Self {
-            providers: ProviderRegistry::from_behaviors(behaviors),
+            providers: ProviderRegistry::from_behaviors(behaviors).with_remote_provider_ids(
+                registry
+                    .remote_providers()
+                    .map(|provider| provider.id.clone()),
+            ),
             unavailable,
         }
     }

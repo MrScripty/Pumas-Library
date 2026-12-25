@@ -52,6 +52,16 @@
             "transcriptions": "text",
             "videos": "video"
           }
+        },
+        "capabilities": {
+          "list": "/capabilities",
+          "map": {
+            "chat": "chat_generation",
+            "images": "image_generation",
+            "speech": "speech_generation",
+            "transcriptions": "audio_transcription",
+            "videos": "video_generation"
+          }
         }
       }
     },

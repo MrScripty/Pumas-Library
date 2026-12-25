@@ -81,11 +81,23 @@ impl Caller {
         model_id: &str,
         operation: &[OperationName],
     ) -> Decision {
+        // A served model is the library's, whatever its id looks like.
+        let model = ModelRef::Local(model_id.to_owned());
+        self.decide_model(policy, &model, true, operation)
+    }
+
+    /// The same for any model, local or remote.
+    pub(crate) fn decide_model(
+        &self,
+        policy: &AccessPolicy,
+        model: &ModelRef,
+        model_exists: bool,
+        operation: &[OperationName],
+    ) -> Decision {
         policy.decide(&AccessQuery {
             principal: &self.principal,
-            // A served model is the library's, whatever its id looks like.
-            model: &ModelRef::Local(model_id.to_owned()),
-            model_exists: true,
+            model,
+            model_exists,
             operation,
         })
     }

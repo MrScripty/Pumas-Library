@@ -603,6 +603,9 @@ async fn community_tokens_is_free_and_its_gateway_is_the_owners_choice() {
     let (moved, reason) = state(&view);
     assert_eq!(moved, ProviderState::MissingCredential);
     assert!(reason.contains("was entered for"), "{reason}");
+    // It is not in use, and the owner can still see and remove it.
+    assert_eq!(view.credential.source, None);
+    assert_eq!(view.credential.saved_for, Some(bench.api.origin.clone()));
     assert_eq!(view.model_count, 0);
     assert!(other.seen().is_empty());
     bench
@@ -619,7 +622,11 @@ async fn community_tokens_is_free_and_its_gateway_is_the_owners_choice() {
     for (address, expected) in [
         ("http://gateway.example.org", "unencrypted"),
         ("https://gateway.example.org/v1", "not a server address"),
-        ("https://user@gateway.example.org", "not a server address"),
+        (
+            "https://sk-typed-here@gateway.example.org",
+            "not a server address",
+        ),
+        ("sk-typed-here", "not a server address"),
         ("gateway.example.org", "not a server address"),
     ] {
         let refused = bench
@@ -630,6 +637,7 @@ async fn community_tokens_is_free_and_its_gateway_is_the_owners_choice() {
             .await
             .unwrap_err();
         assert!(refused.contains(expected), "{address}: {refused}");
+        assert!(!refused.contains("sk-typed-here"), "{refused}");
     }
 }
 
@@ -1157,6 +1165,41 @@ async fn the_scheduler_reads_a_provider_that_is_due() {
         .await
         .expect("the due provider is read");
     assert!(!bench.api.seen().is_empty());
+}
+
+#[tokio::test]
+async fn a_stop_ends_every_read_and_none_starts_again() {
+    let bench = anthropic().await;
+    let hold = Arc::new(Notify::new());
+    bench.api.on(
+        "/v1/models",
+        Answer {
+            hold: Some(hold.clone()),
+            ..ok(anthropic_list())
+        },
+    );
+    // This read is the change's own, not the scheduler's.
+    bench.set(bench.on_with_key()).await.unwrap();
+    bench.api.asked().await;
+    let stop = std::future::ready(());
+    tokio::time::timeout(Duration::from_secs(20), bench.service.run(stop))
+        .await
+        .expect("a held answer holds up no stop");
+    assert!(!bench.view().await.refreshing);
+    hold.notify_waiters();
+    bench.api.seen();
+    bench
+        .set(RemoteProviderChange {
+            credential: Some(CredentialChange::Save("another-key".into())),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    bench.settled().await;
+    assert!(bench.api.seen().is_empty());
+    assert!(bench.service.models().is_empty());
+    let dir = bench.dir.path().join("remote-providers/anthropic");
+    assert!(!dir.join("catalog.json").exists());
 }
 
 #[tokio::test]

@@ -3,6 +3,8 @@ use crate::models::{
     ServedModelStatus,
 };
 
+use crate::providers::ProviderRegistry;
+
 use super::{served_model_reserves_gateway_alias, ServingValidationContext};
 
 /// The longest served-model alias, in bytes: the bound the model-operations
@@ -15,6 +17,7 @@ pub(super) fn validate_gateway_alias_contract(
     profile_id: &RuntimeProfileId,
     provider: RuntimeProviderId,
     model_alias: Option<&str>,
+    registry: &ProviderRegistry,
 ) -> Vec<ModelServeError> {
     let Some(model_alias) = model_alias else {
         return Vec::new();
@@ -28,6 +31,10 @@ pub(super) fn validate_gateway_alias_contract(
     if alias.len() > MAX_GATEWAY_ALIAS_BYTES {
         message = Some(format!(
             "model_alias must be {MAX_GATEWAY_ALIAS_BYTES} bytes or fewer; choose a shorter alias for this model"
+        ));
+    } else if let Some(remote) = registry.remote_provider_of(alias) {
+        message = Some(format!(
+            "model_alias cannot begin with '{remote}:', because the ids of the models at the cloud provider '{remote}' do; choose another alias"
         ));
     } else if alias.starts_with('/') || alias.ends_with('/') || alias.contains("//") {
         message = Some("model_alias cannot begin or end with '/', or contain '//'".to_string());

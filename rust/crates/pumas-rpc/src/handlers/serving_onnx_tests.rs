@@ -13,6 +13,11 @@ async fn serving_test_state() -> (TempDir, AppState) {
     let api = crate::handlers::test_support::build_test_api(&launcher_root).await;
     let onnx_session_manager =
         OnnxSessionManager::new(OnnxEmbeddingBackendKind::fake(), 2).unwrap();
+    let remote_providers = pumas_library::remote_providers::RemoteProviders::new(
+        &crate::plugins::registry(),
+        &api.launcher_data_dir(),
+        api.secret_store(),
+    );
     (
         temp_dir,
         AppState {
@@ -38,6 +43,7 @@ async fn serving_test_state() -> (TempDir, AppState) {
             owner_activity: Default::default(),
             #[cfg(feature = "inference-plugins")]
             connectors: Default::default(),
+            remote_providers,
             trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
                 reqwest::Client::new().into(),
                 crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),

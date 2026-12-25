@@ -702,6 +702,7 @@ impl ProviderBehavior {
 #[derive(Debug, Clone)]
 pub struct ProviderRegistry {
     providers: HashMap<RuntimeProviderId, ProviderBehavior>,
+    remote_provider_ids: Vec<String>,
 }
 
 impl ProviderRegistry {
@@ -731,7 +732,26 @@ impl ProviderRegistry {
             .into_iter()
             .map(|behavior| (behavior.provider, behavior))
             .collect();
-        Self { providers }
+        Self {
+            providers,
+            remote_provider_ids: Vec::new(),
+        }
+    }
+
+    /// Reserves the ids of the remote providers (ADR 0018): the model ids
+    /// that begin with one and `:` are theirs.
+    pub fn with_remote_provider_ids(mut self, ids: impl IntoIterator<Item = String>) -> Self {
+        self.remote_provider_ids = ids.into_iter().collect();
+        self
+    }
+
+    /// The remote provider whose model ids `alias` looks like one of.
+    pub fn remote_provider_of(&self, alias: &str) -> Option<&str> {
+        let (provider, _) = alias.split_once(':')?;
+        self.remote_provider_ids
+            .iter()
+            .map(String::as_str)
+            .find(|id| id.eq_ignore_ascii_case(provider))
     }
 
     pub fn get(&self, provider: RuntimeProviderId) -> Option<&ProviderBehavior> {

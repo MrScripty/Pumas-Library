@@ -11,6 +11,7 @@ use serde_json::Value;
 use super::pricing::{
     consistent, note, Amount, ModelPricing, Price, PriceCondition, Unread, UtcWindow,
 };
+use crate::access::OperationName;
 use crate::plugins::remote_provider::{
     CatalogFields, CatalogPriceField, CatalogPricing, ModalityField, RemoteModality,
 };
@@ -40,6 +41,10 @@ pub struct RemoteModel {
     /// such as a reranker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+    /// The operations the provider says the model does. `None` when it states
+    /// none, and then only its modalities tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<OperationName>>,
     /// `active`, `deprecated`, `retired`, or a value Pumas does not know.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lifecycle: Option<String>,
@@ -117,6 +122,15 @@ pub(super) fn read_entry(
             .find_map(|name| category.map.get(name))
             .cloned()
     });
+    let capabilities = fields.capabilities.as_ref().and_then(|field| {
+        let stated = entry.pointer(&field.list)?.as_array()?;
+        let named: BTreeSet<_> = stated
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|name| field.map.get(name).cloned())
+            .collect();
+        (!named.is_empty()).then(|| named.into_iter().collect())
+    });
     let mut model = RemoteModel {
         id: remote_model_id(provider_id, id),
         provider_model_id: id.to_string(),
@@ -127,6 +141,7 @@ pub(super) fn read_entry(
         input_modalities,
         output_modalities,
         category,
+        capabilities,
         lifecycle: text(&fields.lifecycle).map(|text| text.to_lowercase()),
         expires_at: time(&fields.expires_at).and_then(|value| date_text(&value)),
         model_family: text(&fields.model_family),

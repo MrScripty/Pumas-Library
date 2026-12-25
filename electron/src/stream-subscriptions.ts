@@ -46,6 +46,7 @@ export const UPDATE_STREAMS = [
   'serving-status',
   'status-telemetry',
   'connector',
+  'remote-provider',
 ] as const;
 
 export type UpdateStream = (typeof UPDATE_STREAMS)[number];

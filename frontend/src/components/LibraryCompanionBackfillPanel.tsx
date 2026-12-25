@@ -9,7 +9,8 @@ import { ChevronDown, ChevronUp, Loader2, ScrollText } from 'lucide-react';
 import { isAPIAvailable } from '../api/adapter';
 import { modelsAPI } from '../api/models';
 import type { CompanionBackfillReport } from '../types/api';
-import { formatBytes } from '../utils/formatters';
+import { CardMediaSettings } from './CardMediaSettings';
+import { cardMediaSize, formatBytes } from '../utils/formatters';
 
 function countBy(report: CompanionBackfillReport, key: 'outcome' | 'reason'): [string, number][] {
   const counts = new Map<string, number>();
@@ -40,7 +41,8 @@ export function LibraryCompanionBackfillPanel() {
     }
   };
 
-  const canFetch = report?.dry_run === true && report.file_count > 0;
+  const canFetch = report?.dry_run === true
+    && report.file_count + (report.card_media_files ?? 0) > 0;
 
   return (
     <div className="bg-[hsl(var(--launcher-bg-tertiary)/0.3)] rounded-lg border border-[hsl(var(--launcher-border)/0.5)]">
@@ -66,7 +68,8 @@ export function LibraryCompanionBackfillPanel() {
           <p className="text-xs text-[hsl(var(--launcher-text-tertiary))]">
             Fetch the model card, license, code and metadata files that downloaded models are
             missing, at each model&apos;s recorded revision. Weights and model identity are never
-            changed, and stored code is never executed.
+            changed, and stored code is never executed. The images, video and audio that model
+            cards show are saved with each model too, so viewing a card loads nothing from the web.
           </p>
           <div className="flex gap-2">
             <button
@@ -84,7 +87,7 @@ export function LibraryCompanionBackfillPanel() {
                 onClick={() => void run(false)}
                 className="px-3 py-1.5 rounded text-sm bg-[hsl(var(--launcher-accent-primary)/0.2)]"
               >
-                Fetch {report.file_count} file(s)
+                Fetch {report.file_count + (report.card_media_files ?? 0)} file(s)
               </button>
             )}
           </div>
@@ -99,6 +102,14 @@ export function LibraryCompanionBackfillPanel() {
                 {report.dry_run ? 'Would fetch' : 'Fetched'} {report.file_count} file(s),{' '}
                 {formatBytes(report.total_bytes)}, across {report.models.length} model(s).
               </div>
+              {((report.card_media_files ?? 0) > 0 || (report.card_media_skipped ?? 0) > 0) && (
+                <div>
+                  {report.dry_run ? 'Would save' : 'Saved'} {report.card_media_files ?? 0} image or media file(s) from
+                  model cards, {cardMediaSize(report.card_media_bytes ?? 0, report.card_media_unknown_size_files ?? 0)}.
+                  {(report.card_media_skipped ?? 0) > 0
+                    && ` ${report.card_media_skipped} cannot be saved; each model's Card & License tab says why.`}
+                </div>
+              )}
               <div>
                 {countBy(report, 'outcome')
                   .map(([outcome, count]) => `${outcome.replace(/_/g, ' ')}: ${count}`)
@@ -114,6 +125,7 @@ export function LibraryCompanionBackfillPanel() {
               )}
             </div>
           )}
+          <CardMediaSettings />
         </div>
       )}
     </div>

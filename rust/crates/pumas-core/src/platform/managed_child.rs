@@ -1632,6 +1632,7 @@ mod unix_tests {
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
+    use std::io::BufRead;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
     use windows_sys::Win32::System::JobObjects::IsProcessInJob;
@@ -1654,32 +1655,60 @@ mod windows_tests {
         assert!(!custody.is_active() && !custody.has_parked_child());
     }
 
+    const FIXTURE_ROLE: &str = "PUMAS_TEST_DESCENDANT_FIXTURE";
+    const DESCENDANT_REPORT: &str = "descendant-pid=";
+
+    /// This test binary, running only `descendant_fixture` in `role`.
+    fn fixture_command(role: &str) -> Command {
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "platform::managed_child::windows_tests::descendant_fixture",
+                "--nocapture",
+            ])
+            .env(FIXTURE_ROLE, role)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command
+    }
+
+    /// Does nothing in an ordinary run. As `parent`, starts a descendant and
+    /// reports its PID; either role then stays until its Job is terminated.
+    #[test]
+    fn descendant_fixture() {
+        let Ok(role) = std::env::var(FIXTURE_ROLE) else {
+            return;
+        };
+        if role == "parent" {
+            let descendant = fixture_command("descendant")
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            println!("{DESCENDANT_REPORT}{}", descendant.id());
+        }
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
     #[test]
     #[allow(unsafe_code)]
     fn suspended_admission_assigns_descendants_to_job_and_drains_them() {
-        let root = tempfile::tempdir().unwrap();
-        let marker = root.path().join("descendant.pid");
-        let script = format!(
-            "$p=Start-Process powershell -ArgumentList '-NoProfile','-Command','Start-Sleep 30' -PassThru; Set-Content -Path '{}' -Value $p.Id; Start-Sleep 30",
-            marker.display()
-        );
-        let mut command = Command::new("powershell");
-        command.args(["-NoProfile", "-Command", &script]);
+        let (reported, report) = std::io::pipe().unwrap();
+        let mut command = fixture_command("parent");
+        command.stdout(report);
         let custody = ManagedChildCustodySlot::new();
         let mut child = ManagedChild::spawn(&mut command, custody).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let descendant = loop {
-            if let Ok(contents) = std::fs::read_to_string(&marker) {
-                if let Ok(pid) = contents.trim().parse::<u32>() {
-                    break pid;
-                }
-            }
-            assert!(
-                Instant::now() < deadline,
-                "fixture descendant did not start"
-            );
-            std::thread::sleep(POLL_INTERVAL);
-        };
+        // Only the fixture holds the pipe now, so this wait ends with the PID
+        // or with the fixture itself, however slow the machine is.
+        drop(command);
+        let descendant = std::io::BufReader::new(reported)
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| {
+                let (_, pid) = line.split_once(DESCENDANT_REPORT)?;
+                pid.trim().parse::<u32>().ok()
+            })
+            .expect("the fixture ended without starting its descendant");
         // SAFETY: The descendant PID came from the launched fixture; OpenProcess
         // returns a handle owned by this test when it succeeds.
         let process = unsafe {

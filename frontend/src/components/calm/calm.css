@@ -581,8 +581,22 @@
 .calm .access-form { display: flex; align-items: flex-end; flex-wrap: wrap; gap: 8px; margin: 4px 0 12px; }
 .calm .access-form label:not(.chip) { display: grid; gap: 4px; flex: 0 1 220px; }
 .calm .access-form .filters { flex: 1 0 100%; margin: 4px 0; }
+.calm .access-form > .warn-text { flex: 1 0 100%; margin: 0; }
 .calm .copyline.access-value { width: 100%; height: auto; min-height: 36px; margin-top: 4px; }
 .calm .copyline.access-value .mono { white-space: normal; overflow-wrap: anywhere; user-select: all; }
+
+/* Budgets: what is left of each, in the pages that spend. */
+.calm .budgets { display: grid; justify-items: start; gap: 10px; }
+.calm .budgets > .list, .calm .budgets > .message, .calm .budgets .access-form { width: 100%; }
+.calm .budgets > .note, .calm .budgets .access-form { margin: 0; }
+.calm .budget { display: grid; gap: 8px; padding: 10px 8px; border-bottom: 1px solid var(--rule-soft); }
+.calm .budget-row { display: grid; grid-template-columns: minmax(120px, 200px) minmax(120px, 1fr) auto auto; gap: 14px; align-items: center; }
+.calm .budget-use { display: grid; gap: 4px; min-width: 0; }
+.calm .budget-use .bar { height: 8px; --hue: var(--text-2); }
+.calm .budget-use .bar.over { --hue: var(--error); }
+.calm .budget-use .note, .calm .budget-use .warn-text { font-size: 12px; }
+.calm .budget-left { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.calm .access-form .budget-amount, .calm .access-form .budget-unit { flex-basis: 130px; }
 
 /* Usage: figures in a table, one row per group. */
 .calm .usage-choices { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 14px; }
@@ -596,7 +610,9 @@
 .calm .usage-table tbody th { min-width: 150px; color: var(--text); font-weight: 600; overflow-wrap: anywhere; }
 .calm .usage-table td:not(.outcomes) { white-space: nowrap; }
 .calm .usage-table .outcomes small { display: block; color: var(--text-3); font-size: 12px; }
-.calm .usage-records { margin-top: 32px; }
+.calm .usage-table td small { display: block; color: var(--text-3); font-size: 12px; }
+.calm .usage-cost { list-style: none; margin: -12px 0 20px; padding: 0; display: grid; gap: 3px; color: var(--text-2); font-size: 13px; }
+.calm .usage-budgets, .calm .usage-records { margin-top: 32px; }
 
 /* Find models: one result row per Hugging Face model. It shares the Library
    row's kind, name, status, progress and action styles; its own grid keeps

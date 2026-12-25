@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Budgets and the cost of cloud models in the app. The Usage page shows what
+  requests cost and where each figure comes from, and says which requests have an
+  unknown or unsettled cost. Budgets are set there, on the Cloud models page for
+  a provider and on the Access page for a caller. A switch on the Cloud models
+  page lets the app and local apps without a key use a provider's models, and the
+  Access page grants a caller one of them, all of a provider or all there are,
+  with its budgets beside the form.
 - Requests to cloud models, through `/v1/chat/completions`, `/v1/completions`,
   `/v1/embeddings`, `/v1/images/generations` and `/v1/model-operations`, whole
   and streamed, for each provider as far as its API goes. A caller needs a grant

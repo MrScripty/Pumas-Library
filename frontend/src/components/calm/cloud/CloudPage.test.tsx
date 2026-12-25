@@ -93,6 +93,10 @@ function install(providers: RemoteProviderView[], models: RemoteCatalogEntry[] =
       push = callback;
       return () => undefined;
     }),
+    get_access_policy: vi.fn(() => Promise.resolve({ success: true, principals: [], keys: [], operations: [], require_endpoint_key: false,
+      grants: [{ id: 'g0', principal: 'owner', selector: { kind: 'all_local' }, built_in: true }] })),
+    set_access_grant: vi.fn(() => Promise.resolve({ success: true })),
+    get_budgets: vi.fn(() => Promise.resolve({ success: true, budgets: [] })),
     get_model_capabilities: vi.fn((): Promise<unknown> => Promise.resolve({
       contract_version: 1, request_id: null,
       error: { code: 'access_denied', message: 'You have not allowed yourself to use this model.' },
@@ -351,6 +355,18 @@ describe('CloudPage', () => {
     expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('OpenAI');
     expect(screen.getByText('Its settings could not be read.')).toBeInTheDocument();
     expect(screen.queryByTestId('cloud-accept')).not.toBeInTheDocument();
+  });
+
+  it('lets the owner use the provider’s models, and is off until then', async () => {
+    const { api } = install([on()], [priced()]);
+    render(<CloudPage theme="dark" />);
+    const toggle = await screen.findByRole('switch', { name: /^Use its models here/ });
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(toggle);
+    await waitFor(() => expect(api.set_access_grant).toHaveBeenCalledWith({
+      principal: 'owner', selector: { kind: 'provider', provider: 'openrouter' }, operations: null,
+    }));
   });
 
   it('tries a model in its own row, or says why it cannot be used', async () => {

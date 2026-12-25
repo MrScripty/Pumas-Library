@@ -1,21 +1,22 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, AudioWaveform, CircleOff, Image, RefreshCw, Sigma } from 'lucide-react';
+import { useCallback, useMemo, useState } from 'react';
+import { ArrowDownToLine, ArrowUpFromLine, AudioWaveform, Banknote, CircleOff, Image, RefreshCw, Sigma } from 'lucide-react';
 import type { ModelInfo } from '../../../types/apps';
-import type { AccessPolicyResponse } from '../../../types/api-access';
 import type { UsageReportQuery, UsageReportRow, UsageSettings, UsageTotals } from '../../../types/api-usage';
-import { getElectronAPI } from '../../../api/adapter';
+import { useCallers } from '../../../hooks/useCallers';
+import { useRemoteProviders } from '../../../hooks/useRemoteProviders';
 import { useUsageReport } from '../../../hooks/useUsageReport';
 import { codeWords } from '../../../utils/codeWords';
 import { ConfirmationDialog } from '../../ConfirmationDialog';
 import { Tooltip } from '../../ui';
 import { Fact } from '../Fact';
 import { formatDay } from '../access/accessText';
-import { amountText, durationText, GROUPS, otherOutcomes, PERIODS, periodStart, refusalText, type GroupBy } from './usageText';
+import { Budgets } from '../budgets/Budgets';
+import { amountText, costGaps, costNotes, costSourceText, costText, durationText, GROUPS, otherOutcomes, PERIODS, hasCost, periodStart, refusalText, type GroupBy } from './usageText';
 
 /**
  * What the served models were used for (ADR 0018 section 7): requests and the
- * usage their answers reported, by period and by one grouping. The backend
- * counts; this page asks and shows.
+ * usage their answers reported, what the cloud ones cost, and the budgets for
+ * those. The backend counts; this page asks and shows.
  */
 export function UsagePage({ libraryModels, engineNames }: {
   libraryModels: readonly ModelInfo[];
@@ -28,7 +29,9 @@ export function UsagePage({ libraryModels, engineNames }: {
     [days, by],
   );
   const { answer, answered, error, loading, refresh, change } = useUsageReport(ask);
-  const callers = useCallerNames();
+  const callers = useCallers();
+  const { providers } = useRemoteProviders();
+  const cloud = useMemo(() => new Map((providers ?? []).map((provider) => [provider.id, provider.display_name])), [providers]);
   const models = useMemo(() => new Map(libraryModels.map((model) => [model.id, model.name])), [libraryModels]);
   const report = answer?.report ?? null;
   // The rows on the page may still be those of the last grouping.
@@ -38,9 +41,9 @@ export function UsagePage({ libraryModels, engineNames }: {
     if (value === null || value === undefined) return 'Not known';
     switch (shownBy) {
       case 'model': return models.get(value) ?? value;
-      case 'principal': return callers.get(value) ?? value;
+      case 'principal': return callers.names.get(value) ?? value;
       case 'operation': return codeWords(value);
-      case 'provider': return engineNames.get(value) ?? value;
+      case 'provider': return cloud.get(value) ?? engineNames.get(value) ?? value;
       case 'day': return formatDay(`${value}T00:00:00`);
       default: return value;
     }
@@ -82,11 +85,12 @@ export function UsagePage({ libraryModels, engineNames }: {
       </div>
       {!report ? (
         !error && <p className="note" role="status">Loading…</p>
-      ) : report.totals.requests === 0 ? (
+      ) : report.totals.requests === 0 && !report.totals.held ? (
         <p className="note" role="status">No requests in this period.</p>
       ) : (
         <>
           <Totals totals={report.totals} />
+          <Cost totals={report.totals} />
           <Rows heading={GROUPS.find((group) => group.by === shownBy)?.label ?? codeWords(shownBy)} by={shownBy} rows={report.rows} name={name} />
           {report.totals.without_usage > 0 && (
             <p className="note" data-testid="usage-without">
@@ -95,34 +99,19 @@ export function UsagePage({ libraryModels, engineNames }: {
           )}
         </>
       )}
+      {cloud.size > 0 && (
+        <section className="section usage-budgets" aria-labelledby="usage-budgets-h">
+          <div className="sec-h">
+            <h2 id="usage-budgets-h">Budgets</h2>
+            <p>Limits for cloud models. A request that could pass one is refused before it is sent.</p>
+          </div>
+          <Budgets providers={cloud} callers={callers} version={answer} />
+        </section>
+      )}
       {answer?.settings && (
         <Records settings={answer.settings} oldest={report?.oldest ?? null} change={change} />
       )}
     </div>
-  );
-}
-
-/** Names for callers, from the access policy; a caller it does not know shows by its id. */
-function useCallerNames(): ReadonlyMap<string, string> {
-  const [policy, setPolicy] = useState<AccessPolicyResponse | null>(null);
-  useEffect(() => {
-    let current = true;
-    void getElectronAPI()
-      ?.get_access_policy()
-      .then((answer) => {
-        if (current) setPolicy(answer);
-      })
-      .catch(() => undefined);
-    return () => {
-      current = false;
-    };
-  }, []);
-  return useMemo(
-    () => new Map([
-      ...(policy?.keys ?? []).map((key) => [`endpoint_key:${key.id}`, key.label] as const),
-      ...(policy?.principals ?? []).map(({ principal, name }) => [principal, name] as const),
-    ]),
-    [policy],
   );
 }
 
@@ -134,6 +123,12 @@ function Totals({ totals }: { totals: UsageTotals }) {
       <Fact icon={<Sigma className="i xs" aria-hidden="true" />} label="Requests">{amountText(totals.requests)}</Fact>
       <Fact icon={<ArrowDownToLine className="i xs" aria-hidden="true" />} label="Tokens in">{amountText(usage['input_tokens'])}</Fact>
       <Fact icon={<ArrowUpFromLine className="i xs" aria-hidden="true" />} label="Tokens out">{amountText(usage['output_tokens'])}</Fact>
+      {hasCost(totals) && (
+        <Fact icon={<Banknote className="i xs" aria-hidden="true" />} label="Cost">
+          {costText(totals)}
+          {costNotes(totals) && <span className="note">{costNotes(totals)}</span>}
+        </Fact>
+      )}
       {usage['images'] !== undefined && (
         <Fact icon={<Image className="i xs" aria-hidden="true" />} label="Images">{amountText(usage['images'])}</Fact>
       )}
@@ -145,6 +140,17 @@ function Totals({ totals }: { totals: UsageTotals }) {
   );
 }
 
+/** Where the cost comes from, and what it leaves out. */
+function Cost({ totals }: { totals: UsageTotals }) {
+  if (!hasCost(totals)) return null;
+  return (
+    <ul className="usage-cost" data-testid="usage-cost" aria-label="Cost">
+      {totals.cost?.map((cost) => <li key={costSourceText(cost)}>{costSourceText(cost)}</li>)}
+      {costGaps(totals).map((gap) => <li key={gap} className="warn-text">{gap}</li>)}
+    </ul>
+  );
+}
+
 function Rows({ heading, by, rows, name }: {
   heading: string;
   by: GroupBy;
@@ -153,6 +159,7 @@ function Rows({ heading, by, rows, name }: {
 }) {
   const images = rows.some((row) => row.totals.usage['images'] !== undefined);
   const audio = rows.some((row) => row.totals.usage['audio_seconds'] !== undefined);
+  const cost = rows.some((row) => hasCost(row.totals));
   return (
     <div className="usage-scroll">
       <table className="usage-table" aria-label={`Usage by ${heading.toLowerCase()}`}>
@@ -162,6 +169,7 @@ function Rows({ heading, by, rows, name }: {
             <th scope="col">Requests</th>
             <th scope="col">Tokens in</th>
             <th scope="col">Tokens out</th>
+            {cost && <th scope="col">Cost</th>}
             {images && <th scope="col">Images</th>}
             {audio && <th scope="col">Audio</th>}
             <th scope="col">Not completed</th>
@@ -176,6 +184,12 @@ function Rows({ heading, by, rows, name }: {
                 <td>{amountText(totals.requests)}</td>
                 <td>{amountText(totals.usage['input_tokens'])}</td>
                 <td>{amountText(totals.usage['output_tokens'])}</td>
+                {cost && (
+                  <td>
+                    {costText(totals)}
+                    {costNotes(totals) && <small>{costNotes(totals)}</small>}
+                  </td>
+                )}
                 {images && <td>{amountText(totals.usage['images'])}</td>}
                 {audio && <td>{durationText(totals.usage['audio_seconds'])}</td>}
                 <td className="outcomes">
@@ -231,7 +245,7 @@ function Records({ settings, oldest, change }: {
       >
         <label htmlFor="usage-retention">
           Keep for this many days
-          <small>Empty keeps them until you clear them</small>
+          <small>Empty keeps them until you clear them, the older ones as daily totals</small>
         </label>
         <input
           id="usage-retention"

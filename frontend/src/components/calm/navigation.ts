@@ -6,6 +6,7 @@ export type CalmView =
   | { kind: 'maintenance' }
   | { kind: 'discover' }
   | { kind: 'sharing' }
+  | { kind: 'cloud' }
   | { kind: 'access' }
   | { kind: 'usage' }
   | { kind: 'engine'; provider: RuntimeProviderId };

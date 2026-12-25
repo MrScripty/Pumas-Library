@@ -43,6 +43,46 @@ These rules apply to every route in this contract.
 - **Requests stay closed.** Pumas rejects unknown request fields, so a typo is
   reported instead of silently ignored.
 
+## Models at cloud providers
+
+A model of a cloud provider the owner turned on
+([ADR 0018](../adr/0018-remote-providers-access-policy.md)) is listed like a
+served model, only to callers the owner granted it. A fresh install grants
+none, not even to the owner.
+
+- Its id is `<provider id>:<the provider's model id>`, split at the first `:`.
+  A served alias cannot begin with a provider's id and `:`. Its `profile` is
+  the provider's id and is never required.
+- Every entry of `/v1/served-models` and `/v1/capabilities` has
+  `execution_location`: `local`, or `remote` when the work runs at a cloud
+  provider or at an external profile's server on another machine. Every entry
+  in the `data` of `/v1/models`, and each cloud model in its `unavailable`,
+  has it too, with `provider`; an ID whose profiles differ in one of them
+  omits it.
+- `load_state` is `remote`. `remote` holds the provider's name and `state`
+  (`reachable`, `missing_credential`, `rate_limited` with `retry_at`,
+  `provider_error`, `unknown`), the model's lifecycle, and when (`observed_at`)
+  and where (`source`) its facts were read.
+- `pricing` holds what the provider charges: exact decimal amounts per
+  `per` units, each with its condition, plus the source and `observed_at`.
+  `stale_reason`, or `old` on one price, marks a price that could not be read
+  again. Without a price, `pricing_reason` says why. `pricing.source` `free`
+  means that the provider charges nothing.
+- `capabilities` and `modalities` hold what the provider states of the model:
+  the work it names, or else what follows from its modalities.
+  A provider that states nothing leaves them empty.
+- In `/v1/models` a model whose provider has no accepted API key or asked to
+  wait, or that is retired, is in `unavailable` with the code
+  `missing_credential`, `rate_limited` or `retired`. Its capabilities are
+  unavailable for the same reason. A provider that asked to wait without
+  saying how long does not count: the next request can find out.
+- Reasons for an endpoint key name the state only. How the owner's API key is
+  set up is told to the owner.
+
+This version sends no request to a cloud provider: each capability is
+`unsupported_adapter`, and a request for such a model is refused with 503 and
+the reason.
+
 ## Request grammar
 
 `POST /v1/model-operations` has one request shape:

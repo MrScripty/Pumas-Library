@@ -173,6 +173,9 @@ pub struct AppState {
     /// The connector supervisor (ADR 0017), set once the state exists.
     #[cfg(feature = "inference-plugins")]
     pub(crate) connectors: crate::connector_supervisor::ConnectorSlot,
+    /// The cloud providers and their catalogs (ADR 0018), never in the library.
+    #[cfg(feature = "inference-plugins")]
+    pub(crate) remote_providers: pumas_library::remote_providers::RemoteProviders,
 }
 
 /// Owned handle for the running HTTP server task.
@@ -400,6 +403,12 @@ pub(crate) async fn start_server_with_startup(
     #[cfg(feature = "inference-plugins")]
     let provider_registry =
         pumas_library::plugins::ProviderProjection::from_registry(&plugin_registry).providers;
+    #[cfg(feature = "inference-plugins")]
+    let remote_providers = pumas_library::remote_providers::RemoteProviders::new(
+        &plugin_registry,
+        &api.launcher_data_dir(),
+        api.secret_store(),
+    );
     // Prepared registration is invisible; its custody receipt keeps the core
     // generation until this supervisor observes all HTTP-owned effects.
     let mut advertisement = api.prepare_http_service(
@@ -450,6 +459,8 @@ pub(crate) async fn start_server_with_startup(
         owner_activity: Default::default(),
         #[cfg(feature = "inference-plugins")]
         connectors: Default::default(),
+        #[cfg(feature = "inference-plugins")]
+        remote_providers,
     });
 
     #[cfg(feature = "s3")]
@@ -488,6 +499,15 @@ pub(crate) async fn start_server_with_startup(
             },
             std::sync::Arc::new(crate::connector_supervisor::AppConnectorHost::new(&state)),
         ));
+
+    // Reads the enabled cloud providers' catalogs when they are due. A
+    // provider that is off is never contacted.
+    #[cfg(feature = "inference-plugins")]
+    let remote_providers_worker = {
+        let providers = state.remote_providers.clone();
+        let shutdown = shutdown_request.clone();
+        tokio::spawn(async move { providers.run(shutdown.requested()).await })
+    };
 
     // Configure CORS for local development and packaged renderer diagnostics.
     let cors = CorsLayer::new()
@@ -555,6 +575,10 @@ pub(crate) async fn start_server_with_startup(
         .route(
             "/events/connector-updates",
             get(crate::handlers::connectors::handle_connector_update_events),
+        )
+        .route(
+            "/events/remote-provider-updates",
+            get(crate::handlers::remote_providers::handle_remote_provider_update_events),
         );
 
     // The desktop's routes keep their own per-route in-flight bound; the
@@ -708,6 +732,9 @@ pub(crate) async fn start_server_with_startup(
                 // Quitting drains shared calls before connectors stop.
                 if let Some(connectors) = state.connectors.get() {
                     connectors.shutdown().await;
+                }
+                if let Err(error) = remote_providers_worker.await {
+                    tracing::warn!(%error, "the cloud provider worker did not stop cleanly");
                 }
                 let managers = state.version_managers.read().await;
                 let mut errors = Vec::new();

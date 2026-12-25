@@ -118,6 +118,11 @@ pub(crate) async fn build_test_app_state_with_api(
         let onnx_session_manager =
             OnnxSessionManager::new(OnnxEmbeddingBackendKind::fake(), 2).unwrap();
 
+        let remote_providers = pumas_library::remote_providers::RemoteProviders::new(
+            &crate::plugins::registry(),
+            &api.launcher_data_dir(),
+            api.secret_store(),
+        );
         AppState {
             #[cfg(feature = "s3")]
             s3_imports: crate::s3_imports::S3Imports::unavailable(),
@@ -144,6 +149,7 @@ pub(crate) async fn build_test_app_state_with_api(
             owner_activity: Default::default(),
             #[cfg(feature = "inference-plugins")]
             connectors: Default::default(),
+            remote_providers,
             trellis_runtimes: crate::trellis_runtime::TrellisRuntimes::new(
                 reqwest::Client::new().into(),
                 crate::trellis_runtime::RestartPolicy::resolve(None, || Ok(1 << 30)),

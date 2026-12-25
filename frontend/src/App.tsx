@@ -16,6 +16,7 @@ import { TitleBar } from './components/calm/TitleBar';
 import { Toasts, useToasts } from './components/calm/Toasts';
 import { projectEngines, type Engine } from './components/calm/engines';
 import { AccessPage } from './components/calm/access/AccessPage';
+import { CloudPage } from './components/calm/cloud/CloudPage';
 import { SharingPage } from './components/calm/sharing/SharingPage';
 import { UsagePage } from './components/calm/usage/UsagePage';
 import type { CalmView, EngineSetupNeed, LibraryFilter } from './components/calm/navigation';
@@ -413,6 +414,8 @@ export default function InferencePluginsApp() {
           />
         ) : view.kind === 'sharing' ? (
           <SharingPage libraryModels={libraryModels} theme={theme.resolved} />
+        ) : view.kind === 'cloud' ? (
+          <CloudPage theme={theme.resolved} />
         ) : view.kind === 'access' ? (
           <AccessPage libraryModels={libraryModels} onCopy={copy} onShowSharing={() => setView({ kind: 'sharing' })} />
         ) : view.kind === 'usage' ? (

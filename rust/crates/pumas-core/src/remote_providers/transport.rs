@@ -147,15 +147,18 @@ impl Transport {
     }
 }
 
+/// The longest wait taken from an answer. A server that sends a clock time
+/// where seconds belong would otherwise stop every read for decades.
+const LONGEST_WAIT: chrono::Duration = chrono::Duration::days(1);
+
 /// `Retry-After` as seconds or an HTTP date.
 fn retry_time(value: &str, now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     let value = value.trim();
-    if let Ok(seconds) = value.parse::<u32>() {
-        return now.checked_add_signed(chrono::Duration::seconds(seconds.into()));
-    }
-    DateTime::parse_from_rfc2822(value)
-        .ok()
-        .map(|time| time.to_utc())
+    let stated = match value.parse::<u32>() {
+        Ok(seconds) => now.checked_add_signed(chrono::Duration::seconds(seconds.into()))?,
+        Err(_) => DateTime::parse_from_rfc2822(value).ok()?.to_utc(),
+    };
+    Some(stated.min(now + LONGEST_WAIT))
 }
 
 #[cfg(test)]
@@ -178,5 +181,9 @@ mod tests {
             "2026-12-25T11:00:00+00:00"
         );
         assert_eq!(retry_time("soon", now), None);
+        // A Unix time, and a date far ahead.
+        for wrong in ["1798200000", "Fri, 25 Dec 2099 11:00:00 GMT"] {
+            assert_eq!(retry_time(wrong, now), Some(now + LONGEST_WAIT));
+        }
     }
 }

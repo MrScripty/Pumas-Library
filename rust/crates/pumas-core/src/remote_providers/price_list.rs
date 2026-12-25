@@ -7,7 +7,7 @@
 //! reason.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use super::document::{flat, parse, plain, Block, Table};
@@ -143,7 +143,8 @@ fn slot(table: &PriceTable, column: &PriceColumn) -> Slot {
 struct Place {
     heading: Option<Rc<str>>,
     /// Shared, since a place is copied for each of its tables.
-    anchors: Rc<Vec<String>>,
+    anchors: Rc<HashSet<String>>,
+    last_anchor: Option<Rc<str>>,
     label: Option<String>,
     /// The label came after the heading.
     label_after_heading: bool,
@@ -177,7 +178,7 @@ impl Place {
             .heading
             .as_deref()
             .into_iter()
-            .chain(self.anchors.last().map(String::as_str))
+            .chain(self.last_anchor.as_deref())
             .chain(self.label.as_deref())
             .map(|name| format!("{name:?}"))
             .collect::<Vec<_>>()
@@ -201,7 +202,9 @@ fn tables(blocks: &[Block]) -> Vec<(&Table, Place)> {
                 place.heading = Some(Rc::from(clipped(text)));
                 place.label_after_heading = false;
                 if let Some(anchor) = anchor {
-                    place.anchors = Rc::new(vec![clipped(anchor)]);
+                    let anchor = clipped(anchor);
+                    place.last_anchor = Some(Rc::from(anchor.as_str()));
+                    place.anchors = Rc::new(HashSet::from([anchor]));
                     place.label_after_anchor = false;
                 }
             }
@@ -210,7 +213,9 @@ fn tables(blocks: &[Block]) -> Vec<(&Table, Place)> {
                 if !last_was_anchor {
                     place.anchors = Rc::default();
                 }
-                Rc::make_mut(&mut place.anchors).push(clipped(id));
+                let id = clipped(id);
+                place.last_anchor = Some(Rc::from(id.as_str()));
+                Rc::make_mut(&mut place.anchors).insert(id);
                 place.label = None;
                 place.label_after_anchor = false;
                 is_anchor = true;

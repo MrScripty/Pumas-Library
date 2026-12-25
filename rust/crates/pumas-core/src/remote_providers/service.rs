@@ -128,16 +128,15 @@ impl StoredCatalog {
         }
     }
 
-    /// Until when the provider, or its price list's site, asked not to be
-    /// contacted. `None` when that is over.
+    /// Until when the provider asked not to be contacted. `None` when that is
+    /// over.
     fn waits_until(&self) -> Option<DateTime<Utc>> {
-        let provider = self.status.as_ref().and_then(|s| s.retry_at.as_deref());
-        [provider, self.pricing_retry_at.as_deref()]
-            .into_iter()
-            .flatten()
-            .filter_map(parsed)
-            .filter(|until| *until > Utc::now())
-            .max()
+        still_ahead(self.status.as_ref()?.retry_at.as_deref())
+    }
+
+    /// The same for the site with its price list. It holds back only that.
+    fn prices_wait_until(&self) -> Option<DateTime<Utc>> {
+        still_ahead(self.pricing_retry_at.as_deref())
     }
 
     /// Records a read that got no list. `status` is what to show: a missing
@@ -487,6 +486,15 @@ fn now_text() -> String {
     time_text(Utc::now())
 }
 
+fn still_ahead(time: Option<&str>) -> Option<DateTime<Utc>> {
+    time.and_then(parsed).filter(|time| *time > Utc::now())
+}
+
+/// A time as a person reads it.
+fn shown_time(time: DateTime<Utc>) -> String {
+    time.format("%Y-%m-%d %H:%M:%S UTC").to_string()
+}
+
 fn parsed(time: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(time)
         .ok()
@@ -632,7 +640,7 @@ impl RemoteProviders {
         change: RemoteProviderChange,
     ) -> Result<RemoteProviderView, String> {
         let manifest = provider.manifest.clone();
-        let _one_at_a_time = provider.changing.lock().await;
+        let one_at_a_time = provider.changing.lock().await;
         let before = provider.lock().settings.clone()?;
         let mut settings = before.clone();
         apply(&manifest, &mut settings, &change)?;
@@ -647,7 +655,7 @@ impl RemoteProviders {
         let origin = base_url(&manifest, &settings).to_string();
         let new_key = credential.is_some();
         match credential {
-            None => provider.save(&settings).await?,
+            None => provider.save_over(&settings, &before).await?,
             Some(credential) => {
                 settings.credential_origin = match &credential {
                     CredentialChange::Save(_) => Some(origin.clone()),
@@ -681,6 +689,8 @@ impl RemoteProviders {
             read_again
         };
         self.start(provider, read_again);
+        // Showing the key's state can wait for the keychain.
+        drop(one_at_a_time);
         Ok(self.view(provider).await)
     }
 
@@ -713,11 +723,17 @@ impl RemoteProviders {
             .as_ref()
             .is_some_and(|saved_for| saved_for != origin);
         if unbound {
+            // Without the old key a failure could not be undone.
+            if let Err(reason) = &previous {
+                return Err(format!(
+                    "the saved API key could not be read, so it was not replaced: {reason}"
+                ));
+            }
             let without = ProviderSettings {
                 credential_origin: None,
                 ..before.clone()
             };
-            provider.save(&without).await?;
+            provider.save_over(&without, before).await?;
             provider.use_settings(without);
         }
         let wanted = match credential {
@@ -725,7 +741,7 @@ impl RemoteProviders {
             CredentialChange::Remove => None,
         };
         let written = match self.write_key(id, wanted).await {
-            Ok(()) => provider.save(after).await,
+            Ok(()) => provider.save_over(after, before).await,
             Err(reason) => Err(reason),
         };
         let Err(reason) = written else {
@@ -781,7 +797,7 @@ impl RemoteProviders {
             return Err(format!(
                 "{} asked not to be contacted before {}; Pumas reads it again after that",
                 provider.manifest.display_name,
-                until.format("%Y-%m-%d %H:%M:%S UTC")
+                shown_time(until)
             ));
         }
         // The read goes on when the caller goes away: others may show it.
@@ -950,8 +966,8 @@ impl RemoteProviders {
     async fn read(&self, provider: &Arc<Provider>, because: Because) {
         let _one_at_a_time = provider.reading.lock().await;
         let already_done = match because {
-            Because::Asked => false,
             // Another read may have been first at the lock.
+            Because::Asked => provider.lock().catalog.waits_until().is_some(),
             Because::Changed => {
                 let state = provider.lock();
                 state.read_generation == Some(state.generation())
@@ -1090,6 +1106,22 @@ impl Provider {
         blocking(move || save(&dir, &settings)).await
     }
 
+    /// Saves `after`. A save can fail once its file is in place, so then the
+    /// settings that stay in use are written again.
+    async fn save_over(
+        &self,
+        after: &ProviderSettings,
+        before: &ProviderSettings,
+    ) -> Result<(), String> {
+        let saved = self.save(after).await;
+        if saved.is_err() {
+            if let Err(error) = self.save(before).await {
+                tracing::warn!(provider = %self.manifest.id, %error, "Settings not written back");
+            }
+        }
+        saved
+    }
+
     /// Takes over other settings or another key, and ends a read under the
     /// old ones.
     fn use_settings(&self, settings: ProviderSettings) {
@@ -1155,17 +1187,27 @@ impl Provider {
             return Some(DateTime::<Utc>::MIN_UTC);
         };
         let interval = Duration::from_secs(self.interval(settings));
-        let wait = match catalog.failures {
-            0 => interval,
-            failures => FIRST_RETRY
-                .saturating_mul(1u32 << (failures - 1).min(20))
-                .min(interval),
+        let after = |wait: Duration| {
+            chrono::Duration::from_std(wait)
+                .ok()
+                .and_then(|wait| last.checked_add_signed(wait))
+                .unwrap_or(DateTime::<Utc>::MAX_UTC)
         };
-        let at = chrono::Duration::from_std(wait)
-            .ok()
-            .and_then(|wait| last.checked_add_signed(wait))
-            .unwrap_or(DateTime::<Utc>::MAX_UTC);
-        Some(catalog.waits_until().map_or(at, |until| at.max(until)))
+        let mut at = match catalog.failures {
+            0 => after(interval),
+            failures => {
+                let retry = after(FIRST_RETRY.saturating_mul(1u32 << (failures - 1).min(20)));
+                // A retry for the prices alone would find their site waiting.
+                let retry = catalog
+                    .prices_wait_until()
+                    .map_or(retry, |until| retry.max(until));
+                retry.min(after(interval))
+            }
+        };
+        if let Some(until) = catalog.waits_until() {
+            at = at.max(until);
+        }
+        Some(at)
     }
 
     fn interval(&self, settings: &ProviderSettings) -> u64 {
@@ -1671,12 +1713,20 @@ async fn read_catalog(
         return next;
     }
     let sent = secret.filter(|_| list_needs_key);
+    let prices_wait_until = next.prices_wait_until();
     let read = async {
         let (entries, left_out) = read_list(manifest, transport, &plan.base, sent).await?;
         let observed_at = now_text();
         let last = next.models.clone();
-        let page = match &manifest.remote.pricing {
-            PricingSource::PriceList(list) => Some(fetch_price_list(transport, list).await),
+        let page = match (&manifest.remote.pricing, prices_wait_until) {
+            (PricingSource::PriceList(_), Some(until)) => Some(Err(Unfetched {
+                reason: format!(
+                    "its site asked not to be contacted before {}",
+                    shown_time(until)
+                ),
+                retry_at: Some(until),
+            })),
+            (PricingSource::PriceList(list), None) => Some(fetch_price_list(transport, list).await),
             _ => None,
         };
         let unfetched = match &page {

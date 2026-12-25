@@ -497,12 +497,21 @@ pub struct HeadlinePrice {
 impl ModelPricing {
     /// Whether the prices a request is judged by were read last time.
     pub fn is_current(&self, now: DateTime<Utc>) -> bool {
+        if self.source == PriceOrigin::Free {
+            return true;
+        }
         let headline = self.headline(now);
+        let shown: Vec<&Price> = [&headline.input, &headline.output, &headline.other]
+            .into_iter()
+            .flatten()
+            .collect();
+        // One of input and output alone, beside something unread, is not the
+        // whole price.
+        let half = headline.input.is_some() != headline.output.is_some();
         self.stale_reason.is_none()
-            && [headline.input, headline.output, headline.other]
-                .iter()
-                .flatten()
-                .all(|price| price.old.is_none())
+            && !shown.is_empty()
+            && !(half && !self.unread.is_empty())
+            && shown.iter().all(|price| price.old.is_none())
     }
 
     /// The standard text price today. The shortest prompts' price is taken
@@ -546,7 +555,16 @@ impl ModelPricing {
         // "0 in, 0 out" beside a real charge is not what the model costs.
         let tokens_cost_nothing = [&input, &output].into_iter().flatten().all(Price::is_zero);
         if tokens_cost_nothing && self.prices.iter().any(|price| !price.is_zero()) {
-            other = pick(&|price| !price.is_zero());
+            // What a cache costs says nothing of what a request does.
+            other = pick(&|price| {
+                !price.is_zero()
+                    && !matches!(
+                        price.unit,
+                        PriceUnit::CachedInputToken
+                            | PriceUnit::CacheWriteToken
+                            | PriceUnit::CacheStorageTokenHour
+                    )
+            });
             (input, output) = (None, None);
         }
         let shown = [&input, &output, &other];
@@ -883,6 +901,14 @@ mod tests {
         .headline(Utc::now());
         assert_eq!((only_batch.input, only_batch.other), (None, None));
         assert!(only_batch.varies);
+        // With no standard price that can be read, the owner's applies.
+        let mut cached = pricing(vec![price(PriceUnit::CachedInputToken, "0.1", None)]);
+        assert_eq!(cached.headline(Utc::now()).other, None);
+        assert!(!cached.is_current(Utc::now()));
+        cached.prices.push(price(PriceUnit::InputToken, "1", None));
+        assert!(cached.is_current(Utc::now()));
+        cached.unread.push("Output: call us".into());
+        assert!(!cached.is_current(Utc::now()));
         let free = pricing(vec![price(PriceUnit::InputToken, "0", None)]).headline(Utc::now());
         assert_eq!(free.input.unwrap().amount, "0");
         assert_eq!(free.other, None);

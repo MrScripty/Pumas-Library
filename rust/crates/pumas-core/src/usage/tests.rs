@@ -282,7 +282,7 @@ async fn records_are_kept_until_the_owner_sets_a_retention_or_clears_them() {
 async fn old_records_are_deleted_also_while_new_ones_keep_coming() {
     let directory = tempfile::tempdir().unwrap();
     let every = std::time::Duration::from_millis(200);
-    let ledger = UsageLedger::open_pruning(directory.path(), Default::default(), every);
+    let ledger = UsageLedger::open_tidying(directory.path(), Default::default(), every);
     let week = UsageSettings {
         retention_days: Some(7),
     };

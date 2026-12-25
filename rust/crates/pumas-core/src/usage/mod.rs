@@ -20,6 +20,8 @@ mod report;
 #[cfg(test)]
 mod budget_tests;
 #[cfg(test)]
+mod fold_tests;
+#[cfg(test)]
 mod tests;
 
 pub use budget::{

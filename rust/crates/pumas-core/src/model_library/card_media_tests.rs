@@ -90,7 +90,7 @@ impl Model {
     }
 
     fn read(&self, id: &str) -> std::result::Result<Vec<u8>, ModelCardAssetRefusalCode> {
-        open_card_asset(&self.dir, Some("README.md"), Some(&self.repository), id)
+        open_card_asset(&self.dir, &["README.md"], Some(&self.repository), id)
             .unwrap()
             .map(|mut opened| {
                 let mut bytes = Vec::new();
@@ -172,6 +172,26 @@ async fn fetched_media_is_stored_beside_the_card_and_moves_with_it() {
     assert_eq!(model.save(&card, CardMediaLimits::default()).await.len(), 1);
     assert_eq!(model.server.requests().len(), 6);
     assert_eq!(model.assets(&card)[4].kind, ModelCardAssetKind::Stored);
+}
+
+#[tokio::test]
+async fn an_svg_is_saved_only_when_it_can_be_shown() {
+    let model = Model::new().await;
+    let badge = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+    let endless =
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"><g id=\"a\"><use href=\"#a\"/></g></svg>";
+    model.server.serve("/badge", badge.as_bytes());
+    model.server.serve("/endless", endless.as_bytes());
+    let card = model.card("![]({}/badge) ![]({}/endless) ![](data:image/svg+xml,%3Csvg/%3E)");
+    let skipped = model.save(&card, CardMediaLimits::default()).await;
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0].1, ModelCardAssetMissingCode::UnsupportedType);
+    let [file] = &model.media_files()[..] else {
+        panic!("{:?}", model.media_files())
+    };
+    assert!(file.ends_with(".svg"), "{file}");
+    let missing = model.assets(&card)[1].missing.clone().unwrap();
+    assert!(missing.message.contains("contains itself"), "{missing:?}");
 }
 
 #[tokio::test]

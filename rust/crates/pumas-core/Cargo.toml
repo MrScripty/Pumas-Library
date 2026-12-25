@@ -62,6 +62,10 @@ hex = { workspace = true }
 
 # URL encoding
 urlencoding = { workspace = true }
+base64 = "=0.23.1"
+
+# XML: SVG images of model cards, S3 listings
+roxmltree = "=0.21.3"
 
 # Async utilities
 futures = { workspace = true }
@@ -118,7 +122,6 @@ aws-smithy-types = { version = "=1.10.1", features = ["http-body-1-x"], optional
 http = { version = "=1.6.0", optional = true }
 http-body = { version = "=1.1.0", optional = true }
 http-body-util = { version = "=0.1.5", optional = true }
-roxmltree = { version = "=0.21.3", optional = true }
 
 # The one secret store (src/secret_store.rs, ADR 0016): every secret Pumas
 # keeps between sessions (saved S3 source credentials, the Hugging Face token,
@@ -195,7 +198,7 @@ isolated-secrets = []
 process-manager = [] # Inference runtime process management
 gpu-monitor = []     # GPU monitoring via nvidia-smi
 uniffi = ["dep:uniffi"]  # Cross-language bindings via UniFFI
-s3 = ["dep:aws-sdk-s3", "dep:aws-credential-types", "dep:aws-config", "dep:aws-smithy-runtime-api", "dep:aws-smithy-types", "dep:http", "dep:http-body", "dep:http-body-util", "dep:roxmltree"] # Explicit version-bound reads and bounded discovery
+s3 = ["dep:aws-sdk-s3", "dep:aws-credential-types", "dep:aws-config", "dep:aws-smithy-runtime-api", "dep:aws-smithy-types", "dep:http", "dep:http-body", "dep:http-body-util"] # Explicit version-bound reads and bounded discovery
 
 [lints]
 workspace = true

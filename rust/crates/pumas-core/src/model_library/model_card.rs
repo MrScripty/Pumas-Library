@@ -248,10 +248,8 @@ impl References {
         let is_link = used_as == ReferenceUse::Link;
         if reference.is_empty()
             || (is_link && !is_relative_file(reference))
-            // An embedded file names nothing to look up, and can be megabytes.
-            || reference
-                .get(..5)
-                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+            // The page shows embedded images itself, except SVG.
+            || (is_data_address(reference) && embedded_svg(reference).is_none())
             || !self.seen.insert((reference.to_owned(), is_link))
         {
             return;
@@ -373,6 +371,8 @@ pub(crate) enum ReferenceTarget {
     },
     /// An address outside the repository.
     Remote { url: Url },
+    /// An SVG image written into the document itself.
+    Embedded(Vec<u8>),
     /// An address Pumas does not follow, with the reason.
     Refused(String),
 }
@@ -386,6 +386,9 @@ pub(crate) fn resolve_reference(
 ) -> ReferenceTarget {
     let text = reference.reference.as_str();
     let is_link = reference.used_as == ReferenceUse::Link;
+    if let Some(image) = embedded_svg(text) {
+        return ReferenceTarget::Embedded(image);
+    }
     let absolute = match Url::parse(text) {
         Ok(url) => Some(url),
         Err(url::ParseError::RelativeUrlWithoutBase) if text.starts_with('/') => {
@@ -487,6 +490,47 @@ pub(crate) fn asset_id(document_path: &str, reference: &CardReference) -> String
     hasher.update([0]);
     hasher.update(reference.reference.as_bytes());
     hex::encode(&hasher.finalize()[..16])
+}
+
+fn is_data_address(reference: &str) -> bool {
+    reference
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+}
+
+/// The SVG image written into a document as a `data:` address.
+pub(crate) fn embedded_svg(reference: &str) -> Option<Vec<u8>> {
+    use base64::Engine;
+    if !is_data_address(reference) {
+        return None;
+    }
+    // Read as the page would: without line breaks and without a fragment.
+    let url = Url::parse(reference).ok()?;
+    let address = url[url::Position::BeforePath..url::Position::AfterQuery].to_owned();
+    let (description, data) = address.split_once(',')?;
+    let mut parameters = description.split(';').map(str::trim);
+    if !parameters.next()?.eq_ignore_ascii_case("image/svg+xml") {
+        return None;
+    }
+    let data = urlencoding::decode_binary(data.as_bytes()).into_owned();
+    if parameters
+        .next_back()
+        .is_some_and(|last| last.eq_ignore_ascii_case("base64"))
+    {
+        let text = data
+            .into_iter()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .collect::<Vec<_>>();
+        let end = text
+            .iter()
+            .rposition(|byte| *byte != b'=')
+            .map_or(0, |at| at + 1);
+        base64::engine::general_purpose::STANDARD_NO_PAD
+            .decode(&text[..end])
+            .ok()
+    } else {
+        Some(data)
+    }
 }
 
 /// How much of a file [`media_type`] needs to see.

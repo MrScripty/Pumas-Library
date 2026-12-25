@@ -8,7 +8,7 @@
 //! The manifest can be rebuilt from the card. It is still read as untrusted:
 //! it may have come with a folder from somewhere else.
 
-use super::card_assets::{held, locate, open_regular};
+use super::card_assets::{held, identify, locate, open_regular, Stored};
 use super::model_card::{
     card_references, media_type, split_card, CardRepository, ReferenceTarget, ReferenceUse,
     MEDIA_TYPE_PREFIX,
@@ -20,7 +20,7 @@ use cap_std::fs::{Dir, OpenOptions};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::{Read, Write};
+use std::io::{Read, Seek, Write};
 use std::path::Path;
 use url::Url;
 
@@ -96,7 +96,7 @@ fn source_key(target: &ReferenceTarget) -> Option<String> {
             url.set_fragment(None);
             Some(url.into())
         }
-        ReferenceTarget::Refused(_) => None,
+        ReferenceTarget::Embedded(_) | ReferenceTarget::Refused(_) => None,
     }
 }
 
@@ -273,6 +273,14 @@ pub(crate) struct CardSource<'a> {
     pub arriving: &'a BTreeSet<String>,
 }
 
+/// Whether the file was saved for the card, not part of the repository.
+fn is_saved_media(stored: &Stored) -> bool {
+    stored
+        .path
+        .as_ref()
+        .is_some_and(|path| path.starts_with(CARD_MEDIA_DIR))
+}
+
 /// Work out what the card embeds and does not have. Blocking.
 pub(crate) fn plan_card_media(model_dir: &Path, card: &CardSource<'_>) -> Result<CardMediaPlan> {
     let model = held(model_dir)?;
@@ -303,7 +311,7 @@ pub(crate) fn plan_card_media(model_dir: &Path, card: &CardSource<'_>) -> Result
         let (url, own_path) = match found.target {
             ReferenceTarget::Repository { path, url } => (url, Some(path)),
             ReferenceTarget::Remote { url } => (Some(url), None),
-            ReferenceTarget::Refused(_) => continue,
+            ReferenceTarget::Embedded(_) | ReferenceTarget::Refused(_) => continue,
         };
         let skip = |code, message: &str| SkippedMedia {
             reference: reference.reference.clone(),
@@ -311,9 +319,9 @@ pub(crate) fn plan_card_media(model_dir: &Path, card: &CardSource<'_>) -> Result
             refusal: FetchRefusal::new(code, message),
         };
         match found.stored {
-            Some(Ok(stored)) if stored.opened.is_some() => {
+            Some(Ok(stored)) if stored.opened.is_ok() => {
                 plan.present += 1;
-                if stored.path.starts_with(CARD_MEDIA_DIR) {
+                if is_saved_media(&stored) {
                     if let Some(record) = manifest.assets.get(&key) {
                         plan.kept_bytes = plan.kept_bytes.saturating_add(stored.size_bytes);
                         plan.kept.insert(key, record.clone());
@@ -321,11 +329,13 @@ pub(crate) fn plan_card_media(model_dir: &Path, card: &CardSource<'_>) -> Result
                 }
                 continue;
             }
-            Some(Ok(stored)) if !stored.path.starts_with(CARD_MEDIA_DIR) => {
-                plan.skipped.push(skip(
-                    ModelCardAssetMissingCode::UnsupportedType,
-                    "The model's own file is not an image, video or audio type Pumas shows",
-                ));
+            Some(Ok(Stored {
+                opened: Err(reason),
+                path: Some(path),
+                ..
+            })) if !path.starts_with(CARD_MEDIA_DIR) => {
+                plan.skipped
+                    .push(skip(ModelCardAssetMissingCode::UnsupportedType, &reason));
                 continue;
             }
             _ => {}
@@ -501,7 +511,14 @@ async fn receive(
     if let Some(declared) = opened.declared_bytes {
         budget.room_for(declared)?;
     }
-    let mut output = tokio::fs::File::create(partial).await.map_err(unsaved)?;
+    let mut output = tokio::fs::File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(partial)
+        .await
+        .map_err(unsaved)?;
     let mut digest = Sha256::new();
     let mut prefix = Vec::new();
     let mut size_bytes = 0_u64;
@@ -520,8 +537,21 @@ async fn receive(
     }
     output.flush().await.map_err(unsaved)?;
     output.sync_all().await.map_err(unsaved)?;
-    drop(output);
-    let media_type = media_type(&prefix).ok_or_else(unsupported)?;
+    if media_type(&prefix).is_none() {
+        return Err(unsupported());
+    }
+    // What is saved is what the card will be shown with.
+    let received = output.into_std().await;
+    let media_type = tokio::task::spawn_blocking(move || {
+        let mut file = received;
+        file.rewind()?;
+        identify(file, size_bytes)
+    })
+    .await
+    .map_err(|error| unsaved(std::io::Error::other(error)))?
+    .map_err(unsaved)?
+    .map_err(|reason| FetchRefusal::new(ModelCardAssetMissingCode::UnsupportedType, reason))?
+    .media_type;
     let file = format!(
         "{}.{}",
         hex::encode(digest.finalize()),

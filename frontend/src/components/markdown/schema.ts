@@ -17,10 +17,11 @@ const REMOVED_WITH_CONTENT = [
 export const ID_PREFIX = 'user-content-';
 
 /**
- * An image written into the document itself. It loads nothing, and an SVG
- * shown by `<img>` runs no script. Links to `data:` stay forbidden.
+ * A picture written into the document itself: it loads nothing. An SVG is
+ * not one of these; the backend checks and serves it like a stored file.
+ * Links to `data:` stay forbidden.
  */
-export const EMBEDDED_IMAGE = /^data:image\//i;
+export const EMBEDDED_IMAGE = /^data:image\/(?:png|jpe?g|gif|webp|avif|bmp|x-icon|vnd\.microsoft\.icon)[;,]/i;
 
 export const documentSchema: Schema = {
   ...defaultSchema,

@@ -59,6 +59,17 @@ maintainer explicitly announces otherwise.
   files inside those roots, with Transformers' native implementation and no
   repository code (`trust_remote_code=False`). There is no separate audio
   sandbox.
+- A model card is untrusted text. The renderer parses it as Markdown with raw
+  HTML, keeps only a listed set of elements and attributes
+  (`frontend/src/components/markdown/schema.ts`) and builds page elements from
+  the result; no HTML string is inserted. Scripts, styles, event attributes,
+  forms, frames, inline SVG and `javascript:` or `data:` links are removed. An
+  SVG is shown only by `<img>`, where it cannot run script. Images, video and
+  audio come only from the model's own folder, through a read-only route that
+  serves nothing but files the card refers to, never follows links, decides a
+  file's type from its bytes and sends it with a sandboxing CSP and `nosniff`.
+  The page's CSP admits no remote image or media, so viewing a card contacts no
+  server.
 - Model paths, import roots, URLs, archives, and generated runtime commands are
   privileged inputs and must be validated at their receiving boundary.
 

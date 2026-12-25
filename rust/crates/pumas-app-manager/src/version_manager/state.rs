@@ -279,8 +279,8 @@ impl VersionState {
             .await
             {
                 Ok(Ok(())) => {}
-                Ok(Err(error)) => warn!(%error, "Torch cleanup recovery failed"),
-                Err(error) => warn!(%error, "Torch cleanup recovery task failed"),
+                Ok(Err(error)) => warn!(%error, "Runtime cleanup recovery failed"),
+                Err(error) => warn!(%error, "Runtime cleanup recovery task failed"),
             }
         }
         self.normalize_llama_cpp_legacy_sycl_variants(native_lock.as_ref())

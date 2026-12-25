@@ -13,7 +13,7 @@ export interface ModelLibrarySnapshot {
   revision: number;
 }
 
-const DISPLAY_STRINGS = ['format', 'quant', 'date', 'integrityIssueMessage'] as const;
+const DISPLAY_STRINGS = ['format', 'quant', 'date', 'integrityIssueMessage', 'filesMissing'] as const;
 const DISPLAY_NUMBERS = ['size', 'downloadProgress', 'downloadedBytes', 'dependencyCount'] as const;
 const DISPLAY_FLAGS = ['isPartialDownload', 'hasDependencies', 'hasIntegrityIssue'] as const;
 const DISPLAY_KEYS = new Set<string>([

@@ -34,6 +34,12 @@ describe('catalog projection', () => {
     });
   });
 
+  it('keeps the reason a model without files is still listed', () => {
+    expect(projectCatalogModel(catalog({ filesMissing: 'Its folder is not there.' })).filesMissing)
+      .toBe('Its folder is not there.');
+    expect(projectCatalogModel(catalog()).filesMissing).toBeUndefined();
+  });
+
   it('does not invent progress, recovery permission, or conversion support', () => {
     const model = projectCatalogModel(catalog({
       format: 'onnx', artifact: { state: 'partial', reasons: ['expected_files_missing'] },

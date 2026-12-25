@@ -1837,7 +1837,7 @@ impl ModelImporter {
     async fn index_existing_metadata_if_missing(&self, model_dir: &Path) -> Result<Option<String>> {
         let model_id = self.library.get_model_id(model_dir);
         if let Some(id) = model_id.as_deref() {
-            if self.library.index().get(id)?.is_none() {
+            if !self.library.index().holds_model(id)? {
                 self.library.index_model_dir(model_dir).await?;
             }
         }

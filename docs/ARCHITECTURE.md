@@ -107,6 +107,12 @@ Import, download, reconciliation, migration, and deletion must keep filesystem,
 metadata, index, and event history consistent. Recovery outcomes must remain
 distinguishable from normal success.
 
+A scan derives index rows from the files and updates them in place. It never
+deletes a model that carries a person's records (review edits and their history,
+dependency bindings, link exclusions). A model whose files are not found stays,
+marked `model_files_missing`; only a person's own delete, or a move that carries
+the records along, removes it (`index/model_index/model_records.rs`).
+
 A model's category (what it is used for, such as `llm`, `decision`, `video` or
 `embedding`) is metadata. It groups models for display; re-detecting it never
 moves a model or changes its ID, only a family change does. Core

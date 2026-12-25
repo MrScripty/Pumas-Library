@@ -108,6 +108,26 @@ describe('LocalModelsList', () => {
     expect(screen.getByRole('button', { name: 'Resume download' })).toBeEnabled();
   });
 
+  it('keeps a model without files listed: it can be deleted but not run', () => {
+    const onDeleteModel = vi.fn();
+    render(<LocalModelsList
+      modelGroups={[{ category: 'llm', models: [{
+        id: 'llm/llama/gone', name: 'Gone', category: 'llm', provenance: 'catalog',
+        primaryFormat: 'gguf', filesMissing: 'Its folder is not there.',
+      }] }]}
+      starredModels={new Set()} excludedModels={new Set()} selectedAppId="ollama"
+      totalModels={1} hasFilters={false} relatedModelsById={{}} expandedRelated={new Set()}
+      onToggleStar={vi.fn()} onToggleLink={vi.fn()} onToggleRelated={vi.fn()}
+      onOpenRelatedUrl={vi.fn()} onServeModel={vi.fn()} onConvertModel={vi.fn()}
+      onDeleteModel={onDeleteModel}
+    />);
+
+    expect(screen.getByText('Files missing')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Run Gone' })).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Convert to safetensors' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Hold to delete' })).toBeEnabled();
+  });
+
   it('shows the bytes downloaded and the speed while the total is unknown', () => {
     const catalog: ModelCategory[] = [{ category: 'diffusion', models: [{
       id: 'diffusion/flux/flux', name: 'flux', category: 'diffusion', provenance: 'catalog',

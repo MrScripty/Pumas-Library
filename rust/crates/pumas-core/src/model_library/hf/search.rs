@@ -49,6 +49,15 @@ pub(crate) fn file_quant_token(filename: &str) -> Option<&str> {
         .map(|quant| quant.as_str())
 }
 
+/// Whether a repository file belongs to a quant choice: its name carries
+/// exactly that quant, or, when it carries no quant search knows, contains it.
+pub(crate) fn file_carries_quant(filename: &str, quant: &str) -> bool {
+    match file_quant_token(filename) {
+        Some(token) => token.eq_ignore_ascii_case(quant),
+        None => filename.contains(quant),
+    }
+}
+
 fn quant_tag_regex() -> Option<&'static regex::Regex> {
     static RE: OnceLock<Option<regex::Regex>> = OnceLock::new();
     RE.get_or_init(|| {
@@ -619,7 +628,6 @@ impl HuggingFaceClient {
         // being collapsed into one oversized quant option.
         let mut quant_files: BTreeMap<String, Vec<crate::model_library::types::LfsFileInfo>> =
             BTreeMap::new();
-        let quant_pattern = quant_token_regex();
 
         for lfs_file in &tree.lfs_files {
             if !lfs_file.filename.ends_with(".gguf")
@@ -629,25 +637,17 @@ impl HuggingFaceClient {
                 continue;
             }
 
-            let quant = quant_pattern.and_then(|pattern| {
-                pattern
-                    .captures(&lfs_file.filename)
-                    .and_then(|cap| cap.get(1))
-                    .map(|m| m.as_str().to_string())
+            let quant = file_quant_token(&lfs_file.filename).or_else(|| {
+                quants
+                    .iter()
+                    .find(|quant| file_carries_quant(&lfs_file.filename, quant))
+                    .map(String::as_str)
             });
-
-            if let Some(q) = quant {
-                quant_files.entry(q).or_default().push(lfs_file.clone());
-            } else if quants.iter().any(|q| lfs_file.filename.contains(q)) {
-                for q in quants {
-                    if lfs_file.filename.contains(q) {
-                        quant_files
-                            .entry(q.clone())
-                            .or_default()
-                            .push(lfs_file.clone());
-                        break;
-                    }
-                }
+            if let Some(quant) = quant {
+                quant_files
+                    .entry(quant.to_string())
+                    .or_default()
+                    .push(lfs_file.clone());
             }
         }
 
@@ -939,7 +939,7 @@ fn companion_size_for_option(tree: &RepoFileTree, option: &DownloadOption) -> Op
         None => (
             tree.lfs_files
                 .iter()
-                .filter(|file| file.filename.contains(option.quant.as_str()))
+                .filter(|file| file_carries_quant(&file.filename, &option.quant))
                 .map(|file| FileToDownload {
                     filename: file.filename.clone(),
                     size: Some(file.size),
@@ -1068,6 +1068,40 @@ mod tests {
             .find(|option| option.quant == "Q8_0")
             .unwrap();
         assert_eq!(q8.companion_size_bytes, Some(50));
+    }
+
+    #[test]
+    fn a_quant_choice_counts_only_its_own_companions() {
+        use crate::model_library::types::RegularFileInfo;
+        let tree = RepoFileTree {
+            repo_id: "acme/model-GGUF".to_string(),
+            lfs_files: vec![
+                lfs("Q6_K/model-Q6_K.gguf", 6_000),
+                lfs("Q6_K_L/model-Q6_K_L.gguf", 7_000),
+            ],
+            regular_files: vec!["Q6_K/notes.md".into(), "Q6_K_L/notes.md".into()],
+            regular_file_details: Some(
+                [("Q6_K/notes.md", 5), ("Q6_K_L/notes.md", 70)]
+                    .map(|(filename, size)| RegularFileInfo {
+                        filename: filename.to_string(),
+                        size,
+                        git_oid: "c".repeat(40),
+                    })
+                    .to_vec(),
+            ),
+            cached_at: "2026-01-01T00:00:00Z".to_string(),
+            last_modified: None,
+            cache_version: crate::model_library::types::REPO_FILE_TREE_VERSION,
+        };
+        let options = HuggingFaceClient::extract_download_options_from_tree(
+            &tree,
+            &["Q6_K".into(), "Q6_K_L".into()],
+        );
+        let sizes: Vec<_> = options
+            .iter()
+            .map(|option| (option.quant.as_str(), option.companion_size_bytes))
+            .collect();
+        assert_eq!(sizes, [("Q6_K", Some(5)), ("Q6_K_L", Some(70))]);
     }
 
     #[test]

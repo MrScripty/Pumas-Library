@@ -17,6 +17,7 @@
     "terms": "https://communitytokens.org",
     "privacyPolicy": "https://github.com/economyofwisdom/communitytokens.org/blob/main/docs/architecture/6-security-privacy-and-limits.md",
     "notice": [
+      "Pumas knows of no terms of use that Community Tokens publishes. The terms link opens its home page.",
       "Prompts go through the network's gateway to a computer run by a stranger, who may be able to read them."
     ],
     "credential": {

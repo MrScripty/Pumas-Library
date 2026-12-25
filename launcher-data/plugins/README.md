@@ -196,6 +196,8 @@ them. It never holds a model name, a fact about a model or a price.
   shown before the provider is turned on.
 - `remote.credential` names the `header` that carries the key, the `scheme`
   before it, and an `env` variable that is read when no key is saved.
+  The variable may not be one that holds another secret or another
+  provider's key.
   `remote.headers` are fixed request headers; one that carries a credential
   or names the app or the user to the provider is refused.
 - `remote.catalog` gives the `path`, `query`, `pagination` and JSON pointers
@@ -214,11 +216,16 @@ them. It never holds a model name, a fact about a model or a price.
   states it; when the page no longer says so, those prices are not read.
   `unclear` lists price fields whose unit the provider does not state
   clearly; they are left unread with that reason.
+  `exceptions` names kinds of models (a `value` in one of the entry's lists)
+  whose prices, or some `fields` of them, are in another unit, such as speech
+  models priced per character; those are left unread too.
 - `remote.dataControls` are the provider's request fields that limit how it
   handles data, offered as owner settings.
 - `adapter.tier` is `openai_compatible` or `custom`, with the API `family`.
 - `pipeline.errors` maps the provider's statuses (and, where one status has
-  several meanings, text in the body) to a state and a fixed reason. The
+  several meanings, text in the body) to a state and a fixed reason. It covers reads
+  of the model list and checks of the key; what a status means for one request
+  to a model is not declared yet. The
   provider's own message is never shown, since it can repeat part of the key.
 
 ## Changing a manifest

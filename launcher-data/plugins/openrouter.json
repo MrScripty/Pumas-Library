@@ -153,6 +153,29 @@
         "image_output": "documented as a price per image, but stated in amounts that match a price per token",
         "image_token": "documented as a price per image token, without saying whether input or output"
       },
+      "exceptions": [
+        {
+          "list": "/architecture/output_modalities",
+          "value": "video",
+          "reason": "OpenRouter's model list does not state what video costs; its page for the model does"
+        },
+        {
+          "list": "/architecture/output_modalities",
+          "value": "transcription",
+          "reason": "OpenRouter prices some transcription models per second of audio and some per token, and its model list does not say which"
+        },
+        {
+          "list": "/architecture/output_modalities",
+          "value": "speech",
+          "reason": "OpenRouter prices speech models per character, per second or per token, and its model list does not say which"
+        },
+        {
+          "list": "/architecture/output_modalities",
+          "value": "rerank",
+          "fields": ["request"],
+          "reason": "a price per search unit, and one request can hold several"
+        }
+      ],
       "overrides": {
         "field": "overrides",
         "minPromptTokens": "min_prompt_tokens",
@@ -230,7 +253,7 @@
       {
         "status": 403,
         "state": "provider_error",
-        "reason": "the provider refused access for this API key"
+        "reason": "the provider refused the read"
       },
       {
         "status": 429,

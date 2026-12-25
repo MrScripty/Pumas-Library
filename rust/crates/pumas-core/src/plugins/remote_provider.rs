@@ -348,9 +348,29 @@ pub struct CatalogPricing {
     /// They are left unread, with that reason, and never guessed.
     #[serde(default)]
     pub unclear: BTreeMap<String, String>,
+    /// Entries whose prices, or some of them, are not in the units above.
+    #[serde(default)]
+    pub exceptions: Vec<PriceException>,
     /// Prices that replace the base ones under a condition.
     #[serde(default)]
     pub overrides: Option<PriceOverrides>,
+}
+
+/// Entries that state prices in another unit than the provider's others, such
+/// as speech models priced per character. What it covers is left unread, with
+/// the reason, and never guessed.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[non_exhaustive]
+pub struct PriceException {
+    /// JSON pointer to a list in the entry.
+    pub list: String,
+    /// Applies to entries whose list holds this value.
+    pub value: String,
+    /// The price fields it covers. Empty: the entry has no readable price.
+    #[serde(default)]
+    pub fields: Vec<String>,
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -606,8 +626,11 @@ pub enum RemoteAdapterPart {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[non_exhaustive]
 pub struct RemotePipeline {
-    /// What the provider's statuses mean. The first match wins; a status no
-    /// rule names is a provider error that states the status.
+    /// What the provider's statuses mean for a read of its model list or a
+    /// check of the key. The first match wins; a status no rule names is a
+    /// provider error that states the status. What a status means for one
+    /// request to a model (an unknown model, a refused prompt) is not
+    /// declared here: that comes with requests (ADR 0018, phase R4).
     #[serde(default)]
     pub errors: Vec<ErrorRule>,
 }
@@ -640,19 +663,50 @@ pub enum ErrorState {
 /// those that name the app or the user to the provider.
 const REFUSED_HEADERS: &[&str] = &[
     "authorization",
+    "api-key",
     "cookie",
     "from",
     "host",
     "http-referer",
+    "openai-organization",
+    "openai-project",
     "origin",
     "proxy-authorization",
     "referer",
     "user-agent",
+    "x-api-key",
     "x-forwarded-for",
+    "x-goog-api-key",
+    "x-goog-user-project",
     "x-openrouter-categories",
     "x-openrouter-title",
     "x-title",
 ];
+
+/// Variables that hold other secrets, which must never go to a provider.
+fn is_other_secret(env: &str) -> bool {
+    ["PUMAS_", "AWS_"]
+        .iter()
+        .any(|prefix| env.starts_with(prefix))
+        || matches!(
+            env,
+            "HF_TOKEN"
+                | "HUGGING_FACE_HUB_TOKEN"
+                | "HUGGINGFACE_HUB_TOKEN"
+                | "GITHUB_TOKEN"
+                | "GH_TOKEN"
+        )
+}
+
+/// A path that cannot name another host: `//host/x` starts with `/` and
+/// still would, and the key goes where the path leads.
+fn stays_on(base_url: &str, path: &str) -> bool {
+    is_request_path(path)
+        && url::Url::parse(base_url).is_ok_and(|base| {
+            base.join(path)
+                .is_ok_and(|joined| joined.origin() == base.origin())
+        })
+}
 
 impl RemoteProviderManifest {
     pub(super) fn rule_violations(&self) -> Vec<String> {
@@ -737,6 +791,9 @@ impl RemoteProviderManifest {
                 "remote.credential.env must be an upper-case environment variable name".to_string(),
             );
         }
+        if credential.env.as_deref().is_some_and(is_other_secret) {
+            fail("remote.credential.env names a variable that holds another secret".to_string());
+        }
         for (name, value) in &remote.headers {
             let lower = name.to_ascii_lowercase();
             if !is_header_name(name)
@@ -758,8 +815,8 @@ impl RemoteProviderManifest {
         }
         self.catalog_violations(fail);
         match &remote.availability_probe {
-            Some(probe) if !is_request_path(&probe.path) => {
-                fail("remote.availabilityProbe.path must be an absolute URL path".to_string())
+            Some(probe) if !stays_on(&remote.base_url, &probe.path) => {
+                fail("remote.availabilityProbe.path must be a path of remote.baseUrl".to_string())
             }
             None if remote.catalog.credential == CredentialUse::None => fail(
                 "remote.availabilityProbe is needed when the model list takes no key, so that a \
@@ -797,9 +854,9 @@ impl RemoteProviderManifest {
 
     fn catalog_violations(&self, fail: &mut impl FnMut(String)) {
         let catalog = &self.remote.catalog;
-        if !is_request_path(&catalog.path) || catalog.path.contains(['?', '#']) {
+        if !stays_on(&self.remote.base_url, &catalog.path) || catalog.path.contains(['?', '#']) {
             fail(
-                "remote.catalog.path must be an absolute URL path; put parameters in query"
+                "remote.catalog.path must be a path of remote.baseUrl; put parameters in query"
                     .to_string(),
             );
         }
@@ -866,6 +923,13 @@ impl RemoteProviderManifest {
     fn adapter_violations(&self, fail: &mut impl FnMut(String)) {
         let adapter = &self.adapter;
         adapter_endpoint_violations(&adapter.tasks, &adapter.endpoints, fail);
+        for path in adapter.endpoints.values() {
+            if !stays_on(&self.remote.base_url, path) {
+                fail(format!(
+                    "adapter.endpoints {path:?} must be a path of remote.baseUrl"
+                ));
+            }
+        }
         match (adapter.tier, adapter.family) {
             (AdapterTier::PumasProtocol, _) => fail(
                 "a remote provider's adapter tier is openai_compatible or custom; pumas_protocol \
@@ -925,6 +989,22 @@ impl RemoteProviderManifest {
                 for unit in &prices.units {
                     condition_violations(unit.condition.as_ref(), &BTreeMap::new(), fail);
                 }
+                for exception in &prices.exceptions {
+                    if !is_pointer(&exception.list)
+                        || exception.value.is_empty()
+                        || !is_one_line_text(&exception.reason)
+                        || !exception
+                            .fields
+                            .iter()
+                            .all(|name| prices.units.iter().any(|unit| unit.field == *name))
+                    {
+                        fail(format!(
+                            "remote.pricing.exceptions for {:?} needs a list pointer, a value, a \
+                             one-line reason, and only fields that units names",
+                            exception.value
+                        ));
+                    }
+                }
             }
             PricingSource::PriceList(list) => {
                 if !is_https_url(&list.url) || list.url.contains(['#', '@']) {
@@ -955,7 +1035,15 @@ fn row_violations(rows: &PriceRows, fail: &mut impl FnMut(String)) {
     if rows.per_tokens == 0 || rows.tables.is_empty() {
         fail("remote.pricing.rows needs perTokens above zero and at least one table".to_string());
     }
-    if rows.scale_text.is_none() && rows.cells.suffixes.is_empty() {
+    let blank = |text: &String| text.trim().is_empty();
+    if rows.scale_text.as_ref().is_some_and(blank) || rows.cells.suffixes.iter().any(blank) {
+        fail("remote.pricing.rows scaleText and cell suffixes must not be blank".to_string());
+    }
+    // `/ MTok` states a scale; `USD` does not.
+    let states_scale = |suffix: &String| suffix.contains('/') || suffix.contains("per ");
+    if rows.scale_text.is_none()
+        && (rows.cells.suffixes.is_empty() || !rows.cells.suffixes.iter().all(states_scale))
+    {
         fail(
             "remote.pricing.rows needs scaleText, or cell suffixes that state the scale"
                 .to_string(),
@@ -1012,6 +1100,13 @@ fn condition_violations(
     let Some(condition) = condition else { return };
     if !is_one_line_text(&condition.description) {
         fail("a price condition needs a one-line description".to_string());
+    }
+    if condition
+        .stated_in
+        .as_ref()
+        .is_some_and(|text| text.trim().is_empty())
+    {
+        fail("a price condition's statedIn must not be blank".to_string());
     }
     for id in [&condition.prompt_up_to, &condition.prompt_over]
         .into_iter()

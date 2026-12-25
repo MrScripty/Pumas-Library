@@ -206,6 +206,13 @@ fn the_origin_must_be_bare_https() {
 
 #[test]
 fn headers_that_carry_credentials_or_name_the_app_are_refused() {
+    for name in ["x-api-key", "X-Goog-Api-Key", "OpenAI-Organization"] {
+        refused(
+            "openrouter.json",
+            |value| value["remote"]["headers"][name] = json!("x"),
+            "carries a credential",
+        );
+    }
     for header in [
         "Authorization",
         "Cookie",
@@ -228,6 +235,91 @@ fn headers_that_carry_credentials_or_name_the_app_are_refused() {
         |value| value["remote"]["headers"]["x-bad"] = json!("a\r\nb: c"),
         "is not a valid header",
     );
+}
+
+#[test]
+fn a_path_that_names_another_host_is_refused() {
+    for path in ["//elsewhere.example/v1/models", "/\\elsewhere.example/v1"] {
+        refused(
+            "openai.json",
+            |value| value["remote"]["catalog"]["path"] = json!(path),
+            "must be a path of remote.baseUrl",
+        );
+        refused(
+            "openrouter.json",
+            |value| value["remote"]["availabilityProbe"]["path"] = json!(path),
+            "must be a path of remote.baseUrl",
+        );
+        refused(
+            "openai.json",
+            |value| value["adapter"]["endpoints"]["chat"] = json!(path),
+            "must be a path of remote.baseUrl",
+        );
+    }
+}
+
+#[test]
+fn a_key_variable_holds_only_that_providers_key() {
+    for env in ["HF_TOKEN", "PUMAS_GITHUB_TOKEN", "AWS_SECRET_ACCESS_KEY"] {
+        refused(
+            "openai.json",
+            |value| value["remote"]["credential"]["env"] = json!(env),
+            "holds another secret",
+        );
+    }
+    let first = shipped("openai.json");
+    let mut second = shipped("anthropic.json");
+    second["remote"]["credential"]["env"] = first["remote"]["credential"]["env"].clone();
+    let texts = [first.to_string(), second.to_string()];
+    let registry = PluginRegistry::from_sources(
+        texts
+            .iter()
+            .map(|json| ManifestSource { name: "test", json }),
+    );
+    assert_eq!(registry.remote_providers().count(), 1);
+    assert!(registry.unavailable()[0]
+        .reason
+        .contains("holds openai's API key"));
+}
+
+#[test]
+fn a_price_list_must_really_state_its_scale() {
+    for (field, value, expected) in [
+        ("scaleText", json!(" "), "must not be blank"),
+        ("scaleText", json!(null), "needs scaleText"),
+    ] {
+        refused(
+            "openai.json",
+            |manifest| manifest["remote"]["pricing"]["rows"][field] = value,
+            expected,
+        );
+    }
+    for (suffixes, expected) in [
+        (json!([""]), "must not be blank"),
+        (json!(["USD"]), "needs scaleText"),
+        (json!(["/ MTok", "USD"]), "needs scaleText"),
+    ] {
+        refused(
+            "anthropic.json",
+            |manifest| manifest["remote"]["pricing"]["rows"]["cells"]["suffixes"] = suffixes,
+            expected,
+        );
+    }
+}
+
+#[test]
+fn a_price_exception_needs_known_fields_and_a_reason() {
+    for (field, value) in [
+        ("fields", json!(["nope"])),
+        ("reason", json!("")),
+        ("list", json!("no-pointer")),
+    ] {
+        refused(
+            "openrouter.json",
+            |manifest| manifest["remote"]["pricing"]["exceptions"][0][field] = value,
+            "remote.pricing.exceptions",
+        );
+    }
 }
 
 #[test]

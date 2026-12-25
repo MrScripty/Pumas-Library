@@ -157,7 +157,7 @@ describe('useRemoteModelSearch', () => {
     expect(getHfDownloadDetailsMock).toHaveBeenCalledTimes(asked + 1);
   });
 
-  it('does not show details that were asked for before a newer result arrived', async () => {
+  it.each([0, 1, 2, 3, 4, 8])('does not show details that were asked for before a newer result arrived (%s turns apart)', async (turns) => {
     let answer!: (value: unknown) => void;
     let load!: (value: unknown) => void;
     const known = baseRemoteModel({ cached: true, releaseDate: '2026-11-01T00:00:00Z' });
@@ -167,10 +167,14 @@ describe('useRemoteModelSearch', () => {
     const asked = getHfDownloadDetailsMock.mock.calls.length;
     getHfDownloadDetailsMock.mockReturnValueOnce(new Promise((resolve) => { load = resolve; }));
     await act(async () => { void result.current.hydrateModelDetails(known); });
-    await act(async () => { answer({ success: true, answered_from: 'huggingface',
-      models: [baseRemoteModel({ releaseDate: '2026-12-01T00:00:00Z' })] }); });
-    await act(async () => { load({ success: true, details: { repoId: 'acme/model-a',
-      downloadOptions: [{ quant: 'OLD', sizeBytes: 1 }], totalSizeBytes: 1 } }); });
+    // Both at once: the newer result is not rendered yet when the details come.
+    await act(async () => {
+      answer({ success: true, answered_from: 'huggingface',
+        models: [baseRemoteModel({ releaseDate: '2026-12-01T00:00:00Z' })] });
+      for (let turn = 0; turn < turns; turn += 1) await Promise.resolve();
+      load({ success: true, details: { repoId: 'acme/model-a',
+      downloadOptions: [{ quant: 'OLD', sizeBytes: 1 }], totalSizeBytes: 1 } });
+    });
     expect(getHfDownloadDetailsMock).toHaveBeenCalledTimes(asked + 2);
     expect(result.current.results[0]?.downloadOptions?.[0]?.sizeBytes).toBe(4096);
   });

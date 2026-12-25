@@ -18,9 +18,9 @@ import { hasExactDownloadDetails } from '../utils/hfDownloadDetails';
 const logger = getLogger('useRemoteModelSearch');
 const EMPTY_RESULTS: RemoteModelInfo[] = [];
 
-/** Whether two rows show the same state of a repository. */
-function sameRevision(a: RemoteModelInfo | undefined, b: RemoteModelInfo): boolean {
-  return a !== undefined && (a.releaseDate ?? null) === (b.releaseDate ?? null);
+/** The state of a repository a row shows, as far as Hugging Face's results tell. */
+function revisionOf(model: RemoteModelInfo): string | null {
+  return model.releaseDate ?? null;
 }
 
 /** Rows that arrive after a row's download details were loaded keep them, unless the repository changed. */
@@ -29,7 +29,7 @@ function keepLoadedDetails(
 ): RemoteModelInfo[] {
   return models.map((model) => {
     const loaded = loadedRepoIds.has(model.repoId) ? shown.find((entry) => entry.repoId === model.repoId) : undefined;
-    return loaded?.downloadOptions && sameRevision(loaded, model)
+    return loaded?.downloadOptions && revisionOf(loaded) === revisionOf(model)
       ? { ...model, downloadOptions: loaded.downloadOptions, totalSizeBytes: loaded.totalSizeBytes ?? null }
       : model;
   });
@@ -73,8 +73,10 @@ export function useRemoteModelSearch({
   const refreshRequestedRef = useRef<string | null>(null);
   // Whether a search may still wait in the backend to be sent.
   const searchPendingRef = useRef(false);
+  // The revision of each row of the newest result, also before it is rendered.
+  const revisionsRef = useRef<Map<string, string | null>>(new Map());
   // Rows whose loaded details went out of date with a newer result.
-  const outdatedDetailsRef = useRef<string[]>([]);
+  const [outdatedDetails, setOutdatedDetails] = useState<string[]>([]);
   const selectedSource = effectiveSearchSource(searchQuery, source);
   const requestContext = JSON.stringify([enabled, selectedSource, searchQuery.trim()]);
   const visibleResults = resultContext === requestContext ? results : EMPTY_RESULTS;
@@ -126,7 +128,8 @@ export function useRemoteModelSearch({
     setNotice(null);
     setIsLoading(false);
 
-    outdatedDetailsRef.current = [];
+    setOutdatedDetails([]);
+    revisionsRef.current.clear();
 
     const trimmedQuery = searchQuery.trim();
     if (!enabled || !trimmedQuery || selectedSource === 'cached') callOffSearch();
@@ -156,13 +159,14 @@ export function useRemoteModelSearch({
       const show = (models: RemoteModelInfo[]) => {
         const presented = presentSearchResults(models, selectedSource);
         const outdated = presented.filter((model) => hydratedRepoIdsRef.current.has(model.repoId)
-          && !sameRevision(resultsRef.current.find((entry) => entry.repoId === model.repoId), model))
+          && revisionsRef.current.get(model.repoId) !== revisionOf(model))
           .map((model) => model.repoId);
         if (outdated.length > 0) {
           outdated.forEach((repoId) => hydratedRepoIdsRef.current.delete(repoId));
           setHydratedRepoIds(new Set(hydratedRepoIdsRef.current));
-          outdatedDetailsRef.current = outdated;
+          setOutdatedDetails(outdated);
         }
+        revisionsRef.current = new Map(presented.map((model) => [model.repoId, revisionOf(model)]));
         setResults((shown) => keepLoadedDetails(presented, shown, hydratedRepoIdsRef.current));
         setResultContext(requestContext);
       };
@@ -290,8 +294,8 @@ export function useRemoteModelSearch({
           throw new APIError('Download details did not match the requested repository.', 'get_hf_download_details');
         }
         // A newer result arrived meanwhile: these may be the older files.
-        const listed = resultsRef.current.find((entry) => entry.repoId === repoId);
-        if (listed && !sameRevision(listed, currentModel)) {
+        const newest = revisionsRef.current.get(repoId);
+        if (newest !== undefined && newest !== revisionOf(currentModel)) {
           outdated = true;
           return;
         }
@@ -350,11 +354,11 @@ export function useRemoteModelSearch({
   // Details a person asked for are loaded again when a newer result replaced
   // them, unless that result brought its own.
   useEffect(() => {
-    const outdated = outdatedDetailsRef.current.splice(0);
-    for (const model of visibleResults) {
-      if (outdated.includes(model.repoId)) void loadModelDetails(model, false);
+    for (const repoId of outdatedDetails) {
+      const model = resultsRef.current.find((entry) => entry.repoId === repoId);
+      if (model) void loadModelDetails(model, false);
     }
-  }, [visibleResults, loadModelDetails]);
+  }, [outdatedDetails, loadModelDetails]);
 
   const hydrateModelDetails = useCallback(
     (model: RemoteModelInfo): Promise<void> => loadModelDetails(model, false),

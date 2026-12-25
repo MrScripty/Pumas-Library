@@ -16438,6 +16438,10 @@ mod tests {
         std::fs::create_dir_all(second_dir.join("nested")).unwrap();
         std::fs::write(first_dir.join("weights.gguf"), vec![0_u8; 11]).unwrap();
         std::fs::write(second_dir.join("nested").join("voice.onnx"), vec![0_u8; 7]).unwrap();
+        // What Pumas saved for the model card is not part of the model.
+        let media = second_dir.join(super::super::card_media::CARD_MEDIA_DIR);
+        std::fs::create_dir(&media).unwrap();
+        std::fs::write(media.join("image.png"), vec![0_u8; 5]).unwrap();
         library
             .save_overrides(
                 &first_dir,

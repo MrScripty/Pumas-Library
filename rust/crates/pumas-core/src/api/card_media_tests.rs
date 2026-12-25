@@ -235,6 +235,22 @@ async fn an_import_fetches_its_media_and_an_existing_model_is_left_alone() {
         ModelCardAssetKind::Stored
     );
 
+    // A folder brought in with its record is new to the library too.
+    let brought = new.with_file_name("brought");
+    std::fs::create_dir(&brought).unwrap();
+    for file in ["model.safetensors", "README.md"] {
+        std::fs::copy(new.join(file), brought.join(file)).unwrap();
+    }
+    let record = std::fs::read_to_string(new.join("metadata.json")).unwrap();
+    std::fs::write(
+        brought.join("metadata.json"),
+        record.replace("acme/new", "acme/brought"),
+    )
+    .unwrap();
+    let imported = fixture.api.import_model_in_place(&spec(&brought)).await;
+    assert!(imported.as_ref().unwrap().success, "{imported:?}");
+    fixture.wait_for_media(&brought).await;
+
     // Neither reading a card, adopting orphans nor importing a model that is
     // already in the library fetches anything.
     let before = fixture.web_paths().len();
@@ -247,6 +263,48 @@ async fn an_import_fetches_its_media_and_an_existing_model_is_left_alone() {
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert_eq!(fixture.web_paths().len(), before);
     assert!(!existing.join(CARD_MEDIA_DIR).exists());
+}
+
+#[tokio::test]
+async fn the_dry_run_asks_for_no_more_files_than_the_limit_allows() {
+    let fixture = Fixture::new().await;
+    let model_dir = install_model(&fixture.api, "llm/acme/local", None, None, None).await;
+    let card = (0..200)
+        .map(|at| format!("![]({})\n", fixture.web.url(&format!("/gone-{at}.png"))))
+        .collect::<String>();
+    std::fs::write(
+        model_dir.join("README.md"),
+        format!("{}\n{card}", fixture.card()),
+    )
+    .unwrap();
+    let limits = CardMediaLimits {
+        max_files: 1,
+        ..CardMediaLimits::default()
+    };
+    fixture.api.set_card_media_settings(limits).await.unwrap();
+    let report = fixture
+        .api
+        .backfill_model_companion_files("llm/acme/local", true)
+        .await
+        .unwrap();
+    let media = report.models[0].card_media.as_ref().unwrap();
+    assert_eq!(media.files.len(), 1);
+    assert_eq!(media.skipped.len(), 203);
+    let asked = fixture.web_paths().len();
+    assert!(asked < 30, "{asked} files were asked for");
+}
+
+#[tokio::test]
+async fn new_limits_replace_a_damaged_setting() {
+    let fixture = Fixture::new().await;
+    let path = &fixture.api.primary().card_media.settings_path;
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, "{").unwrap();
+    assert!(fixture.api.get_card_media_settings().await.is_err());
+    let limits = CardMediaLimits::default();
+    fixture.api.set_card_media_settings(limits).await.unwrap();
+    let read = fixture.api.get_card_media_settings().await.unwrap();
+    assert_eq!(read.limits, limits);
 }
 
 #[tokio::test]

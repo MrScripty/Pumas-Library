@@ -284,6 +284,22 @@ async fn files_that_are_not_saved_are_limited_too() {
 }
 
 #[tokio::test]
+async fn a_huge_manifest_is_not_read() {
+    let model = Model::new().await;
+    model.server.serve("/a.png", PNG);
+    let card = model.card("![]({}/a.png)");
+    model.save(&card, CardMediaLimits::default()).await;
+    let held = held(&model.dir).unwrap();
+    assert_eq!(read_manifest(&held).unwrap().assets.len(), 1);
+    // Still valid JSON: only its size differs.
+    let path = model.dir.join(CARD_MEDIA_DIR).join(MANIFEST);
+    let mut manifest = std::fs::read(&path).unwrap();
+    manifest.resize(MAX_MANIFEST_BYTES as usize + 1, b' ');
+    std::fs::write(&path, manifest).unwrap();
+    assert_eq!(read_manifest(&held).unwrap().assets.len(), 0);
+}
+
+#[tokio::test]
 async fn files_a_crash_left_in_the_media_folder_are_removed() {
     let model = Model::new().await;
     model.server.serve("/a.png", PNG);

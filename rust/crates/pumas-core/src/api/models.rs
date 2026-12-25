@@ -1444,9 +1444,12 @@ pub(super) async fn import_in_place_with_source(
             spec.download_url = spec.download_url.or(source.download_url);
         }
     }
-    // An import of a model that already has its record changes nothing.
-    let record = spec.model_dir.join("metadata.json");
-    let existing = tokio::fs::try_exists(&record).await.unwrap_or(true);
+    // Importing a model that the library already lists changes nothing.
+    let library = &primary.model_library;
+    let existing = match library.get_model_id(&spec.model_dir) {
+        Some(model_id) => library.get_model(&model_id).await?.is_some(),
+        None => false,
+    };
     let result = primary.model_importer.import_in_place(&spec).await?;
     if !existing {
         notify_imported(primary, &result);

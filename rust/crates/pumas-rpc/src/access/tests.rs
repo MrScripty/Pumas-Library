@@ -6,10 +6,10 @@ use pumas_library::access::{
     AccessPolicy, GrantRequest, ModelRef, ModelSelector, OperationName, Principal,
 };
 use pumas_library::secret_store::{MemorySecrets, SecretKind, SecretStore};
+use pumas_library::test_logs::CapturedLogs;
 use reqwest::{Method, StatusCode};
 use serde_json::{json, Value};
-use std::io::Write;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 const WRITER: &str = "llm/acme/writer";
 const VECTORS: &str = "embedding/acme/vectors";
@@ -437,30 +437,9 @@ async fn a_key_reads_and_deletes_only_the_artifacts_it_made() {
     pumas.server.shutdown().await.unwrap();
 }
 
-/// Everything logged on this thread, at every level.
-#[derive(Clone, Default)]
-struct Logged(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Logged {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 #[tokio::test]
 async fn the_desktop_manages_grants_and_keys_and_a_key_is_in_one_answer_only() {
-    let logged = Logged::default();
-    let writer = logged.clone();
-    let _logging = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .with_writer(move || writer.clone())
-            .finish(),
-    );
+    let (logged, _logging) = CapturedLogs::of_this_thread(tracing::Level::TRACE);
     let pumas = Pumas::start().await;
     let policy = pumas.rpc("get_access_policy", json!({})).await;
     assert_eq!(policy["success"], true);
@@ -611,8 +590,11 @@ async fn the_desktop_manages_grants_and_keys_and_a_key_is_in_one_answer_only() {
     assert_eq!(pumas.memory.get(SecretKind::EndpointKey, &id), None);
 
     pumas.server.shutdown().await.unwrap();
-    let logs = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
-    assert!(!logs.is_empty());
+    let logs = logged.text();
+    // The calls above were logged, at every level.
+    for logged in ["RPC call received", "DEBUG ", "TRACE "] {
+        assert!(logs.contains(logged), "{logged} is missing");
+    }
     let file = data_file(&pumas, "metadata/access_policy.json");
     for text in [
         logs,

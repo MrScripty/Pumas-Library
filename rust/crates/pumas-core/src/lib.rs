@@ -70,6 +70,8 @@ pub mod serving;
 pub mod sha256;
 pub mod strata_distribution;
 pub mod system;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_logs;
 pub mod trellis_cpp_distribution;
 
 mod api;

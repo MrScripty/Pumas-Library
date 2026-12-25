@@ -80,6 +80,10 @@ pub enum SecretKind {
     /// account is the provider's plugin id. It is sent only to that
     /// provider's origin.
     ProviderCredential,
+    /// An endpoint key the owner made (ADR 0018 section 6), presented by a
+    /// client on `/v1`; the account is the key's id. Its value is otherwise
+    /// only in the answer that makes or rotates it.
+    EndpointKey,
 }
 
 impl SecretKind {
@@ -93,6 +97,7 @@ impl SecretKind {
             Self::GitHubToken => "pumas-library.github-token",
             Self::ConnectorToken => "pumas-library.connector-token",
             Self::ProviderCredential => "pumas-library.provider-credential",
+            Self::EndpointKey => "pumas-library.endpoint-key",
         }
     }
 
@@ -111,6 +116,9 @@ impl SecretKind {
             }
             Self::ProviderCredential => {
                 "set the provider's API key environment variable instead, if it has one"
+            }
+            Self::EndpointKey => {
+                "an endpoint key is kept only in the keychain, so make or use one once a keychain is available"
             }
         }
     }

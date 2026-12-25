@@ -82,7 +82,7 @@ pub(super) fn find(
         .decide_model(policy, &asked, found.is_some(), access.operation);
     Some(match (found, decision.denied()) {
         (None, _) if access.caller.is_owner() => OpenAiServedModelLookup::NotFound,
-        (_, Some(denial)) => OpenAiServedModelLookup::Denied(denial),
+        (_, Some(denial)) => OpenAiServedModelLookup::Denied(access.caller.told(denial)),
         (Some(model), None) => OpenAiServedModelLookup::Remote(Box::new(model)),
         (None, None) => OpenAiServedModelLookup::NotFound,
     })

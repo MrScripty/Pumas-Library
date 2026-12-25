@@ -473,14 +473,13 @@ async fn a_key_sees_the_remote_models_and_operations_it_was_granted() {
     );
     let key = Some(other.key.expose());
     assert_eq!(models(pumas.send(key, "/v1/models", None).await.1), 0);
-    // A name that is in no catalog tells a key no more than any other.
-    let (status, body) = pumas
-        .send(key, "/v1/capabilities?model=openrouter:absent", None)
-        .await;
-    assert_eq!(
-        (status, &body["error"]["code"]),
-        (403, &json!("access_denied"))
-    );
+    // One in the catalog and one in none read the same to it.
+    let absent = "/v1/capabilities?model=openrouter:absent";
+    let present = format!("/v1/capabilities?model={}", pumas.id);
+    let (status, refused) = pumas.send(key, absent, None).await;
+    assert_eq!(status, 403, "{refused}");
+    assert_eq!(refused["error"]["code"], "access_denied");
+    assert_eq!(pumas.send(key, &present, None).await, (status, refused));
 }
 
 #[tokio::test]

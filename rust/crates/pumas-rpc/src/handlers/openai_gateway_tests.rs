@@ -1018,6 +1018,23 @@ async fn models_list_with_nothing_routable_while_a_router_reconnects_is_refused_
 }
 
 #[tokio::test]
+async fn a_cloud_model_with_a_served_models_name_is_not_listed_beside_it() {
+    let value = snapshot(vec![loaded_status("local", "profile", Some("cloud:one"))]);
+    let cloud = |id: &str| Ok(json!({"id": id, "provider": "cloud"}));
+    let list = model_list_response(
+        partition_model_list(value, Vec::new()),
+        &std::collections::HashMap::new(),
+        &std::collections::HashMap::new(),
+        vec![cloud("cloud:one"), cloud("cloud:two")],
+    );
+    let (_, _, body) = json_response(list).await;
+    let ids: Vec<_> = body["data"].as_array().unwrap().iter().collect();
+    assert_eq!(ids.len(), 2, "{body}");
+    assert_eq!(ids[0]["profiles"], json!(["profile"]), "{body}");
+    assert_eq!(ids[1]["id"], "cloud:two");
+}
+
+#[tokio::test]
 async fn uncertain_catalog_with_current_observation_cannot_discover_or_route() {
     use pumas_library::models::{RouterCatalogState, RouterObservationState};
     let mut value = snapshot(vec![loaded_status(

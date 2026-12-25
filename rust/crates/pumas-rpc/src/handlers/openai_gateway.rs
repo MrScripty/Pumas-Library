@@ -779,13 +779,25 @@ fn model_list_response(
     listed: ModelListPartition,
     torch_works: &std::collections::HashMap<String, TorchWork>,
     facts: &ModelListFactsByServing,
-    remote: Vec<Result<Value, Value>>,
+    mut remote: Vec<Result<Value, Value>>,
 ) -> Response {
     let ModelListPartition {
         routable,
         mut unroutable,
         router_reconnecting,
     } = listed;
+    // A request takes a served model before a cloud model of the same name,
+    // so the name is listed for that one only.
+    let served = || {
+        routable
+            .iter()
+            .chain(unroutable.iter().map(|item| &item.model))
+    };
+    remote.retain(|entry| {
+        let (Ok(entry) | Err(entry)) = entry;
+        let id = entry["id"].as_str();
+        !served().any(|model| id == Some(&model.model_id) || id == model.model_alias.as_deref())
+    });
     if routable.is_empty() && !remote.iter().any(Result::is_ok) && router_reconnecting {
         return router_observation_unavailable(
             "Managed router model discovery is unavailable; retry after observation reconnects",

@@ -220,7 +220,8 @@ with `build_candidates=true` (which also requires `expected_source`): only
 candidate runs build optimized releases, packages, package smoke checks and the
 release candidate. Pull requests, branch pushes and ordinary manual
 dispatches instead run the bounded review jobs, so the merged commit gets the
-same gates as its pull request. A failing step blocks its workflow and dependants; whether
+same gates as its pull request (a `dev/` push leaves out
+`review-inference-linux`). A failing step blocks its workflow and dependants; whether
 a workflow is required to merge is external branch-protection state and is not
 asserted here.
 
@@ -363,7 +364,7 @@ waiting behind it GitHub keeps only the newest and marks the others
 still tested. A failure can therefore come from any merge since the branch's
 last completed build; to find which, dispatch the Build workflow on a branch at
 the commit in question. Two things stay with `main`: a `dev/` push does not run
-`review-inference-linux`, and it reads the build caches without saving any.
+`review-inference-linux`, and it reads the Rust build caches without saving any.
 
 ### Pending Higher-Fidelity Claims
 

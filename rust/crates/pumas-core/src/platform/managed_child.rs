@@ -1698,7 +1698,7 @@ mod windows_tests {
         command.stdout(report);
         let custody = ManagedChildCustodySlot::new();
         let mut child = ManagedChild::spawn(&mut command, custody).unwrap();
-        // Only the fixture holds the pipe now, so this wait ends with the PID
+        // Only the fixture processes hold the pipe now, so this wait ends with the PID
         // or with the fixture itself, however slow the machine is.
         drop(command);
         let descendant = std::io::BufReader::new(reported)

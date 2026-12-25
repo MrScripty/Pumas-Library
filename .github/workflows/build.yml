@@ -288,8 +288,11 @@ jobs:
         run: cargo clippy --locked --offline --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --features s3 --lib -- -D warnings
       # Separate package invocations prevent workspace feature unification from
       # silently enabling the features this gate is supposed to exclude.
-      - run: cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --no-fail-fast
-      - run: cargo test --locked --manifest-path rust/Cargo.toml -p pumas-rpc --no-default-features --no-fail-fast
+      # Both run after a failure above, so one run reports them all.
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --no-default-features --no-fail-fast
+      - if: ${{ !cancelled() }}
+        run: cargo test --locked --manifest-path rust/Cargo.toml -p pumas-rpc --no-default-features --no-fail-fast
       - name: Build inference-disabled release backend
         if: (github.ref_type == 'tag' && startsWith(github.ref_name, 'v')) || (github.event_name == 'workflow_dispatch' && inputs.build_candidates)
         run: cargo build --locked --manifest-path rust/Cargo.toml -p pumas-rpc --release --no-default-features --features s3
@@ -718,10 +721,13 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          failed=0
           for filter in basalt_distribution::tests native_links::tests; do
-            cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --lib -- "$filter" | tee "$RUNNER_TEMP/$(echo "$filter" | tr ':' '_').log"
-            grep -Eq "test result: ok\. [1-9][0-9]* passed" "$RUNNER_TEMP/$(echo "$filter" | tr ':' '_').log"
+            log="$RUNNER_TEMP/$(echo "$filter" | tr ':' '_').log"
+            cargo test --locked --manifest-path rust/Cargo.toml -p pumas-library --lib -- "$filter" | tee "$log" || failed=1
+            grep -Eq "test result: ok\. [1-9][0-9]* passed" "$log" || failed=1
           done
+          exit "$failed"
 
   torch-native-e2e:
     name: Torch native RPC E2E (${{ matrix.os }})

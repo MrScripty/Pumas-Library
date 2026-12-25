@@ -220,21 +220,25 @@ async fn a_key_sees_and_uses_only_what_it_is_granted() {
         ("/v1/completions", completion, "but not for"),
         ("/v1/embeddings", embedding.clone(), "not been granted"),
         ("/v1/model-operations", typed("vectors"), "not been granted"),
-        // A name nothing serves is refused like any other it may not use.
-        ("/v1/chat/completions", chat("absent"), "no model"),
-        ("/v1/model-operations", typed("absent"), "no model"),
+        // A name nothing serves is refused in the same words.
+        ("/v1/chat/completions", chat("absent"), "not been granted"),
+        ("/v1/model-operations", typed("absent"), "not been granted"),
     ] {
         let (status, answer) = pumas.post(key, path, body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {answer}");
         let told = refused(path, "access_denied", &answer);
         assert!(told.contains(reason), "{path}: {told}");
     }
+    let mut told = Vec::new();
     for model in ["vectors", "absent"] {
         let path = format!("/v1/capabilities?model={model}");
         let (status, answer) = pumas.get(key, &path).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
         refused(&path, "access_denied", &answer);
+        told.push(answer);
+        told.push(pumas.post(key, "/v1/chat/completions", chat(model)).await.1);
     }
+    assert_eq!(told[..2], told[2..], "a key cannot tell the two apart");
     assert!(pumas.sent_to_runtime().is_empty());
 
     // Changing the grant takes effect at the next request.
@@ -271,6 +275,34 @@ async fn a_key_that_is_not_valid_is_401_on_every_route_and_never_the_owner() {
         pumas.get(Some(&revoked), "/v1/models").await.0,
         StatusCode::OK
     );
+    // The value it had before is refused while the key is still good.
+    let (status, answer) = pumas.get(Some(&rotated), "/v1/models").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(refused("/v1/models", "unauthenticated", &answer).contains("rotated"));
+    // So is a good one that is not sent as it should be.
+    for header in [
+        revoked.clone(),
+        format!("Token {revoked}"),
+        format!("Bearer \"{revoked}\""),
+        format!("Bearer {}", revoked.to_uppercase()),
+        format!("Bearer {revoked}\u{e9}"),
+        format!("Bearer <{revoked}>"),
+        format!("Bearer:{revoked}"),
+        format!("Bearer \u{feff}{revoked}"),
+        format!("Bearer {}", &revoked[..10]),
+    ] {
+        let answer = reqwest::Client::new()
+            .get(format!("http://{}/v1/models", pumas.server.addr()))
+            .header(
+                "authorization",
+                reqwest::header::HeaderValue::from_bytes(header.as_bytes()).unwrap(),
+            )
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
+        assert!(!answer.text().await.unwrap().contains(&revoked[6..]));
+    }
     pumas.policy.revoke_endpoint_key(id).await.unwrap();
     let unknown = format!("pumas_0123456789abcdef_{}", "0".repeat(64));
     let missing = "/v1/artifacts/00000000000000000000000000000000";

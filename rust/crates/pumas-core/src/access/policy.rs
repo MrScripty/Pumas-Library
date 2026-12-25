@@ -457,31 +457,15 @@ impl AccessPolicy {
         })
     }
 
-    /// Replace every single-model grant of `principal` with `requests`, in
-    /// their order, in one change. Its other grants stay.
+    /// Replace every single-model grant of `principal` with the ones that
+    /// `next` makes of them, in its order, in one change: no other change
+    /// comes between. Its other grants stay. An error of `next` is the
+    /// reason nothing changed.
     pub fn replace_model_grants(
         &self,
         principal: &Principal,
-        requests: Vec<GrantRequest>,
+        next: impl FnOnce(&[Grant]) -> Result<Vec<GrantRequest>, String>,
     ) -> Result<Vec<Grant>, AccessError> {
-        for request in &requests {
-            request.validate()?;
-            if request.principal != *principal
-                || !matches!(request.selector, ModelSelector::Model { .. })
-            {
-                return Err(AccessError::invalid(
-                    "only single-model grants of one principal can be replaced together",
-                ));
-            }
-        }
-        for (index, request) in requests.iter().enumerate() {
-            if requests[..index]
-                .iter()
-                .any(|earlier| earlier.selector == request.selector)
-            {
-                return Err(AccessError::invalid("a model is granted twice"));
-            }
-        }
         self.change(|document| {
             self.check_principal(principal)?;
             let is_replaced = |grant: &Grant| {
@@ -491,6 +475,23 @@ impl AccessPolicy {
             let (old, kept) = document.grants.drain(..).partition(is_replaced);
             document.grants = kept;
             let old: Vec<Grant> = old;
+            let requests = next(&old).map_err(AccessError::invalid)?;
+            for (index, request) in requests.iter().enumerate() {
+                request.validate()?;
+                if request.principal != *principal
+                    || !matches!(request.selector, ModelSelector::Model { .. })
+                {
+                    return Err(AccessError::invalid(
+                        "only single-model grants of one principal can be replaced together",
+                    ));
+                }
+                if requests[..index]
+                    .iter()
+                    .any(|earlier| earlier.selector == request.selector)
+                {
+                    return Err(AccessError::invalid("a model is granted twice"));
+                }
+            }
             let first = document.grants.len();
             for request in requests {
                 let earlier = old.iter().find(|grant| grant.selector == request.selector);
@@ -718,11 +719,17 @@ impl AccessPolicy {
         })
     }
 
-    /// Whether a bearer token is meant as an endpoint key, valid or not.
-    /// Anything else (such as the placeholder many OpenAI clients insist on
-    /// sending) is not one.
-    pub fn is_endpoint_key(presented: &str) -> bool {
-        keys::resembles_key(presented)
+    /// Whether text holds an endpoint key, or most of one, so it must not be
+    /// shown.
+    pub fn is_endpoint_key(text: &str) -> bool {
+        keys::resembles_key(text)
+    }
+
+    /// Whether an `Authorization` value is meant as an endpoint key, valid
+    /// or not: something in it starts as every key does. Anything else (such
+    /// as the placeholder many OpenAI clients insist on sending) is not one.
+    pub fn claims_endpoint_key(authorization: &str) -> bool {
+        keys::holds_key_start(authorization)
     }
 
     /// The principal a presented endpoint key establishes, or why it is

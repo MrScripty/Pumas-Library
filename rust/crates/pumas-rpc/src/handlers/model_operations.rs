@@ -271,7 +271,6 @@ pub async fn handle_served_models(State(state): State<Arc<AppState>>, caller: Ca
         }
     };
     let mut served = snapshot.served_models;
-    served.retain(|model| caller.decide(&policy, &model.model_id, &[]).is_allowed());
     served.sort_by(|left, right| {
         served_alias(left)
             .cmp(served_alias(right))
@@ -286,6 +285,9 @@ pub async fn handle_served_models(State(state): State<Arc<AppState>>, caller: Ca
             .entry(served_alias(model).to_owned())
             .or_default() += 1;
     }
+    // Only now: a request by a shared name needs its profile also when the
+    // caller may not use the other model of that name.
+    served.retain(|model| caller.decide(&policy, &model.model_id, &[]).is_allowed());
     let described =
         futures::future::join_all(served.iter().map(|model| describe(&state, model))).await;
     let licenses = futures::future::join_all(

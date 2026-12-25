@@ -14,11 +14,11 @@ use axum::http::Request;
 use axum::response::Response;
 use futures::future::BoxFuture;
 use pumas_library::access::{
-    AccessPolicy, Grant, GrantRequest, ModelRef, ModelSelector, Principal,
+    AccessPolicy, Grant, GrantRequest, ModelRef, ModelSelector, OperationName, Principal,
 };
 use pumas_library::secret_store::{MemorySecrets, SecretKind};
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -231,6 +231,11 @@ fn start(install: bool) -> Harness {
         host,
         access,
     }
+}
+
+fn policy_file(root: &Path) -> PathBuf {
+    root.join("metadata")
+        .join(pumas_library::access::POLICY_FILE)
 }
 
 fn open_access(root: &Path, secrets: &pumas_library::secret_store::SecretStore) -> AccessPolicy {
@@ -1767,6 +1772,12 @@ const STATUS_V0_9_0: &str = include_str!("../../tests/fixtures/connector_v0_9_0/
 
 /// A connector whose settings v0.9.0 left, not started yet by this version.
 fn start_from_v0_9_0() -> Harness {
+    start_from_v0_9_0_after(|_| ())
+}
+
+/// The same, with `prepare` run on the policy file's path once the policy is
+/// open and before the connector starts.
+fn start_from_v0_9_0_after(prepare: impl FnOnce(&Path)) -> Harness {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("connectors");
     install_fake(&root.join(CONNECTOR));
@@ -1780,6 +1791,7 @@ fn start_from_v0_9_0() -> Harness {
     let host = FakeHost::new();
     host.serve(&["llm/qwen/qwen3-8b", "llm/meta/llama-3"]);
     let access = open_access(&root, &secrets);
+    prepare(&policy_file(&root));
     let supervisor = supervise(&root, &secrets, &host, &access);
     Harness {
         _dir: dir,
@@ -1856,6 +1868,9 @@ async fn v0_9_0_settings_become_grants_once_and_the_connector_is_as_it_was() {
                 .is_some_and(|picks| picks.len() == 2)
         })
         .await;
+    // Nor would an earlier version share it.
+    let copy = harness.settings()["picked_models"].clone();
+    assert_eq!(copy.as_array().unwrap().len(), 2);
     harness.restart().await;
     assert_eq!(harness.granted(), names[1..]);
     harness.pick(&["llm/meta/llama-3"]).await;
@@ -1875,12 +1890,7 @@ async fn v0_9_0_settings_wait_for_a_policy_that_can_be_read() {
     }
     let mut harness = start_from_v0_9_0();
     harness.supervisor.shutdown().await;
-    let policy = harness
-        .dir
-        .parent()
-        .unwrap()
-        .join("metadata")
-        .join(pumas_library::access::POLICY_FILE);
+    let policy = policy_file(harness.dir.parent().unwrap());
     std::fs::write(&policy, "{").unwrap();
     std::fs::write(harness.dir.join("settings.json"), SETTINGS_V0_9_0).unwrap();
     harness.restart().await;
@@ -1899,6 +1909,129 @@ async fn v0_9_0_settings_wait_for_a_policy_that_can_be_read() {
     std::fs::remove_file(&policy).unwrap();
     harness.restart().await;
     assert_eq!(harness.granted().len(), 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_takeover_that_cannot_be_saved_is_tried_again_and_loses_nothing() {
+    if !on_this_host() {
+        return;
+    }
+    // The policy file cannot be written while a directory has its name.
+    let block = |file: &Path| std::fs::create_dir_all(file).unwrap();
+    let change = |picked: Option<&str>| {
+        Command::SetPolicy(Box::new(SetConnectorPolicyParams {
+            connector_id: CONNECTOR.into(),
+            picked_models: picked.map(|model| {
+                vec![ConnectorModelPick {
+                    model_id: model.into(),
+                    alias: None,
+                }]
+            }),
+            allowed_endpoints: Some(vec!["chat".into()]),
+            allow_tools: None,
+            vouched_only: None,
+        }))
+    };
+    let harness = start_from_v0_9_0_after(block);
+    let file = policy_file(harness.dir.parent().unwrap());
+    harness
+        .wait("the reason", |status| !status["last_error"].is_null())
+        .await;
+    let refused = harness.command(change(None)).await;
+    assert_eq!(refused["success"], false, "{refused}");
+    assert_eq!(
+        harness.settings()["picked_models"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    // A choice made from the empty list does not replace the models that
+    // were not on it.
+    std::fs::remove_dir(&file).unwrap();
+    let refused = harness.command(change(Some("llm/meta/llama-3"))).await;
+    assert_eq!(refused["success"], false, "{refused}");
+    assert!(refused["reason"].as_str().unwrap().contains("choose again"));
+    assert_eq!(harness.granted().len(), 3);
+    // Now that it is shown, the choice is the owner's.
+    let endpoints = harness.command(change(None)).await;
+    assert_eq!(endpoints["success"], true, "{endpoints}");
+    assert_eq!(harness.granted().len(), 3);
+    for grant in harness.grants() {
+        assert_eq!(
+            serde_json::to_value(grant.operations).unwrap(),
+            json!(["chat"])
+        );
+    }
+
+    // Without a choice by the owner, any event finishes the takeover. A
+    // grant made meanwhile does not change what the others are for.
+    let harness = start_from_v0_9_0_after(block);
+    harness
+        .wait("the reason", |status| !status["last_error"].is_null())
+        .await;
+    std::fs::remove_dir(policy_file(harness.dir.parent().unwrap())).unwrap();
+    let other = GrantRequest::new(
+        Principal::plugin(CONNECTOR).unwrap(),
+        ModelSelector::Model {
+            model: ModelRef::local("llm/other/second").unwrap(),
+        },
+    )
+    .with_alias("second")
+    .with_operations([OperationName::parse("chat").unwrap()]);
+    harness.access.set_grant(other).unwrap();
+    harness
+        .wait("the models taken over", |status| {
+            status["policy"]["picked_models"]
+                .as_array()
+                .is_some_and(|picks| picks.len() == 4)
+        })
+        .await;
+    for grant in harness.grants() {
+        let endpoints = match grant.alias.as_deref() {
+            Some("second") => json!(["chat"]),
+            _ => json!(["chat", "images"]),
+        };
+        assert_eq!(serde_json::to_value(grant.operations).unwrap(), endpoints);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn settings_that_cannot_be_read_are_kept_until_the_owner_changes_one() {
+    if !on_this_host() {
+        return;
+    }
+    let mut harness = start_from_v0_9_0();
+    harness
+        .wait("the takeover", |status| {
+            status["policy"]["picked_models"]
+                .as_array()
+                .is_some_and(|picks| picks.len() == 3)
+        })
+        .await;
+    harness.supervisor.shutdown().await;
+    let file = harness.dir.join("settings.json");
+    std::fs::write(&file, "{").unwrap();
+    harness.restart().await;
+    harness
+        .wait("the reason", |status| !status["last_error"].is_null())
+        .await;
+    let removed = harness.grants().remove(0);
+    harness.access.remove_grant(&removed.id).unwrap();
+    harness
+        .wait("the removed model gone", |status| {
+            status["policy"]["picked_models"]
+                .as_array()
+                .is_some_and(|picks| picks.len() == 2)
+        })
+        .await;
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{");
+    harness.pick(&["llm/meta/llama-3"]).await;
+    assert_eq!(harness.settings()["version"], 1);
+    assert_eq!(
+        harness.granted(),
+        [("llm/meta/llama-3".into(), "llama-3".into())]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

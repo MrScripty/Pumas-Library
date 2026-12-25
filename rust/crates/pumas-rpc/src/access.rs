@@ -15,7 +15,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use pumas_library::access::{
-    AccessPolicy, AccessQuery, Decision, Denial, KeyRefusalCode, ModelRef, OperationName, Principal,
+    AccessPolicy, AccessQuery, Decision, Denial, DenialCode, KeyRefusalCode, ModelRef,
+    OperationName, Principal,
 };
 use serde_json::json;
 use std::sync::Arc;
@@ -72,6 +73,23 @@ impl Caller {
         })
     }
 
+    /// What this caller is told of a denial. A model it has not been granted
+    /// and one that is not served read the same, so names cannot be tried out
+    /// to find what the owner has.
+    pub(crate) fn told(&self, denial: Denial) -> Denial {
+        let hidden = matches!(
+            denial.code,
+            DenialCode::UnknownModel | DenialCode::ModelNotGranted
+        );
+        if self.is_owner() || !hidden {
+            return denial;
+        }
+        Denial {
+            code: DenialCode::ModelNotGranted,
+            reason: "this caller has not been granted a model of this name".to_owned(),
+        }
+    }
+
     /// The denial for a name no served model has.
     pub(crate) fn unknown_model(&self, policy: &AccessPolicy) -> Option<Denial> {
         policy
@@ -115,6 +133,16 @@ pub(crate) fn capability_names(capability: Capability) -> Vec<OperationName> {
     .collect()
 }
 
+/// The names a capability is granted by at the OpenAI route that runs it. A
+/// route asks for the main capability of its endpoint, whatever the request
+/// holds, so a grant of another one that shares the endpoint does not open
+/// it.
+pub(crate) fn route_names(capability: Capability) -> Vec<OperationName> {
+    crate::handlers::openai_endpoint_name(capability)
+        .and_then(|endpoint| OperationName::parse(endpoint).ok())
+        .map_or_else(|| capability_names(capability), equivalent_names)
+}
+
 /// The names of the operation that goes by `name`: itself and, for the main
 /// capability of an OpenAI endpoint, that endpoint; or the reverse.
 pub(crate) fn equivalent_names(name: OperationName) -> Vec<OperationName> {
@@ -140,20 +168,25 @@ pub(crate) fn operation_names() -> std::collections::BTreeSet<OperationName> {
         .collect()
 }
 
-/// An endpoint key in `Authorization`, when the request carries one. A
-/// bearer token that is not in the form of an endpoint key is not one: many
+/// What `Authorization` presents as an endpoint key, when the request
+/// carries one. A credential that does not start as a key is not one: many
 /// OpenAI clients send a placeholder, and `/v1` ignores it, as it always has.
+/// One that does, but is quoted, has no `Bearer` or is garbled, is a key that
+/// is not valid, never no key.
 fn endpoint_key(headers: &HeaderMap) -> Option<&str> {
     headers
         .get_all(header::AUTHORIZATION)
         .iter()
-        .filter_map(|value| {
-            let (scheme, token) = value.to_str().ok()?.split_once(' ')?;
-            scheme
-                .eq_ignore_ascii_case("bearer")
-                .then_some(token.trim())
+        .find(|value| AccessPolicy::claims_endpoint_key(&String::from_utf8_lossy(value.as_bytes())))
+        .map(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|text| text.trim().split_once(' '))
+                .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
+                // Empty text is no key's value.
+                .map_or("", |(_, token)| token.trim())
         })
-        .find(|token| AccessPolicy::is_endpoint_key(token))
 }
 
 /// Gateway middleware: establish the caller, or refuse with the reason. A

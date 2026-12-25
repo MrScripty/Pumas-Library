@@ -38,11 +38,24 @@ pub(super) fn generate(id: &str) -> Secret {
 /// Whether the text is meant as a key, whole and valid or not: it starts
 /// with a key id in a key's form, whatever the case.
 pub(super) fn resembles_key(text: &str) -> bool {
-    text.get(..PREFIX.len())
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX))
+    has_prefix(text)
         && text[PREFIX.len()..]
             .get(..KEY_ID_LEN)
             .is_some_and(|id| id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+/// Whether the text starts as a key does, whatever the case.
+pub(super) fn has_prefix(text: &str) -> bool {
+    text.get(..PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(PREFIX))
+}
+
+/// Whether a word in the text starts as a key does, whatever stands around
+/// it.
+pub(super) fn holds_key_start(text: &str) -> bool {
+    let in_word = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    text.char_indices()
+        .any(|(at, _)| has_prefix(&text[at..]) && !text[..at].ends_with(in_word))
 }
 
 /// The key id a presented key names, when it has the form of one.

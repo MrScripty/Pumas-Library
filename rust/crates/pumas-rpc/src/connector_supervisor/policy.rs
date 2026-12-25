@@ -36,13 +36,10 @@ pub(super) struct Pick {
     operations: Option<BTreeSet<OperationName>>,
 }
 
-/// The models granted to `principal`, in the order the owner chose them.
-pub(super) fn picks(
-    access: &AccessPolicy,
-    principal: &Principal,
-    routable: &BTreeSet<ConnectorEndpoint>,
-) -> Vec<Pick> {
-    let pick = |grant: Grant| {
+/// The models that a connector's grants share, in the order the owner chose
+/// them.
+pub(super) fn picks(grants: &[Grant], routable: &BTreeSet<ConnectorEndpoint>) -> Vec<Pick> {
+    let pick = |grant: &Grant| {
         let ModelSelector::Model {
             model: ModelRef::Local(model_id),
         } = &grant.selector
@@ -64,11 +61,7 @@ pub(super) fn picks(
             operations: grant.operations.clone(),
         })
     };
-    access
-        .grants_of(principal)
-        .into_iter()
-        .filter_map(pick)
-        .collect()
+    grants.iter().filter_map(pick).collect()
 }
 
 /// The grant that shares `model` for `endpoints`.

@@ -480,11 +480,7 @@ pub async fn handle_openai_models(
             let listed = partition_model_list(response.snapshot, torch_unready);
             let mut facts = model_list_facts(&state, &listed.routable).await;
             for ((model_id, _), model_facts) in &mut facts {
-                model_facts.narrow(|capability| {
-                    caller
-                        .decide(&policy, model_id, &access::capability_names(capability))
-                        .is_allowed()
-                });
+                model_facts.narrow(|names| caller.decide(&policy, model_id, names).is_allowed());
             }
             let remote = super::remote_models::granted(&state, &policy, &caller);
             model_list_response(listed, &works, &facts, &remote)
@@ -590,14 +586,29 @@ struct ModelListFacts {
     /// The caller may not use everything the model does, so only `available`
     /// names its work.
     narrowed: bool,
+    /// Of `available`, what the caller may use only as a model operation:
+    /// the OpenAI route that also runs it asks for more.
+    not_by_endpoint: Vec<Capability>,
 }
 
 impl ModelListFacts {
-    /// Keep only the capabilities the caller may use.
-    fn narrow(&mut self, allowed: impl Fn(Capability) -> bool) {
+    /// Keep only the capabilities whose names the caller is `allowed`.
+    fn narrow(&mut self, allowed: impl Fn(&[OperationName]) -> bool) {
+        let may_use = |capability: &Capability| allowed(&access::capability_names(*capability));
         // Judged over every capability, not only those available now.
-        self.narrowed = !Capability::ALL.into_iter().all(&allowed);
-        self.available.retain(|capability| allowed(*capability));
+        self.narrowed = !Capability::ALL.iter().all(may_use);
+        self.available.retain(may_use);
+        self.not_by_endpoint = self
+            .available
+            .iter()
+            .copied()
+            .filter(|capability| !allowed(&access::route_names(*capability)))
+            .collect();
+    }
+
+    /// The OpenAI endpoint the caller can reach the capability through.
+    fn endpoint_name(&self, capability: Capability) -> Option<&'static str> {
+        openai_endpoint_name(capability).filter(|_| !self.not_by_endpoint.contains(&capability))
     }
 }
 
@@ -679,6 +690,7 @@ fn model_list_facts_for(
         device: build_device
             .or_else(|| super::served_device::served_model_device(model, runtime_gpu_kinds)),
         narrowed: false,
+        not_by_endpoint: Vec::new(),
     }
 }
 
@@ -1789,7 +1801,7 @@ fn openai_model_entry_with(
             if let Some(label) = work_label(*capability) {
                 add_label(label);
             }
-            match openai_endpoint_name(*capability) {
+            match facts.endpoint_name(*capability) {
                 Some(endpoint) => add_label(endpoint),
                 None => {
                     let name = super::model_operations::enum_name(capability);
@@ -1988,14 +2000,10 @@ async fn images_unsupported_by(
     let mut facts = model_list_facts(state, std::slice::from_ref(served)).await;
     if let Ok(policy) = state.api.access_policy() {
         for facts in facts.values_mut() {
-            facts.narrow(|capability| {
+            facts.narrow(|names| {
                 access
                     .caller
-                    .decide(
-                        &policy,
-                        &served.model_id,
-                        &access::capability_names(capability),
-                    )
+                    .decide(&policy, &served.model_id, names)
                     .is_allowed()
             });
         }
@@ -2022,7 +2030,7 @@ fn served_work_names(facts: &ModelListFacts) -> Vec<String> {
     let mut endpoints = Vec::new();
     let mut operations = Vec::new();
     for capability in &facts.available {
-        let (names, name) = match openai_endpoint_name(*capability) {
+        let (names, name) = match facts.endpoint_name(*capability) {
             Some(endpoint) => (&mut endpoints, endpoint.to_owned()),
             None => (
                 &mut operations,
@@ -2113,7 +2121,7 @@ pub(super) async fn find_selected_served_model(
         }
     };
     Ok(match denial {
-        Some(denial) => OpenAiServedModelLookup::Denied(denial),
+        Some(denial) => OpenAiServedModelLookup::Denied(access.caller.told(denial)),
         None => found,
     })
 }

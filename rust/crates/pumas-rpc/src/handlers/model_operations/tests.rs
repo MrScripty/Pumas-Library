@@ -440,6 +440,17 @@ async fn record_with(
     alias: &str,
     parsers: pumas_library::models::ServedOutputParsers,
 ) {
+    record_model(state, endpoint, profile, alias, "models/llama", parsers).await
+}
+
+async fn record_model(
+    state: &AppState,
+    endpoint: &str,
+    profile: &str,
+    alias: &str,
+    model_id: &str,
+    parsers: pumas_library::models::ServedOutputParsers,
+) {
     let mut config = RuntimeProfileConfig::default_ollama();
     config.profile_id = RuntimeProfileId::parse(profile).unwrap();
     config.provider = RuntimeProviderId::LlamaCpp;
@@ -451,7 +462,7 @@ async fn record_with(
     state
         .api
         .record_served_model(ServedModelStatus {
-            model_id: "models/llama".into(),
+            model_id: model_id.into(),
             model_alias: Some(alias.into()),
             provider: RuntimeProviderId::LlamaCpp,
             profile_id: RuntimeProfileId::parse(profile).unwrap(),
@@ -2407,6 +2418,41 @@ async fn served_models_lists_each_alias_profile_pair_once_with_capabilities() {
         .collect();
     assert_eq!(options, vec!["dimensions"]);
     assert!(futures::poll!(Box::pin(listener.accept())).is_pending());
+}
+
+#[tokio::test]
+async fn a_name_shared_with_a_model_the_caller_may_not_use_still_needs_its_profile() {
+    use pumas_library::access::{GrantRequest, ModelRef, ModelSelector, Principal};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let (_root, state) = fixture(&endpoint, Some("text-generation")).await;
+    record_model(
+        &state,
+        &endpoint,
+        "llama-other",
+        "llama",
+        "models/other",
+        Default::default(),
+    )
+    .await;
+    let policy = state.api.access_policy().unwrap();
+    policy.set_plugin("sharer", None).unwrap();
+    let model = ModelRef::local("models/llama").unwrap();
+    policy
+        .set_grant(
+            GrantRequest::new(
+                Principal::plugin("sharer").unwrap(),
+                ModelSelector::Model { model },
+            )
+            .with_alias("llama"),
+        )
+        .unwrap();
+    let caller = crate::access::Caller::connector("sharer");
+    let body = json_body(handle_served_models(State(state), caller).await).await;
+    let models = body["models"].as_array().unwrap();
+    assert_eq!(models.len(), 1, "{body}");
+    assert_eq!(models[0]["model_id"], "models/llama");
+    assert_eq!(models[0]["profile_required"], true);
 }
 
 #[tokio::test]

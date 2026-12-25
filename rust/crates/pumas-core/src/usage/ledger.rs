@@ -120,8 +120,8 @@ impl Store {
         if let Some(days) = read_settings(&self.connection)?.retention_days {
             let oldest = now_ms() - i64::from(days) * 24 * 60 * 60 * 1000;
             let transaction = self.connection.transaction()?;
-            let budgets_from = budgets_from(&self.budgets);
-            let pruned = fold::delete_keeping_spend(&transaction, oldest, budgets_from)?;
+            let budget_starts = budget_starts(&self.budgets);
+            let pruned = fold::delete_keeping_spend(&transaction, oldest, &budget_starts)?;
             transaction.commit()?;
             if pruned > 0 {
                 self.records_deleted();
@@ -375,18 +375,18 @@ fn load_budgets(connection: &Connection) -> Result<Vec<Budget>, String> {
     )
 }
 
-/// The start of the earliest period that a budget is in now. What was
-/// charged since then still counts when its record is deleted.
-fn budgets_from(budgets: &Budgets) -> Option<i64> {
+/// When the periods that the budgets are in now began. What was charged since
+/// then still counts when its record is deleted.
+fn budget_starts(budgets: &Budgets) -> Vec<i64> {
     let now = chrono::Local::now();
     let budgets = budgets.read().unwrap_or_else(PoisonError::into_inner);
     match &*budgets {
         Ok(budgets) => budgets
             .iter()
             .map(|budget| budget.period_at(now).0.timestamp_millis())
-            .min(),
+            .collect(),
         // Which periods matter is not known.
-        Err(_) => Some(i64::MIN),
+        Err(_) => vec![i64::MIN],
     }
 }
 
@@ -805,6 +805,9 @@ impl UsageLedger {
         if *principal == Principal::Owner {
             return None;
         }
+        if let Some(reason) = self.unavailable() {
+            return Some(reason.to_owned());
+        }
         let caller = Scope {
             provider: Some(provider.to_owned()),
             principal: Some(principal.to_string()),
@@ -834,8 +837,8 @@ impl UsageLedger {
                 [],
                 |row| row.get(0),
             )?;
-            let budgets_from = budgets_from(&store.budgets);
-            fold::delete_keeping_spend(&transaction, i64::MAX, budgets_from)?;
+            let budget_starts = budget_starts(&store.budgets);
+            fold::delete_keeping_spend(&transaction, i64::MAX, &budget_starts)?;
             transaction.commit()?;
             store.records_deleted();
             // So that the deleted records are not left in the file. They are
@@ -1166,6 +1169,9 @@ impl OpenRecord {
         let Some(mut state) = state else {
             return Err(unavailable("the request has ended".to_owned()));
         };
+        if state.reserved.is_some() {
+            return Err(unavailable("it was sent before".to_owned()));
+        }
         state.reserved = Some(Reserved {
             bound: bound.charge(),
             free,

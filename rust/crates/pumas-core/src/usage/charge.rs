@@ -30,6 +30,21 @@ pub struct Charge {
     pub requests: u64,
 }
 
+/// The largest count a record holds, which is SQLite's largest integer. An
+/// answer can state any number.
+pub(super) const MOST_COUNTED: u64 = i64::MAX as u64;
+
+impl Charge {
+    fn countable(self) -> Self {
+        let count = |figure: Option<u64>| figure.map(|figure| figure.min(MOST_COUNTED));
+        Self {
+            tokens: count(self.tokens),
+            images: count(self.images),
+            ..self
+        }
+    }
+}
+
 /// Where a request's cost comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
@@ -117,6 +132,7 @@ pub(super) struct Details {
 impl Details {
     /// The record of a request whose `reserved` is held.
     pub(super) fn held(reserved: Charge) -> Self {
+        let reserved = reserved.countable();
         Self {
             charged: Some(reserved.clone()),
             reserved: Some(reserved),
@@ -145,14 +161,20 @@ impl Details {
                 let reserved_cost = bound.and_then(|bound| bound.cost);
                 Self {
                     overrun: reserved_cost.is_some() && cost.amount > reserved_cost,
-                    charged: Some(Charge {
-                        currency: cost.amount.is_some().then(|| cost.unit.clone()),
-                        cost: cost.amount,
-                        // A figure the answer left out is charged as reserved.
-                        tokens: tokens.or(bound.and_then(|bound| bound.tokens)),
-                        images: images.or(bound.and_then(|bound| bound.images)),
-                        requests: 1,
-                    }),
+                    // What is not known is charged as reserved.
+                    charged: Some(
+                        Charge {
+                            currency: match cost.amount {
+                                Some(_) => Some(cost.unit.clone()),
+                                None => bound.and_then(|bound| bound.currency.clone()),
+                            },
+                            cost: cost.amount.or(reserved_cost),
+                            tokens: tokens.or(bound.and_then(|bound| bound.tokens)),
+                            images: images.or(bound.and_then(|bound| bound.images)),
+                            requests: 1,
+                        }
+                        .countable(),
+                    ),
                     settlement: Some(SettlementKind::Settled),
                     cost: Some(cost),
                     ..held

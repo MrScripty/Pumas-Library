@@ -97,6 +97,7 @@ pub(super) fn effective_pricing(
             observed_at: owner.entered_at.clone(),
             prices: owner.prices.clone(),
             unread: Vec::new(),
+            unread_units: Vec::new(),
             stale_reason: None,
         }),
         _ => model.pricing.clone(),

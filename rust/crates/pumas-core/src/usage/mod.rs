@@ -28,7 +28,7 @@ pub use budget::{
 };
 pub use charge::{Charge, CostSource, PriceBasis, RequestCost, Settlement, BUDGET_CURRENCY};
 pub use ledger::{OpenRecord, UsageLedger, LEDGER_FILE};
-pub use money::{amount_text, Nanos};
+pub use money::{amount_text, Nanos, Parts};
 pub use record::{
     CarriedOver, ConnectorScope, Label, Outcome, RequestStart, UsageAmounts, UsageUnit, APP_HEADER,
     GROUP_HEADER, REFUSED_BY_CONNECTOR,

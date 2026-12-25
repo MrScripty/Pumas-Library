@@ -1,4 +1,4 @@
-use super::super::pricing::{PriceCondition, UtcWindow};
+use super::super::pricing::{OldPrice, PriceCondition, UtcWindow};
 use super::*;
 
 fn price(unit: PriceUnit, amount: &str, condition: Option<PriceCondition>) -> Price {
@@ -19,6 +19,7 @@ fn pricing(prices: Vec<Price>) -> ModelPricing {
         observed_at: "2026-12-25T00:00:00Z".into(),
         prices,
         unread: Vec::new(),
+        unread_units: Vec::new(),
         stale_reason: None,
     }
 }
@@ -30,6 +31,7 @@ fn shape(input: u64, output: u64) -> RequestShape {
         input_images: 0,
         images: 0,
         media: BTreeSet::new(),
+        output: BTreeSet::new(),
         cache_writes: CacheWrites::None,
         tier: None,
         uncounted: None,
@@ -230,4 +232,178 @@ fn images_made_are_priced_each() {
     };
     let cost = quote.cost(&used).unwrap();
     assert_eq!(cost.amount.unwrap().to_string(), "0.08");
+}
+
+#[test]
+fn a_prompt_longer_than_the_prices_reach_has_no_bound() {
+    let up_to = |tokens| {
+        when(PriceCondition {
+            prompt_tokens_up_to: Some(tokens),
+            ..Default::default()
+        })
+    };
+    let over = |tokens| {
+        when(PriceCondition {
+            prompt_tokens_over: Some(tokens),
+            ..Default::default()
+        })
+    };
+    let short = vec![
+        price(PriceUnit::InputToken, "3", up_to(123_000)),
+        price(PriceUnit::OutputToken, "12", up_to(123_000)),
+    ];
+    let mut prices = pricing(short);
+    assert!(bound(&prices, &shape(123_000, 1_000)).is_ok());
+    let refused = bound(&prices, &shape(1_000_000, 1_000)).unwrap_err();
+    assert!(refused.contains("a prompt of 123001 tokens"), "{refused}");
+    // Prices that leave out some lengths.
+    prices.prices.extend([
+        price(PriceUnit::InputToken, "6", over(200_000)),
+        price(PriceUnit::OutputToken, "24", over(200_000)),
+    ]);
+    let refused = bound(&prices, &shape(1_000_000, 1_000)).unwrap_err();
+    assert!(refused.contains("a prompt of 123001 tokens"), "{refused}");
+    prices.prices.truncate(2);
+    prices.prices.extend([
+        price(PriceUnit::InputToken, "6", over(123_000)),
+        price(PriceUnit::OutputToken, "24", over(123_000)),
+    ]);
+    assert_eq!(bound(&prices, &shape(1_000_000, 1_000)).unwrap(), "6.024");
+    // An earlier price counts only where the prompt can reach it.
+    prices.prices[2].old = Some(OldPrice {
+        observed_at: "2026-01-01T00:00:00Z".into(),
+        reason: "the cell says ask".into(),
+    });
+    assert!(bound(&prices, &shape(100_000, 1_000)).is_ok());
+    let refused = bound(&prices, &shape(1_000_000, 1_000)).unwrap_err();
+    assert!(refused.contains("the cell says ask"), "{refused}");
+    // A standard price of the unit is there and could not be read.
+    let unread = ModelPricing {
+        unread: vec!["long prompts: ask".into()],
+        unread_units: vec![PriceUnit::InputToken],
+        ..pricing(text())
+    };
+    let refused = bound(&unread, &shape(1, 1)).unwrap_err();
+    assert!(refused.contains("long prompts: ask"), "{refused}");
+}
+
+#[test]
+fn what_an_answer_can_hold_besides_text_is_reserved_at_its_own_price() {
+    let kind = |modality| {
+        when(PriceCondition {
+            modalities: vec![modality],
+            ..Default::default()
+        })
+    };
+    let mut prices = text();
+    prices.push(price(
+        PriceUnit::OutputToken,
+        "80",
+        kind(RemoteModality::Audio),
+    ));
+    let prices = pricing(prices);
+    let of = |output: &[RemoteModality]| RequestShape {
+        output: output.iter().copied().collect(),
+        ..shape(0, 1_000_000)
+    };
+    assert_eq!(bound(&prices, &of(&[])).unwrap(), "15.00");
+    let both = of(&[RemoteModality::Text, RemoteModality::Audio]);
+    assert_eq!(bound(&prices, &both).unwrap(), "80.00");
+    assert_eq!(
+        bound(&prices, &of(&[RemoteModality::Audio])).unwrap(),
+        "80.00"
+    );
+    // The answer does not say how many of its tokens were text.
+    let used = Used {
+        output_tokens: 10,
+        ..Default::default()
+    };
+    let quote = |shape| Quote::new(Some(&prices), shape, Utc::now()).unwrap();
+    assert!(quote(&both).cost(&used).is_err());
+    assert!(quote(&of(&[])).cost(&used).is_ok());
+}
+
+#[test]
+fn no_answer_within_the_shape_costs_more_than_its_bound() {
+    let condition = |over, up_to, ttl| {
+        when(PriceCondition {
+            prompt_tokens_over: over,
+            prompt_tokens_up_to: up_to,
+            cache_ttl_seconds: ttl,
+            ..Default::default()
+        })
+    };
+    let mut prices = Vec::new();
+    for (over, up_to, times) in [(None, Some(1_000), 1), (Some(1_000), None, 2)] {
+        let mut add = |unit, amount: u32, ttl| {
+            let amount = (amount * times).to_string();
+            prices.push(price(unit, &amount, condition(over, up_to, ttl)));
+        };
+        add(PriceUnit::InputToken, 4, None);
+        add(PriceUnit::CachedInputToken, 1, None);
+        // No price for the shortest time that others have.
+        add(PriceUnit::CacheWriteToken, 5, Some(1_800));
+        add(PriceUnit::CacheWriteToken, 8, Some(43_200));
+        add(PriceUnit::OutputToken, 20, None);
+        add(PriceUnit::ReasoningToken, 25, None);
+    }
+    prices.push(price(PriceUnit::Request, "0.001", None));
+    let prices = pricing(prices);
+    for writes in [CacheWrites::Short, CacheWrites::Asked] {
+        for (most_in, most_out) in [(900, 0), (1_000, 700), (1_001, 700), (5_000, 9)] {
+            let shape = RequestShape {
+                cache_writes: writes,
+                ..shape(most_in, most_out)
+            };
+            let quote = Quote::new(Some(&prices), &shape, Utc::now());
+            let most = upper_bound(quote.as_ref(), &shape, "USD", None)
+                .cost
+                .unwrap();
+            for input in [0, 1, 1_000, 1_001, most_in] {
+                for part in 0..=4 {
+                    let input = input.min(most_in);
+                    let written = input * part / 4;
+                    let used = Used {
+                        input_tokens: input,
+                        cached_input_tokens: input - written,
+                        cache_write_tokens: written,
+                        long_cache_write_tokens: match writes {
+                            CacheWrites::Asked => written,
+                            _ => 0,
+                        },
+                        output_tokens: most_out,
+                        reasoning_tokens: most_out * part / 4,
+                        ..Default::default()
+                    };
+                    let cost = quote.as_ref().unwrap().cost(&used).unwrap();
+                    assert!(cost.amount.unwrap() <= most, "{used:?}");
+                }
+            }
+        }
+    }
+    let short = RequestShape {
+        cache_writes: CacheWrites::Short,
+        ..shape(1_000, 0)
+    };
+    assert_eq!(bound(&prices, &short).unwrap(), "0.006");
+}
+
+#[test]
+fn tokens_cheaper_than_a_nano_do_not_cost_more_in_parts() {
+    // A tenth of a nano for each token.
+    let prices = pricing(vec![
+        price(PriceUnit::InputToken, "0.0001", None),
+        price(PriceUnit::OutputToken, "0.0001", None),
+    ]);
+    assert_eq!(bound(&prices, &shape(2, 2)).unwrap(), "0.000000001");
+    let quote = Quote::new(Some(&prices), &shape(2, 2), Utc::now()).unwrap();
+    let used = Used {
+        input_tokens: 2,
+        cached_input_tokens: 1,
+        output_tokens: 2,
+        reasoning_tokens: 1,
+        ..Default::default()
+    };
+    let cost = quote.cost(&used).unwrap().amount.unwrap();
+    assert_eq!(cost.to_string(), "0.000000001");
 }

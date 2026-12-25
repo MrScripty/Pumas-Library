@@ -12,10 +12,9 @@ use chrono::{DateTime, Utc};
 
 use super::pricing::{unit_name, Amount, ModelPricing, Price, PriceOrigin};
 use crate::plugins::remote_provider::{PriceUnit, RemoteModality};
-use crate::usage::{CostSource, Nanos, PriceBasis, RequestCost, UpperBound};
+use crate::usage::{CostSource, Nanos, Parts, PriceBasis, RequestCost, UpperBound};
 
-/// Longest life of a cache that a provider makes without being asked.
-const SHORT_CACHE_SECONDS: u64 = 300;
+const TOO_LARGE: &str = "its cost is too large to compute";
 
 /// Whether a request can write to the provider's prompt cache, which some
 /// charge more for than for input.
@@ -43,6 +42,8 @@ pub struct RequestShape {
     pub images: u64,
     /// What the input holds besides text.
     pub media: BTreeSet<RemoteModality>,
+    /// Every kind of data the output can hold. Empty: text.
+    pub output: BTreeSet<RemoteModality>,
     pub cache_writes: CacheWrites,
     /// The service tier the request selects, when not the standard one.
     pub tier: Option<String>,
@@ -87,6 +88,7 @@ pub struct Used {
 pub struct Quote {
     pricing: ModelPricing,
     media: BTreeSet<RemoteModality>,
+    output: BTreeSet<RemoteModality>,
     input_images: u64,
     tier: Option<String>,
     cache_writes: CacheWrites,
@@ -113,6 +115,11 @@ impl Quote {
         pricing.map(|pricing| Self {
             pricing: pricing.clone(),
             media: shape.media.clone(),
+            output: if shape.output.is_empty() {
+                [RemoteModality::Text].into()
+            } else {
+                shape.output.clone()
+            },
             input_images: shape.input_images,
             tier: shape.tier.clone(),
             cache_writes: shape.cache_writes,
@@ -139,22 +146,34 @@ impl Quote {
     /// Prices of `unit` that can apply.
     fn prices(&self, unit: PriceUnit, tier: Option<&str>, prompt: Prompt) -> Vec<&Price> {
         let today = self.at.date_naive();
+        let is_output = matches!(unit, PriceUnit::OutputToken | PriceUnit::ReasoningToken);
+        let is_made = |price: &Price| kinds(price).iter().any(|kind| self.output.contains(kind));
+        // Output that holds no text and has a price of its own does not cost
+        // what a general price says.
+        let own_price = is_output
+            && !self.output.contains(&RemoteModality::Text)
+            && (self.pricing.prices.iter()).any(|price| price.unit == unit && is_made(price));
         self.pricing
             .prices
             .iter()
             .filter(|price| price.unit == unit)
             .filter(|price| {
                 let Some(condition) = &price.condition else {
-                    return tier.is_none();
+                    return tier.is_none() && !own_price;
                 };
                 let same_tier = match (condition.tier.as_deref(), tier) {
                     (None, None) => true,
                     (Some(has), Some(wants)) => names_tier(has, wants),
                     _ => false,
                 };
-                let media = condition.modalities.is_empty()
-                    || condition.modalities.contains(&RemoteModality::Text)
-                    || condition.modalities.iter().any(|m| self.media.contains(m));
+                let media = if own_price {
+                    is_made(price)
+                } else {
+                    condition.modalities.is_empty()
+                        || condition.modalities.contains(&RemoteModality::Text)
+                        || is_output && is_made(price)
+                        || !is_output && condition.modalities.iter().any(|m| self.media.contains(m))
+                };
                 let over = condition.prompt_tokens_over;
                 let up_to = condition.prompt_tokens_up_to;
                 let length = match prompt {
@@ -174,11 +193,11 @@ impl Quote {
     fn highest<'a>(
         prices: impl IntoIterator<Item = &'a Price>,
         count: u64,
-    ) -> Result<Option<(Nanos, &'a Price)>, String> {
-        let mut highest: Option<(Nanos, &Price)> = None;
+    ) -> Result<Option<(Parts, &'a Price)>, String> {
+        let mut highest: Option<(Parts, &Price)> = None;
         for price in prices {
             let cost = Amount::parse(&price.amount)
-                .and_then(|amount| Nanos::of(amount, count, price.per))
+                .and_then(|amount| Parts::of(amount, count, price.per))
                 .ok_or_else(|| {
                     format!(
                         "the cost of {count} {} is too large to compute",
@@ -208,12 +227,65 @@ impl Quote {
         }
         prices.extend(self.prices(PriceUnit::CachedInputToken, tier, prompt));
         if self.cache_writes != CacheWrites::None {
-            let writes = self.prices(PriceUnit::CacheWriteToken, tier, prompt);
-            prices.extend(writes.into_iter().filter(|price| {
-                self.cache_writes == CacheWrites::Asked || lives(price) <= SHORT_CACHE_SECONDS
-            }));
+            let long = self.cache_writes == CacheWrites::Asked;
+            prices.extend(self.write_prices(tier, prompt, long));
         }
         prices
+    }
+
+    /// The prices of writing to a cache. Unless `long`, only those of the
+    /// shortest time the model has a price for.
+    fn write_prices(&self, tier: Option<&str>, prompt: Prompt, long: bool) -> Vec<&Price> {
+        let mut prices = self.prices(PriceUnit::CacheWriteToken, tier, prompt);
+        let shortest = prices.iter().map(|price| lives(price)).min();
+        prices.retain(|price| long || Some(lives(price)) == shortest);
+        prices
+    }
+
+    /// Why the prices of `unit` do not bound a prompt of up to `most` tokens.
+    /// A price that ends at some length says nothing of longer prompts, and an
+    /// earlier or unread one nothing of today.
+    fn unsure(&self, unit: PriceUnit, tier: Option<&str>, most: u64) -> Option<String> {
+        let name = unit_name(unit);
+        if tier.is_none() && self.pricing.unread_units.contains(&unit) {
+            let note = self.pricing.unread.first().map_or("", String::as_str);
+            return Some(format!("a price for {name} could not be read: {note}"));
+        }
+        let reached = self.prices(unit, tier, Prompt::UpTo(most));
+        let old = reached.iter().find_map(|price| price.old.as_ref());
+        if let Some(old) = old {
+            return Some(format!(
+                "its price for {name} is an earlier one: {}",
+                old.reason
+            ));
+        }
+        if reached.is_empty() {
+            return None;
+        }
+        // Between two of these lengths the same prices apply.
+        let ends = (self.pricing.prices.iter())
+            .filter(|price| price.unit == unit)
+            .filter_map(|price| price.condition.as_ref())
+            .flat_map(|condition| [condition.prompt_tokens_up_to, condition.prompt_tokens_over])
+            .flatten()
+            .filter(|end| *end < most)
+            .flat_map(|end| [end, end + 1]);
+        ends.chain([most])
+            .find(|length| {
+                self.prices(unit, tier, Prompt::Exactly(*length))
+                    .iter()
+                    .all(|price| {
+                        price
+                            .condition
+                            .as_ref()
+                            .is_some_and(|c| c.utc_window.is_some())
+                    })
+            })
+            .map(|length| {
+                format!(
+                    "its price source gives no price for {name} with a prompt of {length} tokens"
+                )
+            })
     }
 
     fn output_prices(&self, tier: Option<&str>, prompt: Prompt) -> Vec<&Price> {
@@ -244,15 +316,30 @@ impl Quote {
         let input = shape.input_tokens.clone()?;
         let output = shape.output_tokens.clone()?;
         let (tier, prompt) = (self.tier.as_deref(), Prompt::UpTo(input));
-        let mut total = Nanos::ZERO;
+        let mut total = Parts::ZERO;
         let mut add = |unit, needed: bool, count, prices: Vec<&Price>| {
+            if count == 0 {
+                return Ok(());
+            }
+            // What a token can be charged as. A cached one costs no more than
+            // another.
+            let charged = match unit {
+                PriceUnit::InputToken if shape.cache_writes != CacheWrites::None => {
+                    vec![unit, PriceUnit::CacheWriteToken]
+                }
+                PriceUnit::OutputToken => vec![unit, PriceUnit::ReasoningToken],
+                unit => vec![unit],
+            };
+            for unit in charged {
+                if let Some(reason) = self.unsure(unit, tier, input) {
+                    return Err(reason);
+                }
+            }
             match Self::highest(prices, count)? {
                 Some((cost, _)) => {
-                    total = total
-                        .checked_add(cost)
-                        .ok_or("its cost is too large to compute")?;
+                    total = total.checked_add(cost).ok_or(TOO_LARGE)?;
                 }
-                None if needed && count > 0 => return Err(self.unpriced(unit, tier)),
+                None if needed => return Err(self.unpriced(unit, tier)),
                 None => {}
             }
             Ok(())
@@ -285,18 +372,14 @@ impl Quote {
             1,
             self.prices(PriceUnit::Request, tier, prompt),
         )?;
-        Ok(total)
+        total.rounded_up().ok_or_else(|| TOO_LARGE.to_owned())
     }
 
     /// The highest price of `unit` that the reservation reckoned with, for
     /// `per` of it, as a decimal amount.
     pub fn price_for(&self, unit: PriceUnit, per: u64) -> Option<String> {
         let (tier, prompt) = (self.tier.as_deref(), Prompt::UpTo(self.prompt?));
-        let prices = match unit {
-            PriceUnit::InputToken => self.input_prices(tier, prompt),
-            PriceUnit::OutputToken => self.output_prices(tier, prompt),
-            other => self.prices(other, tier, prompt),
-        };
+        let prices = self.prices(unit, tier, prompt);
         // Per billion, so that no price is rounded.
         let (_, price) = Self::highest(prices, 1_000_000_000).ok()??;
         let amount = Amount::parse(&price.amount)?;
@@ -331,20 +414,25 @@ impl Quote {
             used.tier.as_deref().or(self.tier.as_deref()),
             Prompt::Exactly(used.input_tokens),
         );
-        let mut total = Nanos::ZERO;
+        let mut total = Parts::ZERO;
         let mut add = |units: &[PriceUnit], needed: bool, count: u64, long: bool| {
             if count == 0 {
                 return Ok(());
             }
             for unit in units {
-                let mut prices = self.prices(*unit, tier, prompt);
-                if *unit == PriceUnit::CacheWriteToken && !long {
-                    prices.retain(|price| lives(price) <= SHORT_CACHE_SECONDS);
+                let prices = match unit {
+                    PriceUnit::CacheWriteToken => self.write_prices(tier, prompt, long),
+                    unit => self.prices(*unit, tier, prompt),
+                };
+                if differs_by_kind(&prices) {
+                    return Err(format!(
+                        "its {} cost more for some kinds of data, and the answer does not say how \
+                         many were of each",
+                        unit_name(*unit)
+                    ));
                 }
                 if let Some((cost, _)) = Self::highest(prices, count)? {
-                    total = total
-                        .checked_add(cost)
-                        .ok_or("its cost is too large to compute")?;
+                    total = total.checked_add(cost).ok_or(TOO_LARGE)?;
                     return Ok(());
                 }
             }
@@ -397,6 +485,7 @@ impl Quote {
         }
         add(&[Unit::InputImage], false, self.input_images, false)?;
         add(&[Unit::Request], false, 1, false)?;
+        let total = total.rounded_up().ok_or(TOO_LARGE)?;
         Ok(cost(total, CostSource::Computed, Some(self.basis())))
     }
 }
@@ -408,6 +497,27 @@ fn lives(price: &Price) -> u64 {
         .as_ref()
         .and_then(|condition| condition.cache_ttl_seconds)
         .unwrap_or(0)
+}
+
+/// The kinds of data a price is for. Empty: any.
+fn kinds(price: &Price) -> &[RemoteModality] {
+    price
+        .condition
+        .as_ref()
+        .map_or(&[], |condition| &condition.modalities)
+}
+
+/// Whether `prices` hold different ones for text and for other data.
+fn differs_by_kind(prices: &[&Price]) -> bool {
+    let is_text = |price: &&&Price| {
+        let kinds = kinds(price);
+        kinds.is_empty() || kinds.contains(&RemoteModality::Text)
+    };
+    let (text, other): (Vec<&&Price>, _) = prices.iter().partition(is_text);
+    !text.is_empty()
+        && other
+            .iter()
+            .any(|price| text.iter().all(|text| text.amount != price.amount))
 }
 
 /// Whether a price list's tier (`Fast mode`) is the one a request or answer

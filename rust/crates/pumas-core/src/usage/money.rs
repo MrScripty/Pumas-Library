@@ -37,24 +37,48 @@ impl Nanos {
     /// `amount` of the currency for each `per` of a unit, times `count` of
     /// it, rounded up. `None` when the result is more than a record can hold.
     pub fn of(amount: Amount, count: u64, per: u64) -> Option<Self> {
-        let (digits, scale) = amount.parts();
-        if digits == 0 || count == 0 {
-            return Some(Self::ZERO);
-        }
-        let mut whole = digits
-            .checked_mul(count.into())?
-            .checked_mul(PER_UNIT.into())?;
-        // Dividing step by step, rounded up each time, ends at the same
-        // number as dividing by the product at once.
-        for _ in 0..scale {
-            whole = whole.div_ceil(10);
-        }
-        Self::new(whole.div_ceil(u128::from(per.max(1))))
+        Parts::of(amount, count, per)?.rounded_up()
     }
 
     /// An amount a person or a provider states (`5`, `0.0125`), rounded up.
     pub fn parse(text: &str) -> Option<Self> {
         Self::of(Amount::parse(text)?, 1, 1)
+    }
+}
+
+/// An amount in billionths of a nano, for adding up the parts of a price:
+/// rounding each part to a nano would make the sum more than the whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Parts(u128);
+
+impl Parts {
+    pub const ZERO: Self = Self(0);
+    /// Decimals after the currency's unit.
+    const DECIMALS: u32 = 18;
+
+    /// As [`Nanos::of`].
+    pub fn of(amount: Amount, count: u64, per: u64) -> Option<Self> {
+        let (digits, scale) = amount.parts();
+        if digits == 0 || count == 0 {
+            return Some(Self::ZERO);
+        }
+        let mut whole = digits.checked_mul(count.into())?;
+        whole = whole.checked_mul(10u128.pow(Self::DECIMALS.saturating_sub(scale)))?;
+        // Dividing step by step, rounded up each time, ends at the same
+        // number as dividing by the product at once.
+        for _ in Self::DECIMALS..scale {
+            whole = whole.div_ceil(10);
+        }
+        Some(Self(whole.div_ceil(u128::from(per.max(1)))))
+    }
+
+    pub fn checked_add(self, other: Self) -> Option<Self> {
+        self.0.checked_add(other.0).map(Self)
+    }
+
+    /// `None` when it is more than a record can hold.
+    pub fn rounded_up(self) -> Option<Nanos> {
+        Nanos::new(self.0.div_ceil(u128::from(PER_UNIT)))
     }
 }
 

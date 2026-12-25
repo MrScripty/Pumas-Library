@@ -1,20 +1,37 @@
 //! Several records made one.
 
 use rusqlite::{params, Connection};
+use std::collections::BTreeSet;
 
 /// The `route` of a row that stands for deleted records: only what they were
 /// charged, for the budgets whose period they are in. Reports leave it out.
 pub(super) const KEPT_FOR_BUDGETS: &str = "kept for budgets";
 
-/// Delete the finished records from before `before`. What those since
-/// `budgets_from` were charged is kept, by day, provider and caller, so that
-/// deleting records gives no budget room. Returns how many rows are gone.
+/// Delete the finished records from before `before`. What those since the
+/// earliest of `budget_starts`, when the budgets' periods began, were charged
+/// is kept, by day, provider and caller, so that deleting records gives no
+/// budget room. A day in which a period began is kept in two parts. Returns
+/// how many records are gone.
 pub(super) fn delete_keeping_spend(
     connection: &Connection,
     before: i64,
-    budgets_from: Option<i64>,
+    budget_starts: &[i64],
 ) -> rusqlite::Result<usize> {
     let gone = "ended_ms IS NOT NULL AND started_ms < ?1 AND ended_ms < ?1";
+    let budgets_from = budget_starts.iter().min();
+    let parts: String = budget_starts
+        .iter()
+        .collect::<BTreeSet<_>>()
+        .iter()
+        .map(|start| format!(", started_ms >= {start}"))
+        .collect();
+    // Figures an answer stated can be too large to add up. Those records keep
+    // a row each.
+    let fits: Vec<String> = ["cost", "tokens", "images"]
+        .iter()
+        .map(|part| format!("TOTAL(json_extract(details, '$.charged.{part}')) OVER kind < 9e18"))
+        .collect();
+    let fits = fits.join(" AND ");
     connection.execute_batch("DROP TABLE IF EXISTS temp.kept;")?;
     connection.execute(
         &format!(
@@ -26,16 +43,29 @@ pub(super) fn delete_keeping_spend(
                     SUM(json_extract(details, '$.charged.tokens')) AS tokens,
                     SUM(json_extract(details, '$.charged.images')) AS images,
                     SUM(json_extract(details, '$.charged.requests')) AS requests
-             FROM requests
-             WHERE {gone} AND started_ms >= ?2
-                   AND json_extract(details, '$.charged.requests') > 0
-             GROUP BY date(started_ms / 1000, 'unixepoch', 'localtime'),
-                      principal, user_label, provider, currency"
+             FROM (
+                 SELECT *, IIF({fits}, 0, id) AS alone,
+                        date(started_ms / 1000, 'unixepoch', 'localtime') AS day
+                 FROM requests
+                 WHERE {gone} AND started_ms >= ?2
+                       AND json_extract(details, '$.charged.requests') > 0
+                 WINDOW kind AS (
+                     PARTITION BY date(started_ms / 1000, 'unixepoch', 'localtime'),
+                                  principal, user_label, provider,
+                                  json_extract(details, '$.charged.currency'){parts}
+                 )
+             )
+             GROUP BY day, principal, user_label, provider, currency, alone{parts}"
         ),
-        params![before, budgets_from.unwrap_or(i64::MAX)],
+        params![before, budgets_from.unwrap_or(&i64::MAX)],
     )?;
-    let deleted = connection.execute(&format!("DELETE FROM requests WHERE {gone}"), [before])?;
-    let kept = connection.execute(
+    let deleted = connection.query_row(
+        &format!("SELECT COUNT(*) FROM requests WHERE {gone} AND route <> ?2"),
+        params![before, KEPT_FOR_BUDGETS],
+        |row| row.get(0),
+    )?;
+    connection.execute(&format!("DELETE FROM requests WHERE {gone}"), [before])?;
+    connection.execute(
         "INSERT INTO requests (id, started_ms, ended_ms, calls, route, principal, user_label,
                                provider, outcome, details)
          SELECT id, started_ms, ended_ms, 0, ?1, principal, user_label, provider, 'completed',
@@ -45,5 +75,5 @@ pub(super) fn delete_keeping_spend(
         [KEPT_FOR_BUDGETS],
     )?;
     connection.execute_batch("DROP TABLE temp.kept;")?;
-    Ok(deleted.saturating_sub(kept))
+    Ok(deleted)
 }

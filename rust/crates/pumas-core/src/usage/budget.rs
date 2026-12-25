@@ -183,7 +183,11 @@ impl BudgetPeriod {
                 (back(u64::from(days.saturating_sub(1))), after(today, 1))
             }
             Self::None => {
-                let since = DateTime::from_timestamp_millis(since).unwrap_or_default();
+                // A clock set back since then dates what is charged now
+                // before the start. Everything counts until it has passed it.
+                let since = DateTime::from_timestamp_millis(since)
+                    .filter(|since| *since <= now)
+                    .unwrap_or_default();
                 return (since.with_timezone(&Local), None);
             }
         };
@@ -325,10 +329,13 @@ impl BudgetInput {
         now: DateTime<Local>,
     ) -> Result<Budget, UsageError> {
         let text = |name: &str, value: Option<String>| match value {
-            Some(value) if super::Label::parse(&value).is_none() => Err(UsageError::invalid(
-                format!("the {name} of a budget is one line of text"),
-            )),
-            value => Ok(value),
+            // Kept as a request states it.
+            Some(value) => super::Label::parse(&value)
+                .map(|label| Some(label.as_str().to_owned()))
+                .ok_or_else(|| {
+                    UsageError::invalid(format!("the {name} of a budget is one line of text"))
+                }),
+            None => Ok(None),
         };
         if self.principal.is_some() && self.user.is_some() {
             return Err(UsageError::invalid(

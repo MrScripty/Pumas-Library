@@ -13,7 +13,7 @@ use super::pricing::{
 };
 use crate::access::OperationName;
 use crate::plugins::remote_provider::{
-    CatalogFields, CatalogPriceField, CatalogPricing, ModalityField, RemoteModality,
+    CatalogFields, CatalogPriceField, CatalogPricing, ModalityField, PriceUnit, RemoteModality,
 };
 
 /// One model of a provider, as its list describes it.
@@ -326,17 +326,24 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
     }
     if let Some(stated) = overrides.and_then(|overrides| object.get(&overrides.field)) {
         const UNKNOWN: &str = "the conditional prices are not in a form Pumas knows";
+        // Any of the token prices may be another one under some condition.
+        let tokens = || {
+            [
+                (PriceUnit::InputToken, None),
+                (PriceUnit::OutputToken, None),
+            ]
+        };
         let listed = match stated {
             Value::Array(listed) => listed.as_slice(),
             Value::Null => &[],
             _ => {
-                unread.add(UNKNOWN, []);
+                unread.add(UNKNOWN, tokens());
                 &[]
             }
         };
         for change in listed {
             let Some(change) = change.as_object() else {
-                unread.add(UNKNOWN, []);
+                unread.add(UNKNOWN, tokens());
                 continue;
             };
             for (name, value) in change {
@@ -356,7 +363,7 @@ pub(super) fn read_prices(entry: &Value, map: &CatalogPricing) -> PriceReading {
                         ));
                     }
                 }
-                Err(reason) => unread.add(&reason, []),
+                Err(reason) => unread.add(&reason, tokens()),
             }
         }
     }

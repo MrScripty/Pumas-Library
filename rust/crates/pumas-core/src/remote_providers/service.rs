@@ -25,7 +25,7 @@ use super::gemini;
 use super::price_list::{self, PriceListReading, PricedRow};
 use super::pricing::{
     clipped, with_unreadable, Amount, HeadlinePrice, ModelPricing, Price, PriceOrigin, Slot,
-    PER_MILLION,
+    Unread, PER_MILLION,
 };
 use super::settings::{
     effective_pricing, load, notice_lines, notice_version, save, OwnerPrice, OwnerPriceMode,
@@ -2024,13 +2024,14 @@ fn priced(
     previous: &[RemoteModel],
     observed_at: &str,
 ) -> Priced {
-    let pricing = |source: PriceOrigin, prices: Vec<Price>, unread: Vec<String>| ModelPricing {
+    let pricing = |source: PriceOrigin, prices: Vec<Price>, unread: Unread| ModelPricing {
         source,
         source_url: Some(source_url.to_string()),
         currency: manifest.remote.currency.clone(),
         observed_at: observed_at.to_string(),
         prices,
-        unread,
+        unread_units: unread.units(),
+        unread: unread.notes,
         stale_reason: None,
     };
     let mut failure: Option<String> = None;
@@ -2040,7 +2041,7 @@ fn priced(
             let models = entries
                 .into_iter()
                 .map(|(model, _)| RemoteModel {
-                    pricing: Some(pricing(PriceOrigin::Free, Vec::new(), Vec::new())),
+                    pricing: Some(pricing(PriceOrigin::Free, Vec::new(), Unread::default())),
                     ..model
                 })
                 .collect();
@@ -2091,7 +2092,7 @@ fn priced(
                         Some(last) => with_unreadable(prices, last, &unread, &missing, today),
                         None => prices,
                     };
-                    (Some(pricing(origin, prices, unread.notes)), None)
+                    (Some(pricing(origin, prices, unread)), None)
                 }
             };
             model

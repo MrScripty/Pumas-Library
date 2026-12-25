@@ -409,6 +409,12 @@ impl Unread {
     pub fn is_empty(&self) -> bool {
         self.notes.is_empty()
     }
+
+    /// The units with an unread price outside any service tier.
+    pub fn units(&self) -> Vec<PriceUnit> {
+        let standard = self.slots.keys().filter(|(_, tier)| tier.is_none());
+        standard.map(|(unit, _)| *unit).collect()
+    }
 }
 
 /// `read` with those of the last prices that the source still states and Pumas
@@ -482,6 +488,10 @@ pub struct ModelPricing {
     /// Prices the source states that Pumas could not read, with why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unread: Vec<String>,
+    /// What those prices are for, where the source shows it, outside its
+    /// service tiers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unread_units: Vec<PriceUnit>,
     /// Why all of these are the last prices read and not the current ones.
     /// Single ones say so in `old`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -768,6 +778,7 @@ mod tests {
                 token_price(PriceUnit::OutputToken, "4", None),
             ],
             unread: Vec::new(),
+            unread_units: Vec::new(),
             stale_reason: None,
         };
         let at = |text: &str| {
@@ -813,6 +824,7 @@ mod tests {
             observed_at: "2026-01-01T00:00:00Z".into(),
             prices,
             unread: Vec::new(),
+            unread_units: Vec::new(),
             stale_reason: None,
         }
     }

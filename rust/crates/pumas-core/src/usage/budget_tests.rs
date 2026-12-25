@@ -529,3 +529,144 @@ async fn a_budget_says_what_it_covers_and_when_it_resets() {
     }
     assert_eq!(ledger.budgets().await.unwrap(), []);
 }
+
+#[tokio::test]
+async fn deleting_records_keeps_the_spend_of_periods_that_began_the_same_day() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    let spend = |cost: &'static str| async {
+        let record = send(&ledger, Principal::Owner, cost).await.unwrap();
+        record.settle(used(cost));
+        record.finish(Outcome::Completed, None);
+        ledger.flush().await;
+        // The next request, or budget, is of a later millisecond.
+        std::thread::sleep(std::time::Duration::from_millis(3));
+    };
+    let set = |period| ledger.set_budget(budget(period, dollars("10")));
+    spend("1").await;
+    set(BudgetPeriod::Month).await.unwrap();
+    set(BudgetPeriod::None).await.unwrap();
+    spend("2").await;
+    for _ in 0..2 {
+        let budgets = ledger.budgets().await.unwrap();
+        assert_eq!(budgets[0].spent, "3.00");
+        assert_eq!(budgets[1].spent, "2.00");
+        ledger.clear().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_clock_that_was_set_back_gives_no_room() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    let set = budget(BudgetPeriod::None, dollars("1"));
+    ledger.set_budget(set).await.unwrap();
+    drop(ledger);
+    let file = rusqlite::Connection::open(directory.path().join(LEDGER_FILE)).unwrap();
+    let later = (chrono::Utc::now() + chrono::Duration::days(3)).to_rfc3339();
+    file.execute(
+        "UPDATE settings SET value = json_replace(value, '$[0].created_at', ?1)
+         WHERE name = 'budgets'",
+        [later],
+    )
+    .unwrap();
+    drop(file);
+    let ledger = open(directory.path());
+    let first = send(&ledger, Principal::Owner, "0.90").await.unwrap();
+    first.settle(used("0.90"));
+    first.finish(Outcome::Completed, None);
+    assert!(send(&ledger, Principal::Owner, "0.90").await.is_err());
+    assert_eq!(ledger.budgets().await.unwrap()[0].spent, "0.90");
+}
+
+#[tokio::test]
+async fn an_absurd_count_does_not_stop_the_ledger() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    for period in [BudgetPeriod::Month, BudgetPeriod::None] {
+        let set = budget(period, dollars("10"));
+        ledger.set_budget(set).await.unwrap();
+    }
+    for tokens in [u64::MAX, i64::MAX as u64, i64::MAX as u64] {
+        let record = request(&ledger, from(Principal::Owner));
+        let most = UpperBound {
+            tokens: Ok(tokens),
+            images: Ok(tokens),
+            ..bound("1")
+        };
+        let caps = SpendCaps::default();
+        record.reserve(most, caps, false).await.unwrap();
+        record.may_be_charged();
+        let Settlement::Used { cost, .. } = used("1") else {
+            unreachable!()
+        };
+        record.settle(Settlement::Used {
+            cost,
+            tokens: Some(tokens),
+            images: Some(tokens),
+        });
+        record.finish(Outcome::Completed, None);
+    }
+    drop(ledger);
+    let ledger = open(directory.path());
+    let tokens = BudgetLimit::Tokens { amount: u64::MAX };
+    let set = budget(BudgetPeriod::Month, tokens);
+    let budgets = ledger.set_budget(set).await.unwrap();
+    let all = (3 * i128::from(i64::MAX)).to_string();
+    assert_eq!(
+        (budgets[0].spent.as_str(), &budgets[2].spent),
+        ("3.00", &all)
+    );
+    assert_eq!(ledger.clear().await.unwrap(), 3);
+    drop(ledger);
+    let ledger = open(directory.path());
+    let budgets = ledger.budgets().await.unwrap();
+    assert_eq!(
+        (budgets[0].spent.as_str(), &budgets[2].spent),
+        ("3.00", &all)
+    );
+}
+
+#[tokio::test]
+async fn a_cost_nothing_states_is_charged_as_reserved() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    let set = budget(BudgetPeriod::Month, dollars("1"));
+    ledger.set_budget(set).await.unwrap();
+    let record = send(&ledger, Principal::Owner, "0.90").await.unwrap();
+    // It is held once.
+    let again = record.reserve(bound("0.01"), SpendCaps::default(), false);
+    assert_eq!(again.await.unwrap_err().kind, SpendRefusalKind::Unavailable);
+    record.settle(Settlement::Used {
+        cost: RequestCost {
+            amount: None,
+            unit: "USD".into(),
+            source: CostSource::Unknown,
+            prices: None,
+        },
+        tokens: Some(5),
+        images: None,
+    });
+    record.finish(Outcome::Completed, None);
+    assert!(send(&ledger, Principal::Owner, "0.90").await.is_err());
+    let totals = totals(&ledger).await;
+    assert_eq!((totals.unknown_cost, totals.cost.len()), (1, 0));
+}
+
+#[tokio::test]
+async fn a_budget_covers_what_its_text_names_and_a_closed_ledger_says_so() {
+    let directory = tempfile::tempdir().unwrap();
+    let ledger = open(directory.path());
+    let spaced = BudgetInput {
+        provider: Some(" openai ".into()),
+        ..budget(BudgetPeriod::Month, dollars("1"))
+    };
+    ledger.set_budget(spaced).await.unwrap();
+    assert_eq!(ledger.budget_missing(&key('a'), None, "openai"), None);
+    drop(ledger);
+    let file = directory.path().join("file");
+    std::fs::write(&file, "not a directory").unwrap();
+    let closed = UsageLedger::open(&file);
+    let reason = closed.budget_missing(&key('a'), None, "openai").unwrap();
+    assert!(reason.contains("cannot be used"), "{reason}");
+}

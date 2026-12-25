@@ -399,7 +399,7 @@ pub(super) fn report(
                 COALESCE(json_extract(r.details, '$.cost.unit'),
                          json_extract(r.details, '$.charged.currency')),
                 json_extract(r.details, '$.overrun') IS NOT NULL,
-                json_extract(r.details, '$.charged.cost') IS NOT NULL,
+                json_extract(r.details, '$.cost.amount') IS NOT NULL,
                 SUM(r.calls),
                 {}, {}
          FROM requests r WHERE {selected} AND r.details <> '{{}}'
@@ -516,7 +516,7 @@ pub(super) fn connector_totals(
     Ok(ConnectorTotals { calls, usage })
 }
 
-/// Money adds up to more than SQLite's integers hold, so whole units and the
+/// Amounts add up to more than SQLite's integers hold, so billions and the
 /// rest are summed apart.
 fn wide_sum(amount: &str) -> String {
     format!("SUM({amount} / 1000000000), SUM({amount} % 1000000000)")
@@ -699,12 +699,12 @@ pub(super) fn charged(connection: &Connection, scope: &Scope, from: i64) -> rusq
     }
     let mut parts = connection.prepare(&format!(
         "SELECT json_extract(details, '$.charged.currency'),
-                SUM(json_extract(details, '$.charged.tokens')),
-                SUM(json_extract(details, '$.charged.images')),
                 SUM(json_extract(details, '$.charged.requests')),
-                {}
+                {}, {}, {}
          FROM requests WHERE {sql} GROUP BY 1",
         wide_sum("json_extract(details, '$.charged.cost')"),
+        wide_sum("json_extract(details, '$.charged.tokens')"),
+        wide_sum("json_extract(details, '$.charged.images')"),
     ))?;
     let mut found = parts.query(rusqlite::params_from_iter(&values))?;
     let mut sum = Sum::default();
@@ -712,17 +712,18 @@ pub(super) fn charged(connection: &Connection, scope: &Scope, from: i64) -> rusq
         let currency: Option<String> = row.get(0)?;
         let known = currency.is_some();
         let charge = Charge {
-            // The amount is added apart: it can be more than one record's.
+            // The amounts are added apart: they can be more than one record's.
             cost: known.then_some(Nanos::ZERO),
-            tokens: row.get(1)?,
-            images: row.get(2)?,
-            requests: row.get::<_, Option<u64>>(3)?.unwrap_or(0),
+            requests: row.get::<_, Option<u64>>(1)?.unwrap_or(0),
             currency: currency.clone(),
+            ..Charge::default()
         };
         sum.add(&charge);
         if currency.as_deref() == Some(BUDGET_CURRENCY) {
-            sum.usd += wide(row, 4)?;
+            sum.usd += wide(row, 2)?;
         }
+        sum.tokens += wide(row, 4)?;
+        sum.images += wide(row, 6)?;
     }
     Ok(sum)
 }

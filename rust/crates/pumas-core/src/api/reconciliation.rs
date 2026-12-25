@@ -1969,6 +1969,10 @@ async fn reconcile_model_scope(
         {
             Err(PumasError::Validation { field, message }) if field == ANOTHER_MODELS_FOLDER => {
                 tracing::warn!(model_id, message, "Reconcile(model): left as it is");
+                primary.model_library.settle_unusable_model(
+                    model_id,
+                    "the folder of another model took its place",
+                )?;
                 return Ok(Vec::new());
             }
             outcome => outcome?,

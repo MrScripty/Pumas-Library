@@ -193,7 +193,7 @@ impl NewCertificate {
         params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
         // ECDSA P-256: small enough for every keychain, and known to every
         // client.
-        let key = rcgen::KeyPair::generate().map_err(failed)?;
+        let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).map_err(failed)?;
         let made = params.self_signed(&key).map_err(failed)?;
         Ok(Self {
             certificate: Certificate {
@@ -370,6 +370,13 @@ pub(super) mod tests {
         assert_eq!(checked.not_valid_now(), None);
         assert!(checked.not_after - checked.not_before <= chrono::Duration::days(825));
         assert_eq!(checked.fingerprint.len(), 32 * 3 - 1);
+        let curve = x509_parser::oid_registry::OID_EC_P256;
+        let (_, parsed) = x509_parser::parse_x509_certificate(&checked.chain[0]).unwrap();
+        let algorithm = &parsed.public_key().algorithm;
+        assert_eq!(
+            algorithm.parameters.as_ref().unwrap().as_oid().unwrap(),
+            curve
+        );
         assert_ne!(
             made.certificate.pem,
             NewCertificate::make(&listen).unwrap().certificate.pem

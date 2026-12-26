@@ -264,7 +264,7 @@ pub(super) async fn answer(
         let mut refusal = Refusal::from(refusal);
         if no_limit && refusal.code == ErrorCode::BudgetExceeded {
             refusal.message.push_str(
-                " The request sets no max_tokens, so the longest possible answer was counted.",
+                ". The request sets no max_tokens, so the longest possible answer was counted",
             );
         }
         refusal

@@ -163,7 +163,8 @@ pub struct ModelPlacement {
     /// Why the details of this model cannot be changed now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changes_refused: Option<VolumeRefusal>,
-    /// Why it cannot be deleted now.
+    /// Why it cannot be deleted now, as far as its volume decides. Deleting a
+    /// model that is moving, or whose files another model uses, is refused too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deletion_refused: Option<VolumeRefusal>,
 }

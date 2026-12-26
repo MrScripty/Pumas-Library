@@ -142,7 +142,8 @@ impl Scope {
     }
 }
 
-fn start_of(day: NaiveDate) -> DateTime<Local> {
+/// The first moment of `day` in this machine's time zone.
+pub(super) fn start_of(day: NaiveDate) -> DateTime<Local> {
     let midnight = day.and_time(chrono::NaiveTime::MIN);
     // Where clocks skip midnight, the day begins an hour later.
     (0..24)

@@ -222,7 +222,7 @@ impl Adapter for OpenAiCompatible {
         };
         let images = match endpoint {
             GatewayEndpointKey::ImageGeneration => items.len() as u64,
-            _ => 0,
+            _ => items.iter().map(pictures).sum(),
         };
         let wrote = items.iter().any(wrote);
         let usage = answer
@@ -230,7 +230,9 @@ impl Adapter for OpenAiCompatible {
             .and_then(|usage| read_usage(manifest, usage, answer.get("service_tier")))
             .filter(|usage| endpoint_agrees(endpoint, usage, wrote))
             .map(|mut usage| {
-                usage.used.images = images;
+                if endpoint == GatewayEndpointKey::ImageGeneration {
+                    usage.used.images = images;
+                }
                 usage
             });
         answer.insert("model".into(), json!(""));
@@ -252,8 +254,10 @@ impl Adapter for OpenAiCompatible {
             manifest: manifest.clone(),
             answers,
             with_usage,
+            begun: BTreeSet::new(),
             finished: BTreeSet::new(),
             wrote: false,
+            images: 0,
             usage: None,
             tier: None,
             done: false,
@@ -419,6 +423,14 @@ fn wrote(choice: &Value) -> bool {
         })
 }
 
+/// How many images a choice, or a chunk's, holds.
+fn pictures(choice: &Value) -> u64 {
+    let message = choice.get("message").or_else(|| choice.get("delta"));
+    message
+        .and_then(|message| message.get("images")?.as_array())
+        .map_or(0, |images| images.len() as u64)
+}
+
 /// Figures that cannot be right are not used.
 fn endpoint_agrees(endpoint: GatewayEndpointKey, usage: &Usage, wrote: bool) -> bool {
     match endpoint {
@@ -504,9 +516,11 @@ struct Stream {
     manifest: RemoteProviderManifest,
     answers: u64,
     with_usage: bool,
+    begun: BTreeSet<u64>,
     /// The choices that have a finish reason.
     finished: BTreeSet<u64>,
     wrote: bool,
+    images: u64,
     usage: Option<Usage>,
     tier: Option<Value>,
     done: bool,
@@ -515,6 +529,10 @@ struct Stream {
 impl Events for Stream {
     fn read(&mut self, data: &str) -> Result<Vec<Map<String, Value>>, Unusable> {
         if data.trim() == "[DONE]" {
+            // Some providers give one answer however many are asked for.
+            if self.finished.is_empty() || self.begun != self.finished {
+                return Err(Unusable::Invalid("it ended before its answers did"));
+            }
             self.done = true;
             return Ok(Vec::new());
         }
@@ -534,12 +552,15 @@ impl Events for Stream {
         }
         for (position, choice) in choices.iter().enumerate() {
             self.wrote |= wrote(choice);
+            self.images = self.images.saturating_add(pictures(choice));
+            let index = choice.get("index").and_then(Value::as_u64);
+            let index = index.unwrap_or(position as u64);
+            self.begun.insert(index);
             if choice
                 .get("finish_reason")
                 .is_some_and(|reason| !reason.is_null())
             {
-                let index = choice.get("index").and_then(Value::as_u64);
-                self.finished.insert(index.unwrap_or(position as u64));
+                self.finished.insert(index);
             }
         }
         let empty = choices.is_empty();
@@ -568,5 +589,9 @@ impl Events for Stream {
 
     fn usage(&self) -> Option<Usage> {
         self.usage.clone().filter(|usage| agrees(usage, self.wrote))
+    }
+
+    fn images(&self) -> u64 {
+        self.images
     }
 }

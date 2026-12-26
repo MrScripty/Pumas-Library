@@ -11,8 +11,6 @@ pub(super) const MODEL: &str = "llm/acme/tiny";
 pub(super) struct Fixture {
     pub(super) _temp: TempDir,
     pub(super) library_root: PathBuf,
-    /// Read by the restart helpers of the Unix-only move tests.
-    #[cfg_attr(not(unix), allow(dead_code))]
     pub(super) downloads: PathBuf,
     pub(super) drive: PathBuf,
     pub(super) library: ModelLibrary,
@@ -172,6 +170,16 @@ pub(super) fn is_regular(path: &Path) -> bool {
         .is_file()
 }
 
+/// Simulate a process exit: open the library again on the same roots, as a
+/// restart does, then run startup recovery.
+pub(super) async fn restart(fixture: &mut Fixture) {
+    let library = open_library(&fixture.library_root, &fixture.downloads).await;
+    library.allow_same_filesystem_volumes_for_tests();
+    library.recover_volume_moves().await.unwrap();
+    library.read_volumes(false).unwrap();
+    fixture.library = library;
+}
+
 /// Folders of models at home on the drive, and payloads of v0.9.0.
 pub(super) fn copies_on(drive: &Path) -> usize {
     let payloads = std::fs::read_dir(payloads_root(drive)).map_or(0, |entries| entries.count());
@@ -180,7 +188,6 @@ pub(super) fn copies_on(drive: &Path) -> usize {
     payloads + homes
 }
 
-#[cfg(unix)]
 /// Place the weights of `model_id` on the volume as v0.9.0 did: in
 /// `payloads/`, with its record on both drives and nothing else there.
 pub(super) fn place_as_v0_9(fixture: &Fixture, model_id: &str, volume_id: &str) -> String {
@@ -230,9 +237,9 @@ pub(super) fn place_as_v0_9(fixture: &Fixture, model_id: &str, volume_id: &str) 
     payload_id
 }
 
-#[cfg(unix)]
 /// What a person has: every file of every model by what reading it gives, and
 /// every record.
+#[cfg(unix)]
 #[derive(Debug, PartialEq)]
 pub(super) struct Everything {
     pub(super) files: BTreeMap<PathBuf, String>,

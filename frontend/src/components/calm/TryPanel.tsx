@@ -39,6 +39,8 @@ interface TryPanelProps {
   model: string;
   /** The exact serving profile. */
   profile: string;
+  /** A run has ended, with or without a result. */
+  onRun?: () => void;
 }
 
 type CapabilitiesState =
@@ -342,7 +344,7 @@ function CapabilityForm({
  * declare (`get_model_capabilities`), one `run_model_operation`, and the
  * result as text (an answer or a transcript), scores, playable audio or video, or a saved GLB.
  */
-export function TryPanel({ model, profile }: TryPanelProps) {
+export function TryPanel({ model, profile, onRun }: TryPanelProps) {
   const [capabilities, setCapabilities] = useState<CapabilitiesState>({ status: 'loading' });
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<TryDraft | null>(null);
@@ -420,6 +422,8 @@ export function TryPanel({ model, profile }: TryPanelProps) {
       else setRun({ status: 'done', result: reply.value });
     } catch (cause) {
       if (current === generation.current) setRun({ status: 'refused', code: 'transport', message: errorText(cause) });
+    } finally {
+      onRun?.();
     }
   };
 

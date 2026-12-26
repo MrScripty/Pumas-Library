@@ -648,14 +648,6 @@ async fn steps_of(work: impl AsyncFnOnce(&Fixture)) -> Vec<String> {
     steps
 }
 
-async fn restart(fixture: &mut Fixture) {
-    let library = open_library(&fixture.library_root, &fixture.downloads).await;
-    library.allow_same_filesystem_volumes_for_tests();
-    library.recover_volume_moves().await.unwrap();
-    library.read_volumes(false).unwrap();
-    fixture.library = library;
-}
-
 fn reads_whole(dir: &Path, step: &str) {
     for name in FILES {
         assert_eq!(
@@ -857,6 +849,8 @@ fn read_again(homed: &Homed) {
     homed.library().read_volumes(true).unwrap();
 }
 
+/// macOS drives do take these names for one, so the links cannot be made.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_name_the_drive_takes_for_another_replaces_nothing() {
     let homed = Homed::new().await;
@@ -1056,6 +1050,33 @@ async fn a_weight_that_is_still_written_is_left_alone() {
     );
     assert!(!homed.home().join("extra.gguf").exists());
     *lock(&homed.library().volumes.at_step) = None;
+    // It changes while the copy is recorded: both versions stay.
+    put_weight(&homed.dir.join("other.gguf"), b"as copied");
+    std::fs::remove_file(homed.dir.join("extra.gguf")).unwrap();
+    change_at(
+        homed.library(),
+        "add: weight recorded",
+        homed.dir.join("other.gguf"),
+        b"rewritten",
+    );
+    assert!(look_after(&homed));
+    *lock(&homed.library().volumes.at_step) = None;
+    for _ in 0..2 {
+        look_after(&homed);
+        let there = [homed.dir.clone(), homed.home()]
+            .map(|dir| std::fs::read(dir.join("other.gguf")).unwrap());
+        assert_eq!(there, [b"rewritten".to_vec(), b"as copied".to_vec()]);
+        assert!(homed
+            .codes()
+            .await
+            .contains(&LibraryVolumeIssueCode::FilesDiffer));
+    }
+    // Known to differ, so indexing the model does not read them again.
+    homed.library().index_model_dir(&homed.dir).await.unwrap();
+    assert!(!look_after(&homed), "nothing waits");
+    std::fs::remove_file(homed.dir.join("other.gguf")).unwrap();
+    std::fs::remove_file(homed.home().join("other.gguf")).unwrap();
+    read_again(&homed);
 
     put_weight(&homed.dir.join("extra.gguf"), b"all of it");
     // Pumas closes.
@@ -1070,6 +1091,35 @@ async fn a_weight_that_is_still_written_is_left_alone() {
         std::fs::read(homed.home().join("extra.gguf")).unwrap(),
         b"all of it"
     );
+}
+
+#[tokio::test]
+async fn an_added_weight_that_was_not_linked_is_finished_later() {
+    for step in ["add: weight at home", "add: weight recorded"] {
+        let homed = Homed::new().await;
+        put_weight(&homed.dir.join("extra.gguf"), b"all of it");
+        *lock(&homed.library().volumes.stop_at) = Some(step.into());
+        assert!(look_after(&homed), "{step}: tried again later");
+        *lock(&homed.library().volumes.stop_at) = None;
+        assert!(is_regular(&homed.dir.join("extra.gguf")), "{step}");
+        assert!(homed.home().join("extra.gguf").is_file(), "{step}");
+        for reading in lock(&homed.library().volumes.readings).values_mut() {
+            assert!(reading.again_at.is_some(), "{step}");
+            reading.again_at = Some(Instant::now());
+        }
+        look_after(&homed);
+        assert!(is_link(&homed.dir.join("extra.gguf")), "{step}");
+        assert!(homed.codes().await.is_empty(), "{step}");
+        let home = homed.library().index().home_of(MODEL).unwrap().unwrap();
+        let recorded = homed
+            .library()
+            .volumes
+            .journals
+            .read_manifest(home.payload_id.as_deref().unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(recorded.file(Path::new("extra.gguf")).is_some(), "{step}");
+    }
 }
 
 /// Write `content` in place of `name` when the work comes to `step`.

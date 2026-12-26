@@ -71,6 +71,10 @@ pub(crate) struct Settled {
     /// Weights whose content is not the one recorded for them.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub other_content: BTreeSet<PathBuf>,
+    /// Weights of which both sides have another version, as they were when
+    /// that was found. They are read again only when one of them changes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    different: BTreeMap<PathBuf, SettledFile>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -393,16 +397,27 @@ pub(crate) fn write_json(dir: &Path, name: &str, value: &serde_json::Value) -> R
 }
 
 pub(crate) fn same_content(left: &Path, right: &Path, control: &CopyControl) -> Result<bool> {
+    shared_content(left, right, control).map(|shared| shared.is_some())
+}
+
+/// The size and hash of two files, when they are the same.
+fn shared_content(
+    left: &Path,
+    right: &Path,
+    control: &CopyControl,
+) -> Result<Option<(u64, String)>> {
     let size = |path: &Path| {
         std::fs::metadata(path)
             .map(|metadata| metadata.len())
             .map_err(|error| PumasError::io_with_path(error, path))
     };
-    if size(left)? != size(right)? {
-        return Ok(false);
+    let bytes = size(left)?;
+    if bytes != size(right)? {
+        return Ok(None);
     }
     let hash = |path: &Path| hash_file(path, control).map_err(copy_problem);
-    Ok(hash(left)? == hash(right)?)
+    let hashed = hash(left)?;
+    Ok((hashed == hash(right)?).then_some((bytes, hashed)))
 }
 
 /// Which version of a file that differs is used.
@@ -424,6 +439,9 @@ pub(crate) struct Settling {
     /// The main drive has a weight that the home has too. Whether they are the
     /// same was not looked at.
     pub to_compare: bool,
+    /// Weights that both sides have with the same content. The one in the main
+    /// drive's folder can become a link.
+    pub equal: Vec<EqualWeight>,
     /// Files of the main drive that differ from the home's. Both stay.
     pub conflicting: Vec<PathBuf>,
     /// The home has a file, or a version of one, that it did not have when both
@@ -431,8 +449,28 @@ pub(crate) struct Settling {
     pub home_written: bool,
 }
 
+#[derive(Debug)]
+pub(crate) struct EqualWeight {
+    pub file: ManifestFile,
+    /// The main drive's file before it was read.
+    pub before: Option<Seen>,
+}
+
+/// Put a link to `target` in the place of the weight `source`, unless that is
+/// no longer the file that was `before` its content was read. `false` when it
+/// was left there.
+pub(crate) fn link_unchanged(source: &Path, target: &Path, before: Option<&Seen>) -> Result<bool> {
+    if before.is_none() || seen(source).as_ref() != before {
+        return Ok(false);
+    }
+    replace_with_symlink(source, target, "home")?;
+    Ok(true)
+}
+
+pub(crate) type Seen = (Stamp, Option<super::journal::FileIdentity>);
+
 /// A file as it was, to see whether it still is.
-pub(crate) fn seen(path: &Path) -> Option<(Stamp, Option<super::journal::FileIdentity>)> {
+pub(crate) fn seen(path: &Path) -> Option<Seen> {
     let metadata = std::fs::symlink_metadata(path).ok()?;
     metadata.is_file().then(|| {
         (
@@ -451,8 +489,8 @@ pub(crate) fn may_still_be_written(path: &Path) -> bool {
 /// Make the model folder `main` and the home `home` hold the same small
 /// files, and `main` a link for each weight. Running it again changes
 /// nothing. A weight that is only in `main` is told and left there. With
-/// `compare_weights`, one that is on both sides is read, and becomes a link in
-/// `main` when both are the same. A version that lost although it was written
+/// `compare_weights`, one that is on both sides is read, and told when both
+/// are the same. A version that lost although it was written
 /// too is kept in `aside`.
 pub(crate) fn settle(
     main: &Path,
@@ -500,14 +538,33 @@ pub(crate) fn settle(
                 link(&in_main, &in_home, main)?;
             } else if !at_home {
                 result.added.push(relative.clone());
-            } else if !compare_weights {
-                result.to_compare = true;
             } else {
-                let before = seen(&in_main);
-                if !same_content(&in_main, &in_home, control)? {
+                let now = SettledFile {
+                    main: stamp(&in_main)?,
+                    home: stamp(&in_home)?,
+                };
+                if settled.different.get(relative) == Some(&now) {
                     result.conflicting.push(relative.clone());
-                } else if before.is_some() && seen(&in_main) == before {
-                    replace_with_symlink(&in_main, &in_home, "home")?;
+                } else if !compare_weights {
+                    result.to_compare = true;
+                } else {
+                    let before = seen(&in_main);
+                    settled.different.remove(relative);
+                    match shared_content(&in_main, &in_home, control)? {
+                        Some((size, sha256)) => result.equal.push(EqualWeight {
+                            file: ManifestFile {
+                                relative: relative.clone(),
+                                size,
+                                sha256,
+                                source: None,
+                            },
+                            before,
+                        }),
+                        None => {
+                            settled.different.insert(relative.clone(), now);
+                            result.conflicting.push(relative.clone());
+                        }
+                    }
                 }
             }
             continue;

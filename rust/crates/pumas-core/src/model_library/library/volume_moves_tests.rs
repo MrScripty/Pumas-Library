@@ -426,15 +426,6 @@ fn crash_points() -> Vec<(JournalPhase, usize)> {
     ]
 }
 
-/// Simulate a process exit: drop the library and open it again on the same
-/// roots, as a restart does, then run startup recovery.
-async fn restart(fixture: &mut Fixture) {
-    let library = open_library(&fixture.library_root, &fixture.downloads).await;
-    library.allow_same_filesystem_volumes_for_tests();
-    library.recover_volume_moves().await.unwrap();
-    fixture.library = library;
-}
-
 #[tokio::test]
 async fn a_move_to_a_volume_interrupted_at_any_phase_recovers_on_restart() {
     let files = ["a.gguf", "b.gguf"];

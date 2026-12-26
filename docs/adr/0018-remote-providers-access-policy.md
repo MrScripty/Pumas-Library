@@ -657,7 +657,10 @@ remote, gets one record in a local usage ledger:
 
 The ledger never holds prompt, file or answer content. It is persisted as
 records and counts. ADR 0017's per-session and per-enrolment usage totals
-become queries over it, so there is one count, not two.
+become queries over it, so there is one count, not two. So that the ledger does
+not grow with every request for ever, the records of days more than 35 days ago
+become one total for each day and each combination of what reports, connector
+totals and budgets tell apart; their answers do not change.
 
 **Budgets.** The owner sets budgets. A budget has:
 
@@ -1197,7 +1200,7 @@ its own:
 | 7. Accounts per provider | One |
 | 8. Endpoint users | A label on keys |
 | 9. `owned_by` | The provider id |
-| 10. Ledger retention | Kept until the owner clears it or sets a retention |
+| 10. Ledger retention | Kept until the owner clears it or sets a retention. Days more than 35 days ago are kept as daily totals, and after 400 days without the app and group labels |
 | 11. Facts the list does not give | Left absent. A cost budget admits a request only when it can be bounded, which question 6 allows for text with a stated `max_tokens` |
 | 12. Ollama plugin id | `ollama-cloud`, shown as "Ollama" |
 | 13. Ollama servings | Proposed for the owner to accept. Old profiles stay as refused records until the owner deletes them |

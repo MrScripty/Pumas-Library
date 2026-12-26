@@ -5,16 +5,33 @@ import { codeWords } from '../../../utils/codeWords';
 /** Words for the backend's access facts. Pure presentation. */
 
 /** What a grant covers. A model that is not in the library shows by its id. */
-export function selectorText(selector: ModelSelector, models: ReadonlyMap<string, ModelInfo>): string {
+export function selectorText(
+  selector: ModelSelector,
+  models: ReadonlyMap<string, ModelInfo>,
+  providers: ReadonlyMap<string, string>,
+): string {
   switch (selector.kind) {
     case 'model':
       return models.get(selector.model)?.name ?? selector.model;
     case 'provider':
-      return `Every ${selector.provider} model`;
+      return `All ${providers.get(selector.provider) ?? selector.provider} models`;
     case 'all_local':
       return 'All local models';
     case 'all_remote':
-      return 'All remote models';
+      return 'All cloud models';
+  }
+}
+
+/** Whether a grant covers cloud models, of `providers`. */
+export function isCloud(selector: ModelSelector, providers: ReadonlyMap<string, string>): boolean {
+  switch (selector.kind) {
+    case 'provider':
+    case 'all_remote':
+      return true;
+    case 'all_local':
+      return false;
+    case 'model':
+      return providers.has(selector.model.split(':', 1)[0] ?? '');
   }
 }
 

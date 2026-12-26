@@ -276,6 +276,7 @@ pub(super) async fn answer(
         record: record.clone(),
         quote,
         currency: manifest.remote.currency.clone(),
+        makes_images: endpoint == GatewayEndpointKey::ImageGeneration,
         named: false,
     };
     // What is not sent is not charged.
@@ -293,7 +294,7 @@ pub(super) async fn answer(
     let mut answer = match sent {
         Ok(answer) => answer,
         Err(error) if error.unsent => {
-            record.settle(Settlement::Released);
+            record.settle(Settlement::Released { refused_with: None });
             let reason = told(caller, &model.provider_name, error.reason);
             return Err(Refusal::new(ErrorCode::ProviderFailure, reason));
         }
@@ -313,7 +314,9 @@ pub(super) async fn answer(
             refusal = answer.refusal() => refusal,
         };
         if refusal.not_run {
-            record.settle(Settlement::Released);
+            record.settle(Settlement::Released {
+                refused_with: refusal.status,
+            });
         }
         return Err(refused(refusal, caller));
     }
@@ -497,6 +500,8 @@ struct Meter {
     record: RequestRecord,
     quote: Option<Quote>,
     currency: String,
+    /// Images are what was asked for, not text.
+    makes_images: bool,
     /// The provider's id of the request is recorded.
     named: bool,
 }
@@ -535,6 +540,10 @@ impl Meter {
             },
             (Some(quote), None) => {
                 let by_image = images > 0 && quote.price_for(PriceUnit::OutputImage, 1).is_some();
+                // Tokens and images both cost something then, or only one does.
+                if by_image && !self.makes_images {
+                    return self.record.leave_unsettled();
+                }
                 let used = match &used {
                     Some(used) => used,
                     None if by_image || quote.is_free() => &made,
@@ -755,7 +764,7 @@ impl Streaming {
             self.complete();
         } else if self.events.finished() {
             // The caller may leave before the stream closes.
-            self.meter.settle(self.events.usage(), 0);
+            self.meter.settle(self.events.usage(), self.events.images());
         }
     }
 
@@ -785,7 +794,7 @@ impl Streaming {
     }
 
     fn complete(&mut self) {
-        self.meter.settle(self.events.usage(), 0);
+        self.meter.settle(self.events.usage(), self.events.images());
         self.answer.succeeded();
         self.over = true;
         if self.no_text() {

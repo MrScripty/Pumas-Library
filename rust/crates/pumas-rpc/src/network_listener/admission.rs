@@ -5,7 +5,7 @@
 //! What key holders run is bounded below what the owner can run, with a part
 //! for each key, so neither the owner nor another key is locked out.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -463,6 +463,31 @@ struct TurnState {
     /// How many may run, and when the runtime said so.
     limit: Option<(usize, Instant)>,
     slots: bool,
+    /// Who waits for a turn, first come first served.
+    line: VecDeque<u64>,
+    next_ticket: u64,
+}
+
+impl TurnState {
+    fn has_room(&self) -> bool {
+        self.running < self.limit.map_or(1, |(limit, _)| limit)
+    }
+}
+
+/// A place in the line for a turn, given up when its request leaves.
+struct InLine<'a> {
+    turns: &'a Turns,
+    ticket: u64,
+}
+
+impl Drop for InLine<'_> {
+    fn drop(&mut self) {
+        let mut state = lock(&self.turns.state);
+        state.line.retain(|ticket| *ticket != self.ticket);
+        drop(state);
+        // There may be room for the next one too.
+        self.turns.freed.notify_waiters();
+    }
 }
 
 /// The network's share of a runtime that takes `slots` requests at once: all
@@ -494,24 +519,38 @@ impl Turns {
         self.freed.notify_waiters();
     }
 
+    /// A turn, if one is free and nobody waits for it.
     pub(super) fn try_take(self: &Arc<Self>) -> Option<Turn> {
         let mut state = lock(&self.state);
-        let limit = state.limit.map_or(1, |(limit, _)| limit);
-        (state.running < limit).then(|| {
+        (state.line.is_empty() && state.has_room()).then(|| {
             state.running += 1;
             Turn(self.clone())
         })
     }
 
-    /// Wait for a turn.
+    /// Wait in line for a turn.
     pub(super) async fn take(self: &Arc<Self>) -> Turn {
+        let place = {
+            let mut state = lock(&self.state);
+            let ticket = state.next_ticket;
+            state.next_ticket += 1;
+            state.line.push_back(ticket);
+            InLine {
+                turns: self,
+                ticket,
+            }
+        };
         loop {
             let freed = self.freed.notified();
             tokio::pin!(freed);
-            // In line before looking, so no freed turn is missed.
+            // Listening before looking, so no freed turn is missed.
             freed.as_mut().enable();
-            if let Some(turn) = self.try_take() {
-                return turn;
+            {
+                let mut state = lock(&self.state);
+                if state.line.front() == Some(&place.ticket) && state.has_room() {
+                    state.running += 1;
+                    return Turn(self.clone());
+                }
             }
             freed.await;
         }
@@ -524,7 +563,7 @@ pub(super) struct Turn(Arc<Turns>);
 impl Drop for Turn {
     fn drop(&mut self) {
         lock(&self.0.state).running -= 1;
-        self.0.freed.notify_one();
+        self.0.freed.notify_waiters();
     }
 }
 
@@ -729,5 +768,28 @@ mod tests {
         assert!(!waiting.is_finished());
         drop(first);
         waiting.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn turns_are_given_in_the_order_they_were_asked_for() {
+        let turns = Arc::new(Turns::default());
+        let first = turns.take().await;
+        let mut gone = Box::pin(turns.take());
+        let mut second = Box::pin(turns.take());
+        assert!(futures::poll!(&mut gone).is_pending());
+        assert!(futures::poll!(&mut second).is_pending());
+        drop(first);
+        // One who gave a turn back does not go before those who wait.
+        assert!(turns.try_take().is_none());
+        let mut again = Box::pin(turns.take());
+        assert!(futures::poll!(&mut again).is_pending());
+        // One that leaves gives its place to the next.
+        drop(gone);
+        let second = second.await;
+        assert!(futures::poll!(&mut again).is_pending());
+        drop(second);
+        drop(again.await);
+        assert!(turns.try_take().is_some());
+        assert!(lock(&turns.state).line.is_empty());
     }
 }

@@ -864,6 +864,20 @@ impl ModelLibrary {
             let links = placed_links(&model_dir);
             if links.is_empty() {
                 local_models += 1;
+                // Its files are here again, but its former copy is not
+                // removed yet.
+                if let Some(refusal) = self.volumes.unfinished_move_in(&record.id, &journals) {
+                    placements.push(ModelPlacement {
+                        model_id: record.id,
+                        volume_id: PRIMARY_VOLUME_ID.to_string(),
+                        state: ModelPlacementState::Online,
+                        reason: None,
+                        placed_files: 0,
+                        payload_bytes: 0,
+                        changes_refused: Some(refusal),
+                        deletion_refused: None,
+                    });
+                }
                 continue;
             }
             referenced.extend(
@@ -1363,13 +1377,13 @@ impl ModelLibrary {
             }
         }
         let resolution = registry.resolve(&volume);
-        users.extend(
-            self.index
-                .homes()?
-                .into_iter()
-                .filter(|home| home.volume_id == volume_id)
-                .map(|home| home.model_id),
-        );
+        let mut homed: BTreeSet<String> = self
+            .index
+            .homes()?
+            .into_iter()
+            .filter(|home| home.volume_id == volume_id)
+            .map(|home| home.model_id)
+            .collect();
         let online = resolution.online_root().is_some();
         let mut forgotten = Vec::new();
         let mut left_there = BTreeSet::new();
@@ -1377,14 +1391,18 @@ impl ModelLibrary {
             if journal.volume_id != volume_id {
                 continue;
             }
+            // The model itself is on the main drive again, or deleted.
+            let was_home = (leftover(&journal) || journal.kind == JournalKind::DeletePayload)
+                && homed.remove(&journal.model_id);
             if blocks_model(&journal) {
                 users.insert(journal.model_id);
-            } else if online {
+            } else if online || was_home {
                 left_there.insert(journal.model_id);
             } else {
                 forgotten.push(journal);
             }
         }
+        users.append(&mut homed);
         if !users.is_empty() {
             let shown: Vec<_> = users.iter().take(5).cloned().collect();
             return Ok(VolumeRefusal::new(

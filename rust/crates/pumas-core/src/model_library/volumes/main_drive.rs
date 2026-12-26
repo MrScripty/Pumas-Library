@@ -6,6 +6,7 @@
 //! only when it may: it never asks for more rights, and never replaces a
 //! marker that is another library's.
 
+use super::drive_lock::{remove_lock_file, DriveLock, DriveLockError};
 use super::journal::sync_dir;
 use super::look::{read_small_file, same_device, shown, MAX_MARKER_BYTES};
 use super::mounts::MountList;
@@ -59,12 +60,17 @@ fn mark(top: &Path, relative: &Path, library_root: &Path) -> Result<(), NotMarke
     let set_id = crate::model_library::library_id_at(library_root)
         .ok_or_else(|| unavailable("the library has no ID yet".into()))?
         .to_string();
-    // Another Pumas may mark the same drive for its library now. A marker is
-    // only ever put where none is, so whoever comes second finds the first
-    // one's and decides again.
+    // A drive marked already is not written to, not even to lock it.
+    if Existing::at(top, &set_id, &library_path)?.is_none() {
+        return Ok(());
+    }
+    // Another Pumas may mark the same drive for its library now. The lock is
+    // held from reading the marker there to placing the new one, so whoever
+    // comes second finds the first one's. A drive without locks has the same
+    // answer from `put`, for two at a time.
     for _ in 0..MARK_ATTEMPTS {
-        if let Some(outcome) = mark_once(top, library_root, &set_id, &library_path)? {
-            return Ok(outcome);
+        if mark_once(top, library_root, &set_id, &library_path)? {
+            return Ok(());
         }
     }
     Err(unavailable(
@@ -73,76 +79,121 @@ fn mark(top: &Path, relative: &Path, library_root: &Path) -> Result<(), NotMarke
 }
 
 const MARK_ATTEMPTS: usize = 5;
+/// How long another Pumas may hold a drive's marker. It can wait as long as
+/// [`RESERVED_FOR`] itself.
+pub(super) const MARKER_PATIENCE: Duration = Duration::from_secs(15);
 
-/// `None` when another program put a marker there meanwhile.
+/// What a new marker takes the place of.
+struct Existing {
+    marker: Option<VolumeMarker>,
+    /// This library was moved on its drive: the drive stays the same.
+    volume_id: Option<String>,
+}
+
+impl Existing {
+    /// `None` when the marker says all already.
+    fn at(top: &Path, set_id: &str, library_path: &str) -> Result<Option<Self>, NotMarked> {
+        let Some(marker) = existing_marker(top, &marker_path(top))? else {
+            return Ok(Some(Self {
+                marker: None,
+                volume_id: None,
+            }));
+        };
+        let ours = marker.set_id.as_deref() == Some(set_id);
+        if ours && marker.library_path.as_deref() == Some(library_path) {
+            return Ok(None);
+        }
+        let Some(other) = &marker.library_path else {
+            return Err((
+                MainDriveMarkerState::OtherLibrary,
+                format!(
+                    "{} is a volume of another Pumas library",
+                    platform_display_path(top)
+                ),
+            ));
+        };
+        // The marker and what it points to are on one drive, so an empty
+        // place proves that library gone or moved.
+        if !holds_nothing(top, other, ours) {
+            return Err((
+                MainDriveMarkerState::OtherLibrary,
+                format!(
+                    "the marker at the top of {} points to another Pumas library ({other})",
+                    platform_display_path(top)
+                ),
+            ));
+        }
+        Ok(Some(Self {
+            volume_id: ours.then(|| marker.volume_id.clone()),
+            marker: Some(marker),
+        }))
+    }
+}
+
+/// `false` when another program changed the marker, or its folder, meanwhile.
 fn mark_once(
     top: &Path,
     library_root: &Path,
     set_id: &str,
     library_path: &str,
-) -> Result<Option<()>, NotMarked> {
-    let path = marker_path(top);
-    let existing = existing_marker(top, &path)?;
-    let volume_id = match &existing {
-        Some(marker) => {
-            let ours = marker.set_id.as_deref() == Some(set_id);
-            if ours && marker.library_path.as_deref() == Some(library_path) {
-                return Ok(Some(()));
-            }
-            let Some(other) = &marker.library_path else {
-                return Err((
-                    MainDriveMarkerState::OtherLibrary,
-                    format!(
-                        "{} is a volume of another Pumas library",
-                        platform_display_path(top)
-                    ),
-                ));
-            };
-            // The marker and what it points to are on one drive, so an empty
-            // place proves that library gone or moved.
-            if !holds_nothing(top, other, ours) {
-                return Err((
-                    MainDriveMarkerState::OtherLibrary,
-                    format!(
-                        "the marker at the top of {} points to another Pumas library ({other})",
-                        platform_display_path(top)
-                    ),
-                ));
-            }
-            // This library was moved on its drive: the drive stays the same.
-            ours.then(|| marker.volume_id.clone())
-        }
-        None => None,
-    };
-    let marker = VolumeMarker {
-        volume_id: volume_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
-        library_root: Some(library_root.to_path_buf()),
-        library_identity: library_identity(library_root),
-        set_id: Some(set_id.to_string()),
-        library_path: Some(library_path.to_string()),
-    };
+) -> Result<bool, NotMarked> {
     let state = top.join(VOLUME_STATE_DIR);
     let created = match std::fs::create_dir(&state) {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
         Err(error) => return Err(not_written(top, &error.to_string())),
     };
-    match put(&state, &path, &marker, existing.as_ref()) {
-        Ok(true) => {}
-        Ok(false) => return Ok(None),
-        Err(error) => {
-            if created {
-                let _ = std::fs::remove_dir(&state);
+    let marked = mark_locked(top, &state, library_root, set_id, library_path);
+    if marked.is_err() && created {
+        remove_lock_file(&state);
+        let _ = std::fs::remove_dir(&state);
+    }
+    marked
+}
+
+fn mark_locked(
+    top: &Path,
+    state: &Path,
+    library_root: &Path,
+    set_id: &str,
+    library_path: &str,
+) -> Result<bool, NotMarked> {
+    let _lock = match DriveLock::alone(state, MARKER_PATIENCE) {
+        Ok(lock) => lock,
+        Err(DriveLockError::Gone) => return Ok(false),
+        Err(DriveLockError::Held) => {
+            return Err((
+                MainDriveMarkerState::Unavailable,
+                format!(
+                    "another Pumas is using the marker of {}",
+                    platform_display_path(top)
+                ),
+            ))
+        }
+        Err(DriveLockError::Io(error)) => return Err(not_written(top, &error.to_string())),
+    };
+    let Some(existing) = Existing::at(top, set_id, library_path)? else {
+        return Ok(true);
+    };
+    let marker = VolumeMarker {
+        volume_id: existing
+            .volume_id
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+        library_root: Some(library_root.to_path_buf()),
+        library_identity: library_identity(library_root),
+        set_id: Some(set_id.to_string()),
+        library_path: Some(library_path.to_string()),
+    };
+    let placed = put(state, &marker_path(top), &marker, existing.marker.as_ref())
+        .map_err(|error| not_written(top, &error.to_string()))?;
+    if placed {
+        for folder in [state, top] {
+            if let Err(error) = sync_dir(folder) {
+                tracing::debug!(%error, "The marker of the main drive may not survive a power loss");
             }
-            return Err(not_written(top, &error.to_string()));
         }
     }
-    for folder in [state.as_path(), top] {
-        if let Err(error) = sync_dir(folder) {
-            tracing::debug!(%error, "The marker of the main drive may not survive a power loss");
-        }
-    }
-    Ok(Some(()))
+    Ok(placed)
 }
 
 /// Put `marker` at `path` in place of `stale`, or of nothing. `false` when
@@ -375,6 +426,12 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
+    /// What marking leaves in the folder.
+    #[cfg(not(windows))]
+    const IN_STATE: [&str; 1] = ["volume.json"];
+    #[cfg(windows)]
+    const IN_STATE: [&str; 2] = ["volume.json", super::super::drive_lock::LOCK_FILENAME];
+
     fn drive() -> (tempfile::TempDir, PathBuf, MountList) {
         let temp = tempfile::tempdir().unwrap();
         let top = temp.path().canonicalize().unwrap();
@@ -433,7 +490,7 @@ mod tests {
             names
         };
         assert_eq!(names(&top), [".pumas-volume", "My Software"]);
-        assert_eq!(names(&top.join(VOLUME_STATE_DIR)), ["volume.json"]);
+        assert_eq!(names(&top.join(VOLUME_STATE_DIR)), IN_STATE);
         assert_eq!(std::fs::read(root.join(INDEX_FILENAME)).unwrap(), before);
 
         // A second start writes nothing.
@@ -540,50 +597,84 @@ mod tests {
         assert!(!top.join(VOLUME_STATE_DIR).exists());
     }
 
-    /// Two Pumas start at once, each with its own library on one drive.
+    /// Several Pumas start at once, each with its own library on one drive.
     #[test]
-    fn of_two_libraries_marking_one_drive_at_once_one_wins_and_one_is_told() {
-        for stale in [false, true] {
+    fn of_libraries_marking_one_drive_at_once_one_wins_and_the_others_are_told() {
+        const PATHS: [&str; 3] = ["a/models", "b/models", "c/models"];
+        for (count, stale) in [(2, false), (2, true), (3, false), (3, true)] {
             for _ in 0..20 {
                 let (_temp, top, mounts) = drive();
-                let roots = [library(&top, "a/models"), library(&top, "b/models")];
+                let roots = PATHS[..count].iter().map(|path| library(&top, path));
+                let roots: Vec<_> = roots.collect();
                 if stale {
                     let gone = library(&top, "gone/models");
                     mark_main_drive(&mounts, &gone);
                     std::fs::remove_dir_all(&gone).unwrap();
                 }
-                let barrier = std::sync::Barrier::new(2);
-                let states = std::thread::scope(|scope| {
-                    let marking = [&roots[0], &roots[1]].map(|root| {
-                        let (barrier, mounts) = (&barrier, &mounts);
-                        scope.spawn(move || {
-                            barrier.wait();
-                            mark_main_drive(mounts, root)
+                let barrier = std::sync::Barrier::new(count);
+                let states: Vec<_> = std::thread::scope(|scope| {
+                    let marking: Vec<_> = roots
+                        .iter()
+                        .map(|root| {
+                            let (barrier, mounts) = (&barrier, &mounts);
+                            scope.spawn(move || {
+                                barrier.wait();
+                                mark_main_drive(mounts, root)
+                            })
                         })
-                    });
-                    marking.map(|thread| thread.join().unwrap())
+                        .collect();
+                    marking
+                        .into_iter()
+                        .map(|thread| thread.join().unwrap())
+                        .collect()
                 });
-                let winner = states
-                    .iter()
-                    .position(|marker| marker.state == MainDriveMarkerState::Marked)
-                    .unwrap_or_else(|| panic!("stale: {stale}, {states:?}"));
-                let told = &states[1 - winner];
-                assert_eq!(
-                    told.state,
-                    MainDriveMarkerState::OtherLibrary,
-                    "stale: {stale}, {told:?}"
-                );
-                assert_eq!(
-                    read(&top).library_path.as_deref(),
-                    Some(["a/models", "b/models"][winner])
-                );
-                let left: Vec<_> = std::fs::read_dir(top.join(VOLUME_STATE_DIR))
+                let marked = read(&top).library_path.unwrap();
+                for (path, answer) in PATHS.iter().zip(&states) {
+                    let expected = if marked == *path {
+                        MainDriveMarkerState::Marked
+                    } else {
+                        MainDriveMarkerState::OtherLibrary
+                    };
+                    assert_eq!(answer.state, expected, "{count}, {stale}: {states:?}");
+                }
+                assert!(PATHS[..count].contains(&marked.as_str()), "{marked}");
+                let mut left: Vec<_> = std::fs::read_dir(top.join(VOLUME_STATE_DIR))
                     .unwrap()
-                    .map(|entry| entry.unwrap().file_name())
+                    .map(|entry| entry.unwrap().file_name().into_string().unwrap())
                     .collect();
-                assert_eq!(left, ["volume.json"], "stale: {stale}");
+                left.sort();
+                assert_eq!(left, IN_STATE, "{count}, stale: {stale}");
             }
         }
+    }
+
+    /// The lock covers the whole way from reading a marker to replacing it:
+    /// what is there when it is taken decides, not what was there before.
+    #[test]
+    fn a_marker_that_another_library_holds_is_read_again() {
+        let (_temp, top, mounts) = drive();
+        let gone = library(&top, "gone/models");
+        mark_main_drive(&mounts, &gone);
+        std::fs::remove_dir_all(&gone).unwrap();
+        let (root, other) = (library(&top, "a/models"), library(&top, "b/models"));
+        let state = top.join(VOLUME_STATE_DIR);
+        let held = DriveLock::alone(&state, Duration::ZERO).unwrap();
+        let marker = std::thread::scope(|scope| {
+            let marking = scope.spawn(|| mark_main_drive(&mounts, &root));
+            std::thread::sleep(Duration::from_millis(200));
+            assert_eq!(read(&top).library_path.as_deref(), Some("gone/models"));
+            let live = VolumeMarker {
+                volume_id: uuid::Uuid::new_v4().to_string(),
+                library_path: Some("b/models".into()),
+                set_id: crate::model_library::library_id_at(&other).map(|id| id.to_string()),
+                ..read(&top)
+            };
+            std::fs::write(marker_path(&top), serde_json::to_vec(&live).unwrap()).unwrap();
+            drop(held);
+            marking.join().unwrap()
+        });
+        assert_eq!(marker.state, MainDriveMarkerState::OtherLibrary);
+        assert_eq!(read(&top).library_path.as_deref(), Some("b/models"));
     }
 
     #[test]

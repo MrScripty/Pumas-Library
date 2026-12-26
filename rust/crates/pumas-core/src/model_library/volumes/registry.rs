@@ -7,7 +7,9 @@
 //! UUID-derived identity where the platform has one) and carries the marker:
 //! an unmounted mount point left on the root filesystem is never written to.
 
+use super::drive_lock::{remove_lock_file, DriveLock, DriveLockError};
 use super::filesystem::{admit_volume, FilesystemProbe};
+use super::main_drive::MARKER_PATIENCE;
 use super::types::{
     LibraryVolume, LibraryVolumeKind, LibraryVolumeState, VolumeOfflineCode, VolumeRefusal,
     VolumeRefusalCode,
@@ -17,6 +19,7 @@ use crate::error::{PumasError, Result};
 use crate::metadata::{atomic_read_json, atomic_write_json};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 const REGISTRY_VERSION: u32 = 1;
 
@@ -339,6 +342,13 @@ impl VolumeRegistry {
             return;
         }
         let _guard = lock_registry();
+        // Another Pumas is at it: the next report does this.
+        let Ok(_lock) = DriveLock::alone(&root.join(VOLUME_STATE_DIR), Duration::ZERO) else {
+            return;
+        };
+        if !matches!(read_marker(&marker_path(root)), Ok(Some(now)) if now == marker) {
+            return;
+        }
         if let Err(error) = write_marker(root, &volume.volume_id, self) {
             tracing::warn!(%error, root = %root.display(), "Could not update a library volume marker");
         }
@@ -498,6 +508,24 @@ impl VolumeRegistry {
         let _guard = lock_registry();
         let mut volumes = self.load()?;
         let marker_path = marker_path(&root);
+        // Held from here until the marker is written.
+        let state = root.join(VOLUME_STATE_DIR);
+        let being_marked = || {
+            VolumeRefusal::new(
+                VolumeRefusalCode::VolumeInUse,
+                format!(
+                    "another Pumas is using {} now. Try again when it is closed",
+                    root.display()
+                ),
+            )
+        };
+        let mut lock = match DriveLock::alone(&state, MARKER_PATIENCE) {
+            Ok(lock) => Some(lock),
+            Err(DriveLockError::Held) => return Ok(Err(being_marked())),
+            // Without the folder there is no marker, and without the right to
+            // write in it none is written.
+            Err(_) => None,
+        };
         let marker = match read_marker(&marker_path) {
             Ok(marker) => marker,
             Err(error) => {
@@ -615,6 +643,16 @@ impl VolumeRegistry {
         if let Some(refusal) = self.admit(&root, label) {
             return Ok(Err(refusal));
         }
+        if lock.is_none() {
+            // The folder is new. Another Pumas may have marked it since.
+            let marked = std::fs::create_dir_all(&state).is_ok() && {
+                lock = DriveLock::alone(&state, MARKER_PATIENCE).ok();
+                lock.is_none() || !matches!(read_marker(&marker_path), Ok(None))
+            };
+            if marked {
+                return Ok(Err(being_marked()));
+            }
+        }
         let volume_id = uuid::Uuid::new_v4().to_string();
         if let Err(error) = write_marker(&root, &volume_id, self) {
             return refuse(
@@ -635,6 +673,8 @@ impl VolumeRegistry {
         if let Err(error) = self.save(&volumes) {
             // Leave no marker for a registration that was not recorded.
             let _ = std::fs::remove_file(&marker_path);
+            drop(lock);
+            remove_lock_file(&state);
             let _ = std::fs::remove_dir(volume.root.join(VOLUME_STATE_DIR));
             return Err(error);
         }
@@ -748,7 +788,10 @@ impl VolumeRegistry {
         if let VolumeResolution::Online { root } = self.resolve(&volume) {
             // Only Pumas's own, now empty, directories are removed.
             let state = root.join(VOLUME_STATE_DIR);
+            let lock = DriveLock::alone(&state, MARKER_PATIENCE);
             let _ = std::fs::remove_file(state.join(MARKER_FILENAME));
+            drop(lock);
+            remove_lock_file(&state);
             for empty in [
                 state.join(super::PAYLOADS_DIR),
                 state.join(super::STAGING_DIR),

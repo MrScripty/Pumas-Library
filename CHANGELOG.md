@@ -242,6 +242,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Several copies of Pumas that mark one drive at the same moment no longer
+  replace each other's marker: one at a time reads and writes it.
+- When moving a model back to the main drive stopped half way, background work
+  could write the library's older details over ones that another computer had
+  changed on the drive. Nothing changes them now until the move is finished.
+- **Library volumes** and `list_library_volumes` say in advance when a model
+  that is on the main drive again takes no changes, because its former copy is
+  not removed yet. Removing its volume no longer says to move that model to the
+  main drive, where it already is.
 - A llama.cpp router you run yourself, used as an external preset, no longer
   needs a llama.cpp version installed by Pumas.
 - Downloading a quant such as `Q6_K` no longer also fetches a longer-named one

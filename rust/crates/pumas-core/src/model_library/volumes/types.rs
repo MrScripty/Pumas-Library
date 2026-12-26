@@ -149,7 +149,8 @@ pub enum ModelPlacementState {
     Interrupted,
 }
 
-/// A model whose payload is not wholly on the primary volume.
+/// A model whose payload is not wholly on the primary volume, or that takes no
+/// change because its former copy on another volume is not removed yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "contract-schema", derive(schemars::JsonSchema))]
 pub struct ModelPlacement {

@@ -198,7 +198,8 @@ folder and the records, and edits to the model are refused while it switches.
   weight files are then replaced by links.
 - **To the main drive:** the verified files replace the links. The records are
   read from the home once more, and the folder is renamed out of `library/`.
-  Only then is it deleted.
+  Only then is it deleted. Until it is, the records of the model take no change,
+  also none from background work, and the volumes report gives the reason.
 
 If the drive is pulled around the rename, recovery looks at where the folder is
 and continues from there. Until the drive returns, the model stays usable if the
@@ -228,7 +229,9 @@ before that one.
   writable; Pumas never asks for more rights. It is never put over another
   library's marker, except one that points to a place on that drive where no
   library is any more. An additional volume of another library cannot be
-  registered in the same folder; a folder inside it works.
+  registered in the same folder; a folder inside it works. Every Pumas on the
+  computer locks the marker's folder from reading a marker to placing the new
+  one. On Windows that leaves an empty `volume.lock` beside the marker.
 
 ### 8. A drive from someone else
 

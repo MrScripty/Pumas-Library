@@ -415,7 +415,7 @@ fn resolve_download_selection(
         let matching: Vec<FileToDownload> = tree
             .lfs_files
             .iter()
-            .filter(|file| file.filename.contains(quant.as_str()))
+            .filter(|file| super::file_carries_quant(&file.filename, quant))
             .map(|file| FileToDownload {
                 filename: file.filename.clone(),
                 size: Some(file.size),
@@ -23723,6 +23723,42 @@ mod tests {
         assert!(!paths.contains(&"unet/pytorch_model.bin.index.json"));
         assert!(!paths.contains(&"tokenizer/vocab.txt"));
         assert_eq!(selection.requested_payload_files.len(), 2);
+    }
+
+    /// `Q6_K` is a prefix of `Q6_K_L`, which is another choice. A name search
+    /// reads no quant from still matches by its text.
+    #[test]
+    fn a_quant_selects_its_own_files_and_not_those_of_a_longer_quant() {
+        let mut tree = package_selection_tree();
+        tree.regular_files = vec!["README.md".into()];
+        tree.lfs_files = [
+            "model-Q6_K.gguf",
+            "model-Q6_K_L.gguf",
+            "model.ternary-v2.gguf",
+        ]
+        .into_iter()
+        .map(|filename| LfsFileInfo {
+            filename: filename.into(),
+            size: 24,
+            sha256: "a".repeat(64),
+        })
+        .collect();
+        for (quant, expected) in [
+            ("Q6_K", "model-Q6_K.gguf"),
+            ("Q6_K_L", "model-Q6_K_L.gguf"),
+            ("ternary", "model.ternary-v2.gguf"),
+        ] {
+            let mut request = recovery_test_request("acme/model", &[]);
+            request.filenames = None;
+            request.quant = Some(quant.into());
+            let selection = resolve_download_selection(
+                &request,
+                DownloadRevision::from_commit("4444444444444444444444444444444444444444").unwrap(),
+                tree.clone(),
+            )
+            .unwrap();
+            assert_eq!(selection.requested_payload_files, [expected], "{quant}");
+        }
     }
 
     #[test]

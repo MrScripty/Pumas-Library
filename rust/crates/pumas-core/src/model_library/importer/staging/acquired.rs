@@ -149,12 +149,15 @@ impl ModelImporter {
             )?;
             // A primary whose own format header cannot be read is refused with
             // the reason, as the download finalization would fail on it.
-            let type_info = identify_model_type(stage_dir.join(&primary_name)).map_err(|error| {
-                PumasError::Validation {
-                    field: "import.primary".into(),
-                    message: format!("The selected primary {primary_name} could not be read as a model file: {error}"),
-                }
-            })?;
+            let unreadable = |reason: String| PumasError::Validation {
+                field: "import.primary".into(),
+                message: format!("The selected primary {primary_name} could not be read as a model file: {reason}"),
+            };
+            let type_info = identify_model_type(stage_dir.join(&primary_name))
+                .map_err(|error| unreadable(error.to_string()))?;
+            if !type_info.header_was_read() {
+                return Err(unreadable("it is too short to hold a header".into()));
+            }
             let security_tier = type_info.format.security_tier();
             observed_tier.set(security_tier);
             if security_tier == SecurityTier::Pickle
